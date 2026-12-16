@@ -73,7 +73,7 @@ protected:
     DatabaseResult setDatabaseSchemaVersion(SchemaVersion newVersion);
     virtual SchemaVersion migrateToCurrentSchemaVersionIfNeeded();
 
-    WorkQueue& queue() { return m_queue; };
+    WorkQueue& queue() LIFETIME_BOUND { return m_queue; };
     RefPtr<WebExtensionSQLiteDatabase> database() { return m_database; };
     String uniqueIdentifier() { return m_uniqueIdentifier; };
     const UTF8CString& lastErrorMessage() LIFETIME_BOUND { return m_database->m_lastErrorMessage; };
@@ -81,7 +81,7 @@ protected:
 
 private:
     void vacuum();
-    bool LEGACY_NODELETE isDatabaseOpen();
+    NODELETE bool isDatabaseOpen();
     String openDatabase(const URL& databaseURL, WebExtensionSQLiteDatabase::AccessType, bool deleteDatabaseFileOnError);
     String deleteDatabaseFileAtURL(const URL& databaseURL, bool reopenDatabase);
     String deleteDatabase();

@@ -31,7 +31,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BasicBlock;
 class Dominators;
@@ -51,16 +51,16 @@ public:
 
     void clear();
 
-    Value* LEGACY_NODELETE findMatch(const ValueKey&, BasicBlock*, Dominators&);
+    NODELETE Value* findMatch(const ValueKey&, BasicBlock*, Dominators&);
 
     bool process(Value*, Dominators&);
     
 private:
-    UncheckedKeyHashMap<ValueKey, Matches> m_map;
+    HashMap<ValueKey, Matches> m_map;
 };
 
 bool pureCSE(Procedure&);
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

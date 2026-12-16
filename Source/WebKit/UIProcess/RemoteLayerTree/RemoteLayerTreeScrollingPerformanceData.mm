@@ -32,6 +32,7 @@
 #import <QuartzCore/CALayer.h>
 #import <WebCore/PerformanceLoggingClient.h>
 #import <WebCore/TileController.h>
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -110,8 +111,7 @@ NSArray *RemoteLayerTreeScrollingPerformanceData::data()
 
 static CALayer *findTileGridContainerLayer(CALayer *layer)
 {
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL CALayer *currLayer : [layer sublayers]) {
+    for (CALayer *currLayer : [layer sublayers]) {
         String layerName = [currLayer name];
         if (layerName == TileController::tileGridContainerLayerName())
             return currLayer;
@@ -148,8 +148,7 @@ unsigned RemoteLayerTreeScrollingPerformanceData::blankPixelCount(const FloatRec
 
     Region paintedVisibleTileRegion;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL CALayer *tileLayer : [tileGridContainer sublayers]) {
+    for (CALayer *tileLayer : [tileGridContainer sublayers]) {
         if (!tileLayer.contents)
             continue;
         FloatRect tileRect = [tileLayer convertRect:[tileLayer bounds] toLayer:tileGridContainer.get()];
@@ -168,7 +167,7 @@ unsigned RemoteLayerTreeScrollingPerformanceData::blankPixelCount(const FloatRec
 
 void RemoteLayerTreeScrollingPerformanceData::logData()
 {
-    for (auto event : m_events) {
+    for (auto event : borrow(m_events)) {
         switch (event.eventType) {
         case ScrollingLogEvent::SwitchedScrollingMode: {
             if (RefPtr page = m_drawingArea->page())

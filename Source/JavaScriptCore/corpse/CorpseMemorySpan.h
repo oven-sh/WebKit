@@ -30,7 +30,6 @@
 #include <JavaScriptCore/CorpseMemory.h>
 #include <cstddef>
 #include <limits>
-#include <mach/mach.h>
 #include <span>
 #include <stdint.h>
 #include <type_traits>
@@ -38,8 +37,7 @@
 #include <wtf/Compiler.h>
 #include <wtf/StdLibExtras.h>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 // A span-like handle on a span of const T mapped out of remote corpse memory into this
 // process' virtual address space. Span will retain and keep the underlying Region (which
@@ -77,7 +75,7 @@ public:
     explicit operator bool() const { return isValid(); }
 
     Error error() const { return m_error; }
-    kern_return_t kernResult() const { return m_kernResult; }
+    KernelResult kernelResult() const { return m_kernelResult; }
 
     Address address() const { return m_address; }
 
@@ -136,7 +134,7 @@ private:
         , m_address(address)
         , m_region(WTF::move(result.region))
         , m_error(result.error)
-        , m_kernResult(result.kernResult)
+        , m_kernelResult(result.kernelResult)
     {
     }
 
@@ -151,7 +149,7 @@ private:
     RefPtr<Region> m_region;
 
     Error m_error { Error::None };
-    kern_return_t m_kernResult { KERN_SUCCESS };
+    KernelResult m_kernelResult { kernelSuccess };
 };
 
 template<typename T>
@@ -167,7 +165,7 @@ Memory::Span<T>& Memory::Span<T>::operator=(Span&& other)
     m_address = other.m_address;
     m_region = WTF::move(other.m_region);
     m_error = other.m_error;
-    m_kernResult = other.m_kernResult;
+    m_kernelResult = other.m_kernelResult;
 
     other.m_data = nullptr;
     other.m_size = 0;
@@ -191,7 +189,6 @@ Memory::Span<T> Memory::span(Address address, size_t count)
     return Span<T>(address, count, map(address, count * sizeof(T)));
 }
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
 #endif // ENABLE(LIB_JSC_TOOLS)

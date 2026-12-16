@@ -32,7 +32,9 @@
 #include "config.h"
 #include "PageAgentProxy.h"
 
+#include "EmulationManager.h"
 #include "ProxyingPageAgentMessages.h"
+#include "WebInspectorBackend.h"
 #include "WebPage.h"
 #include "WebProcess.h"
 #include <WebCore/DOMWrapperWorld.h>
@@ -112,7 +114,7 @@ CommandResult<void> PageAgentProxy::disable()
     return { };
 }
 
-void PageAgentProxy::domContentEventFired()
+void PageAgentProxy::domContentEventFired(LocalFrame& frame)
 {
     Ref inspectedPage = m_inspectedPage.get();
 
@@ -120,11 +122,11 @@ void PageAgentProxy::domContentEventFired()
     double timestamp = stopwatch->elapsedTime().seconds();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingPageAgent::DomContentEventFired(timestamp),
+        Messages::ProxyingPageAgent::DomContentEventFired(timestamp, frame.frameID()),
         m_page->identifier());
 }
 
-void PageAgentProxy::loadEventFired()
+void PageAgentProxy::loadEventFired(LocalFrame& frame)
 {
     Ref inspectedPage = m_inspectedPage.get();
 
@@ -132,7 +134,7 @@ void PageAgentProxy::loadEventFired()
     double timestamp = stopwatch->elapsedTime().seconds();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingPageAgent::LoadEventFired(timestamp),
+        Messages::ProxyingPageAgent::LoadEventFired(timestamp, frame.frameID()),
         m_page->identifier());
 }
 
@@ -211,8 +213,21 @@ void PageAgentProxy::applyUserAgentOverride(String&)
 {
 }
 
-void PageAgentProxy::applyEmulatedMedia(AtomString&)
+void PageAgentProxy::applyEmulatedMedia(AtomString& media)
 {
+    // Surface the emulated media type forwarded from the UIProcess so this process's media query
+    // evaluation matches the non-Site-Isolation InspectorPageAgent. Read the override straight from
+    // the WebProcess-side EmulationManager the backend owns, rather than caching a per-proxy copy.
+    RefPtr page = m_page.get();
+    if (!page)
+        return;
+
+    RefPtr backend = page->inspector(WebPage::LazyCreationPolicy::UseExistingOnly);
+    if (!backend)
+        return;
+
+    if (const auto& emulatedMedia = backend->emulationManager().overrides().emulatedMedia)
+        media = AtomString { *emulatedMedia };
 }
 
 String PageAgentProxy::bootstrapScriptToEvaluate(DOMWrapperWorld& world)

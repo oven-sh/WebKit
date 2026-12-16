@@ -56,6 +56,7 @@
 #include <pal/cocoa/EnhancedSecurityCocoa.h>
 #endif
 
+#include <wtf/Borrow.h>
 #include <wtf/SortedArrayMap.h>
 #include <wtf/text/MakeString.h>
 
@@ -69,9 +70,9 @@ public:
     virtual ~RegionOverlay();
 
     void recomputeRegion();
-    PageOverlay& LEGACY_NODELETE overlay() { return *m_overlay; }
+    NODELETE PageOverlay& overlay() { return *m_overlay; }
 
-    void LEGACY_NODELETE setRegionChanged() { m_regionChanged = true; }
+    NODELETE void setRegionChanged() { m_regionChanged = true; }
 
     virtual bool shouldPaintOverlayIntoLayer() const { return true; }
 
@@ -284,7 +285,7 @@ private:
     bool mouseEvent(PageOverlay&, const PlatformMouseEvent&) final;
 
     FloatRect rectForSettingAtIndex(unsigned) const;
-    bool LEGACY_NODELETE valueForSetting(ASCIILiteral) const;
+    NODELETE bool valueForSetting(ASCIILiteral) const;
 
     std::optional<std::pair<RenderLayer&, GraphicsLayer&>> activeLayer() const;
     std::optional<InteractionRegion> activeRegion() const;
@@ -365,7 +366,7 @@ std::optional<std::pair<RenderLayer&, GraphicsLayer&>> InteractionRegionOverlay:
     return { { *layer, *graphicsLayer } };
 }
 
-std::optional<InteractionRegion> LEGACY_NODELETE InteractionRegionOverlay::activeRegion() const
+NODELETE std::optional<InteractionRegion> InteractionRegionOverlay::activeRegion() const
 {
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
     RefPtr page = m_page;
@@ -537,19 +538,14 @@ void InteractionRegionOverlay::drawRect(PageOverlay&, GraphicsContext& context, 
         };
 
         auto makeGradient = [&] (Gradient::RadialData gradientData) {
-            auto gradient = Gradient::create(WTF::move(gradientData), { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-            if (region && valueForSetting("wash"_s) && valueForSetting("clip"_s)) {
-                gradient->addColorStop({ 0.1, Color(Color::white).colorWithAlpha(0.5) });
-                gradient->addColorStop({ 1, Color(Color::white).colorWithAlpha(0.1) });
-            } else if (!valueForSetting("clip"_s) || !valueForSetting("constrain"_s)) {
-                gradient->addColorStop({ 0.1, Color(Color::white).colorWithAlpha(0.2) });
-                gradient->addColorStop({ 1, Color(Color::white).colorWithAlpha(0) });
-            } else {
-                gradient->addColorStop({ 0.1, Color(Color::white).colorWithAlpha(0.5) });
-                gradient->addColorStop({ 1, Color(Color::white).colorWithAlpha(0) });
-            }
-
-            return gradient;
+            auto stops = [&] {
+                if (region && valueForSetting("wash"_s) && valueForSetting("clip"_s))
+                    return GradientColorStops { { 0.1, colorWithOverriddenAlpha(Color::white, 0.5f) }, { 1, colorWithOverriddenAlpha(Color::white, 0.1f) } };
+                if (!valueForSetting("clip"_s) || !valueForSetting("constrain"_s))
+                    return GradientColorStops { { 0.1, colorWithOverriddenAlpha(Color::white, 0.2f) }, { 1, colorWithOverriddenAlpha(Color::white, 0.0f) } };
+                return GradientColorStops { { 0.1, colorWithOverriddenAlpha(Color::white, 0.5f) }, { 1, colorWithOverriddenAlpha(Color::white, 0.0f) } };
+            }();
+            return Gradient::create(WTF::move(gradientData), { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied }, GradientSpreadMethod::Pad, WTF::move(stops));
         };
         
         constexpr float defaultRadius = 50;
@@ -586,20 +582,19 @@ void InteractionRegionOverlay::drawRect(PageOverlay&, GraphicsContext& context, 
         bool shouldUseBackdropGradient = !shouldClip || !region || (!valueForSetting("wash"_s) && valueForSetting("clip"_s));
 
         if (shouldUseBackdropGradient) {
+            auto backdropGradientStops = [] {
+                return GradientColorStops { { 0.1, colorWithOverriddenAlpha(Color::black, 0.2f) }, { 1, colorWithOverriddenAlpha(Color::black, 0.0f) } };
+            };
             if (shouldClip) {
-                for (const auto& path : clipPaths) {
+                for (const auto& path : borrow(clipPaths)) {
                     float radius = valueForSetting("contextualSize"_s) ? 1.5 * path.boundingRect().size().minDimension() : defaultRadius;
-                    auto backdropGradient = Gradient::create(gradientData(radius * 1.5), { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-                    backdropGradient->addColorStop({ 0.1, Color(Color::black).colorWithAlpha(0.2) });
-                    backdropGradient->addColorStop({ 1, Color(Color::black).colorWithAlpha(0) });
+                    auto backdropGradient = Gradient::create(gradientData(radius * 1.5), { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied }, GradientSpreadMethod::Pad, backdropGradientStops());
 
                     context.setFillGradient(WTF::move(backdropGradient));
                     context.fillPath(path);
                 }
             } else {
-                auto backdropGradient = Gradient::create(gradientData(defaultRadius * 2), { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-                backdropGradient->addColorStop({ 0.1, Color(Color::black).colorWithAlpha(0.2) });
-                backdropGradient->addColorStop({ 1, Color(Color::black).colorWithAlpha(0) });
+                auto backdropGradient = Gradient::create(gradientData(defaultRadius * 2), { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied }, GradientSpreadMethod::Pad, backdropGradientStops());
 
                 context.setFillGradient(WTF::move(backdropGradient));
                 context.fillRect(dirtyRect);    
@@ -607,7 +602,7 @@ void InteractionRegionOverlay::drawRect(PageOverlay&, GraphicsContext& context, 
         }
 
         if (shouldClip) {
-            for (const auto& path : clipPaths) {
+            for (const auto& path : borrow(clipPaths)) {
                 float radius = valueForSetting("contextualSize"_s) ? 1.5 * path.boundingRect().size().minDimension() : defaultRadius;
                 context.setFillGradient(makeGradient(gradientData(radius)));
                 context.fillPath(path);
@@ -764,7 +759,7 @@ void RegionOverlay::willMoveToPage(PageOverlay&, Page* page)
         m_overlay = nullptr;
 }
 
-void LEGACY_NODELETE RegionOverlay::didMoveToPage(PageOverlay&, Page* page)
+NODELETE void RegionOverlay::didMoveToPage(PageOverlay&, Page* page)
 {
     if (page)
         setRegionChanged();
@@ -790,12 +785,12 @@ void RegionOverlay::drawRegion(GraphicsContext& context, const Region& region, c
     }
 }
 
-bool LEGACY_NODELETE RegionOverlay::mouseEvent(PageOverlay&, const PlatformMouseEvent&)
+NODELETE bool RegionOverlay::mouseEvent(PageOverlay&, const PlatformMouseEvent&)
 {
     return false;
 }
 
-void LEGACY_NODELETE RegionOverlay::didScrollFrame(PageOverlay&, LocalFrame&)
+NODELETE void RegionOverlay::didScrollFrame(PageOverlay&, LocalFrame&)
 {
 }
 
@@ -822,7 +817,7 @@ DebugPageOverlays& DebugPageOverlays::singleton()
     return *sharedDebugOverlays;
 }
 
-static inline size_t LEGACY_NODELETE indexOf(DebugPageOverlays::RegionType regionType)
+NODELETE static inline size_t indexOf(DebugPageOverlays::RegionType regionType)
 {
     return static_cast<size_t>(regionType);
 }
@@ -831,7 +826,8 @@ Ref<RegionOverlay> DebugPageOverlays::ensureRegionOverlayForPage(Page& page, Reg
 {
     auto it = m_pageRegionOverlays.find(page);
     if (it != m_pageRegionOverlays.end()) {
-        auto& visualizer = it->value[indexOf(regionType)];
+        Borrow borrowedVisualizers = it->value;
+        auto& visualizer = borrowedVisualizers[indexOf(regionType)];
         if (!visualizer)
             visualizer = RegionOverlay::create(page, regionType);
         return *visualizer;
@@ -839,7 +835,7 @@ Ref<RegionOverlay> DebugPageOverlays::ensureRegionOverlayForPage(Page& page, Reg
 
     Vector<RefPtr<RegionOverlay>> visualizers(NumberOfRegionTypes);
     Ref visualizer = RegionOverlay::create(page, regionType);
-    visualizers[indexOf(regionType)] = visualizer.copyRef();
+    borrow(visualizers)[indexOf(regionType)] = visualizer.copyRef();
     m_pageRegionOverlays.add(page, WTF::move(visualizers));
     return visualizer;
 }
@@ -855,7 +851,8 @@ void DebugPageOverlays::hideRegionOverlay(Page& page, RegionType regionType)
     auto it = m_pageRegionOverlays.find(page);
     if (it == m_pageRegionOverlays.end())
         return;
-    auto& visualizer = it->value[indexOf(regionType)];
+    Borrow borrowedVisualizers = it->value;
+    auto& visualizer = borrowedVisualizers[indexOf(regionType)];
     if (!visualizer)
         return;
     page.pageOverlayController().uninstallPageOverlay(protect(visualizer->overlay()), PageOverlay::FadeMode::DoNotFade);

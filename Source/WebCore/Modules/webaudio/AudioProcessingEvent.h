@@ -41,12 +41,12 @@ public:
         return adoptRef(*new AudioProcessingEvent(WTF::move(inputBuffer), WTF::move(outputBuffer), playbackTime));
     }
     
-    static Ref<AudioProcessingEvent> LEGACY_NODELETE create(const AtomString&, AudioProcessingEventInit&&);
+    NODELETE static Ref<AudioProcessingEvent> create(const AtomString&, AudioProcessingEventInit&&);
     
     virtual ~AudioProcessingEvent();
 
-    AudioBuffer* inputBuffer() { return m_inputBuffer.get(); }
-    AudioBuffer* outputBuffer() { return m_outputBuffer.get(); }
+    AudioBuffer* inputBuffer() LIFETIME_BOUND { return m_inputBuffer.get(); }
+    AudioBuffer* outputBuffer() LIFETIME_BOUND { return m_outputBuffer.get(); }
     double playbackTime() const { return m_playbackTime; }
 
 private:

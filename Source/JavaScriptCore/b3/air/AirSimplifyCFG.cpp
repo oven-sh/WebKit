@@ -33,7 +33,7 @@
 #include "AirPhaseScope.h"
 #include "B3BasicBlockUtils.h"
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 bool simplifyCFG(Code& code)
 {
@@ -196,7 +196,7 @@ bool simplifyCFG(Code& code)
     return changed;
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

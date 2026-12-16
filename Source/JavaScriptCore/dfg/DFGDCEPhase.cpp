@@ -33,7 +33,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class DCEPhase : public Phase {
 public:
@@ -142,7 +142,7 @@ private:
     }
     
     template<typename VariablesVectorType>
-    void LEGACY_NODELETE cleanVariables(VariablesVectorType& variables)
+    NODELETE void cleanVariables(VariablesVectorType& variables)
     {
         for (unsigned i = variables.size(); i--;) {
             Node* node = variables[i];
@@ -162,7 +162,7 @@ bool performDCE(Graph& graph)
     return runPhase<DCEPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

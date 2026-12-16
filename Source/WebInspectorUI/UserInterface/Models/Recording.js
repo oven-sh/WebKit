@@ -180,7 +180,7 @@ WI.Recording = class Recording extends WI.Object
             return WI.UIString("WebGPU", "Recording Type Canvas WebGPU", "A type of canvas recording in the Graphics Tab.");
         }
 
-        console.assert(false, "Unknown recording type", recordingType);
+        console.assert(false, recordingType);
         return null;
     }
 
@@ -653,7 +653,7 @@ WI.Recording = class Recording extends WI.Object
         case WI.Recording.Swizzle.GPUTextureView:
             return WI.unlocalizedString("GPUTextureView");
         default:
-            console.error("Unknown swizzle type", swizzleType);
+            console.assert(false, swizzleType);
             return null;
         }
     }
@@ -663,6 +663,7 @@ WI.Recording = class Recording extends WI.Object
         message = WI.UIString("Recording Warning: %s").format(message);
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.warn(message);
             return;
         }
@@ -678,6 +679,7 @@ WI.Recording = class Recording extends WI.Object
         message = WI.UIString("Recording Error: %s").format(message);
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.error(message);
             return;
         }
@@ -810,11 +812,11 @@ WI.Recording = class Recording extends WI.Object
 
         if (Array.isArray(index)) {
             if (type === WI.Recording.Swizzle.String) {
-                // COMPATIBILITY (macOS X.Y, iOS X.Y): String sequences were stored inline.
+                // COMPATIBILITY (macOS 27.0, iOS 27.0): String sequences were stored inline.
                 return Promise.all(index.map((item) => this.swizzle(item, type)));
             }
             if (type === WI.Recording.Swizzle.JSON) {
-                // COMPATIBILITY (macOS X.Y, iOS X.Y): Array values were stored inline without per-item swizzle types.
+                // COMPATIBILITY (macOS 27.0, iOS 27.0): Array values were stored inline without per-item swizzle types.
                 return index;
             }
         }
@@ -903,20 +905,22 @@ WI.Recording = class Recording extends WI.Object
 
                     points = await Promise.all(points.map((item) => this.swizzle(item, WI.Recording.Swizzle.Number)));
 
-                    WI.ImageUtilities.scratchCanvasContext2D((context) => {
+                    {
+                        using context = WI.ImageUtilities.scratchCanvasContext2D();
                         switch (gradientType) {
                         case "radial-gradient":
                             this._swizzle[index][type] = context.createRadialGradient(...points);
-                            return;
+                            break;
                         case "linear-gradient":
                             this._swizzle[index][type] = context.createLinearGradient(...points);
-                            return;
+                            break;
                         case "conic-gradient":
                             this._swizzle[index][type] = context.createConicGradient(...points);
-                            return;
+                            break;
+                        default:
+                            console.assert(false, gradientType);
                         }
-                        console.assert(false, gradientType);
-                    });
+                    }
 
                     let stops = [];
                     for (let stop of data[2]) {
@@ -939,10 +943,9 @@ WI.Recording = class Recording extends WI.Object
                         this.swizzle(data[1], WI.Recording.Swizzle.String),
                     ]);
 
-                    WI.ImageUtilities.scratchCanvasContext2D((context) => {
-                        this._swizzle[index][type] = context.createPattern(image, repeat);
-                        this._swizzle[index][type].__image = image;
-                    });
+                    using context = WI.ImageUtilities.scratchCanvasContext2D();
+                    this._swizzle[index][type] = context.createPattern(image, repeat);
+                    this._swizzle[index][type].__image = image;
 
                     this._swizzle[index][type].__data = {image: image.__data, repeat};
                     break;
@@ -957,7 +960,7 @@ WI.Recording = class Recording extends WI.Object
 
                 case WI.Recording.Swizzle.CallStack: {
                     let array = await this.swizzle(data, WI.Recording.Swizzle.JSON);
-                    if (!isNaN(array[0])) {
+                    if (typeof array[0] === "number") {
                         // COMPATIBILITY (macOS 13.0, iOS 16.0): "stackTrace" was sent as an array of call frames instead of a single call stack
                         array = [array];
                     }
@@ -1052,7 +1055,7 @@ WI.Recording = class Recording extends WI.Object
             return {context: null, element: null};
         }
 
-        console.error("Unknown recording type", this._type);
+        console.assert(false, this._type);
         return null;
     }
 

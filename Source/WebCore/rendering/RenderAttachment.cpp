@@ -34,6 +34,7 @@
 #include "FrameSelection.h"
 #include "HTMLAttachmentElement.h"
 #include "NaturalDimensions.h"
+#include "PaintDispatcher.h"
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
 #include "RenderObjectInlines.h"
@@ -48,7 +49,7 @@ using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderAttachment);
 
-RenderAttachment::RenderAttachment(HTMLAttachmentElement& element, Style::ComputedStyle&& style)
+RenderAttachment::RenderAttachment(HTMLAttachmentElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced(Type::Attachment, element, WTF::move(style), LayoutSize())
     , m_isWideLayout(element.isWideLayout())
 {
@@ -60,7 +61,7 @@ RenderAttachment::RenderAttachment(HTMLAttachmentElement& element, Style::Comput
 
 RenderAttachment::~RenderAttachment() = default;
 
-HTMLAttachmentElement& LEGACY_NODELETE RenderAttachment::attachmentElement() const
+NODELETE HTMLAttachmentElement& RenderAttachment::attachmentElement() const
 {
     return downcast<HTMLAttachmentElement>(nodeForNonAnonymous());
 }
@@ -142,7 +143,7 @@ void RenderAttachment::layoutShadowContent(const LayoutSize& size)
         CheckedRef style = renderBox->mutableStyle();
         style->setHeight(Style::PreferredSize::Fixed { size.height() });
         style->setWidth(Style::PreferredSize::Fixed { size.width() });
-        renderBox->setNeedsLayout(MarkingBehavior::MarkOnlyThis);
+        renderBox->setNeedsLayout(MarkingBehavior::OnlyThis);
         renderBox->layout();
     }
 }
@@ -158,7 +159,7 @@ bool RenderAttachment::paintWideLayoutAttachmentOnly(const PaintInfo& paintInfo,
             shadowPaintInfo.updateSubtreePaintRootForChildren(this);
             for (PaintPhase phase : { PaintPhase::BlockBackground, PaintPhase::ChildBlockBackgrounds, PaintPhase::Float, PaintPhase::Foreground, PaintPhase::Outline }) {
                 shadowPaintInfo.phase = phase;
-                wideLayoutShadowRenderer->paint(shadowPaintInfo, offset);
+                Paint::paint(*wideLayoutShadowRenderer, shadowPaintInfo, offset);
             }
         }
 

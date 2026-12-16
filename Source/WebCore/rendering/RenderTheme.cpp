@@ -22,8 +22,7 @@
 #include "config.h"
 #include "RenderTheme.h"
 
-#include "BitmapImage.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "ButtonPart.h"
 #include "CSSContrastColorResolver.h"
 #include "CSSPropertyNames.h"
@@ -54,7 +53,6 @@
 #include "HTMLProgressElement.h"
 #include "HTMLSelectElement.h"
 #include "HTMLTextAreaElement.h"
-#include "ImageAdapter.h"
 #include "ImageControlsButtonPart.h"
 #include "InnerSpinButtonPart.h"
 #include "LocalFrame.h"
@@ -62,6 +60,7 @@
 #include "MenuListButtonPart.h"
 #include "MenuListPart.h"
 #include "MeterPart.h"
+#include "NativeImage.h"
 #include "Page.h"
 #include "PaintInfo.h"
 #include "PlatformRenderTheme.h"
@@ -75,6 +74,7 @@
 #include "SearchFieldCancelButtonPart.h"
 #include "SearchFieldPart.h"
 #include "SearchFieldResultsPart.h"
+#include "Settings.h"
 #include "SliderThumbElement.h"
 #include "SliderThumbPart.h"
 #include "SliderTrackPart.h"
@@ -223,7 +223,7 @@ StyleAppearance RenderTheme::adjustAppearanceForElement(Style::ComputedStyle& st
     return appearance;
 }
 
-static bool LEGACY_NODELETE isAppearanceAllowedForAllElements(StyleAppearance appearance)
+NODELETE static bool isAppearanceAllowedForAllElements(StyleAppearance appearance)
 {
 #if ENABLE(APPLE_PAY)
     if (appearance == StyleAppearance::ApplePayButton)
@@ -243,7 +243,7 @@ static bool devolvableWidgetsSupported()
 #endif
 }
 
-static bool LEGACY_NODELETE shouldCheckLegacyStylesForNativeAppearance(const Element* element)
+NODELETE static bool shouldCheckLegacyStylesForNativeAppearance(const Element* element)
 {
 #if PLATFORM(MAC)
 #if ENABLE(FORM_CONTROL_REFRESH)
@@ -329,6 +329,14 @@ void RenderTheme::adjustStyle(Style::ComputedStyle& style, const Style::Computed
     if (!supportsBoxShadow(style))
         style.setBoxShadow(CSS::Keyword::None { });
 
+    adjustStyleForAppearance(style, appearance, element);
+
+    if (element)
+        adjustControlBorderRadius(style, *element);
+}
+
+void RenderTheme::adjustStyleForAppearance(Style::ComputedStyle& style, StyleAppearance appearance, const Element* element) const
+{
     switch (appearance) {
     case StyleAppearance::Checkbox:
         return adjustCheckboxStyle(style, element);
@@ -392,6 +400,10 @@ void RenderTheme::adjustStyle(Style::ComputedStyle& style, const Style::Computed
     default:
         break;
     }
+}
+
+void RenderTheme::adjustControlBorderRadius(Style::ComputedStyle&, const Element&) const
+{
 }
 
 StyleAppearance RenderTheme::autoAppearanceForElement(Style::ComputedStyle& style, const Element* elementPtr) const
@@ -556,7 +568,7 @@ static void updateMeterPartForRenderer(MeterPart& meterPart, const RenderMeter& 
     meterPart.setMaximum(element->max());
 }
 
-static void LEGACY_NODELETE updateProgressBarPartForRenderer(ProgressBarPart& progressBarPart, const RenderProgress& renderProgress)
+NODELETE static void updateProgressBarPartForRenderer(ProgressBarPart& progressBarPart, const RenderProgress& renderProgress)
 {
     progressBarPart.setPosition(renderProgress.position());
     progressBarPart.setAnimationStartTime(renderProgress.animationStartTime().secondsSinceEpoch());
@@ -758,7 +770,7 @@ OptionSet<ControlStyle::State> RenderTheme::extractControlStyleStatesForRenderer
     auto useDarkAppearance = [](const RenderElement& renderer) {
         if (renderer.useDarkAppearance())
             return true;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         auto options = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering);
         if (options.contains(StyleColorOptions::UseDarkAppearance))
             return true;
@@ -810,7 +822,7 @@ OptionSet<ControlStyle::State> RenderTheme::extractControlStyleStatesForRenderer
     return states;
 }
 
-static const RenderElement* LEGACY_NODELETE effectiveRendererForAppearance(const RenderObject& renderObject)
+NODELETE static const RenderElement* effectiveRendererForAppearance(const RenderObject& renderObject)
 {
     auto* renderer = dynamicDowncast<RenderElement>(renderObject);
     if (!renderer) {
@@ -850,7 +862,7 @@ ControlStyle RenderTheme::extractControlStyleForRenderer(const RenderElement& re
         style->usedZoom(),
         style->usedAccentColor(renderObject.styleColorOptions(StyleColorOptionsPurpose::Rendering)),
         style->visitedDependentColorApplyingColorFilter(),
-        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), style->deviceScaleFactor())
+        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), renderer->document().deviceScaleFactor())
     };
 }
 
@@ -872,7 +884,7 @@ bool RenderTheme::paint(const RenderBox& box, ControlPart& part, const PaintInfo
 
     float deviceScaleFactor = box.document().deviceScaleFactor();
     auto zoomedRect = snapRectToDevicePixels(rect, deviceScaleFactor);
-    auto borderShape = BorderShape::shapeForBorderRect(box.usedStyle(), LayoutRect(zoomedRect));
+    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box.usedStyle(), LayoutRect(zoomedRect));
     auto controlStyle = extractControlStyleForRenderer(box);
     auto& context = paintInfo.context();
 
@@ -1388,9 +1400,9 @@ Style::LineWidthBox RenderTheme::controlBorder(StyleAppearance appearance, const
 void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle(Style::ComputedStyle& style, const Element* element) const
 {
     auto appearance = style.usedAppearance();
-    CheckedRef fontCascade = style.fontCascade();
+    auto& fontCascade = style.fontCascade();
 
-    auto borderBox = controlBorder(appearance, fontCascade.get(), Style::effectiveBorderWidths(style).to<Style::LineWidthBox>(), style.usedZoom(), element);
+    auto borderBox = controlBorder(appearance, fontCascade, Style::effectiveBorderWidths(style).to<Style::LineWidthBox>(), style.usedZoom(), element);
 
     auto supportsVerticalWritingMode = [](StyleAppearance appearance) {
         return appearance == StyleAppearance::Button
@@ -1404,7 +1416,7 @@ void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle
         borderBox.transpose();
 
     auto zoom = style.usedZoomForLength();
-    auto deviceScaleFactor = style.deviceScaleFactor();
+    auto deviceScaleFactor = element ? element->document().deviceScaleFactor() : 1.0f;
 
     if (Style::evaluate<float>(borderBox.top(), zoom, deviceScaleFactor) != Style::evaluate<int>(Style::effectiveBorderWidths(style).top(), zoom, deviceScaleFactor)) {
         if (!borderBox.top().isZero())
@@ -1446,14 +1458,14 @@ void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle
     // The width and height here are affected by the zoom.
     // FIXME: Check is flawed, since it doesn't take min-width/max-width into account.
     auto zoomForDeterminingControlSize = Style::ZoomFactor { usedZoomForComputedStyle(style) };
-    auto controlSize = this->controlSize(appearance, fontCascade.get(), { style.width(), style.height() }, zoomForDeterminingControlSize.value);
+    auto controlSize = this->controlSize(appearance, fontCascade, { style.width(), style.height() }, zoomForDeterminingControlSize.value);
     if (controlSize.width() != style.width())
         style.setWidth(Style::PreferredSize { controlSize.width() });
     if (controlSize.height() != style.height())
         style.setHeight(Style::PreferredSize { controlSize.height() });
 
     // Min-Width / Min-Height
-    auto minimumControlSize = this->minimumControlSize(appearance, fontCascade.get(), { style.minWidth(), style.minHeight() }, { style.width(), style.height() }, zoomForDeterminingControlSize.value);
+    auto minimumControlSize = this->minimumControlSize(appearance, fontCascade, { style.minWidth(), style.minHeight() }, { style.width(), style.height() }, zoomForDeterminingControlSize.value);
 
     // FIXME: The min-width/min-heigh value should use `calc-size()` when supported to make non-specified overrides work.
 
@@ -1506,7 +1518,7 @@ void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle
     }
 
     // Font
-    if (auto controlFont = this->controlFont(appearance, fontCascade.get(), style.usedZoom())) {
+    if (auto controlFont = this->controlFont(appearance, fontCascade, style.usedZoom())) {
         // If overriding the specified font with the theme font, also override the line height with the standard line height.
         style.setLineHeight(Style::ComputedStyle::initialLineHeight());
         style.setTextAutosizingAdjustedLineHeight(Style::ComputedStyle::initialLineHeight());
@@ -1653,33 +1665,32 @@ void RenderTheme::paintSliderTicks(const RenderElement& renderer, const PaintInf
 
 void RenderTheme::paintPlatformResizer(const RenderLayerModelObject& renderer, GraphicsContext& context, const LayoutRect& resizerCornerRect)
 {
-    RefPtr<BitmapImage> resizeCornerImage;
-    FloatSize cornerResizerSize;
-    Ref document = renderer.document();
-    if (document->deviceScaleFactor() >= 2) {
-        static NeverDestroyed<BitmapImage*> resizeCornerImageHiRes(&ImageAdapter::loadPlatformResource("textAreaResizeCorner@2x").leakRef());
-        resizeCornerImage = resizeCornerImageHiRes;
-        cornerResizerSize = resizeCornerImage->size();
-        cornerResizerSize.scale(0.5f);
+    RefPtr<NativeImage> resizeCornerImage;
+    auto deviceScaleFactor = renderer.document().deviceScaleFactor();
+    if (deviceScaleFactor >= 2) {
+        static NeverDestroyed<RefPtr<NativeImage>> resizeCornerImageHiRes = NativeImage::createFromPlatformResource("textAreaResizeCorner@2x"_s);
+        resizeCornerImage = resizeCornerImageHiRes.get();
     } else {
-        static NeverDestroyed<BitmapImage*> resizeCornerImageLoRes(&ImageAdapter::loadPlatformResource("textAreaResizeCorner").leakRef());
-        resizeCornerImage = resizeCornerImageLoRes;
-        cornerResizerSize = resizeCornerImage->size();
+        static NeverDestroyed<RefPtr<NativeImage>> resizeCornerImageLoRes = NativeImage::createFromPlatformResource("textAreaResizeCorner"_s);
+        resizeCornerImage = resizeCornerImageLoRes.get();
     }
+    if (!resizeCornerImage)
+        return;
+
+    FloatSize cornerResizerSize = resizeCornerImage->size();
+    if (deviceScaleFactor >= 2)
+        cornerResizerSize.scale(0.5f);
 
     if (renderer.shouldPlaceVerticalScrollbarOnLeft()) {
         GraphicsContextStateSaver stateSaver(context);
         context.translate(resizerCornerRect.x() + cornerResizerSize.width(), resizerCornerRect.y() + resizerCornerRect.height() - cornerResizerSize.height());
         context.scale(FloatSize(-1.0, 1.0));
-        if (resizeCornerImage)
-            resizeCornerImage->draw(context, FloatRect { { }, cornerResizerSize });
+        context.drawNativeImage(*resizeCornerImage, FloatRect { FloatPoint { }, cornerResizerSize });
         return;
     }
 
-    if (!resizeCornerImage)
-        return;
-    FloatRect imageRect = snapRectToDevicePixels(LayoutRect(resizerCornerRect.maxXMaxYCorner() - cornerResizerSize, cornerResizerSize), document->deviceScaleFactor());
-    resizeCornerImage->draw(context, imageRect);
+    FloatRect imageRect = snapRectToDevicePixels(LayoutRect(resizerCornerRect.maxXMaxYCorner() - cornerResizerSize, cornerResizerSize), deviceScaleFactor);
+    context.drawNativeImage(*resizeCornerImage, imageRect);
 }
 
 void RenderTheme::paintPlatformResizerFrame(const RenderLayerModelObject&, GraphicsContext& context, const LayoutRect& resizerAbsRect)
@@ -1717,14 +1728,14 @@ void RenderTheme::adjustSwitchStyle(Style::ComputedStyle& style, const Element*)
     // FIXME: This probably has the same flaw as
     // RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle() by not taking
     // min-width/min-height into account.
-    auto controlSize = this->controlSize(StyleAppearance::Switch, protect(style.fontCascade()).get(), { style.logicalWidth(), style.logicalHeight() }, usedZoomForComputedStyle(style));
+    auto controlSize = this->controlSize(StyleAppearance::Switch, style.fontCascade(), { style.logicalWidth(), style.logicalHeight() }, usedZoomForComputedStyle(style));
     style.setLogicalWidth(Style::PreferredSize { controlSize.width() });
     style.setLogicalHeight(Style::PreferredSize { controlSize.height() });
 }
 
-Style::PaddingBox RenderTheme::popupInternalPaddingBox(const Style::ComputedStyle& style) const
+Style::PaddingBox RenderTheme::popupInternalPaddingBox(const Style::ComputedStyle& style, float deviceScaleFactor) const
 {
-    auto padding = platformPopupInternalPaddingBox(style);
+    auto padding = platformPopupInternalPaddingBox(style, deviceScaleFactor);
     auto mode = style.writingMode();
     // Platform returns padding in horizontal-tb LTR.
     Style::PaddingBox result { 0_css_px };
@@ -1740,7 +1751,7 @@ Style::PaddingBox RenderTheme::popupInternalPaddingBox(const Style::ComputedStyl
     return result;
 }
 
-Style::PaddingBox RenderTheme::platformPopupInternalPaddingBox(const Style::ComputedStyle&) const
+Style::PaddingBox RenderTheme::platformPopupInternalPaddingBox(const Style::ComputedStyle&, float) const
 {
     return Style::PaddingBox { 0_css_px };
 }

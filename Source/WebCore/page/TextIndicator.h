@@ -156,7 +156,7 @@ public:
     constexpr static float defaultHorizontalMargin { 2 };
     constexpr static float defaultVerticalMargin { 1 };
 
-    WEBCORE_EXPORT static Ref<TextIndicator> LEGACY_NODELETE create();
+    NODELETE WEBCORE_EXPORT static Ref<TextIndicator> create();
     WEBCORE_EXPORT static Ref<TextIndicator> create(const TextIndicatorData&);
     WEBCORE_EXPORT static RefPtr<TextIndicator> createWithSelectionInFrame(LocalFrame&, OptionSet<TextIndicatorOption>, TextIndicatorPresentationTransition, FloatSize margin = FloatSize(defaultHorizontalMargin, defaultVerticalMargin));
     WEBCORE_EXPORT static RefPtr<TextIndicator> createWithRange(const SimpleRange&, OptionSet<TextIndicatorOption>, TextIndicatorPresentationTransition, FloatSize margin = FloatSize(defaultHorizontalMargin, defaultVerticalMargin));
@@ -179,18 +179,18 @@ public:
     float contentImageScaleFactor() const { return m_data.contentImageScaleFactor; }
     void setContentImageScaleFactor(float contentImageScaleFactor) { m_data.contentImageScaleFactor = contentImageScaleFactor; }
 
-    NativeImage* contentImageWithHighlight() const { return m_data.contentImageWithHighlight.get(); }
-    NativeImage* contentImageWithoutSelection() const { return m_data.contentImageWithoutSelection.get(); }
+    NativeImage* contentImageWithHighlight() const LIFETIME_BOUND { return m_data.contentImageWithHighlight.get(); }
+    NativeImage* contentImageWithoutSelection() const LIFETIME_BOUND { return m_data.contentImageWithoutSelection.get(); }
     void setContentImageWithoutSelection(NativeImage* contentImageWithoutSelection) { m_data.contentImageWithoutSelection = contentImageWithoutSelection; }
 
-    NativeImage* contentImage() const { return m_data.contentImage.get(); }
+    NativeImage* contentImage() const LIFETIME_BOUND { return m_data.contentImage.get(); }
     void setContentImage(NativeImage* contentImage) { m_data.contentImage = contentImage; }
 
     TextIndicatorPresentationTransition presentationTransition() const { return m_data.presentationTransition; }
     void setPresentationTransition(TextIndicatorPresentationTransition transition) { m_data.presentationTransition = transition; }
 
-    WEBCORE_EXPORT bool LEGACY_NODELETE wantsBounce() const;
-    WEBCORE_EXPORT bool LEGACY_NODELETE wantsManualAnimation() const;
+    NODELETE WEBCORE_EXPORT bool wantsBounce() const;
+    NODELETE WEBCORE_EXPORT bool wantsManualAnimation() const;
 
     Color estimatedBackgroundColor() const { return m_data.estimatedBackgroundColor; }
     OptionSet<TextIndicatorOption> options() const { return m_data.options; }

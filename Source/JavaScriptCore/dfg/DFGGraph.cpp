@@ -66,7 +66,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 static constexpr bool dumpOSRAvailabilityData = false;
 
@@ -477,8 +477,8 @@ bool Graph::terminalsAreValid()
     return true;
 }
 
-static BasicBlock* LEGACY_NODELETE unboxLoopNode(const CPSCFG::Node& node) { return node.node(); }
-static BasicBlock* LEGACY_NODELETE unboxLoopNode(BasicBlock* block) { return block; }
+NODELETE static BasicBlock* unboxLoopNode(const CPSCFG::Node& node) { return node.node(); }
+NODELETE static BasicBlock* unboxLoopNode(BasicBlock* block) { return block; }
 
 void Graph::dumpBlockHeader(PrintStream& out, const char* prefixStr, BasicBlock* block, PhiNodeDumpMode phiNodeDumpMode, DumpContext* context)
 {
@@ -974,8 +974,7 @@ void Graph::substituteGetLocal(BasicBlock& block, unsigned startIndexInBlock, Va
 
 BlockList Graph::blocksInPreOrder()
 {
-    BlockList result;
-    result.reserveInitialCapacity(m_blocks.size());
+    BlockList result(ReserveCapacityTag { }, m_blocks.size());
     CFG cfg(*this);
     appendNodesInOrder(cfg, m_roots, GraphOrder::PreOrder, result);
 
@@ -1007,8 +1006,7 @@ BlockList Graph::blocksInPreOrder()
 
 BlockList Graph::blocksInPostOrder()
 {
-    BlockList result;
-    result.reserveInitialCapacity(m_blocks.size());
+    BlockList result(ReserveCapacityTag { }, m_blocks.size());
     CFG cfg(*this);
     appendNodesInOrder(cfg, m_roots, GraphOrder::PostOrder, result);
 
@@ -1164,7 +1162,7 @@ bool Graph::watchGlobalProperty(JSGlobalObject* globalObject, unsigned identifie
 
 FullBytecodeLiveness& Graph::livenessFor(CodeBlock* codeBlock)
 {
-    UncheckedKeyHashMap<CodeBlock*, std::unique_ptr<FullBytecodeLiveness>>::iterator iter = m_bytecodeLiveness.find(codeBlock);
+    HashMap<CodeBlock*, std::unique_ptr<FullBytecodeLiveness>>::iterator iter = m_bytecodeLiveness.find(codeBlock);
     if (iter != m_bytecodeLiveness.end())
         return *iter->value;
     
@@ -1293,7 +1291,8 @@ unsigned Graph::stackPointerOffset()
 unsigned Graph::requiredRegisterCountForExit()
 {
     unsigned count = JIT::frameRegisterCountFor(m_profiledBlock);
-    for (InlineCallFrameSet::iterator iter = m_plan.inlineCallFrames().unsafeGet()->begin(); !!iter; ++iter) {
+    RefPtr inlineCallFrames = m_plan.inlineCallFrames();
+    for (InlineCallFrameSet::iterator iter = inlineCallFrames->begin(); !!iter; ++iter) {
         InlineCallFrame* inlineCallFrame = *iter;
         CodeBlock* codeBlock = baselineCodeBlockForInlineCallFrame(inlineCallFrame);
         unsigned requiredCount = VirtualRegister(inlineCallFrame->stackOffset).toLocal() + 1 + JIT::frameRegisterCountFor(codeBlock);
@@ -1339,29 +1338,23 @@ JSValue Graph::tryGetConstantProperty(
     // loading - and then using - an invalid JSValue in the case that unbeknownst to us our code
     // is doomed.
     //
-    // One argument in favor of this code is that it should definitely work because the butterfly
-    // is always set before the structure. However, we don't currently have a fence between those
-    // stores. It's not clear if this matters, however. We only shrink the propertyStorage while
-    // holding the Structure's lock. So, for this to fail, you'd need an access on a constant
-    // object pointer such that the inline caches told us that the object had a structure that it
-    // did not *yet* have, and then later,the object transitioned to that structure that the inline
-    // caches had already seen. And then the processor reordered the stores. Seems unlikely and
-    // difficult to test. I believe that this is worth revisiting but it isn't worth losing sleep
-    // over. Filed:
+    // The butterfly is always set before the structure, and those stores are fenced while a plan
+    // may read the heap. We only shrink the propertyStorage while holding the Structure's lock.
     // https://bugs.webkit.org/show_bug.cgi?id=134641
     //
-    // For now, we just do the minimal thing: defend against the structure right now being
-    // incompatible with the getDirect we're trying to do. The easiest way to do that is to
-    // determine if the structure belongs to the proven set.
+    // What is left is to defend against the structure right now being incompatible with the
+    // getDirect we're trying to do. The easiest way to do that is to determine if the structure
+    // belongs to the proven set.
 
     JSValue result;
+    Structure* objectStructure;
     auto set = structureSet.toStructureSet();
     {
         Locker cellLock { object->cellLock() };
-        Structure* structure = object->structure();
-        if (!set.contains(structure))
+        objectStructure = object->structure();
+        if (!set.contains(objectStructure))
             return JSValue();
-        result = object->getDirectConcurrently(cellLock, structure, offset);
+        result = object->getDirectConcurrently(cellLock, objectStructure, offset);
     }
 
     if (!result)
@@ -1380,15 +1373,17 @@ JSValue Graph::tryGetConstantProperty(
     if (allAreWatchable) {
         for (unsigned i = structureSet.size(); i--;)
             watch(structureSet[i].get());
-        return result;
     }
 
     // However, if structures transitions are not watched, then object can get to the one of the structures transitively while it is changing the value.
     // But we can still optimize it if StructureSet is only one: in that case, there is no way to fulfill Structure requirement while changing the property
     // and avoiding the replacement watchpoint firing.
-    if (structureSet.size() != 1)
+    if (!allAreWatchable && structureSet.size() != 1)
         return JSValue();
 
+    // Checked again on the main thread when the plan is finalized.
+    freeze(object);
+    watchpoints().addLoadedProperty(object, objectStructure, offset, result);
     return result;
 }
 
@@ -1479,6 +1474,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         if (set->state() != IsWatched)
             return JSValue();
         
+        WTF::loadLoadFence();
         ASSERT(entry->scopeOffset() == offset);
         value = activation->variableAt(offset).get();
         if (!value)
@@ -1510,6 +1506,9 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     JSArrayBufferView* view = dynamicDowncast<JSArrayBufferView>(value);
     if (!view)
+        return nullptr;
+    // No caller folds these.
+    if (view->isResizableOrGrowableShared())
         return nullptr;
     if (!view->length())
         return nullptr;
@@ -1566,6 +1565,10 @@ ObjectPropertyConditionSet Graph::tryEnsureAbsence(JSGlobalObject* globalObject,
             return false;
         unsigned attributes;
         if (isValidOffset(structure->getConcurrently(identifier.uid(), attributes)))
+            return false;
+        // getConcurrently sees only the property table, so a structure with
+        // a non-reified static property table can still own the property.
+        if (structure->hasNonReifiedStaticProperty(identifier.uid()))
             return false;
         if (structure->hasPolyProto())
             return false;
@@ -1978,9 +1981,20 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
                     if (!inlineCallFrame)
                         return { }; // TailCall in the outermost function.
 
-                    CodeOrigin* codeOrigin = inlineCallFrame->getCallerSkippingTailCalls();
+                    InlineCallFrame::Kind callerCallKind;
+                    CodeOrigin* codeOrigin = inlineCallFrame->getCallerSkippingTailCalls(&callerCallKind);
                     if (!codeOrigin)
                         return { };
+
+                    switch (callerCallKind) {
+                    case InlineCallFrame::SetterCall:
+                    case InlineCallFrame::ProxyObjectStoreCall:
+                    case InlineCallFrame::ProxyObjectInCall:
+                    case InlineCallFrame::ArraySortComparatorCall:
+                        return { };
+                    default:
+                        break;
+                    }
 
                     CodeBlock* callerBlock = baselineCodeBlockFor(*codeOrigin);
                     if (!callerBlock->tryGetValueProfileForBytecodeIndex(codeOrigin->bytecodeIndex()))
@@ -1990,6 +2004,8 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
                 }
                 case op_call_ignore_result:
                     return { };
+                case op_restore_generator_locals:
+                    return MethodOfGettingAValueProfile::generatorLocalValueProfiles(node->origin.semantic);
                 default: {
                     if (!profiledBlock->tryGetValueProfileForBytecodeIndex(node->origin.semantic.bytecodeIndex()))
                         return { };
@@ -2104,52 +2120,125 @@ bool Graph::willCatchExceptionInMachineFrame(CodeOrigin codeOrigin, CodeOrigin& 
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-bool Graph::canDoFastSpread(Node* node, const AbstractValue& value)
+static bool isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(Graph* graph, JSGlobalObject* realm)
 {
-    // The parameter 'value' is the AbstractValue for child1 (the thing being spread).
-    ASSERT(node->op() == Spread);
+    return realm
+        && graph->isWatchingGlobalObjectWatchpoint(realm, realm->arrayPrototypeChainIsSaneWatchpointSet(), LinkerIR::Type::ArrayPrototypeChainIsSaneWatchpointSet)
+        && graph->isWatchingGlobalObjectWatchpoint(realm, realm->arrayIteratorProtocolWatchpointSet(), LinkerIR::Type::ArrayIteratorProtocolWatchpointSet)
+        && graph->isWatchingGlobalObjectWatchpoint(realm, realm->havingABadTimeWatchpointSet(), LinkerIR::Type::HavingABadTimeWatchpointSet);
+}
 
+bool Graph::isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(Node* allocation)
+{
+    ASSERT(allocation->op() == CreateRest || allocation->op() == NewArrayBuffer);
+    return DFG::isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(this, globalObjectFor(allocation->origin.semantic));
+}
+
+std::pair<Graph::ProtocolWatchResult, RegisteredStructureSet> Graph::tryWatchArrayIteratorProtocol(Node* iterable, const AbstractValue& arrayIterable, bool canSpeculate)
+{
     if (m_plan.isUnlinked())
-        return false;
+        return { ProtocolWatchResult::Unwatchable, { } };
 
-    if (node->child1().useKind() != ArrayUse) {
-        // Note: we only speculate on ArrayUse when we've set up the necessary watchpoints
-        // to prove that the iteration protocol is non-observable starting from ArrayPrototype.
-        return false;
-    }
-
-    // FIXME: We should add profiling of the incoming operand to Spread
-    // so we can speculate in such a way that we guarantee that this
-    // function would return true:
+    // FIXME: We should add profiling of the incoming operand to Spread so we can speculate in such a
+    // way that we guarantee reaching Proven rather than RequiresSemanticStructureCheck:
     // https://bugs.webkit.org/show_bug.cgi?id=171198
 
-    if (!value.m_structure.isFinite())
-        return false;
+    // A clear value means this code is unreachable but has not been pruned yet, so there is nothing
+    // to prove anything about.
+    if (arrayIterable.isClear())
+        return { ProtocolWatchResult::Unwatchable, { } };
 
-    JSGlobalObject* globalObject = globalObjectFor(node->child1()->origin.semantic);
-    ArrayPrototype* arrayPrototype = globalObject->arrayPrototype();
-    bool allGood = true;
-    value.m_structure.forEach([&] (RegisteredStructure structure) {
-        allGood &= structure->realm() == globalObject 
-            && structure->hasMonoProto()
-            && structure->storedPrototype() == arrayPrototype
-            && !structure->isDictionary()
-            && structure->getConcurrently(m_vm.propertyNames->iteratorSymbol.impl()) == invalidOffset
-            && !structure->mayInterceptIndexedAccesses();
-    });
+    if (!arrayIterable.isType(SpecArray))
+        return { ProtocolWatchResult::Unwatchable, { } };
 
-    return allGood;
+    if (!arrayIterable.m_structure.isClear() && arrayIterable.m_structure.isFinite()) {
+        bool allGood = true;
+        // FIXME: Express these per-structure conditions as an ObjectPropertyConditionSet and watch it
+        // through watchConditions() instead. Rewriting the conditions by hand for every protocol is
+        // error prone, especially if the set of conditions ever changes.
+        arrayIterable.m_structure.forEach([&](const RegisteredStructure& structure) {
+            ASSERT(structure->typeInfo().type() == ArrayType);
+            // A set spanning several realms is fine so long as every one of them is watched.
+            JSGlobalObject* realm = structure->realm();
+            allGood &= realm
+                && structure->hasMonoProto()
+                && structure->storedPrototype() == realm->arrayPrototype()
+                && !structure->isDictionary()
+                && !structure->mayInterceptIndexedAccesses()
+                && structure->getConcurrently(m_vm.propertyNames->iteratorSymbol.impl()) == invalidOffset
+                && DFG::isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(this, realm);
+        });
+
+        if (allGood)
+            return { ProtocolWatchResult::Proven, { } };
+    }
+
+    if (canSpeculate) {
+        JSGlobalObject* realm = globalObjectFor(iterable->origin.semantic);
+        if (DFG::isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(this, realm)) {
+            RegisteredStructureSet structures;
+            for (IndexingType indexingType : originalArrayShapesForSpread)
+                structures.add(registerStructure(realm->originalArrayStructureForIndexingType(indexingType)));
+            return { ProtocolWatchResult::RequiresSemanticStructureCheck, structures };
+        }
+    }
+
+    return { ProtocolWatchResult::Unwatchable, { } };
 }
 
-bool Graph::canDoFastSpreadWithStructureCheck(Node* node)
+std::pair<Graph::ProtocolWatchResult, RegisteredStructure> Graph::tryWatchSetIteratorProtocol(Node* iterable, const AbstractValue& setIterable, bool canSpeculate)
 {
-    ASSERT(node->op() == Spread);
-
     if (m_plan.isUnlinked())
-        return false;
+        return { ProtocolWatchResult::Unwatchable, { } };
 
-    return node->child1().useKind() == ArrayUse;
+    if (setIterable.isClear())
+        return { ProtocolWatchResult::Unwatchable, { } };
+
+    if (!setIterable.isType(SpecSetObject))
+        return { ProtocolWatchResult::Unwatchable, { } };
+
+    auto isWatchingAllSetIteratorProtocolWatchpoints = [&](JSGlobalObject* realm) {
+        return realm
+            && isWatchingGlobalObjectWatchpoint(realm, realm->setIteratorProtocolWatchpointSet(), LinkerIR::Type::SetIteratorProtocolWatchpointSet)
+            // FIXME: Is this necessary? Why would set iterator care about indexed getters on a prototype?
+            && isWatchingGlobalObjectWatchpoint(realm, realm->havingABadTimeWatchpointSet(), LinkerIR::Type::HavingABadTimeWatchpointSet);
+    };
+
+    if (!setIterable.m_structure.isClear() && setIterable.m_structure.isFinite()) {
+        bool allGood = true;
+        // FIXME: Express these per-structure conditions as an ObjectPropertyConditionSet and watch it
+        // through watchConditions() instead. Rewriting the conditions by hand for every protocol is
+        // error prone, especially if the set of conditions ever changes.
+        setIterable.m_structure.forEach([&](const RegisteredStructure& structure) {
+            ASSERT(structure->typeInfo().type() == JSSetType);
+            // A set spanning several realms is fine so long as every one of them is watched.
+            JSGlobalObject* realm = structure->realm();
+            // Read Set.prototype off the realm's primordial Set structure: the JSGlobalObject
+            // accessor for it resolves a LazyClassStructure, which is main-thread only.
+            Structure* originalSetStructure = realm ? realm->setStructureConcurrently() : nullptr;
+            allGood &= originalSetStructure
+                && isWatchingAllSetIteratorProtocolWatchpoints(realm)
+                && structure->hasMonoProto()
+                && structure->storedPrototype() == originalSetStructure->storedPrototype()
+                && !structure->isDictionary()
+                && structure->getConcurrently(m_vm.propertyNames->iteratorSymbol.impl()) == invalidOffset;
+        });
+
+        if (allGood)
+            return { ProtocolWatchResult::Proven, { } };
+    }
+
+    if (canSpeculate) {
+        JSGlobalObject* realm = globalObjectFor(iterable->origin.semantic);
+        if (isWatchingAllSetIteratorProtocolWatchpoints(realm)) {
+            if (Structure* originalSetStructure = realm->setStructureConcurrently())
+                return { ProtocolWatchResult::RequiresSemanticStructureCheck, registerStructure(originalSetStructure) };
+        }
+    }
+
+    return { ProtocolWatchResult::Unwatchable, { } };
 }
+
 
 bool Graph::isNeverResizableOrGrowableSharedTypedArrayIncludingDataView(const AbstractValue& value)
 {
@@ -2340,9 +2429,9 @@ void Graph::appendIonGraphPass(const String& passName)
     m_ionGraphPasses->pushObject(pass);
 }
 
-UncheckedKeyHashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugInfo& debugInfo)
+HashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugInfo& debugInfo)
 {
-    UncheckedKeyHashMap<Node*, uint32_t> nodeToLineIndex;
+    HashMap<Node*, uint32_t> nodeToLineIndex;
     for (BlockIndex blockIndex = 0; blockIndex < numBlocks(); ++blockIndex) {
         auto* block = this->block(blockIndex);
         if (!block)
@@ -2358,7 +2447,7 @@ UncheckedKeyHashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugIn
     return nodeToLineIndex;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

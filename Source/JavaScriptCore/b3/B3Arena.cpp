@@ -42,7 +42,7 @@ void* Arena::allocateSlow(size_t size, size_t alignment)
         chunk = m_scratch->takeFirstChunk();
     if (!chunk) {
         size_t chunkSize = std::max(m_chunks ? std::min(m_chunks->size * 2, maxChunkSize) : firstChunkSize, needed);
-        chunk = static_cast<Chunk*>(fastMalloc(chunkSize));
+        chunk = static_cast<Chunk*>(StorageMalloc::malloc(chunkSize));
         chunk->size = chunkSize;
     }
     chunk->next = m_chunks;

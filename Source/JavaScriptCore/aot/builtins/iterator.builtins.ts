@@ -12,10 +12,14 @@ const underlyingIterator = b.storedIn(b.resultSlot("iterated"));
 const newHelper = b.instance("IteratorHelper").fresh;
 const accumulator = b.union(b.operand("initialValue"), item, b.callbackResult("reducer"));
 const updatesState = [b.readsContents(), b.writesContents()];
+const fieldsOfNewStack = {
+  state: b.state(internalFields, b.int(0, 1)),
+  capability: b.state(internalFields, b.instance("Array").holding({ element: b.never }).fresh),
+};
 
 const promiseOfIteratorResult = b
   .instance("Promise")
-  .holding({ value: b.ordinaryObjectOf("IteratorResult"), reason: b.any }).fresh;
+  .holding({ value: b.ordinaryObjectOf("IteratorResult").fresh }).fresh;
 const rejectedPromise = b.instance("Promise").holding({ value: b.never, reason: b.instance("TypeError").unaliased }).fresh;
 
 const itemCallback = (times: b.CallbackTimes, result: b.CallbackResultUse) => [
@@ -84,26 +88,38 @@ const testingMethod = (name: string, returns: b.TableType) =>
     { predicate: itemCallback("PerElement", "Tested") },
   );
 
-// What is sent goes into the body of the generator, which does with it what its own code says. A generator nobody knows holds it like native code.
 const resumeMethod = (name: string, parameter: string, ...sent: readonly b.UseSpec[]) =>
   ({
     args: { [parameter]: b.any },
     returns: b.layoutOf("IteratorResult").fresh,
     capability: "js",
     throws: true,
-    uses: { this: updatesState, [parameter]: [b.retained, ...sent] },
+    uses: {
+      this: [
+        ...updatesState,
+        b.createdIn(b.union(b.slot("this", "element"), b.undefined), b.resultFieldHoldingOnlyWhatIsStored("value")),
+      ],
+      [parameter]: [b.retained, ...sent],
+    },
     implementation: b.compiled("GeneratorPrototype", name),
   }) satisfies b.FunctionField;
 
-// The jobs that run the body hold an async generator while a step is under way, and they do nothing else with it: whoever steps it hands it to native code no more than whoever steps a generator.
-// The promise is fulfilled with an iterator result whose value is what the generator hands out. A layout has one type for each field, so no type says that here: the rule of flow for the steps of built-in iterators does.
+const stepOfAsyncGenerator = b.resultElementField("value");
+
 const asyncResumeMethod = (parameter: string, ...sent: readonly b.UseSpec[]) =>
   [
     {
       args: { [parameter]: b.any },
       returns: promiseOfIteratorResult,
       capability: "js",
-      uses: { this: updatesState, [parameter]: [b.retained, ...sent] },
+      uses: {
+        this: [
+          ...updatesState,
+          b.createdIn(b.union(b.slot("this", "element"), b.undefined), stepOfAsyncGenerator),
+          b.createdIn(b.any, b.resultSlot("reason")),
+        ],
+        [parameter]: [b.retained, ...sent],
+      },
       implementation: b.hostCall,
     },
     {
@@ -123,14 +139,10 @@ const disposalCallback = (...args: readonly b.PlaceLike[]) => [
 ];
 
 export default b.declarations(
-  // An iterator helper steps and closes the iterator below it without operands.
-  b.namedMemberCall("next", []),
-  b.namedMemberCall("return", []),
   b.class("Iterator", {
     isNeverPristine: true,
     lockedMembers: ["prototype"],
     call: { returns: b.never, capability: "heap", throws: true, implementation: b.hostCall },
-    // Only for a class that extends it: with itself as new.target it throws.
     construct: { ...operandCodeEffects, returns: b.instance("Iterator").fresh, implementation: b.hostCall },
     static: {
       from: {
@@ -180,15 +192,12 @@ export default b.declarations(
       some: testingMethod("some", b.bool),
       every: testingMethod("every", b.bool),
       find: testingMethod("find", b.union(item, b.undefined)),
-      forEach: {
-        ...consumingMethod(
-          b.hostCall,
-          b.undefined,
-          { procedure: b.any },
-          { procedure: itemCallback("PerElement", "Ignored") },
-        ),
-        model: b.functionIn("models/Iterators", "forEach"),
-      },
+      forEach: consumingMethod(
+        b.compiled("prelude/iterator-consumers", "forEach"),
+        b.undefined,
+        { procedure: b.any },
+        { procedure: itemCallback("PerElement", "Ignored") },
+      ),
       reduce: consumingMethod(
         b.compiled("JSIteratorPrototype", "reduce"),
         accumulator,
@@ -201,10 +210,10 @@ export default b.declarations(
           initialValue: b.inspected,
         },
       ),
-      toArray: {
-        ...consumingMethod(b.hostCall, b.instance("Array").holding({ element: item }).fresh),
-        model: b.functionIn("models/Iterators", "toArray"),
-      },
+      toArray: consumingMethod(
+        b.compiled("prelude/iterator-consumers", "toArray"),
+        b.instance("Array").holding({ element: item }).fresh,
+      ),
       includes: consumingMethod(
         b.hostCall,
         b.bool,
@@ -228,7 +237,7 @@ export default b.declarations(
     instanceCppClass: b.cppClass("Generator", "AOTGenerator.h"),
     isNeverPristine: true,
     hasConstructor: false,
-    lockedObjects: ["prototype"],
+    lockedMembers: ["prototype"],
     slots: { element: b.contents("Element", internalFields) },
     types: [
       b.viewType("Generator", "element"),
@@ -239,7 +248,7 @@ export default b.declarations(
     prototypeTable: b.staticTable("runtime/GeneratorPrototype.cpp", "generatorPrototypeTable"),
     proto: {
       next: resumeMethod("next", "value"),
-      return: resumeMethod("return", "value", b.storedIn(b.resultField("value"))),
+      return: resumeMethod("return", "value", b.storedIn(b.resultFieldHoldingOnlyWhatIsStored("value"))),
       throw: resumeMethod("throw", "exception"),
     },
   }),
@@ -251,7 +260,7 @@ export default b.declarations(
     jsType: "JSAsyncGeneratorType",
     isNeverPristine: true,
     hasConstructor: false,
-    lockedObjects: ["prototype"],
+    lockedMembers: ["prototype"],
     slots: { element: b.contents("Element", internalFields) },
     types: [
       b.viewType("AsyncGenerator", "element"),
@@ -263,8 +272,13 @@ export default b.declarations(
     prototypeTable: b.staticTable("runtime/AsyncGeneratorPrototype.cpp", "asyncGeneratorPrototypeTable"),
     proto: {
       next: asyncResumeMethod("value"),
-      // The value is awaited: the constructor of a promise is read and the promise gets a reaction, and the `then` of any other object is called.
-      return: asyncResumeMethod("value", b.runs("Thenable", b.named("constructor")), ...updatesState),
+      return: asyncResumeMethod(
+        "value",
+        b.runs("Thenable", b.named("constructor")),
+        ...updatesState,
+        b.storedIn(stepOfAsyncGenerator),
+        b.createdIn(b.any, stepOfAsyncGenerator),
+      ),
       throw: asyncResumeMethod("exception", b.storedIn(b.resultSlot("reason"))),
     },
   }),
@@ -273,6 +287,7 @@ export default b.declarations(
 
   b.class("DisposableStack", {
     jsType: "DisposableStackType",
+    slots: fieldsOfNewStack,
     stateHeap: internalFields,
     types: [b.exactType("DisposableStack")],
     call: { returns: b.never, capability: "heap", throws: true, implementation: b.hostCall },
@@ -309,7 +324,7 @@ export default b.declarations(
         implementation: b.compiled("DisposableStackPrototype", "deferMethod"),
       },
       move: {
-        returns: b.instance("DisposableStack").fresh,
+        returns: b.instance("DisposableStack").holding({ capability: b.slot("this", "capability") }).fresh,
         capability: "heap",
         throws: true,
         uses: { this: updatesState },
@@ -325,6 +340,5 @@ export default b.declarations(
   }),
   b.same("DisposableStack.prototype.@@dispose", "DisposableStack.prototype.dispose"),
 
-  // `import "core-js"` replaces them without a test, from 3.45 to 3.49.
   b.replacedByPackages("Iterator.prototype.chunks", "Iterator.prototype.windows"),
 );

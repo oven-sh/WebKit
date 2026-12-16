@@ -38,7 +38,7 @@
 
 namespace WebCore {
 
-static RemoteCommandListener::CreationFunction& LEGACY_NODELETE remoteCommandListenerCreationFunction()
+NODELETE static RemoteCommandListener::CreationFunction& remoteCommandListenerCreationFunction()
 {
     static NeverDestroyed<RemoteCommandListener::CreationFunction> creationFunction;
     return creationFunction;
@@ -80,8 +80,8 @@ RemoteCommandListener::~RemoteCommandListener() = default;
 
 void RemoteCommandListener::scheduleSupportedCommandsUpdate()
 {
-    if (!m_updateCommandsTask.isPending()) {
-        m_updateCommandsTask.scheduleTask([this, protectedThis = Ref { *this }] ()  {
+    if (!m_updateCommandsTask->isPending()) {
+        m_updateCommandsTask->scheduleTask([this, protectedThis = Ref { *this }] {
             updateSupportedCommands();
         });
     }

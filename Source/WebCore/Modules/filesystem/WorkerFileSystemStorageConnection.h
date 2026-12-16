@@ -40,10 +40,10 @@ class WorkerThread;
 
 class WorkerFileSystemStorageConnection final : public FileSystemStorageConnection, public CanMakeWeakPtr<WorkerFileSystemStorageConnection, WeakPtrFactoryInitialization::Eager>  {
 public:
-    static Ref<WorkerFileSystemStorageConnection> LEGACY_NODELETE create(WorkerGlobalScope&, Ref<FileSystemStorageConnection>&&);
+    NODELETE static Ref<WorkerFileSystemStorageConnection> create(WorkerGlobalScope&, Ref<FileSystemStorageConnection>&&);
     ~WorkerFileSystemStorageConnection();
 
-    FileSystemStorageConnection* mainThreadConnection() const { return m_mainThreadConnection.get(); }
+    FileSystemStorageConnection* mainThreadConnection() const LIFETIME_BOUND { return m_mainThreadConnection.get(); }
     void connectionClosed();
     void scopeClosed();
     void registerSyncAccessHandle(FileSystemSyncAccessHandleIdentifier, FileSystemSyncAccessHandle&);

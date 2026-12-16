@@ -26,8 +26,7 @@
 #include "StyleRule.h"
 #include <wtf/CompactRefPtrTuple.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class MatchBasedOnRuleHash : unsigned {
     None,
@@ -55,7 +54,12 @@ public:
     }
 
 #if ENABLE(CSS_SELECTOR_JIT)
-    CompiledSelector& compiledSelector() const { return styleRule().compiledSelectorForListIndex(m_selectorListIndex); }
+    CompiledSelector& compiledSelector() const
+    {
+        if (!styleRule().hasCompiledSelectors()) [[unlikely]]
+            protect(styleRule())->ensureCompiledSelectors();
+        return styleRule().compiledSelectorForListIndex(m_selectorListIndex);
+    }
 #endif
     
     unsigned selectorIndex() const { return m_styleRuleWithSelectorIndex.type(); }
@@ -91,8 +95,7 @@ private:
     SelectorFilter::Hashes m_descendantSelectorIdentifierHashes;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 namespace WTF {
 

@@ -56,10 +56,10 @@ public:
     const SVGLengthValue& width() const LIFETIME_BOUND { return m_width->currentValue(); }
     const SVGLengthValue& height() const LIFETIME_BOUND { return m_height->currentValue(); }
 
-    SVGAnimatedLength& xAnimated() { return m_x; }
-    SVGAnimatedLength& yAnimated() { return m_y; }
-    SVGAnimatedLength& widthAnimated() { return m_width; }
-    SVGAnimatedLength& heightAnimated() { return m_height; }
+    SVGAnimatedLength& xAnimated() LIFETIME_BOUND { return m_x; }
+    SVGAnimatedLength& yAnimated() LIFETIME_BOUND { return m_y; }
+    SVGAnimatedLength& widthAnimated() LIFETIME_BOUND { return m_width; }
+    SVGAnimatedLength& heightAnimated() LIFETIME_BOUND { return m_height; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGUseElement, SVGGraphicsElement, SVGURIReference>;
 
@@ -74,12 +74,12 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void svgAttributeChanged(const QualifiedName&) override;
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
     Path toClipPath() override;
     bool selfHasRelativeLengths() const override;
     void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
 
-    Document* LEGACY_NODELETE externalDocument() const;
+    NODELETE Document* externalDocument() const;
     void updateExternalDocument();
 
     FloatRect getBBox(StyleUpdateStrategy = StyleUpdateStrategy::Allow) final;
@@ -87,7 +87,7 @@ private:
     RefPtr<SVGElement> findTarget(AtomString* targetID = nullptr) const;
 
     void cloneTarget(ContainerNode&, SVGElement& target) const;
-    RefPtr<SVGElement> LEGACY_NODELETE targetClone() const;
+    NODELETE RefPtr<SVGElement> targetClone() const;
 
     void expandUseElementsInShadowTree() const;
     void expandSymbolElementsInShadowTree() const;

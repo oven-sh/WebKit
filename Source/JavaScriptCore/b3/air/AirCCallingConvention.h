@@ -32,7 +32,7 @@
 #include "B3Type.h"
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class CCallValue;
 class BasicBlock;
@@ -43,7 +43,7 @@ class Code;
 
 Vector<Arg> computeCCallingConvention(Code&, CCallValue*);
 
-size_t LEGACY_NODELETE cCallResultCount(Code&, CCallValue*);
+NODELETE size_t cCallResultCount(Code&, CCallValue*);
 
 /*
  * On some platforms (well, on 32-bit platforms,) C functions can take arguments
@@ -53,11 +53,11 @@ size_t LEGACY_NODELETE cCallResultCount(Code&, CCallValue*);
  */
 
 // Return the number of Air::Args needed to marshall this Value to the C function
-size_t LEGACY_NODELETE cCallArgumentRegisterCount(Type);
+NODELETE size_t cCallArgumentRegisterCount(Type);
 // Return the width of the individual Air::Args needed to marshall this value
-Width LEGACY_NODELETE cCallArgumentRegisterWidth(Type);
+NODELETE Width cCallArgumentRegisterWidth(Type);
 
-Tmp LEGACY_NODELETE cCallResult(Code&, CCallValue*, unsigned);
+NODELETE Tmp cCallResult(Code&, CCallValue*, unsigned);
 
 Inst buildCCall(Code&, Value* origin, const Vector<Arg>&);
 
@@ -115,6 +115,7 @@ ArgumentValueList cCallArgumentValues(Procedure& procedure, B3::BasicBlock* bloc
     return computeCCallArguments(procedure, block, { b3Type<T> ... });
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace Air
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

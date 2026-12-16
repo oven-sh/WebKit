@@ -77,13 +77,7 @@
 #define _XSTRINGIFY(line) #line
 #define _STRINGIFY(line) _XSTRINGIFY(line)
 
-/* ASSERT_ENABLED and the *_DISABLED macros derived from it are defined in PlatformEnable.h. */
-
-#if ENABLE(RELEASE_LOG)
-#define RELEASE_LOG_DISABLED 0
-#else
-#define RELEASE_LOG_DISABLED !(USE(OS_LOG) || ENABLE(JOURNALD_LOG) || OS(ANDROID))
-#endif
+/* ASSERT_ENABLED, the *_DISABLED macros derived from it and RELEASE_LOG_DISABLED are defined in PlatformEnable.h. */
 
 #ifndef VERBOSE_RELEASE_LOG
 #define VERBOSE_RELEASE_LOG (ENABLE(JOURNALD_LOG) || OS(ANDROID))
@@ -212,8 +206,8 @@ WTF_EXPORT_PRIVATE void WTFLogAlwaysV(const char* format, va_list) WTF_ATTRIBUTE
 WTF_EXPORT_PRIVATE void WTFLogAlways(const char* format, ...) WTF_ATTRIBUTE_NSSTRING(1, 2);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void WTFLogAlwaysAndCrash(const char* format, ...) WTF_ATTRIBUTE_NSSTRING(1, 2);
 WTF_EXPORT_PRIVATE void WTFLogWithLevel(WTFLogChannel*, WTFLogLevel, const char* format, ...) WTF_ATTRIBUTE_NSSTRING(3, 4);
-WTF_EXPORT_PRIVATE void LEGACY_NODELETE WTFSetLogChannelLevel(WTFLogChannel*, WTFLogLevel);
-WTF_EXPORT_PRIVATE bool LEGACY_NODELETE WTFWillLogWithLevel(WTFLogChannel*, WTFLogLevel);
+NODELETE WTF_EXPORT_PRIVATE void WTFSetLogChannelLevel(WTFLogChannel*, WTFLogLevel);
+NODELETE WTF_EXPORT_PRIVATE bool WTFWillLogWithLevel(WTFLogChannel*, WTFLogLevel);
 
 #if ENABLE(JOURNALD_LOG)
 WTF_EXPORT_PRIVATE bool WTFShouldLogToJournal(void);
@@ -349,7 +343,7 @@ WTF_EXPORT_PRIVATE bool WTFIsDebuggerAttached(void);
 
 #endif // !defined(CRASH)
 
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void LEGACY_NODELETE WTFCrash(void);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void WTFCrash(void);
 
 #if OS(WINDOWS) && USE(BUN_JSC_ADDITIONS)
 // abort() puts the default action for SIGABRT back before it calls a handler, so of two threads that call it at the same moment the second ends the process
@@ -367,7 +361,7 @@ extern WTF_EXPORT_PRIVATE int wtfConjectureAssertIsEnabled;
 WTF_EXPORT_PRIVATE NEVER_INLINE NO_RETURN_DUE_TO_CRASH void WTFCrashDueToConjectureAssert(const char* file, int line, const char* function, const char* assertion);
 #endif
 
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void LEGACY_NODELETE WTFCrashWithSecurityImplication(void);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void WTFCrashWithSecurityImplication(void);
 
 #ifdef __cplusplus
 }
@@ -376,8 +370,26 @@ namespace WTF {
 class StringView;
 }
 
-WTF_EXPORT_PRIVATE WTFLogChannel* LEGACY_NODELETE WTFLogChannelByName(WTFLogChannel*[], size_t count, WTF::StringView name);
+NODELETE WTF_EXPORT_PRIVATE WTFLogChannel* WTFLogChannelByName(WTFLogChannel*[], size_t count, WTF::StringView name);
 WTF_EXPORT_PRIVATE void WTFInitializeLogChannelStatesFromString(WTFLogChannel*[], size_t count, WTF::StringView logLevel);
+
+namespace WTF {
+
+// Notes that the current thread is about to crash, so that isAnotherThreadCrashing() is true on other threads.
+WTF_EXPORT_PRIVATE void notifyCurrentThreadIsCrashing();
+// Whether a thread other than the current one is about to crash.
+WTF_EXPORT_PRIVATE bool isAnotherThreadCrashing();
+
+#if LOG_DISABLED && RELEASE_LOG_DISABLED
+// Lets Swift code name channels when all logging is compiled out.
+inline WTFLogChannel& disabledLogChannel()
+{
+    static WTFLogChannel channel { };
+    return channel;
+}
+#endif
+
+} // namespace WTF
 #endif
 
 /* BACKTRACE
@@ -579,7 +591,7 @@ template<typename T> requires (std::is_pointer_v<T>) inline T CLANG_POINTER_CONV
 // SIMD vector element, neither of which a reference can bind to.
 //
 // The overloads that hand a pointer straight back are annotated CLANG_POINTER_CONVERSION rather than
-// LEGACY_NODELETE so that the static analyzer traces an argument back to its origin through them. LEGACY_NODELETE
+// NODELETE so that the static analyzer traces an argument back to its origin through them. NODELETE
 // only tells it the call is harmless, which leaves a CF or NS pointer the call site had already made
 // safe, as in someFormatMacro("%@", string.createCFString().get()), looking like it originates from
 // the conversion call once the macro wraps it, and so reported as unretained.
@@ -587,9 +599,9 @@ template<typename T> concept LogPrintfConvertibleType = !std::is_scalar_v<std::d
     && requires (T&& argument) { safePrintfType(std::forward<T>(argument)); };
 
 template<typename T> requires (std::is_scalar_v<T>) inline T CLANG_POINTER_CONVERSION logPrintfType(T argument) { return argument; }
-template<LogPrintfConvertibleType T> inline decltype(auto) LEGACY_NODELETE logPrintfType(T&& argument) { return safePrintfType(std::forward<T>(argument)); }
+template<LogPrintfConvertibleType T> NODELETE inline decltype(auto) logPrintfType(T&& argument) { return safePrintfType(std::forward<T>(argument)); }
 template<typename T> requires (!std::is_scalar_v<std::decay_t<T>> && !LogPrintfConvertibleType<T>)
-inline T LEGACY_NODELETE logPrintfType(T argument) { return argument; }
+NODELETE inline T logPrintfType(T argument) { return argument; }
 
 } // namespace WTF
 
@@ -773,7 +785,7 @@ static constexpr bool unreachableForValue = false;
         if (LOG_CHANNEL(channel).state != logChannelStateOff) { \
             WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine); \
             commands; \
-            LOG(channel, "%s", stream.release().utf8()); \
+            LOG(channel, "%s", makeUTF8CString(stream.release())); \
         } \
     } while (0)
 #endif
@@ -971,13 +983,13 @@ inline const char* wtfLogPriorityName(int priority)
 #define ALWAYS_LOG_WITH_STREAM(commands) do { \
         WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine); \
         commands; \
-        SAFE_WTFLOGALWAYS("%s", stream.release().utf8()); \
+        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release())); \
     } while (0)
 
 #define WTF_ALWAYS_LOG(commands) do { \
         WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine); \
         stream << commands; \
-        SAFE_WTFLOGALWAYS("%s", stream.release().utf8()); \
+        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release())); \
     } while (0)
 
 /* RELEASE_ASSERT */
@@ -989,10 +1001,6 @@ inline const char* wtfLogPriorityName(int priority)
         CRASH_WITH_INFO(__VA_ARGS__); \
 } while (0)
 #define RELEASE_ASSERT_WITH_MESSAGE(assertion, ...) RELEASE_ASSERT(assertion)
-#define RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(assertion, ...) do { \
-    if (UNLIKELY_FOR_C_ASSERTIONS(!(assertion))) \
-        CRASH_WITH_UNQUALIFIED_FUNCTION_NAME_AND_INFO(__VA_ARGS__); \
-} while (0)
 #define RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(assertion) RELEASE_ASSERT(assertion)
 #define RELEASE_ASSERT_NOT_REACHED(...) CRASH_WITH_INFO(__VA_ARGS__)
 #define RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT() CRASH_UNDER_CONSTEXPR_CONTEXT();
@@ -1011,7 +1019,6 @@ inline const char* wtfLogPriorityName(int priority)
 
 #define RELEASE_ASSERT(assertion, ...) ASSERT(assertion, __VA_ARGS__)
 #define RELEASE_ASSERT_WITH_MESSAGE(assertion, ...) ASSERT_WITH_MESSAGE(assertion, __VA_ARGS__)
-#define RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(assertion, ...) ASSERT(assertion, __VA_ARGS__)
 #define RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(assertion) ASSERT_WITH_SECURITY_IMPLICATION(assertion)
 #define RELEASE_ASSERT_NOT_REACHED(...) ASSERT_NOT_REACHED(__VA_ARGS__)
 #define RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT() ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT()
@@ -1058,8 +1065,8 @@ inline const char* wtfLogPriorityName(int priority)
 
 // The combination of line, file, and function should be a unique number per call to this crash. This tricks the compiler into not coalescing calls to WTFCrashWithInfo.
 // The easiest way to fill these values per translation unit is to pass __LINE__, __FILE__, and WTF_PRETTY_FUNCTION.
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void LEGACY_NODELETE WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5, UCPURegister misc6);
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void LEGACY_NODELETE WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5, UCPURegister misc6);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2);
@@ -1157,7 +1164,7 @@ void isIntegralOrPointerType(T, Types... types)
 }
 
 #if PLATFORM(COCOA) || OS(ANDROID)
-WTF_EXPORT_PRIVATE void LEGACY_NODELETE disableForwardingVPrintfStdErrToOSLog();
+NODELETE WTF_EXPORT_PRIVATE void disableForwardingVPrintfStdErrToOSLog();
 #endif
 
 } // namespace WTF
@@ -1172,6 +1179,15 @@ inline void compilerFenceForCrash()
 #define PP_THIRD_ARG(a,b,c,...) c
 #define VA_OPT_SUPPORTED_I(...) PP_THIRD_ARG(__VA_OPT__(,),true,false,)
 #define VA_OPT_SUPPORTED VA_OPT_SUPPORTED_I(?)
+
+// Avoid fully qualified names in release builds because they bloat binary size and prevent linker de-duplication.
+// FIXME: Using __func__ on Windows makes the Swift module of WebKit produce an object file the linker rejects
+// with LNK1136 (invalid or corrupt file).
+#if ASSERT_ENABLED || OS(WINDOWS)
+#define WTF_CRASH_FUNCTION_NAME WTF_PRETTY_FUNCTION
+#else
+#define WTF_CRASH_FUNCTION_NAME __func__
+#endif
 
 // This is useful if you are going to stuff data into registers before crashing, like the
 // crashWithInfo functions below.
@@ -1200,32 +1216,16 @@ inline void compilerFenceForCrash()
 #define CRASH_WITH_INFO(...) do { \
         WTF::isIntegralOrPointerType(__VA_ARGS__); \
         compilerFenceForCrash(); \
-        WTFCrashWithInfo(__LINE__, __FILE__, WTF_PRETTY_FUNCTION, ##__VA_ARGS__); \
+        WTFCrashWithInfo(__LINE__, __FILE__, WTF_CRASH_FUNCTION_NAME, ##__VA_ARGS__); \
     } while (false)
 #else
 #define CRASH_WITH_INFO(...) do { \
         WTF::isIntegralOrPointerType(__VA_ARGS__); \
         compilerFenceForCrash(); \
-        WTFCrashWithInfo(__LINE__, __FILE__, WTF_PRETTY_FUNCTION __VA_OPT__(,) __VA_ARGS__); \
+        WTFCrashWithInfo(__LINE__, __FILE__, WTF_CRASH_FUNCTION_NAME __VA_OPT__(,) __VA_ARGS__); \
     } while (false)
 #endif
 #endif // CRASH_WITH_INFO
-
-#ifndef CRASH_WITH_UNQUALIFIED_FUNCTION_NAME_AND_INFO
-#if !VA_OPT_SUPPORTED
-#define CRASH_WITH_UNQUALIFIED_FUNCTION_NAME_AND_INFO(...) do { \
-        WTF::isIntegralOrPointerType(__VA_ARGS__); \
-        compilerFenceForCrash(); \
-        WTFCrashWithInfo(__LINE__, __FILE__, __func__, ##__VA_ARGS__); \
-    } while (false)
-#else
-#define CRASH_WITH_UNQUALIFIED_FUNCTION_NAME_AND_INFO(...) do { \
-        WTF::isIntegralOrPointerType(__VA_ARGS__); \
-        compilerFenceForCrash(); \
-        WTFCrashWithInfo(__LINE__, __FILE__, __func__ __VA_OPT__(,) __VA_ARGS__); \
-    } while (false)
-#endif
-#endif // CRASH_WITH_UNQUALIFIED_FUNCTION_NAME_AND_INFO
 
 #ifndef CRASH_WITH_SECURITY_IMPLICATION_AND_INFO
 #define CRASH_WITH_SECURITY_IMPLICATION_AND_INFO CRASH_WITH_INFO

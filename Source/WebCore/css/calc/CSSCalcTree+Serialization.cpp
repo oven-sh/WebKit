@@ -37,8 +37,7 @@
 #include <ranges>
 #include <wtf/text/StringBuilder.h>
 
-namespace WebCore {
-namespace CSSCalc {
+namespace WebCore::CSSCalc {
 
 struct SerializationState {
     enum class GroupingParenthesis {
@@ -130,7 +129,7 @@ static constexpr unsigned sortPriorityBase = __COUNTER__;
 static constexpr unsigned errorSortPriority = std::numeric_limits<unsigned>::max() - 1;
 static constexpr unsigned otherSortPriority = std::numeric_limits<unsigned>::max();
 
-static unsigned LEGACY_NODELETE sortPriority(CSSUnitType unit)
+NODELETE static unsigned sortPriority(CSSUnitType unit)
 {
     // Sort order: number, percentage, dimension (by unit, ordered ASCII case-insensitively), other.
 
@@ -244,8 +243,7 @@ struct ChildRepresentation {
 
 static Vector<ChildRepresentation, 16> generateSortedChildrenMap(const Children& children)
 {
-    Vector<ChildRepresentation, 16> sortedChildrenMap;
-    sortedChildrenMap.reserveInitialCapacity(children.size());
+    Vector<ChildRepresentation, 16> sortedChildrenMap(ReserveCapacityTag { }, children.size());
 
     for (size_t i = 0; i < children.size(); ++i)
         sortedChildrenMap.append(ChildRepresentation { .index = i, .sortPriority = sortPriority(children[i]) });
@@ -258,7 +256,7 @@ static Vector<ChildRepresentation, 16> generateSortedChildrenMap(const Children&
 // MARK: Math Function
 // https://drafts.csswg.org/css-values-4/#serialize-a-math-function
 
-static double LEGACY_NODELETE clampValue(double value, CSS::Range range)
+NODELETE static double clampValue(double value, CSS::Range range)
 {
     value = std::isnan(value) ? 0 : value;
     return std::clamp(value, range.min, range.max);
@@ -397,11 +395,37 @@ void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<P
     serializeCalculationTree(builder, fn, state);
 }
 
+// Early scopes have no keyword, so they serialize as their <random-ua-ident>.
+static void serializeEarlyRandomUAIdent(StringBuilder& builder, const RandomScopedProperty& scopedProperty, std::optional<unsigned> index)
+{
+    ASSERT(scopedProperty.early);
+    auto propertyName = WTF::switchOn(scopedProperty.property,
+        [](CSSPropertyID property) -> StringView {
+            ASSERT(property != CSSPropertyID::Invalid && property != CSSPropertyID::Custom);
+            return nameLiteral(property);
+        },
+        [](const AtomString& customPropertyName) -> StringView {
+            ASSERT(!customPropertyName.isEmpty());
+            return customPropertyName;
+        }
+    );
+    if (index)
+        serializeIdentifier(builder, makeString("ua-early-"_s, propertyName, '-', *index + 1));
+    else
+        serializeIdentifier(builder, makeString("ua-early-"_s, propertyName));
+}
+
 void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<Random>& fn, SerializationState& state)
 {
     WTF::switchOn(fn->sharing,
-        [&](const Random::SharingAuto&) {
-            // `auto` serializes as omitted.
+        [&](const Random::SharingAuto& sharingAuto) {
+            // `auto` serializes as omitted, unless it is early.
+            if (!sharingAuto.property.early)
+                return;
+            if (sharingAuto.elementScoped)
+                builder.append(nameLiteralForSerialization(CSSValueID::ElementScoped), ' ');
+            serializeEarlyRandomUAIdent(builder, sharingAuto.property, sharingAuto.index);
+            builder.append(", "_s);
         },
         [&](const Random::Key& key) {
             bool wroteSomething = false;
@@ -421,11 +445,17 @@ void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<R
             if (key.propertyScoped) {
                 separate();
                 WTF::switchOn(*key.propertyScoped,
-                    [&](const Random::Key::PropertyScoped&) {
-                        builder.append(nameLiteralForSerialization(CSSValueID::PropertyScoped));
+                    [&](const Random::Key::PropertyScoped& scoped) {
+                        if (scoped.property.early)
+                            serializeEarlyRandomUAIdent(builder, scoped.property, std::nullopt);
+                        else
+                            builder.append(nameLiteralForSerialization(CSSValueID::PropertyScoped));
                     },
-                    [&](const Random::Key::PropertyIndexScoped&) {
-                        builder.append(nameLiteralForSerialization(CSSValueID::PropertyIndexScoped));
+                    [&](const Random::Key::PropertyIndexScoped& scoped) {
+                        if (scoped.property.early)
+                            serializeEarlyRandomUAIdent(builder, scoped.property, scoped.index);
+                        else
+                            builder.append(nameLiteralForSerialization(CSSValueID::PropertyIndexScoped));
                     }
                 );
             }
@@ -811,5 +841,4 @@ void serializationForCSSAsFunctionArgument(StringBuilder& builder, const Tree& t
     serializeCalculationTree(builder, tree.root, state);
 }
 
-} // namespace CSSCalc
-} // namespace WebCore
+} // namespace WebCore::CSSCalc

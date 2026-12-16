@@ -29,6 +29,8 @@
 #import "FrameTreeChecks.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/ProcessTerminationTestUtilities.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/SiteIsolationUtilities.h"
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
@@ -141,10 +143,10 @@ static unsigned crashCount = 0;
 @end
 
 @interface PSONNavigationDelegate : NSObject <WKNavigationDelegatePrivate> {
-    @public void (^decidePolicyForNavigationAction)(WKNavigationAction *, void (^)(WKNavigationActionPolicy));
-    @public void (^didStartProvisionalNavigationHandler)();
-    @public void (^didCommitNavigationHandler)();
-    @public void (^didSameDocumentNavigationHandler)();
+    @public BlockPtr<void(WKNavigationAction *, void (^)(WKNavigationActionPolicy))> decidePolicyForNavigationAction;
+    @public BlockPtr<void()> didStartProvisionalNavigationHandler;
+    @public BlockPtr<void()> didCommitNavigationHandler;
+    @public BlockPtr<void()> didSameDocumentNavigationHandler;
 }
 @end
 
@@ -170,8 +172,8 @@ static unsigned crashCount = 0;
 
 - (void)_webView:(WKWebView *)webView navigation:(WKNavigation *)navigation didSameDocumentNavigation:(_WKSameDocumentNavigationType)navigationType
 {
-    if (didSameDocumentNavigationHandler) {
-        didSameDocumentNavigationHandler();
+    if (auto handler = didSameDocumentNavigationHandler) {
+        handler();
         return;
     }
 
@@ -191,22 +193,22 @@ static unsigned crashCount = 0;
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation
 {
     didStartProvisionalLoad = true;
-    if (didStartProvisionalNavigationHandler)
-        didStartProvisionalNavigationHandler();
+    if (auto handler = didStartProvisionalNavigationHandler)
+        handler();
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation
 {
-    if (didCommitNavigationHandler)
-        didCommitNavigationHandler();
+    if (auto handler = didCommitNavigationHandler)
+        handler();
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
     ++numberOfDecidePolicyCalls;
     seenPIDs.add([webView _webProcessIdentifier]);
-    if (decidePolicyForNavigationAction)
-        decidePolicyForNavigationAction(navigationAction, decisionHandler);
+    if (auto handler = decidePolicyForNavigationAction)
+        handler(navigationAction, decisionHandler);
     else
         decisionHandler(WKNavigationActionPolicyAllow);
     didRepondToPolicyDecisionCall = true;
@@ -1375,6 +1377,19 @@ TEST(ProcessSwap, CrossOriginButSameSiteWindowOpenNoOpener)
     // Same-site navigations without opener still share the same process.
     EXPECT_EQ(pid1, pid2);
 }
+
+#if !TARGET_OS_IPHONE
+static void enableUnloadEventForPSONTest(WKWebViewConfiguration *configuration)
+{
+    auto preferences = [configuration preferences];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"UnloadEventEnabled"]) {
+            [preferences _setEnabled:YES forFeature:feature];
+            break;
+        }
+    }
+}
+#endif
 
 static void enableSiteIsolationForPSONTest(WKWebViewConfiguration *configuration)
 {
@@ -2768,6 +2783,82 @@ TEST(ProcessSwap, ReuseSuspendedProcessOnBackEvenIfPageCacheFails)
     done = false;
 
     EXPECT_EQ(webkitPID, [webView _webProcessIdentifier]);
+}
+
+// WebProcessPool::processForNavigationInternal reuses the target back/forward item's process without
+// checking that the item is same-site with the navigation's current request. A cross-site server
+// redirect during a back/forward navigation therefore lands the redirect destination in the item's
+// process, and prepareProcessForNavigation grants that process first-party cookie access for the
+// destination's domain.
+TEST(ProcessSwap, CrossSiteServerRedirectDuringBackForwardNavigation)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+    // Going back must perform a real load rather than restore from the back/forward cache, otherwise
+    // the scheme handler never runs again and the redirect below cannot fire.
+    [[webViewConfiguration preferences] _setUsesPageCache:NO];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    failed = false;
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main1.html"]]];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    auto webkitPID = [webView _webProcessIdentifier];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/main1.html"]]];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    auto applePID = [webView _webProcessIdentifier];
+
+    EXPECT_NE(webkitPID, applePID);
+
+    // Establish the baseline: an unredirected back navigation reuses the target item's process. This
+    // is what makes the cross-site assertion below meaningful rather than vacuous.
+    [webView goBack];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_FALSE(failed);
+    EXPECT_WK_STREQ(@"pson://www.webkit.org/main1.html", [webView URL].absoluteString);
+    EXPECT_EQ(webkitPID, [webView _webProcessIdentifier]);
+
+    [webView goForward];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_FALSE(failed);
+    EXPECT_WK_STREQ(@"pson://www.apple.com/main1.html", [webView URL].absoluteString);
+
+    [handler addRedirectFromURLString:@"pson://www.webkit.org/main1.html" toURLString:@"pson://www.victim.test/main1.html"];
+
+    [webView goBack];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_FALSE(failed);
+    // Confirms the redirect actually fired; without this the process assertion below would pass for
+    // the wrong reason.
+    EXPECT_WK_STREQ(@"pson://www.victim.test/main1.html", [webView URL].absoluteString);
+
+    // victim.test is cross-site with the back/forward item's webkit.org, so it must not be loaded in
+    // the webkit.org process.
+    EXPECT_NE(webkitPID, [webView _webProcessIdentifier]);
 }
 
 static constexpr auto withSubframesTestBytes = R"PSONRESOURCE(
@@ -4377,6 +4468,7 @@ TEST(ProcessSwap, LoadUnload)
     [webViewConfiguration setProcessPool:processPool.get()];
     RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
     [handler addMappingFromURLString:@"pson://www.webkit.org/main.html" toData:loadUnloadBytes];
+    enableUnloadEventForPSONTest(webViewConfiguration.get());
     [handler addMappingFromURLString:@"pson://www.apple.com/main.html" toData:loadUnloadBytes];
     [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
 
@@ -4470,6 +4562,7 @@ TEST(ProcessSwap, UnloadEventsOnCrossSiteClientRedirect)
     [webViewConfiguration setProcessPool:processPool.get()];
     RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
     [handler addMappingFromURLString:@"pson://www.webkit.org/main.html" toData:unloadOnClientRedirectBytes];
+    enableUnloadEventForPSONTest(webViewConfiguration.get());
     [handler addMappingFromURLString:@"pson://www.apple.com/main.html" toData:"<body>apple</body>"_s];
     [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
 
@@ -9393,7 +9486,6 @@ static void checkSettingsControlledByLockdownMode(WKWebView *webView, ShouldBeEn
 
     EXPECT_EQ(runJSCheck("CSS.supports('text-justify: auto')"_s), shouldBeEnabled == ShouldBeEnabled::Yes);
     EXPECT_EQ(runJSCheck("!!navigator.contacts"_s), isShowingInitialEmptyDocument != IsShowingInitialEmptyDocument::Yes && shouldBeEnabled == ShouldBeEnabled::Yes);
-    EXPECT_EQ(runJSCheck("!!window.DeprecationReportBody"_s), shouldBeEnabled == ShouldBeEnabled::Yes);
 
     // Confirm unstable settings are always off in Lockdown Mode.
     EXPECT_EQ(runJSCheck("!!document.undoManager"_s), false);
@@ -9414,6 +9506,7 @@ static void checkSettingsControlledByLockdownMode(WKWebView *webView, ShouldBeEn
 
 static void configureLockdownWKWebViewConfiguration(WKWebViewConfiguration *config)
 {
+    TestWebKitAPI::setFeatureEnabled(config, @"EnhancedSecurityEnabledByDefault", false);
     [config.preferences _setMediaDevicesEnabled:YES];
     config.preferences._mediaCaptureRequiresSecureConnection = NO;
     [config.preferences _setNotificationsEnabled:YES];
@@ -9499,6 +9592,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChange)
     RetainPtr kvo = adoptNS([LockdownModeKVO new]);
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_FALSE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
     [webViewConfiguration.get().defaultWebpagePreferences addObserver:kvo.get() forKeyPath:@"lockdownModeEnabled" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld context:nil];
 
@@ -9583,11 +9677,11 @@ TEST(ProcessSwap, DestinationProcessTerminationDuringProcessSwap)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    navigationDelegate->decidePolicyForNavigationAction = [webkitPID](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
+    navigationDelegate->decidePolicyForNavigationAction = makeBlockPtr([webkitPID](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
         decisionHandler(WKNavigationActionPolicyAllow);
 
         kill(webkitPID, 9);
-    };
+    });
 
     // The navigation may or may not finish depending on timing.
     // Depending on when we get notified of the process termination, we may cancel the provisional load.
@@ -9622,11 +9716,11 @@ TEST(ProcessSwap, MemoryPressureDuringProcessSwap)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    navigationDelegate->decidePolicyForNavigationAction = [](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
+    navigationDelegate->decidePolicyForNavigationAction = makeBlockPtr([](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
         decisionHandler(WKNavigationActionPolicyAllow);
 
         notify_post("org.WebKit.lowMemory");
-    };
+    });
 
     // The navigation may or may not finish depending on timing.
     // Back/Forward cache processes exit on memory pressure, which may cancel the provisional load.
@@ -9768,6 +9862,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     // Captive portal mode is disabled globally and explicitly opted out via defaultWebpagePreferences.
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_FALSE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO; // Explicitly opt out via default WKWebpagePreferences.
 
@@ -9813,6 +9908,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_TRUE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO; // Explicitly opt out via default WKWebpagePreferences.
 
@@ -9857,6 +9953,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     // Captive portal mode is disabled globally and explicitly opted out for the load.
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_FALSE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
@@ -9907,6 +10004,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_TRUE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
@@ -10120,14 +10218,14 @@ TEST(ProcessSwap, ChangeViewSizeDuringNavigationActionPolicyDecision)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    navigationDelegate->decidePolicyForNavigationAction = [webView](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
+    navigationDelegate->decidePolicyForNavigationAction = makeBlockPtr([webView](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
         decisionHandler(WKNavigationActionPolicyAllow);
 
         constexpr auto estimatedDelayForWebProcessLaunch = 5_ms;
         RunLoop::mainSingleton().dispatchAfter(estimatedDelayForWebProcessLaunch, [webView] {
             [webView setFrame:CGRectMake(0, 0, 320, 568)];
         });
-    };
+    });
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/destination.html"]]];
     TestWebKitAPI::Util::run(&done);
@@ -10263,11 +10361,13 @@ TEST(WebProcessCache, ReusedCrashedCachedWebProcess)
 
     crashCount = 0;
     done = false;
-    kill([webView2 _webProcessIdentifier], 9);
+    auto webView2PID = [webView2 _webProcessIdentifier];
+    kill(webView2PID, 9);
     kill(cachedProcessPID, 9);
 
     // Intentional hang to delay processing of crash notifications.
-    sleep(1);
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(webView2PID));
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(cachedProcessPID));
 
     // View should reload due to crash.
     TestWebKitAPI::Util::run(&done);
@@ -10369,7 +10469,8 @@ TEST(WebProcessCache, ReusedCrashedBackForwardSuspendedWebProcess)
     kill(firstWebProcessPID, 9);
 
     // Intentional hang to delay processing of crash notifications.
-    sleep(1);
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(secondWebProcessPID));
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(firstWebProcessPID));
 
     // View should reload due to crash.
     TestWebKitAPI::Util::run(&done);

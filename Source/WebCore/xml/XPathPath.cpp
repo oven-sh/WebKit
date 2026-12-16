@@ -28,10 +28,13 @@
 #include "config.h"
 #include "XPathPath.h"
 
+#include "Attr.h"
 #include "Document.h"
 #include "NodeInlines.h"
 #include "XPathPredicate.h"
 #include "XPathStep.h"
+#include "XPathUtil.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore::XPath {
@@ -57,7 +60,7 @@ Value Filter::evaluate() const
     nodes.sort();
 
     EvaluationContext& evaluationContext = Expression::evaluationContext();
-    for (auto& predicate : m_predicates) {
+    for (auto& predicate : borrow(m_predicates)) {
         NodeSet newNodes;
         evaluationContext.size = nodes.size();
         evaluationContext.position = 0;
@@ -85,17 +88,16 @@ Value LocationPath::evaluate() const
 {
     EvaluationContext& evaluationContext = Expression::evaluationContext();
     EvaluationContext backupContext = evaluationContext;
-    // http://www.w3.org/TR/xpath/
-    // Section 2, Location Paths:
-    // "/ selects the document root (which is always the parent of the document element)"
+    // https://www.w3.org/TR/xpath-10/#location-paths
     // "A / by itself selects the root node of the document containing the context node."
-    // In the case of a tree that is detached from the document, we violate
-    // the spec and treat / as the root node of the detached tree.
-    // This is for compatibility with Firefox, and also seems like a more
-    // logical treatment of where you would expect the "root" to be.
+    // For a node in a detached or shadow tree, / selects the root of that tree instead, like Firefox.
+    // An attribute is in its owner element's tree, so without an owner element there is no root to select.
     RefPtr context = evaluationContext.node;
-    if (m_isAbsolute && !context->isDocumentNode())
-        context = &context->rootNode();
+    if (m_isAbsolute) {
+        if (RefPtr attr = dynamicDowncast<Attr>(*context); attr && !attr->ownerElement())
+            return Value(NodeSet { });
+        context = &treeRoot(*context);
+    }
 
     NodeSet nodes;
     nodes.append(context.releaseNonNull());
@@ -109,7 +111,7 @@ void LocationPath::evaluate(NodeSet& nodes) const
 {
     bool resultIsSorted = nodes.isSorted();
 
-    for (auto& step : m_steps) {
+    for (auto& step : borrow(m_steps)) {
         NodeSet newNodes;
         HashSet<Ref<Node>> newNodesSet;
 
@@ -147,7 +149,7 @@ void LocationPath::appendStep(std::unique_ptr<Step> step)
     unsigned stepCount = m_steps.size();
     if (stepCount) {
         bool dropSecondStep;
-        optimizeStepPair(*m_steps[stepCount - 1], *step, dropSecondStep);
+        optimizeStepPair(*borrow(m_steps)[stepCount - 1], *step, dropSecondStep);
         if (dropSecondStep)
             return;
     }
@@ -159,9 +161,9 @@ void LocationPath::prependStep(std::unique_ptr<Step> step)
 {
     if (m_steps.size()) {
         bool dropSecondStep;
-        optimizeStepPair(*step, *m_steps[0], dropSecondStep);
+        optimizeStepPair(*step, *borrow(m_steps)[0], dropSecondStep);
         if (dropSecondStep) {
-            m_steps[0] = WTF::move(step);
+            borrow(m_steps)[0] = WTF::move(step);
             return;
         }
     }

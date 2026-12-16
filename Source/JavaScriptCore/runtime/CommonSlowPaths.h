@@ -75,7 +75,7 @@ inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseVa
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
-            if (baseValue.asCell()->structureID() == enumerator->cachedStructureID()) {
+            if (baseValue.asCell()->structureID() == enumerator->cachedStructureIDForNamesAndOffsets()) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());
                 RELEASE_AND_RETURN(scope, baseValue.getObject()->getDirect(index < enumerator->cachedInlineCapacity() ? index : index - enumerator->cachedInlineCapacity() + firstOutOfLineOffset));
@@ -168,6 +168,12 @@ static ALWAYS_INLINE bool canPutDirectFast(VM& vm, Structure* structure, Propert
     structure->get(vm, propertyName, currentAttributes);
     if (currentAttributes & PropertyAttribute::DontDelete)
         return false;
+#if USE(BUN_JSC_ADDITIONS)
+    // Bun: a definition hands its value to the setter of a custom value (validateAndApplyPropertyDescriptor()), and
+    // putDirect() puts the value in the custom value's place. A class field on a returned object is such a definition.
+    if (currentAttributes & PropertyAttribute::CustomValue)
+        return false;
+#endif
 
     if (!isJSFunction) {
         if (structure->hasNonReifiedStaticProperties())
@@ -200,15 +206,13 @@ static ALWAYS_INLINE void putDirectWithReify(VM& vm, JSGlobalObject* globalObjec
     if (result)
         *result = structure;
 
-    if (canPutDirectFast(vm, structure, propertyName, isJSFunction)) [[likely]] {
-        bool success = baseObject->putDirect(vm, propertyName, value, 0, slot);
-        ASSERT_UNUSED(success, success);
-    } else {
-        slot.disableCaching();
-        scope.release();
-        PropertyDescriptor descriptor(value, 0);
-        baseObject->methodTable()->defineOwnProperty(baseObject, globalObject, propertyName, descriptor, slot.isStrictMode());
-    }
+    if (canPutDirectFast(vm, structure, propertyName, isJSFunction && baseObject->type() != CompiledClosureType) && baseObject->putDirect(vm, propertyName, value, 0, slot)) [[likely]]
+        return;
+
+    slot.disableCaching();
+    scope.release();
+    PropertyDescriptor descriptor(value, 0);
+    baseObject->methodTable()->defineOwnProperty(baseObject, globalObject, propertyName, descriptor, slot.isStrictMode());
 }
 
 static ALWAYS_INLINE void putDirectAccessorWithReify(VM& vm, JSGlobalObject* globalObject, JSObject* baseObject, PropertyName propertyName, GetterSetter* accessor, unsigned attribute)
@@ -245,6 +249,11 @@ inline JSArray* allocateNewArrayBuffer(VM& vm, Structure* structure, JSCellButte
         ASSERT(hasSlowPutArrayStorage(structure->indexingMode()));
         ASSERT(globalObject->isHavingABadTime());
 
+        // DFG StoreBarrierInsertionPhase requires that a node does not run any GC safepoints
+        // after the node result is allocated (so that GC cannot yet see the result). So
+        // skip GC across switchToSlowPutArrayStorage allocations. The ForAWhile means the
+        // scope exit will not run the GC even if it was deferred during the scope.
+        DeferGCForAWhile deferGC(vm);
         result->switchToSlowPutArrayStorage(vm);
         ASSERT(result->butterfly() != immutableButterfly->toButterfly());
         ASSERT(!result->butterfly()->arrayStorage()->m_sparseMap.get());
@@ -326,7 +335,6 @@ JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_static_error);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_instanceof_custom_from_instanceof);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_static_error_from_instanceof);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_promise);
-JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_generator);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_async_function_generator);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_array_with_spread);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_array_with_species);

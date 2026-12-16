@@ -182,7 +182,7 @@ static EncodedJSValue arrayBufferSlice(JSGlobalObject* globalObject, JSValue arr
 
     // 5. Let len be O.[[ArrayBufferByteLength]].
     // https://tc39.es/proposal-resizablearraybuffer/#sec-sharedarraybuffer.prototype.slice
-    size_t byteLength = thisObject->impl()->byteLength();
+    size_t byteLength = thisObject->impl()->byteLength(std::memory_order_seq_cst);
 
     size_t firstIndex = 0;
     double relativeStart = startValue.toIntegerOrInfinity(globalObject);
@@ -271,7 +271,7 @@ static EncodedJSValue arrayBufferByteLength(JSGlobalObject* globalObject, JSValu
     if (mode == ArrayBufferSharingMode::Default && thisObject->impl()->isDetached())
         return JSValue::encode(jsNumber(0));
 
-    return JSValue::encode(jsNumber(thisObject->impl()->byteLength()));
+    return JSValue::encode(jsNumber(thisObject->impl()->byteLength(std::memory_order_seq_cst)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncSlice, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -349,12 +349,11 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
 
     if (!isResizable && newByteLength == arrayBuffer->impl()->byteLength()) {
         // We should just transfer!
-        ArrayBufferContents contents;
-        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]] {
+        auto newBuffer = ArrayBuffer::tryCreateByTransfer(vm, *arrayBuffer->impl());
+        if (!newBuffer) [[unlikely]] {
             throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
             return nullptr;
         }
-        auto newBuffer = ArrayBuffer::create(WTF::move(contents));
         return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(newBuffer));
     }
 
@@ -364,12 +363,11 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
             return nullptr;
         }
 
-        ArrayBufferContents contents;
-        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]] {
+        auto newBuffer = ArrayBuffer::tryCreateByTransfer(vm, *arrayBuffer->impl());
+        if (!newBuffer) [[unlikely]] {
             throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
             return nullptr;
         }
-        auto newBuffer = ArrayBuffer::create(WTF::move(contents));
         if (!newBuffer->resize(vm, newByteLength)) {
             throwVMRangeError(globalObject, scope, makeString("ArrayBuffer resize failed with new byte length "_s, newByteLength));
             return nullptr;

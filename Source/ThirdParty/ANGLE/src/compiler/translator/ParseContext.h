@@ -279,7 +279,7 @@ class TParseContext : angle::NonCopyable
     void checkClipCullDistanceWholeArrayUse(const TSourceLoc &location,
                                             TIntermTyped *node,
                                             const char *message);
-    void functionCallClipCullDistanceCheck(const TFunction *fnCandidate, TIntermAggregate *fnCall);
+    void functionCallClipCullDistanceCheck(const TIntermSequence &arguments);
     void functionCallFragDataCheck(const TFunction *fnCandidate, TIntermAggregate *fnCall);
     void checkInvariantVariableQualifier(bool invariant,
                                          const TQualifier qualifier,
@@ -599,6 +599,16 @@ class TParseContext : angle::NonCopyable
     {
         return mCullDistanceInfo.size > 0 ? mCullDistanceInfo.size : mCullDistanceInfo.maxIndex + 1;
     }
+    uint32_t getInputClipDistanceArraySize() const
+    {
+        return mInputClipDistanceInfo.size > 0 ? mInputClipDistanceInfo.size
+                                               : mInputClipDistanceInfo.maxIndex + 1;
+    }
+    uint32_t getInputCullDistanceArraySize() const
+    {
+        return mInputCullDistanceInfo.size > 0 ? mInputCullDistanceInfo.size
+                                               : mInputCullDistanceInfo.maxIndex + 1;
+    }
     bool isClipDistanceRedeclared() const { return mClipDistanceInfo.size > 0; }
     bool isCullDistanceRedeclared() const { return mCullDistanceInfo.size > 0; }
     bool isClipDistanceUsed() const
@@ -684,7 +694,7 @@ class TParseContext : angle::NonCopyable
                          const TType *type,
                          GeomTessArray sized,
                          TVariable **variable);
-    void addAndCheckOutputVaryings(const TVariable &variable, const TSourceLoc &line);
+    void addAndCheckVaryings(const TVariable &variable, const TSourceLoc &line);
 
     void checkNestingLevel(const TSourceLoc &line);
     bool checkCase(const TSourceLoc &line, int64_t caseValue, const char *caseOrDefault);
@@ -834,6 +844,9 @@ class TParseContext : angle::NonCopyable
     bool checkVariableSize(const TSourceLoc &line,
                            const ImmutableString &identifier,
                            const TType *type);
+    bool checkVariableFieldCount(const TSourceLoc &line,
+                                 const ImmutableString &identifier,
+                                 const TType *type);
     void checkVaryingLocations(const TSourceLoc &line, const TVariable *variable);
     void checkFragmentOutputLocations(const TSourceLoc &line, const TVariable *variable);
     void checkVariableLocations(const TSourceLoc &line, const TVariable *variable);
@@ -957,6 +970,10 @@ class TParseContext : angle::NonCopyable
     // and gl_CullDistance can be validated and sized at the end of compilation.
     ClipCullDistanceInfo mClipDistanceInfo;
     ClipCullDistanceInfo mCullDistanceInfo;
+    // The gl_ClipDistance and gl_CullDistance members of gl_in in tessellation and geometry
+    // shaders, which are sized independently of the shader's outputs.
+    ClipCullDistanceInfo mInputClipDistanceInfo;
+    ClipCullDistanceInfo mInputCullDistanceInfo;
 
     // Keep track of local group size declared in layout. It should be declared only once.
     bool mComputeShaderLocalSizeDeclared;
@@ -970,8 +987,8 @@ class TParseContext : angle::NonCopyable
     // Current count of declared uniform blocks.
     unsigned int mNumUniformBlocks;
 
-    // Current count of declared output varying components.
-    unsigned int mNumOutputVaryingComponents;
+    // Current count of declared varying components (vertex outputs or fragment inputs).
+    unsigned int mNumVaryingComponents;
 
     // Keeps track of whether any of the built-ins that can be redeclared (see
     // IsRedeclarableBuiltIn()) has been marked as invariant/precise before the possible
@@ -997,6 +1014,11 @@ class TParseContext : angle::NonCopyable
     angle::base::CheckedNumeric<size_t> mTotalPrivateVariablesSize;
     // Tracks if a type has been validated as safe in checkVariableSize.
     TMap<TType, size_t> mValidatedVariableTypeSizes;
+    // Keeps track of the total number of declared variables and expanded struct/interface-block
+    // fields in the shader.
+    angle::base::CheckedNumeric<size_t> mTotalVariableFields;
+    // Caches the recursively expanded field count of each struct or interface block collection.
+    TMap<const TFieldListCollection *, size_t> mValidatedFieldCollectionCounts;
 
     // Track state related to control flow, used for various validation:
     //

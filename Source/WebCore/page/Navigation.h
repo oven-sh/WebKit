@@ -57,7 +57,7 @@ class NavigationDestination;
 class NavigationAPIMethodTracker : public RefCounted<NavigationAPIMethodTracker> {
     WTF_MAKE_TZONE_ALLOCATED(NavigationAPIMethodTracker);
 public:
-    static Ref<NavigationAPIMethodTracker> LEGACY_NODELETE create(JSC::JSGlobalObject&, Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished, JSC::JSValue&& info, RefPtr<SerializedScriptValue>&& serializedState);
+    NODELETE static Ref<NavigationAPIMethodTracker> create(JSC::JSGlobalObject&, Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished, JSC::JSValue&& info, RefPtr<SerializedScriptValue>&& serializedState);
     ~NavigationAPIMethodTracker();
 
     bool operator==(const NavigationAPIMethodTracker& other) const
@@ -66,15 +66,15 @@ public:
         return m_identifier == other.m_identifier;
     }
 
-    const String& key() const { return m_key; }
+    const String& key() const LIFETIME_BOUND { return m_key; }
     void setKey(const String& key) { m_key = key; }
-    JSValueInWrappedObject& info() { return m_info; }
-    SerializedScriptValue* serializedState() const { return m_serializedState.get(); }
+    JSValueInWrappedObject& info() LIFETIME_BOUND { return m_info; }
+    SerializedScriptValue* serializedState() const LIFETIME_BOUND { return m_serializedState.get(); }
     void setSerializedState(RefPtr<SerializedScriptValue>&& serializedState) { m_serializedState = WTF::move(serializedState); }
-    DeferredPromise& committedPromise() { return m_committedPromise; }
-    const DeferredPromise& committedPromise() const { return m_committedPromise; }
-    DeferredPromise& finishedPromise() { return m_finishedPromise; }
-    const DeferredPromise& finishedPromise() const { return m_finishedPromise; }
+    DeferredPromise& committedPromise() LIFETIME_BOUND { return m_committedPromise; }
+    const DeferredPromise& committedPromise() const LIFETIME_BOUND { return m_committedPromise; }
+    DeferredPromise& finishedPromise() LIFETIME_BOUND { return m_finishedPromise; }
+    const DeferredPromise& finishedPromise() const LIFETIME_BOUND { return m_finishedPromise; }
 
     bool hasCommitted() const { return !!m_committedToEntry; }
     bool isSettled() const { return m_state == State::Settled; }
@@ -139,8 +139,8 @@ public:
 
     const Vector<Ref<NavigationHistoryEntry>>& entries() const LIFETIME_BOUND;
     NavigationHistoryEntry* currentEntry() const;
-    NavigationTransition* transition() { return m_transition.get(); };
-    NavigationActivation* activation() { return m_activation.get(); };
+    NavigationTransition* transition() LIFETIME_BOUND { return m_transition.get(); };
+    NavigationActivation* activation() LIFETIME_BOUND { return m_activation.get(); };
 
     bool canGoBack() const;
     bool canGoForward() const;
@@ -250,7 +250,7 @@ public:
     // Testing support
     RateLimiter& rateLimiterForTesting() LIFETIME_BOUND { return m_rateLimiter; }
 
-    NavigateEvent* ongoingNavigateEvent() { return m_ongoingNavigateEvent.get(); } // This may get called on a GC thread.
+    NavigateEvent* ongoingNavigateEvent() LIFETIME_BOUND { return m_ongoingNavigateEvent.get(); } // This may get called on a GC thread.
     bool hasInterceptedOngoingNavigateEvent() const { return m_ongoingNavigateEvent && m_ongoingNavigateEvent->wasIntercepted(); }
 
     void updateNavigationEntry(Ref<HistoryItem>&&, ShouldCopyStateObjectFromCurrentEntry);
@@ -299,7 +299,7 @@ private:
         void addUpcomingTraverse(const String& key, Ref<NavigationAPIMethodTracker>&&) WTF_EXCLUDES_LOCK(m_lock);
         NavigationAPIMethodTracker* upcomingTraverse(const String& key) const WTF_EXCLUDES_LOCK(m_lock);
         Vector<Ref<NavigationAPIMethodTracker>> upcomingTraverseTrackers() const WTF_EXCLUDES_LOCK(m_lock);
-        NavigationAPIMethodTracker* LEGACY_NODELETE ongoing() const WTF_EXCLUDES_LOCK(m_lock);
+        NODELETE NavigationAPIMethodTracker* ongoing() const WTF_EXCLUDES_LOCK(m_lock);
 
         RefPtr<NavigationAPIMethodTracker> takeUpcomingNonTraverseIfEquals(NavigationAPIMethodTracker&) WTF_EXCLUDES_LOCK(m_lock);
 
@@ -310,7 +310,7 @@ private:
         // https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigation-api-method-tracker-clean-up
         void unregister(NavigationAPIMethodTracker&) WTF_EXCLUDES_LOCK(m_lock);
 
-        bool LEGACY_NODELETE isEmpty() const WTF_EXCLUDES_LOCK(m_lock);
+        NODELETE bool isEmpty() const WTF_EXCLUDES_LOCK(m_lock);
         void visitInGCThread(JSC::AbstractSlotVisitor&) const WTF_EXCLUDES_LOCK(m_lock);
 
     private:
@@ -330,6 +330,7 @@ private:
     bool m_suppressNormalScrollRestorationDuringOngoingNavigation { false };
     MethodTrackerRegistry m_methodTrackers;
     WeakHashSet<AbortHandler> m_abortHandlers;
+    bool m_isAbortingSupersededNavigation { false };
     RateLimiter m_rateLimiter;
 };
 

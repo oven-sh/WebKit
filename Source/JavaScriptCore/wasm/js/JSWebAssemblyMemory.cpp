@@ -28,7 +28,9 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "AOTRemovableFeature.h"
 #include "ArrayBuffer.h"
+#include "DeferTermination.h"
 #include "JSArrayBuffer.h"
 #include "JSCInlines.h"
 #include "JSWebAssemblyHelpers.h"
@@ -49,8 +51,11 @@ JSWebAssemblyMemory* JSWebAssemblyMemory::create(VM& vm, Structure* structure)
     
 void JSWebAssemblyMemory::adopt(Ref<Wasm::Memory>&& memory)
 {
+    ASSERT(!m_adoptedMemory);
     m_memory.swap(memory);
     ASSERT(m_memory->refCount() == 1);
+    vm().mutatorFence();
+    m_adoptedMemory = m_memory.ptr();
 }
 
 Structure* JSWebAssemblyMemory::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
@@ -64,11 +69,21 @@ JSWebAssemblyMemory::JSWebAssemblyMemory(VM& vm, Structure* structure)
 {
 }
 
+// A wrapper reports only the bytes that nothing has reported yet.
+JSArrayBuffer* JSWebAssemblyMemory::createBufferWrapper(VM& vm, JSGlobalObject* globalObject)
+{
+    size_t size = m_buffer->byteLength();
+    size_t bytesAlreadyReported = std::min(m_reportedBytes, size);
+    m_reportedBytes = size;
+    return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get(), bytesAlreadyReported);
+}
+
 void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, bool shouldBeFixedLength)
 {
     ASSERT(!m_buffer);
     ASSERT(!m_bufferWrapper);
     VM& vm = globalObject->vm();
+    DeferTerminationForAWhile deferTermination(vm);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
     if (m_memory->sharingMode() == MemorySharingMode::Shared && m_memory->shared())
@@ -80,7 +95,7 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
         ASSERT(data);
         if (shouldBeFixedLength) {
             auto destructor = createSharedTask<void(void*)>([protectedHandle = WTF::move(protectedHandle)] (void*) { });
-            m_buffer = ArrayBuffer::createFromBytes({ static_cast<const uint8_t*>(data), size }, WTF::move(destructor));
+            m_buffer = ArrayBuffer::createFromBytesInPlace({ static_cast<const uint8_t*>(data), size }, WTF::move(destructor));
         } else {
             // The buffer must not advertise a length this platform could never grow the memory to, so the
             // ceiling is what can be allocated rather than what the address type may declare.
@@ -95,7 +110,7 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
     }
     m_buffer->makeWasmMemory();
 
-    auto* arrayBuffer = JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get());
+    auto* arrayBuffer = createBufferWrapper(vm, globalObject);
     if (m_buffer->isResizableNonShared())
         arrayBuffer->setAssociatedWasmMemoryWrapper(vm, this);
     if (m_memory->sharingMode() == MemorySharingMode::Shared) {
@@ -127,7 +142,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
     if (Options::useWasmMemoryToBufferAPIs()) {
         if (auto* wrapper = m_bufferWrapper.get()) {
             // If SharedArrayBuffer's underlying memory is grown by another thread, we must refresh.
-            if (wrapper->impl()->byteLength() != memory().size())
+            if (wrapper->impl()->byteLength() != memory().size() && wrapper->impl()->isFixedLength())
                 disassociateArrayBuffer(vm);
         }
 
@@ -159,13 +174,13 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
         size_t size = m_memory->size();
         ASSERT(memory);
         auto destructor = createSharedTask<void(void*)>([protectedHandle = WTF::move(protectedHandle)] (void*) { });
-        m_buffer = ArrayBuffer::createFromBytes({ static_cast<const uint8_t*>(memory), size }, WTF::move(destructor));
+        m_buffer = ArrayBuffer::createFromBytesInPlace({ static_cast<const uint8_t*>(memory), size }, WTF::move(destructor));
         m_buffer->makeWasmMemory();
         if (m_memory->sharingMode() == MemorySharingMode::Shared)
             m_buffer->makeShared();
     }
 
-    auto* arrayBuffer = JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get());
+    auto* arrayBuffer = createBufferWrapper(vm, globalObject);
     if (m_memory->sharingMode() == MemorySharingMode::Shared) {
         objectConstructorFreeze(globalObject, arrayBuffer);
         RETURN_IF_EXCEPTION(throwScope, { });
@@ -203,6 +218,11 @@ JSArrayBuffer* JSWebAssemblyMemory::toResizableBuffer(JSGlobalObject* globalObje
     ASSERT(Options::useWasmMemoryToBufferAPIs());
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (!m_memory->maximum()) [[unlikely]] {
+        throwTypeError(globalObject, throwScope, "WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum"_s);
+        return { };
+    }
 
     if (!m_buffer) {
         associateArrayBuffer(globalObject, false);
@@ -285,7 +305,7 @@ void JSWebAssemblyMemory::growSuccessCallback(VM& vm, PageCount oldPageCount, Pa
             if (m_buffer->isFixedLength())
                 disassociateArrayBuffer(vm);
             else if (!m_buffer->isShared())
-                m_buffer->refreshAfterWasmMemoryGrow(m_memory.ptr());
+                m_buffer->refreshAfterWasmMemoryGrow();
         } else {
             // historical behavior before the SAB feature:
             // clear out the old array buffer because it might now be pointing to stale memory.
@@ -296,6 +316,7 @@ void JSWebAssemblyMemory::growSuccessCallback(VM& vm, PageCount oldPageCount, Pa
         }
     }
 
+    m_reportedBytes += newPageCount.bytes() - oldPageCount.bytes();
     vm.heap.reportExtraMemoryAllocated(this, newPageCount.bytes() - oldPageCount.bytes());
 }
 
@@ -306,8 +327,9 @@ void JSWebAssemblyMemory::finishCreation(VM& vm)
     vm.heap.reportExtraMemoryAllocated(this, memory().size());
 }
 
-void JSWebAssemblyMemory::destroy(JSCell* cell)
+NEVER_INLINE void JSWebAssemblyMemory::destroy(JSCell* cell)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, &JSWebAssemblyMemory::destroy);
     auto memory = static_cast<JSWebAssemblyMemory*>(cell);
     memory->JSWebAssemblyMemory::~JSWebAssemblyMemory();
 }
@@ -315,12 +337,14 @@ void JSWebAssemblyMemory::destroy(JSCell* cell)
 template<typename Visitor>
 void JSWebAssemblyMemory::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, static_cast<void (*)(JSCell*, Visitor&)>(&JSWebAssemblyMemory::visitChildren));
     auto* thisObject = uncheckedDowncast<JSWebAssemblyMemory>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
 
     Base::visitChildren(thisObject, visitor);
     visitor.append(thisObject->m_bufferWrapper);
-    visitor.reportExtraMemoryVisited(thisObject->memory().size());
+    if (auto* memory = thisObject->m_adoptedMemory)
+        visitor.reportExtraMemoryVisited(memory->size());
 }
 
 DEFINE_VISIT_CHILDREN(JSWebAssemblyMemory);

@@ -123,19 +123,19 @@ public:
     //
     // Note: This method exists only to support backwards compatibility
     //       with older versions of WebKit.
-    void LEGACY_NODELETE grantLoadLocalResources();
+    NODELETE void grantLoadLocalResources();
 
     // Explicitly grant the ability to access very other SecurityOrigin.
     //
     // WARNING: This is an extremely powerful ability. Use with caution!
-    WEBCORE_EXPORT void LEGACY_NODELETE grantUniversalAccess();
+    NODELETE WEBCORE_EXPORT void grantUniversalAccess();
     bool hasUniversalAccess() const { return m_universalAccess; }
 
-    void LEGACY_NODELETE grantStorageAccessFromFileURLsQuirk();
+    NODELETE void grantStorageAccessFromFileURLsQuirk();
     bool needsStorageAccessFromFileURLsQuirk() const { return m_needsStorageAccessFromFileURLsQuirk; }
 
     WEBCORE_EXPORT String domainForCachePartition() const;
-    Policy LEGACY_NODELETE canShowNotifications() const;
+    NODELETE Policy canShowNotifications() const;
 
     // The local SecurityOrigin is the most privileged SecurityOrigin.
     // The local SecurityOrigin can script any document, navigate to local
@@ -153,7 +153,7 @@ public:
     // Marks a file:// origin as being in a domain defined by its path.
     // FIXME 81578: The naming of this is confusing. Files with restricted access to other local files
     // still can have other privileges that can be remembered, thereby not making them unique.
-    void LEGACY_NODELETE setEnforcesFilePathSeparation();
+    NODELETE void setEnforcesFilePathSeparation();
     bool enforcesFilePathSeparation() const { return m_enforcesFilePathSeparation; }
 
     // Convert this SecurityOrigin into a string. The string
@@ -212,14 +212,14 @@ private:
     friend struct IPC::ArgumentCoder<SecurityOrigin>;
     WEBCORE_EXPORT SecurityOrigin();
     explicit SecurityOrigin(const URL&);
-    explicit SecurityOrigin(const SecurityOrigin*);
+    explicit SecurityOrigin(const SecurityOrigin* WTF_NONNULL other);
     explicit SecurityOrigin(SecurityOriginData&&);
     void initializeShared(const URL&);
 
-    bool LEGACY_NODELETE hasLocalUnseparatedPath(const SecurityOrigin&) const;
+    NODELETE bool hasLocalUnseparatedPath(const SecurityOrigin&) const;
 
     enum class ShouldAllowFromThirdParty : uint8_t { AlwaysAllowFromThirdParty, MaybeAllowFromThirdParty };
-    WEBCORE_EXPORT bool canAccessStorage(const SecurityOrigin*, ShouldAllowFromThirdParty = ShouldAllowFromThirdParty::MaybeAllowFromThirdParty) const;
+    WEBCORE_EXPORT bool canAccessStorage(const SecurityOrigin* WTF_NULLABLE, ShouldAllowFromThirdParty = ShouldAllowFromThirdParty::MaybeAllowFromThirdParty) const;
 
     SecurityOriginData m_data;
     String m_domain;
@@ -231,14 +231,14 @@ private:
     bool m_needsStorageAccessFromFileURLsQuirk { false };
     mutable std::optional<bool> m_isPotentiallyTrustworthy;
     bool m_isLocal { false };
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refSecurityOrigin, derefSecurityOrigin);
 
 WEBCORE_EXPORT bool shouldTreatAsPotentiallyTrustworthy(const URL&);
 WEBCORE_EXPORT bool isURLPotentiallyTrustworthy(const URL&);
 
 // Returns true if the Origin header values serialized from these two origins would be the same.
 bool serializedOriginsMatch(const SecurityOrigin&, const SecurityOrigin&);
-bool serializedOriginsMatch(const SecurityOrigin*, const SecurityOrigin*);
+bool serializedOriginsMatch(const SecurityOrigin* WTF_NULLABLE origin1, const SecurityOrigin* WTF_NULLABLE origin2);
 
 inline bool canAccessAgentCluster(const SecurityOrigin& origin, std::optional<AgentClusterIdentifier> agentClusterIdentifier, std::optional<AgentClusterIdentifier> targetAgentClusterIdentifier)
 {
@@ -259,6 +259,18 @@ inline void add(Hasher& hasher, const SecurityOrigin& origin)
 }
 
 } // namespace WebCore
+
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
+inline void refSecurityOrigin(WebCore::SecurityOrigin* WTF_NONNULL obj)
+{
+    obj->ref();
+}
+
+inline void derefSecurityOrigin(WebCore::SecurityOrigin* WTF_NONNULL obj)
+{
+    obj->deref();
+}
+#endif
 
 namespace WTF {
 

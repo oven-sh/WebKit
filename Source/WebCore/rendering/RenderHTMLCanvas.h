@@ -25,8 +25,8 @@
 
 #pragma once
 
-#include "RenderBlock.h"
-#include "RenderReplaced.h"
+#include <WebCore/RenderBlock.h>
+#include <WebCore/RenderReplaced.h>
 #include <wtf/HashMap.h>
 #include <wtf/WeakRef.h>
 
@@ -39,26 +39,33 @@ namespace DisplayList {
 class RecorderImpl;
 }
 
+namespace Paint {
+class ReplacedHitTester;
+}
+
 class RenderHTMLCanvas final : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderHTMLCanvas);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderHTMLCanvas);
+    friend class Paint::ReplacedHitTester;
 public:
-    RenderHTMLCanvas(HTMLCanvasElement&, Style::ComputedStyle&&);
+    RenderHTMLCanvas(HTMLCanvasElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderHTMLCanvas();
 
-    HTMLCanvasElement& LEGACY_NODELETE canvasElement() const;
+    NODELETE HTMLCanvasElement& canvasElement() const;
 
     void canvasSizeChanged();
 
     RenderBlock* innerRenderer() const { return m_innerRenderer.get(); }
-    void LEGACY_NODELETE setInnerRenderer(RenderBlock*);
+    NODELETE void setInnerRenderer(RenderBlock*);
 
-    bool hasDrawableContent() const final;
+    bool hasDrawableContent() const;
 
-    DisplayList::RecorderImpl* canvasDrawableRecorder(RenderElement&, GraphicsContext&, const IntRect& elementRelativeBounds) const;
-    std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(RenderElement&) const;
+    DisplayList::RecorderImpl* canvasDrawableRecorder(RenderBox&, GraphicsContext&, const FloatSize& snapshotSize) const;
+    std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(RenderBox&) const;
 
     void requestPaintEventIfNeeded(const RenderElement& repaintedRenderer) const;
+
+    std::optional<TransformationMatrix> localToCanvasTransform(const Element&) const;
 
 private:
     void element() const = delete;
@@ -72,13 +79,12 @@ private:
 
     void layout() override;
     void paintReplaced(PaintInfo&, const LayoutPoint&) override;
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
 
     void intrinsicSizeChanged() override { canvasSizeChanged(); }
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     SingleThreadWeakPtr<RenderBlock> m_innerRenderer;
-    mutable HashMap<SingleThreadWeakRef<RenderElement>, Ref<DisplayList::RecorderImpl>> m_canvasDrawableRecorderMap;
+    mutable HashMap<SingleThreadWeakRef<RenderBox>, Ref<DisplayList::RecorderImpl>> m_canvasDrawableRecorderMap;
 };
 
 } // namespace WebCore

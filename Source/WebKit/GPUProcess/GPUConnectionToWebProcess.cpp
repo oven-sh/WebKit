@@ -58,6 +58,7 @@
 #include "RemoteScrollingCoordinatorTransaction.h"
 #include "RemoteSharedResourceCache.h"
 #include "RemoteSharedResourceCacheMessages.h"
+#include "RotationMonitoringReason.h"
 #include "ScopedRenderingResourcesRequest.h"
 #include "WebErrors.h"
 #include "WebGPUObjectHeap.h"
@@ -71,7 +72,6 @@
 
 #if PLATFORM(COCOA)
 #include "RemoteLayerTreeDrawingAreaProxyMessages.h"
-#include <WebCore/AVVideoCaptureSource.h>
 #include <WebCore/MediaSessionManagerCocoa.h>
 #include <WebCore/MediaSessionManagerIOS.h>
 #endif
@@ -222,6 +222,7 @@ private:
         case CaptureDevice::DeviceType::Screen:
             return process->allowsDisplayCapture();
         case CaptureDevice::DeviceType::Window:
+        case CaptureDevice::DeviceType::BrowserTab:
             return process->allowsDisplayCapture();
         }
     }
@@ -234,7 +235,10 @@ private:
 #if ENABLE(APP_PRIVACY_REPORT)
     void setTCCIdentity() final
     {
-        m_process.get()->setTCCIdentity();
+#if !PLATFORM(MACCATALYST)
+        RefPtr process = m_process;
+        process->gpuProcess().setCaptureTCCIdentity(process->applicationBundleIdentifier());
+#endif
     }
 #endif
 
@@ -258,15 +262,12 @@ private:
     void startProducingData(CaptureDevice::DeviceType type, WebCore::PageIdentifier pageIdentifier) final
     {
         RefPtr process = m_process.get();
+        protect(process->gpuProcess())->didApplyCaptureEnvironment(process->webProcessIdentifier(), pageIdentifier);
         if (type == CaptureDevice::DeviceType::Microphone)
             process->startCapturingAudio();
 #if PLATFORM(IOS_FAMILY)
-        else if (type == CaptureDevice::DeviceType::Camera) {
+        else if (type == CaptureDevice::DeviceType::Camera)
             providePresentingApplicationPID(pageIdentifier);
-#if HAVE(AVCAPTUREDEVICEROTATIONCOORDINATOR)
-            AVVideoCaptureSource::setUseAVCaptureDeviceRotationCoordinatorAPI(process->sharedPreferencesForWebProcess() && process->sharedPreferencesForWebProcess()->useAVCaptureDeviceRotationCoordinatorAPI);
-#endif
-        }
 #endif
     }
 
@@ -537,8 +538,12 @@ bool GPUConnectionToWebProcess::allowsExitUnderMemoryPressure() const
     if (hasOutstandingRenderingResourceUsage())
         return false;
 
+#if PLATFORM(COCOA)
+    return false;
+#else
     if (m_sharedPreferencesForWebProcess.useGPUProcessForDOMRenderingEnabled)
         return false;
+#endif
 
 #if ENABLE(WEB_AUDIO)
     RefPtr remoteAudioDestinationManager = m_remoteAudioDestinationManager.get();
@@ -603,7 +608,7 @@ void GPUConnectionToWebProcess::lowMemoryHandler(Critical critical, Synchronous 
 }
 
 #if ENABLE(WEB_AUDIO)
-RemoteAudioDestinationManager& GPUConnectionToWebProcess::remoteAudioDestinationManager()
+RemoteAudioDestinationManager& GPUConnectionToWebProcess::remoteAudioDestinationManager() LIFETIME_BOUND
 {
     if (!m_remoteAudioDestinationManager)
         lazyInitialize(m_remoteAudioDestinationManager, makeUniqueWithoutRefCountedCheck<RemoteAudioDestinationManager>(*this));
@@ -613,14 +618,14 @@ RemoteAudioDestinationManager& GPUConnectionToWebProcess::remoteAudioDestination
 #endif
 
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
-UserMediaCaptureManagerProxy& GPUConnectionToWebProcess::userMediaCaptureManagerProxy()
+UserMediaCaptureManagerProxy& GPUConnectionToWebProcess::userMediaCaptureManagerProxy() LIFETIME_BOUND
 {
     if (!m_userMediaCaptureManagerProxy)
         lazyInitialize(m_userMediaCaptureManagerProxy, UserMediaCaptureManagerProxy::create(makeUniqueRef<GPUProxyForCapture>(*this)));
     return *m_userMediaCaptureManagerProxy;
 }
 
-RemoteAudioMediaStreamTrackRendererInternalUnitManager& GPUConnectionToWebProcess::audioMediaStreamTrackRendererInternalUnitManager()
+RemoteAudioMediaStreamTrackRendererInternalUnitManager& GPUConnectionToWebProcess::audioMediaStreamTrackRendererInternalUnitManager() LIFETIME_BOUND
 {
     if (!m_audioMediaStreamTrackRendererInternalUnitManager)
         lazyInitialize(m_audioMediaStreamTrackRendererInternalUnitManager, makeUniqueWithoutRefCountedCheck<RemoteAudioMediaStreamTrackRendererInternalUnitManager>(*this));
@@ -630,7 +635,7 @@ RemoteAudioMediaStreamTrackRendererInternalUnitManager& GPUConnectionToWebProces
 #endif
 
 #if ENABLE(VIDEO)
-RemoteAudioVideoRendererProxyManager& GPUConnectionToWebProcess::remoteAudioVideoRendererProxyManager()
+RemoteAudioVideoRendererProxyManager& GPUConnectionToWebProcess::remoteAudioVideoRendererProxyManager() LIFETIME_BOUND
 {
     if (!m_remoteAudioVideoRendererProxyManager)
         lazyInitialize(m_remoteAudioVideoRendererProxyManager, RemoteAudioVideoRendererProxyManager::create(*this));
@@ -652,7 +657,7 @@ void GPUConnectionToWebProcess::canDecodeExtendedType(PlatformMediaDecodingType 
 #endif
 
 #if ENABLE(ENCRYPTED_MEDIA)
-RemoteCDMFactoryProxy& GPUConnectionToWebProcess::cdmFactoryProxy()
+RemoteCDMFactoryProxy& GPUConnectionToWebProcess::cdmFactoryProxy() LIFETIME_BOUND
 {
     if (!m_cdmFactoryProxy)
         lazyInitialize(m_cdmFactoryProxy, RemoteCDMFactoryProxy::create(*this));
@@ -662,7 +667,7 @@ RemoteCDMFactoryProxy& GPUConnectionToWebProcess::cdmFactoryProxy()
 #endif
 
 #if USE(AUDIO_SESSION)
-RemoteAudioSessionProxy& GPUConnectionToWebProcess::audioSessionProxy()
+RemoteAudioSessionProxy& GPUConnectionToWebProcess::audioSessionProxy() LIFETIME_BOUND
 {
     if (!m_audioSessionProxy) {
         Ref audioSessionProxy = RemoteAudioSessionProxy::create(*this);
@@ -689,7 +694,7 @@ void GPUConnectionToWebProcess::providePresentingApplicationPID(WebCore::PageIde
 #endif
 
 #if HAVE(AVASSETREADER)
-RemoteImageDecoderAVFProxy& GPUConnectionToWebProcess::imageDecoderAVFProxy()
+RemoteImageDecoderAVFProxy& GPUConnectionToWebProcess::imageDecoderAVFProxy() LIFETIME_BOUND
 {
     if (!m_imageDecoderAVFProxy)
         lazyInitialize(m_imageDecoderAVFProxy, makeUniqueWithoutRefCountedCheck<RemoteImageDecoderAVFProxy>(*this));
@@ -726,6 +731,9 @@ void GPUConnectionToWebProcess::releaseRenderingBackend(RemoteRenderingBackendId
 void GPUConnectionToWebProcess::createGraphicsContextGL(RemoteGraphicsContextGLIdentifier identifier, WebCore::GraphicsContextGLAttributes attributes, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& connectionHandle)
 {
     MESSAGE_CHECK(!isLockdownModeEnabled());
+#if !PLATFORM(COCOA)
+    MESSAGE_CHECK(m_sharedPreferencesForWebProcess.useGPUProcessForWebGLEnabled);
+#endif
     MESSAGE_CHECK(!attributes.supportWebGLDraftExtensions || m_sharedPreferencesForWebProcess.webGLDraftExtensionsEnabled);
 
     auto it = m_remoteRenderingBackendMap.find(renderingBackendIdentifier);
@@ -780,13 +788,13 @@ void GPUConnectionToWebProcess::performWithMediaPlayerOnMainThread(MediaPlayerId
 #endif
 
 #if ENABLE(LINEAR_MEDIA_PLAYER)
-VideoReceiverEndpointManager& GPUConnectionToWebProcess::videoReceiverEndpointManager()
+VideoReceiverEndpointManager& GPUConnectionToWebProcess::videoReceiverEndpointManager() LIFETIME_BOUND
 {
     return m_videoReceiverEndpointManager.get(*this);
 }
 #endif
 
-void GPUConnectionToWebProcess::createGPU(WebGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& connectionHandle)
+void GPUConnectionToWebProcess::createGPU(RemoteGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& connectionHandle)
 {
     MESSAGE_CHECK(m_sharedPreferencesForWebProcess.webGPUEnabled);
 
@@ -808,7 +816,7 @@ void GPUConnectionToWebProcess::createGPU(WebGPUIdentifier identifier, RemoteRen
     ASSERT_UNUSED(addResult, addResult.isNewEntry);
 }
 
-void GPUConnectionToWebProcess::releaseGPU(WebGPUIdentifier identifier)
+void GPUConnectionToWebProcess::releaseGPU(RemoteGPUIdentifier identifier)
 {
     bool result = m_remoteGPUMap.remove(identifier);
     ASSERT_UNUSED(result, result);
@@ -932,6 +940,23 @@ void GPUConnectionToWebProcess::postNowPlayingRemoteControlCommandForTesting(Web
     gpuProcess().nowPlayingManager().didReceiveRemoteControlCommand(type, argument);
 }
 
+#if PLATFORM(COCOA) && ENABLE(VIDEO)
+void GPUConnectionToWebProcess::hostedVideoLayerBoundsForTesting(WebCore::MediaPlayerClientIdentifier mediaElementIdentifier, CompletionHandler<void(std::optional<WebCore::FloatRect>)>&& completionHandler)
+{
+    if (auto bounds = protect(remoteMediaPlayerManagerProxy())->hostedVideoLayerBoundsForTesting(mediaElementIdentifier)) {
+        completionHandler(WTF::move(bounds));
+        return;
+    }
+
+    if (RefPtr rendererManager = m_remoteAudioVideoRendererProxyManager) {
+        completionHandler(rendererManager->hostedVideoLayerBoundsForTesting(mediaElementIdentifier));
+        return;
+    }
+
+    completionHandler(std::nullopt);
+}
+#endif
+
 void GPUConnectionToWebProcess::updateSupportedRemoteCommands()
 {
     if (!m_isNowPlayingManagerClient || !m_remoteRemoteCommandListener)
@@ -955,7 +980,7 @@ void GPUConnectionToWebProcess::ensureAudioSession(EnsureAudioSessionCompletion&
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-RemoteMediaSessionHelperProxy& GPUConnectionToWebProcess::mediaSessionHelperProxy()
+RemoteMediaSessionHelperProxy& GPUConnectionToWebProcess::mediaSessionHelperProxy() LIFETIME_BOUND
 {
     if (!m_mediaSessionHelperProxy)
         lazyInitialize(m_mediaSessionHelperProxy, makeUniqueWithoutRefCountedCheck<RemoteMediaSessionHelperProxy>(*this));
@@ -969,7 +994,7 @@ void GPUConnectionToWebProcess::ensureMediaSessionHelper()
 #endif
 
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
-RemoteLegacyCDMFactoryProxy& GPUConnectionToWebProcess::legacyCdmFactoryProxy()
+RemoteLegacyCDMFactoryProxy& GPUConnectionToWebProcess::legacyCdmFactoryProxy() LIFETIME_BOUND
 {
     if (!m_legacyCdmFactoryProxy)
         lazyInitialize(m_legacyCdmFactoryProxy, RemoteLegacyCDMFactoryProxy::create(*this));
@@ -979,7 +1004,7 @@ RemoteLegacyCDMFactoryProxy& GPUConnectionToWebProcess::legacyCdmFactoryProxy()
 #endif
 
 #if ENABLE(GPU_PROCESS)
-RemoteMediaEngineConfigurationFactoryProxy& GPUConnectionToWebProcess::mediaEngineConfigurationFactoryProxy()
+RemoteMediaEngineConfigurationFactoryProxy& GPUConnectionToWebProcess::mediaEngineConfigurationFactoryProxy() LIFETIME_BOUND
 {
     if (!m_mediaEngineConfigurationFactoryProxy)
         lazyInitialize(m_mediaEngineConfigurationFactoryProxy, makeUniqueWithoutRefCountedCheck<RemoteMediaEngineConfigurationFactoryProxy>(*this));
@@ -1172,12 +1197,6 @@ bool GPUConnectionToWebProcess::dispatchSyncMessage(IPC::Connection& connection,
         return true;
     }
 #endif
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
-    if (decoder.messageReceiverName() == Messages::UserMediaCaptureManagerProxy::messageReceiverName()) {
-        protect(userMediaCaptureManagerProxy())->didReceiveSyncMessage(connection, decoder, replyEncoder);
-        return true;
-    }
-#endif
 #if ENABLE(ENCRYPTED_MEDIA)
     if (decoder.messageReceiverName() == Messages::RemoteCDMFactoryProxy::messageReceiverName()) {
         protect(cdmFactoryProxy())->didReceiveSyncMessageFromWebProcess(connection, decoder, replyEncoder);
@@ -1268,10 +1287,20 @@ void GPUConnectionToWebProcess::setOrientationForMediaCapture(IntDegrees orienta
 #endif
 }
 
+void GPUConnectionToWebProcess::reapplyCaptureEnvironment(WebCore::PageIdentifier pageIdentifier)
+{
+#if PLATFORM(COCOA)
+    if (RefPtr userMediaCaptureManagerProxy = m_userMediaCaptureManagerProxy)
+        userMediaCaptureManagerProxy->reapplyCaptureEnvironment(pageIdentifier);
+#else
+    UNUSED_PARAM(pageIdentifier);
+#endif
+}
+
 void GPUConnectionToWebProcess::startMonitoringCaptureDeviceRotation(WebCore::PageIdentifier pageIdentifier, const String& persistentId)
 {
 #if PLATFORM(COCOA)
-    protect(gpuProcess().parentProcessConnection())->send(Messages::GPUProcessProxy::StartMonitoringCaptureDeviceRotation(pageIdentifier, persistentId), 0);
+    protect(gpuProcess().parentProcessConnection())->send(Messages::GPUProcessProxy::StartMonitoringCaptureDeviceRotation(pageIdentifier, persistentId, RotationMonitoringReason::Capture), 0);
 #else
     UNUSED_PARAM(pageIdentifier);
     UNUSED_PARAM(persistentId);
@@ -1281,7 +1310,7 @@ void GPUConnectionToWebProcess::startMonitoringCaptureDeviceRotation(WebCore::Pa
 void GPUConnectionToWebProcess::stopMonitoringCaptureDeviceRotation(WebCore::PageIdentifier pageIdentifier, const String& persistentId)
 {
 #if PLATFORM(COCOA)
-    protect(gpuProcess().parentProcessConnection())->send(Messages::GPUProcessProxy::StopMonitoringCaptureDeviceRotation(pageIdentifier, persistentId), 0);
+    protect(gpuProcess().parentProcessConnection())->send(Messages::GPUProcessProxy::StopMonitoringCaptureDeviceRotation(pageIdentifier, persistentId, RotationMonitoringReason::Capture), 0);
 #else
     UNUSED_PARAM(pageIdentifier);
     UNUSED_PARAM(persistentId);

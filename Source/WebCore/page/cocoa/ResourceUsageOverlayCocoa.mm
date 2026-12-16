@@ -82,13 +82,13 @@ public:
         m_data.fill(0);
     }
 
-    void LEGACY_NODELETE append(T v)
+    NODELETE void append(T v)
     {
         m_data[m_current] = WTF::move(v);
         incrementIndex(m_current);
     }
 
-    T& LEGACY_NODELETE last()
+    NODELETE T& last()
     {
         unsigned index = m_current;
         decrementIndex(index);
@@ -105,13 +105,13 @@ public:
     }
 
 private:
-    static void LEGACY_NODELETE incrementIndex(unsigned& index)
+    NODELETE static void incrementIndex(unsigned& index)
     {
         if (++index == size)
             index = 0;
     }
 
-    static void LEGACY_NODELETE decrementIndex(unsigned& index)
+    NODELETE static void decrementIndex(unsigned& index)
     {
         if (index)
             --index;
@@ -132,7 +132,7 @@ static RetainPtr<CGColorRef> createColor(float r, float g, float b, float a)
 struct HistoricMemoryCategoryInfo {
     HistoricMemoryCategoryInfo() { } // Needed for std::array.
 
-    HistoricMemoryCategoryInfo(unsigned category, SRGBA<uint8_t> color, String name, bool subcategory = false)
+    HistoricMemoryCategoryInfo(unsigned category, SRGBA<uint8_t> color, String&& name, bool subcategory = false)
         : name(WTF::move(name))
         , color(cachedCGColor(color))
         , isSubcategory(subcategory)
@@ -195,7 +195,7 @@ static HistoricResourceUsageData& historicUsageData()
 
 static void appendDataToHistory(const ResourceUsageData& data)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     auto& historicData = historicUsageData();
     historicData.cpu.append(data.cpu);
@@ -277,7 +277,7 @@ static void showText(CGContextRef context, float x, float y, CGColorRef color, c
     CFTypeRef keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
     CFTypeRef values[] = { font.get(), kCFBooleanTrue };
     auto attributes = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, keys, values, std::size(keys), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
-    auto cstr = text.ascii();
+    auto cstr = makeLossyASCIICString(text);
     auto cstrSpan = cstr.span();
     auto string = adoptCF(CFStringCreateWithBytesNoCopy(kCFAllocatorDefault, byteCast<UInt8>(cstrSpan.data()), cstrSpan.size(), kCFStringEncodingASCII, false, kCFAllocatorNull));
     auto attributedString = adoptCF(CFAttributedStringCreate(kCFAllocatorDefault, string.get(), attributes.get()));

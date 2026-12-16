@@ -29,7 +29,7 @@
 
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 class BasicBlock;
 class Code;
@@ -55,6 +55,6 @@ JS_EXPORT_PRIVATE void moveBlocksWithoutSuccessorsToEnd(Code&);
 // or a new one, behind a block that does not fall through, that several such branches share. Keeps the block order.
 void routeRareBranchesThroughJumps(Code&);
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

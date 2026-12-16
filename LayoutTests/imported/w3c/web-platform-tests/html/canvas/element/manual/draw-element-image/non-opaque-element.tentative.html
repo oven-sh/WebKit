@@ -4,6 +4,7 @@
 <link rel="help" href="https://github.com/WICG/html-in-canvas">
 <link rel="author" href="mailto:schenney@chromium.org">
 <link rel="match" href="non-opaque-element-ref.html">
+<meta name="fuzzy" content="maxDifference=0-56; totalPixels=0-320">
 <script src="/common/reftest-wait.js"></script>
 <script src="/html/canvas/resources/wait-for-canvas-paint.js"></script>
 <style>
@@ -24,7 +25,7 @@
 </style>
 
 <canvas id=canvas width="200" height="200" content=drawable>
-  <div id=child>
+  <div drawable id=child>
     <div class="grandchild" style="left: 0px; top: 0px"></div>
     <div class="grandchild" style="left: 80px; top: 0px"></div>
     <div class="grandchild" style="left: 0px; top: 80px"></div>

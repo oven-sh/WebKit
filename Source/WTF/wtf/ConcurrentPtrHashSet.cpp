@@ -124,7 +124,7 @@ void ConcurrentPtrHashSet::resizeIfNecessary()
     // because m_stubTable will tell addSlow() think that the table is out of
     // space and it needs to resize. NOTE: m_stubTable always says it is out of
     // space.
-    m_table.store(m_stubTable.get());
+    m_table.storeFullyFenced(m_stubTable.get());
 
     std::unique_ptr<Table> newTable = Table::create(table->size * 2);
     unsigned mask = newTable->mask;
@@ -184,7 +184,7 @@ bool ConcurrentPtrHashSet::resizeAndAdd(void* ptr)
 
 std::unique_ptr<ConcurrentPtrHashSet::Table> ConcurrentPtrHashSet::Table::create(unsigned size)
 {
-    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (fastMalloc(allocationSize(size))) Table(size));
+    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (StorageMalloc::malloc(allocationSize(size))) Table(size));
     result->size = size;
     result->mask = size - 1;
     result->load.storeRelaxed(0);
@@ -202,7 +202,7 @@ std::unique_ptr<ConcurrentPtrHashSet::Table> ConcurrentPtrHashSet::Table::create
 
     // Despite being "full", the stub table allocates a single bucket to allow
     // loading nullptr from bucket 0.
-    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (fastMalloc(allocationSize(1))) Table(1));
+    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (StorageMalloc::malloc(allocationSize(1))) Table(1));
     result->size = 0;
     result->mask = 0;
     result->load.storeRelaxed(stubDefaultLoadValue);

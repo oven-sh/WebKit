@@ -78,7 +78,7 @@ CanvasBase::CanvasBase(IntSize size, ScriptExecutionContext& context)
 CanvasBase::~CanvasBase()
 {
     ASSERT(m_didNotifyObserversCanvasDestroyed);
-    ASSERT(m_observers.isEmptyIgnoringNullReferences());
+    ASSERT(m_observers.computeIsEmpty());
     m_canvasNoiseHashSalt = std::nullopt;
 }
 
@@ -116,7 +116,7 @@ RefPtr<NativeImage> CanvasBase::copyNativeImage() const
     return ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
 }
 
-static inline size_t LEGACY_NODELETE maxCanvasArea()
+size_t CanvasBase::maxCanvasArea()
 {
     if (maxCanvasAreaForTesting)
         return *maxCanvasAreaForTesting;
@@ -139,17 +139,21 @@ void CanvasBase::setMaxCanvasAreaForTesting(std::optional<size_t> size)
 void CanvasBase::addObserver(CanvasObserver& observer)
 {
     m_observers.add(observer);
+    clearPendingEntireContentsUpdate();
 
     if (is<Style::CanvasImage>(observer))
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*this);
+    didChangeObservers();
 }
 
 void CanvasBase::removeObserver(CanvasObserver& observer)
 {
     m_observers.remove(observer);
+    clearPendingEntireContentsUpdate();
 
     if (is<Style::CanvasImage>(observer))
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*this);
+    didChangeObservers();
 }
 
 bool CanvasBase::hasObserver(CanvasObserver& observer) const
@@ -180,6 +184,16 @@ void CanvasBase::willUpdateContents(const std::optional<FloatRect>& rect, Should
     }
 }
 
+void CanvasBase::setPendingEntireContentsUpdate(ShouldApplyPostProcessingToDirtyRect option)
+{
+    // Canvas noise injection keeps its per-notification dirty rect accounting, so the notification is never skipped then.
+    if (shouldInjectNoiseBeforeReadback()) {
+        clearPendingEntireContentsUpdate();
+        return;
+    }
+    m_pendingEntireContentsUpdate = option;
+}
+
 void CanvasBase::notifyObserversCanvasResized()
 {
     for (CheckedRef observer : m_observers)
@@ -201,11 +215,13 @@ void CanvasBase::notifyObserversCanvasDestroyed()
 void CanvasBase::addDisplayBufferObserver(CanvasDisplayBufferObserver& observer)
 {
     m_displayBufferObservers.add(observer);
+    didChangeObservers();
 }
 
 void CanvasBase::removeDisplayBufferObserver(CanvasDisplayBufferObserver& observer)
 {
     m_displayBufferObservers.remove(observer);
+    didChangeObservers();
 }
 
 void CanvasBase::notifyObserversCanvasDisplayBufferPrepared()
@@ -222,11 +238,7 @@ HashSet<Ref<Element>> CanvasBase::cssCanvasClients() const
         if (!image)
             continue;
 
-        for (auto entry : image->clients()) {
-            CheckedRef client = entry.key;
-            if (RefPtr element = client->element())
-                cssCanvasClients.add(element.releaseNonNull());
-        }
+        image->clients().collectElementsShowingImage(*image, cssCanvasClients);
     }
     return cssCanvasClients;
 }
@@ -278,7 +290,7 @@ bool CanvasBase::validateArea() const
         if (!m_hasWarnedExceedsArea) {
             if (RefPtr scriptExecutionContext = this->scriptExecutionContext()) {
                 auto message = makeString("Canvas area exceeds the maximum limit (width * height > "_s, maxCanvasArea(), ")."_s);
-                scriptExecutionContext->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, message);
+                scriptExecutionContext->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, message);
             }
             m_hasWarnedExceedsArea = true;
         }

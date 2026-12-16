@@ -54,7 +54,7 @@ public:
     }
 
     ScriptSourceCode(const ScriptBuffer& source, URL&& url = URL(), URL&& preRedirectURL = URL(), const TextPosition& startPosition = TextPosition(), JSC::SourceProviderSourceType sourceType = JSC::SourceProviderSourceType::Program)
-        : m_provider(ScriptBufferSourceProvider::create(source, JSC::SourceOrigin { url }, url.string(), preRedirectURL.string(), startPosition, sourceType))
+        : m_provider(ScriptBufferSourceProvider::create(source, JSC::SourceOrigin { url }, String { url.string() }, WTF::move(preRedirectURL).string(), startPosition, sourceType))
         , m_code(m_provider.copyRef())
     {
     }
@@ -73,7 +73,7 @@ public:
     }
 
     ScriptSourceCode(const ScriptBuffer& source, URL&& url, URL&& preRedirectURL, const TextPosition& startPosition, JSC::SourceProviderSourceType sourceType, Ref<JSC::ScriptFetcher>&& scriptFetcher)
-        : m_provider(ScriptBufferSourceProvider::create(source, JSC::SourceOrigin { url, WTF::move(scriptFetcher) }, url.string(), preRedirectURL.string(), startPosition, sourceType))
+        : m_provider(ScriptBufferSourceProvider::create(source, JSC::SourceOrigin { url, WTF::move(scriptFetcher) }, String { url.string() }, WTF::move(preRedirectURL).string(), startPosition, sourceType))
         , m_code(m_provider.copyRef())
     {
     }
@@ -82,7 +82,7 @@ public:
 
     const JSC::SourceCode& jsSourceCode() const LIFETIME_BOUND { return m_code; }
 
-    JSC::SourceProvider& provider() const { return m_provider.get(); }
+    JSC::SourceProvider& provider() const LIFETIME_BOUND { return m_provider.get(); }
     StringView source() const { return m_provider->source(); }
 
     // Read on every script evaluation, so these go to the provider directly: deriving from m_code
@@ -90,7 +90,7 @@ public:
     int startLine() const { return m_provider->startPosition().m_line.oneBasedInt(); }
     int startColumn() const { return m_provider->startPosition().m_column.oneBasedInt(); }
 
-    CachedScript* cachedScript() const { return m_cachedScript.get(); }
+    CachedScript* cachedScript() const LIFETIME_BOUND { return m_cachedScript.get(); }
 
     const URL& url() const { return m_provider->sourceOrigin().url(); }
     

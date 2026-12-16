@@ -46,12 +46,12 @@ public:
 
     ~DOMQuad();
 
-    const DOMPoint& p1() const { return m_p1; }
-    const DOMPoint& p2() const { return m_p2; }
-    const DOMPoint& p3() const { return m_p3; }
-    const DOMPoint& p4() const { return m_p4; }
+    const DOMPoint& p1() const LIFETIME_BOUND { return m_p1; }
+    const DOMPoint& p2() const LIFETIME_BOUND { return m_p2; }
+    const DOMPoint& p3() const LIFETIME_BOUND { return m_p3; }
+    const DOMPoint& p4() const LIFETIME_BOUND { return m_p4; }
 
-    Ref<DOMRect> LEGACY_NODELETE getBounds() const;
+    NODELETE Ref<DOMRect> getBounds() const;
 
 private:
     DOMQuad(const DOMPointInit&, const DOMPointInit&, const DOMPointInit&, const DOMPointInit&);

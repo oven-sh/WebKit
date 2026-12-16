@@ -60,6 +60,9 @@ JSC_DEFINE_HOST_FUNCTION(constructJSWebAssemblyException, (JSGlobalObject* globa
     if (&tag->tag() == &Wasm::Tag::jsExceptionTag()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "WebAssembly.Exception constructor does not accept WebAssembly.JSTag"_s);
 
+    if (!tagParameters.isObject()) [[unlikely]]
+        return throwVMTypeError(globalObject, scope, "WebAssembly.Exception constructor expects the payload argument to be an object"_s);
+
     SUPPRESS_UNCOUNTED_LOCAL const auto& tagFunctionType = tag->type();
     MarkedArgumentBuffer values;
     values.ensureCapacity(tagFunctionType.argumentCount());
@@ -74,7 +77,7 @@ JSC_DEFINE_HOST_FUNCTION(constructJSWebAssemblyException, (JSGlobalObject* globa
         return throwVMTypeError(globalObject, scope, "WebAssembly.Exception constructor expects the number of paremeters in WebAssembly.Tag to match the tags parameter count."_s);
 
     // Any GC'd values in here will be marked by the MarkedArugementBuffer until stored in the Exception.
-    FixedVector<uint64_t> payload(values.size());
+    JSWebAssemblyException::Payload payload(values.size());
     for (unsigned i = 0; i < values.size(); ++i) {
         auto type = tagFunctionType.argumentType(i);
         if (type.kind() == Wasm::TypeKind::V128 || isExnref(type)) [[unlikely]]

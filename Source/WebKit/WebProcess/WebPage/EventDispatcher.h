@@ -98,7 +98,7 @@ public:
     void ref() const final;
     void deref() const final;
 
-    WorkQueue& queue() { return m_queue.get(); }
+    WorkQueue& queue() LIFETIME_BOUND { return m_queue.get(); }
 
 #if ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
     void addScrollingTreeForPage(WebPage&);
@@ -159,8 +159,6 @@ private:
     void handleSyntheticWheelEvent(WebCore::PageIdentifier, const WebWheelEvent&, WebCore::RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges) override;
     void startDisplayDidRefreshCallbacks(WebCore::PlatformDisplayID) override;
     void stopDisplayDidRefreshCallbacks(WebCore::PlatformDisplayID) override;
-
-    void didEndSyntheticMomentumScrolling() override { }
 
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER_TEMPORARY_LOGGING)
     void flushMomentumEventLoggingSoon() override;

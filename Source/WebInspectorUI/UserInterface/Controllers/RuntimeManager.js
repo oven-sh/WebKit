@@ -39,6 +39,9 @@ WI.RuntimeManager = class RuntimeManager extends WI.Object
                     target.RuntimeAgent.setSavedResultAlias(WI.settings.consoleSavedResultAlias.value);
             }
         }, this);
+
+        WI.settings.showJavaScriptTypeInformation.addEventListener(WI.Setting.Event.Changed, this._showJavaScriptTypeInformationSettingChanged, this);
+        WI.settings.enableControlFlowProfiler.addEventListener(WI.Setting.Event.Changed, this._enableControlFlowProfilerSettingChanged, this);
     }
 
     // Static
@@ -62,6 +65,10 @@ WI.RuntimeManager = class RuntimeManager extends WI.Object
 
     initializeTarget(target)
     {
+        // COMPATIBILITY (macOS 26.4, iOS 26.4): Frame targets did not support the Runtime domain yet.
+        if (!target.hasDomain("Runtime"))
+            return;
+
         target.RuntimeAgent.enable();
 
         if (WI.settings.showJavaScriptTypeInformation.value)
@@ -148,7 +155,7 @@ WI.RuntimeManager = class RuntimeManager extends WI.Object
             this.dispatchEventToListeners(WI.RuntimeManager.Event.DidEvaluate, {objectGroup});
 
             if (error) {
-                console.error(error);
+                WI.reportInternalError(error);
                 callback(null, false);
                 return;
             }
@@ -207,6 +214,36 @@ WI.RuntimeManager = class RuntimeManager extends WI.Object
     }
 
     // Private
+
+    _showJavaScriptTypeInformationSettingChanged(event)
+    {
+        let shouldEnable = WI.settings.showJavaScriptTypeInformation.value;
+        for (let target of WI.targets) {
+            // COMPATIBILITY (macOS 26.4, iOS 26.4): Frame targets did not support the Runtime domain yet.
+            if (!target.hasCommand("Runtime.enableTypeProfiler"))
+                continue;
+
+            if (shouldEnable)
+                target.RuntimeAgent.enableTypeProfiler();
+            else
+                target.RuntimeAgent.disableTypeProfiler();
+        }
+    }
+
+    _enableControlFlowProfilerSettingChanged(event)
+    {
+        let shouldEnable = WI.settings.enableControlFlowProfiler.value;
+        for (let target of WI.targets) {
+            // COMPATIBILITY (macOS 26.4, iOS 26.4): Frame targets did not support the Runtime domain yet.
+            if (!target.hasCommand("Runtime.enableControlFlowProfiler"))
+                continue;
+
+            if (shouldEnable)
+                target.RuntimeAgent.enableControlFlowProfiler();
+            else
+                target.RuntimeAgent.disableControlFlowProfiler();
+        }
+    }
 
     _tryApplyAwaitConvenience(originalExpression)
     {
@@ -324,7 +361,7 @@ WI.RuntimeManager = class RuntimeManager extends WI.Object
         let expressionText = wrappedExpression.substring(expressionNode.range[0], expressionNode.range[1]);
 
         let external = "";
-        let internal = "";
+        let internal;
         if (found.variable) {
             console.assert(found.declaration);
             external = `${found.declaration} ${found.variable}; `;

@@ -51,10 +51,10 @@ class RemoteMediaPlayerMIMETypeCache final : public CanMakeThreadSafeCheckedPtr<
 public:
     RemoteMediaPlayerMIMETypeCache(RemoteMediaPlayerManager&, WebCore::MediaPlayerEnums::MediaEngineIdentifier);
 
-    HashSet<String>& supportedTypes();
+    HashSet<String>& supportedTypes() LIFETIME_BOUND;
     WebCore::MediaPlayerEnums::SupportsType supportsTypeAndCodecs(const WebCore::MediaEngineSupportParameters&);
     void addSupportedTypes(const Vector<String>&);
-    bool LEGACY_NODELETE isEmpty() const;
+    NODELETE bool isEmpty() const;
 
 private:
     Ref<RemoteMediaPlayerManager> manager() const;

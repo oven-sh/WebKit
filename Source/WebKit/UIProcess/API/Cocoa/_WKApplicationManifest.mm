@@ -26,11 +26,11 @@
 #import "config.h"
 #import "_WKApplicationManifestInternal.h"
 
+#import "WKObject.h"
 #import <WebCore/ApplicationManifest.h>
 #import <WebCore/ApplicationManifestParser.h>
 #import <WebCore/Color.h>
 #import <WebCore/ColorCocoa.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -46,8 +46,7 @@
 static OptionSet<WebCore::ApplicationManifest::Icon::Purpose> fromPurposes(NSArray<NSNumber *> *purposes)
 {
     OptionSet<WebCore::ApplicationManifest::Icon::Purpose> purposeSet;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSNumber *purposeNumber in purposes) {
+    for (NSNumber *purposeNumber in purposes) {
         auto purpose = static_cast<WebCore::ApplicationManifest::Icon::Purpose>(purposeNumber.integerValue);
         purposeSet.add(purpose);
     }
@@ -160,13 +159,7 @@ static std::optional<WebCore::ApplicationManifest::Shortcut> makeVectorElement(c
     return _purposes.get();
 }
 
-- (void)dealloc
-{
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKApplicationManifestIcon.class, self))
-        return;
-
-    [super dealloc];
-}
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKApplicationManifestIcon);
 
 @end
 
@@ -231,13 +224,7 @@ static std::optional<WebCore::ApplicationManifest::Shortcut> makeVectorElement(c
     [coder encodeObject:_icons.get() forKey:@"icons"];
 }
 
-- (void)dealloc
-{
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKApplicationManifestShortcut.class, self))
-        return;
-
-    [super dealloc];
-}
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKApplicationManifestShortcut);
 
 @end
 
@@ -322,11 +309,10 @@ static std::optional<WebCore::ApplicationManifest::Shortcut> makeVectorElement(c
     return self;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKApplicationManifest);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKApplicationManifest.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _applicationManifest->~ApplicationManifest();
 
     [super dealloc];

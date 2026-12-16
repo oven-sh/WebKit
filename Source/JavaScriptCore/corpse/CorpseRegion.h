@@ -28,18 +28,17 @@
 #if ENABLE(LIB_JSC_TOOLS)
 
 #include <JavaScriptCore/CorpseAddress.h>
-#include <mach/mach.h>
+#include <JavaScriptCore/CorpseTaskHandle.h>
 #include <optional>
 #include <stdint.h>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 // One mapped region of a task's address space, as the kernel describes it.
 class Region {
 public:
     // The region containing `address`, or nullopt if not found in any region.
-    static std::optional<Region> findContaining(mach_port_t task, Address);
+    static std::optional<Region> findContaining(TaskHandle::Cookie taskCookie, Address);
 
     Address base() const { return m_base; }
     size_t size() const { return m_size; }
@@ -57,7 +56,6 @@ private:
     uint64_t m_dirtyPageCount { 0 };
 };
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
 #endif // ENABLE(LIB_JSC_TOOLS)

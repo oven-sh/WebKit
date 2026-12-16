@@ -1,3 +1,4 @@
+//@ requireOptions("--useLazyValueProfilePredictions=0")
 // The optimizing compilers turn a StringObject into its string without a call where the object has its realm's original structure and
 // nobody has changed what String.prototype has for the conversion, which they watch. The two have to be about one realm. Here the
 // object comes from an inlined function of another realm, and it is that realm's String.prototype that changes, while the site is hot.

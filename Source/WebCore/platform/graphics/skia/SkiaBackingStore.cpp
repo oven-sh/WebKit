@@ -26,9 +26,10 @@
 #include "config.h"
 #include "SkiaBackingStore.h"
 
-#if USE(COORDINATED_GRAPHICS) && USE(SKIA) && !USE(TEXTURE_MAPPER)
+#if USE(COORDINATED_GRAPHICS) && USE(SKIA)
 #include "BitmapTexturePool.h"
 #include "CoordinatedTileBuffer.h"
+#include "Damage.h"
 #include "FontRenderOptions.h"
 #include "PlatformDisplay.h"
 #include "SkiaDamageRegion.h"
@@ -68,28 +69,38 @@ void SkiaBackingStore::update(const FloatSize& size, float scale, CoordinatedBac
         m_tiles.remove(tileID);
     }
 
-    for (const auto& tileUpdate : update.tilesToUpdate()) {
+    for (const auto& item : update.tilesToUpdateVisibility()) {
+        auto it = m_tiles.find(item.key);
+        ASSERT(it != m_tiles.end());
+        it->value.setIsVisible(item.value);
+    }
+
+    for (auto& tileUpdate : update.tilesToUpdate()) {
         auto it = m_tiles.find(tileUpdate.tileID);
         ASSERT(it != m_tiles.end());
         if (tileUpdate.buffer->paintingState() != CoordinatedTileBuffer::PaintingState::Cancelled) {
-            it->value.scheduleUpdate(tileUpdate.dirtyRect, tileUpdate.tileRect, tileUpdate.buffer);
+            it->value.scheduleUpdate(tileUpdate.dirtyRect, WTF::move(tileUpdate.damageRects), tileUpdate.tileRect, WTF::move(tileUpdate.buffer));
             m_hasPendingTileUpdates = true;
         }
     }
 }
 
-void SkiaBackingStore::processPendingTileUpdates()
+bool SkiaBackingStore::processPendingTileUpdates(ProcessHiddenTiles processHiddenTiles, std::optional<Damage>& damage, const Function<bool()>& shouldStopProcessingTiles)
 {
     if (!m_hasPendingTileUpdates)
-        return;
+        return false;
 
+    m_hasPendingTileUpdates = false;
     m_hasPaddedTiles = false;
+    bool wasStopped = false;
     for (auto& tile : m_tiles.values()) {
-        tile.processPendingUpdateIfNeeded();
+        if (!wasStopped)
+            wasStopped = tile.processPendingUpdateIfNeeded(processHiddenTiles, damage, shouldStopProcessingTiles);
+        m_hasPendingTileUpdates |= tile.hasPendingUpdates();
         m_hasPaddedTiles |= tile.isPadded();
     }
 
-    m_hasPendingTileUpdates = false;
+    return wasStopped;
 }
 
 static inline bool allTileEdgesExposed(const FloatRect& totalRect, const FloatRect& tileRect)
@@ -97,10 +108,15 @@ static inline bool allTileEdgesExposed(const FloatRect& totalRect, const FloatRe
     return !tileRect.x() && !tileRect.y() && tileRect.width() + tileRect.x() >= totalRect.width() && tileRect.height() + tileRect.y() >= totalRect.height();
 }
 
-static bool clipTileToBounds(const SkRect& clipBounds, SkRect& tileRect, SkRect& sourceRect)
+static SkRect outsetClipBounds(const SkRect& clipBounds)
 {
     // One pixel wider than the clip, so the new edge falls outside the visible part.
-    auto clip = clipBounds.makeOutset(1, 1);
+    return clipBounds.makeOutset(1, 1);
+}
+
+static bool clipTileToBounds(const SkRect& clipBounds, SkRect& tileRect, SkRect& sourceRect)
+{
+    auto clip = outsetClipBounds(clipBounds);
     auto cropped = tileRect;
     if (!cropped.intersect(clip))
         return false;
@@ -116,6 +132,42 @@ static bool clipTileToBounds(const SkRect& clipBounds, SkRect& tileRect, SkRect&
         sourceRect.fTop + (cropped.fBottom - tileRect.fTop) * heightScale);
     tileRect = cropped;
     return true;
+}
+
+SkRegion SkiaBackingStore::uncoveredArea(SkCanvas& canvas, const SkMatrix& ctm) const
+{
+    if (m_tiles.isEmpty())
+        return { };
+
+    SkAutoCanvasRestore autoRestore(&canvas, true);
+    canvas.concat(ctm);
+    canvas.scale(1 / m_scale, 1 / m_scale);
+
+    FloatRect layerRect({ }, flooredIntSize(m_size));
+    layerRect.scale(m_scale);
+    SkRect visibleRect = SkRect::Make(enclosingIntRect(layerRect));
+    if (!visibleRect.intersect(outsetClipBounds(canvas.getLocalClipBounds())))
+        return { };
+
+    SkRegion uncovered(visibleRect.roundOut());
+
+    for (auto& tile : m_tiles.values()) {
+        if (!tile.isReadyToPaint())
+            continue;
+
+        FloatRect tileRect = tile.rect();
+        tileRect.scale(m_scale);
+
+        auto rect = SkIRect(roundedIntRect(tileRect));
+        if (!SkIRect::Intersects(rect, uncovered.getBounds()))
+            continue;
+
+        uncovered.op(rect, SkRegion::kDifference_Op);
+        if (uncovered.isEmpty())
+            break;
+    }
+
+    return uncovered;
 }
 
 SkSamplingOptions SkiaBackingStore::samplingOptionsForMatrix(const SkMatrix& deviceMatrix) const
@@ -229,19 +281,65 @@ void SkiaBackingStore::drawDebugBorders(SkCanvas& canvas, const SkPaint& paint)
         canvas.drawRect(SkRect(tile.rect()), paint);
 }
 
-void SkiaBackingStore::Tile::scheduleUpdate(const IntRect& dirtyRect, const IntRect& tileRect, CoordinatedTileBuffer& buffer)
+void SkiaBackingStore::Tile::scheduleUpdate(const IntRect& dirtyRect, Vector<IntRect, 1>&& damageRects, const IntRect& tileRect, Ref<CoordinatedTileBuffer>&& buffer)
 {
-    m_pendingUpdates.append({ tileRect, dirtyRect, Ref { buffer } });
+    Vector<IntRect, 1> mergedDamageRects = WTF::move(damageRects);
+    if (!m_isVisible) {
+        m_pendingUpdates.removeAllMatching([&](auto& update) {
+            if (update.tileRect != tileRect || !dirtyRect.contains(update.dirtyRect))
+                return false;
+
+            mergedDamageRects.appendVector(WTF::move(update.damageRects));
+            return true;
+        });
+    }
+
+    m_pendingUpdates.append({ tileRect, dirtyRect, WTF::move(mergedDamageRects), WTF::move(buffer) });
 }
 
-void SkiaBackingStore::Tile::processPendingUpdateIfNeeded()
+bool SkiaBackingStore::Tile::processPendingUpdateIfNeeded(ProcessHiddenTiles processHiddenTiles, std::optional<Damage>& damage, const Function<bool()>& shouldStopProcessingTiles)
 {
+    if (!m_isVisible && processHiddenTiles == ProcessHiddenTiles::No)
+        return false;
+
+    bool wasStopped = false;
+    size_t processedCount = 0;
     for (auto& pendingUpdate : m_pendingUpdates) {
         auto paintingState = pendingUpdate.buffer->paintingState();
-        if (paintingState != CoordinatedTileBuffer::PaintingState::Cancelled)
-            update(pendingUpdate.dirtyRect, pendingUpdate.tileRect, pendingUpdate.buffer.get());
+        if (paintingState == CoordinatedTileBuffer::PaintingState::Pending || paintingState == CoordinatedTileBuffer::PaintingState::Painting)
+            break;
+
+        if (paintingState == CoordinatedTileBuffer::PaintingState::Cancelled) {
+            processedCount++;
+            continue;
+        }
+
+        if (shouldStopProcessingTiles && shouldStopProcessingTiles()) {
+            wasStopped = true;
+            break;
+        }
+
+        update(pendingUpdate.dirtyRect, pendingUpdate.tileRect, pendingUpdate.buffer.get());
+        processedCount++;
+
+        if (damage) {
+            for (const auto& rect : pendingUpdate.damageRects) {
+                FloatRect dirtyRect(rect);
+                dirtyRect.scale(1 / m_scale);
+                damage->add(dirtyRect);
+            }
+        }
+
+        // When processing hidden tiles, flush the surface here to make sure the deadline
+        // used in shouldStopProcessingTiles() takes into account the work done while flushing.
+        if (m_surface && processHiddenTiles == ProcessHiddenTiles::Yes)
+            PlatformDisplay::sharedDisplay().skiaGrContext()->flush(m_surface.get());
     }
-    m_pendingUpdates.clear();
+
+    if (processedCount)
+        m_pendingUpdates.removeAt(0, processedCount);
+
+    return wasStopped;
 }
 
 void SkiaBackingStore::Tile::ensureTexture(const IntSize& size, CoordinatedTileBuffer& buffer)
@@ -273,7 +371,7 @@ void SkiaBackingStore::Tile::ensureTexture(const IntSize& size, CoordinatedTileB
 
 void SkiaBackingStore::Tile::update(const IntRect& dirtyRect, const IntRect& tileRect, CoordinatedTileBuffer& buffer)
 {
-    WTFBeginSignpost(this, SkiaBackingStoreTileUpdate, "rect %ix%i+%i+%i %s", tileRect.x(), tileRect.y(), tileRect.width(), tileRect.height(), buffer.isBackedByOpenGL() ? "GPUToGPU" : "CPUToGPU");
+    WTFBeginSignpost(this, SkiaBackingStoreTileUpdate, "rect %ix%i+%i+%i %s %s distance %u", tileRect.x(), tileRect.y(), tileRect.width(), tileRect.height(), m_isVisible ? "visible" : "pre-rendered", buffer.isBackedByOpenGL() ? "GPUToGPU" : "CPUToGPU", buffer.distance());
 
     FloatRect unscaledTileRect(tileRect);
     unscaledTileRect.scale(1. / m_scale);
@@ -346,6 +444,11 @@ sk_sp<SkImage> SkiaBackingStore::Tile::image() const
     return m_cachedImage;
 }
 
+bool SkiaBackingStore::Tile::isReadyToPaint() const
+{
+    return m_surface || m_cachedImage || m_texture;
+}
+
 SkRect SkiaBackingStore::Tile::imageSourceRect() const
 {
     // The surface snapshot is sized to the logical tile, so all of it is valid.
@@ -370,6 +473,11 @@ bool SkiaBackingStore::Tile::isPadded() const
     return m_texture && m_texture->size() != m_texture->allocatedSize();
 }
 
+bool SkiaBackingStore::Tile::hasPendingUpdates() const
+{
+    return !m_pendingUpdates.isEmpty();
+}
+
 } // namespace WebCore
 
-#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA) && !USE(TEXTURE_MAPPER)
+#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)

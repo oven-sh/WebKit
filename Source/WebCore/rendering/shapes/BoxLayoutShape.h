@@ -29,7 +29,7 @@
 
 #pragma once
 
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "FloatRoundedRect.h"
 #include "LayoutShape.h"
 #include "RenderStyleConstants.h"
@@ -41,10 +41,10 @@ class RenderBox;
 struct BoxShapeGeometry {
     enum class Edge : bool { Outer, Inner };
 
-    BorderShape borderShape;
+    Paint::BorderShapePainter borderShape;
     Edge edge { Edge::Outer };
 
-    LayoutRoundedRect LEGACY_NODELETE roundedRect() const;
+    NODELETE LayoutRoundedRect roundedRect() const;
     // Empty when every corner is round, in which case roundedRect() describes the shape.
     Vector<FloatPoint> contour() const;
 };
@@ -69,7 +69,7 @@ private:
     FloatRoundedRect shapeMarginBounds() const;
 
     FloatRoundedRect m_bounds;
-    // Implicitly closed; see BorderShape::outerShapeAsPolygon().
+    // Implicitly closed; see Paint::BorderShapePainter::outerShapeAsPolygon().
     Vector<FloatPoint> m_contour;
 };
 

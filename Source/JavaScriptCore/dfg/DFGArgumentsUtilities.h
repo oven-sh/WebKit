@@ -29,14 +29,14 @@
 
 #include "DFGInsertionSet.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
-bool LEGACY_NODELETE argumentsInvolveStackSlot(InlineCallFrame*, Operand);
+NODELETE bool argumentsInvolveStackSlot(InlineCallFrame*, Operand);
 bool argumentsInvolveStackSlot(Node* candidate, Operand);
 
 Node* emitCodeToGetArgumentsArrayLength(
     InsertionSet&, Node* arguments, unsigned nodeIndex, NodeOrigin, bool addThis = false);
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

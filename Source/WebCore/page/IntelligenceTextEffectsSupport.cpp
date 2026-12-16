@@ -36,10 +36,10 @@
 #include "SimpleRange.h"
 #include "TextIndicator.h"
 #include "TextIterator.h"
+#include <wtf/Borrow.h>
 #include <wtf/UUID.h>
 
-namespace WebCore {
-namespace IntelligenceTextEffectsSupport {
+namespace WebCore::IntelligenceTextEffectsSupport {
 
 #if ENABLE(WRITING_TOOLS)
 Vector<FloatRect> writingToolsTextSuggestionRectsInRootViewCoordinates(Document& document, const SimpleRange& scope, const CharacterRange& range)
@@ -116,12 +116,11 @@ void decorateWritingToolsTextReplacements(Document& document, const SimpleRange&
 
     markers->removeMarkers(resolvedRange, { DocumentMarkerType::WritingToolsTextSuggestion });
 
-    for (const auto& [range, oldData] : markersToReinsert) {
+    for (const auto& [range, oldData] : borrow(markersToReinsert)) {
         auto newData = DocumentMarker::WritingToolsTextSuggestionData { oldData.originalText, oldData.suggestionID, oldData.state, DocumentMarker::WritingToolsTextSuggestionData::Decoration::Underline };
         markers->addMarker(range, DocumentMarkerType::WritingToolsTextSuggestion, newData);
     }
 }
 #endif
 
-} // namespace IntelligenceTextEffectsSupport
-} // namespace WebCore
+} // namespace WebCore::IntelligenceTextEffectsSupport

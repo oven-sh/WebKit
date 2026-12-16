@@ -25,6 +25,10 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "PresentationContext.h"
 #import <wtf/Deque.h>
 #import <wtf/MachSendRight.h>
@@ -61,10 +65,14 @@ private:
     explicit PresentationContextIOSurface(const Instance&);
 
     void renderBuffersWereRecreated(NSArray<IOSurface *> *renderBuffers);
+    void replaceRenderBuffer(uint32_t index, IOSurface *);
+    void setOwnershipIdentity(IOSurface *);
     void onSubmittedWorkScheduled(Function<void()>&&);
-    RetainPtr<CGImageRef> getTextureAsNativeImage(uint32_t bufferIndex, bool& isIOSurfaceSupportedFormat) final;
+    bool copyRenderBuffer(uint32_t bufferIndex, IOSurfaceRef destination, WebGPU::RenderBufferCopyColorSpace) final;
     void copyTextureToTexture(id<MTLTexture> destination, id<MTLTexture> source, id<MTLCommandBuffer>);
     id<MTLComputePipelineState> resizeComputePipelineState();
+    void convertTextureToSRGB(id<MTLTexture> destination, id<MTLTexture> source, id<MTLCommandBuffer>);
+    id<MTLComputePipelineState> convertToSRGBComputePipelineState();
 
     void waitForInFlightFrameSlot();
 
@@ -75,11 +83,13 @@ private:
     };
     Vector<RenderBuffer> m_renderBuffers;
     Vector<RenderBuffer> m_existingRenderBuffers;
+    Vector<WebGPU::TextureFormat> m_textureViewFormats;
     RefPtr<Device> m_device;
     RefPtr<Texture> m_invalidTexture;
     id<MTLFunction> m_luminanceClampFunction;
     id<MTLComputePipelineState> m_computePipelineState;
     id<MTLComputePipelineState> m_resizeComputePipelineState;
+    id<MTLComputePipelineState> m_convertToSRGBComputePipelineState;
     Deque<Ref<Texture>> m_inFlightFrames;
     size_t m_maximumInFlightFrames { 0 };
     Seconds m_lastDrainedFrameGPUCost { 0_s };

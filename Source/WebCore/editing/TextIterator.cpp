@@ -76,6 +76,7 @@
 #include "VisiblePosition.h"
 #include "VisibleUnits.h"
 #include <unicode/unorm2.h>
+#include <wtf/Borrow.h>
 #include <wtf/Compiler.h>
 #include <wtf/Function.h>
 #include <wtf/StdLibExtras.h>
@@ -120,7 +121,7 @@ public:
     // Result is the size in characters of what was found.
     // And <startOffset> is the number of characters back to the start of what was found.
     size_t search(size_t& startOffset);
-    bool LEGACY_NODELETE atBreak() const;
+    NODELETE bool atBreak() const;
 
 #if !UCONFIG_NO_COLLATION
 
@@ -170,7 +171,8 @@ void BitStack::push(bool bit)
         m_words.grow(index + 1);
         m_words[index] = 0;
     }
-    unsigned& word = m_words[index];
+    Borrow borrowedWords = m_words;
+    unsigned& word = borrowedWords[index];
     unsigned mask = 1U << shift;
     if (bit)
         word |= mask;
@@ -197,7 +199,7 @@ bool BitStack::top() const
 // --------
 
 // This function is like Range::pastLastNode, except for the fact that it can climb up out of shadow trees.
-static RefPtr<Node> LEGACY_NODELETE nextInPreOrderCrossingShadowBoundaries(Node& rangeEndContainer, int rangeEndOffset)
+NODELETE static RefPtr<Node> nextInPreOrderCrossingShadowBoundaries(Node& rangeEndContainer, int rangeEndOffset)
 {
     if (rangeEndOffset >= 0 && !rangeEndContainer.isCharacterDataNode()) {
         if (auto* next = rangeEndContainer.traverseToChildAt(rangeEndOffset))
@@ -233,7 +235,7 @@ static inline bool fullyClipsContents(const Node& node, TextIteratorBehaviors be
     return box->contentBoxSize().isEmpty();
 }
 
-static inline bool LEGACY_NODELETE ignoresContainerClip(const Node& node)
+NODELETE static inline bool ignoresContainerClip(const Node& node)
 {
     auto* renderer = node.renderer();
     if (!renderer || renderer->isRenderTextOrLineBreak())
@@ -359,7 +361,7 @@ void TextIteratorCopyableText::appendToStringBuilder(StringBuilder& builder) con
 
 // --------
 
-static Node* LEGACY_NODELETE firstNode(const BoundaryPoint& point)
+NODELETE static Node* firstNode(const BoundaryPoint& point)
 {
     if (point.container->isCharacterDataNode())
         return point.container.ptr();
@@ -430,14 +432,14 @@ static inline Node* nextNode(TextIteratorBehaviors options, Node& node)
     return NodeTraversal::next(node);
 }
 
-static inline bool LEGACY_NODELETE isDescendantOf(TextIteratorBehaviors options, Node& node, Node& possibleAncestor)
+NODELETE static inline bool isDescendantOf(TextIteratorBehaviors options, Node& node, Node& possibleAncestor)
 {
     if (options.contains(TextIteratorBehavior::TraversesFlatTree)) [[unlikely]]
         return node.isShadowIncludingDescendantOf(&possibleAncestor);
     return node.isDescendantOf(&possibleAncestor);
 }
 
-static inline Node* LEGACY_NODELETE parentNodeOrShadowHost(TextIteratorBehaviors options, Node& node)
+NODELETE static inline Node* parentNodeOrShadowHost(TextIteratorBehaviors options, Node& node)
 {
     if (options.contains(TextIteratorBehavior::TraversesFlatTree)) [[unlikely]]
         return parentInComposedTreeIgnoringUserAgentShadow(node);
@@ -445,7 +447,7 @@ static inline Node* LEGACY_NODELETE parentNodeOrShadowHost(TextIteratorBehaviors
     return node.parentOrShadowHostNode();
 }
 
-static inline bool LEGACY_NODELETE hasDisplayContents(Node& node)
+NODELETE static inline bool hasDisplayContents(Node& node)
 {
     auto* element = dynamicDowncast<Element>(node);
     return element && element->hasDisplayContents();
@@ -594,7 +596,7 @@ void TextIterator::advance()
     }
 }
 
-static bool LEGACY_NODELETE hasVisibleTextNode(RenderText& renderer)
+NODELETE static bool hasVisibleTextNode(RenderText& renderer)
 {
     if (renderer.style().visibility() == Visibility::Visible)
         return true;
@@ -778,7 +780,7 @@ void TextIterator::revertToRemainingTextRun()
     m_offset = 0;
 }
 
-static inline RenderText* LEGACY_NODELETE firstRenderTextInFirstLetter(RenderBoxModelObject* firstLetter)
+NODELETE static inline RenderText* firstRenderTextInFirstLetter(RenderBoxModelObject* firstLetter)
 {
     if (!firstLetter)
         return nullptr;
@@ -930,7 +932,7 @@ static bool shouldEmitTabBeforeNode(Node& node)
     return table && (table->cellBefore(cell.get()) || table->cellAbove(cell.get()));
 }
 
-static bool LEGACY_NODELETE shouldEmitNewlineForNode(Node* node, bool emitsOriginalText)
+NODELETE static bool shouldEmitNewlineForNode(Node* node, bool emitsOriginalText)
 {
     auto* renderer = node->renderer();
     if (!(renderer ? renderer->isBR() : node->hasTagName(brTag)))
@@ -938,14 +940,14 @@ static bool LEGACY_NODELETE shouldEmitNewlineForNode(Node* node, bool emitsOrigi
     return emitsOriginalText || !(node->isInShadowTree() && is<HTMLInputElement>(*node->shadowHost()));
 }
 
-static bool LEGACY_NODELETE shouldEmitReplacementInsteadOfNode(const Node& node)
+NODELETE static bool shouldEmitReplacementInsteadOfNode(const Node& node)
 {
     // Placeholders should eventually disappear, so treating them as a line break doesn't make sense
     // as when they are removed the text after it is combined with the text before it.
     return is<TextPlaceholderElement>(node);
 }
 
-static bool LEGACY_NODELETE isBlockLevelReplacedElement(Node& node)
+NODELETE static bool isBlockLevelReplacedElement(Node& node)
 {
     auto* renderer = node.renderer();
     return renderer && !renderer->isInline() && is<RenderReplaced>(*renderer)
@@ -1009,7 +1011,7 @@ bool shouldEmitNewlinesBeforeAndAfterNode(Node& node, bool emitsNewlinesPerInner
         && !renderer->isBody();
 }
 
-static bool LEGACY_NODELETE shouldEmitNewlineAfterNode(Node& node, bool emitsCharactersBetweenAllVisiblePositions = false, bool emitsNewlinesPerInnerTextSpec = false)
+NODELETE static bool shouldEmitNewlineAfterNode(Node& node, bool emitsCharactersBetweenAllVisiblePositions = false, bool emitsNewlinesPerInnerTextSpec = false)
 {
     // FIXME: It should be better but slower to create a VisiblePosition here.
     if (!shouldEmitNewlinesBeforeAndAfterNode(node, emitsNewlinesPerInnerTextSpec))
@@ -1026,7 +1028,7 @@ static bool LEGACY_NODELETE shouldEmitNewlineAfterNode(Node& node, bool emitsCha
     return false;
 }
 
-static bool LEGACY_NODELETE shouldEmitNewlineBeforeNode(Node& node, bool emitsNewlinesPerInnerTextSpec = false)
+NODELETE static bool shouldEmitNewlineBeforeNode(Node& node, bool emitsNewlinesPerInnerTextSpec = false)
 {
     return shouldEmitNewlinesBeforeAndAfterNode(node, emitsNewlinesPerInnerTextSpec);
 }
@@ -1368,9 +1370,8 @@ TextIteratorPosition TextIterator::position() const
     return { *m_positionNode, m_positionOffsetBaseNode, static_cast<unsigned>(m_positionStartOffset), static_cast<unsigned>(m_positionEndOffset) };
 }
 
-SimpleRange TextIterator::range() const
+void TextIterator::resolvePositionOffsets() const
 {
-    ASSERT(!atEnd());
     // Use the current run information, if we have it.
     if (m_positionOffsetBaseNode) {
         unsigned index = m_positionOffsetBaseNode->computeNodeIndex();
@@ -1378,15 +1379,22 @@ SimpleRange TextIterator::range() const
         m_positionEndOffset += index;
         m_positionOffsetBaseNode = nullptr;
     }
+}
+
+SimpleRange TextIterator::range() const
+{
+    ASSERT(!atEnd());
+    resolvePositionOffsets();
     return { { *m_positionNode, static_cast<unsigned>(m_positionStartOffset) }, { *m_positionNode, static_cast<unsigned>(m_positionEndOffset) } };
 }
 
 Node* TextIterator::node() const
 {
-    auto start = this->range().start;
-    if (start.container->isCharacterDataNode())
-        return start.container.unsafePtr();
-    return start.container->traverseToChildAt(start.offset);
+    ASSERT(!atEnd());
+    if (m_positionNode->isCharacterDataNode())
+        return m_positionNode.get();
+    resolvePositionOffsets();
+    return m_positionNode->traverseToChildAt(static_cast<unsigned>(m_positionStartOffset));
 }
 
 #if ENABLE(TREE_DEBUGGING)
@@ -1905,7 +1913,7 @@ inline size_t SearchBuffer::append(StringView text)
     return usableLength;
 }
 
-inline bool LEGACY_NODELETE SearchBuffer::needsMoreContext() const
+NODELETE inline bool SearchBuffer::needsMoreContext() const
 {
     return m_needsMoreContext;
 }
@@ -1917,7 +1925,7 @@ static void prepend(Vector<char16_t>& buffer, StringView text)
     buffer.grow(oldSize + length);
     if (oldSize)
         WTF::memmoveSpan(buffer.mutableSpan().subspan(length), buffer.span().first(oldSize));
-    text.getCharacters(buffer.mutableSpan().first(length));
+    text.getCharacters(borrow(buffer)->mutableSpan().first(length));
 }
 
 inline void SearchBuffer::prependContext(StringView text)
@@ -1950,7 +1958,7 @@ inline bool SearchBuffer::atBreak() const
     return m_atBreak;
 }
 
-inline void LEGACY_NODELETE SearchBuffer::reachedBreak()
+NODELETE inline void SearchBuffer::reachedBreak()
 {
     m_atBreak = true;
 }
@@ -1966,7 +1974,7 @@ inline size_t SearchBuffer::search(size_t& start)
             return 0;
     }
 
-    m_ICUSearcher.setText(m_buffer.span().first(size));
+    m_ICUSearcher.setText(borrow(m_buffer)->span().first(size));
     m_ICUSearcher.setOffset(m_prefixLength);
     std::optional matchStart = m_ICUSearcher.next();
 
@@ -1984,7 +1992,7 @@ nextMatch:
             // determining if it is at a word boundary.
             size_t wordBoundaryContextStart = *matchStart;
             U16_BACK_1(m_buffer.span(), 0, wordBoundaryContextStart);
-            wordBoundaryContextStart = startOfLastWordBoundaryContext(m_buffer.subspan(0, wordBoundaryContextStart));
+            wordBoundaryContextStart = startOfLastWordBoundaryContext(borrow(m_buffer)->subspan(0, wordBoundaryContextStart));
             overlap = std::min(size - 1, std::max(overlap, size - wordBoundaryContextStart));
         }
         memcpySpan(m_buffer.mutableSpan(), m_buffer.span().last(overlap));
@@ -1997,9 +2005,9 @@ nextMatch:
     RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(*matchStart + matchedLength <= size);
 
     // If this match is "bad", move on to the next match.
-    if ((m_targetRequiresKanaWorkaround && isBadMatch(m_buffer.subspan(*matchStart, matchedLength), m_normalizedTarget.span(), m_normalizedMatch))
-        || (m_options.contains(FindOption::AtWordStarts) && !isWordStartMatch(m_buffer, *matchStart, matchedLength, m_options))
-        || (m_options.contains(FindOption::AtWordEnds) && !isWordEndMatch(m_buffer, *matchStart, matchedLength, m_options))) {
+    if ((m_targetRequiresKanaWorkaround && isBadMatch(borrow(m_buffer)->subspan(*matchStart, matchedLength), borrow(m_normalizedTarget)->span(), m_normalizedMatch))
+        || (m_options.contains(FindOption::AtWordStarts) && !isWordStartMatch(borrow(m_buffer)->span(), *matchStart, matchedLength, m_options))
+        || (m_options.contains(FindOption::AtWordEnds) && !isWordEndMatch(borrow(m_buffer)->span(), *matchStart, matchedLength, m_options))) {
         matchStart = m_ICUSearcher.next();
         goto nextMatch;
     }
@@ -2146,7 +2154,7 @@ static inline bool isInsideReplacedElement(TextIterator& iterator, TextIteratorB
     return node && isRendererReplacedElement(protect(node->renderer()), behaviors);
 }
 
-constexpr uint64_t LEGACY_NODELETE clampedAdd(uint64_t a, uint64_t b)
+NODELETE constexpr uint64_t clampedAdd(uint64_t a, uint64_t b)
 {
     auto sum = a + b;
     return sum >= a ? sum : std::numeric_limits<uint64_t>::max();

@@ -3,6 +3,7 @@
 <title>Canvas.drawElementImage with out-of-canvas anchored element</title>
 <link rel="help" href="https://github.com/WICG/html-in-canvas">
 <link rel="match" href="anchor-positioning-ref.html">
+<meta name=fuzzy content="0-92;0-350">
 <script src="/common/reftest-wait.js"></script>
 <script src="/html/canvas/resources/wait-for-canvas-paint.js"></script>
 <style>
@@ -31,7 +32,7 @@
 </style>
 
 <canvas id=canvas width="200" height="200" content=drawable>
-  <div id=anchor></div>
+  <div drawable id=anchor></div>
 </canvas>
 <div id=anchored></div>
 

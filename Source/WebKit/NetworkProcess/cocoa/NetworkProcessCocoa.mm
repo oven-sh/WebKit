@@ -37,6 +37,7 @@
 #import "NetworkStorageManager.h"
 #import "NetworkStorageSession.h"
 #import "SandboxExtension.h"
+#import "SecurityFlags.h"
 #import "WebCookieManager.h"
 #import <WebCore/PublicSuffixStore.h>
 #import <WebCore/ResourceRequestCFNet.h>
@@ -101,7 +102,7 @@ static void blockNetworkAccessIfNeeded(IPC::Connection* parentProcessConnection)
     OSObjectPtr xpcConnection = protect(parentProcessConnection)->xpcConnection();
     auto [signingIdentifier, isPlatformBinary] = codeSigningIdentifierAndPlatformBinaryStatus(xpcConnection.get());
     if (isPlatformBinary && signingIdentifier != "com.apple.textkit.nsattributedstringagent"_s) {
-        RELEASE_LOG(Process, "Not blocking network access since parent process %s is a platform binary", signingIdentifier.utf8());
+        RELEASE_LOG(Process, "Not blocking network access since parent process %s is a platform binary", makeUTF8CString(signingIdentifier));
         return;
     }
 
@@ -123,6 +124,8 @@ static void blockNetworkAccessIfNeeded(IPC::Connection* parentProcessConnection)
 
 void NetworkProcess::platformInitializeNetworkProcessCocoa(const NetworkProcessCreationParameters& parameters)
 {
+    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, SecurityFlags::radar184485266() ? "enforced" : "disabled");
+
     m_isParentProcessFullWebBrowserOrRunningTest = parameters.isParentProcessFullWebBrowserOrRunningTest;
 #if PLATFORM(IOS_FAMILY)
     m_containerTemporaryDirectory = parameters.containerTemporaryDirectory;
@@ -163,7 +166,7 @@ void NetworkProcess::platformInitializeNetworkProcessCocoa(const NetworkProcessC
     // See TestController::cocoaPlatformInitialize for supporting a local DNS resolver when !ENABLE(TEST_DNS_SERVER_IN_NETWORKING_PROCESS).
     auto webPlatformTestDomain = "web-platform.test"_s;
     if (parameters.localhostAliasesForTesting.contains(webPlatformTestDomain)) {
-        m_resolverConfig = adoptOSObject(nw_resolver_config_create());
+        SUPPRESS_RETAINPTR_CTOR_ADOPT m_resolverConfig = adoptOSObject(nw_resolver_config_create());
         if (auto resolverConfig = m_resolverConfig) {
             nw_resolver_config_set_protocol(resolverConfig.get(), nw_resolver_protocol_dns53);
             nw_resolver_config_set_class(resolverConfig.get(), nw_resolver_class_designated_direct);
@@ -207,8 +210,7 @@ HashSet<String> NetworkProcess::hostNamesWithHSTSCache(PAL::SessionID sessionID)
 {
     HashSet<String> hostNames;
     if (CheckedPtr networkSession = downcast<NetworkSessionCocoa>(this->networkSession(sessionID))) {
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSString *host in protect(networkSession->hstsStorage()).get().nonPreloadedHosts)
+        for (NSString *host in protect(networkSession->hstsStorage()).get().nonPreloadedHosts)
             hostNames.add(host);
     }
     return hostNames;
@@ -233,7 +235,7 @@ void NetworkProcess::clearHSTSCache(PAL::SessionID sessionID, WallTime modifiedS
 void NetworkProcess::clearDiskCache(WallTime modifiedSince, CompletionHandler<void()>&& completionHandler)
 {
     if (!m_clearCacheDispatchGroup)
-        m_clearCacheDispatchGroup = adoptOSObject(dispatch_group_create());
+        SUPPRESS_RETAINPTR_CTOR_ADOPT m_clearCacheDispatchGroup = adoptOSObject(dispatch_group_create());
 
     RetainPtr group = m_clearCacheDispatchGroup.get();
     dispatch_group_async(group.get(), mainDispatchQueueSingleton(), makeBlockPtr([this, protectedThis = Ref { *this }, modifiedSince, completionHandler = WTF::move(completionHandler)] () mutable {

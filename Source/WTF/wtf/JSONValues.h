@@ -33,8 +33,8 @@
 #pragma once
 
 #include <variant>
-#include <wtf/HashMap.h>
 #include <wtf/NoVirtualDestructorBase.h>
+#include <wtf/OrderedHashMap.h>
 #include <wtf/Variant.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
@@ -62,11 +62,11 @@ public:
     void operator delete(Value*, std::destroying_delete_t);
     bool operator!() const;
 
-    static Ref<Value> LEGACY_NODELETE null();
-    static Ref<Value> LEGACY_NODELETE create(bool);
-    static Ref<Value> LEGACY_NODELETE create(int);
-    static Ref<Value> LEGACY_NODELETE create(double);
-    static Ref<Value> LEGACY_NODELETE create(const String&);
+    NODELETE static Ref<Value> null();
+    NODELETE static Ref<Value> create(bool);
+    NODELETE static Ref<Value> create(int);
+    NODELETE static Ref<Value> create(double);
+    NODELETE static Ref<Value> create(const String&);
     template<class T>
     static Ref<Value> create(T) = delete;
 
@@ -83,6 +83,8 @@ public:
     enum class ArrayTypeTag { Array };
     enum class ObjectTypeTag { Object };
 
+    enum class KeyOrder : bool { Insertion, Sorted };
+
     Type type() const
     {
         static_assert(std::is_same_v<std::monostate, WTF::variant_alternative_t<static_cast<uint8_t>(Type::Null), decltype(m_value)>>);
@@ -96,10 +98,10 @@ public:
     }
     bool isNull() const { return std::holds_alternative<std::monostate>(m_value); }
 
-    std::optional<bool> LEGACY_NODELETE asBoolean() const;
-    std::optional<int> LEGACY_NODELETE asInteger() const;
-    std::optional<double> LEGACY_NODELETE asDouble() const;
-    const String& LEGACY_NODELETE asString() const;
+    NODELETE std::optional<bool> asBoolean() const;
+    NODELETE std::optional<int> asInteger() const;
+    NODELETE std::optional<double> asDouble() const;
+    NODELETE const String& asString() const LIFETIME_BOUND;
     RefPtr<Value> asValue();
     RefPtr<Object> asObject();
     RefPtr<const Object> asObject() const;
@@ -111,17 +113,17 @@ public:
     static RefPtr<Value> parseJSON(StringView, ParsingMode);
     static std::optional<Ref<Value>> optionalParseJSON(StringView);
 
-    String toJSONString() const;
+    String toJSONString(KeyOrder = KeyOrder::Insertion) const;
 
     void dump(PrintStream&) const;
 
     // FIXME: <http://webkit.org/b/179847> remove these functions when legacy InspectorObject symbols are no longer needed.
-    bool LEGACY_NODELETE asDouble(double&) const;
-    bool LEGACY_NODELETE asInteger(int&) const;
+    NODELETE bool asDouble(double&) const;
+    NODELETE bool asInteger(int&) const;
     bool asString(String&) const;
 
     size_t memoryCost() const;
-    void writeJSON(StringBuilder& output) const;
+    void writeJSON(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
 protected:
     Value() = default;
@@ -158,8 +160,8 @@ protected:
 
     template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&);
     template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&) const;
-    size_t LEGACY_NODELETE memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    NODELETE size_t memoryCostImpl() const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
 private:
     WTF::Variant<std::monostate, bool, double, int, String, ObjectTypeTag, ArrayTypeTag> m_value;
@@ -168,8 +170,7 @@ private:
 class ObjectBase : public Value {
 private:
     friend class Value;
-    using DataStorage = HashMap<String, Ref<Value>>;
-    using OrderStorage = Vector<String>;
+    using DataStorage = OrderedHashMap<String, Ref<Value>>;
 
 public:
     using iterator = DataStorage::iterator;
@@ -205,7 +206,7 @@ protected:
     const_iterator begin() const LIFETIME_BOUND { return m_map.begin(); }
     const_iterator end() const LIFETIME_BOUND { return m_map.end(); }
 
-    const OrderStorage& keys() const { return m_order; }
+    DataStorage::KeysConstIteratorRange keys() const LIFETIME_BOUND { return m_map.keys(); }
 
     unsigned size() const { return m_map.size(); }
 
@@ -221,15 +222,14 @@ protected:
 
 private:
     size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
     DataStorage m_map;
-    OrderStorage m_order;
 };
 
 class Object : public ObjectBase {
 public:
-    static WTF_EXPORT_PRIVATE Ref<Object> LEGACY_NODELETE create();
+    NODELETE static WTF_EXPORT_PRIVATE Ref<Object> create();
 
     // This class expected non-cyclic values, as we cannot serialize cycles in JSON.
     using ObjectBase::setBoolean;
@@ -271,7 +271,7 @@ public:
 
     size_t length() const { return m_map.size(); }
 
-    Ref<Value> LEGACY_NODELETE get(size_t index) const;
+    NODELETE Ref<Value> get(size_t index) const;
 
 protected:
     ~ArrayBase();
@@ -302,14 +302,14 @@ protected:
 
 private:
     size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
     DataStorage m_map;
 };
 
 class Array final : public ArrayBase {
 public:
-    static WTF_EXPORT_PRIVATE Ref<Array> LEGACY_NODELETE create();
+    NODELETE static WTF_EXPORT_PRIVATE Ref<Array> create();
 
     // This class expected non-cyclic values, as we cannot serialize cycles in JSON.
     using ArrayBase::pushBoolean;
@@ -366,20 +366,17 @@ inline void ObjectBase::setString(const String& name, const String& value)
 
 inline void ObjectBase::setValue(const String& name, Ref<Value>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ObjectBase::setObject(const String& name, Ref<ObjectBase>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ObjectBase::setArray(const String& name, Ref<ArrayBase>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ArrayBase::pushBoolean(bool value)

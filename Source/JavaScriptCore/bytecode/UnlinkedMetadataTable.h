@@ -88,6 +88,8 @@ public:
 
     unsigned addEntry(OpcodeID);
     unsigned addValueProfile();
+    // A run of profiles that one operation names by the first of them.
+    unsigned addValueProfiles(unsigned count);
     // Forget all entries and value profiles added so far (only valid before finalize()); used when the
     // instruction stream is re-emitted by the bytecode optimizer.
     void restartForReemit();

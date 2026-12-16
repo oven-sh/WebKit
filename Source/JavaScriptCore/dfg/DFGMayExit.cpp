@@ -33,7 +33,7 @@
 #include "DFGNullAbstractState.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -108,7 +108,6 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case PutClosureVar:
     case PutInternalField:
     case PutGlobalVariable:
-    case GetInternalField:
     case RecordRegExpCachedResult:
     case NukeStructureAndSetButterfly:
     case GetButterfly:
@@ -162,6 +161,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
 
     case GetByOffset:
     case GetClosureVar:
+    case GetInternalField:
     case GetGlobalLexicalVariable:
     case GetGlobalVar: {
         if (node->hasDoubleResult())
@@ -187,6 +187,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case Call:
     case Construct:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case CallDirectEval:
     case ConstructVarargs:
     case CallForwardVarargs:
@@ -210,6 +211,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case NewSet:
     case NewWeakMap:
     case NewWeakSet:
+    case NewProxyObject:
     case NewArray:
     case NewArrayWithButterfly:
     case NewButterflyWithSize:
@@ -252,6 +254,11 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
 
     case ArithAbs:
         if (node->arithMode() == Arith::Mode::Unchecked && isInt32(node->child1().useKind()))
+            break;
+        return Exits;
+
+    case ArithSign:
+        if (isInt32(node->child1().useKind()) || node->child1().useKind() == DoubleRepUse)
             break;
         return Exits;
 
@@ -513,7 +520,7 @@ ExitMode mayExit(Graph& graph, Node* node, AtTailAbstractState& state)
     return mayExitImpl(graph, node, state);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

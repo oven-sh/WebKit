@@ -42,7 +42,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(CFG);
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Code);
@@ -89,7 +89,11 @@ Code::Code(Procedure& proc)
             RegisterSet all = bank == GP ? RegisterSet::allGPRs() : RegisterSet::allFPRs();
             all.exclude(RegisterSet::stackRegisters());
             all.exclude(RegisterSet::reservedHardwareRegisters());
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+            all.remove(extendedOffsetAddrRegister());
+#endif
             auto calleeSave = RegisterSet::calleeSaveRegisters();
+            calleeSave.exclude(m_policy.registers.unsavedCalleeSaves);
             calleeSave.merge(m_policy.registers.savedByCallee);
             all.forEach(
                 [&] (Reg reg) {
@@ -450,6 +454,6 @@ void Code::appendIonGraphPass(ASCIILiteral passName)
     RefPtr { m_ionGraphPasses }->pushObject(pass);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

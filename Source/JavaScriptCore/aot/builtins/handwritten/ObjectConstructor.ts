@@ -32,11 +32,32 @@ export function fromEntries(iterable)
 
     var object: Record<PropertyKey, unknown> = {};
 
-    for (var entry of iterable) {
+    // The same loop for what is known: it is stepped in place, and nobody makes the pairs of a map.
+    if ($isMap(iterable)) {
+        for (var entry of iterable) {
+            if (!$isObject(entry))
+                $throwTypeError("Object.fromEntries requires the first iterable parameter yields objects");
+            var key: any = entry[0];
+            var value = entry[1];
+            $putByValDirect(object, key, value);
+        }
+        return object;
+    }
+    if ($isJSArray(iterable)) {
+        for (entry of iterable) {
+            if (!$isObject(entry))
+                $throwTypeError("Object.fromEntries requires the first iterable parameter yields objects");
+            key = entry[0];
+            value = entry[1];
+            $putByValDirect(object, key, value);
+        }
+        return object;
+    }
+    for (entry of iterable) {
         if (!$isObject(entry))
             $throwTypeError("Object.fromEntries requires the first iterable parameter yields objects");
-        var key = entry[0];
-        var value = entry[1];
+        key = entry[0];
+        value = entry[1];
         $putByValDirect(object, key, value);
     }
 
@@ -60,6 +81,21 @@ export function groupBy(items, callback)
     var groups = $Object.$create(null);
     var k = 0;
 
+    // The loop over a list takes no iterator while the list is as it was made. Reading @@iterator again must not show.
+    if ($isJSArray(items) && iteratorMethod === $arrayProtoValues && $readsIteratorOfListUnseen(items)) {
+        for (var item of items) {
+            var key = $toPropertyKey(callback.$call($undefined, item, k));
+            var group = groups[key];
+            if (!$isJSArray(group)) {
+                group = [];
+                $putByValDirect(groups, key, group);
+            }
+            $appendElement(group, item);
+            ++k;
+        }
+        return groups;
+    }
+
     var iterator = iteratorMethod.$call(items);
     // Since for-of loop once more looks up the @@iterator property of a given iterable,
     // it could be observable if the user defines a getter for @@iterator.
@@ -67,16 +103,16 @@ export function groupBy(items, callback)
     var wrapper = {
         [Symbol.iterator]: function () { return iterator; }
     };
-    for (var item of wrapper) {
+    for (item of wrapper) {
         if (k >= $MAX_SAFE_INTEGER)
             $throwTypeError("The number of iterations exceeds 2**53 - 1");
-        var key = $toPropertyKey(callback.$call($undefined, item, k));
-        var group = groups[key];
-        if (!group) {
+        key = $toPropertyKey(callback.$call($undefined, item, k));
+        group = groups[key];
+        if (!$isJSArray(group)) {
             group = [];
             $putByValDirect(groups, key, group);
         }
-        $putByValDirect(group, group.length, item);
+        $appendElement(group, item);
         ++k;
     }
     return groups;

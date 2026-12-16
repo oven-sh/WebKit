@@ -37,7 +37,6 @@ angle_perf_tests_sources = [
   "perf_tests/UniformsPerf.cpp",
   "perf_tests/VertexArrayPerfTest.cpp",
   "perf_tests/VulkanBarriersPerf.cpp",
-  "perf_tests/glmark2Benchmark.cpp",
   "test_utils/ANGLETest.cpp",
   "test_utils/ANGLETest.h",
   "test_utils/MultiviewTest.cpp",
@@ -45,6 +44,10 @@ angle_perf_tests_sources = [
   "test_utils/draw_call_perf_utils.cpp",
   "test_utils/draw_call_perf_utils.h",
 ]
+
+# Only meaningful on the Vulkan backend. Everything it touches is public EGL, so
+# it belongs in this suite rather than the white box one.
+angle_perf_tests_vulkan_sources = [ "perf_tests/VulkanPipelineBinaryPerf.cpp" ]
 
 angle_white_box_perf_tests_sources = [
   "../image_util/AstcDecompressorTestUtils.h",

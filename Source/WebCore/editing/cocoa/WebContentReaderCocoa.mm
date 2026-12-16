@@ -71,6 +71,7 @@
 #import "markup.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/FileSystem.h>
 #import <wtf/SoftLinking.h>
 #import <wtf/URLParser.h>
@@ -165,8 +166,7 @@ static FragmentAndResources createFragmentInternal(LocalFrame& frame, NSAttribut
     fragment->parseHTML(markup, dummyBodyToForceInBodyInsertionMode, { });
 
     result.fragment = WTF::move(fragment);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL WebArchiveResourceFromNSAttributedString *resource in subresources)
+    for (WebArchiveResourceFromNSAttributedString *resource in subresources)
         result.resources.append(protect(*resource->resource));
 
     return result;
@@ -223,7 +223,7 @@ static bool shouldReplaceSubresourceURLWithBlobDuringSanitization(const URL& url
     return !url.protocolIsData() && !url.protocolIsInHTTPFamily();
 }
 
-static bool LEGACY_NODELETE shouldReplaceRichContentWithAttachments()
+NODELETE static bool shouldReplaceRichContentWithAttachments()
 {
 #if ENABLE(ATTACHMENT_ELEMENT)
     return DeprecatedGlobalSettings::attachmentElementEnabled();
@@ -313,7 +313,7 @@ static void replaceRichContentWithAttachments(LocalFrame& frame, DocumentFragmen
 
     // FIXME: Handle resources in subframe archives.
     HashMap<AtomString, Ref<ArchiveResource>> urlToResourceMap;
-    for (auto& subresource : subresources)
+    for (auto& subresource : borrow(subresources))
         urlToResourceMap.set(AtomString { subresource->url().string() }, subresource.copyRef());
 
     Vector<SerializedAttachmentData> serializedAttachmentData;
@@ -389,7 +389,7 @@ static void replaceRichContentWithAttachments(LocalFrame& frame, DocumentFragmen
         attachmentInsertionInfo.append({ WTF::move(name), resource->value->mimeType(), protect(protect(resource->value)->data())->makeContiguous(), source });
     }
 
-    for (auto& info : attachmentInsertionInfo) {
+    for (auto& info : borrow(attachmentInsertionInfo)) {
         auto originalElement = WTF::move(info.originalElement);
         RefPtr parent { originalElement->parentNode() };
         if (!parent)
@@ -430,7 +430,7 @@ static void replaceRichContentWithAttachments(LocalFrame& frame, DocumentFragmen
         }
     }
 
-    for (auto& elementToRemove : elementsToRemove)
+    for (auto& elementToRemove : borrow(elementsToRemove))
         elementToRemove->remove();
 #else
     UNUSED_PARAM(fragment);
@@ -497,7 +497,7 @@ RefPtr<DocumentFragment> createFragment(LocalFrame& frame, NSAttributedString *s
 
     if (!DeprecatedGlobalSettings::customPasteboardDataEnabled()) {
         if (RefPtr loader = frame.loader().documentLoader()) {
-            for (auto& resource : fragmentAndResources.resources)
+            for (auto& resource : borrow(fragmentAndResources.resources))
                 loader->addArchiveResource(resource.copyRef());
         }
         return WTF::move(fragmentAndResources.fragment);
@@ -509,7 +509,7 @@ RefPtr<DocumentFragment> createFragment(LocalFrame& frame, NSAttributedString *s
     }
 
     HashMap<AtomString, AtomString> blobURLMap;
-    for (auto& subresource : fragmentAndResources.resources) {
+    for (auto& subresource : borrow(fragmentAndResources.resources)) {
         Ref data = subresource->data();
         Ref blob = Blob::create(document.get(), data->copyData(), subresource->mimeType());
         String blobURL = DOMURL::createObjectURL(*document, blob);
@@ -593,7 +593,7 @@ static String sanitizeMarkupWithArchive(LocalFrame& frame, Document& destination
             subframeMainResource.releaseNonNull(), subframeArchive.copyRef() };
         auto subframeMarkup = sanitizeMarkupWithArchive(frame, destinationDocument, subframeContent, MSOListQuirks::Disabled, canShowMIMETypeAsHTML);
 
-        auto blob = Blob::create(&destinationDocument, Vector(byteCast<uint8_t>(subframeMarkup.utf8().span())), type);
+        auto blob = Blob::create(&destinationDocument, utf8Bytes(subframeMarkup), type);
 
         String subframeBlobURL = DOMURL::createObjectURL(destinationDocument, blob);
         blobOrDataURLMap.set(AtomString { subframeURL.string() }, AtomString { subframeBlobURL });
@@ -725,7 +725,7 @@ bool WebContentReader::readRTFD(SharedBuffer& buffer)
     if (frame->settings().preferMIMETypeForImages() || !frame->document())
         return false;
 
-    auto string = adoptNS([[NSAttributedString alloc] initWithRTFD:buffer.createNSData().get() documentAttributes:nullptr]);
+    RetainPtr string = adoptNS([[NSAttributedString alloc] initWithData:buffer.createNSData().get() options:@{ NSDocumentTypeDocumentOption: NSRTFDTextDocumentType } documentAttributes:nil error:nil]);
     auto fragment = createFragment(frame, string.get());
     if (!fragment)
         return false;
@@ -739,7 +739,7 @@ bool WebContentMarkupReader::readRTFD(SharedBuffer& buffer)
     Ref frame = this->frame();
     if (!frame->document())
         return false;
-    auto string = adoptNS([[NSAttributedString alloc] initWithRTFD:buffer.createNSData().get() documentAttributes:nullptr]);
+    RetainPtr string = adoptNS([[NSAttributedString alloc] initWithData:buffer.createNSData().get() options:@{ NSDocumentTypeDocumentOption: NSRTFDTextDocumentType } documentAttributes:nil error:nil]);
     auto fragment = createFragment(frame, string.get());
     if (!fragment)
         return false;
@@ -754,7 +754,7 @@ bool WebContentReader::readRTF(SharedBuffer& buffer)
     if (frame->settings().preferMIMETypeForImages())
         return false;
 
-    auto string = adoptNS([[NSAttributedString alloc] initWithRTF:buffer.createNSData().get() documentAttributes:nullptr]);
+    RetainPtr string = adoptNS([[NSAttributedString alloc] initWithData:buffer.createNSData().get() options:@{ NSDocumentTypeDocumentOption: NSRTFTextDocumentType } documentAttributes:nil error:nil]);
     auto fragment = createFragment(frame, string.get());
     if (!fragment)
         return false;
@@ -768,7 +768,7 @@ bool WebContentMarkupReader::readRTF(SharedBuffer& buffer)
     Ref frame = this->frame();
     if (!frame->document())
         return false;
-    auto string = adoptNS([[NSAttributedString alloc] initWithRTF:buffer.createNSData().get() documentAttributes:nullptr]);
+    RetainPtr string = adoptNS([[NSAttributedString alloc] initWithData:buffer.createNSData().get() options:@{ NSDocumentTypeDocumentOption: NSRTFTextDocumentType } documentAttributes:nil error:nil]);
     auto fragment = createFragment(frame, string.get());
     if (!fragment)
         return false;

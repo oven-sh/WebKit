@@ -41,8 +41,12 @@ enum class ForVisitedLink : bool;
 struct ColorResolutionState {
     const Ref<const Document> document;
     const CheckedRef<const ComputedStyle> style;
+    const CheckedPtr<const ComputedStyle> parentStyle;
     CSSToLengthConversionData conversionData;
+    CSSPropertyID resolvingProperty;
     ForVisitedLink forVisitedLink;
+    WebCore::Color bodyTextColor;
+    WebCore::Color bodyTextRenderingColor;
 
     unsigned nestingLevel = 0;
 };

@@ -706,6 +706,64 @@ void TrackResetCallStateChanges(const CallCapture &call, StateResetHelper &state
     }
 }
 
+bool HasDirtyTextureParams(const TextureParamResetPerParamMap &paramCalls)
+{
+    for (const auto &paramIter : paramCalls)
+    {
+        if (paramIter.second.isDirty)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ResetDirtyTextureParams(TextureParamResetPerParamMap &paramCalls,
+                             ReplayWriter &replayWriter,
+                             std::stringstream &out,
+                             std::stringstream &header,
+                             FrameCaptureBinaryData *binaryData,
+                             size_t *maxResourceIDBufferSize,
+                             StateResetHelper &stateResetHelper)
+{
+    for (auto &paramIter : paramCalls)
+    {
+        if (paramIter.second.isDirty)
+        {
+            out << "    ";
+            WriteCppReplayForCall(paramIter.second.call, replayWriter, out, header, binaryData,
+                                  maxResourceIDBufferSize);
+            out << ";\n";
+            TrackResetCallStateChanges(paramIter.second.call, stateResetHelper);
+        }
+    }
+}
+
+void BindTextureForDirtyParamsReset(const TextureParamResetPerParamMap &paramCalls,
+                                    GLuint id,
+                                    const gl::Context *context,
+                                    ReplayWriter &replayWriter,
+                                    std::stringstream &out,
+                                    std::stringstream &header,
+                                    FrameCaptureBinaryData *binaryData,
+                                    size_t *maxResourceIDBufferSize,
+                                    StateResetHelper &stateResetHelper)
+{
+    ASSERT(!paramCalls.empty());
+
+    // Bind to the texture target from the first call
+    gl::TextureType target =
+        paramCalls.begin()
+            ->second.call.params.getParam("targetPacked", ParamType::TTextureType, 0)
+            .value.TextureTypeVal;
+
+    CallCapture bindCall = CaptureBindTexture(context->getState(), true, target, gl::TextureID{id});
+    out << "    ";
+    WriteCppReplayForCall(bindCall, replayWriter, out, header, binaryData, maxResourceIDBufferSize);
+    out << ";\n";
+    TrackResetCallStateChanges(bindCall, stateResetHelper);
+}
+
 // TODO (http://anglebug.com/42263204): Reset more state on frame loop
 void MaybeResetResources(egl::Display *display,
                          gl::ContextID contextID,
@@ -721,7 +779,8 @@ void MaybeResetResources(egl::Display *display,
     // Track the initial output position so we can detect if it has moved
     std::streampos initialOutPos = out.tellp();
 
-    gl::Context *context               = display->getContext(contextID);
+    egl::ScopedContextRef contextRef   = display->getContextRef(contextID);
+    gl::Context *context               = contextRef.get();
     StateResetHelper &stateResetHelper = context->getFrameCapture()->getStateResetHelper();
     auto emitResetCall                 = [&](CallCapture &call) {
         out << "    ";
@@ -987,12 +1046,50 @@ void MaybeResetResources(egl::Display *display,
                 }
             }
 
+            auto &paramResetCalls = resourceTracker->getTextureParameterResetCalls();
             for (GLuint id : texturesToRestore)
             {
-                // Emit their restore calls
+                // Emit the restore calls of the updated texture
                 for (CallCapture &call : textureRestoreCalls[id])
                 {
                     emitResetCall(call);
+                }
+
+                // If this texture also has dirty parameter resets, emit them here
+                auto texIter = paramResetCalls.find(id);
+                if (texIter != paramResetCalls.end() && HasDirtyTextureParams(texIter->second))
+                {
+                    ResetDirtyTextureParams(texIter->second, replayWriter, out, header, binaryData,
+                                            maxResourceIDBufferSize, stateResetHelper);
+                }
+            }
+
+            // Emit texture parameter restore calls (for parameter-only updates)
+            if (!paramResetCalls.empty())
+            {
+                for (auto &texIter : paramResetCalls)
+                {
+                    GLuint id = texIter.first;
+                    // Skip if already handled when restoring the texture
+                    if (texturesToRestore.count(id) != 0)
+                    {
+                        continue;
+                    }
+
+                    // Skip if this texture has no dirty parameters
+                    if (!HasDirtyTextureParams(texIter.second))
+                    {
+                        continue;
+                    }
+
+                    // Make sure the corresponding texture target is bound before the reset
+                    BindTextureForDirtyParamsReset(texIter.second, id, context, replayWriter, out,
+                                                   header, binaryData, maxResourceIDBufferSize,
+                                                   stateResetHelper);
+
+                    // Emit dirty parameter resets
+                    ResetDirtyTextureParams(texIter.second, replayWriter, out, header, binaryData,
+                                            maxResourceIDBufferSize, stateResetHelper);
                 }
             }
             break;
@@ -1222,6 +1319,17 @@ void EarlyResetUnpackAlignment(ReplayWriter &replayWriter,
     }
 }
 
+// Share group contexts are stored in a hash map where order is OS-dependent, so return them
+// ordered by ID to keep the trace output deterministic
+std::vector<gl::Context *> GetOrderedShareGroupContexts(const egl::ShareGroup *shareGroup)
+{
+    std::vector<gl::Context *> contexts;
+    shareGroup->getContexts().forEach([&](gl::Context *context) { contexts.push_back(context); });
+    std::sort(contexts.begin(), contexts.end(),
+              [](const gl::Context *a, const gl::Context *b) { return a->id() < b->id(); });
+    return contexts;
+}
+
 bool ProgramNeedsReset(const gl::Context *context,
                        ResourceTracker *resourceTracker,
                        gl::ShaderProgramID programID)
@@ -1271,7 +1379,7 @@ void MaybeResetDefaultUniforms(std::stringstream &out,
         if (ProgramNeedsReset(context, resourceTracker, programID))
         {
             // Skip programs marked for reset as they will update their own uniforms
-            return;
+            continue;
         }
 
         // Bind the program to update its uniforms
@@ -1313,16 +1421,12 @@ void MaybeResetDefaultUniforms(std::stringstream &out,
             }
             alreadyReset.insert(baseLocation);
 
-            ASSERT(defaultUniformResetCalls.find(baseLocation) != defaultUniformResetCalls.end());
-            std::vector<CallCapture> &callsPerLocation = defaultUniformResetCalls[baseLocation];
-
-            for (CallCapture &call : callsPerLocation)
-            {
-                out << "    ";
-                WriteCppReplayForCall(call, replayWriter, out, header, binaryData,
-                                      maxResourceIDBufferSize);
-                out << ";\n";
-            }
+            auto callIter = defaultUniformResetCalls.find(baseLocation);
+            ASSERT(callIter != defaultUniformResetCalls.end());
+            out << "    ";
+            WriteCppReplayForCall(callIter->second, replayWriter, out, header, binaryData,
+                                  maxResourceIDBufferSize);
+            out << ";\n";
         }
     }
 }
@@ -1976,7 +2080,6 @@ void CaptureUpdateUniformBlockIndexes(const gl::Program *program,
     {
         ParamBuffer params;
 
-        std::string name;
         params.addValueParam("program", ParamType::TShaderProgramID, program->id());
 
         const std::string fullName = uniformBlocks[index].nameWithArrayIndex();
@@ -2178,6 +2281,29 @@ bool IsTextureUpdate(CallCapture &call)
         case EntryPoint::GLCopyImageSubData:
         case EntryPoint::GLCopyImageSubDataEXT:
         case EntryPoint::GLCopyImageSubDataOES:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool IsTextureStateUpdate(CallCapture &call)
+{
+    switch (call.entryPoint)
+    {
+        case EntryPoint::GLTexParameteri:
+        case EntryPoint::GLTexParameterf:
+        case EntryPoint::GLTexParameteriv:
+        case EntryPoint::GLTexParameterfv:
+        case EntryPoint::GLTexParameterIiv:
+        case EntryPoint::GLTexParameterIuiv:
+        case EntryPoint::GLTexParameterx:
+        case EntryPoint::GLTexParameterxv:
+        case EntryPoint::GLTexParameterivRobustANGLE:
+        case EntryPoint::GLTexParameterIivEXT:
+        case EntryPoint::GLTexParameterIuivEXT:
+        case EntryPoint::GLTexParameterIivOES:
+        case EntryPoint::GLTexParameterIuivOES:
             return true;
         default:
             return false;
@@ -2456,10 +2582,23 @@ void CaptureFramebufferAttachment(std::vector<CallCapture> *setupCalls,
         }
         else
         {
-            Capture(setupCalls,
-                    framebufferFuncs.framebufferTexture2D(
-                        replayState, true, GL_FRAMEBUFFER, attachment.getBinding(),
-                        index.getTargetOrFirstCubeFace(), {resourceID}, index.getLevelIndex()));
+            if (attachment.isRenderToTexture())
+            {
+                // Capture sample count of textures attached with
+                // glFramebufferTexture2DMultisampleEXT
+                Capture(setupCalls,
+                        CaptureFramebufferTexture2DMultisampleEXT(
+                            replayState, true, GL_FRAMEBUFFER, attachment.getBinding(),
+                            index.getTargetOrFirstCubeFace(), {resourceID}, index.getLevelIndex(),
+                            attachment.getRenderToTextureSamples()));
+            }
+            else
+            {
+                Capture(setupCalls,
+                        framebufferFuncs.framebufferTexture2D(
+                            replayState, true, GL_FRAMEBUFFER, attachment.getBinding(),
+                            index.getTargetOrFirstCubeFace(), {resourceID}, index.getLevelIndex()));
+            }
         }
 
         std::vector<gl::TextureID> textureIDs;
@@ -2484,10 +2623,187 @@ void CaptureFramebufferAttachment(std::vector<CallCapture> *setupCalls,
     }
 }
 
+bool GetActiveDefaultUniform(const gl::ProgramExecutable &executable,
+                             size_t uniformIndex,
+                             gl::UniformLocation *uniformLocOut,
+                             int *uniformCountOut,
+                             const gl::UniformTypeInfo **typeInfoOut)
+{
+    std::string uniformName          = executable.getUniformNameByIndex(uniformIndex);
+    const gl::LinkedUniform &uniform = executable.getUniformByIndex(uniformIndex);
+
+    int uniformCount = 1;
+    if (uniform.isArray())
+    {
+        uniformCount = uniform.getBasicTypeElementCount();
+        uniformName  = gl::StripLastArrayIndex(uniformName);
+    }
+
+    gl::UniformLocation uniformLoc      = executable.getUniformLocation(uniformName);
+    const gl::UniformTypeInfo &typeInfo = gl::GetUniformTypeInfo(uniform.getType());
+
+    // Skip unused uniforms and image uniforms (which cannot be set via glUniform*)
+    if (uniformLoc.value == -1 || typeInfo.isImageType)
+    {
+        return false;
+    }
+
+    *uniformLocOut   = uniformLoc;
+    *uniformCountOut = uniformCount;
+    *typeInfoOut     = &typeInfo;
+    return true;
+}
+
+CallCapture CaptureDefaultUniformCall(const gl::State &replayState,
+                                      const gl::Context *context,
+                                      const gl::ProgramExecutable &executable,
+                                      const gl::UniformTypeInfo &typeInfo,
+                                      gl::UniformLocation uniformLoc,
+                                      int uniformCount)
+{
+    int componentCount          = typeInfo.componentCount;
+    int uniformSize             = uniformCount * componentCount;
+    gl::UniformLocation readLoc = uniformLoc;
+
+    // Samplers should be populated with GL_INT, regardless of return type
+    if (typeInfo.isSampler)
+    {
+        std::vector<GLint> uniformBuffer(uniformSize);
+        for (int index = 0; index < uniformCount; index++, readLoc.value++)
+        {
+            executable.getUniformiv(context, readLoc,
+                                    uniformBuffer.data() + index * componentCount);
+        }
+
+        return CaptureUniform1iv(replayState, true, uniformLoc, uniformCount, uniformBuffer.data());
+    }
+
+    switch (typeInfo.componentType)
+    {
+        case GL_FLOAT:
+        {
+            std::vector<GLfloat> uniformBuffer(uniformSize);
+            for (int index = 0; index < uniformCount; index++, readLoc.value++)
+            {
+                executable.getUniformfv(context, readLoc,
+                                        uniformBuffer.data() + index * componentCount);
+            }
+            switch (typeInfo.type)
+            {
+                // Note: All matrix uniforms are populated without transpose
+                case GL_FLOAT_MAT4x3:
+                    return CaptureUniformMatrix4x3fv(replayState, true, uniformLoc, uniformCount,
+                                                     false, uniformBuffer.data());
+                case GL_FLOAT_MAT4x2:
+                    return CaptureUniformMatrix4x2fv(replayState, true, uniformLoc, uniformCount,
+                                                     false, uniformBuffer.data());
+                case GL_FLOAT_MAT4:
+                    return CaptureUniformMatrix4fv(replayState, true, uniformLoc, uniformCount,
+                                                   false, uniformBuffer.data());
+                case GL_FLOAT_MAT3x4:
+                    return CaptureUniformMatrix3x4fv(replayState, true, uniformLoc, uniformCount,
+                                                     false, uniformBuffer.data());
+                case GL_FLOAT_MAT3x2:
+                    return CaptureUniformMatrix3x2fv(replayState, true, uniformLoc, uniformCount,
+                                                     false, uniformBuffer.data());
+                case GL_FLOAT_MAT3:
+                    return CaptureUniformMatrix3fv(replayState, true, uniformLoc, uniformCount,
+                                                   false, uniformBuffer.data());
+                case GL_FLOAT_MAT2x4:
+                    return CaptureUniformMatrix2x4fv(replayState, true, uniformLoc, uniformCount,
+                                                     false, uniformBuffer.data());
+                case GL_FLOAT_MAT2x3:
+                    return CaptureUniformMatrix2x3fv(replayState, true, uniformLoc, uniformCount,
+                                                     false, uniformBuffer.data());
+                case GL_FLOAT_MAT2:
+                    return CaptureUniformMatrix2fv(replayState, true, uniformLoc, uniformCount,
+                                                   false, uniformBuffer.data());
+                case GL_FLOAT_VEC4:
+                    return CaptureUniform4fv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                case GL_FLOAT_VEC3:
+                    return CaptureUniform3fv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                case GL_FLOAT_VEC2:
+                    return CaptureUniform2fv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                case GL_FLOAT:
+                    return CaptureUniform1fv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                default:
+                    UNIMPLEMENTED();
+                    break;
+            }
+            break;
+        }
+        case GL_INT:
+        {
+            std::vector<GLint> uniformBuffer(uniformSize);
+            for (int index = 0; index < uniformCount; index++, readLoc.value++)
+            {
+                executable.getUniformiv(context, readLoc,
+                                        uniformBuffer.data() + index * componentCount);
+            }
+            switch (componentCount)
+            {
+                case 4:
+                    return CaptureUniform4iv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                case 3:
+                    return CaptureUniform3iv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                case 2:
+                    return CaptureUniform2iv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                case 1:
+                    return CaptureUniform1iv(replayState, true, uniformLoc, uniformCount,
+                                             uniformBuffer.data());
+                default:
+                    UNIMPLEMENTED();
+                    break;
+            }
+            break;
+        }
+        case GL_BOOL:
+        case GL_UNSIGNED_INT:
+        {
+            std::vector<GLuint> uniformBuffer(uniformSize);
+            for (int index = 0; index < uniformCount; index++, readLoc.value++)
+            {
+                executable.getUniformuiv(context, readLoc,
+                                         uniformBuffer.data() + index * componentCount);
+            }
+            switch (componentCount)
+            {
+                case 4:
+                    return CaptureUniform4uiv(replayState, true, uniformLoc, uniformCount,
+                                              uniformBuffer.data());
+                case 3:
+                    return CaptureUniform3uiv(replayState, true, uniformLoc, uniformCount,
+                                              uniformBuffer.data());
+                case 2:
+                    return CaptureUniform2uiv(replayState, true, uniformLoc, uniformCount,
+                                              uniformBuffer.data());
+                case 1:
+                    return CaptureUniform1uiv(replayState, true, uniformLoc, uniformCount,
+                                              uniformBuffer.data());
+                default:
+                    UNIMPLEMENTED();
+                    break;
+            }
+            break;
+        }
+        default:
+            UNIMPLEMENTED();
+            break;
+    }
+
+    return CallCapture(EntryPoint::Invalid, ParamBuffer());
+}
+
 void CaptureUpdateUniformValues(const gl::State &replayState,
                                 const gl::Context *context,
                                 gl::Program *program,
-                                ResourceTracker *resourceTracker,
                                 std::vector<CallCapture> *callsOut)
 {
     if (!program->isLinked())
@@ -2504,284 +2820,54 @@ void CaptureUpdateUniformValues(const gl::State &replayState,
     }
 
     const gl::ProgramExecutable &executable = program->getExecutable();
-
-    for (GLuint uniformIndex = 0;
-         uniformIndex < static_cast<GLuint>(executable.getUniforms().size()); uniformIndex++)
+    for (size_t uniformIndex = 0; uniformIndex < executable.getUniforms().size(); uniformIndex++)
     {
-        std::string uniformName          = executable.getUniformNameByIndex(uniformIndex);
-        const gl::LinkedUniform &uniform = executable.getUniformByIndex(uniformIndex);
-
-        int uniformCount = 1;
-        if (uniform.isArray())
-        {
-            uniformCount = uniform.getBasicTypeElementCount();
-            uniformName  = gl::StripLastArrayIndex(uniformName);
-        }
-
-        gl::UniformLocation uniformLoc      = executable.getUniformLocation(uniformName);
-        const gl::UniformTypeInfo &typeInfo = gl::GetUniformTypeInfo(uniform.getType());
-        int componentCount                  = typeInfo.componentCount;
-        int uniformSize                     = uniformCount * componentCount;
-
-        // For arrayed uniforms, we'll need to increment a read location
-        gl::UniformLocation readLoc = uniformLoc;
-
-        // If the uniform is unused, just continue
-        if (readLoc.value == -1)
+        gl::UniformLocation uniformLoc;
+        int uniformCount                    = 0;
+        const gl::UniformTypeInfo *typeInfo = nullptr;
+        if (!GetActiveDefaultUniform(executable, uniformIndex, &uniformLoc, &uniformCount,
+                                     &typeInfo))
         {
             continue;
         }
 
-        // Image uniforms are special and cannot be set this way
-        if (typeInfo.isImageType)
+        Capture(callsOut, CaptureDefaultUniformCall(replayState, context, executable, *typeInfo,
+                                                    uniformLoc, uniformCount));
+    }
+}
+
+void CaptureDefaultUniformResetCalls(const gl::State &replayState,
+                                     const gl::Context *context,
+                                     gl::Program *program,
+                                     ResourceTracker *resourceTracker)
+{
+    ASSERT(program->isLinked());
+
+    DefaultUniformCallsPerLocationMap &resetCalls =
+        resourceTracker->getDefaultUniformResetCalls(program->id());
+    const gl::ProgramExecutable &executable = program->getExecutable();
+
+    for (size_t uniformIndex = 0; uniformIndex < executable.getUniforms().size(); uniformIndex++)
+    {
+        gl::UniformLocation uniformLoc;
+        int uniformCount                    = 0;
+        const gl::UniformTypeInfo *typeInfo = nullptr;
+        if (!GetActiveDefaultUniform(executable, uniformIndex, &uniformLoc, &uniformCount,
+                                     &typeInfo))
         {
             continue;
         }
 
-        DefaultUniformCallsPerLocationMap &resetCalls =
-            resourceTracker->getDefaultUniformResetCalls(program->id());
-
-        // Create two lists of calls for uniforms, one for Setup, one for Reset
-        CallVector defaultUniformCalls({callsOut, &resetCalls[uniformLoc]});
-
-        // Samplers should be populated with GL_INT, regardless of return type
-        if (typeInfo.isSampler)
+        for (int index = 0; index < uniformCount; index++)
         {
-            std::vector<GLint> uniformBuffer(uniformSize);
-            for (int index = 0; index < uniformCount; index++, readLoc.value++)
-            {
-                executable.getUniformiv(context, readLoc,
-                                        uniformBuffer.data() + index * componentCount);
-                resourceTracker->setDefaultUniformBaseLocation(program->id(), readLoc, uniformLoc);
-            }
-
-            for (std::vector<CallCapture> *calls : defaultUniformCalls)
-            {
-                Capture(calls, CaptureUniform1iv(replayState, true, uniformLoc, uniformCount,
-                                                 uniformBuffer.data()));
-            }
-
-            continue;
+            gl::UniformLocation elemLoc = {uniformLoc.value + index};
+            resourceTracker->setDefaultUniformBaseLocation(program->id(), elemLoc, uniformLoc);
         }
 
-        switch (typeInfo.componentType)
-        {
-            case GL_FLOAT:
-            {
-                std::vector<GLfloat> uniformBuffer(uniformSize);
-                for (int index = 0; index < uniformCount; index++, readLoc.value++)
-                {
-                    executable.getUniformfv(context, readLoc,
-                                            uniformBuffer.data() + index * componentCount);
-                    resourceTracker->setDefaultUniformBaseLocation(program->id(), readLoc,
-                                                                   uniformLoc);
-                }
-                switch (typeInfo.type)
-                {
-                    // Note: All matrix uniforms are populated without transpose
-                    case GL_FLOAT_MAT4x3:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix4x3fv(replayState, true, uniformLoc,
-                                                                     uniformCount, false,
-                                                                     uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT4x2:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix4x2fv(replayState, true, uniformLoc,
-                                                                     uniformCount, false,
-                                                                     uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT4:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix4fv(replayState, true, uniformLoc,
-                                                                   uniformCount, false,
-                                                                   uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT3x4:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix3x4fv(replayState, true, uniformLoc,
-                                                                     uniformCount, false,
-                                                                     uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT3x2:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix3x2fv(replayState, true, uniformLoc,
-                                                                     uniformCount, false,
-                                                                     uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT3:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix3fv(replayState, true, uniformLoc,
-                                                                   uniformCount, false,
-                                                                   uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT2x4:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix2x4fv(replayState, true, uniformLoc,
-                                                                     uniformCount, false,
-                                                                     uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT2x3:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix2x3fv(replayState, true, uniformLoc,
-                                                                     uniformCount, false,
-                                                                     uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_MAT2:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniformMatrix2fv(replayState, true, uniformLoc,
-                                                                   uniformCount, false,
-                                                                   uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_VEC4:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform4fv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_VEC3:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform3fv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT_VEC2:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform2fv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case GL_FLOAT:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform1fv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    default:
-                        UNIMPLEMENTED();
-                        break;
-                }
-                break;
-            }
-            case GL_INT:
-            {
-                std::vector<GLint> uniformBuffer(uniformSize);
-                for (int index = 0; index < uniformCount; index++, readLoc.value++)
-                {
-                    executable.getUniformiv(context, readLoc,
-                                            uniformBuffer.data() + index * componentCount);
-                    resourceTracker->setDefaultUniformBaseLocation(program->id(), readLoc,
-                                                                   uniformLoc);
-                }
-                switch (componentCount)
-                {
-                    case 4:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform4iv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case 3:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform3iv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case 2:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform2iv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case 1:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform1iv(replayState, true, uniformLoc,
-                                                             uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    default:
-                        UNIMPLEMENTED();
-                        break;
-                }
-                break;
-            }
-            case GL_BOOL:
-            case GL_UNSIGNED_INT:
-            {
-                std::vector<GLuint> uniformBuffer(uniformSize);
-                for (int index = 0; index < uniformCount; index++, readLoc.value++)
-                {
-                    executable.getUniformuiv(context, readLoc,
-                                             uniformBuffer.data() + index * componentCount);
-                    resourceTracker->setDefaultUniformBaseLocation(program->id(), readLoc,
-                                                                   uniformLoc);
-                }
-                switch (componentCount)
-                {
-                    case 4:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform4uiv(replayState, true, uniformLoc,
-                                                              uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case 3:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform3uiv(replayState, true, uniformLoc,
-                                                              uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case 2:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform2uiv(replayState, true, uniformLoc,
-                                                              uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    case 1:
-                        for (std::vector<CallCapture> *calls : defaultUniformCalls)
-                        {
-                            Capture(calls, CaptureUniform1uiv(replayState, true, uniformLoc,
-                                                              uniformCount, uniformBuffer.data()));
-                        }
-                        break;
-                    default:
-                        UNIMPLEMENTED();
-                        break;
-                }
-                break;
-            }
-            default:
-                UNIMPLEMENTED();
-                break;
-        }
+        ASSERT(resetCalls.find(uniformLoc) == resetCalls.end());
+        resetCalls.emplace(uniformLoc,
+                           CaptureDefaultUniformCall(replayState, context, executable, *typeInfo,
+                                                     uniformLoc, uniformCount));
     }
 }
 
@@ -3536,7 +3622,7 @@ void GenerateLinkedProgram(const gl::Context *context,
 
     Capture(setupCalls, CaptureLinkProgram(replayState, true, id));
     CaptureUpdateUniformLocations(program, setupCalls);
-    CaptureUpdateUniformValues(replayState, context, program, resourceTracker, setupCalls);
+    CaptureUpdateUniformValues(replayState, context, program, setupCalls);
     CaptureUpdateUniformBlockIndexes(program, setupCalls);
 
     // Capture uniform block bindings for each program
@@ -4164,20 +4250,34 @@ void CaptureShareGroupMidExecutionSetup(
             gl::SamplerState::CreateDefaultForTarget(texture->getType());
         const gl::SamplerState &textureSamplerState = texture->getSamplerState();
 
-        auto capTexParam = [&replayState, texture, &texSetupCalls](GLenum pname, GLint param) {
-            for (std::vector<CallCapture> *calls : texSetupCalls)
+        auto capTexParam = [&replayState, texture, setupCalls, resourceTracker, id](
+                               GLenum pname, GLint param, GLint defaultParam) {
+            if (param != defaultParam)
             {
-                Capture(calls,
+                Capture(setupCalls,
                         CaptureTexParameteri(replayState, true, texture->getType(), pname, param));
             }
+
+            // Store the call for reset in case the parameter changes throughout the trace.
+            resourceTracker->getTextureParameterResetCalls()[id.value].insert_or_assign(
+                pname, TextureParamReset{CaptureTexParameteri(replayState, true, texture->getType(),
+                                                              pname, param),
+                                         false});
         };
 
-        auto capTexParamf = [&replayState, texture, &texSetupCalls](GLenum pname, GLfloat param) {
-            for (std::vector<CallCapture> *calls : texSetupCalls)
+        auto capTexParamf = [&replayState, texture, setupCalls, resourceTracker, id](
+                                GLenum pname, GLfloat param, GLfloat defaultParam) {
+            if (param != defaultParam)
             {
-                Capture(calls,
+                Capture(setupCalls,
                         CaptureTexParameterf(replayState, true, texture->getType(), pname, param));
             }
+
+            // Store the call for reset in case the parameter changes throughout the trace.
+            resourceTracker->getTextureParameterResetCalls()[id.value].insert_or_assign(
+                pname, TextureParamReset{CaptureTexParameterf(replayState, true, texture->getType(),
+                                                              pname, param),
+                                         false});
         };
 
         auto capTexParams = [&replayState, texture, &texSetupCalls](GLenum pname,
@@ -4189,81 +4289,40 @@ void CaptureShareGroupMidExecutionSetup(
             }
         };
 
-        if (textureSamplerState.getMinFilter() != defaultSamplerState.getMinFilter())
-        {
-            capTexParam(GL_TEXTURE_MIN_FILTER, textureSamplerState.getMinFilter());
-        }
+        capTexParam(GL_TEXTURE_MIN_FILTER, textureSamplerState.getMinFilter(),
+                    defaultSamplerState.getMinFilter());
 
-        if (textureSamplerState.getMagFilter() != defaultSamplerState.getMagFilter())
-        {
-            capTexParam(GL_TEXTURE_MAG_FILTER, textureSamplerState.getMagFilter());
-        }
+        capTexParam(GL_TEXTURE_MAG_FILTER, textureSamplerState.getMagFilter(),
+                    defaultSamplerState.getMagFilter());
 
-        if (textureSamplerState.getWrapR() != defaultSamplerState.getWrapR())
-        {
-            capTexParam(GL_TEXTURE_WRAP_R, textureSamplerState.getWrapR());
-        }
+        capTexParam(GL_TEXTURE_WRAP_R, textureSamplerState.getWrapR(),
+                    defaultSamplerState.getWrapR());
 
-        if (textureSamplerState.getWrapS() != defaultSamplerState.getWrapS())
-        {
-            capTexParam(GL_TEXTURE_WRAP_S, textureSamplerState.getWrapS());
-        }
+        capTexParam(GL_TEXTURE_WRAP_S, textureSamplerState.getWrapS(),
+                    defaultSamplerState.getWrapS());
 
-        if (textureSamplerState.getWrapT() != defaultSamplerState.getWrapT())
-        {
-            capTexParam(GL_TEXTURE_WRAP_T, textureSamplerState.getWrapT());
-        }
+        capTexParam(GL_TEXTURE_WRAP_T, textureSamplerState.getWrapT(),
+                    defaultSamplerState.getWrapT());
 
-        if (textureSamplerState.getMinLod() != defaultSamplerState.getMinLod())
-        {
-            capTexParamf(GL_TEXTURE_MIN_LOD, textureSamplerState.getMinLod());
-        }
+        capTexParamf(GL_TEXTURE_MIN_LOD, textureSamplerState.getMinLod(),
+                     defaultSamplerState.getMinLod());
 
-        if (textureSamplerState.getMaxLod() != defaultSamplerState.getMaxLod())
-        {
-            capTexParamf(GL_TEXTURE_MAX_LOD, textureSamplerState.getMaxLod());
-        }
+        capTexParamf(GL_TEXTURE_MAX_LOD, textureSamplerState.getMaxLod(),
+                     defaultSamplerState.getMaxLod());
 
-        if (textureSamplerState.getCompareMode() != defaultSamplerState.getCompareMode())
-        {
-            capTexParam(GL_TEXTURE_COMPARE_MODE, textureSamplerState.getCompareMode());
-        }
+        capTexParam(GL_TEXTURE_COMPARE_MODE, textureSamplerState.getCompareMode(),
+                    defaultSamplerState.getCompareMode());
 
-        if (textureSamplerState.getCompareFunc() != defaultSamplerState.getCompareFunc())
-        {
-            capTexParam(GL_TEXTURE_COMPARE_FUNC, textureSamplerState.getCompareFunc());
-        }
+        capTexParam(GL_TEXTURE_COMPARE_FUNC, textureSamplerState.getCompareFunc(),
+                    defaultSamplerState.getCompareFunc());
 
         // Texture parameters
-        if (texture->getSwizzleRed() != GL_RED)
-        {
-            capTexParam(GL_TEXTURE_SWIZZLE_R, texture->getSwizzleRed());
-        }
-
-        if (texture->getSwizzleGreen() != GL_GREEN)
-        {
-            capTexParam(GL_TEXTURE_SWIZZLE_G, texture->getSwizzleGreen());
-        }
-
-        if (texture->getSwizzleBlue() != GL_BLUE)
-        {
-            capTexParam(GL_TEXTURE_SWIZZLE_B, texture->getSwizzleBlue());
-        }
-
-        if (texture->getSwizzleAlpha() != GL_ALPHA)
-        {
-            capTexParam(GL_TEXTURE_SWIZZLE_A, texture->getSwizzleAlpha());
-        }
-
-        if (texture->getBaseLevel() != 0)
-        {
-            capTexParam(GL_TEXTURE_BASE_LEVEL, texture->getBaseLevel());
-        }
-
-        if (texture->getMaxLevel() != 1000)
-        {
-            capTexParam(GL_TEXTURE_MAX_LEVEL, texture->getMaxLevel());
-        }
+        capTexParam(GL_TEXTURE_SWIZZLE_R, texture->getSwizzleRed(), GL_RED);
+        capTexParam(GL_TEXTURE_SWIZZLE_G, texture->getSwizzleGreen(), GL_GREEN);
+        capTexParam(GL_TEXTURE_SWIZZLE_B, texture->getSwizzleBlue(), GL_BLUE);
+        capTexParam(GL_TEXTURE_SWIZZLE_A, texture->getSwizzleAlpha(), GL_ALPHA);
+        capTexParam(GL_TEXTURE_BASE_LEVEL, texture->getBaseLevel(), 0);
+        capTexParam(GL_TEXTURE_MAX_LEVEL, texture->getMaxLevel(), 1000);
 
         if (context->isGLES1() && texture->getCrop() != gl::Rectangle())
         {
@@ -4620,6 +4679,8 @@ void CaptureShareGroupMidExecutionSetup(
                 GenerateLinkedProgram(context, replayState, resourceTracker, calls, program, id,
                                       tempShaderStartID, linkedSources);
             }
+
+            CaptureDefaultUniformResetCalls(replayState, context, program, resourceTracker);
 
             // Update the program in replayState
             if (!replayState.getProgram() || replayState.getProgram()->id() != program->id())
@@ -6856,6 +6917,28 @@ void FrameCaptureShared::trackTextureUpdate(const gl::Context *context, const Ca
         .setModifiedResource(id);
 }
 
+void FrameCaptureShared::trackTextureStateUpdate(const gl::Context *context,
+                                                 const CallCapture &call)
+{
+    // Parameter calls have TextureType as the first argument.
+    gl::TextureType textureType =
+        call.params.getParam("targetPacked", ParamType::TTextureType, 0).value.TextureTypeVal;
+    gl::Texture *texture = context->getState().getTargetTexture(textureType);
+    GLuint id            = texture->id().value;
+
+    GLenum pname     = call.params.getParam("pname", ParamType::TGLenum, 1).value.GLenumVal;
+    auto &paramCalls = mResourceTracker.getTextureParameterResetCalls();
+    auto texIter     = paramCalls.find(id);
+    if (texIter != paramCalls.end())
+    {
+        auto paramIter = texIter->second.find(pname);
+        if (paramIter != texIter->second.end())
+        {
+            paramIter->second.isDirty = true;
+        }
+    }
+}
+
 // Identify and mark texture-based framebuffer attachments as modified
 void FrameCaptureShared::trackFramebufferAttachmentUpdate(const gl::Context *context,
                                                           const CallCapture &call)
@@ -8175,8 +8258,19 @@ void FrameCaptureShared::maybeCapturePreCallUpdates(
             if (isCaptureActive() && existingBinding != textureIDToImageTable.end() &&
                 existingBinding->second != imageID)
             {
-                mResourceTracker.getExternalImageBindingsToRestore()[context->id()].insert(
-                    textureID);
+                const ResourceSet &startingTextures =
+                    mResourceTracker.getTrackedResource(context->id(), ResourceIDType::Texture)
+                        .getStartingResources();
+                const ResourceSet &startingImages =
+                    mResourceTracker.getTrackedResource(context->id(), ResourceIDType::Image)
+                        .getStartingResources();
+                // Only restore bindings between a starting texture and starting image
+                if (startingTextures.count(textureID) > 0 &&
+                    startingImages.count(existingBinding->second.value) > 0)
+                {
+                    mResourceTracker.getExternalImageBindingsToRestore()[context->id()].insert(
+                        textureID);
+                }
             }
             textureIDToImageTable.insert(std::pair<GLuint, egl::ImageID>(textureID, imageID));
             break;
@@ -8293,6 +8387,13 @@ void FrameCaptureShared::maybeCapturePreCallUpdates(
     {
         // If this call modified texture contents, track it for possible reset
         trackTextureUpdate(context, call);
+    }
+
+    if (IsTextureStateUpdate(call))
+    {
+        // If this call modified texture parameters, track them for possible reset, even if the
+        // texture content remains the same.
+        trackTextureStateUpdate(context, call);
     }
 
     if (IsFramebufferUpdate(call))
@@ -9019,7 +9120,8 @@ void FrameCaptureShared::runMidExecutionCapture(gl::Context *mainContext)
     egl::Surface *draw    = mainContext->getCurrentDrawSurface();
     egl::Surface *read    = mainContext->getCurrentReadSurface();
 
-    shareGroup->getContexts().forEach([&](gl::Context *shareContext) {
+    for (gl::Context *shareContext : GetOrderedShareGroupContexts(shareGroup))
+    {
         FrameCapture *frameCapture = shareContext->getFrameCapture();
         ASSERT(frameCapture->getSetupCalls().empty());
 
@@ -9055,10 +9157,21 @@ void FrameCaptureShared::runMidExecutionCapture(gl::Context *mainContext)
                                             shareContextState.hasProtectedContent(), false, false);
             auxContextReplayState.initializeForCapture(shareContext);
 
-            egl::Error error = shareContext->makeCurrent(display, draw, read);
-            if (error.isError())
+            // If shareContext is already current on another thread, it already has its own default
+            // framebuffer, surface bindings (if any), and backend make-current state initialized.
+            // Calling makeCurrent()/unMakeCurrent() here would access its unlocked surfaces
+            // (violating Surface -> ContextMutex lock order) and tear down the other thread's
+            // active surface and backend state.
+            const bool needMakeCurrent = !shareContext->isCurrentOnAnyThread();
+            if (needMakeCurrent)
             {
-                INFO() << "MEC unable to make secondary context current";
+                ASSERT(shareContext->getCurrentDrawSurface() == nullptr &&
+                       shareContext->getCurrentReadSurface() == nullptr);
+                egl::Error error = shareContext->makeCurrent(display, draw, read);
+                if (error.isError())
+                {
+                    INFO() << "MEC unable to make secondary context current";
+                }
             }
 
             CaptureMidExecutionSetup(shareContext, &frameCapture->getSetupCalls(),
@@ -9073,20 +9186,24 @@ void FrameCaptureShared::runMidExecutionCapture(gl::Context *mainContext)
                 frameCapture->getSetupCalls(), &mBinaryData, mSerializeStateEnabled, *this,
                 &mResourceIDBufferSize);
 
-            // Release the previously-bound window surface so the side context does not keep a
-            // reference. Otherwise surface's isCurrentOnAnyContext() stays true and the app's other
-            // thread gets EGL_BAD_ACCESS "Surface can only be current on one thread" when trying to
-            // get the surface on capture start, leading to lost context/bad glBindFramebuffer calls
-            egl::Error unmakeError = shareContext->unMakeCurrent(display);
-            if (unmakeError.isError())
+            if (needMakeCurrent)
             {
-                INFO() << "MEC unMakeCurrent failed on secondary context "
-                       << shareContext->id().value;
+                // Release the previously-bound window surface so the side context does not keep a
+                // reference. Otherwise surface's isCurrentOnAnyThread() stays true and the app's
+                // other thread gets EGL_BAD_ACCESS "Surface can only be current on one thread" when
+                // trying to get the surface on capture start, leading to lost context/bad
+                // glBindFramebuffer calls
+                egl::Error unmakeError = shareContext->unMakeCurrent();
+                if (unmakeError.isError())
+                {
+                    INFO() << "MEC unMakeCurrent failed on secondary context "
+                           << shareContext->id().value;
+                }
             }
         }
         // Track that this context was created before MEC started
         mActiveContexts.insert(shareContext->id().value);
-    });
+    }
 
     egl::Error error = mainContext->makeCurrent(display, draw, read);
     if (error.isError())
@@ -9791,9 +9908,10 @@ void FrameCaptureShared::writeMainContextCppReplay(const gl::Context *context,
             }
 
             // Setup each of the auxiliary contexts.
-            egl::ShareGroup *shareGroup                  = context->getShareGroup();
-            const egl::SharedContextMap &shareContextMap = shareGroup->getContexts();
-            shareContextMap.forEach([&](gl::Context *shareContext) {
+            const std::vector<gl::Context *> shareContexts =
+                GetOrderedShareGroupContexts(context->getShareGroup());
+            for (gl::Context *shareContext : shareContexts)
+            {
                 if (shareContext->id() == context->id())
                 {
                     if (usesMidExecutionCapture())
@@ -9805,7 +9923,7 @@ void FrameCaptureShared::writeMainContextCppReplay(const gl::Context *context,
                         outMainContextSetupCall << "\n";
                     }
 
-                    return;
+                    continue;
                 }
 
                 // The SetupReplayContextXX() calls only exist if this is a mid-execution capture
@@ -9827,12 +9945,12 @@ void FrameCaptureShared::writeMainContextCppReplay(const gl::Context *context,
                             << ";\n";
                     }
                 }
-            });
+            }
             out << outMainContextSetupCall.str();
 
             // If there are other contexts that were initialized, we need to make the main context
             // current again.
-            if (shareContextMap.size() > 1)
+            if (shareContexts.size() > 1)
             {
                 out << "\n";
                 out << "    eglMakeCurrent(NULL, NULL, NULL, gContextMap2[" << context->id()
@@ -9876,8 +9994,8 @@ void FrameCaptureShared::writeMainContextCppReplay(const gl::Context *context,
         stateResetHelper.setCurrentResetActiveTexture(context->getState().getActiveSampler());
         for (const gl::ContextID &contextID : contextIDs)
         {
-            gl::Context *shareContext = context->getDisplay()->getContext(contextID);
-            if (shareContext)
+            egl::ScopedContextRef shareContextRef = context->getDisplay()->getContextRef(contextID);
+            if (gl::Context *shareContext = shareContextRef.get())
             {
                 shareContext->getFrameCapture()->getStateResetHelper().setCurrentResetActiveTexture(
                     shareContext->getState().getActiveSampler());

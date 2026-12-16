@@ -25,6 +25,8 @@
 
 #import "AppDelegate.h"
 
+#import "AutomationConnection.h"
+
 #import "ExtensionManagerWindowController.h"
 #import "SettingsController.h"
 #import "WK1BrowserWindowController.h"
@@ -37,6 +39,9 @@
 #import <WebKit/WKWebViewConfigurationPrivate.h>
 #import <WebKit/WKWebsiteDataStorePrivate.h>
 #import <WebKit/WebKit.h>
+#import <WebKit/_WKAutomationSession.h>
+#import <WebKit/_WKAutomationSessionConfiguration.h>
+#import <WebKit/_WKAutomationSessionDelegate.h>
 #import <WebKit/_WKFeature.h>
 #import <WebKit/_WKNotificationData.h>
 #import <WebKit/_WKProcessPoolConfiguration.h>
@@ -47,6 +52,9 @@
 static const NSString * const kURLArgumentString = @"--url";
 static const NSString * const kSiteIsolationArgumentString = @"--force-site-isolation";
 static const NSString * const kWebInspectorArgumentString = @"--web-inspector";
+static const NSString * const kAutomationFileDescriptorArgumentString = @"--automation-fd";
+static const NSString * const kDownloadsDirectoryArgumentString = @"--downloads-directory";
+static const NSString * const kStayBehindOtherAppsArgumentString = @"--stay-behind-other-apps";
 
 static NSString *sTargetURL = nil;
 
@@ -55,6 +63,140 @@ static BOOL sForceSiteIsolationSetting = NO;
 static BOOL sShouldEnableSiteIsolation = NO;
 
 static BOOL sOpenWebInspector = NO;
+
+// Under automation, windows come in front of the windows of other apps, unless this is set.
+static BOOL sStayBehindOtherApps = NO;
+
+static const NSTimeInterval windowStateChangeTimeout = 5;
+static const NSTimeInterval windowFramePollInterval = 0.1;
+static const NSTimeInterval windowFrameSettleTime = 0.5;
+
+// When minidriver launches MiniBrowser, it passes one end of the automation connection as --automation-fd <descriptor>.
+static int sAutomationFileDescriptor = -1;
+
+// This reads the arguments itself, because MiniBrowserUserDefaults() needs it before -_parseArguments runs.
+static BOOL isControlledByAutomation(void)
+{
+    static BOOL controlledByAutomation;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSArray *arguments = [[NSProcessInfo processInfo] arguments];
+        controlledByAutomation = [arguments containsObject:kAutomationFileDescriptorArgumentString];
+    });
+    return controlledByAutomation;
+}
+
+// Under automation, MiniBrowser acts as the active app, without activating. A browser under WebDriver is normally
+// the active app, as Safari is, but only one app can be active at a time, and several MiniBrowsers can run tests side
+// by side. In an app that isn't active, AppKit doesn't make windows key, -[NSWindow sendEvent:] takes a mouse down for
+// the click that activates the app, so it never reaches the page, and menus don't perform their key equivalents.
+@interface NSApplication (AppKitSPI)
+- (BOOL)_isActiveApp;
+@end
+
+@interface BrowserApplication : NSApplication
+@end
+
+@implementation BrowserApplication
+
+- (BOOL)_isActiveApp
+{
+    // AppKit asks this whether the system considers the app active: at launch, to make the app active, and later,
+    // to check that it still is.
+    return isControlledByAutomation() || [super _isActiveApp];
+}
+
+- (void)sendEvent:(NSEvent *)event
+{
+    // Another app becoming active, for example another MiniBrowser that launched, would make this one inactive.
+    if (isControlledByAutomation() && event.type == NSEventTypeAppKitDefined && (event.subtype == NSEventSubtypeApplicationActivated || event.subtype == NSEventSubtypeApplicationDeactivated))
+        return;
+    [super sendEvent:event];
+}
+
+// AppKit asks for activation itself, for example to show an alert. With --stay-behind-other-apps, the app that the user
+// works in stays active.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-implementations"
+- (void)activateIgnoringOtherApps:(BOOL)ignoreOtherApps
+{
+    if (sStayBehindOtherApps)
+        return;
+    [super activateIgnoringOtherApps:ignoreOtherApps];
+}
+#pragma clang diagnostic pop
+
+- (void)activate
+{
+    if (sStayBehindOtherApps)
+        return;
+    [super activate];
+}
+
+@end
+
+// When AppKit orders a window front, the window server only puts it in front of other apps' windows depending on the
+// app's last event, so the first window that automation opens would stay behind them, and later ones wouldn't. With
+// --stay-behind-other-apps, this keeps windows behind other apps' windows instead.
+@interface BrowserWindow : NSWindow
+@end
+
+@implementation BrowserWindow
+
+- (void)makeKeyAndOrderFront:(id)sender
+{
+    if (!isControlledByAutomation()) {
+        [super makeKeyAndOrderFront:sender];
+        return;
+    }
+
+    // Automation makes the window key and orders it front before every event that it sends. Each time, that's several
+    // requests to the window server, which several MiniBrowsers running tests at once keep busy.
+    if (self.isKeyWindow && self.isVisible)
+        return;
+
+    if (sStayBehindOtherApps && !self.isMiniaturized) {
+        [self _orderFrontBehindOtherApps];
+        [self makeKeyWindow];
+        return;
+    }
+
+    // Restoring a minimized window brings it to the front, even with --stay-behind-other-apps.
+    [super makeKeyAndOrderFront:sender];
+    if (!sStayBehindOtherApps)
+        [self orderFrontRegardless];
+}
+
+// Showing a sheet, such as a JavaScript alert, brings the window to the front. A sheet for a tab that isn't selected
+// waits, and the window stays hidden.
+- (void)beginSheet:(NSWindow *)sheetWindow completionHandler:(void (^)(NSModalResponse returnCode))handler
+{
+    [super beginSheet:sheetWindow completionHandler:handler];
+    if (sStayBehindOtherApps && self.isVisible)
+        [self _orderFrontBehindOtherApps];
+}
+
+- (void)beginCriticalSheet:(NSWindow *)sheetWindow completionHandler:(void (^)(NSModalResponse returnCode))handler
+{
+    [super beginCriticalSheet:sheetWindow completionHandler:handler];
+    if (sStayBehindOtherApps && self.isVisible)
+        [self _orderFrontBehindOtherApps];
+}
+
+// In front of the app's other windows, like ordering it front does, so that the window that automation opened or
+// switched to last is the frontmost one. Without being in front of everything first.
+- (void)_orderFrontBehindOtherApps
+{
+    for (NSWindow *window in NSApp.orderedWindows) {
+        if (window != self && window.isVisible && [window isKindOfClass:BrowserWindow.class]) {
+            [self orderWindow:NSWindowAbove relativeTo:window.windowNumber];
+            return;
+        }
+    }
+    [self orderBack:nil];
+}
+
+@end
 
 enum {
     WebKit1NewWindowTag = 1,
@@ -80,6 +222,13 @@ enum {
 
 @end
 
+@interface BrowserAppDelegate () <AutomationConnectionDelegate, _WKAutomationSessionDelegate> {
+    AutomationConnection *_automationConnection;
+    _WKAutomationSession *_automationSession;
+    id<NSObject> _automationActivity;
+}
+@end
+
 @implementation BrowserAppDelegate
 
 - (id)init
@@ -95,10 +244,32 @@ enum {
     return self;
 }
 
+NSUserDefaults *MiniBrowserUserDefaults(void)
+{
+    static NSUserDefaults *defaults;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        if (!isControlledByAutomation()) {
+            defaults = NSUserDefaults.standardUserDefaults;
+            return;
+        }
+
+        // Under automation, settings start from their defaults, so that a WebDriver session doesn't
+        // depend on how MiniBrowser was set up by hand. They are kept apart from the user's settings,
+        // and cleared at launch. Settings passed on the command line still apply.
+        // FIXME: MiniBrowsers that run side by side share these settings. What one of them saves, like a notification
+        // permission, the others get, until another one launches and clears them.
+        NSString *automationSuiteName = @"org.webkit.MiniBrowser.Automation";
+        defaults = [[NSUserDefaults alloc] initWithSuiteName:automationSuiteName];
+        [defaults removePersistentDomainForName:automationSuiteName];
+    });
+    return defaults;
+}
+
 static BOOL enabledForFeature(_WKFeature *feature)
 {
-    if ([[NSUserDefaults standardUserDefaults] objectForKey:feature.key])
-        return [[NSUserDefaults standardUserDefaults] boolForKey:feature.key];
+    if ([MiniBrowserUserDefaults() objectForKey:feature.key])
+        return [MiniBrowserUserDefaults() boolForKey:feature.key];
     return [feature defaultValue];
 }
 
@@ -148,7 +319,7 @@ static BOOL enabledForFeature(_WKFeature *feature)
 
 - (NSDictionary<NSString *, NSNumber *> *)notificationPermissionsForWebsiteDataStore:(WKWebsiteDataStore *)dataStore
 {
-    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"NotificationPermissions"];
+    return [MiniBrowserUserDefaults() dictionaryForKey:@"NotificationPermissions"];
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response withCompletionHandler:(void (^)(void))completionHandler
@@ -278,6 +449,35 @@ static NSNumber *_currentBadge;
 
     const NSUInteger webInspectorIndex = [args indexOfObject:kWebInspectorArgumentString];
     sOpenWebInspector = (webInspectorIndex != NSNotFound);
+
+    sStayBehindOtherApps = isControlledByAutomation() && [args containsObject:kStayBehindOtherAppsArgumentString];
+
+    const NSUInteger downloadsDirectoryIndex = [args indexOfObject:kDownloadsDirectoryArgumentString];
+    if (downloadsDirectoryIndex != NSNotFound && downloadsDirectoryIndex + 1 < args.count)
+        _downloadsDirectory = [NSURL fileURLWithPath:args[downloadsDirectoryIndex + 1] isDirectory:YES];
+    else
+        _downloadsDirectory = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
+
+    const NSUInteger automationFileDescriptorIndex = [args indexOfObject:kAutomationFileDescriptorArgumentString];
+    if (automationFileDescriptorIndex != NSNotFound && automationFileDescriptorIndex + 1 < args.count) {
+        NSScanner *scanner = [NSScanner scannerWithString:args[automationFileDescriptorIndex + 1]];
+        int fileDescriptor;
+        if ([scanner scanInt:&fileDescriptor] && scanner.isAtEnd && fileDescriptor >= 0)
+            sAutomationFileDescriptor = fileDescriptor;
+    }
+
+    if (self.isControlledByAutomation) {
+        // Under automation, the automation session opens all windows.
+        _openNewWindowAtStartup = false;
+        // AppKit animates a sheet on the main thread, which blocks for about a quarter of a second
+        // whenever a JavaScript dialog opens or closes.
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"NSSheetAnimationTime": @0 }];
+    }
+}
+
+- (BOOL)isControlledByAutomation
+{
+    return isControlledByAutomation();
 }
 
 - (WKWebViewConfiguration *)defaultConfiguration
@@ -286,15 +486,17 @@ static NSNumber *_currentBadge;
 
     if (!configuration) {
         configuration = [[WKWebViewConfiguration alloc] init];
-        configuration.websiteDataStore = [self persistentDataStore];
+        configuration.websiteDataStore = self.isControlledByAutomation ? [WKWebsiteDataStore nonPersistentDataStore] : [self persistentDataStore];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         _WKProcessPoolConfiguration *processConfiguration = [[_WKProcessPoolConfiguration alloc] init];
         if (_settingsController.perWindowWebProcessesDisabled)
             processConfiguration.usesSingleWebProcess = YES;
-        else
+        else {
             processConfiguration.usesWebProcessCache = YES;
+            processConfiguration.prewarmsProcessesAutomatically = YES;
+        }
 
         configuration.processPool = [[WKProcessPool alloc] _initWithConfiguration:processConfiguration];
 #pragma clang diagnostic pop
@@ -311,7 +513,6 @@ static NSNumber *_currentBadge;
         configuration.preferences._allowsPictureInPictureMediaPlayback = YES;
         configuration.preferences._developerExtrasEnabled = YES;
         configuration.preferences._accessibilityIsolatedTreeEnabled = YES;
-        configuration.preferences._logsPageMessagesToSystemConsoleEnabled = YES;
         configuration.preferences._pushAPIEnabled = YES;
         configuration.preferences._notificationsEnabled = YES;
         configuration.preferences._notificationEventEnabled = YES;
@@ -487,12 +688,20 @@ static NSNumber *_currentBadge;
     [_browserWindowControllers removeObject:window.windowController];
 }
 
+- (NSSet<BrowserWindowController *> *)browserWindowControllers
+{
+    return [_browserWindowControllers copy];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification
 {
     WebHistory *webHistory = [[WebHistory alloc] init];
     [WebHistory setOptionalSharedHistory:webHistory];
 
     [self _updateNewWindowKeyEquivalents];
+
+    if (self.isControlledByAutomation)
+        [self _startAutomation];
 
     if (!_openNewWindowAtStartup)
         return;
@@ -637,6 +846,294 @@ static NSNumber *_currentBadge;
 {
     [[self persistentDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^{
         NSLog(@"Did clear default store website data.");
+    }];
+}
+
+#pragma mark Automation
+
+- (void)_startAutomation
+{
+    if (sAutomationFileDescriptor < 0) {
+        NSLog(@"%@ needs a file descriptor.", kAutomationFileDescriptorArgumentString);
+        _exit(EXIT_FAILURE);
+    }
+
+    // Exit when minidriver does, however it exits. macOS has no parent-death signal, so watch
+    // the parent process. This runs off the main thread, so it works even if the main thread hangs.
+    // A parent process ID of 1 means that minidriver has exited already, and launchd adopted
+    // MiniBrowser.
+    pid_t parentProcessID = getppid();
+    if (parentProcessID == 1)
+        _exit(EXIT_SUCCESS);
+    static dispatch_source_t parentExitSource;
+    parentExitSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, parentProcessID, DISPATCH_PROC_EXIT, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    dispatch_source_set_event_handler(parentExitSource, ^{
+        _exit(EXIT_SUCCESS);
+    });
+    dispatch_resume(parentExitSource);
+    // The parent may have exited before the source was installed.
+    if (getppid() != parentProcessID)
+        _exit(EXIT_SUCCESS);
+
+    // App Nap can throttle an app that the system doesn't consider active once other windows cover all of its windows.
+    // Under automation, MiniBrowser only acts as the active app inside AppKit (see BrowserApplication).
+    _automationActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"MiniBrowser is controlled by automation"];
+
+    // Launching from the app that the user works in made this one active. Give that back, before there are windows to
+    // lose their key state.
+    if (sStayBehindOtherApps)
+        [NSApp deactivate];
+
+    _automationConnection = [[AutomationConnection alloc] initWithFileDescriptor:sAutomationFileDescriptor delegate:self];
+    if (!_automationConnection) {
+        NSLog(@"Failed to open the automation connection on file descriptor %d.", sAutomationFileDescriptor);
+        _exit(EXIT_FAILURE);
+    }
+    [_automationConnection open];
+}
+
+- (_WKAutomationSession *)automationConnection:(AutomationConnection *)connection createSessionWithIdentifier:(NSString *)identifier configuration:(_WKAutomationSessionConfiguration *)configuration
+{
+    _automationSession = [[_WKAutomationSession alloc] initWithConfiguration:configuration];
+    _automationSession.sessionIdentifier = identifier;
+    _automationSession.delegate = self;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [self.defaultConfiguration.processPool _setAutomationSession:_automationSession];
+#pragma clang diagnostic pop
+    return _automationSession;
+}
+
+- (BOOL)automationAcceptsInsecureCertificates
+{
+    return _automationSession.configuration.acceptInsecureCertificates;
+}
+
+- (NSString *)browserNameForAutomationConnection:(AutomationConnection *)connection
+{
+    return @"MiniBrowser";
+}
+
+- (NSString *)browserVersionForAutomationConnection:(AutomationConnection *)connection
+{
+    return [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
+}
+
+- (void)automationConnectionDidClose:(AutomationConnection *)connection
+{
+    // minidriver ended the session, or went away.
+    [NSApp terminate:nil];
+}
+
+- (void)_automationSessionDidDisconnectFromRemote:(_WKAutomationSession *)automationSession
+{
+    // The session ended, for example on Delete Session. minidriver launches a MiniBrowser for each
+    // session, and learns that the session ended when the connection closes.
+    [NSApp terminate:nil];
+}
+
+- (NSWindow *)_frontmostAutomationWindow
+{
+    for (NSWindow *window in [NSApp orderedWindows]) {
+        if (![window.delegate isKindOfClass:[WK2BrowserWindowController class]])
+            continue;
+        if (((WK2BrowserWindowController *)window.delegate).webView.configuration._isControlledByAutomation)
+            return window;
+    }
+    return nil;
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession requestNewWebViewWithOptions:(_WKAutomationSessionBrowsingContextOptions)options completionHandler:(void (^)(WKWebView *))completionHandler
+{
+    WKWebViewConfiguration *configuration = [self.defaultConfiguration copy];
+    configuration._controlledByAutomation = YES;
+
+    // Not at launch, when the app that launched MiniBrowser made it active: by now, AppKit has checked with the system.
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        if (!NSApp.isActive)
+            NSLog(@"MiniBrowser isn't acting as the active app, so its pages will miss clicks, mouse moves and menu key equivalents from automation. Check -[BrowserApplication _isActiveApp].");
+    });
+
+    WK2BrowserWindowController *controller = [[WK2BrowserWindowController alloc] initWithConfiguration:configuration];
+    [self didCreateBrowserWindowController:controller];
+
+    // This is what Safari does under WebDriver. A new tab opens in the frontmost automation window,
+    // unless that's a popup window, which can't have tabs. The tab isn't selected, so the page in the
+    // selected tab stays visible. A new window comes in front of the other MiniBrowser windows and
+    // becomes key. MiniBrowser doesn't activate: it acts as the active app already (see BrowserApplication).
+    NSWindow *frontmostWindow = [self _frontmostAutomationWindow];
+    if ((options & _WKAutomationSessionBrowsingContextOptionsPreferNewTab) && frontmostWindow && frontmostWindow.tabbingMode != NSWindowTabbingModeDisallowed) {
+        NSWindowTabGroup *tabGroup = frontmostWindow.tabGroup;
+        NSWindow *selectedWindow = tabGroup.selectedWindow;
+        [tabGroup addWindow:controller.window];
+        tabGroup.selectedWindow = selectedWindow;
+    } else
+        [controller.window makeKeyAndOrderFront:nil];
+    [controller hideWebViewWhenTabIsInBackground];
+    completionHandler(controller.webView);
+}
+
+- (_WKAutomationSessionBrowsingContextPresentation)_automationSession:(_WKAutomationSession *)automationSession currentPresentationForWebView:(WKWebView *)webView
+{
+    return webView.window.tabGroup.windows.count > 1 ? _WKAutomationSessionBrowsingContextPresentationTab : _WKAutomationSessionBrowsingContextPresentationWindow;
+}
+
+- (WK2BrowserWindowController *)_controllerForAutomationWebView:(WKWebView *)webView
+{
+    id controller = webView.UIDelegate;
+    return [controller isKindOfClass:[WK2BrowserWindowController class]] ? controller : nil;
+}
+
+- (_WKAutomationSessionJavaScriptDialogType)_automationSession:(_WKAutomationSession *)automationSession typeOfCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    WK2BrowserWindowController *controller = [self _controllerForAutomationWebView:webView];
+    return controller ? controller.automationDialogType : _WKAutomationSessionJavaScriptDialogTypeNone;
+}
+
+- (BOOL)_automationSession:(_WKAutomationSession *)automationSession isShowingJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    return [self _automationSession:automationSession typeOfCurrentJavaScriptDialogForWebView:webView] != _WKAutomationSessionJavaScriptDialogTypeNone;
+}
+
+- (NSString *)_automationSession:(_WKAutomationSession *)automationSession messageOfCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    return [self _controllerForAutomationWebView:webView].automationDialogMessage;
+}
+
+- (NSString *)_automationSession:(_WKAutomationSession *)automationSession defaultTextOfCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    return [self _controllerForAutomationWebView:webView].automationDialogDefaultText;
+}
+
+- (NSString *)_automationSession:(_WKAutomationSession *)automationSession userInputOfCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    return [self _controllerForAutomationWebView:webView].automationDialogUserInput;
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession setUserInput:(NSString *)value forCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    [self _controllerForAutomationWebView:webView].automationDialogUserInput = value;
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession acceptCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    [[self _controllerForAutomationWebView:webView] completeAutomationDialogAccepting:YES];
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession dismissCurrentJavaScriptDialogForWebView:(WKWebView *)webView
+{
+    [[self _controllerForAutomationWebView:webView] completeAutomationDialogAccepting:NO];
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession requestSwitchToWebView:(WKWebView *)webView completionHandler:(void (^)(void))completionHandler
+{
+    // Like Safari, select the web view's tab, and bring its window to the front.
+    NSWindow *window = webView.window;
+    window.tabGroup.selectedWindow = window;
+    [window makeKeyAndOrderFront:nil];
+    completionHandler();
+}
+
+- (void)_waitForNotification:(NSNotificationName)name ofWindow:(NSWindow *)window until:(BOOL (^)(void))condition completionHandler:(void (^)(void))completionHandler
+{
+    if (condition()) {
+        completionHandler();
+        return;
+    }
+
+    __block BOOL done = NO;
+    __block id observer = nil;
+    void (^finish)(void) = ^{
+        done = YES;
+        [[NSNotificationCenter defaultCenter] removeObserver:observer];
+        observer = nil;
+        completionHandler();
+    };
+
+    observer = [[NSNotificationCenter defaultCenter] addObserverForName:name object:window queue:nil usingBlock:^(NSNotification *notification) {
+        if (!done && condition())
+            finish();
+    }];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(windowStateChangeTimeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (done)
+            return;
+        NSLog(@"Timed out waiting for %@ of window %@, reporting success anyway.", name, window);
+        finish();
+    });
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession requestHideWindowOfWebView:(WKWebView *)webView completionHandler:(void (^)(void))completionHandler
+{
+    NSWindow *window = webView.window;
+    if (!window || window.isMiniaturized) {
+        completionHandler();
+        return;
+    }
+
+    // To WebDriver, a minimized window isn't maximized, but AppKit keeps the frame of a zoomed window when minimizing it.
+    if (window.isZoomed)
+        [window zoom:nil];
+
+    [self _waitForNotification:NSWindowDidMiniaturizeNotification ofWindow:window until:^{
+        return window.isMiniaturized;
+    } completionHandler:completionHandler];
+    [window miniaturize:nil];
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession requestRestoreWindowOfWebView:(WKWebView *)webView completionHandler:(void (^)(void))completionHandler
+{
+    NSWindow *window = webView.window;
+    if (!window || !window.isMiniaturized) {
+        completionHandler();
+        return;
+    }
+
+    [self _waitForNotification:NSWindowDidDeminiaturizeNotification ofWindow:window until:^{
+        return (BOOL)!window.isMiniaturized;
+    } completionHandler:completionHandler];
+    [window deminiaturize:nil];
+}
+
+- (void)_automationSession:(_WKAutomationSession *)automationSession requestMaximizeWindowOfWebView:(WKWebView *)webView completionHandler:(void (^)(void))completionHandler
+{
+    NSWindow *window = webView.window;
+    if (!window) {
+        completionHandler();
+        return;
+    }
+
+    if (!window.isZoomed)
+        [window zoom:nil];
+    [self _waitForFrameOfWindowToSettle:window completionHandler:completionHandler];
+}
+
+- (void)_waitForFrameOfWindowToSettle:(NSWindow *)window completionHandler:(void (^)(void))completionHandler
+{
+    __block NSRect lastFrame = window.frame;
+    __block NSRect lastVisibleFrame = window.screen.visibleFrame;
+    __block NSUInteger unchangedPolls = 0;
+    __block NSUInteger polls = 0;
+    [NSTimer scheduledTimerWithTimeInterval:windowFramePollInterval repeats:YES block:^(NSTimer *timer) {
+        polls++;
+        NSRect frame = window.frame;
+        NSRect visibleFrame = window.screen.visibleFrame;
+        if (NSEqualRects(frame, lastFrame) && NSEqualRects(visibleFrame, lastVisibleFrame))
+            unchangedPolls++;
+        else {
+            unchangedPolls = 0;
+            lastFrame = frame;
+            lastVisibleFrame = visibleFrame;
+        }
+
+        BOOL settled = unchangedPolls * windowFramePollInterval >= windowFrameSettleTime;
+        if (!settled && polls * windowFramePollInterval < windowStateChangeTimeout)
+            return;
+        if (!settled)
+            NSLog(@"Timed out waiting for the frame of window %@ to settle, reporting success anyway.", window);
+        [timer invalidate];
+        completionHandler();
     }];
 }
 

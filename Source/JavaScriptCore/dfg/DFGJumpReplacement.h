@@ -29,7 +29,7 @@
 
 #include "CodeLocation.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class JumpReplacement {
 public:
@@ -41,6 +41,7 @@ public:
     
     void fire();
     void installVMTrapBreakpoint();
+    void installCrash();
     void* dataLocation() const LIFETIME_BOUND { return m_source.dataLocation(); }
 
 private:
@@ -48,6 +49,6 @@ private:
     CodeLocationLabel<OSRExitPtrTag> m_destination;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

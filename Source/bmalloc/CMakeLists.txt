@@ -23,6 +23,7 @@ set(bmalloc_SOURCES
     bmalloc/Gigacage.cpp
     bmalloc/HeapKind.cpp
     bmalloc/Logging.cpp
+    bmalloc/MimallocDomains.cpp
     bmalloc/Mutex.cpp
     bmalloc/TZoneHeap.cpp
     bmalloc/TZoneHeapManager.cpp
@@ -35,10 +36,12 @@ set(bmalloc_SOURCES
     libpas/src/libpas/bmalloc_heap_flex.c
     libpas/src/libpas/bmalloc_heap_iso.c
     libpas/src/libpas/bmalloc_heap_utils.c
-    libpas/src/libpas/bmalloc_prefault_supply.c
     libpas/src/libpas/jit_heap.c
+    libpas/src/libpas/marked_block_heap.c
+    libpas/src/libpas/marked_block_heap_config.c
     libpas/src/libpas/pas_bitfit_page_config_kind.c
     libpas/src/libpas/pas_heap_config_kind.c
+    libpas/src/libpas/pas_prefault_supply.c
     libpas/src/libpas/pas_segregated_page_config_kind.c
     libpas/src/libpas/tagged_bmalloc_heap.c
     libpas/src/libpas/tagged_bmalloc_heap_config.c
@@ -51,10 +54,12 @@ set_source_files_properties(
     libpas/src/libpas/bmalloc_heap_flex.c
     libpas/src/libpas/bmalloc_heap_iso.c
     libpas/src/libpas/bmalloc_heap_utils.c
-    libpas/src/libpas/bmalloc_prefault_supply.c
     libpas/src/libpas/jit_heap.c
+    libpas/src/libpas/marked_block_heap.c
+    libpas/src/libpas/marked_block_heap_config.c
     libpas/src/libpas/pas_bitfit_page_config_kind.c
     libpas/src/libpas/pas_heap_config_kind.c
+    libpas/src/libpas/pas_prefault_supply.c
     libpas/src/libpas/pas_segregated_page_config_kind.c
     libpas/src/libpas/tagged_bmalloc_heap.c
     libpas/src/libpas/tagged_bmalloc_heap_config.c
@@ -231,6 +236,7 @@ set(bmalloc_PUBLIC_HEADERS
     bmalloc/HeapKind.h
     bmalloc/Logging.h
     bmalloc/Map.h
+    bmalloc/MimallocDomains.h
     bmalloc/Mutex.h
     bmalloc/Sizes.h
     bmalloc/StaticPerProcess.h
@@ -251,7 +257,6 @@ set(bmalloc_PUBLIC_HEADERS
     libpas/src/libpas/bmalloc_heap_iso_internal.h
     libpas/src/libpas/bmalloc_heap_ref.h
     libpas/src/libpas/bmalloc_heap_utils.h
-    libpas/src/libpas/bmalloc_prefault_supply.h
     libpas/src/libpas/bmalloc_type.h
     libpas/src/libpas/hotbit_heap_config.h
     libpas/src/libpas/hotbit_heap.h
@@ -265,6 +270,7 @@ set(bmalloc_PUBLIC_HEADERS
     libpas/src/libpas/jit_heap_config.h
     libpas/src/libpas/jit_heap_config_root_data.h
     libpas/src/libpas/jit_heap.h
+    libpas/src/libpas/marked_block_heap.h
     libpas/src/libpas/minalign32_heap_config.h
     libpas/src/libpas/minalign32_heap.h
     libpas/src/libpas/pagesize64k_heap_config.h
@@ -478,6 +484,7 @@ set(bmalloc_PUBLIC_HEADERS
     libpas/src/libpas/pas_physical_memory_synchronization_style.h
     libpas/src/libpas/pas_physical_memory_transaction.h
     libpas/src/libpas/pas_platform.h
+    libpas/src/libpas/pas_prefault_supply.h
     libpas/src/libpas/pas_primitive_heap_ref.h
     libpas/src/libpas/pas_probabilistic_guard_malloc_allocator.h
     libpas/src/libpas/pas_process.h
@@ -583,6 +590,8 @@ set(bmalloc_PRIVATE_HEADERS
 
     libpas/src/libpas/hotbit_heap_inlines.h
     libpas/src/libpas/iso_heap_inlines.h
+    libpas/src/libpas/marked_block_heap_config.h
+    libpas/src/libpas/marked_block_heap_inlines.h
     libpas/src/libpas/pas_all_heap_configs.h
     libpas/src/libpas/pas_biasing_directory_kind.h
     libpas/src/libpas/pas_bitfit_directory_inlines.h

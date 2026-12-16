@@ -54,7 +54,7 @@ const ClassInfo UnlinkedFunctionExecutable::s_info = { "UnlinkedFunctionExecutab
 static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     VM& vm, UnlinkedFunctionExecutable* executable, const SourceCode& source,
     CodeSpecializationKind kind, OptionSet<CodeGenerationMode> codeGenerationMode,
-    UnlinkedFunctionKind functionKind, ParserError& error, SourceParseMode parseMode, OptimizeBytecode optimize)
+    UnlinkedFunctionKind functionKind, ParserError& error, SourceParseMode parseMode, OptimizeBytecode optimize, UnlinkedFunctionExecutable::UpdateCodeCache updateCodeCache)
 {
     JSParserBuiltinMode builtinMode = executable->isBuiltinFunction() ? JSParserBuiltinMode::Builtin : JSParserBuiltinMode::NotBuiltin;
     JSParserScriptMode scriptMode = executable->scriptMode();
@@ -68,7 +68,7 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
         return nullptr;
     }
 
-    function->finishParsing(executable->name(), executable->functionMode());
+    function->finishParsing(executable->name().impl(), executable->functionMode());
     executable->recordParse(function->features(), function->lexicallyScopedFeatures(), function->hasCapturedVariables());
 
     bool isClassContext = executable->superBinding() == SuperBinding::Needed || executable->parseMode() == SourceParseMode::ClassFieldInitializerMode;
@@ -76,14 +76,20 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     UnlinkedFunctionCodeBlock* result = UnlinkedFunctionCodeBlock::create(vm, FunctionCode, ExecutableInfo(kind == CodeSpecializationKind::CodeForConstruct, executable->privateBrandRequirement(), functionKind == UnlinkedBuiltinFunction, executable->constructorKind(), scriptMode, executable->superBinding(), parseMode, executable->derivedContextType(), executable->needsClassFieldInitializer(), false, isClassContext, executable->evalContextType(), executable->isBuiltinDefaultClassConstructor()), codeGenerationMode);
 
     auto parentScopeTDZVariables = executable->parentScopeTDZVariables();
-    RefPtr<DeclaredNamesLink> parentDeclaredNames = executable->takeParentDeclaredNames();
+    // A generator has the frame slots that its wrapper counted in the first code of this body
+    // (BytecodeGenerator::emitNewGeneratorBodyFunction()), and it keeps them while that code goes and is generated
+    // again. With Options::useBytecodeOptimizer() the code that runs is optimized code, so the body keeps the names:
+    // every code block of it resolves the same scopes statically and keeps the same locals across a suspension.
+    bool keepsParentDeclaredNames = Options::useBytecodeOptimizer() && isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode());
+    RefPtr<DeclaredNamesLink> parentDeclaredNames = keepsParentDeclaredNames ? executable->parentDeclaredNames() : executable->takeParentDeclaredNames();
     const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames = executable->generatorOrAsyncWrapperFunctionParameterNames();
     const PrivateNameEnvironment* parentPrivateNameEnvironment = executable->parentPrivateNameEnvironment();
     error = BytecodeGenerator::generate(vm, function.get(), source, result, codeGenerationMode, parentScopeTDZVariables, generatorOrAsyncWrapperFunctionParameterNames, parentPrivateNameEnvironment, optimize, WTF::move(parentDeclaredNames));
 
     if (error.isValid())
         return nullptr;
-    vm.codeCache()->updateCache(executable, source, kind, result);
+    if (updateCodeCache == UnlinkedFunctionExecutable::UpdateCodeCache::Yes)
+        vm.codeCache()->updateCache(executable, source, kind, result);
     return result;
 }
 
@@ -115,17 +121,17 @@ UnlinkedFunctionExecutable::UnlinkedFunctionExecutable(VM& vm, Structure* struct
     , m_derivedContextType(static_cast<unsigned>(derivedContextType))
     , m_inlineAttribute(static_cast<unsigned>(inlineAttribute))
     , m_evalContextType(static_cast<unsigned>(evalContextType))
-    , m_hasName(!node->ident().isNull())
+    , m_hasName(!!node->ident())
     , m_isClass(false)
     , m_nameIsDeferred(false)
     , m_membersAreDeferred(false)
     , m_scalarsAreDeferred(false)
     , m_unlinkedCodeBlockForCall()
     , m_unlinkedCodeBlockForConstruct()
-    , m_ecmaName(node->ecmaName())
+    , m_ecmaName(Identifier::fromUid(vm, node->ecmaName()))
     , m_members(WTF::move(parentScopeTDZVariables))
 {
-    ASSERT(node->ident().isNull() || node->ident() == node->ecmaName());
+    ASSERT(!node->ident() || node->ident() == node->ecmaName());
     // Make sure these bitfields are adequately wide.
     ASSERT(m_implementationVisibility == static_cast<unsigned>(node->implementationVisibility()));
     ASSERT(m_constructAbility == static_cast<unsigned>(constructAbility));
@@ -221,6 +227,8 @@ FunctionExecutable* UnlinkedFunctionExecutable::link(VM& vm, ScriptExecutable* t
     FunctionExecutable* result = FunctionExecutable::create(vm, topLevelExecutable, source, this, intrinsic, isInsideOrdinaryFunction);
     if (m_singletonHasBeenInvalidated)
         result->singleton().invalidate(vm, StringFireDetail("Singleton was previously invalidated"));
+    else if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
+        result->singleton().invalidate(vm, StringFireDetail("Each generator or async function wrapper creates its own body"));
     if (overrideLineNumber)
         result->setOverrideLineNumber(*overrideLineNumber);
 
@@ -253,7 +261,7 @@ UnlinkedFunctionExecutable* UnlinkedFunctionExecutable::fromGlobalCode(
 
 UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
     VM& vm, const SourceCode& source, CodeSpecializationKind specializationKind, 
-    OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, SourceParseMode parseMode, OptimizeBytecode optimize)
+    OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, SourceParseMode parseMode, OptimizeBytecode optimize, UpdateCodeCache updateCodeCache)
 {
     if (m_isCached) {
 #if USE(BUN_JSC_ADDITIONS)
@@ -287,7 +295,7 @@ UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
     UnlinkedFunctionCodeBlock* result = generateUnlinkedFunctionCodeBlock(
         vm, this, source, specializationKind, codeGenerationMode, 
         isBuiltinFunction() ? UnlinkedBuiltinFunction : UnlinkedNormalFunction, 
-        error, parseMode, optimize);
+        error, parseMode, optimize, updateCodeCache);
     
     if (error.isValid())
         return nullptr;
@@ -343,7 +351,15 @@ void UnlinkedFunctionExecutable::decodeCachedCodeBlocks(VM& vm)
     vm.writeBarrier(this);
 }
 
-bool UnlinkedFunctionExecutable::returnCodeToCache(VM& vm, const UncheckedKeyHashSet<UnlinkedCodeBlock*>& linkedAgainst)
+bool UnlinkedFunctionExecutable::holdsCodeOfPersistentPayload() const
+{
+    if (m_isCached)
+        return false;
+    UnlinkedFunctionCodeBlock* codeBlock = m_unlinkedCodeBlockForCall ? m_unlinkedCodeBlockForCall.get() : m_unlinkedCodeBlockForConstruct.get();
+    return codeBlock && codeBlock->cachedPayloadIndex();
+}
+
+bool UnlinkedFunctionExecutable::returnCodeToCache(VM& vm, const HashSet<UnlinkedCodeBlock*>& linkedAgainst)
 {
     if (m_isCached)
         return false;

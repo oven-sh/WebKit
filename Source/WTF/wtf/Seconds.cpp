@@ -35,6 +35,10 @@
 #include <wtf/TimeWithDynamicClockType.h>
 #include <wtf/WallTime.h>
 
+#if OS(WINDOWS)
+#include <windows.h>
+#endif
+
 namespace WTF {
 
 WallTime Seconds::operator+(WallTime other) const
@@ -102,8 +106,29 @@ void Seconds::dump(PrintStream& out) const
     out.print(m_value, " sec");
 }
 
+#if OS(WINDOWS)
+static bool trySleepWithHighResolutionTimer(Seconds value)
+{
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!timer)
+        return false;
+
+    LARGE_INTEGER dueTime;
+    dueTime.QuadPart = -static_cast<LONGLONG>(std::ceil(value.nanoseconds() / 100)); // Negative means relative.
+    bool didSleep = SetWaitableTimer(timer, &dueTime, 0, nullptr, nullptr, FALSE) && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+    CloseHandle(timer);
+    return didSleep;
+}
+#endif
+
 void sleep(Seconds value)
 {
+#if OS(WINDOWS)
+    // ThreadCondition::timedWait() does not block for less than 1 ms, so the wait below would spin.
+    if (value > 0_s && value < 1_ms && trySleepWithHighResolutionTimer(value))
+        return;
+#endif
+
     // It's very challenging to find portable ways of sleeping for less than a second. On UNIX, you want to
     // use usleep() but it's hard to #include it in a portable way (you'd think it's in unistd.h, but then
     // you'd be wrong on some OSX SDKs). Also, usleep() won't save you on Windows. Hence, bottoming out in

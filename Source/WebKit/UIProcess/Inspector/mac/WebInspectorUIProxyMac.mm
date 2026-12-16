@@ -53,7 +53,7 @@
 #import <WebCore/Color.h>
 #import <WebCore/InspectorFrontendClientLocal.h>
 #import <WebCore/LocalizedStrings.h>
-#import <pal/spi/cf/CFUtilitiesSPI.h>
+#import <WebCore/SystemVersion.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
@@ -492,9 +492,9 @@ static bool canWrapInspectedView(NSView *view)
 static void reactivateConstraintsPlacingView(NSView *view)
 {
     auto constraints = constraintsPlacingView(view);
-    for (auto& constraint : constraints)
+    for (auto& constraint : borrow(constraints))
         [constraint setActive:NO];
-    for (auto& constraint : constraints)
+    for (auto& constraint : borrow(constraints))
         [constraint setActive:YES];
 }
 
@@ -509,7 +509,7 @@ static void restoreAutoLayout(NSView *view, NSAutoresizingMaskOptions autoresizi
 static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions autoresizingMask, const Vector<SavedConstraint>& originalConstraints)
 {
     restoreAutoLayout(view, autoresizingMask);
-    for (auto& savedConstraint : originalConstraints) {
+    for (auto& savedConstraint : borrow(originalConstraints)) {
         if (savedConstraint.appChangedActivation)
             continue;
         if (savedConstraint.firstItem.get().get() == view && (isSingleItemConstraint(savedConstraint) || savedConstraint.secondItem.get().get() == view))
@@ -565,14 +565,14 @@ static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions a
     if (arrangedSubviewPosition)
         insertIntoArrangedSubviews(self, superview.get(), *arrangedSubviewPosition);
 
-    for (auto& savedConstraint : _inspectedViewConstraints)
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints))
         [savedConstraint.constraint setActive:NO];
     [self _startObservingInspectedViewConstraints];
     inspectedView.translatesAutoresizingMaskIntoConstraints = YES;
     inspectedView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     inspectedView.frame = self.bounds;
     [self addSubview:inspectedView];
-    for (auto& constraint : _containerConstraints)
+    for (auto& constraint : borrow(_containerConstraints))
         [constraint setActive:YES];
 
     return self;
@@ -594,7 +594,7 @@ static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions a
 // value stays the same.
 - (void)_startObservingInspectedViewConstraints
 {
-    for (auto& savedConstraint : _inspectedViewConstraints)
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints))
         [savedConstraint.constraint addObserver:self forKeyPath:@"active" options:0 context:kSavedConstraintActivationObserverContext];
     _isObservingInspectedViewConstraints = YES;
 }
@@ -603,7 +603,7 @@ static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions a
 {
     if (!std::exchange(_isObservingInspectedViewConstraints, NO))
         return;
-    for (auto& savedConstraint : _inspectedViewConstraints)
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints))
         [savedConstraint.constraint removeObserver:self forKeyPath:@"active" context:kSavedConstraintActivationObserverContext];
 }
 
@@ -614,7 +614,7 @@ static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions a
         return;
     }
 
-    for (auto& savedConstraint : _inspectedViewConstraints) {
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints)) {
         if (savedConstraint.constraint.get() == object)
             savedConstraint.appChangedActivation = true;
     }
@@ -641,17 +641,17 @@ static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions a
         if ([constraint isMemberOfClass:NSLayoutConstraint.class])
             appConstraints.append(constraint);
     }
-    for (auto& constraint : appConstraints)
+    for (auto& constraint : borrow(appConstraints))
         [constraint setActive:NO];
 
     RetainPtr<NSView> previousView = self;
-    for (auto& subview : appSubviews) {
+    for (auto& subview : borrow(appSubviews)) {
         [subview setFrame:[self convertRect:[subview frame] toView:superview]];
         [superview addSubview:subview.get() positioned:NSWindowAbove relativeTo:previousView.get()];
         previousView = subview;
     }
 
-    for (auto& constraint : appConstraints) {
+    for (auto& constraint : borrow(appConstraints)) {
         RetainPtr firstItem = [constraint firstItem];
         RetainPtr secondItem = [constraint secondItem];
         if (firstItem.get() == self || secondItem.get() == self)
@@ -701,7 +701,7 @@ static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions a
         insertIntoArrangedSubviews(inspectedView.get(), superview.get(), *arrangedSubviewPosition);
 
     reactivateConstraintsPlacingView(inspectedView.get());
-    for (auto& savedConstraint : inspectedViewConstraints) {
+    for (auto& savedConstraint : borrow(inspectedViewConstraints)) {
         // The app may have removed or released a view that the constraint refers to while the inspector was attached.
         if (!savedConstraint.appChangedActivation && canActivateConstraint(savedConstraint))
             [savedConstraint.constraint setActive:YES];
@@ -798,9 +798,82 @@ RetainPtr<NSWindow> WebInspectorUIProxy::createFrontendWindow(NSRect savedWindow
     return window;
 }
 
-void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platformURL, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs, CompletionHandler<void(NSURL *)>&& completionHandler)
+void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platformURL, InspectorFrontendClient::SaveMode mode, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs, CompletionHandler<void(NSURL *)>&& completionHandler)
 {
     ASSERT(platformURL);
+
+    if (mode == InspectorFrontendClient::SaveMode::MultipleFiles) {
+        RetainPtr openPanel = [NSOpenPanel openPanel];
+        [openPanel setCanChooseFiles:NO];
+        [openPanel setCanChooseDirectories:YES];
+        [openPanel setCanCreateDirectories:YES];
+        [openPanel setPrompt:WEB_UI_STRING("Save", "Button label for the Web Inspector save-to-directory panel").createNSString().get()];
+
+        if (platformURL.isFileURL)
+            [openPanel setDirectoryURL:platformURL];
+
+        auto saveToDirectory = [saveDatas = WTF::move(saveDatas), completionHandler = WTF::move(completionHandler)](NSURL *directoryURL) mutable {
+            if (!directoryURL) {
+                completionHandler(nullptr);
+                return;
+            }
+
+            for (const auto& saveData : borrow(saveDatas)) {
+                RetainPtr fileURL = adoptNS([[NSURL alloc] initWithString:saveData.url.createNSString().get()]);
+                RetainPtr fileName = [fileURL lastPathComponent];
+                if (![fileName length] || [fileName hasPrefix:@"."] || [fileName containsString:@"/"]) {
+                    NSBeep();
+                    completionHandler(nullptr);
+                    return;
+                }
+
+                RetainPtr<NSData> dataContent;
+                if (saveData.base64Encoded) {
+                    const auto decodedData = base64Decode(saveData.content, { Base64DecodeOption::ValidatePadding });
+                    if (!decodedData) {
+                        NSBeep();
+                        completionHandler(nullptr);
+                        return;
+                    }
+                    dataContent = toNSData(decodedData->span());
+                } else
+                    dataContent = [saveData.content.createNSString() dataUsingEncoding:NSUTF8StringEncoding];
+
+                RetainPtr destinationURL = [directoryURL URLByAppendingPathComponent:fileName.get()];
+                RetainPtr baseName = [fileName stringByDeletingPathExtension];
+                RetainPtr extension = [fileName pathExtension];
+                for (size_t suffix = 2; ; ++suffix) {
+                    NSError *error = nil;
+                    if ([dataContent writeToURL:destinationURL.get() options:NSDataWritingWithoutOverwriting error:&error])
+                        break;
+                    if (![error.domain isEqualToString:NSCocoaErrorDomain] || error.code != NSFileWriteFileExistsError) {
+                        if (error)
+                            [NSApp presentError:error];
+                        else
+                            NSBeep();
+                        completionHandler(nullptr);
+                        return;
+                    }
+                    RetainPtr uniqueName = [NSString stringWithFormat:@"%@ (%zu)", baseName.get(), suffix];
+                    if ([extension length])
+                        uniqueName = [uniqueName stringByAppendingPathExtension:extension.get()];
+                    destinationURL = [directoryURL URLByAppendingPathComponent:uniqueName.get()];
+                }
+            }
+
+            completionHandler(directoryURL);
+        };
+
+        auto didShowModal = [openPanel, saveToDirectory = WTF::move(saveToDirectory)](NSInteger result) mutable {
+            saveToDirectory(result == NSModalResponseOK ? retainPtr([openPanel URL]).get() : nullptr);
+        };
+
+        if (RetainPtr window = frontendWindow ?: [NSApp keyWindow])
+            [openPanel beginSheetModalForWindow:window.get() completionHandler:makeBlockPtr(WTF::move(didShowModal)).get()];
+        else
+            didShowModal([openPanel runModal]);
+        return;
+    }
 
     RetainPtr savePanel = [NSSavePanel savePanel];
     [savePanel setExtensionHidden:NO];
@@ -808,13 +881,18 @@ void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platfor
     auto controller = adoptNS([[WKWebInspectorUISaveController alloc] initWithSaveDatas:WTF::move(saveDatas) savePanel:savePanel.get()]);
 
     auto saveToURL = [controller, completionHandler = WTF::move(completionHandler)] (NSURL *actualURL) mutable {
-        ASSERT(actualURL);
+        if (!actualURL) {
+            completionHandler(nullptr);
+            return;
+        }
 
         if ([controller base64Encoded]) {
             String contentString = [controller content];
             const auto decodedData = base64Decode(contentString, { Base64DecodeOption::ValidatePadding });
-            if (!decodedData)
+            if (!decodedData) {
+                completionHandler(nullptr);
                 return;
+            }
             RetainPtr dataContent = toNSData(decodedData->span());
             [dataContent writeToURL:actualURL atomically:YES];
         } else
@@ -837,8 +915,10 @@ void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platfor
         [savePanel setDirectoryURL:[platformURL URLByDeletingLastPathComponent]];
 
     auto didShowModal = [savePanel, saveToURL = WTF::move(saveToURL)] (NSInteger result) mutable {
-        if (result == NSModalResponseCancel)
+        if (result == NSModalResponseCancel) {
+            saveToURL(nullptr);
             return;
+        }
 
         ASSERT(result == NSModalResponseOK);
         saveToURL(retainPtr([savePanel URL]).get());
@@ -1076,7 +1156,7 @@ void WebInspectorUIProxy::platformRevealFileExternally(const String& path)
     [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ adoptNS([[NSURL alloc] initWithString:path.createNSString().get()]).get() ]];
 }
 
-void WebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
+void WebInspectorUIProxy::platformSave(InspectorFrontendClient::SaveMode mode, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
 {
     RetainPtr<NSString> urlCommonPrefix;
     for (auto& item : borrow(saveDatas)) {
@@ -1095,8 +1175,9 @@ void WebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::SaveData>
         forceSaveAs = true;
     }
 
-    WebInspectorUIProxy::showSavePanel(m_inspectorWindow.get(), platformURL.get(), WTF::move(saveDatas), forceSaveAs, [urlCommonPrefix, protectedThis = Ref { *this }] (NSURL *actualURL) {
-        protectedThis->m_suggestedToActualURLMap.set(urlCommonPrefix.get(), actualURL);
+    WebInspectorUIProxy::showSavePanel(m_inspectorWindow.get(), platformURL.get(), mode, WTF::move(saveDatas), forceSaveAs, [urlCommonPrefix, protectedThis = Ref { *this }](NSURL *actualURL) {
+        if (actualURL)
+            protectedThis->m_suggestedToActualURLMap.set(urlCommonPrefix.get(), actualURL);
     });
 }
 
@@ -1355,13 +1436,13 @@ String WebInspectorUIProxy::inspectorTestPageURL()
 
 DebuggableInfoData WebInspectorUIProxy::infoForLocalDebuggable()
 {
-    RetainPtr plist = bridge_cast(adoptCF(_CFCopySystemVersionDictionary()));
+    RetainPtr plist = WebCore::systemVersionDictionarySingleton();
 
     DebuggableInfoData result;
     result.debuggableType = Inspector::DebuggableType::WebPage;
     result.targetPlatformName = "macOS"_s;
-    result.targetBuildVersion = checked_objc_cast<NSString>(plist.get()[static_cast<NSString *>(_kCFSystemVersionBuildVersionKey)]);
-    result.targetProductVersion = checked_objc_cast<NSString>(plist.get()[static_cast<NSString *>(_kCFSystemVersionProductUserVisibleVersionKey)]);
+    result.targetBuildVersion = checked_objc_cast<NSString>([plist objectForKey:@"ProductBuildVersion"]);
+    result.targetProductVersion = checked_objc_cast<NSString>([plist objectForKey:@"ProductUserVisibleVersion"]);
     result.targetIsSimulator = false;
 
     return result;

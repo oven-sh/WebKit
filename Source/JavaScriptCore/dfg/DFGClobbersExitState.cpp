@@ -32,7 +32,7 @@
 #include "DFGClobberize.h"
 #include "DFGNode.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 bool clobbersExitState(Graph& graph, Node* node)
 {
@@ -63,6 +63,7 @@ bool clobbersExitState(Graph& graph, Node* node)
     case NewSet:
     case NewWeakMap:
     case NewWeakSet:
+    case NewProxyObject:
     case NewStringObject:
     case NewBoundFunction:
     case PhantomNewObject:
@@ -128,6 +129,6 @@ bool clobbersExitState(Graph& graph, Node* node)
     }
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

@@ -44,12 +44,12 @@ public:
     const SVGLengthValue& fy() const LIFETIME_BOUND { return m_fy->currentValue(); }
     const SVGLengthValue& fr() const LIFETIME_BOUND { return m_fr->currentValue(); }
 
-    SVGAnimatedLength& cxAnimated() { return m_cx; }
-    SVGAnimatedLength& cyAnimated() { return m_cy; }
-    SVGAnimatedLength& rAnimated() { return m_r; }
-    SVGAnimatedLength& fxAnimated() { return m_fx; }
-    SVGAnimatedLength& fyAnimated() { return m_fy; }
-    SVGAnimatedLength& frAnimated() { return m_fr; }
+    SVGAnimatedLength& cxAnimated() LIFETIME_BOUND { return m_cx; }
+    SVGAnimatedLength& cyAnimated() LIFETIME_BOUND { return m_cy; }
+    SVGAnimatedLength& rAnimated() LIFETIME_BOUND { return m_r; }
+    SVGAnimatedLength& fxAnimated() LIFETIME_BOUND { return m_fx; }
+    SVGAnimatedLength& fyAnimated() LIFETIME_BOUND { return m_fy; }
+    SVGAnimatedLength& frAnimated() LIFETIME_BOUND { return m_fr; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGRadialGradientElement, SVGGradientElement>;
 
@@ -59,7 +59,7 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void svgAttributeChanged(const QualifiedName&) override;
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
 
     bool selfHasRelativeLengths() const override;
     bool supportsFocus() const final { return false; }

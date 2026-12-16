@@ -37,6 +37,7 @@
 #include <WebCore/InspectorDebuggableType.h>
 #include <WebCore/InspectorFrontendAPIDispatcher.h>
 #include <WebCore/UserInterfaceLayoutDirection.h>
+#include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
 #include <wtf/Forward.h>
 #include <wtf/WeakPtr.h>
 #include <wtf/text/WTFString.h>
@@ -49,17 +50,8 @@ using ExtensionTabID = String;
 #endif
 
 namespace WebCore {
-class InspectorFrontendClient;
+
 struct DiagnosticLoggingDictionary;
-}
-
-namespace WTF {
-template<typename T> struct IsDeprecatedWeakRefSmartPointerException;
-template<> struct IsDeprecatedWeakRefSmartPointerException<WebCore::InspectorFrontendClient> : std::true_type { };
-}
-
-namespace WebCore {
-
 class FloatRect;
 class Page;
 
@@ -76,7 +68,7 @@ struct InspectorFrontendClientSaveData {
     bool base64Encoded;
 };
 
-class InspectorFrontendClient : public CanMakeWeakPtr<InspectorFrontendClient> {
+class InspectorFrontendClient : public AbstractRefCountedAndCanMakeWeakPtr<InspectorFrontendClient> {
 public:
     enum class DockSide {
         Undocked = 0,
@@ -128,16 +120,21 @@ public:
     WEBCORE_EXPORT virtual void openURLExternally(const String& url) = 0;
     WEBCORE_EXPORT virtual void revealFileExternally(const String& path) = 0;
 
+    // Site Isolation can't be safely toggled on a live page, so the embedding application decides how to
+    // turn it off (e.g. by recreating the page).
+    virtual void requestDisableSiteIsolation() { }
+
     // Keep in sync with `WI.FileUtilities.SaveMode` and `InspectorFrontendHost::SaveMode`.
     enum class SaveMode : uint8_t {
         SingleFile,
         FileVariants,
+        MultipleFiles,
     };
 
     using SaveData = InspectorFrontendClientSaveData;
 
     virtual bool canSave(SaveMode) = 0;
-    virtual void save(Vector<SaveData>&&, bool forceSaveAs) = 0;
+    virtual void save(SaveMode, Vector<SaveData>&&, bool forceSaveAs) = 0;
 
     virtual bool canLoad() = 0;
     virtual void load(const String& path, CompletionHandler<void(const String&)>&&) = 0;

@@ -35,6 +35,7 @@
 #include <wtf/CheckedPtr.h>
 #include <wtf/Forward.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/WeakHashMap.h>
 
 namespace WebCore {
@@ -44,21 +45,20 @@ class Element;
 class Event;
 class KeyframeEffect;
 class LocalFrame;
-class Page;
+class ScriptExecutionContext;
 class StyleOriginatedAnimation;
 class WebAnimation;
 class WeakPtrImplWithEventTargetData;
 
 struct Styleable;
 
-class InspectorAnimationAgent final : public InspectorAgentBase, public Inspector::AnimationBackendDispatcherHandler, public CanMakeCheckedPtr<InspectorAnimationAgent> {
+class InspectorAnimationAgent : public InspectorAgentBase, public Inspector::AnimationBackendDispatcherHandler, public CanMakeCheckedPtr<InspectorAnimationAgent> {
     WTF_MAKE_NONCOPYABLE(InspectorAnimationAgent);
     WTF_MAKE_TZONE_ALLOCATED(InspectorAnimationAgent);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(InspectorAnimationAgent);
 public:
     OVERRIDE_ABSTRACT_CAN_MAKE_CHECKEDPTR(CanMakeCheckedPtr);
 
-    InspectorAnimationAgent(PageAgentContext&);
     ~InspectorAnimationAgent();
 
     // InspectorAgentBase
@@ -71,11 +71,13 @@ public:
     Inspector::Protocol::ErrorStringOr<RefPtr<Inspector::Protocol::Animation::Effect>> requestEffect(const Inspector::Protocol::Animation::AnimationId&);
     Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::Styleable>> requestEffectTarget(const Inspector::Protocol::Animation::AnimationId&);
     Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::Runtime::RemoteObject>> resolveAnimation(const Inspector::Protocol::Animation::AnimationId&, const String& objectGroup);
-    Inspector::Protocol::ErrorStringOr<void> startTracking();
-    Inspector::Protocol::ErrorStringOr<void> stopTracking();
+    virtual Inspector::Protocol::ErrorStringOr<void> startTracking();
+    virtual Inspector::Protocol::ErrorStringOr<void> stopTracking();
 
     // InspectorInstrumentation
     void willApplyKeyframeEffect(const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
+    void didChangeStyleOriginatedAnimationPhase(StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
+    void willDestroyStyleOriginatedAnimation(StyleOriginatedAnimation&);
     void didChangeWebAnimationName(WebAnimation&);
     void didSetWebAnimationEffect(WebAnimation&);
     void didChangeWebAnimationEffectTiming(WebAnimation&);
@@ -84,9 +86,16 @@ public:
     void willDestroyWebAnimation(WebAnimation&);
     void frameNavigated(LocalFrame&);
 
+protected:
+    InspectorAnimationAgent(WebAgentContext&);
+
+    virtual bool matchesCurrentContext(ScriptExecutionContext*) const = 0;
+    virtual Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::Styleable>> pushStyleablePathToFrontend(const Styleable&) = 0;
+    virtual Inspector::Protocol::DOM::NodeId pushStyleableElementToFrontend(const Styleable&) = 0;
+
 private:
-    String LEGACY_NODELETE findAnimationId(WebAnimation&);
-    WebAnimation* assertAnimation(Inspector::Protocol::ErrorString&, const String& animationId);
+    NODELETE String findAnimationId(WebAnimation&);
+    RefPtr<WebAnimation> assertAnimation(Inspector::Protocol::ErrorString&, const String& animationId);
     void bindAnimation(WebAnimation&, RefPtr<Inspector::Protocol::Console::StackTrace> backtrace);
     void animationBindingTimerFired();
     void unbindAnimation(const String& animationId);
@@ -94,12 +103,12 @@ private:
     void reset();
 
     void stopTrackingStyleOriginatedAnimation(StyleOriginatedAnimation&);
+    void setTrackingUpdateDetails(Inspector::Protocol::Animation::TrackingUpdate&, const Styleable&, StyleOriginatedAnimation&);
 
     const UniqueRef<Inspector::AnimationFrontendDispatcher> m_frontendDispatcher;
     const Ref<Inspector::AnimationBackendDispatcher> m_backendDispatcher;
 
     const CheckedRef<Inspector::InjectedScriptManager> m_injectedScriptManager;
-    WeakRef<Page> m_inspectedPage;
 
     // FIXME <https://webkit.org/b/303593>: Animation should not be destroyed before notifying this agent to unbind it.
     // The value type should be WeakRef or CheckedRef instead.
@@ -116,7 +125,7 @@ private:
         Inspector::Protocol::Animation::AnimationId trackingAnimationId;
         ComputedEffectTiming lastComputedTiming;
     };
-    HashMap<StyleOriginatedAnimation*, UniqueRef<TrackedStyleOriginatedAnimationData>> m_trackedStyleOriginatedAnimationData;
+    WeakHashMap<StyleOriginatedAnimation, UniqueRef<TrackedStyleOriginatedAnimationData>, WeakPtrImplWithEventTargetData> m_trackedStyleOriginatedAnimationData;
 
     WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_animationsIgnoringEffectChanges;
     WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_animationsIgnoringTargetChanges;

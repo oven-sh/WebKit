@@ -113,7 +113,8 @@ public:
 
     const WebCore::ResourceRequest& originalRequest() const LIFETIME_BOUND { return m_parameters.request; }
 
-    NetworkLoad* networkLoad() const { return m_networkLoad.get(); }
+    NetworkLoad* networkLoad() const LIFETIME_BOUND { return m_networkLoad.get(); }
+    NetworkLoadChecker& networkLoadChecker() const LIFETIME_BOUND { return m_networkLoadChecker.get(); }
 
     void start();
     void abort();
@@ -129,12 +130,12 @@ public:
     void pendingStreamEnd();
     void pendingStreamError();
 
-    WebCore::PendingStreamState* pendingStreamState() const { return m_pendingStreamState.get(); }
+    WebCore::PendingStreamState* pendingStreamState() const LIFETIME_BOUND { return m_pendingStreamState.get(); }
 
     void setResponse(WebCore::ResourceResponse&& response) { m_response = WTF::move(response); }
     const WebCore::ResourceResponse& response() const LIFETIME_BOUND { return m_response; }
 
-    NetworkConnectionToWebProcess& connectionToWebProcess() const { return m_connection; }
+    NetworkConnectionToWebProcess& connectionToWebProcess() const LIFETIME_BOUND { return m_connection; }
     PAL::SessionID sessionID() const { return m_connection->sessionID(); }
     WebCore::ResourceLoaderIdentifier coreIdentifier() const { return *m_parameters.identifier; }
     WebCore::FrameIdentifier frameID() const { return m_parameters.webFrameID; }
@@ -152,7 +153,7 @@ public:
     // NetworkLoadClient.
     void didSendData(uint64_t bytesSent, uint64_t totalBytesToBeSent) final;
     bool isSynchronous() const final;
-    bool isAllowedToAskUserForCredentials() const final { return m_isAllowedToAskUserForCredentials; }
+    bool isAllowedToAskUserForCredentials() const final;
     void willSendRedirectedRequest(WebCore::ResourceRequest&&, WebCore::ResourceRequest&& redirectRequest, WebCore::ResourceResponse&&, CompletionHandler<void(WebCore::ResourceRequest&&)>&&) final;
     void didReceiveInformationalResponse(WebCore::ResourceResponse&&) final;
     void didReceiveResponse(WebCore::ResourceResponse&&, PrivateRelayed, ResponseCompletionHandler&&) final;
@@ -198,12 +199,12 @@ public:
     void startWithServiceWorker();
     void serviceWorkerDidNotHandle(ServiceWorkerFetchTask*);
     void setServiceWorkerRegistration(WebCore::SWServerRegistration& serviceWorkerRegistration) { m_serviceWorkerRegistration = serviceWorkerRegistration; }
-    void LEGACY_NODELETE setWorkerStart(MonotonicTime);
+    NODELETE void setWorkerStart(MonotonicTime);
 
-    void LEGACY_NODELETE setWorkerRouterEvaluationStart(MonotonicTime);
-    void LEGACY_NODELETE setWorkerCacheLookupStart(MonotonicTime);
-    void LEGACY_NODELETE setWorkerMatchedRouterSource(WebCore::RouterSourceEnum);
-    void LEGACY_NODELETE setWorkerFinalRouterSource(WebCore::RouterSourceEnum);
+    NODELETE void setWorkerRouterEvaluationStart(MonotonicTime);
+    NODELETE void setWorkerCacheLookupStart(MonotonicTime);
+    NODELETE void setWorkerMatchedRouterSource(WebCore::RouterSourceEnum);
+    NODELETE void setWorkerFinalRouterSource(WebCore::RouterSourceEnum);
 
     std::optional<WebCore::ResourceError> doCrossOriginOpenerHandlingOfResponse(const WebCore::ResourceResponse&);
     std::optional<WebCore::ResourceError> doCrossOriginEmbedderPolicyHandlingOfNavigationResponse(const WebCore::ResourceResponse&);
@@ -216,7 +217,7 @@ public:
     void failWhileHandlingResponse(const WebCore::ResourceError&);
     void setIsFromPrevalentDomainIfNeeded(WebCore::ResourceResponse&) const;
 
-    bool LEGACY_NODELETE isAppInitiated();
+    NODELETE bool isAppInitiated();
 
 #if ENABLE(CONTENT_FILTERING)
     bool continueAfterServiceWorkerReceivedData(const WebCore::SharedBuffer&);
@@ -255,13 +256,14 @@ private:
 
     bool canUseCache(const WebCore::ResourceRequest&) const;
     bool canUseCachedRedirect(const WebCore::ResourceRequest&) const;
+    WebCore::StoredCredentialsPolicy storedCredentialsPolicy() const;
 
     void tryStoreAsCacheEntry();
     void retrieveCacheEntry(const WebCore::ResourceRequest&);
     void retrieveCacheEntryInternal(std::unique_ptr<NetworkCache::Entry>&&, WebCore::ResourceRequest&&);
     void didRetrieveCacheEntry(std::unique_ptr<NetworkCache::Entry>);
     void sendResultForCacheEntry(std::unique_ptr<NetworkCache::Entry>);
-    void validateCacheEntry(std::unique_ptr<NetworkCache::Entry>);
+    void validateCacheEntry(WebCore::ResourceRequest&&, std::unique_ptr<NetworkCache::Entry>);
     void dispatchWillSendRequestForCacheEntry(WebCore::ResourceRequest&&, std::unique_ptr<NetworkCache::Entry>&&);
 
     bool shouldInterruptLoadForXFrameOptions(const String&, const URL&);
@@ -312,6 +314,8 @@ private:
     void handleEarlyHintsResponse(WebCore::ResourceResponse&&);
     WebCore::ResourceRequest constructPreconnectRequest(const WebCore::ResourceRequest&, const URL&);
     void startPreconnectTask(const URL& baseURL, const WebCore::LinkHeader&, const WebCore::ContentSecurityPolicy&);
+    void startPreconnectTaskAfterContentRuleListCheck(NetworkLoadParameters&&, const URL& mainDocumentURL);
+    void startPreconnectTaskIgnoringContentRuleLists(NetworkLoadParameters&&);
 
     void logSlowCacheRetrieveIfNeeded(const NetworkCache::Cache::RetrieveInfo&);
 
@@ -329,7 +333,7 @@ private:
     void sendReportToEndpoints(const URL& baseURL, std::span<const String> endpointURIs, std::span<const String> endpointTokens, Ref<WebCore::FormData>&& report, WebCore::ViolationReportType) final;
     String httpUserAgent() const final { return originalRequest().httpUserAgent(); }
     void initializeReportingEndpoints(const WebCore::ResourceResponse&);
-    WebCore::FrameIdentifier LEGACY_NODELETE frameIdentifierForReport() const;
+    NODELETE WebCore::FrameIdentifier frameIdentifierForReport() const;
 
     enum class IsFromServiceWorker : bool { No, Yes };
     void willSendRedirectedRequestInternal(WebCore::ResourceRequest&&, WebCore::ResourceRequest&& redirectRequest, WebCore::ResourceResponse&&, IsFromServiceWorker, CompletionHandler<void(WebCore::ResourceRequest&&)>&&);
@@ -340,7 +344,7 @@ private:
     void startRequest(const WebCore::ResourceRequest&);
     bool abortIfServiceWorkersOnly();
 
-    bool LEGACY_NODELETE shouldSendResourceLoadMessages() const;
+    NODELETE bool shouldSendResourceLoadMessages() const;
 
     void sendDidReceiveDataMessage(const WebCore::FragmentedSharedBuffer&);
 
@@ -352,6 +356,10 @@ private:
 
 #if ENABLE(BLOCKING_OF_LOCAL_FILE_LOADS_WITHOUT_SANDBOX_EXTENSION)
     bool isLocalFileLoadAllowed(const URL&);
+#endif
+
+#if USE(QUICK_LOOK)
+    void removeQuickLookTemporaryFilesIfNeeded(const String& folder);
 #endif
 
     NetworkResourceLoadParameters m_parameters;
@@ -384,10 +392,11 @@ private:
     WebCore::SharedBufferBuilder m_bufferedDataForCache;
     std::optional<NetworkCache::CompressionDictionaryEntry::Info> m_compressionDictionaryInfoForCache;
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryForValidation;
+    WebCore::ResourceRequest m_requestForCacheEntryValidation;
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryForMaxAgeCapValidation;
     bool m_isWaitingContinueWillSendRequestForCachedRedirect { false };
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryWaitingForContinueDidReceiveResponse;
-    const RefPtr<NetworkLoadChecker> m_networkLoadChecker;
+    const Ref<NetworkLoadChecker> m_networkLoadChecker;
     bool m_shouldRestartLoad { false };
     // Holds the completion handler of the response currently awaiting ContinueDidReceiveResponse from the WebProcess.
     // Multipart/x-mixed-replace can add more than one when the network layer does not serialize the parts itself
@@ -421,6 +430,7 @@ private:
     bool m_shouldCaptureExtraNetworkLoadMetrics { false };
     bool m_isKeptAlive { false };
     bool m_didSendResponse { false };
+    bool m_isDone { false };
     bool m_hasReceivedEarlyHints { false };
     bool m_canUseCompressionDictionary { false };
 
@@ -444,6 +454,11 @@ private:
     MemoryCompactRobinHoodHashMap<String, String> m_reportingEndpoints;
 
     std::unique_ptr<WebCore::ResourceResponse> m_redirectionForCurrentNavigation;
+
+#if USE(QUICK_LOOK)
+    String m_temporaryQuickLookFilename;
+    FileSystem::FileHandle m_temporaryQuickLookFileHandle;
+#endif
 };
 
 } // namespace WebKit

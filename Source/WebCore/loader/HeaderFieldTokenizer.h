@@ -35,27 +35,27 @@ namespace WebCore {
 class HeaderFieldTokenizer {
 
 public:
-    explicit HeaderFieldTokenizer(const String&);
+    NODELETE explicit HeaderFieldTokenizer(const String&);
 
     // Try to parse a separator character, a token or either a token or a quoted
     // string from the |header_field| input. Return |true| on success. Return
     // |false| if the separator character, the token or the quoted string is
     // missing or invalid.
-    bool LEGACY_NODELETE consume(char16_t);
+    NODELETE bool consume(char16_t);
     String consumeToken();
     String consumeTokenOrQuotedString();
 
     // Consume all characters before (but excluding) any of the characters from
-    // the Vector parameter are found.
-    // Because we potentially have to iterate through the entire Vector for each
-    // character of the base string, the Vector should be small (< 3 members).
-    void LEGACY_NODELETE consumeBeforeAnyCharMatch(const Vector<char16_t>&);
+    // the span parameter are found.
+    // Because we potentially have to iterate through the entire span for each
+    // character of the base string, the span should be small (< 3 members).
+    NODELETE void consumeBeforeAnyCharMatch(std::span<const char16_t>);
 
     bool isConsumed() const { return m_index >= m_input.length(); }
 
 private:
     String consumeQuotedString();
-    void LEGACY_NODELETE skipSpaces();
+    NODELETE void skipSpaces();
 
     unsigned m_index = 0;
     const String m_input;

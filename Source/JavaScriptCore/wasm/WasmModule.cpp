@@ -37,10 +37,11 @@
 #include "WasmMergedProfile.h"
 #include "WasmModuleInformation.h"
 #include "WasmWorklist.h"
+#include <wtf/SequesteredMalloc.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 Module::Module(IPIntPlan& plan, Name&& sourceURL)
     : m_moduleInformation(plan.takeModuleInformation())
@@ -76,11 +77,36 @@ static Plan::CompletionTask makeValidationCallback(Name&& sourceURL, Module::Asy
     });
 }
 
+// The thread that waits for the plan does the plan's work. It does not wait for a thread of the shared pool: a long compile
+// can keep the pool from this plan for seconds. A plan with work for one thread only does not go to the worklist at all. A
+// larger one goes there first, so that the threads of the pool compile beside this one.
+void Module::completeSync(IPIntPlan& plan)
+{
+#if USE(PROTECTED_JIT)
+    // Must be constructed before we allocate anything using SequesteredArenaMalloc
+    ArenaLifetime saLifetime { };
+#endif
+    bool isOnWorklist = plan.hasWorkForSeveralThreads();
+    if (isOnWorklist)
+        Wasm::ensureWorklist().enqueue(plan);
+    while (plan.hasWork())
+        plan.work();
+    plan.waitForCompletion();
+    if (isOnWorklist)
+        Wasm::ensureWorklist().removeCompletedPlan(plan);
+}
+
 Module::ValidationResult Module::validateSync(VM& vm, Vector<uint8_t>&& source)
 {
     Ref<IPIntPlan> plan = adoptRef(*new IPIntPlan(vm, WTF::move(source), CompilerMode::Validation, Plan::dontFinalize()));
-    Wasm::ensureWorklist().enqueue(plan.get());
-    plan->waitForCompletion();
+    completeSync(plan.get());
+    return makeValidationResult(plan.get());
+}
+
+Module::ValidationResult Module::validateSync(VM& vm, std::span<const uint8_t> source)
+{
+    Ref<IPIntPlan> plan = adoptRef(*new IPIntPlan(vm, source, CompilerMode::Validation, Plan::dontFinalize()));
+    completeSync(plan.get());
     return makeValidationResult(plan.get());
 }
 
@@ -153,10 +179,7 @@ void Module::createInterpreterMetadataIfNeeded(const CalleeGroup& group)
     if (!info.moduleWithSkippedFunctions)
         return;
 #if ENABLE(WEBASSEMBLY_OMGJIT)
-    std::span<const FunctionInImage> functionsInImage = CodeInImage::functionsOf(*info.moduleWithSkippedFunctions);
     for (unsigned index = 0; index < info.internalFunctionCount(); ++index) {
-        if (!functionsInImage[index].hasCode)
-            continue;
         info.functions[index].finishedValidating = false;
         auto metadata = parseAndCompileMetadata(info.functions[index].data, info.rtt(info.internalFunctionTypeSignatureIndices[index]), info, FunctionCodeIndex(index));
         RELEASE_ASSERT(metadata);
@@ -191,7 +214,7 @@ std::unique_ptr<MergedProfile> Module::createMergedProfile(const IPIntCallee& ca
     return result;
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

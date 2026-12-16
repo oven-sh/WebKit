@@ -24,6 +24,7 @@
 
 #include "AudioSampleFormat.h"
 #include "GStreamerCommon.h"
+#include "GUniquePtrGStreamer.h"
 #include "MediaSampleGStreamer.h"
 #include "SharedBuffer.h"
 #include <wtf/glib/GUniquePtr.h>
@@ -157,7 +158,10 @@ size_t PlatformRawAudioDataGStreamer::numberOfChannels() const
 
 size_t PlatformRawAudioDataGStreamer::numberOfFrames() const
 {
-    return gst_buffer_get_size(gst_sample_get_buffer(m_sample.get())) / GST_AUDIO_INFO_BPF(&m_info);
+    auto buffer = gst_sample_get_buffer(m_sample.get());
+    if (auto meta = gst_buffer_get_audio_meta(buffer))
+        return meta->samples;
+    return gst_buffer_get_size(buffer) / GST_AUDIO_INFO_BPF(&m_info);
 }
 
 std::optional<uint64_t> PlatformRawAudioDataGStreamer::duration() const
@@ -177,6 +181,14 @@ int64_t PlatformRawAudioDataGStreamer::timestamp() const
     if (segment->rate < 0)
         return -timestamp;
     return timestamp;
+}
+
+// Two channels are the front left and right, and other channels are discrete.
+MediaChannelLayout PlatformRawAudioDataGStreamer::channelLayout() const
+{
+    if (numberOfChannels() == 2)
+        return { .kind = MediaChannelLayout::Kind::Positional, .mask = webAudioChannelBit(WebAudioChannel::FrontLeft) | webAudioChannelBit(WebAudioChannel::FrontRight) };
+    return { .kind = MediaChannelLayout::Kind::Discrete };
 }
 
 bool PlatformRawAudioDataGStreamer::isInterleaved() const

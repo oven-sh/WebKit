@@ -47,9 +47,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Memory);
 
@@ -403,9 +401,7 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
         }
 
         memcpySpan(unsafeMakeSpan(static_cast<uint8_t*>(newMemory), desiredSize), m_handle->mutableSpan());
-        Ref newHandle = adoptRef(*new BufferMemoryHandle(newMemory, desiredSize, desiredSize, initial(), maximum(), sharingMode(), MemoryMode::BoundsChecking));
-        m_handle->transferAnchors(newHandle.get());
-        m_handle = WTF::move(newHandle);
+        m_handle->replaceAllocatedMemory(newMemory, desiredSize);
 
         ASSERT(basePointer() == newMemory);
         return success();
@@ -466,9 +462,7 @@ void Memory::dump(PrintStream& out) const
     out.print("Memory at ", RawPointer(handle->memory()), ", size ", handle->size(), "B capacity ", handle->mappedCapacity(), "B, initial ", handle->initial(), " maximum ", handle->maximum(), " mode ", handle->mode(), " sharingMode ", handle->sharingMode());
 }
 
-} // namespace Wasm
-
-} // namespace JSC
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

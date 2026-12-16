@@ -111,10 +111,10 @@ public:
 
     WEBCORE_EXPORT ~EditingStyle();
 
-    MutableStyleProperties* style() const { return m_mutableStyle.get(); }
+    MutableStyleProperties* style() const LIFETIME_BOUND { return m_mutableStyle.get(); }
     Ref<MutableStyleProperties> styleWithResolvedTextDecorations() const;
     std::optional<WritingDirection> textDirection() const;
-    bool LEGACY_NODELETE isEmpty() const;
+    NODELETE bool isEmpty() const;
     void setStyle(RefPtr<MutableStyleProperties>&&);
     void overrideWithStyle(const StyleProperties&);
     void overrideTypingStyleAt(const EditingStyle&, const Position&);
@@ -214,7 +214,7 @@ public:
     StyleChange(EditingStyle*, const Position&);
     ~StyleChange();
 
-    const MutableStyleProperties* cssStyle() const { return m_cssStyle.get(); }
+    const MutableStyleProperties* cssStyle() const LIFETIME_BOUND { return m_cssStyle.get(); }
     bool applyBold() const { return m_applyBold; }
     bool applyItalic() const { return m_applyItalic; }
     bool applyUnderline() const { return m_applyUnderline; }

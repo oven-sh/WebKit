@@ -32,9 +32,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace WTF {
 
 template<typename T>
-class StructDump {
+class WTF_VIEW_TYPE StructDump {
 public:
-    StructDump(const T& data)
+    StructDump(const T& data LIFETIME_BOUND)
         : m_data(data)
     {
     }
@@ -63,7 +63,7 @@ private:
 };
 
 template<typename T>
-StructDump<T> structDump(const T& data)
+StructDump<T> structDump(const T& data LIFETIME_BOUND)
 {
     return StructDump<T>(data);
 }

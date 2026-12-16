@@ -31,12 +31,13 @@
 #include "WebPage.h"
 #include "WebProcess.h"
 #include <WebCore/BackForwardCache.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 
 namespace WebKit {
 using namespace WebCore;
 
-static HashMap<VisitedLinkTableIdentifier, WeakPtr<VisitedLinkTableController>>& LEGACY_NODELETE visitedLinkTableControllers()
+NODELETE static HashMap<VisitedLinkTableIdentifier, WeakPtr<VisitedLinkTableController>>& visitedLinkTableControllers()
 {
     static NeverDestroyed<HashMap<VisitedLinkTableIdentifier, WeakPtr<VisitedLinkTableController>>> visitedLinkTableControllers;
     RELEASE_ASSERT(isMainRunLoop());
@@ -96,7 +97,7 @@ void VisitedLinkTableController::setVisitedLinkTable(SharedMemory::Handle&& hand
 
 void VisitedLinkTableController::visitedLinkStateChanged(const Vector<WebCore::SharedStringHash>& linkHashes)
 {
-    for (auto linkHash : linkHashes)
+    for (auto linkHash : borrow(linkHashes))
         invalidateStylesForLink(linkHash);
 }
 

@@ -31,8 +31,8 @@
 #include <JavaScriptCore/CorpseMemory.h>
 #include <JavaScriptCore/CorpseProcess.h>
 #include <JavaScriptCore/CorpseSymbol.h>
+#include <JavaScriptCore/CorpseTaskHandle.h>
 #include <JavaScriptCore/CorpseThread.h>
-#include <mach/mach.h>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -46,8 +46,7 @@
 #include <wtf/text/StringView.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 // Owns a corpse (a read-only Mach snapshot of a process)
 // Check isValid() to see whether acquisition succeeded.
@@ -59,20 +58,19 @@ class Snapshot : public DoublyLinkedListNode<Snapshot> {
     WTF_MAKE_TZONE_ALLOCATED(Snapshot);
 public:
     explicit Snapshot(RefPtr<Process>);
-    ~Snapshot();
 
     Snapshot(const Snapshot&) = delete;
     Snapshot& operator=(const Snapshot&) = delete;
     Snapshot(Snapshot&& other) = delete;
 
-    bool isValid() const { return MACH_PORT_VALID(m_corpsePort); }
+    bool isValid() const { return m_corpseHandle.isValid(); }
 
     // A monotonically increasing identifier assigned at construction. IDs are
     // never reused, so they stay stable as snapshots are added and removed.
     unsigned id() const { return m_id; }
 
     Process* process() const { return m_process.get(); }
-    mach_port_t corpsePort() const { return m_corpsePort; }
+    TaskHandle::Cookie cookie() const { return m_corpseHandle.cookie(); }
 
     Memory& memory() LIFETIME_BOUND
     {
@@ -89,8 +87,8 @@ public:
 private:
     static unsigned s_nextId;
 
-    RefPtr<Process> m_process;
-    mach_port_t m_corpsePort { MACH_PORT_NULL };
+    const RefPtr<Process> m_process;
+    TaskHandle m_corpseHandle;
     unsigned m_id;
 
     std::optional<Vector<Thread>> m_threads;
@@ -103,7 +101,6 @@ private:
     friend class WTF::DoublyLinkedListNode<Snapshot>;
 };
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
 #endif // ENABLE(LIB_JSC_TOOLS)

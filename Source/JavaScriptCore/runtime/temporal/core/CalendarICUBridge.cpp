@@ -42,8 +42,7 @@
 #include <wtf/text/icu/UnicodeExtras.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 static constexpr double millisecondsPerDay = 86'400'000.0;
 
@@ -63,7 +62,7 @@ static UTF8CString buildICULocale(StringView calendarId)
     String bcp47(calendarId.toString());
     auto mapped = mapBCP47ToICUCalendarKeyword(bcp47);
     auto icuKeyword = mapped ? *mapped : bcp47;
-    return makeString("und@calendar="_s, icuKeyword).utf8();
+    return makeUTF8CString(makeString("und@calendar="_s, icuKeyword));
 }
 
 // buildCalendarTemplate — internal: opens ICU UCalendar for the given CalendarID, set to UTC.
@@ -2883,5 +2882,4 @@ TemporalResult<ISO8601::PlainDate> nonISOCalendarDateToISO(CalendarID calendarId
     });
 }
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

@@ -66,7 +66,7 @@ void WebPageProxy::bindAccessibilityTree(const String& plugID)
         webkitWebViewBaseSetPlugID(WEBKIT_WEB_VIEW_BASE(viewWidget()), plugID);
 #else
     auto* accessible = gtk_widget_get_accessible(viewWidget());
-    atk_socket_embed(ATK_SOCKET(accessible), const_cast<char*>(plugID.utf8().legacyCStringPointer()));
+    atk_socket_embed(ATK_SOCKET(accessible), const_cast<char*>(makeUTF8CString(plugID).legacyCStringPointer()));
     atk_object_notify_state_change(accessible, ATK_STATE_TRANSIENT, FALSE);
 #endif
 }
@@ -86,7 +86,7 @@ void WebPageProxy::setInputMethodState(std::optional<InputMethodState>&& state)
     webkitWebViewBaseSetInputMethodState(WEBKIT_WEB_VIEW_BASE(viewWidget()), WTF::move(state));
 }
 
-void WebPageProxy::showEmojiPicker(const WebCore::IntRect& caretRect, CompletionHandler<void(String)>&& completionHandler)
+void WebPageProxy::showEmojiPicker(const WebCore::IntRect& caretRect, CompletionHandler<void(String&&)>&& completionHandler)
 {
     webkitWebViewBaseShowEmojiChooser(WEBKIT_WEB_VIEW_BASE(viewWidget()), caretRect, WTF::move(completionHandler));
 }
@@ -173,7 +173,12 @@ void WebPageProxy::callAfterNextPresentationUpdate(CompletionHandler<void()>&& c
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return callback();
-        webkitWebViewBaseCallAfterNextPresentationUpdate(WEBKIT_WEB_VIEW_BASE(protectedThis->viewWidget()), WTF::move(callback));
+
+        auto* viewWidget = protectedThis->viewWidget();
+        if (!viewWidget)
+            return callback();
+
+        webkitWebViewBaseCallAfterNextPresentationUpdate(WEBKIT_WEB_VIEW_BASE(viewWidget), WTF::move(callback));
     });
     auto drawingAreaIdentifier = m_drawingArea->identifier();
     forEachWebContentProcess([&] (auto& process, auto) {

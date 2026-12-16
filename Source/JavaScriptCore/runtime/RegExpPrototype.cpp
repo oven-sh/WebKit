@@ -22,6 +22,7 @@
 #include "RegExpPrototype.h"
 
 #include "AOTRemovableFeature.h"
+#include "AOTRuntimeHooks.h"
 #include "CachedCallInlines.h"
 #include "InterpreterInlines.h"
 #include "IntegrityInlines.h"
@@ -48,7 +49,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncExec);
+JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncExec);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncCompile);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncToString);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoGetterGlobal);
@@ -61,7 +62,7 @@ static JSC_DECLARE_HOST_FUNCTION(regExpProtoGetterUnicode);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoGetterUnicodeSets);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoGetterSource);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoGetterFlags);
-static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncTest);
+JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncTest);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncSearch);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncReplace);
 static JSC_DECLARE_HOST_FUNCTION(regExpProtoFuncMatch);
@@ -358,6 +359,9 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncCompile, (JSGlobalObject* globalObject, 
         return throwVMError(globalObject, scope, regExp->errorToThrow(globalObject));
 
     globalObject->regExpRecompiledWatchpointSet().fireAll(vm, "RegExp is recompiled");
+#if ENABLE(AOT)
+    AOT::RuntimeHooks::willRecompileRegExp(vm);
+#endif
 
     thisRegExp->setRegExp(vm, regExp);
     scope.release();
@@ -433,7 +437,12 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncToString, (JSGlobalObject* globalObject,
     String flags = flagsValue.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    RELEASE_AND_RETURN(scope, JSValue::encode(jsMakeNontrivialString(globalObject, '/', source, '/', flags)));
+    String result = tryMakeStringSpecialized('/', source, '/', flags);
+    if (!result) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        return { };
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsNontrivialString(vm, WTF::move(result))));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterGlobal, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -819,8 +828,7 @@ static NEVER_INLINE JSArray* tryAddToRegExpSplitCache(JSGlobalObject* globalObje
 
     auto subject = inputString->value(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    if (!subject->impl() || !subject->impl()->isAtom())
-        return nullptr;
+    ASSERT(StringSplitCache::canBeKey(subject->impl()) || StringSplitCache::canBeRepeatedText(subject->impl()));
 
     constexpr unsigned atomStringsArrayLimit = 100;
     bool makeAtomStringsArray = resultLength < atomStringsArrayLimit;
@@ -841,13 +849,24 @@ static NEVER_INLINE JSArray* tryAddToRegExpSplitCache(JSGlobalObject* globalObje
         JSString* string = nullptr;
         const bool isPotentiallyIdentifier = length && isASCIIIdentifierStart(input.codeUnitAt(start));
         if (makeAtomStringsArray && isPotentiallyIdentifier) {
-            auto subView = input.substring(start, length);
-            auto identifier = subView.is8Bit() ? Identifier::fromString(vm, subView.span8()) : Identifier::fromString(vm, subView.span16());
+            // Bun: a subject in an image can be a key of the cache without being an atom (StringSplitCache::canBeKey()): that one is
+            // atomized like any other piece, as stringSplitFast() does.
+            if (length == input.length() && subject->impl()->isAtom()) {
+                ASSERT(!start);
+                if (!inputString->isDefinitelyAtom()) [[unlikely]]
+                    inputString->markAsAtom();
+                string = vm.atomStringToJSStringMap.ensureValue(subject->impl(), [&] {
+                    return inputString;
+                });
+            } else {
+                auto subView = input.substring(start, length);
+                auto identifier = subView.is8Bit() ? Identifier::fromString(vm, subView.span8()) : Identifier::fromString(vm, subView.span16());
 
-            DeferGC defer(vm);
-            string = vm.atomStringToJSStringMap.ensureValue(identifier.impl(), [&] {
-                return jsString(vm, identifier.string());
-            });
+                DeferGC defer(vm);
+                string = vm.atomStringToJSStringMap.ensureValue(identifier.impl(), [&] {
+                    return jsString(vm, identifier.string());
+                });
+            }
         } else {
             string = jsSubstringOfResolved(vm, inputString, start, length);
             encounteredNonAtoms = true;
@@ -930,9 +949,12 @@ JSCell* regExpSplitFast(JSGlobalObject* globalObject, RegExpObject* regexpObject
     RegExp* regexp = regexpObject->regExp();
 
     bool cacheable = limit == 0xFFFFFFFFu && !globalObject->isHavingABadTime();
+    bool isRepeatedText = false;
     if (cacheable) {
         StringImpl* impl = inputString->tryGetValueImpl();
-        cacheable = impl && impl->isAtom();
+        cacheable = StringSplitCache::canBeKey(impl);
+        isRepeatedText = !cacheable && vm.hasCompiledCode() && StringSplitCache::canBeRepeatedText(impl) && StringSplitCache::wasSplitRecently(*impl);
+        cacheable |= isRepeatedText;
     }
     if (cacheable) {
         auto subject = inputString->value(globalObject);
@@ -943,11 +965,14 @@ JSCell* regExpSplitFast(JSGlobalObject* globalObject, RegExpObject* regexpObject
             // The skipped match loop would have updated the legacy RegExp statics
             // (RegExp.$1, lastMatch, leftContext, ...) via performMatch. Replay its final
             // match so those observable properties match the uncached path.
+            if (isRepeatedText)
+                StringSplitCache::noteHitOfImageString();
             if (cachedLastMatch)
                 globalObject->regExpGlobalData().recordMatch(vm, globalObject, regexp, inputString, cachedLastMatch, false);
             Structure* arrayStructure = globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous);
             return JSArray::createWithButterfly(vm, nullptr, arrayStructure, immutableButterfly->toButterfly());
         }
+        cacheable = isRepeatedText ? StringSplitCache::hasRoomForImageString() : StringSplitCache::isWorthCaching(*subject->impl());
     }
 
     auto input = inputString->view(globalObject);
@@ -1554,7 +1579,7 @@ static inline String getSubstitution(JSGlobalObject* globalObject, const String&
         return { };
     }
 
-    return result.toString();
+    return WTF::move(result).toString();
 }
 
 JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject, JSString* string, JSValue replaceValue)
@@ -1787,7 +1812,7 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
             throwOutOfMemoryError(globalObject, scope);
             return { };
         }
-        return jsString(vm, accumulatedResult.toString());
+        return jsString(vm, WTF::move(accumulatedResult).toString());
     }
 
     // 17. Return the string-concatenation of accumulatedResult and the substring of S from nextSourcePosition.
@@ -1796,7 +1821,7 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
         throwOutOfMemoryError(globalObject, scope);
         return { };
     }
-    return jsString(vm, accumulatedResult.toString());
+    return jsString(vm, WTF::move(accumulatedResult).toString());
 }
 
 // 22.2.6.11 RegExp.prototype [ %Symbol.replace% ] ( string, replaceValue )

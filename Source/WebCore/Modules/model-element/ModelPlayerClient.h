@@ -36,6 +36,7 @@
 
 namespace WebCore {
 
+class Document;
 class FloatPoint3D;
 class GraphicsLayer;
 class HTMLModelElement;
@@ -63,11 +64,14 @@ public:
 #endif
 #if ENABLE(SPATIAL_PORTAL)
     virtual void didUpdatePortalTransform(ModelPlayer&, const TransformationMatrix&) = 0;
+    virtual bool willRenderPortalFrame(ModelPlayer&);
+    virtual void didUpdateHostedPortalChildren(ModelPlayer&);
 #endif
 #if ENABLE(MODEL_ELEMENT_BOUNDING_BOX)
     virtual void didUpdateBoundingBox(ModelPlayer&, NodeIdentifier, const FloatPoint3D&, const FloatPoint3D&) = 0;
 #endif
 
+    virtual Document* modelPlayerDocument() const = 0;
     virtual RefPtr<GraphicsLayer> graphicsLayer() const = 0;
 
     virtual bool isVisible() const = 0;

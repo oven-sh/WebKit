@@ -63,7 +63,7 @@ public:
     virtual bool isPaintWorkletGlobalScope() const { return false; }
     virtual bool isAudioWorkletGlobalScope() const { return false; }
 
-    WEBCORE_EXPORT static unsigned LEGACY_NODELETE numberOfWorkletGlobalScopes();
+    NODELETE WEBCORE_EXPORT static unsigned numberOfWorkletGlobalScopes();
 
     MessagePortChannelProvider& messagePortChannelProvider();
 
@@ -74,7 +74,7 @@ public:
 
     void addConsoleMessage(std::unique_ptr<Inspector::ConsoleMessage>&&) final;
 
-    SecurityOrigin& topOrigin() const final { return m_topOrigin.get(); }
+    SecurityOrigin& topOrigin() const LIFETIME_BOUND final { return m_topOrigin.get(); }
 
     SocketProvider* socketProvider() final { return nullptr; }
 
@@ -114,7 +114,7 @@ private:
     std::optional<Vector<uint8_t>> unwrapCryptoKey(const Vector<uint8_t>&) final { RELEASE_ASSERT_NOT_REACHED(); return std::nullopt; }
     URL parseURL(const String&) const final;
     String userAgent(const URL&) const final;
-    const SettingsValues& LEGACY_NODELETE settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }
+    NODELETE const SettingsValues& settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }
     const NetworkLoadPolicy& networkLoadPolicy() const LIFETIME_BOUND final { return m_networkLoadPolicy; }
 
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;

@@ -52,6 +52,7 @@ class PaymentSessionError;
 struct ApplePayCouponCodeUpdate;
 struct ApplePayPaymentAuthorizationResult;
 struct ApplePayPaymentMethodUpdate;
+struct ApplePayReferenceRequest;
 struct ApplePaySetupConfiguration;
 struct ApplePayShippingContactUpdate;
 struct ApplePayShippingMethod;
@@ -61,10 +62,10 @@ struct ExceptionDetails;
 class PaymentCoordinator final : public RefCountedAndCanMakeWeakPtr<PaymentCoordinator> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(PaymentCoordinator, WEBCORE_EXPORT);
 public:
-    WEBCORE_EXPORT static Ref<PaymentCoordinator> LEGACY_NODELETE create(Ref<PaymentCoordinatorClient>&&);
+    NODELETE WEBCORE_EXPORT static Ref<PaymentCoordinator> create(Ref<PaymentCoordinatorClient>&&);
     WEBCORE_EXPORT ~PaymentCoordinator();
 
-    PaymentCoordinatorClient& client() { return m_client.get(); }
+    PaymentCoordinatorClient& client() LIFETIME_BOUND { return m_client.get(); }
 
     bool supportsVersion(Document&, unsigned version) const;
     bool canMakePayments();
@@ -100,6 +101,10 @@ public:
     void getSetupFeatures(const ApplePaySetupConfiguration&, const URL&, CompletionHandler<void(Vector<Ref<ApplePaySetupFeature>>&&)>&&);
     void beginApplePaySetup(const ApplePaySetupConfiguration&, const URL&, Vector<Ref<ApplePaySetupFeature>>&&, CompletionHandler<void(bool)>&&);
     void endApplePaySetup();
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    void prepareReferenceSession(const ApplePayReferenceRequest&, bool shouldDiscloseCapability, CompletionHandler<void(std::optional<String>&&)>&&);
+#endif
 
 protected:
     WEBCORE_EXPORT explicit PaymentCoordinator(Ref<PaymentCoordinatorClient>&&);

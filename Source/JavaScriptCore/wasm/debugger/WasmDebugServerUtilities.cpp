@@ -53,8 +53,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/Vector.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Breakpoint);
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(DebugState);
@@ -63,7 +62,7 @@ WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(StopData);
 String stringToHex(StringView str)
 {
     StringBuilder result;
-    auto utf8 = str.utf8();
+    auto utf8 = makeUTF8CString(str);
     for (auto c : utf8.span())
         result.append(hex(byteCast<uint8_t>(c), 2, Lowercase));
     return result.toString();
@@ -451,8 +450,7 @@ void StopData::dump(PrintStream& out) const
     out.print(", callFrame:", RawPointer(callFrame), ")");
 }
 
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

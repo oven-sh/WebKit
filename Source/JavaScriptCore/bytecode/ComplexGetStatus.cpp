@@ -64,8 +64,9 @@ ComplexGetStatus ComplexGetStatus::computeFor(
         ASSERT(base.kind() == PropertyCondition::Presence);
 
         result.m_offset = base.offset();
+        result.m_attributes = base.attributes();
     } else
-        result.m_offset = headStructure->getConcurrently(uid);
+        result.m_offset = headStructure->getConcurrently(uid, result.m_attributes);
     
     if (!isValidOffset(result.m_offset))
         return takesSlowPath();

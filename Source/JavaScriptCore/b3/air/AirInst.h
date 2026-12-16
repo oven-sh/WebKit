@@ -128,6 +128,8 @@ struct Inst {
 
     ~Inst() { destroyArgs(); }
 
+    bool isMoveBetweenRegisters() const { return (kind.opcode == Move || kind.opcode == Move32) && m_size == 2 && args()[0].isReg() && args()[1].isReg(); }
+
     std::span<Arg> args() LIFETIME_BOUND { return unsafeMakeSpan(argsData(), m_size); }
     std::span<const Arg> args() const LIFETIME_BOUND { return unsafeMakeSpan(argsData(), m_size); }
 
@@ -310,7 +312,7 @@ private:
 
     // Air::Inst owns its out-of-line argument buffer using the same allocator as Vector, so that a
     // Vector<Arg>'s heap buffer can be adopted directly (see the Vector<Arg>&& constructor).
-    using ArgMalloc = WTF::VectorBufferMalloc;
+    using ArgMalloc = WTF::MallocForElements<Arg, WTF::VectorBufferMalloc>;
 
     void setArgs(std::span<const Arg> arguments)
     {

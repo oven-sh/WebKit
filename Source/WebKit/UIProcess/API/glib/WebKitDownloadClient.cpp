@@ -78,11 +78,11 @@ private:
         webkitDownloadNotifyProgress(m_download.get(), length);
     }
 
-    void decideDestinationWithSuggestedFilename(DownloadProxy& downloadProxy, const ResourceResponse& resourceResponse, const String& filename, CompletionHandler<void(AllowOverwrite, String)>&& completionHandler) override
+    void decideDestinationWithSuggestedFilename(DownloadProxy& downloadProxy, const ResourceResponse& resourceResponse, const String& filename, CompletionHandler<void(AllowOverwrite, String&&)>&& completionHandler) override
     {
         ASSERT(m_download);
         didReceiveResponse(downloadProxy, resourceResponse);
-        webkitDownloadDecideDestinationWithSuggestedFilename(m_download.get(), filename.utf8(), WTF::move(completionHandler));
+        webkitDownloadDecideDestinationWithSuggestedFilename(m_download.get(), makeUTF8CString(filename), WTF::move(completionHandler));
     }
 
     void didCreateDestination(DownloadProxy& downloadProxy, const String& path) override

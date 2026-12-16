@@ -51,12 +51,12 @@ JSFinalizationRegistry* JSFinalizationRegistry::create(VM& vm, Structure* struct
 
 void JSFinalizationRegistry::finishCreation(VM& vm, JSGlobalObject* globalObject, JSObject* callback)
 {
-    Base::finishCreation(vm);
     ASSERT(callback->isCallable());
     auto values = initialValues();
     for (unsigned index = 0; index < values.size(); ++index)
         Base::internalField(index).setWithoutWriteBarrier(values[index]);
     internalField(Field::Callback).setWithoutWriteBarrier(callback);
+    Base::finishCreation(vm);
 
     // Init the DOM wrapper for our document now: reconciliation runs during the GC flip, where no
     // JS objects can be allocated. This only works because we no longer weakly hold DOM wrappers.
@@ -118,6 +118,14 @@ void JSFinalizationRegistry::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
             return true;
         }
         return false;
+    });
+
+    m_deadRegistrations.removeIf([&] (auto& bucket) -> bool {
+        ASSERT(bucket.value.size());
+        if (vm.heap.isMarked(bucket.key))
+            return false;
+        m_noUnregistrationDead.appendVector(WTF::move(bucket.value));
+        return true;
     });
 
     m_liveRegistrations.removeIf([&] (auto& bucket) -> bool {
@@ -242,9 +250,9 @@ size_t JSFinalizationRegistry::liveCount(const Locker<JSCellLock>&)
     return count;
 }
 
-Vector<JSFinalizationRegistry::LiveRegistration> JSFinalizationRegistry::liveRegistrations(const Locker<JSCellLock>&) const
+auto JSFinalizationRegistry::liveRegistrations(const Locker<JSCellLock>&) const -> CopiedLiveRegistrations
 {
-    Vector<LiveRegistration> liveRegistrations;
+    CopiedLiveRegistrations liveRegistrations;
 
     for (const auto& registration : m_noUnregistrationLive)
         liveRegistrations.append({ registration.target, registration.holdings.get() });
@@ -266,9 +274,9 @@ size_t JSFinalizationRegistry::deadCount(const Locker<JSCellLock>&)
     return count;
 }
 
-Vector<JSFinalizationRegistry::DeadRegistration> JSFinalizationRegistry::deadRegistrations(const Locker<JSCellLock>&) const
+auto JSFinalizationRegistry::deadRegistrations(const Locker<JSCellLock>&) const -> CopiedDeadRegistrations
 {
-    Vector<DeadRegistration> deadRegistrations;
+    CopiedDeadRegistrations deadRegistrations;
 
     for (const auto& heldValue : m_noUnregistrationDead)
         deadRegistrations.append({ heldValue.get() });

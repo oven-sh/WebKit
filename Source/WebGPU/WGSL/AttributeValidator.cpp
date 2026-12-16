@@ -65,8 +65,9 @@ private:
 
     void validateInterpolation(const SourceSpan&, const std::optional<AST::Interpolation>&, const std::optional<unsigned>&);
     void validateInvariant(const SourceSpan&, const std::optional<Builtin>&, bool);
+    void validateBlendSrc(AST::Structure&);
 
-    void validateAlignment(const SourceSpan&, AddressSpace, const Type*);
+    void validateAlignment(const SourceSpan&, const Type*);
 
     template<typename T>
     void update(const SourceSpan&, std::optional<T>&, const T&);
@@ -343,30 +344,18 @@ void AttributeValidator::visit(AST::Variable& variable)
     }
 
     if (isResource)
-        validateAlignment(variable.span(), *variable.addressSpace(), variable.storeType());
+        validateAlignment(variable.span(), variable.storeType());
 }
 
-void AttributeValidator::validateAlignment(const SourceSpan& span, AddressSpace addressSpace, const Type* type)
+void AttributeValidator::validateAlignment(const SourceSpan& span, const Type* type)
 {
-    const auto& requiredAlignment = [&](const Type* type) {
-        auto alignment = type->alignment();
-        if (addressSpace == AddressSpace::Uniform && (std::holds_alternative<Types::Array>(*type) || std::holds_alternative<Types::Struct>(*type)))
-            alignment = WTF::roundUpToMultipleOf(16, alignment);
-        return alignment;
-    };
-
     if (auto* arrayType = std::get_if<Types::Array>(type)) {
-        if (arrayType->stride() % requiredAlignment(arrayType->element)) [[unlikely]] {
-            error(span, "array must have a stride multiple of "_s, String::number(requiredAlignment(arrayType->element)), " bytes, but has a stride of "_s, String::number(arrayType->stride()), " bytes"_s);
+        if (arrayType->stride() % arrayType->element->alignment()) [[unlikely]] {
+            error(span, "array must have a stride multiple of "_s, String::number(arrayType->element->alignment()), " bytes, but has a stride of "_s, String::number(arrayType->stride()), " bytes"_s);
             return;
         }
 
-        if (addressSpace == AddressSpace::Uniform && (arrayType->stride() % 16)) [[unlikely]] {
-            error(span, "arrays in the uniform address space must have a stride multiple of 16 bytes, but has a stride of "_s, String::number(arrayType->stride()), " bytes"_s);
-            return;
-        }
-
-        validateAlignment(span, addressSpace, arrayType->element);
+        validateAlignment(span, arrayType->element);
         if (hasError()) [[unlikely]]
             return;
     }
@@ -378,32 +367,27 @@ void AttributeValidator::validateAlignment(const SourceSpan& span, AddressSpace 
             auto& member = structure.members()[i];
             auto* type = member.type().inferredType();
 
-            validateAlignment(member.span(), addressSpace, type);
+            validateAlignment(member.span(), type);
             if (hasError()) [[unlikely]]
                 return;
 
-            if (member.offset() % requiredAlignment(type)) [[unlikely]] {
-                error(member.span(), "offset of struct member "_s, structure.name(), "::"_s, member.name(), " must be a multiple of "_s, String::number(requiredAlignment(type)), " bytes, but its offset is "_s, String::number(member.offset()), " bytes"_s);
+            if (member.offset() % type->alignment()) [[unlikely]] {
+                error(member.span(), "offset of struct member "_s, structure.name(), "::"_s, member.name(), " must be a multiple of "_s, String::number(type->alignment()), " bytes, but its offset is "_s, String::number(member.offset()), " bytes"_s);
                 return;
             }
-
-            if (addressSpace == AddressSpace::Uniform && std::holds_alternative<Types::Struct>(*type) && (i + 1) < memberCount) {
-                auto& nextMember = structure.members()[i + 1];
-                auto spaceBetweenMembers = nextMember.offset() - member.offset();
-                auto minimumNumberOfBytes = WTF::roundUpToMultipleOf(16, type->size());
-                if (spaceBetweenMembers < minimumNumberOfBytes) [[unlikely]] {
-                    error(member.span(), "uniform address space requires that the number of bytes between "_s, structure.name(), "::"_s, member.name(), " and "_s, structure.name(), "::"_s, nextMember.name(), " must be at least "_s, String::number(minimumNumberOfBytes), " bytes, but it is "_s, String::number(spaceBetweenMembers), " bytes"_s);
-                    return;
-                }
-            }
         }
-
     }
 }
 
 void AttributeValidator::visit(AST::Structure& structure)
 {
     AST::Visitor::visit(structure);
+    if (hasError()) [[unlikely]]
+        return;
+
+    validateBlendSrc(structure);
+    if (hasError()) [[unlikely]]
+        return;
 
     structure.m_hasSizeOrAlignmentAttributes = std::exchange(m_hasSizeOrAlignmentAttributes, false);
 
@@ -493,6 +477,28 @@ void AttributeValidator::visit(AST::StructureMember& member)
         if (parseLocation(nullptr, member.m_location, attribute, member.type().inferredType()))
             continue;
 
+        if (auto* blendSrcAttribute = dynamicDowncast<AST::BlendSrcAttribute>(attribute)) {
+            if (!m_shaderModule.enabledExtensions().contains(Extension::DualSourceBlending)) [[unlikely]] {
+                error(attribute.span(), "@blend_src requires the 'dual_source_blending' extension to be enabled"_s);
+                return;
+            }
+
+            auto& constantValue = blendSrcAttribute->blendSrc().constantValue();
+            if (!constantValue) [[unlikely]] {
+                error(attribute.span(), "@blend_src constant value is missing"_s);
+                return;
+            }
+
+            auto blendSrcValue = constantValue->integerValue();
+            if (blendSrcValue < 0 || blendSrcValue > 1) [[unlikely]] {
+                error(attribute.span(), "@blend_src value must be either 0 or 1"_s);
+                return;
+            }
+
+            update(attribute.span(), member.m_blendSrc, static_cast<unsigned>(blendSrcValue));
+            continue;
+        }
+
         if (auto* sizeAttribute = dynamicDowncast<AST::SizeAttribute>(attribute)) {
             m_hasSizeOrAlignmentAttributes = true;
 
@@ -568,6 +574,49 @@ void AttributeValidator::visit(AST::StructureMember& member)
         return;
 
     AST::Visitor::visit(member);
+}
+
+void AttributeValidator::validateBlendSrc(AST::Structure& structure)
+{
+    // If any member of a structure uses @blend_src, the structure must contain exactly two members
+    // with a @location attribute: one with @location(0) @blend_src(0) and another with
+    // @location(0) @blend_src(1), and both must have the same type.
+    AST::StructureMember* blendSrc0 = nullptr;
+    AST::StructureMember* blendSrc1 = nullptr;
+    unsigned locationCount = 0;
+    for (auto& member : structure.members()) {
+        if (member.location())
+            ++locationCount;
+
+        auto blendSrc = member.blendSrc();
+        if (!blendSrc)
+            continue;
+
+        if (!member.location() || *member.location()) [[unlikely]] {
+            error(member.span(), "@blend_src can only be used on a structure member with @location(0)"_s);
+            return;
+        }
+
+        auto*& blendSrcMember = *blendSrc ? blendSrc1 : blendSrc0;
+        if (blendSrcMember) [[unlikely]] {
+            error(member.span(), "@blend_src("_s, *blendSrc, ") appears multiple times in structure '"_s, structure.name(), '\'');
+            return;
+        }
+        blendSrcMember = &member;
+    }
+
+    if (!blendSrc0 && !blendSrc1)
+        return;
+
+    if (!blendSrc0 || !blendSrc1 || locationCount != 2) [[unlikely]] {
+        error(structure.span(), "structure '"_s, structure.name(), "' uses @blend_src, so it must contain exactly two members with @location: @location(0) @blend_src(0) and @location(0) @blend_src(1)"_s);
+        return;
+    }
+
+    if (blendSrc0->type().inferredType() != blendSrc1->type().inferredType()) [[unlikely]] {
+        error(structure.span(), "the members with @blend_src(0) and @blend_src(1) in structure '"_s, structure.name(), "' must have the same type"_s);
+        return;
+    }
 }
 
 void AttributeValidator::visit(AST::CompoundStatement& statement)

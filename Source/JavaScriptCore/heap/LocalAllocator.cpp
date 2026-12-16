@@ -28,6 +28,7 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "AllocatingScope.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "CompleteSubspace.h"
 #include "FreeListInlines.h"
 #include "GCDeferralContext.h"
@@ -39,10 +40,6 @@
 #include "ResourceExhaustion.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "SuperSampler.h"
-
-#if ENABLE(AOT)
-#include "AOTAllocationCounts.h"
-#endif
 
 namespace JSC {
 
@@ -107,10 +104,6 @@ void LocalAllocator::stopAllocating(MarkedBlock::Handle::StopAllocatingMode mode
         return;
     }
 
-#if ENABLE(AOT)
-    if (AOT::AllocationCounts::isEnabled()) [[unlikely]]
-        AOT::AllocationCounts::willStopAllocating(m_directory->markedSpace().heap().vm(), *this);
-#endif
     m_currentBlock->stopAllocating(m_freeList, mode);
     m_lastActiveBlock = m_currentBlock;
     m_currentBlock = nullptr;
@@ -147,11 +140,6 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
     ASSERT(!m_directory->markedSpace().isIterating());
     heap.didAllocate(m_freeList.originalSize());
 
-#if ENABLE(AOT)
-    if (AOT::AllocationCounts::isEnabled()) [[unlikely]]
-        AOT::AllocationCounts::willRefill(heap.vm(), *this);
-#endif
-
     didConsumeFreeList();
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -172,6 +160,10 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
 
     AllocatingScope helpingHeap(heap);
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (MarkedBlockCage::isRequired() && m_directory->m_subspace->alignedMemoryAllocator() == heap.structureAllocator.get())
+        heap.cage().willAllocateStructureInSlowPath();
+#endif
     heap.collectIfNecessaryOrDefer(deferralContext);
     
     // Goofy corner case: the GC called a callback and now this directory has a currentBlock. This only
@@ -210,10 +202,17 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
             // Another thread may take what this one lets go of.
             while (!block && heap.tryUseReserveOfExhaustedCage(m_directory->subspace()->alignedMemoryAllocator()))
                 block = m_directory->tryAllocateBlock(heap);
+            if (!block)
+                block = MarkedBlockCage::tryAllocateAgain([&] { return m_directory->tryAllocateBlock(heap); });
         }
         if (!block) {
-            if (failureMode == AllocationFailureMode::Assert)
-                MarkedBlockCage::logExhaustion(m_directory->subspace()->alignedMemoryAllocator() == heap.structureAllocator.get() ? MarkedBlockCage::ExhaustedHeap::Structures : MarkedBlockCage::ExhaustedHeap::Cells);
+            if (failureMode == AllocationFailureMode::Assert) {
+                bool isForStructures = m_directory->subspace()->alignedMemoryAllocator() == heap.structureAllocator.get();
+                // Where the set of blocks or the list of the directory has no room for a block, the heap of Structures is not what is full.
+                if (isForStructures && MarkedBlockCage::isRequired() && !heap.cage().willAddBlock(heap.vm(), *m_directory))
+                    isForStructures = false;
+                MarkedBlockCage::logExhaustion(isForStructures ? MarkedBlockCage::ExhaustedHeap::Structures : MarkedBlockCage::ExhaustedHeap::Cells);
+            }
             RELEASE_ASSERT_RESOURCE_AVAILABLE(failureMode != AllocationFailureMode::Assert, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
             return nullptr;
         }
@@ -266,7 +265,23 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
             return result;
     }
     
-    if (Options::stealEmptyBlocksFromOtherAllocators()) {
+    bool mayStealBlock = Options::stealEmptyBlocksFromOtherAllocators();
+#if BUSE(HARDENED_MALLOC)
+    MarkedSpace& space = m_directory->markedSpace();
+    if (AlignedMemoryAllocator* allocator = m_directory->subspace()->alignedMemoryAllocator(); allocator == space.heap().cagedAllocator.get()) {
+        // An empty block stays with its kind (RetiredCellMemory.h). It retires instead of being stolen, so that its pages can make up for those that the
+        // caller is about to touch. The IncrementalSweeper would retire it too, but does not run on a busy thread.
+        if (mayStealBlock && !m_directory->retiredBlocks().hasResidentPiece()) {
+            if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
+                block->sweep(nullptr);
+                space.freeBlock(block);
+            }
+        }
+        return nullptr;
+    }
+#endif
+    // A block that the list of this directory has no room for is not taken from another directory.
+    if (mayStealBlock && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
         AlignedMemoryAllocator* allocator = m_directory->m_subspace->alignedMemoryAllocator();
         if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
             RELEASE_ASSERT(block->alignedMemoryAllocator() == allocator);
@@ -275,7 +290,8 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
             // A block must own no WeakBlock before it changes cell size and owner: a survivor would
             // go on reading mark bits for cells that no longer exist at those addresses. Sweeping an
             // empty block leaves it that way, since every handle in it is reaped dead and finalized.
-            RELEASE_ASSERT(!block->weakSet().head());
+            // Only the mutator adds blocks to a WeakSet, so one with none can't change under this read.
+            RELEASE_ASSERT([&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS { return !block->weakSet().head(); }());
             ASSERT(!block->weakSet().isOnList());
 
             block->removeFromDirectory();
@@ -320,7 +336,7 @@ void* LocalAllocator::tryAllocateIn(MarkedBlock::Handle* block, size_t cellSize)
             return nullptr;
         }, cellSize);
 
-    m_directory->markedSpace().heap().assertIsMutatorOrMutatorIsStopped();
+    m_directory->markedSpace().heap().assertIsExclusiveAccessHolder();
     m_directory->markedSpace().didAllocateInBlock(m_currentBlock);
     return result;
 }

@@ -78,7 +78,9 @@ public:
     URL ownerURL;
     String name;
     String inspectorIdentifier;
+    String inspectorBootstrapScript { };
     String userAgent;
+    String navigatorPlatform;
     bool isOnline;
     ContentSecurityPolicyResponseHeaders contentSecurityPolicyResponseHeaders;
     bool shouldBypassMainWorldContentSecurityPolicy;
@@ -114,7 +116,7 @@ public:
     WorkerReportingProxy* workerReportingProxy() const { return m_workerReportingProxy.get(); }
 
     // Number of active worker threads.
-    WEBCORE_EXPORT static unsigned LEGACY_NODELETE workerThreadCount();
+    NODELETE WEBCORE_EXPORT static unsigned workerThreadCount();
 
     JSC::RuntimeFlags runtimeFlags() const { return m_runtimeFlags; }
     bool isInStaticScriptEvaluation() const { return m_isInStaticScriptEvaluation; }
@@ -126,7 +128,7 @@ public:
     // The callback is called on the worker thread before the worker script is evaluated. It is not called
     // for a worker that was stopped before it started.
     using GlobalScopeCreatedCallback = void(WorkerGlobalScope&);
-    WEBCORE_EXPORT static void LEGACY_NODELETE setGlobalScopeCreatedCallbackForTesting(GlobalScopeCreatedCallback*);
+    NODELETE WEBCORE_EXPORT static void setGlobalScopeCreatedCallbackForTesting(GlobalScopeCreatedCallback*);
 
 protected:
     WorkerThread(const WorkerParameters&, const ScriptBuffer& sourceCode, WorkerLoaderProxy&, WorkerDebuggerProxy&, WorkerReportingProxy&, WorkerBadgeProxy&, WorkerThreadStartMode, const SecurityOrigin& topOrigin, IDBClient::IDBConnectionProxy*, SocketProvider*, JSC::RuntimeFlags);
@@ -134,10 +136,10 @@ protected:
     // Factory method for creating a new worker context for the thread.
     virtual Ref<WorkerGlobalScope> createWorkerGlobalScope(const WorkerParameters&, Ref<SecurityOrigin>&&, Ref<SecurityOrigin>&& topOrigin) = 0;
 
-    WorkerGlobalScope* LEGACY_NODELETE globalScope();
+    NODELETE WorkerGlobalScope* globalScope();
 
-    IDBClient::IDBConnectionProxy* idbConnectionProxy() { return m_idbConnectionProxy.get(); }
-    SocketProvider* socketProvider() { return m_socketProvider.get(); }
+    IDBClient::IDBConnectionProxy* idbConnectionProxy() LIFETIME_BOUND { return m_idbConnectionProxy.get(); }
+    SocketProvider* socketProvider() LIFETIME_BOUND { return m_socketProvider.get(); }
 
     std::unique_ptr<WorkerClient> m_workerClient;
 private:

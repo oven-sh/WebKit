@@ -54,6 +54,7 @@ public:
     CachedImage* cachedImage() const { return m_styleImage ? m_styleImage->cachedImage() : nullptr; }
     bool hasStyleImage() const { return !!m_styleImage; }
     const Style::Image* styleImage() const LIFETIME_BOUND { return m_styleImage.get(); }
+    Style::Image* styleImage() LIFETIME_BOUND { return m_styleImage.get(); }
 
     void resetAnimation();
 
@@ -65,10 +66,8 @@ public:
     LayoutSize intrinsicSize(float multiplier) const;
     std::optional<FloatSize> usedImageSize(FloatSize containerSize) const;
 
-    WrappedImagePtr imagePtr() const { return m_styleImage ? m_styleImage->data() : nullptr; }
-
 private:
-    float LEGACY_NODELETE density() const;
+    NODELETE float density() const;
 
     SingleThreadWeakPtr<RenderElement> m_renderer;
     RefPtr<Style::Image> m_styleImage;

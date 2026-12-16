@@ -30,6 +30,7 @@
 #import "Parser.h"
 #import "TestWGSLAPI.h"
 #import <JavaScriptCore/InitializeThreading.h>
+#import <thread>
 #import <wtf/Assertions.h>
 
 namespace TestWGSLAPI {
@@ -527,15 +528,19 @@ TEST_F(WGSLMetalCompilationTests, If)
 
 TEST_F(WGSLMetalCompilationTests, LargeStruct)
 {
-    expectPrepareError(file("large-struct.wgsl"_s), "The combined byte size of all variables in this function exceeds 8192 bytes"_s);
+    expectPrepareError(file("large-struct.wgsl"_s), "The combined byte size of all variables in this function exceeds 32768 bytes"_s);
 }
 
 TEST_F(WGSLMetalCompilationTests, Limits)
 {
-    expectPrepareError(file("limits-function-vars.wgsl"_s), "The combined byte size of all variables in this function exceeds 8192 bytes"_s);
+    expectPrepareError(file("limits-function-vars.wgsl"_s), "The combined byte size of all variables in this function exceeds 32768 bytes"_s);
+    testCompilation("@compute @workgroup_size(1) fn main() { var a: array<i32, 8192>; _ = a[0]; }"_s);
+    expectPrepareError("@compute @workgroup_size(1) fn main() { var a: array<i32, 8193>; _ = a[0]; }"_s, "The combined byte size of all variables in this function exceeds 32768 bytes"_s);
 
     // These can depend on overrides, so they are only checked at generation time
-    expectGenerateError(file("limits-private-vars.wgsl"_s), "The combined byte size of all variables in the private address space exceeds 8192 bytes"_s);
+    expectGenerateError(file("limits-private-vars.wgsl"_s), "The combined byte size of all variables in the private address space exceeds 32768 bytes"_s);
+    testCompilation("var<private> a: array<i32, 8192>; @compute @workgroup_size(1) fn main() { _ = a[0]; }"_s);
+    expectGenerateError("var<private> a: array<i32, 8193>; @compute @workgroup_size(1) fn main() { _ = a[0]; }"_s, "The combined byte size of all variables in the private address space exceeds 32768 bytes"_s);
     expectGenerateError(file("limits-workgroup-vars.wgsl"_s), "The combined byte size of all variables in the workgroup address space exceeds 16384 bytes"_s);
 }
 
@@ -1027,6 +1032,145 @@ TEST_F(WGSLMetalCompilationTests, VarInitialization)
 TEST_F(WGSLMetalCompilationTests, While)
 {
     testCompilation(file("while.wgsl"_s));
+}
+
+
+TEST_F(WGSLMetalCompilationTests, ASTMemoryFootprintAndSharing)
+{
+    static_assert(sizeof(WGSL::AST::Expression) <= 48);
+
+    auto smallResult = staticCheck("@compute @workgroup_size(1) fn main() { }"_s);
+    ASSERT_TRUE(std::holds_alternative<WGSL::SuccessfulCheck>(smallResult));
+    size_t smallFootprint = std::get<WGSL::SuccessfulCheck>(smallResult).ast->memoryFootprint();
+    EXPECT_GE(smallFootprint, 16384u);
+    EXPECT_LT(smallFootprint, 65536u);
+
+    auto constArrayShader =
+        "const kTable = array<vec4f, 1024>();\n"
+        "@group(0) @binding(0) var<storage, read_write> outBuf: vec4f;\n"
+        "@compute @workgroup_size(1)\n"
+        "fn main(@builtin(global_invocation_id) id: vec3u) {\n"
+        "    let i = id.x & 255u;\n"
+        "    outBuf = kTable[i] + kTable[i + 1u] + kTable[i + 2u] + kTable[i + 3u];\n"
+        "}\n"_s;
+    auto arrayResult = staticCheck(constArrayShader);
+    ASSERT_TRUE(std::holds_alternative<WGSL::SuccessfulCheck>(arrayResult));
+    auto& arrayCheck = std::get<WGSL::SuccessfulCheck>(arrayResult);
+    size_t arrayFootprint = arrayCheck.ast->memoryFootprint();
+    EXPECT_GT(arrayFootprint, smallFootprint + 1024 * sizeof(WGSL::ConstantValue));
+    EXPECT_LT(arrayFootprint, smallFootprint + 2 * 1024 * (5 * sizeof(WGSL::ConstantValue) + 32));
+
+    size_t afterFirstPassFootprint = 0;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        auto maybePrepareResult = prepare(arrayCheck);
+        ASSERT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybePrepareResult));
+        auto generationResult = generate(arrayCheck, std::get<WGSL::PrepareResult>(maybePrepareResult));
+        ASSERT_TRUE(std::holds_alternative<String>(generationResult));
+        auto metalCompilationResult = metalCompile(std::get<String>(generationResult));
+        EXPECT_TRUE(std::holds_alternative<id<MTLLibrary>>(metalCompilationResult));
+        if (!pass)
+            afterFirstPassFootprint = arrayCheck.ast->memoryFootprint();
+        else
+            EXPECT_EQ(arrayCheck.ast->memoryFootprint(), afterFirstPassFootprint);
+    }
+}
+
+TEST_F(WGSLMetalCompilationTests, ConcurrentStaticCheck)
+{
+    std::atomic<unsigned> failures { 0 };
+    Vector<std::thread> workers;
+    for (unsigned t = 0; t < 8; ++t) {
+        workers.append(std::thread([&failures, t] {
+            WGSL::Configuration config { .supportedExtensions = OptionSet<WGSL::Extension> { WGSL::Extension::F16 } };
+            for (unsigned i = 0; i < 32; ++i) {
+                String validCode = makeString(
+                    "enable f16;\n"
+                    "@group(0) @binding(0) var<storage, read_write> outBuf: vec4f;\n"
+                    "@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {\n"
+                    "    let a = frexp(vec4f(f32(id.x + "_s, t * 32 + i, "u)));\n"
+                    "    let b = modf(vec4h(1.5h));\n"
+                    "    outBuf = clamp(a.fract + vec4f(b.whole), vec4f(0.0), vec4f(1.0));\n"
+                    "}\n"_s);
+                auto ok = WGSL::staticCheck(validCode, std::nullopt, config);
+                if (!std::holds_alternative<WGSL::SuccessfulCheck>(ok))
+                    ++failures;
+
+                String invalidCode = "@compute @workgroup_size(1) fn main() { let x: i32 = 1.5; }"_s;
+                auto bad = WGSL::staticCheck(invalidCode, std::nullopt, config);
+                if (!std::holds_alternative<WGSL::FailedCheck>(bad))
+                    ++failures;
+            }
+        }));
+    }
+    for (auto& worker : workers)
+        worker.join();
+    EXPECT_EQ(failures.load(), 0u);
+}
+
+TEST_F(WGSLMetalCompilationTests, FragDepthModes)
+{
+    testCompilation(
+        "@fragment fn fragLess() -> @builtin(frag_depth, less) f32 { return 0.5; }\n"_s,
+        checkLiteral("[[depth(less)]]"_s));
+
+    testCompilation(
+        "@fragment fn fragGreater() -> @builtin(frag_depth, greater) f32 { return 0.5; }\n"_s,
+        checkLiteral("[[depth(greater)]]"_s));
+}
+
+TEST_F(WGSLMetalCompilationTests, TextureAndSamplerLet)
+{
+    testCompilation(
+        "requires texture_and_sampler_let;\n"
+        "@group(0) @binding(0) var tex: texture_2d<f32>;\n"
+        "@group(0) @binding(1) var samp: sampler;\n"
+        "fn sampleHelper(t: texture_2d<f32>, s: sampler) -> vec4f {\n"
+        "    let tl = t;\n"
+        "    let sl = s;\n"
+        "    return textureSample(tl, sl, vec2f(0.5));\n"
+        "}\n"
+        "@fragment fn main() -> @location(0) vec4f {\n"
+        "    let t = tex;\n"
+        "    let s = samp;\n"
+        "    return textureSample(t, s, vec2f(0.25)) + sampleHelper(t, s);\n"
+        "}\n"_s,
+        check("function\\d+\\("_s),
+        checkLiteral(".sample("_s));
+}
+
+TEST_F(WGSLMetalCompilationTests, SwizzleCompoundAssignment)
+{
+    testCompilation(
+        "requires swizzle_assignment;\n"
+        "struct StorageVec3 { v: vec3<i32> }\n"
+        "@group(0) @binding(0) var<storage, read_write> buf: StorageVec3;\n"
+        "@compute @workgroup_size(1)\n"
+        "fn main() {\n"
+        "    var v = vec4<i32>(1, 2, 3, 4);\n"
+        "    v.zx = vec2<i32>(9, 8);\n"
+        "    buf.v.zx = vec2<i32>(7, 6);\n"
+        "    let idx = u32(v.x) & 1u;\n"
+        "    v.zyx[idx] = 11;\n"
+        "    buf.v.zyx[idx] = 12;\n"
+        "    v.x += 1;\n"
+        "    v.yz += vec2<i32>(10, 20);\n"
+        "    v.xw -= vec2<i32>(3, 4);\n"
+        "    v.zy *= vec2<i32>(2, 3);\n"
+        "    v.xy /= vec2<i32>(2, 1);\n"
+        "    v.zw %= vec2<i32>(5, 3);\n"
+        "    var f = vec3<f32>(4.0, 5.0, 6.0);\n"
+        "    f.xz %= vec2<f32>(1.5, 2.5);\n"
+        "    buf.v.y *= 2;\n"
+        "    buf.v.xz += vec2<i32>(v.x, i32(f.x));\n"
+        "}\n"_s,
+        checkLiteral("__wgslSwizzleTarget"_s),
+        checkLiteral("array<unsigned, 3>"_s),
+        checkLiteral("__wgslAddInt"_s),
+        checkLiteral("__wgslSubInt"_s),
+        checkLiteral("__wgslMulInt"_s),
+        checkLiteral("__wgslDiv"_s),
+        checkLiteral("__wgslMod"_s),
+        checkLiteral("fmod"_s));
 }
 
 }

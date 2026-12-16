@@ -32,7 +32,7 @@
 #include "JSCast.h"
 #include "Structure.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -62,7 +62,7 @@ public:
         ASSERT(!!structure || (strength == WeakValue));
     }
     
-    static FrozenValue* LEGACY_NODELETE emptySingleton();
+    NODELETE static FrozenValue* emptySingleton();
     
     bool operator!() const { return !m_value; }
     
@@ -125,6 +125,6 @@ private:
     ValueStrength m_strength;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

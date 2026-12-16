@@ -45,11 +45,11 @@ public:
     WEBCORE_EXPORT unsigned length() const;
     WEBCORE_EXPORT RefPtr<StyleSheet> item(unsigned index) const;
 
-    CSSStyleSheet* namedItem(const AtomString&) const;
+    RefPtr<CSSStyleSheet> namedItem(const AtomString&) const;
     bool isSupportedPropertyName(const AtomString&) const;
-    Vector<AtomString> LEGACY_NODELETE supportedPropertyNames();
+    NODELETE Vector<AtomString> supportedPropertyNames();
 
-    Node* LEGACY_NODELETE ownerNode() const;
+    NODELETE Node* ownerNode() const;
 
     void detach();
 

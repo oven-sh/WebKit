@@ -40,10 +40,10 @@ public:
     MediaDeviceSandboxExtensions(MediaDeviceSandboxExtensions&&) = default;
     MediaDeviceSandboxExtensions& operator=(MediaDeviceSandboxExtensions&&) = default;
 
-    MediaDeviceSandboxExtensions(Vector<String> ids, Vector<SandboxExtension::Handle>&& handles, SandboxExtension::Handle&& machBootstrapHandle);
+    MediaDeviceSandboxExtensions(Vector<String>&& ids, Vector<SandboxExtension::Handle>&& handles, SandboxExtension::Handle&& machBootstrapHandle);
 
     std::pair<String, Ref<SandboxExtension>> operator[](size_t i);
-    size_t LEGACY_NODELETE size() const;
+    NODELETE size_t size() const;
 
     Vector<String> takeIDs() { return std::exchange(m_ids, { }); }
     Vector<SandboxExtension::Handle> takeHandles() { return std::exchange(m_handles, { }); }

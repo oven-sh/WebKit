@@ -33,7 +33,7 @@ class RenderSVGGradientStop final : public RenderElement {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGGradientStop);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGGradientStop);
 public:
-    RenderSVGGradientStop(SVGStopElement&, Style::ComputedStyle&&);
+    RenderSVGGradientStop(SVGStopElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGGradientStop();
 
     inline SVGStopElement& element() const;
@@ -55,9 +55,8 @@ private:
     ASCIILiteral renderName() const override { return "RenderSVGGradientStop"_s; }
 
     bool canHaveChildren() const override { return false; }
-    void paint(PaintInfo&, const LayoutPoint&) override { }
 
-    SVGGradientElement* LEGACY_NODELETE gradientElement();
+    NODELETE SVGGradientElement* gradientElement();
 };
 
 } // namespace WebCore

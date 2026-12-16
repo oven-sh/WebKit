@@ -28,6 +28,7 @@
 
 #if ENABLE(DRAG_SUPPORT) && USE(GTK4)
 
+#include "DragSource.h"
 #include "GtkUtilities.h"
 #include "SandboxExtension.h"
 #include "WebKitWebViewBasePrivate.h"
@@ -218,7 +219,7 @@ void DropTarget::accept(GdkDrop* drop, std::optional<WebCore::IntPoint> position
                         URL url { line };
                         if (transferredFilesFromPortal && url.isValid()) {
                             GUniqueOutPtr<GError> error;
-                            GUniquePtr<gchar> filename(g_filename_from_uri(line.utf8().legacyCStringPointer(), 0, &error.outPtr()));
+                            GUniquePtr<gchar> filename(g_filename_from_uri(makeUTF8CString(line).legacyCStringPointer(), 0, &error.outPtr()));
                             if (!error && filename)
                                 continue;
                         }
@@ -314,6 +315,9 @@ void DropTarget::didLoadData()
         m_selectionData->setURIList(m_uriListBuilder.toString());
         m_uriListBuilder.clear();
     }
+
+    if (DragSource::isWebViewDrag(gdk_drop_get_drag(m_drop.get())))
+        m_selectionData->clearFilenames();
 
     m_cancellable = nullptr;
 

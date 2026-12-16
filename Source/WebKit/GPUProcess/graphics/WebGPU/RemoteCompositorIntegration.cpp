@@ -32,19 +32,25 @@
 #include "Logging.h"
 #include "RemoteCompositorIntegrationMessages.h"
 #include "RemoteGPU.h"
+#include "RemoteSharedResourceCache.h"
+#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+#include "RemoteVideoFrameObjectHeap.h"
+#include <WebCore/VideoFrame.h>
+#endif
 #include "StreamServerConnection.h"
 #include "WebGPUObjectHeap.h"
 #include <WebCore/WebGPUCompositorIntegration.h>
 #include <WebCore/WebGPUDevice.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_streamConnection)
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, m_streamConnection, completion)
 
 namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteCompositorIntegration);
 
-RemoteCompositorIntegration::RemoteCompositorIntegration(WebCore::WebGPUCompositorIntegration& compositorIntegration, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, WebGPUIdentifier identifier)
+RemoteCompositorIntegration::RemoteCompositorIntegration(WebCore::WebGPUCompositorIntegration& compositorIntegration, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, WebGPUCompositorIntegrationIdentifier identifier)
     : m_backing(compositorIntegration)
     , m_objectHeap(objectHeap)
     , m_streamConnection(WTF::move(streamConnection))
@@ -61,15 +67,28 @@ void RemoteCompositorIntegration::destruct()
     protect(m_objectHeap)->removeObject(m_identifier);
 }
 
-void RemoteCompositorIntegration::paintCompositedResultsToCanvas(WebCore::RenderingResourceIdentifier imageBufferIdentifier, uint32_t bufferIndex, CompletionHandler<void()>&& completionHandler)
+void RemoteCompositorIntegration::copyNativeImage(uint32_t bufferIndex, RemoteNativeImageReference nativeImageReference)
 {
-    UNUSED_PARAM(imageBufferIdentifier);
-    protect(m_backing)->withDisplayBufferAsNativeImage(bufferIndex, [gpu = m_gpu, imageBufferIdentifier, completionHandler = WTF::move(completionHandler)] (WebCore::NativeImage* image) mutable {
-        if (image && gpu.ptr())
-            gpu->paintNativeImageToImageBuffer(*image, imageBufferIdentifier);
-        completionHandler();
-    });
+    RefPtr image = protect(m_backing)->copyNativeImage(bufferIndex);
+    // FIXME: Handle OOM.
+    MESSAGE_CHECK(image);
+    bool success = protect(m_gpu.get())->sharedResourceCache()->addNativeImage(nativeImageReference, image.releaseNonNull());
+    MESSAGE_CHECK(success);
 }
+
+#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+void RemoteCompositorIntegration::copyVideoFrame(uint32_t bufferIndex, RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<RemoteVideoFrameProxy::Properties>&&)>&& completionHandler)
+{
+    std::optional<RemoteVideoFrameProxy::Properties> result;
+    if (RefPtr gpuConnectionToWebProcess = protect(m_gpu.get())->gpuConnectionToWebProcess()) {
+        if (RefPtr videoFrame = protect(m_backing)->copyVideoFrame(bufferIndex)) {
+            result = RemoteVideoFrameProxy::properties(*videoFrame);
+            protect(gpuConnectionToWebProcess->videoFrameObjectHeap())->add(reference, videoFrame.releaseNonNull());
+        }
+    }
+    completionHandler(WTF::move(result));
+}
+#endif
 
 void RemoteCompositorIntegration::stopListeningForIPC()
 {
@@ -77,21 +96,21 @@ void RemoteCompositorIntegration::stopListeningForIPC()
 }
 
 #if PLATFORM(COCOA)
-void RemoteCompositorIntegration::recreateRenderBuffers(int width, int height, WebCore::ColorSpace&& destinationColorSpace, WebCore::AlphaPremultiplication alphaMode, ::WebGPU::TextureFormat textureFormat, unsigned bufferCount, WebKit::WebGPUIdentifier deviceIdentifier, CompletionHandler<void(Vector<MachSendRight>&&)>&& callback)
+void RemoteCompositorIntegration::recreateRenderBuffers(int width, int height, WebCore::ColorSpace&& destinationColorSpace, WebCore::AlphaPremultiplication alphaMode, ::WebGPU::TextureFormat textureFormat, WebKit::WebGPUDeviceIdentifier deviceIdentifier, CompletionHandler<void(uint32_t)>&& callback)
 {
-    auto convertedDevice = protect(m_objectHeap)->convertDeviceFromBacking(deviceIdentifier);
-    MESSAGE_CHECK_COMPLETION(convertedDevice, callback({ }));
+    auto convertedDevice = protect(m_objectHeap)->get(deviceIdentifier);
+    MESSAGE_CHECK_COMPLETION(convertedDevice, callback(0));
 
-    callback(protect(m_backing)->recreateRenderBuffers(width, height, WTF::move(destinationColorSpace), alphaMode, textureFormat, bufferCount, protect(*convertedDevice)));
+    callback(protect(m_backing)->recreateRenderBuffers(width, height, WTF::move(destinationColorSpace), alphaMode, textureFormat, protect(*convertedDevice)));
 }
-#endif
 
-void RemoteCompositorIntegration::prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(Seconds, Seconds)>&& completionHandler)
+void RemoteCompositorIntegration::prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(Seconds, Seconds, MachSendRight&&, std::optional<uint32_t>)>&& completionHandler)
 {
-    protect(m_backing)->prepareForDisplay(frameIndex, [completionHandler = WTF::move(completionHandler), backing = protect(m_backing)]() mutable {
-        completionHandler(backing->lastFrameGPUCost(), backing->lastFramePresentStall());
+    protect(m_backing)->prepareForDisplay(frameIndex, [completionHandler = WTF::move(completionHandler), backing = protect(m_backing)](MachSendRight&& displayBuffer, std::optional<uint32_t> replacedRenderBufferIndex) mutable {
+        completionHandler(backing->lastFrameGPUCost(), backing->lastFramePresentStall(), WTF::move(displayBuffer), replacedRenderBufferIndex);
     });
 }
+#endif
 
 void RemoteCompositorIntegration::updateContentsHeadroom(float headroom)
 {
@@ -100,6 +119,7 @@ void RemoteCompositorIntegration::updateContentsHeadroom(float headroom)
 
 } // namespace WebKit
 
+#undef MESSAGE_CHECK
 #undef MESSAGE_CHECK_COMPLETION
 
 #endif // ENABLE(GPU_PROCESS)

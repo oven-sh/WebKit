@@ -44,16 +44,20 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if USE(COORDINATED_GRAPHICS)
+#include "CoordinatedPlatformLayerBuffer.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PlaceholderLayerContents);
 
-void PlaceholderLayerContents::copyFrame(ImageBuffer& imageBuffer, bool opaque, PlaceholderFrameIdentifier frame)
+void PlaceholderLayerContents::copyFrame(ImageBuffer& imageBuffer, bool opaque, PlaceholderFrameIdentifier frame, const std::optional<IntRect>& dirtyRect)
 {
     Locker locker { m_lock };
     if (!m_delegate || frame <= m_frame)
         return;
-    protect(m_delegate)->tryCopyToLayer(imageBuffer, opaque, frame);
+    protect(m_delegate)->tryCopyToLayer(imageBuffer, opaque, frame, dirtyRect);
     m_frame = frame;
 }
 
@@ -68,7 +72,36 @@ bool PlaceholderLayerContents::displaySurface(const MachSendRight& surface, Cont
     m_frame = frame;
     return true;
 }
+#elif USE(COORDINATED_GRAPHICS)
+bool PlaceholderLayerContents::displayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, PlaceholderFrameIdentifier frame, const std::optional<IntRect>& dirtyRect)
+{
+    Locker locker { m_lock };
+    // While the page reads the placeholder back, frames take the copy path.
+    if (!m_delegate || m_frameBuffersRequested || frame <= m_frame)
+        return false;
+    if (!protect(m_delegate)->tryDisplayBuffer(WTF::move(buffer), frame, dirtyRect))
+        return false;
+    m_frame = frame;
+    return true;
+}
+
+void PlaceholderLayerContents::prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate& delegate)
+{
+#if USE(SKIA)
+    Locker locker { m_lock };
+    if (m_delegate)
+        delegate.setThreadSafeGrContext(m_delegate->threadSafeGrContext());
+#else
+    UNUSED_PARAM(delegate);
 #endif
+}
+#endif
+
+void PlaceholderLayerContents::setNeedsFrameNotifications(bool needsFrameNotifications)
+{
+    assertIsMainThread();
+    m_needsFrameNotifications = needsFrameNotifications;
+}
 
 bool PlaceholderLayerContents::needsFrameBuffers() const
 {
@@ -109,9 +142,13 @@ std::optional<PlatformLayerIdentifier> PlaceholderLayerContents::attach(Graphics
     if (!(m_delegate = layer.createAsyncContentsDisplayDelegate(m_delegate.get())))
         return std::nullopt;
     if (buffer) {
-        protect(m_delegate)->tryCopyToLayer(*buffer, opaque, frame);
+        protect(m_delegate)->tryCopyToLayer(*buffer, opaque, frame, std::nullopt);
         m_frame = frame;
     }
+#if USE(COORDINATED_GRAPHICS)
+    else if (protect(m_delegate)->needsFrame() && m_recommitHandler)
+        m_recommitHandler();
+#endif
     return protect(m_delegate)->destinationLayerID();
 }
 
@@ -129,15 +166,17 @@ LocalPlaceholderRenderingContextSource::LocalPlaceholderRenderingContextSource(P
 {
 }
 
-void LocalPlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& imageBuffer, bool originClean, bool opaque)
+void LocalPlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& imageBuffer, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect)
 {
     auto frame = m_lastFrame.increment();
-    m_layerContents->copyFrame(imageBuffer, opaque, frame);
+    m_layerContents->copyFrame(imageBuffer, opaque, frame, dirtyRect);
 
     if (!m_layerContents->needsFrameBuffers()) {
         setPlaceholderFrameWithoutBuffer(imageBuffer.truncatedLogicalSize(), frame, originClean, opaque);
         return;
     }
+    // The next frame without a buffer has to mark the buffer of the placeholder as stale.
+    m_lastPlaceholderState = std::nullopt;
 
     RefPtr clone = imageBuffer.clone();
     if (!clone)
@@ -155,7 +194,7 @@ void LocalPlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& i
             return;
         // Compares the frames, so that a possibly already historical buffer in this main thread
         // task does not override the newest buffer that the worker thread already set.
-        protect(placeholder->layerContents())->copyFrame(*imageBuffer, opaque, frame);
+        protect(placeholder->layerContents())->copyFrame(*imageBuffer, opaque, frame, std::nullopt);
         placeholder->setPlaceholderBuffer(imageBuffer.releaseNonNull(), frame, originClean, opaque);
     });
 }
@@ -171,6 +210,25 @@ bool LocalPlaceholderRenderingContextSource::setPlaceholderSurface(const MachSen
     setPlaceholderFrameWithoutBuffer(size, frame, originClean, opaque);
     return true;
 }
+#elif USE(COORDINATED_GRAPHICS)
+void LocalPlaceholderRenderingContextSource::prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate& delegate)
+{
+    m_layerContents->prepareContentsDisplayDelegate(delegate);
+}
+
+bool LocalPlaceholderRenderingContextSource::acceptsDisplayBuffer() const
+{
+    return !m_layerContents->needsFrameBuffers();
+}
+
+bool LocalPlaceholderRenderingContextSource::setPlaceholderDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, const IntSize& size, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect)
+{
+    auto frame = m_lastFrame.increment();
+    if (!m_layerContents->displayBuffer(WTF::move(buffer), frame, dirtyRect))
+        return false;
+    setPlaceholderFrameWithoutBuffer(size, frame, originClean, opaque);
+    return true;
+}
 #endif
 
 void LocalPlaceholderRenderingContextSource::setRecommitHandler(Function<void()>&& handler)
@@ -180,6 +238,13 @@ void LocalPlaceholderRenderingContextSource::setRecommitHandler(Function<void()>
 
 void LocalPlaceholderRenderingContextSource::setPlaceholderFrameWithoutBuffer(const IntSize& size, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
 {
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+    // The frame is already on the layer, so the placeholder only needs to hear about state changes, or for observers.
+    PlaceholderState state { size, originClean, opaque };
+    if (std::exchange(m_lastPlaceholderState, state) == state && !m_layerContents->needsFrameNotifications())
+        return;
+#endif
+
     callOnMainThread([weakPlaceholder = m_placeholder, size, frame, originClean, opaque] {
         assertIsMainThread();
         if (RefPtr placeholder = weakPlaceholder.get())
@@ -189,7 +254,7 @@ void LocalPlaceholderRenderingContextSource::setPlaceholderFrameWithoutBuffer(co
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PlaceholderRenderingContext);
 
-static HashMap<PlaceholderRenderingContextIdentifier, WeakPtr<PlaceholderRenderingContext>>& LEGACY_NODELETE placeholderRenderingContexts()
+NODELETE static HashMap<PlaceholderRenderingContextIdentifier, WeakPtr<PlaceholderRenderingContext>>& placeholderRenderingContexts()
 {
     assertIsMainThread();
     static NeverDestroyed<HashMap<PlaceholderRenderingContextIdentifier, WeakPtr<PlaceholderRenderingContext>>> contexts;
@@ -224,6 +289,13 @@ PlaceholderRenderingContext::PlaceholderRenderingContext(HTMLCanvasElement& canv
     placeholderRenderingContexts().add(m_identifier, *this);
     if (placeholderCreatedHandler)
         placeholderCreatedHandler(m_identifier);
+    updateNeedsFrameNotifications();
+}
+
+void PlaceholderRenderingContext::updateNeedsFrameNotifications()
+{
+    Ref canvas = this->canvas();
+    m_layerContents->setNeedsFrameNotifications(canvas->hasObservers() || canvas->hasDisplayBufferObservers());
 }
 
 PlaceholderRenderingContext::~PlaceholderRenderingContext()
@@ -248,8 +320,11 @@ void PlaceholderRenderingContext::setContentsToLayer(GraphicsLayer& layer)
     auto layerID = m_layerContents->attach(layer, m_bufferIsStale ? nullptr : m_buffer.get(), m_opaque, m_frame);
     if (m_reportedLayerID.asOptional() == layerID)
         return;
+    // With the Skia compositor, attach() already asks the OffscreenCanvas to commit the frame again for the new layer.
+#if !USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
     if (m_bufferIsStale)
         m_layerContents->requestFrameBuffers();
+#endif
     m_reportedLayerID = layerID;
     // Lets a frame committed from another process be applied to the layer on the way here.
     if (RefPtr page = canvas().document().page())

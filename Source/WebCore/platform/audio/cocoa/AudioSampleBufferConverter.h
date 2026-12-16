@@ -27,6 +27,7 @@
 #if USE(AVFOUNDATION)
 
 #include "BitrateMode.h"
+#include "MediaChannelLayout.h"
 #include <CoreMedia/CoreMedia.h>
 #include <wtf/Forward.h>
 #include <wtf/ThreadSafeWeakPtr.h>
@@ -99,7 +100,7 @@ public:
     CMSampleBufferRef getOutputSampleBuffer() const;
     RetainPtr<CMSampleBufferRef> takeOutputSampleBuffer();
 
-    unsigned LEGACY_NODELETE bitRate() const;
+    NODELETE unsigned bitRate() const;
     unsigned preSkip() const { return m_preSkip; }
 
     static void converterOutputBufferCallback(void*, CMBufferQueueTriggerToken);
@@ -107,7 +108,7 @@ public:
 private:
     AudioSampleBufferConverter(Function<void()>&&, const Options&);
     bool initialize();
-    UInt32 LEGACY_NODELETE defaultOutputBitRate(const AudioStreamBasicDescription&) const;
+    NODELETE UInt32 defaultOutputBitRate(const AudioStreamBasicDescription&) const;
 
     static OSStatus audioConverterComplexInputDataProc(AudioConverterRef, UInt32*, AudioBufferList*, AudioStreamPacketDescription**, void*);
 
@@ -120,11 +121,11 @@ private:
     OSStatus provideSourceDataNumOutputPackets(UInt32*, AudioBufferList*, AudioStreamPacketDescription**);
     Ref<GenericPromise> flushInternal(bool isFinished);
 
-    bool LEGACY_NODELETE isPCM() const;
+    NODELETE bool isPCM() const;
     void setTimeFromSample(CMSampleBufferRef);
     void setTimeFromSampleIfDiscontinuous(CMSampleBufferRef);
 
-    WorkQueue& queue() const { return m_serialDispatchQueue; }
+    WorkQueue& queue() const LIFETIME_BOUND { return m_serialDispatchQueue; }
     const Ref<WorkQueue> m_serialDispatchQueue;
 
     const RetainPtr<CMBufferQueueRef> m_outputBufferQueue; // initialized on the caller's thread once, never modified after that.
@@ -138,6 +139,7 @@ private:
     AudioStreamBasicDescription m_sourceFormat WTF_GUARDED_BY_CAPABILITY(queue());
     AudioStreamBasicDescription m_destinationFormat WTF_GUARDED_BY_CAPABILITY(queue());
     RetainPtr<CMFormatDescriptionRef> m_destinationFormatDescription WTF_GUARDED_BY_CAPABILITY(queue());
+    std::optional<MediaChannelLayout> m_destinationChannelLayout WTF_GUARDED_BY_CAPABILITY(queue());
     RetainPtr<NSNumber> m_gdrCountNum WTF_GUARDED_BY_CAPABILITY(queue());
     UInt32 m_maxOutputPacketSize WTF_GUARDED_BY_CAPABILITY(queue()) { 0 };
     Vector<AudioStreamPacketDescription> m_destinationPacketDescriptions WTF_GUARDED_BY_CAPABILITY(queue());

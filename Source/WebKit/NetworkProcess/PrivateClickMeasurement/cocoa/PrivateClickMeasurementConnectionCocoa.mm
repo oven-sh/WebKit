@@ -65,12 +65,12 @@ void Connection::connectionReceivedEvent(xpc_object_t request)
     CheckedPtr networkSession = m_networkSession.get();
     if (!networkSession)
         return;
-    protect(m_networkSession->networkProcess())->broadcastConsoleMessage(m_networkSession->sessionID(), JSC::MessageSource::PrivateClickMeasurement, messageLevel, debugMessage);
+    protect(NetworkProcess::singleton())->broadcastConsoleMessage(m_networkSession->sessionID(), JSC::MessageSource::PrivateClickMeasurement, messageLevel, debugMessage);
 }
 
 OSObjectPtr<xpc_object_t> Connection::dictionaryFromMessage(MessageType messageType, EncodedMessage&& message) const
 {
-    OSObjectPtr dictionary = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr dictionary = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
     addVersionAndEncodedMessageToDictionary(WTF::move(message), dictionary.get());
     xpc_dictionary_set_uint64(dictionary.get(), protocolMessageTypeKey, static_cast<uint64_t>(messageType));
     return dictionary;

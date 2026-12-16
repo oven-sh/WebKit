@@ -42,13 +42,13 @@ public:
             return nullptr;
         return subspaceForImpl(vm);
     }
-    static JSC::GCClient::IsoSubspace* LEGACY_NODELETE subspaceForImpl(JSC::VM&);
+    NODELETE static JSC::GCClient::IsoSubspace* subspaceForImpl(JSC::VM&);
 
     DECLARE_INFO;
     static JSC::Structure* createStructure(JSC::VM&, JSC::JSValue prototype);
     static void destroy(JSC::JSCell*);
 
-    ScriptExecutionContext& scriptExecutionContext() const { return m_scriptExecutionContext; }
+    ScriptExecutionContext& scriptExecutionContext() const LIFETIME_BOUND { return m_scriptExecutionContext; }
 
 private:
     JSIDBSerializationGlobalObject(JSC::VM&, JSC::Structure*, Ref<DOMWrapperWorld>&&);

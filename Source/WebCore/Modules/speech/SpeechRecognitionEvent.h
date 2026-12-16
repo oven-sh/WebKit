@@ -39,13 +39,13 @@ public:
         Ref<SpeechRecognitionResultList> results;
     };
 
-    static Ref<SpeechRecognitionEvent> LEGACY_NODELETE create(const AtomString&, Init&&, IsTrusted = IsTrusted::No);
-    static Ref<SpeechRecognitionEvent> LEGACY_NODELETE create(const AtomString&, uint32_t resultIndex, RefPtr<SpeechRecognitionResultList>&&);
+    NODELETE static Ref<SpeechRecognitionEvent> create(const AtomString&, Init&&, IsTrusted = IsTrusted::No);
+    NODELETE static Ref<SpeechRecognitionEvent> create(const AtomString&, uint32_t resultIndex, RefPtr<SpeechRecognitionResultList>&&);
 
     virtual ~SpeechRecognitionEvent();
 
     uint32_t resultIndex() const { return m_resultIndex; }
-    const SpeechRecognitionResultList* results() const { return m_results.get(); }
+    const SpeechRecognitionResultList* results() const LIFETIME_BOUND { return m_results.get(); }
 
 private:
     SpeechRecognitionEvent(const AtomString&, Init&&, IsTrusted);

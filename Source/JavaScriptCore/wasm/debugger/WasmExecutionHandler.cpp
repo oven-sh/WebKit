@@ -60,8 +60,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ExecutionHandler);
 
@@ -772,7 +771,7 @@ void ExecutionHandler::handleThreadStopInfo(StringView packet)
     sendStopReplyForThread(locker, *vmId);
 }
 
-static uint64_t LEGACY_NODELETE getStopPC(const DebugState& state)
+NODELETE static uint64_t getStopPC(const DebugState& state)
 {
     if (state.isStoppedAtSystemCall())
         return VirtualAddress(VirtualAddress::INVALID_BASE).value();
@@ -941,7 +940,7 @@ void ExecutionHandler::sendReplyImpl(AbstractLocker&, StringView reply) WTF_REQU
     }
 #endif
 
-    auto packetData = packet.utf8();
+    auto packetData = makeUTF8CString(packet);
     auto packetBytes = packetData.span();
     int sent = static_cast<int>(send(m_debugServer.m_clientSocket, packetBytes.data(), packetBytes.size(), 0));
     if (sent < 0)
@@ -1024,8 +1023,7 @@ String ExecutionHandler::callStackStringFor(uint64_t vmId)
     return toNativeEndianHex(pc);
 }
 
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

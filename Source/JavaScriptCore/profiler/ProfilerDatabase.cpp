@@ -34,7 +34,7 @@
 #include <wtf/FilePrintStream.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace Profiler {
+namespace JSC::Profiler {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Database);
 
@@ -67,7 +67,7 @@ Bytecodes* Database::ensureBytecodesFor(const AbstractLocker&, CodeBlock* codeBl
 {
     codeBlock = codeBlock->baselineAlternative();
     
-    UncheckedKeyHashMap<CodeBlock*, Bytecodes*>::iterator iter = m_bytecodesMap.find(codeBlock);
+    HashMap<CodeBlock*, Bytecodes*>::iterator iter = m_bytecodesMap.find(codeBlock);
     if (iter != m_bytecodesMap.end())
         return iter->value;
     
@@ -129,8 +129,7 @@ bool Database::save(const UTF8CString& filename) const
 
 void Database::registerToSaveAtExit(const UTF8CString& filename)
 {
-    // The atexit callback runs on whichever thread exits, so keep a CStringBuffer of our own.
-    m_atExitSaveFilename = filename.isolatedCopy();
+    m_atExitSaveFilename = filename;
     
     if (m_shouldSaveAtExit)
         return;
@@ -199,5 +198,4 @@ void Database::atExitCallback()
         database->performAtExitSave();
 }
 
-} } // namespace JSC::Profiler
-
+} // namespace JSC::Profiler

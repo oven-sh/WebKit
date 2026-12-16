@@ -48,7 +48,7 @@ using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTableCol);
 
-RenderTableCol::RenderTableCol(Element& element, Style::ComputedStyle&& style)
+RenderTableCol::RenderTableCol(Element& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBox(Type::TableCol, element, WTF::move(style))
 {
     // init RenderObject attributes
@@ -57,7 +57,7 @@ RenderTableCol::RenderTableCol(Element& element, Style::ComputedStyle&& style)
     ASSERT(isRenderTableCol());
 }
 
-RenderTableCol::RenderTableCol(Document& document, Style::ComputedStyle&& style)
+RenderTableCol::RenderTableCol(Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBox(Type::TableCol, document, WTF::move(style))
 {
     setInline(true);
@@ -158,7 +158,7 @@ auto RenderTableCol::rectsForRepaintingAfterLayout(const RenderLayerModelObject*
     return { clippedOverflowRect(repaintContainer, visibleRectContextForRepaint()) };
 }
 
-void RenderTableCol::imageChanged(WrappedImagePtr, const IntRect*)
+void RenderTableCol::imageChanged(const Style::Image&, const IntRect*)
 {
     // FIXME: Repaint only the rect the image paints in.
     if (!parent())

@@ -181,16 +181,17 @@ namespace JSC {
         static CompilationResult finalizeOnMainThread(CodeBlock*, BaselineJITPlan&, RefPtr<BaselineJITCode>);
 
         static void doMainThreadPreparationBeforeCompile(VM&);
+        static size_t predictedCodeSizeToReserve(CodeBlock*);
         
         static CompilationResult compileSync(VM&, CodeBlock*, JITCompilationEffort);
 
-        static unsigned LEGACY_NODELETE frameRegisterCountFor(UnlinkedCodeBlock*);
+        NODELETE static unsigned frameRegisterCountFor(UnlinkedCodeBlock*);
         static unsigned frameRegisterCountFor(CodeBlock*);
-        static int LEGACY_NODELETE stackPointerOffsetFor(UnlinkedCodeBlock*);
+        NODELETE static int stackPointerOffsetFor(UnlinkedCodeBlock*);
         static int stackPointerOffsetFor(CodeBlock*);
 
-        JS_EXPORT_PRIVATE static UncheckedKeyHashMap<ASCIICString, Seconds> compileTimeStats();
-        JS_EXPORT_PRIVATE static Seconds LEGACY_NODELETE totalCompileTime();
+        JS_EXPORT_PRIVATE static HashMap<ASCIICString, Seconds> compileTimeStats();
+        NODELETE JS_EXPORT_PRIVATE static Seconds totalCompileTime();
 
     private:
         void privateCompileMainPass();
@@ -199,7 +200,13 @@ namespace JSC {
         RefPtr<BaselineJITCode> link(LinkBuffer&);
 
         // Add a call out from JIT code, without an exception check.
-        Call appendCall(const CodePtr<CFunctionPtrTag> function)
+        void appendCall(const CodePtr<CFunctionPtrTag> function)
+        {
+            MacroAssembler::callOperation(function.retagged<OperationPtrTag>());
+        }
+
+        // Same, but the callee pointer is emitted in the fixed-width form so that the call can be repatched later.
+        Call appendRepatchableCall(const CodePtr<CFunctionPtrTag> function)
         {
             Call functionCall = call(OperationPtrTag);
             m_farCalls.append(FarCallRecord(functionCall, function.retagged<OperationPtrTag>()));
@@ -289,6 +296,10 @@ namespace JSC {
 
         template<typename Op> void compileOpStrictEq(const JSInstruction*);
         template<typename Op> void compileOpStrictEqJump(const JSInstruction*);
+        template<typename Op> void compileOpEq(const JSInstruction*);
+        template<typename Op> void compileOpEqJump(const JSInstruction*);
+        template<typename Op> void compileOpEqSlowCase(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
+        template<typename Op> void compileOpEqJumpSlowCase(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
 
         enum class WriteBarrierMode { UnconditionalWriteBarrier, ShouldFilterBase, ShouldFilterValue, ShouldFilterBaseAndValue };
         using enum WriteBarrierMode;
@@ -300,6 +311,7 @@ namespace JSC {
         void emitWriteBarrier(JSCell* owner);
         void emitWriteBarrier(GPRReg owner);
 
+        void emitValueProfilingSite(unsigned profileOffset, GPRReg);
         template<typename Bytecode> void emitValueProfilingSite(const Bytecode&, GPRReg);
         template<typename Bytecode> void emitValueProfilingSite(const Bytecode&, BytecodeIndex, GPRReg);
 
@@ -326,7 +338,12 @@ namespace JSC {
         ECMAMode ecmaMode(Op);
 
         void emitGetVirtualRegister(VirtualRegister src, GPRReg dst);
+        void emitGetVirtualRegisters(std::initializer_list<std::pair<VirtualRegister, GPRReg>>);
         void emitPutVirtualRegister(VirtualRegister dst, GPRReg src);
+        // Records that, on every path reaching the current location, the register holds the virtual register's value.
+        void noteVirtualRegisterIsInRegister(VirtualRegister, GPRReg);
+        void emitLoadVirtualRegister(VirtualRegister src, GPRReg dst);
+        void emitGetVirtualRegisterWithReusableResult(VirtualRegister src, GPRReg dst);
 
         Jump emitJumpIfNotInt(GPRReg, GPRReg, GPRReg scratch);
         void emitJumpSlowCaseIfNotInt(GPRReg, GPRReg, GPRReg scratch);
@@ -364,6 +381,7 @@ namespace JSC {
         void emit_op_tail_call(const JSInstruction*);
         void emit_op_call_direct_eval(const JSInstruction*);
         void emit_op_call_varargs(const JSInstruction*);
+        void emit_op_call_varargs_with_spread(const JSInstruction*);
         void emit_op_tail_call_varargs(const JSInstruction*);
         void emit_op_construct_varargs(const JSInstruction*);
         void emit_op_super_construct_varargs(const JSInstruction*);
@@ -375,7 +393,7 @@ namespace JSC {
         void emit_op_get_argument(const JSInstruction*);
         void emit_op_argument_count(const JSInstruction*);
         void emit_op_check_tdz(const JSInstruction*);
-        void LEGACY_NODELETE emit_op_identity_with_profile(const JSInstruction*);
+        NODELETE void emit_op_identity_with_profile(const JSInstruction*);
         void emit_op_debug(const JSInstruction*);
         void emit_op_del_by_id(const JSInstruction*);
         void emitSlow_op_del_by_id(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
@@ -407,6 +425,7 @@ namespace JSC {
         void emit_op_instanceof(const JSInstruction*);
         void emit_op_is_empty(const JSInstruction*);
         void emit_op_typeof_is_undefined(const JSInstruction*);
+        void emit_op_typeof_is_object(const JSInstruction*);
         void emit_op_typeof_is_function(const JSInstruction*);
         void emit_op_is_undefined_or_null(const JSInstruction*);
         void emit_op_is_boolean(const JSInstruction*);
@@ -443,7 +462,7 @@ namespace JSC {
         void emit_op_jtrue(const JSInstruction*);
         void emit_op_loop_hint(const JSInstruction*);
         void emit_op_check_traps(const JSInstruction*);
-        void LEGACY_NODELETE emit_op_nop(const JSInstruction*);
+        NODELETE void emit_op_nop(const JSInstruction*);
         void emit_op_super_sampler_begin(const JSInstruction*);
         void emit_op_super_sampler_end(const JSInstruction*);
         void emit_op_lshift(const JSInstruction*);
@@ -468,6 +487,8 @@ namespace JSC {
         void emit_op_new_reg_exp(const JSInstruction*);
         void emit_op_new_reg_exp_shared(const JSInstruction*);
         void emit_op_create_lexical_environment(const JSInstruction*);
+        void emit_op_save_generator_locals(const JSInstruction*);
+        void emit_op_restore_generator_locals(const JSInstruction*);
         void emit_op_create_direct_arguments(const JSInstruction*);
         void emit_op_create_scoped_arguments(const JSInstruction*);
         void emit_op_create_cloned_arguments(const JSInstruction*);
@@ -625,6 +646,13 @@ namespace JSC {
         bool isOperandConstantInt(VirtualRegister);
         int32_t getOperandConstantInt(VirtualRegister src);
         bool isOperandConstantChar(VirtualRegister);
+        bool isOperandConstantBoolean(VirtualRegister);
+
+        struct BooleanLiteralEquality {
+            VirtualRegister operand;
+            bool literal;
+        };
+        std::optional<BooleanLiteralEquality> booleanLiteralEquality(VirtualRegister lhs, VirtualRegister rhs);
 
         template <typename Op, typename Generator, typename ProfiledFunction, typename NonProfiledFunction>
         void emitMathICFast(JITUnaryMathIC<Generator>*, const JSInstruction*, ProfiledFunction, NonProfiledFunction);
@@ -675,25 +703,27 @@ namespace JSC {
         }
 
         template<typename OperationType>
-        MacroAssembler::Call appendCallWithExceptionCheck(const CodePtr<CFunctionPtrTag>);
+        void exceptionCheckAfterCall();
+        template<typename OperationType>
+        void appendCallWithExceptionCheck(const CodePtr<CFunctionPtrTag>);
         template<typename OperationType>
         void appendCallWithExceptionCheck(Address);
         template<typename OperationType>
-        MacroAssembler::Call appendCallWithExceptionCheckSetJSValueResult(const CodePtr<CFunctionPtrTag>, VirtualRegister result);
+        void appendCallWithExceptionCheckSetJSValueResult(const CodePtr<CFunctionPtrTag>, VirtualRegister result);
         template<typename OperationType>
         void appendCallWithExceptionCheckSetJSValueResult(Address, VirtualRegister result);
         template<typename OperationType>
-        MacroAssembler::Call appendCallSetJSValueResult(const CodePtr<CFunctionPtrTag>, VirtualRegister result);
+        void appendCallSetJSValueResult(const CodePtr<CFunctionPtrTag>, VirtualRegister result);
         template<typename OperationType>
         void appendCallSetJSValueResult(Address, VirtualRegister result);
         template<typename OperationType, typename Bytecode>
-        MacroAssembler::Call appendCallWithExceptionCheckSetJSValueResultWithProfile(const Bytecode&, const CodePtr<CFunctionPtrTag>, VirtualRegister result);
+        void appendCallWithExceptionCheckSetJSValueResultWithProfile(const Bytecode&, const CodePtr<CFunctionPtrTag>, VirtualRegister result);
         template<typename OperationType, typename Bytecode>
         void appendCallWithExceptionCheckSetJSValueResultWithProfile(const Bytecode&, Address, VirtualRegister result);
         
         template<typename OperationType, typename... Args>
         requires OperationHasResult<OperationType>
-        MacroAssembler::Call callOperation(OperationType operation, VirtualRegister result, Args... args)
+        void callOperation(OperationType operation, VirtualRegister result, Args... args)
         {
             setupArguments<OperationType>(args...);
             return appendCallWithExceptionCheckSetJSValueResult<OperationType>(operation, result);
@@ -709,7 +739,7 @@ namespace JSC {
 
         template<typename OperationType, typename... Args>
         requires OperationHasResult<OperationType>
-        MacroAssembler::Call callOperationNoExceptionCheck(OperationType operation, VirtualRegister result, Args... args)
+        void callOperationNoExceptionCheck(OperationType operation, VirtualRegister result, Args... args)
         {
             setupArguments<OperationType>(args...);
             return appendCallSetJSValueResult<OperationType>(operation, result);
@@ -724,7 +754,7 @@ namespace JSC {
         }
 
         template<typename OperationType, typename... Args>
-        MacroAssembler::Call callOperation(OperationType operation, Args... args)
+        void callOperation(OperationType operation, Args... args)
         {
             setupArguments<OperationType>(args...);
             return appendCallWithExceptionCheck<OperationType>(operation);
@@ -739,7 +769,7 @@ namespace JSC {
 
         template<typename Bytecode, typename OperationType, typename... Args>
         requires OperationHasResult<OperationType>
-        MacroAssembler::Call callOperationWithProfile(const Bytecode& bytecode, OperationType operation, VirtualRegister result, Args... args)
+        void callOperationWithProfile(const Bytecode& bytecode, OperationType operation, VirtualRegister result, Args... args)
         {
             setupArguments<OperationType>(args...);
             return appendCallWithExceptionCheckSetJSValueResultWithProfile<OperationType>(bytecode, operation, result);
@@ -758,13 +788,15 @@ namespace JSC {
         MacroAssembler::Call callOperationWithResult(OperationType operation, GPRReg resultGPR, Args... args)
         {
             setupArguments<OperationType>(args...);
-            auto result = appendCallWithExceptionCheck<OperationType>(operation);
+            updateTopCallFrame();
+            auto result = appendRepatchableCall(operation);
+            exceptionCheckAfterCall<OperationType>();
             setupResults(resultGPR);
             return result;
         }
 
         template<typename OperationType, typename... Args>
-        MacroAssembler::Call callOperationNoExceptionCheck(OperationType operation, Args... args)
+        void callOperationNoExceptionCheck(OperationType operation, Args... args)
         {
             setupArguments<OperationType>(args...);
             updateTopCallFrame();
@@ -822,6 +854,7 @@ namespace JSC {
 #if ASSERT_ENABLED
         static MacroAssemblerCodeRef<JITThunkPtrTag> consistencyCheckGenerator(VM&);
         void emitConsistencyCheck();
+        void emitConsistencyCheckCall(GPRReg preservedGPR);
 #endif
 
         static bool reportCompileTimes();
@@ -836,8 +869,39 @@ namespace JSC {
         BaselineJITPlan& m_plan;
         Vector<FarCallRecord> m_farCalls;
         Vector<Label> m_labels;
-        UncheckedKeyHashMap<BytecodeIndex, Label> m_checkpointLabels;
-        UncheckedKeyHashMap<BytecodeIndex, Label> m_fastPathResumeLabels;
+
+        // When the previous bytecode ends by storing a register to a stack slot (or by noting that
+        // the register holds a slot's value), and nothing is emitted or bound after that, the next
+        // bytecode's operand loads can copy the register instead of reloading the slot. Jump
+        // targets never do this. Every other entry that is not fall-through (slow paths of the
+        // previous bytecode, OSR exits, anything else resolved through m_labels) goes through an
+        // out-of-line stub that reloads the register first.
+        struct FallThroughPoint {
+            size_t codeSize;
+            unsigned boundLabelCount;
+            friend bool operator==(const FallThroughPoint&, const FallThroughPoint&) = default;
+        };
+        FallThroughPoint fallThroughPoint() { return { m_assembler.buffer().codeSize(), boundLabelCount() }; }
+        static bool canHoldResultAcrossBytecodes(GPRReg);
+
+        struct ResultInRegister {
+            VirtualRegister virtualRegister;
+            GPRReg gpr;
+            FallThroughPoint storeEnd;
+        };
+        struct ResultReload {
+            BytecodeIndex bytecodeIndex;
+            VirtualRegister virtualRegister;
+            GPRReg gpr;
+            Label bytecodeStart;
+        };
+        std::optional<ResultInRegister> m_resultInRegister;
+        std::optional<ResultInRegister> m_reusableResult;
+        FallThroughPoint m_operandLoadsEnd { };
+        Vector<ResultReload> m_resultReloads;
+
+        HashMap<BytecodeIndex, Label> m_checkpointLabels;
+        HashMap<BytecodeIndex, Label> m_fastPathResumeLabels;
         Vector<JITGetByIdGenerator> m_getByIds;
         Vector<JITGetByValGenerator> m_getByVals;
         Vector<JITGetByIdWithThisGenerator> m_getByIdsWithThis;
@@ -879,12 +943,12 @@ namespace JSC {
         Label m_arityCheck;
 
         std::unique_ptr<JITDisassembler> m_disassembler;
-        RefPtr<Profiler::Compilation> m_compilation;
+        const RefPtr<Profiler::Compilation> m_compilation;
 
         PCToCodeOriginMapBuilder m_pcToCodeOriginMapBuilder;
 
-        UncheckedKeyHashMap<const JSInstruction*, void*> m_instructionToMathIC;
-        UncheckedKeyHashMap<const JSInstruction*, UniqueRef<MathICGenerationState>> m_instructionToMathICGenerationState;
+        HashMap<const JSInstruction*, void*> m_instructionToMathIC;
+        HashMap<const JSInstruction*, UniqueRef<MathICGenerationState>> m_instructionToMathICGenerationState;
 
         bool m_canBeOptimized;
         bool m_shouldEmitProfiling;

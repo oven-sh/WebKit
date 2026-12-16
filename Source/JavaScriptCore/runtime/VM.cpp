@@ -43,6 +43,7 @@
 #include "CodeBlock.h"
 #include "CallLinkInfo.h"
 #include "CodeCache.h"
+#include "Collector.h"
 #include "CommonIdentifiers.h"
 #include "ControlFlowProfiler.h"
 #include "CrossTaskToken.h"
@@ -206,6 +207,10 @@
 
 #include <span>
 
+#if OS(WINDOWS)
+#include <windows.h>
+#endif
+
 namespace JSC {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(VM);
@@ -301,13 +306,14 @@ private:
         static constexpr bool safeToCompareToEmptyOrDeleted = true;
     };
 
-    void finalize(Handle<Unknown> handle, void* context) final
+    FinalizeResult finalize(Handle<Unknown> handle, void* context) final
     {
         auto& executable = *static_cast<NativeExecutable*>(handle.get().asCell());
         m_executables.remove(keyFor(executable.function(), executable.constructor(), executable.implementationVisibility(), static_cast<Intrinsic>(reinterpret_cast<uintptr_t>(context)), executable.length(), executable.name()));
+        return FinalizeResult::KeepImpl;
     }
 
-    UncheckedKeyHashMap<Key, Weak<NativeExecutable>, KeyHash> m_executables;
+    HashMap<Key, Weak<NativeExecutable>, KeyHash> m_executables;
 };
 
 static bool vmCreationShouldCrash = false;
@@ -336,7 +342,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
 #endif
     , m_regExpCache(makeUnique<RegExpCache>())
     , m_compactVariableMap(adoptRef(*new CompactTDZEnvironmentMap))
-    , m_jsonCache(makeUniqueRef<JSONCache>())
+    , m_jsonCache(JSONCache::create())
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
     , m_codeCache(makeUnique<CodeCache>())
     , m_intlCache(makeUnique<IntlCache>())
@@ -417,6 +423,10 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
 #if ENABLE(AOT)
     if (AOT::Image::current())
         m_aotState.attachImage(*this);
+    else if (AOT::Image::isDisabledOnThisThread() && Options::aotCountsPath()) [[unlikely]]
+        m_aotState.countWithoutImage(*this);
+    if (AOT::areBuiltinsLockedWithoutImage()) [[unlikely]]
+        m_aotState.mayLockBuiltins = true;
 #endif
     structureRareDataStructure.setWithoutWriteBarrier(StructureRareData::createStructure(*this, nullptr, jsNull()));
     stringStructure.setWithoutWriteBarrier(JSString::createStructure(*this, nullptr, jsNull()));
@@ -690,9 +700,11 @@ void VM::setCrossTaskToken(RefPtr<CrossTaskToken>&& token)
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+// A tick callback counts for as long as it is installed, whether or not a call is requested: requestMicrotaskTickCallback() can
+// run on another thread and callMicrotaskTickCallback() ends the request at every call, and neither updates this.
 void VM::updateHostObservesMicrotaskBoundaries()
 {
-    m_hostObservesMicrotaskBoundaries = m_onEachMicrotaskTick || m_crossTaskToken;
+    m_hostObservesMicrotaskBoundaries = m_microtaskTickCallback || m_crossTaskToken;
 #if ENABLE(AOT)
     if (hasCompiledCode())
         AOT::RuntimeHooks::didChangeMicrotaskQueueing(*this);
@@ -877,20 +889,29 @@ void VM::setLastStackTop(const Thread& thread)
     RELEASE_ASSERT(stack.contains(m_lastStackTop), 0x5510, m_lastStackTop, stack.origin(), stack.end());
 }
 
+static void* allocateZeroedMemoryForVM()
+{
+#if ENABLE(MALLOC_HEAP_BREAKDOWN)
+    return VMMalloc::zeroedMalloc(sizeof(VM));
+#else
+    return WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM));
+#endif
+}
+
 Ref<VM> VM::createContextGroup(HeapType heapType)
 {
-    return adoptRef(*new VM(VMType::APIContextGroup, heapType));
+    return adoptRef(*new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::APIContextGroup, heapType));
 }
 
 Ref<VM> VM::create(HeapType heapType, WTF::RunLoop* runLoop)
 {
-    return adoptRef(*new VM(VMType::Default, heapType, runLoop));
+    return adoptRef(*new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::Default, heapType, runLoop));
 }
 
 RefPtr<VM> VM::tryCreate(HeapType heapType, WTF::RunLoop* runLoop)
 {
     bool success = true;
-    RefPtr<VM> vm = adoptRef(new VM(VMType::Default, heapType, runLoop, &success));
+    RefPtr<VM> vm = adoptRef(new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::Default, heapType, runLoop, &success));
     if (!success) {
         // Here, we're destructing a partially constructed VM and we know that
         // no one else can be using it at the same time. So, acquiring the lock
@@ -958,7 +979,7 @@ Exception* VM::ensureTerminationException()
 }
 
 #if ENABLE(JIT)
-static ThunkGenerator LEGACY_NODELETE thunkGeneratorForIntrinsic(Intrinsic intrinsic)
+NODELETE static ThunkGenerator thunkGeneratorForIntrinsic(Intrinsic intrinsic)
 {
     switch (intrinsic) {
     case CharCodeAtIntrinsic:
@@ -989,6 +1010,8 @@ static ThunkGenerator LEGACY_NODELETE thunkGeneratorForIntrinsic(Intrinsic intri
         return sqrtThunkGenerator;
     case AbsIntrinsic:
         return absThunkGenerator;
+    case SignIntrinsic:
+        return signThunkGenerator;
     case FloorIntrinsic:
         return floorThunkGenerator;
     case CeilIntrinsic:
@@ -1063,7 +1086,7 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
 }
 
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-// What a call from bytecode enters in place of llint_native_call_trampoline in a process without a JIT: llint/LowLevelInterpreterAOT.asm.
+// The entry point that a call from bytecode uses instead of llint_native_call_trampoline in a process without a JIT. See llint/LowLevelInterpreterAOT.asm.
 static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 {
     switch (intrinsic) {
@@ -1084,6 +1107,48 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
         return llint_aot_is_integer_thunk;
     case ArrayIsArrayIntrinsic:
         return llint_aot_is_array_thunk;
+    case ArrayPushIntrinsic:
+        return llint_aot_array_push_thunk;
+    case JSMapGetIntrinsic:
+        return llint_aot_map_get_thunk;
+    case JSMapHasIntrinsic:
+        return llint_aot_map_has_thunk;
+    case JSSetHasIntrinsic:
+        return llint_aot_set_has_thunk;
+    case JSMapDeleteIntrinsic:
+        return llint_aot_map_delete_thunk;
+    case JSSetDeleteIntrinsic:
+        return llint_aot_set_delete_thunk;
+    case CharAtIntrinsic:
+        return llint_aot_char_at_thunk;
+    case JSMapSetIntrinsic:
+        return llint_aot_map_set_thunk;
+    case JSSetAddIntrinsic:
+        return llint_aot_set_add_thunk;
+    case FromCharCodeIntrinsic:
+        return llint_aot_from_char_code_thunk;
+    case HasOwnPropertyIntrinsic:
+        return llint_aot_has_own_property_thunk;
+    case FloorIntrinsic:
+        return llint_aot_math_floor_thunk;
+    case IMulIntrinsic:
+        return llint_aot_math_imul_thunk;
+    case MaxIntrinsic:
+        return llint_aot_math_max_thunk;
+    case MinIntrinsic:
+        return llint_aot_math_min_thunk;
+    case Clz32Intrinsic:
+        return llint_aot_math_clz32_thunk;
+    case AbsIntrinsic:
+        return llint_aot_math_abs_thunk;
+    case SqrtIntrinsic:
+        return llint_aot_math_sqrt_thunk;
+    case CeilIntrinsic:
+        return llint_aot_math_ceil_thunk;
+    case TruncIntrinsic:
+        return llint_aot_math_trunc_thunk;
+    case RoundIntrinsic:
+        return llint_aot_math_round_thunk;
     default:
         return nullptr;
     }
@@ -1142,7 +1207,9 @@ NEVER_INLINE static NativeExecutable* hostFunctionStubWithThunk(VM& vm, NativeFu
 NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVisibility implementationVisibility, Intrinsic intrinsic, NativeFunction constructor, const DOMJIT::Signature* signature, unsigned length, const String& name)
 {
     function = functionUnlessRemoved(function);
-    constructor = functionUnlessRemoved(constructor);
+    // Looking a function up in the list of removed ones isn't free, and nearly every function has this constructor.
+    if (constructor != NativeFunction(callHostFunctionAsConstructor))
+        constructor = functionUnlessRemoved(constructor);
 #if ENABLE(JIT)
     if (Options::useJIT())
         return hostFunctionStubWithThunk(*this, function, implementationVisibility, intrinsic, constructor, signature, length, name);
@@ -1387,6 +1454,9 @@ SourceProviderCache* VM::addSourceProviderCache(SourceProvider* sourceProvider)
 
 void VM::pruneUnusedSourceProviderCaches()
 {
+#if ENABLE(AOT)
+    aotState().identifiersOfLastSource = nullptr;
+#endif
     sourceProviderCacheMap.removeIf([](auto& entry) {
         return !entry.value->takeUsedSinceLastPrune();
     });
@@ -1519,12 +1589,14 @@ NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, Excepti
 NEVER_INLINE static Exception* createExceptionWithCompiledCode(VM& vm, JSGlobalObject* globalObject, JSValue thrownValue)
 {
     using Action = Exception::StackCaptureAction;
+    std::optional<HandlerType> nearest = AOT::takeFoundHandler(vm);
     if (globalObject->debugger())
         return Exception::create(vm, thrownValue, Action::CaptureStack);
-    std::optional<HandlerType> nearest;
-    if (globalObject->aotInstance() && vm.topCallFrame)
+    if (vm.topCallFrame && vm.interpreter.isCaughtByInterpretedTopFrame())
+        return Exception::create(vm, thrownValue, Action::DoNotCaptureStack);
+    if (!nearest && globalObject->aotInstance() && vm.topCallFrame)
         nearest = AOT::findNearestHandler(vm, vm.topCallFrame);
-    // Nobody lists the frames of what a `catch` takes.
+    // Nothing lists the frames of an exception that a `catch` handles.
     if (nearest == HandlerType::SynthesizedCatch || nearest == HandlerType::Catch)
         return Exception::create(vm, thrownValue, Action::DoNotCaptureStack);
     if (Exception* exception = Exception::tryCreateWithStackOfErrorMadeHere(vm, thrownValue))
@@ -1589,13 +1661,32 @@ size_t VM::updateSoftReservedZoneSize(size_t softReservedZoneSize)
 // By touching every page up to the stack limit with a dummy operation,
 // we force the system to move the guard page, and commit memory.
 
-static void preCommitStackMemory(void* stackLimit)
+static void preCommitStackMemory(Thread& thread, void* stackLimit)
 {
+    // Stack pages stay committed, so only touch the pages below the lowest one touched so far.
+    char* lowestPreCommittedAddress = static_cast<char*>(thread.lowestPreCommittedStackAddress());
+
     const int pageSize = 4096;
-    for (volatile char* p = reinterpret_cast<char*>(&stackLimit); p > stackLimit; p -= pageSize) {
+    char* start = reinterpret_cast<char*>(&stackLimit);
+    if (lowestPreCommittedAddress && lowestPreCommittedAddress < start)
+        start = lowestPreCommittedAddress;
+    if (start <= stackLimit)
+        return;
+
+    volatile char* p = start;
+    for (; p > stackLimit; p -= pageSize) {
         char ch = *p;
         *p = ch;
     }
+    char* lowestTouched = const_cast<char*>(p + pageSize);
+    thread.setLowestPreCommittedStackAddress(lowestTouched);
+
+    // The pages stay committed when their contents are discarded. Frames of the calls below lie right under this one.
+    constexpr size_t sizeLeftForCallees = 64 * KB;
+    uintptr_t lowestPage = roundDownToMultipleOf<pageSize>(std::bit_cast<uintptr_t>(lowestTouched));
+    uintptr_t endOfDiscarded = roundDownToMultipleOf<pageSize>(std::bit_cast<uintptr_t>(start)) - sizeLeftForCallees;
+    if (lowestPage < endOfDiscarded)
+        DiscardVirtualMemory(std::bit_cast<void*>(lowestPage), endOfDiscarded - lowestPage);
 }
 #endif
 
@@ -1603,7 +1694,8 @@ void VM::updateStackLimits()
 {
     void* lastSoftStackLimit = traps().softStackLimit();
 
-    const StackBounds& stack = Thread::currentSingleton().stack();
+    Thread& thread = Thread::currentSingleton();
+    const StackBounds& stack = thread.stack();
     size_t reservedZoneSize = Options::reservedZoneSize();
     // We should have already ensured that Options::reservedZoneSize() >= minimumReserveZoneSize at
     // options initialization time, and the option value should not have been changed thereafter.
@@ -1640,7 +1732,7 @@ void VM::updateStackLimits()
         // which raises EXCEPTION_STACK_OVERFLOW on commit-constrained hosts when the reserve
         // is large.
         if (m_stackPointerAtVMEntry)
-            preCommitStackMemory(newSoftStackLimit);
+            preCommitStackMemory(thread, newSoftStackLimit);
 #endif
     }
 }
@@ -1662,6 +1754,8 @@ void VM::forEachActiveScratchBuffer(const ScopedLambda<void(void* begin, void* e
 void VM::gatherScratchBufferRoots(ConservativeRoots& conservativeRoots)
 {
     auto add = [&](void* begin, void* end) {
+        // For thread-safety analysis, which does not carry the capability this function requires into this lambda.
+        heap.collector().assertIsMarkerWithWorldStopped();
         conservativeRoots.add(begin, end);
     };
     forEachActiveScratchBuffer(add);
@@ -1679,7 +1773,6 @@ void VM::forEachConservativelyScannedBuffer(const ScopedLambda<void(void* begin,
 
 void VM::scanSideState(ConservativeRoots& roots) const
 {
-    ASSERT(heap.worldIsStopped());
     for (const auto& sideState : m_checkpointSideState) {
         static_assert(sizeof(sideState->tmps) / sizeof(JSValue) == maxNumCheckpointTmps);
         roots.add(sideState->tmps, sideState->tmps + maxNumCheckpointTmps);
@@ -1830,6 +1923,7 @@ NEVER_INLINE bool VM::enableTypeProfiler()
 bool VM::disableTypeProfiler()
 {
     auto disableTypeProfiler = [this] () {
+        heap.completeAllJITPlans();
         this->m_typeProfiler.reset(nullptr);
         this->m_typeProfilerLog.reset(nullptr);
     };
@@ -1850,6 +1944,7 @@ NEVER_INLINE bool VM::enableControlFlowProfiler()
 bool VM::disableControlFlowProfiler()
 {
     auto disableControlFlowProfiler = [this] () {
+        heap.completeAllJITPlans();
         this->m_controlFlowProfiler.reset(nullptr);
     };
 
@@ -1912,8 +2007,8 @@ void VM::drainMicrotasks()
 #if ENABLE(AOT)
     if (m_aotState.hasObjectsBeingFilled) [[unlikely]]
         AOT::RuntimeHooks::finishFillingObjects(*this);
-    if (m_aotState.modulesWhoseFilesRunAheadOfLoader) [[unlikely]]
-        AOT::RuntimeHooks::runFilesThatWaitInLoader(*this);
+    if (m_aotState.modulesWithEagerLoads) [[unlikely]]
+        AOT::RuntimeHooks::transferEagerLoadsToLoader(*this);
 #endif
 
     if (executionForbidden()) [[unlikely]]
@@ -2376,7 +2471,8 @@ void VM::beginMarking()
 void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
-    m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (JSONCache* cache = jsonCacheIfUsed())
+        cache->reconcileTransitionsAtGCEnd();
 }
 
 void VM::clearMicrotaskCallCaches()
@@ -2405,7 +2501,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
     }
 #endif
     numericStrings.visitAggregate(visitor);
-    m_jsonCache->visitAggregate(visitor);
+    if (JSONCache* cache = jsonCacheIfUsed())
+        cache->visitAggregate(visitor);
     m_builtinExecutables->visitAggregate(visitor);
     m_regExpCache->visitAggregate(visitor);
 
@@ -2581,12 +2678,17 @@ void VM::performOpportunisticallyScheduledTasks(ApproximateTime deadline, Option
     heap.sweeper().doWorkUntil(*this, deadline);
 }
 
-void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, UniquedStringImpl* uid)
+void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, JSObject* changed, UniquedStringImpl* uid)
 {
 #if ENABLE(AOT)
-    if (hasCompiledCode())
-        AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
+    if (hasCompiledCode()) {
+        if (event == StructureChainIntegrityEvent::Prototype)
+            AOT::RuntimeHooks::didSetPrototypeOfPrototype(*this, changed);
+        else
+            AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
+    }
 #else
+    UNUSED_PARAM(event);
     UNUSED_PARAM(changed);
     UNUSED_PARAM(uid);
 #endif

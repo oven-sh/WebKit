@@ -9,7 +9,6 @@
 #if ENABLE(AOT)
 
 #include "AOTChainDependents.h"
-#include "AOTClosure.h"
 #include "AOTCompiledCallee.h"
 #include "AOTErrorMessages.h"
 #include "AOTObjectInternal.h"
@@ -18,14 +17,14 @@
 #include "AOTPendingStars.h"
 #include "AOTPropertyCaches.h"
 #include "AOTPropertyCachesKeys.h"
+#include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeHooks.h"
-#include "AOTRuntimeValidation.h"
+#include "AOTRuntimeReporter.h"
 #include "AOTSlotAccess.h"
 #include "AOTState.h"
 #include "CustomGetterSetter.h"
 #include "DeferTermination.h"
 #include "GetterSetter.h"
-#include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
 #include "PropertyDescriptor.h"
@@ -33,37 +32,72 @@
 #include "ProxyObject.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include <wtf/Scope.h>
 
 namespace JSC { namespace AOT {
 
-static ASCIILiteral describeExit(SlotExitReason reason, JSValue value)
+static constexpr RuntimeCounterID counterFor(SlotExitReason reason)
 {
-    if (reason != SlotExitReason::StoreOfOtherType)
-        return "field left its slot by redefinition"_s;
-    if (!value.isCell())
-        return value.isUndefinedOrNull() ? "field left its slot for undefined or null"_s : value.isNumber() ? "field left its slot for a number"_s : "field left its slot for a boolean"_s;
-    JSCell* cell = value.asCell();
-    if (isCompiledClosure(cell))
-        return "field left its slot for a compiled closure"_s;
-    if (cell->inherits<JSBoundFunction>())
-        return "field left its slot for a bound function"_s;
-    if (cell->isCallable())
-        return "field left its slot for another function"_s;
-    if (isCompiledObject(cell))
-        return "field left its slot for a compiled object"_s;
-    if (cell->isObject())
-        return "field left its slot for another object"_s;
-    return cell->isString() ? "field left its slot for a string"_s : "field left its slot for another primitive"_s;
+    switch (reason) {
+    case SlotExitReason::Delete:
+        return RuntimeCounterID::FieldsEvictedByDelete;
+    case SlotExitReason::Redefinition:
+        return RuntimeCounterID::FieldsEvictedByRedefinition;
+    case SlotExitReason::StoreOfOtherType:
+        return RuntimeCounterID::FieldsEvictedByTypeMismatch;
+    }
+    RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
+}
+
+// The literal defines this field after the spread, and no code sees the literal before that. The key takes its place in the key order, and the slot holds an arbitrary value.
+void Object::reserveFieldOverwrittenAfterSpread(VM& vm, const FieldData& field)
+{
+    if (!isInSlot(field)) {
+        SlotRepresentation representation = field.slot.representation();
+        ensureStorageFor(vm, field);
+        if (representation == SlotRepresentation::DeferredClosure)
+            *static_cast<uint32_t*>(slotOf(field)) = uncreatedDeferredClosure;
+        else {
+            SlotTraits traits = traitsOf(representation);
+            JSValue value = field.isAccessor() ? JSValue(GetterSetter::create(vm, structure()->realm(), nullptr, nullptr)) : traits.valueKind == SlotValueKind::Boolean ? jsBoolean(false) : traits.valueKind == SlotValueKind::Cell ? JSValue(this) : jsNumber(0);
+            bool isStored = store(vm, field, value);
+            RELEASE_ASSERT(isStored);
+        }
+    }
+    State& state = this->state();
+    if (!isInKeyOrder(state, field))
+        didCreateField(state, field, false);
+    if (field.isFilledAtBirth)
+        tryFinishBirth();
 }
 
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)
 {
-    willLeaveStateOfBirth(vm, *this, field, mutationOf(reason));
-    validateMutation(vm, *this, field, mutationOf(reason));
+    if (vm.aotState().spreadTarget == this && reason != SlotExitReason::Delete) [[unlikely]] {
+        ObjectMutation mutation = mutationOf(reason);
+        if (field.getterIsProven || field.setterIsProven || !field.canLeaveSlot() || layout().impossibleMutations().contains(mutation) || field.flags & flagOfFieldsThatCannot(mutation)) {
+            reserveFieldOverwrittenAfterSpread(vm, field);
+            return;
+        }
+    }
+    if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
+        if (refusesMutation(vm, *this, mutationOf(reason)))
+            return;
+        crashOnImpossibleMutation(vm, *this, field, mutationOf(reason));
+    }
+    if (reason != SlotExitReason::Delete) {
+        const FieldExit* exit = state().propertyCaches->findFieldExit(structureID(), field.name);
+        if (exit && exit->isDefinition == (reason == SlotExitReason::Redefinition) && exit->attributes == leaving.attributes && tryRepeat(vm, *exit, leaving.valueOrAccessor))
+            return;
+    }
+    if (!admitsMutation(vm, *this, field, mutationOf(reason)))
+        return;
     RELEASE_ASSERT(field.canLeaveSlot());
     UniquedStringImpl* name = propertyNameOf(vm, *this, field);
-    JSObject* extraBefore = extraPropertiesIfMade(*this);
-    FieldExit exit { .field = &field, .structureBefore = structureID(), .extraPropertiesBefore = extraBefore ? extraBefore->structureID() : StructureID(), .orderWordBefore = orderWord(), .name = field.name, .wasInSlot = isInSlot(field) };
+    JSObject* extraBefore = extraPropertiesIfCreated(*this);
+    Structure* structureBefore = WTF::opaque(structure());
+    Structure* extraStructureBefore = WTF::opaque(extraBefore ? extraBefore->structure() : nullptr);
+    FieldExit exit { .field = &field, .structureBefore = structureBefore->id(), .extraPropertiesBefore = extraStructureBefore ? extraStructureBefore->id() : StructureID(), .orderWordBefore = orderWord(), .name = field.name, .wasInSlot = isInSlot(field) };
     bool hadOtherCellInPlaceOfExtraProperties = !extraBefore && hasExtraProperties();
     JSObject* extra = ensureExtraProperties(vm);
     RELEASE_ASSERT(extra);
@@ -71,70 +105,112 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
     if (!isInKeyOrder(state, field))
         didCreateField(state, field, false);
     at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
-    setPerCellBit(true);
+    setBearsMark(true);
     putProperty(vm, extra, name, leaving);
     clear(field);
     didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
-    count(instance(), counterFor(reason));
-    state.propertyCaches->countNamed(describeExit(reason, leaving.valueOrAccessor), name);
+    countFieldThatLeftSlot(vm, layout().index, indexOf(field), counterFor(reason), leaving.valueOrAccessor);
 
-    if (reason != SlotExitReason::StoreOfOtherType || leaving.attributes || hadOtherCellInPlaceOfExtraProperties || field.isPrivate() || hasOutOfLineKeyOrder() || !layout().extraPropertiesSlot() || state.propertyCaches->countsNames())
+    exit.isDefinition = reason == SlotExitReason::Redefinition;
+    exit.attributes = static_cast<uint8_t>(leaving.attributes);
+    if (reason == SlotExitReason::Delete || (!exit.isDefinition && leaving.attributes) || exit.attributes != leaving.attributes || hadOtherCellInPlaceOfExtraProperties || field.isPrivate() || hasOutOfLineKeyOrder() || !compiledStructure().extraPropertiesSlot())
         return;
     Structure* extraStructure = extra->structure();
     if (structure()->mayBePrototype() || extraStructure->isDictionary())
         return;
     unsigned attributes;
     exit.offset = extraStructure->get(vm, name, attributes);
-    if (!isValidOffset(exit.offset) || !isInlineOffset(exit.offset) || attributes)
+    if (!isValidOffset(exit.offset) || attributes != leaving.attributes)
+        return;
+    if (!isInlineOffset(exit.offset) && (!exit.isDefinition || !extraBefore))
         return;
     exit.structureAfter = structureID();
     exit.extraPropertiesAfter = extraStructure->id();
     exit.orderWordAfter = orderWord();
     exit.extraPropertiesCellSize = JSFinalObject::allocationSize(extraStructure->inlineCapacity());
-    exit.offsetOfExtraPropertiesWord = layout().extraPropertiesSlot()->offset;
+    exit.offsetOfExtraPropertiesWord = compiledStructure().extraPropertiesSlot()->offset;
     SlotTraits traits = traitsOf(field.slot.representation());
-    if (!field.isOutOfLine() && absentPatternOf(field.slot.representation()) && traits.width >= sizeof(uint32_t)) {
+    if (!exit.isDefinition && !field.isOutOfLine() && absentPatternOf(field.slot.representation()) && traits.width >= sizeof(uint32_t)) {
         exit.absentBits = traits.absentBits;
         exit.offsetOfSlot = field.slot.offset;
-        exit.widthOfSlot = traits.width;
+        exit.widthOfSlot = traits.width | (mayBearMark() ? FieldExit::objectMayBearMark : 0);
     }
     state.propertyCaches->remember(exit);
+    ensureStillAliveHere(structureBefore);
+    ensureStillAliveHere(extraStructureBefore);
 }
 
 bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
 {
     const FieldData& field = *exit.field;
-    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInSlot(field) != exit.wasInSlot)
+    const bool holdsBoxedValueInCell = field.slot.representation() == SlotRepresentation::JSValue && !field.isOutOfLine();
+    const bool isInItsSlot = holdsBoxedValueInCell ? !!at<EncodedJSValue>(field.slot.offset) : isInSlot(field);
+    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot)
         return false;
-    if (state().objects->layouts.slotAdmits(field, value))
+    if (!exit.isDefinition && state().objects->layouts.slotAdmits(field, value))
         return false;
-    JSObject* extra = extraPropertiesIfMade(*this);
+    SlotExitReason reason = exit.isDefinition ? SlotExitReason::Redefinition : SlotExitReason::StoreOfOtherType;
+    JSObject* extra = extraPropertiesIfCreated(*this);
     if (exit.extraPropertiesBefore ? !extra || extra->structureID() != exit.extraPropertiesBefore : hasExtraProperties())
         return false;
-    willLeaveStateOfBirth(vm, *this, field, ObjectMutation::StoreOfOtherType);
-    validateMutation(vm, *this, field, ObjectMutation::StoreOfOtherType);
+    if (!admitsMutation(vm, *this, field, mutationOf(reason)))
+        return true;
     // A collection forgets the exit, and then these pointers alone keep the Structures alive.
     auto* structureAfter = WTF::opaque(uncheckedDowncast<CompiledStructure>(exit.structureAfter.decode()));
     Structure* extraStructureAfter = WTF::opaque(exit.extraPropertiesAfter.decode());
     uint32_t orderWordAfter = exit.orderWordAfter;
     PropertyOffset offset = exit.offset;
     if (extra) {
-        extra->putDirectOffset(vm, offset, value);
-        extra->setStructure(vm, extraStructureAfter);
-        JSCell::setStructure(vm, structureAfter);
+        if (!isInlineOffset(offset)) [[unlikely]]
+            extra->growOutOfLineStorageForTransition(vm, extraStructureAfter);
+        [[clang::always_inline]] extra->putDirectOffset(vm, offset, value);
+        [[clang::always_inline]] extra->setStructure(vm, extraStructureAfter);
+        [[clang::always_inline]] setVariantOfStructure(vm, structureAfter);
     } else {
         extra = constructEmptyObject(vm, extraStructureAfter);
         extra->putDirectOffset(vm, offset, value);
         setExtraProperties(vm, extra, structureAfter);
     }
     at<uint32_t>(offsetOfOrderWord) = orderWordAfter;
-    setPerCellBit(true);
-    clear(field);
-    count(instance(), counterFor(SlotExitReason::StoreOfOtherType));
+    [[clang::always_inline]] setBearsMark(true);
+    if (holdsBoxedValueInCell)
+        at<EncodedJSValue>(field.slot.offset) = JSValue::encode(JSValue());
+    else
+        clear(field);
+    countFieldThatLeftSlot(vm, layout().index, indexOf(field), counterFor(reason), value);
     ensureStillAliveHere(structureAfter);
     ensureStillAliveHere(extraStructureAfter);
     return true;
+}
+
+static bool tryUndoAdditionOfLastProperty(VM& vm, JSObject* extra, UniquedStringImpl* name, PropertyOffset& offset)
+{
+    Structure* structure = extra->structure();
+    Structure* previous = structure->previousID();
+    if (!previous || structure->isDictionary() || structure->transitionKind() != TransitionKind::PropertyAddition || structure->transitionPropertyName() != name)
+        return false;
+    offset = structure->transitionOffset();
+    if (!isInlineOffset(offset) || previous->isDictionary() || previous->inlineCapacity() != structure->inlineCapacity() || previous->typeInfoBlob() != structure->typeInfoBlob())
+        return false;
+    structure->didTransitionFromThisStructureWithoutFiringWatchpoint();
+    structure->fireStructureTransitionWatchpoint(nullptr);
+    extra->setStructure(vm, previous);
+    extra->locationForOffset(offset)->clear();
+    return true;
+}
+
+static bool hasFieldOutsideSlot(VM& vm, const Object& object)
+{
+    return std::ranges::any_of(object.layout().fields(), [&](const FieldData& field) {
+        return field.canLeaveSlot() && !object.isInSlot(field) && livesInExtraProperties(vm, object, field);
+    });
+}
+
+void Object::didMoveEveryFieldBackToSlot()
+{
+    at<uint32_t>(offsetOfOrderWord) &= ~orderWordHasFieldOutsideSlot;
+    tryFinishBirth();
 }
 
 bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
@@ -142,60 +218,203 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
     JSObject* extra = extraProperties();
     if (!extra)
         return false;
-    UniquedStringImpl* name = propertyNameOf(vm, *this, field);
-    unsigned attributes;
-    JSValue value = extra->getDirect(vm, name, attributes);
-    if (!value)
+    LeavingProperty property;
+    property.valueOrAccessor = extra->getDirect(vm, propertyNameOf(vm, *this, field), property.attributes);
+    return property.valueOrAccessor && tryMoveFieldBackToSlot(vm, field, property, HowFieldComesBack::AsItIs);
+}
+
+bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field, LeavingProperty property, HowFieldComesBack how)
+{
+    if (field.takesAccessorsOfLibraryAlone())
         return false;
+    JSObject* extra = extraProperties();
+    auto [value, attributes] = property;
+    UniquedStringImpl* name = propertyNameOf(vm, *this, field);
     if ((field.isPrivate() ? 0 : attributes) != attributesOf(field))
         return false;
     if (!tryStore(vm, field, value))
         return false;
     forgetPlacesOfPositionedKeys(state());
-    {
+    Structure* structureBefore = WTF::opaque(structure());
+    Structure* extraStructureBefore = WTF::opaque(extra->structure());
+    FieldReturn back { .markedCopyOfField = field, .field = &field, .structureBefore = structureBefore->id(), .extraPropertiesBefore = extraStructureBefore->id(), .orderWord = orderWord(), .name = field.name };
+    bool isUndone = tryUndoAdditionOfLastProperty(vm, extra, name, back.offset);
+    if (!isUndone) {
         VM::DeletePropertyModeScope ignoreConfigurable(vm, VM::DeletePropertyMode::IgnoreConfigurable);
         DeletePropertySlot slot;
         JSObject::deleteProperty(extra, structure()->realm(), name, slot);
     }
     didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
+    auto noteWhatIsLeftOutside = makeScopeExit([&] {
+        if (back.leavesNoFieldOutsideSlot)
+            didMoveEveryFieldBackToSlot();
+    });
+    back.leavesNoFieldOutsideSlot = !hasFieldOutsideSlot(vm, *this);
+    // What is remembered is repeated for plain stores, which an accessor outside of the slot would have taken.
+    if (!isUndone || how == HowFieldComesBack::Redefined)
+        return true;
+    if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
+        return true;
+    if (!compiledStructure().extraPropertiesSlot() || orderOf(orderWord()) >= layout().numberOfOrders)
+        return true;
+    back.clearsMark = back.leavesNoFieldOutsideSlot && !layout().marksOtherPrototypes && !(layout().marksFrozenObjects && isFrozen()) && !isOrderStoredOutOfLine(orderWord()) && !hasAccessorAmongExtraProperties() && std::ranges::all_of(layout().fieldsThroughLastAllocated(), [&](const FieldData& other) {
+        if (&other == &field)
+            return !other.holdsRawValueFromBirth || !(other.flags & fieldMayExistWithoutStorage);
+        return !other.holdsRawValueFromBirth && (!other.isFilledAtBirth || (!other.isPrivate() && !other.isBrand() && isInKeyOrder(state(), other)));
+    });
+    back.markedCopyOfField.flags |= fieldRecordIsCopyInFieldReturn;
+    back.offsetOfExtraPropertiesWord = compiledStructure().extraPropertiesSlot()->offset;
+    back.structureAfter = structureID();
+    back.extraPropertiesAfter = extra->structureID();
+    state().propertyCaches->remember(back);
+    ensureStillAliveHere(structureBefore);
+    ensureStillAliveHere(extraStructureBefore);
     return true;
+}
+
+bool Object::tryRepeat(VM& vm, const FieldReturn& back, JSValue value)
+{
+    if (structureID() != back.structureBefore || orderWord() != back.orderWord)
+        return false;
+    JSObject* extra = extraPropertiesIfCreated(*this);
+    if (!extra || extra->structureID() != back.extraPropertiesBefore)
+        return false;
+    auto* structureAfter = WTF::opaque(uncheckedDowncast<CompiledStructure>(back.structureAfter.decode()));
+    Structure* extraStructureAfter = WTF::opaque(back.extraPropertiesAfter.decode());
+    PropertyOffset offset = back.offset;
+    if (!tryStore(vm, *back.field, value))
+        return false;
+    forgetPlacesOfPositionedKeys(state());
+    extra->setStructure(vm, extraStructureAfter);
+    extra->locationForOffset(offset)->clear();
+    bool leavesNoFieldOutsideSlot = back.leavesNoFieldOutsideSlot;
+    setVariantOfStructure(vm, structureAfter);
+    if (leavesNoFieldOutsideSlot)
+        didMoveEveryFieldBackToSlot();
+    ensureStillAliveHere(structureAfter);
+    ensureStillAliveHere(extraStructureAfter);
+    return true;
+}
+
+bool Object::mayBearMark() const
+{
+    return std::ranges::any_of(layout().fieldsThroughLastAllocated() | std::views::reverse, [](const FieldData& field) {
+        return field.isFilledAtBirth || field.holdsRawValueFromBirth;
+    });
 }
 
 bool Object::hasEveryFieldOfBirth() const
 {
-    State& state = this->state();
-    // Fields are mostly filled in the order of the layout, so an unfinished object is told soonest by its last fields.
-    return std::ranges::all_of(layout().fields() | std::views::reverse, [&](const FieldData& field) {
+    static_assert(!traitsOf(SlotRepresentation::JSValue).absentBits && !traitsOf(SlotRepresentation::Cell32).absentBits && !traitsOf(SlotRepresentation::OptionalCell32).absentBits);
+    auto holdsWordInCell = [&](const FieldData& field) ALWAYS_INLINE_LAMBDA {
+        if (field.isOutOfLine())
+            return false;
+        switch (field.slot.representation()) {
+        case SlotRepresentation::JSValue:
+            return !!at<EncodedJSValue>(field.slot.offset);
+        case SlotRepresentation::Cell32:
+        case SlotRepresentation::OptionalCell32:
+            return !!at<uint32_t>(field.slot.offset);
+        default:
+            return false;
+        }
+    };
+    return std::ranges::all_of(layout().fieldsThroughLastAllocated() | std::views::reverse, [&](const FieldData& field) {
+        if (!field.holdsRawValueFromBirth && holdsWordInCell(field)) [[likely]]
+            return true;
         if (field.holdsRawValueFromBirth) {
             const void* slot = slotOf(field);
             return slot && !slotHoldsMarker(field.slot.representation(), slot);
         }
         if (!field.isFilledAtBirth || isInSlot(field))
             return true;
-        return field.flags & fieldMayExistWithoutStorage && isInKeyOrder(state, field) && !livesInExtraProperties(vm(), *this, field);
+        return field.flags & fieldMayExistWithoutStorage && isInKeyOrder(state(), field) && !livesInExtraProperties(vm(), *this, field);
     });
+}
+
+bool Object::lacksFieldOfBirth() const
+{
+    return std::ranges::any_of(layout().fieldsThroughLastAllocated(), [&](const FieldData& field) {
+        return field.isFilledAtBirth && !field.holdsRawValueFromBirth && !isInSlot(field) && !isInKeyOrder(state(), field);
+    });
+}
+
+bool Object::hasAccessorAmongExtraProperties() const
+{
+    JSObject* extra = extraPropertiesIfCreated(*this);
+    return extra && extra->structure()->hasAnyKindOfGetterSetterProperties();
+}
+
+static ALWAYS_INLINE bool holdsRawValue(const Object& object, const FieldData& field)
+{
+    const void* slot = object.slotOf(field);
+    if (!slot)
+        return false;
+    switch (field.slot.representation()) {
+    case SlotRepresentation::OptionalBoolean:
+        return !slotHoldsMarker(SlotRepresentation::OptionalBoolean, slot);
+    case SlotRepresentation::OptionalInt32:
+        return !slotHoldsMarker(SlotRepresentation::OptionalInt32, slot);
+    case SlotRepresentation::JSValue:
+        return !slotHoldsMarker(SlotRepresentation::JSValue, slot);
+    default:
+        return !slotHoldsMarker(field.slot.representation(), slot);
+    }
 }
 
 void Object::tryFinishBirth()
 {
-    if (perCellBit() && !(orderWord() & orderWordHasFieldOutsideSlot) && hasEveryFieldOfBirth())
-        setPerCellBit(false);
+    if (!bearsMark())
+        return;
+    KeyOrderTable& keyOrders = state().objects->keyOrders;
+    const uint32_t word = orderWord();
+    if (const KeyOrderTable::OrderOfFinishedBirth* order = keyOrders.findOrderOfFinishedBirth(layout(), word)) {
+        bool holdsEveryRawValue = std::ranges::all_of(order->fieldsWithRawValues, [&](const FieldData* field) {
+            return holdsRawValue(*this, *field);
+        });
+        if (holdsEveryRawValue && !hasAccessorAmongExtraProperties())
+            setBearsMark(false);
+        return;
+    }
+    UnfinishedBirth& remembered = state().objects->caches->unfinishedBirthAt(structureID(), word);
+    if (remembered.structureID == structureID().bits() && remembered.orderWord == word)
+        return;
+    if (layout().marksFrozenObjects && isFrozen())
+        return;
+    if (word & orderWordHasFieldOutsideSlot || hasAccessorAmongExtraProperties())
+        return;
+    if (!hasEveryFieldOfBirth()) {
+        if (!hasOutOfLineKeyOrder() && lacksFieldOfBirth())
+            remembered = { structureID().bits(), word };
+        return;
+    }
+    setBearsMark(false);
+    if (word & ~(orderAndCountMask | orderWordHasExtraProperties) || isOrderStoredOutOfLine(word))
+        return;
+    Vector<const FieldData*, 16> fieldsWithRawValues;
+    for (const FieldData& field : layout().fieldsThroughLastAllocated()) {
+        if (field.holdsRawValueFromBirth)
+            fieldsWithRawValues.append(&field);
+        else if (field.isFilledAtBirth && (field.isPrivate() || field.isBrand() || !isInKeyOrder(state(), field)))
+            return;
+    }
+    keyOrders.rememberOrderOfFinishedBirth(layout(), word, FixedVector<const FieldData*>(fieldsWithRawValues));
 }
 
 void Object::deleteField(VM& vm, const FieldData& field)
 {
-    willLeaveStateOfBirth(vm, *this, field, ObjectMutation::DeleteField);
-    validateMutation(vm, *this, field, ObjectMutation::DeleteField);
+    if (!admitsMutation(vm, *this, field, ObjectMutation::DeleteField))
+        return;
     RELEASE_ASSERT(field.canLeaveSlot());
     UniquedStringImpl* name = propertyNameOf(vm, *this, field);
     State& state = this->state();
     clear(field);
     if (field.isFilledAtBirth)
-        setPerCellBit(true);
+        setBearsMark(true);
     removeFieldFromKeyOrder(vm, state, *this, field);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Remove, name);
-    count(instance(), RuntimeCounterID::FieldsLeftSlotByDelete);
+    countFieldThatLeftSlot(vm, layout().index, indexOf(field), RuntimeCounterID::FieldsEvictedByDelete);
 }
 
 static Object::LeavingProperty createPropertyFromDescriptor(JSGlobalObject* globalObject, const PropertyDescriptor& descriptor)
@@ -208,7 +427,6 @@ static Object::LeavingProperty createPropertyFromDescriptor(JSGlobalObject* glob
     return { GetterSetter::create(globalObject->vm(), globalObject, getter, setter), (attributes & ~PropertyAttribute::ReadOnly) | PropertyAttribute::Accessor };
 }
 
-// The property after a valid redefinition, as putDescriptor() in JSObject.cpp stores it.
 static Object::LeavingProperty redefinedProperty(JSGlobalObject* globalObject, const PropertyDescriptor& current, const PropertyDescriptor& descriptor)
 {
     unsigned attributes = descriptor.attributesOverridingCurrent(current);
@@ -221,13 +439,42 @@ static Object::LeavingProperty redefinedProperty(JSGlobalObject* globalObject, c
     return { GetterSetter::create(globalObject->vm(), globalObject, getter, setter), (attributes & ~PropertyAttribute::ReadOnly) | PropertyAttribute::Accessor };
 }
 
-// The slot holds the property only if its attributes match the ones the layout gives the field.
 static void createField(VM& vm, Object& object, const FieldData& field, Object::LeavingProperty created)
 {
     bool fitsSlot = created.attributes == object.attributesOf(field);
     if (fitsSlot && tryCreateField(vm, object.state(), object, field, created.valueOrAccessor))
         return;
     object.moveFieldToExtraProperties(vm, field, created, fitsSlot ? SlotExitReason::StoreOfOtherType : SlotExitReason::Redefinition);
+}
+
+static std::optional<bool> tryHandValueToSetterOfExtraProperty(JSGlobalObject* globalObject, Object* object, PropertyName name, const PropertyDescriptor& descriptor)
+{
+    JSObject* extra = object->extraProperties();
+    if (!extra || !descriptor.value() || !extra->structure()->hasAnyKindOfGetterSetterProperties())
+        return std::nullopt;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    unsigned attributes = 0;
+    JSValue held = extra->getDirect(vm, name, attributes);
+    if (!held || !(attributes & PropertyAttribute::CustomValue) || attributes & PropertyAttribute::ReadOnly)
+        return std::nullopt;
+    auto* custom = uncheckedDowncast<CustomGetterSetter>(held);
+    PutValueFunc setter = custom->setter();
+    bool changesAttribute = (descriptor.writablePresent() && !descriptor.writable())
+        || (descriptor.enumerablePresent() && descriptor.enumerable() == !!(attributes & PropertyAttribute::DontEnum))
+        || (descriptor.configurablePresent() && descriptor.configurable() == !!(attributes & PropertyAttribute::DontDelete));
+    if (!setter || changesAttribute)
+        return std::nullopt;
+    JSGlobalObject* realm = object->structure()->realm();
+    if (GetValueFunc getter = custom->getter()) {
+        JSValue current = JSValue::decode(getter(realm, JSValue::encode(object), name));
+        RETURN_IF_EXCEPTION(scope, false);
+        bool isSame = sameValue(globalObject, current, descriptor.value());
+        RETURN_IF_EXCEPTION(scope, false);
+        if (isSame)
+            return true;
+    }
+    RELEASE_AND_RETURN(scope, setter(realm, JSValue::encode(object), JSValue::encode(descriptor.value()), name));
 }
 
 static bool defineExtraProperty(Object* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
@@ -237,7 +484,9 @@ static bool defineExtraProperty(Object* object, JSGlobalObject* globalObject, Pr
     JSObject* extra = object->extraProperties();
     if (!parseIndex(name) && !object->isNotExtensible() && (!extra || !isValidOffset(extra->structure()->get(vm, name)))) {
         Object::LeavingProperty created = createPropertyFromDescriptor(globalObject, descriptor);
-        if (object->tryDefineAbsentProperty(vm, nullptr, name, created.valueOrAccessor, created.attributes))
+        bool isDefined = object->tryDefineAbsentProperty(vm, nullptr, name, created.valueOrAccessor, created.attributes);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (isDefined)
             return true;
         extra = object->extraProperties();
     }
@@ -245,20 +494,27 @@ static bool defineExtraProperty(Object* object, JSGlobalObject* globalObject, Pr
     RETURN_IF_EXCEPTION(scope, false);
     if (!exists && object->isNotExtensible())
         return typeError(globalObject, scope, shouldThrow, NonExtensibleObjectPropertyDefineError);
-    if (parseIndex(name) && !object->isFrozen() && (descriptor.isAccessorDescriptor() || !(descriptor.writablePresent() ? descriptor.writable() : exists)))
-        validateMutation(vm, *object, ObjectMutation::RedefineProperty);
+    if (exists) {
+        std::optional<bool> handedToSetter = tryHandValueToSetterOfExtraProperty(globalObject, object, name, descriptor);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (handedToSetter)
+            return *handedToSetter;
+    }
+    if (parseIndex(name) && !object->isFrozen() && (descriptor.isAccessorDescriptor() || !(descriptor.writablePresent() ? descriptor.writable() : exists)) && !admitsMutation(vm, *object, ObjectMutation::RedefineProperty))
+        RELEASE_AND_RETURN(scope, false);
     if (!exists) {
+        if (!object->mayAddExtraProperty(vm, name))
+            RELEASE_AND_RETURN(scope, false);
         extra = object->ensureExtraProperties(vm);
         RELEASE_ASSERT(extra);
-        object->willAddExtraProperty(vm, name);
     }
     bool interceptedIndexedAccesses = interceptsIndexedAccesses(*object);
-    scope.release();
-    bool isDefined = extra->methodTable()->defineOwnProperty(extra, globalObject, name, descriptor, shouldThrow);
-    object->didChangeExtraProperties(vm);
-    didChangeOwnProperties(vm, *object, exists ? VM::StructureChainIntegrityEvent::Change : VM::StructureChainIntegrityEvent::Add, name.uid());
-    didChangeIndexedProperties(vm, *object, interceptedIndexedAccesses);
-    return isDefined;
+    auto tells = makeScopeExit([&] {
+        object->didChangeExtraProperties(vm);
+        didChangeOwnProperties(vm, *object, exists ? VM::StructureChainIntegrityEvent::Change : VM::StructureChainIntegrityEvent::Add, name.uid());
+        didChangeIndexedProperties(vm, *object, interceptedIndexedAccesses);
+    });
+    RELEASE_AND_RETURN(scope, extra->methodTable()->defineOwnProperty(extra, globalObject, name, descriptor, shouldThrow));
 }
 
 static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, const FieldData& field, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
@@ -267,19 +523,24 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
     auto scope = DECLARE_THROW_SCOPE(vm);
     FieldProperty current = findFieldProperty(vm, *object, field);
     if (current && !current.isInSlot) {
-        JSObject* extra = object->extraProperties();
-        bool isDefined = extra->methodTable()->defineOwnProperty(extra, globalObject, name, descriptor, shouldThrow);
+        std::optional<bool> handedToSetter = tryHandValueToSetterOfExtraProperty(globalObject, object, name, descriptor);
         RETURN_IF_EXCEPTION(scope, false);
-        object->tryMoveFieldBackToSlot(vm, field);
-        object->didChangeExtraProperties(vm);
-        didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Change, name.uid());
-        return isDefined;
+        if (handedToSetter)
+            return *handedToSetter;
+        JSObject* extra = object->extraProperties();
+        auto tells = makeScopeExit([&] {
+            object->tryMoveFieldBackToSlot(vm, field);
+            object->didChangeExtraProperties(vm);
+            didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Change, name.uid());
+        });
+        RELEASE_AND_RETURN(scope, extra->methodTable()->defineOwnProperty(extra, globalObject, name, descriptor, shouldThrow));
     }
 
     if (!current) {
         if (object->isNotExtensible())
             return typeError(globalObject, scope, shouldThrow, NonExtensibleObjectPropertyDefineError);
         createField(vm, *object, field, createPropertyFromDescriptor(globalObject, descriptor));
+        RETURN_IF_EXCEPTION(scope, false);
         return true;
     }
 
@@ -295,7 +556,14 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
         auto* held = uncheckedDowncast<GetterSetter>(current.valueOrAccessor);
         JSObject* getter = descriptor.getterPresent() ? descriptor.getterObject() : held->isGetterNull() ? nullptr : held->getter();
         JSObject* setter = descriptor.setterPresent() ? descriptor.setterObject() : held->isSetterNull() ? nullptr : held->setter();
-        if (object->tryStore(vm, field, GetterSetter::create(vm, globalObject, getter, setter))) {
+        bool replacesProvenHalf = (field.getterIsProven && !held->isGetterNull() && getter != held->getter()) || (field.setterIsProven && !held->isSetterNull() && setter != held->setter());
+        if (replacesProvenHalf && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
+            if (refusesMutation(vm, *object, ObjectMutation::RedefineProperty))
+                RELEASE_AND_RETURN(scope, false);
+            crashOnImpossibleMutation(vm, *object, field, ObjectMutation::RedefineProperty);
+        }
+        bool keepsBothHalves = !field.takesAccessorsOfLibraryAlone() || (getter == (held->isGetterNull() ? nullptr : held->getter()) && setter == (held->isSetterNull() ? nullptr : held->setter()));
+        if (keepsBothHalves && object->tryStore(vm, field, GetterSetter::create(vm, globalObject, getter, setter))) {
             didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Change, name.uid());
             return true;
         }
@@ -307,23 +575,30 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
         if (keepsValue || object->tryStore(vm, field, descriptor.value()))
             return true;
         object->moveFieldToExtraProperties(vm, field, { descriptor.value(), attributes }, SlotExitReason::StoreOfOtherType);
+        RETURN_IF_EXCEPTION(scope, false);
         return true;
     }
 
     object->moveFieldToExtraProperties(vm, field, redefinedProperty(globalObject, currentDescriptor, descriptor), SlotExitReason::Redefinition);
+    RETURN_IF_EXCEPTION(scope, false);
     return true;
 }
 
 bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
     Object* object = uncheckedDowncast<Object>(cell);
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    if (object->tryDefineAsOnTheLastObject(globalObject->vm(), name, descriptor))
+        return true;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
     const FieldData* field = object->fieldNamed(object->state(), name);
     ASSERT(!field || !field->isPrivate());
-    if (field && name.isSymbol()) [[unlikely]] {
+    if (name.isSymbol()) [[unlikely]] {
         prepareForLookup(globalObject, object, name.uid());
         RETURN_IF_EXCEPTION(scope, false);
     }
+    if (descriptor.isAccessorDescriptor() && object->tryRepeatAccessorDefinition(vm, globalObject, field, name, descriptor))
+        return true;
     if (field)
         RELEASE_AND_RETURN(scope, defineFieldProperty(object, globalObject, *field, name, descriptor, shouldThrow));
     RELEASE_AND_RETURN(scope, defineExtraProperty(object, globalObject, name, descriptor, shouldThrow));
@@ -351,7 +626,7 @@ static bool putFieldDirect(VM& vm, Object& object, const FieldData& field, Prope
     FieldProperty current = findFieldProperty(vm, object, field);
     if (current && currentAttributes == CurrentAttributes::AreKept)
         property.attributes = current.attributes;
-    bool fitsSlot = property.attributes == object.attributesOf(field);
+    bool fitsSlot = (field.isPrivate() ? 0 : property.attributes) == object.attributesOf(field);
     if (current && !current.isInSlot) {
         putProperty(vm, object.extraProperties(), name, property);
         object.tryMoveFieldBackToSlot(vm, field);
@@ -404,7 +679,7 @@ bool Object::tryDefineAbsentGetterInSlot(VM& vm, JSGlobalObject* globalObject, c
     RuntimeLayoutTable& layouts = state.objects->layouts;
     if (!field.isAccessor() || isNotExtensible() || attributes != attributesOf(field))
         return false;
-    if (isInSlot(field) || livesInExtraProperties(vm, *this, field) || !layouts.objectHasType(layouts.typeOf(field), getter))
+    if (isInSlot(field) || livesInExtraProperties(vm, *this, field) || !layouts.objectHasType(layouts.typeOf(field), getter) || !RuntimeLayoutTable::slotTakesHalf(field, getter))
         return false;
     if (!store(vm, field, GetterSetter::create(vm, globalObject, getter, nullptr)))
         return false;
@@ -422,121 +697,61 @@ static UniquedStringImpl* atomOf(JSValue key)
     return text && text->isAtom() ? static_cast<UniquedStringImpl*>(text) : nullptr;
 }
 
-static AccessorDefinitionPlan& accessorDefinitionPlanFor(State& state, const Object& object, JSValue firstKey, JSValue firstFunction, size_t count)
-{
-    uintptr_t hash = object.structureID().bits() * 0x9e3779b1u ^ (std::bit_cast<uintptr_t>(firstKey.asCell()) >> 4) ^ count ^ functionOf(firstFunction.asCell()).value_or(FunctionID()).index() * 0x85ebca6bu;
-    return state.objects->caches->accessorDefinitionPlans[hash % ObjectModelCaches::numberOfAccessorDefinitionPlans];
-}
-
-static bool applies(const AccessorDefinitionPlan& plan, const Object& object, std::span<const EncodedJSValue> keysAndFunctions, uint32_t getters, uint32_t enumerable)
-{
-    if (plan.layout != &object.layout() || plan.structureBits != object.structureID().bits() || plan.orderWordBefore != object.orderWord() || plan.getters != getters || plan.enumerable != enumerable || plan.definitions.size() * 2 != keysAndFunctions.size())
-        return false;
-    std::span definitions = plan.definitions.span();
-    std::span slots = plan.slots.span();
-    bool definesGettersOfEmptySlots = plan.definesGettersOfEmptySlots;
-    for (size_t index = 0; index < definitions.size(); ++index) {
-        const AccessorDefinitionPlan::Definition& definition = definitions[index];
-        if (atomOf(JSValue::decode(keysAndFunctions[index * 2])) != definition.name || functionOf(JSValue::decode(keysAndFunctions[index * 2 + 1]).asCell()) != definition.function)
-            return false;
-        if (definesGettersOfEmptySlots && !slotHoldsAbsent(slots[index].field->slot.representation(), object.slotOf(*slots[index].field)))
-            return false;
-    }
-    if (definesGettersOfEmptySlots)
-        return true;
-    for (const AccessorDefinitionPlan::FilledSlot& slot : slots) {
-        if (slotHoldsAbsent(slot.field->slot.representation(), object.slotOf(*slot.field)) == slot.isFilledBefore)
-            return false;
-    }
-    return true;
-}
-
-bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, std::span<const EncodedJSValue> keysAndFunctions, uint32_t getters, uint32_t enumerable)
+bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, std::span<const NamedAccessor> accessors, uint32_t getters, uint32_t enumerable)
 {
     State& state = this->state();
-    size_t count = keysAndFunctions.size() / 2;
-    if (!count || count >= AccessorDefinitionPlan::noDefinition || !JSValue::decode(keysAndFunctions[0]).isCell())
+    constexpr size_t widthOfMasks = 8 * sizeof(getters);
+    static_assert(sizeof(getters) == sizeof(enumerable) && widthOfMasks < AccessorDefinitionPlan::noDefinition);
+    size_t count = accessors.size();
+    if (!count || count > widthOfMasks)
         return false;
-    AccessorDefinitionPlan& plan = accessorDefinitionPlanFor(state, *this, JSValue::decode(keysAndFunctions[0]), JSValue::decode(keysAndFunctions[1]), count);
-    bool isPlanned = applies(plan, *this, keysAndFunctions, getters, enumerable);
-    if (!isPlanned) {
-        // Nothing is written before every function is known to find its slot, so a literal that the plan does not serve is left to the general way whole.
-        if (hasFlagsInOrderWord() || hasOutOfLineKeyOrder() || structure()->mayBePrototype())
+    if (hasFlagsInOrderWord() || hasOutOfLineKeyOrder() || structure()->mayBePrototype())
+        return false;
+    RuntimeLayoutTable& layouts = state.objects->layouts;
+    AccessorDefinitionPlan made;
+    for (size_t index = 0; index < count; ++index) {
+        auto [name, function] = accessors[index];
+        const FieldData* field = name ? layouts.field(vm, layout(), name) : nullptr;
+        unsigned attributes = PropertyAttribute::Accessor | (enumerable >> index & 1 ? PropertyAttribute::None : PropertyAttribute::DontEnum);
+        if (!field || !field->isAccessor() || field->isOutOfLine() || field->isFilledAtBirth || attributes != attributesOf(*field))
             return false;
-        RuntimeLayoutTable& layouts = state.objects->layouts;
-        AccessorDefinitionPlan made { &layout(), structureID().bits(), orderWord(), 0, getters, enumerable, { }, { } };
-        for (size_t index = 0; index < count; ++index) {
-            UniquedStringImpl* name = atomOf(JSValue::decode(keysAndFunctions[index * 2]));
-            JSCell* function = JSValue::decode(keysAndFunctions[index * 2 + 1]).asCell();
-            const FieldData* field = name ? layouts.field(vm, layout(), name) : nullptr;
-            unsigned attributes = PropertyAttribute::Accessor | (enumerable >> index & 1 ? PropertyAttribute::None : PropertyAttribute::DontEnum);
-            if (!field || !field->isAccessor() || field->isOutOfLine() || field->isFilledAtBirth || attributes != attributesOf(*field))
-                return false;
-            bool isGetter = getters >> index & 1;
-            std::optional<FunctionID> id = functionOf(function);
-            if (!id || (isGetter && !layouts.objectHasType(layouts.typeOf(*field), function)))
-                return false;
-            made.definitions.append({ name, *id });
-            size_t place = made.slots.findIf([&](const AccessorDefinitionPlan::FilledSlot& slot) {
-                return slot.field == field;
-            });
-            if (place == notFound) {
-                place = made.slots.size();
-                made.slots.append({ field, AccessorDefinitionPlan::noDefinition, AccessorDefinitionPlan::noDefinition, isInSlot(*field) });
-            }
-            (isGetter ? made.slots[place].getter : made.slots[place].setter) = static_cast<uint8_t>(index);
-        }
-        // Compiled code calls the getter that it finds in a filled slot as one of those that the type of the field lists.
-        for (const AccessorDefinitionPlan::FilledSlot& slot : made.slots) {
-            if (!slot.isFilledBefore && slot.getter == AccessorDefinitionPlan::noDefinition && !layouts.objectHasType(layouts.typeOf(*slot.field), globalObject->nullGetterFunction()))
-                return false;
-        }
-        made.definesGettersOfEmptySlots = made.slots.size() == count && std::ranges::all_of(made.slots, [](const AccessorDefinitionPlan::FilledSlot& slot) {
-            return !slot.isFilledBefore && slot.setter == AccessorDefinitionPlan::noDefinition;
+        bool isGetter = getters >> index & 1;
+        std::optional<FunctionID> id = functionOf(function);
+        if (!id || (isGetter && !layouts.objectHasType(layouts.typeOf(*field), function)) || !RuntimeLayoutTable::slotTakesHalf(*field, function))
+            return false;
+        size_t place = made.slots.findIf([&](const AccessorDefinitionPlan::FilledSlot& slot) {
+            return slot.field == field;
         });
-        plan = WTF::move(made);
+        if (place == notFound) {
+            place = made.slots.size();
+            made.slots.append({ field, AccessorDefinitionPlan::noDefinition, AccessorDefinitionPlan::noDefinition, isInSlot(*field) });
+        }
+        (isGetter ? made.slots[place].getter : made.slots[place].setter) = static_cast<uint8_t>(index);
     }
-    ProgramStrings& strings = *state.strings;
-    bool definesGettersOfEmptySlots = plan.definesGettersOfEmptySlots;
-    const EncodedJSValue* nextGetter = keysAndFunctions.data() + 1;
-    for (const AccessorDefinitionPlan::FilledSlot& slot : plan.slots.span()) {
+    for (const AccessorDefinitionPlan::FilledSlot& slot : made.slots) {
+        if (!slot.isFilledBefore && slot.getter == AccessorDefinitionPlan::noDefinition && !slot.field->getterIsProven && !layouts.objectHasType(layouts.typeOf(*slot.field), globalObject->nullGetterFunction()))
+            return false;
+    }
+    for (const AccessorDefinitionPlan::FilledSlot& slot : made.slots.span()) {
         JSObject* getter = nullptr;
         JSObject* setter = nullptr;
-        if (definesGettersOfEmptySlots) [[likely]] {
-            getter = asObject(JSValue::decode(*nextGetter));
-            nextGetter += 2;
-        } else {
-            if (slot.isFilledBefore) {
-                auto* held = uncheckedDowncast<GetterSetter>(read(*slot.field).asCell());
-                getter = held->isGetterNull() ? nullptr : held->getter();
-                setter = held->isSetterNull() ? nullptr : held->setter();
-            }
-            if (slot.getter != AccessorDefinitionPlan::noDefinition)
-                getter = asObject(JSValue::decode(keysAndFunctions[slot.getter * 2 + 1]));
-            if (slot.setter != AccessorDefinitionPlan::noDefinition)
-                setter = asObject(JSValue::decode(keysAndFunctions[slot.setter * 2 + 1]));
+        if (slot.isFilledBefore) {
+            auto* held = uncheckedDowncast<GetterSetter>(read(*slot.field).asCell());
+            getter = held->isGetterNull() ? nullptr : held->getter();
+            setter = held->isSetterNull() ? nullptr : held->setter();
         }
+        if (slot.getter != AccessorDefinitionPlan::noDefinition)
+            getter = accessors[slot.getter].function;
+        if (slot.setter != AccessorDefinitionPlan::noDefinition)
+            setter = accessors[slot.setter].function;
         auto* accessor = GetterSetter::create(vm, globalObject, getter, setter);
-        bool isWritten = tryWriteSlot(strings, slot.field->slot.representation(), slotOf(*slot.field), accessor);
+        bool isWritten = tryWriteSlot(state.instance, slot.field->slot.representation(), slotOf(*slot.field), accessor);
         RELEASE_ASSERT(isWritten);
         vm.writeBarrier(this, accessor);
-        if (!isPlanned && !slot.isFilledBefore)
+        if (!slot.isFilledBefore)
             didCreateField(state, *slot.field, true);
     }
-    if (isPlanned) {
-        at<uint32_t>(offsetOfOrderWord) = plan.orderWordAfter;
-        return true;
-    }
-    if (!hasFlagsInOrderWord() && !hasOutOfLineKeyOrder() && structureID().bits() == plan.structureBits)
-        plan.orderWordAfter = orderWord();
-    else
-        plan = { };
     return true;
-}
-
-bool Object::tryDefineAbsentExtraProperty(VM& vm, PropertyName name, JSValue valueOrAccessor, unsigned attributes)
-{
-    return !fieldNamed(state(), name) && tryDefineAbsentProperty(vm, nullptr, name, valueOrAccessor, attributes);
 }
 
 bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyName name, JSValue valueOrAccessor, unsigned attributes)
@@ -545,9 +760,16 @@ bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyNam
     if (isNotExtensible())
         return false;
     if (field) {
-        if (field->isPrivate() || findFieldProperty(vm, *this, *field))
+        bool mayBeThereWithEmptySlot = orderWord() & orderWordHasFieldOutsideSlot || field->flags & fieldMayExistWithoutStorage || hasPendingStars(*this);
+        if (field->isPrivate() || (mayBeThereWithEmptySlot ? !!findFieldProperty(vm, *this, *field) : isInSlot(*field)))
             return false;
+        StructureID structureBefore = structureID();
+        uint32_t orderWordBefore = orderWord();
         createField(vm, *this, *field, { valueOrAccessor, attributes });
+        bool isAlwaysInKeyOrder = !field->isAccessor() && !field->isFilledAtBirth && !field->holdsRawValueFromBirth && !(field->flags & fieldMayExistWithoutStorage);
+        bool holdsFieldsAlone = !((orderWordBefore | orderWord()) & ~orderAndCountMask) && !hasOutOfLineKeyOrder() && !hasPendingStars(*this);
+        if (isAlwaysInKeyOrder && holdsFieldsAlone && structureID() == structureBefore && !structure()->mayBePrototype() && !name.isSymbol() && isInSlot(*field))
+            state().propertyCaches->remember(DefinedField { name.uid(), field, structureBefore, orderWordBefore, orderWord(), attributes });
         return true;
     }
     if (parseIndex(name) || name.isPrivateName())
@@ -558,23 +780,147 @@ bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyNam
     return tryAddAbsentExtraProperty(vm, name, valueOrAccessor, attributes);
 }
 
-bool Object::tryAddAbsentExtraProperty(VM& vm, PropertyName name, JSValue valueOrAccessor, unsigned attributes)
+bool Object::tryRepeat(VM& vm, const DefinedField& defined, JSValue value)
 {
+    if (structureID() != defined.structure || orderWord() != defined.orderWordBefore || hasPendingStars(*this))
+        return false;
+    ASSERT(!isInSlot(*defined.field));
+    std::optional<AcceptedValue> accepted = state().objects->layouts.accept(*defined.field, value);
+    if (!accepted || !store(vm, *defined.field, *accepted))
+        return false;
+    at<uint32_t>(offsetOfOrderWord) = defined.orderWordAfter;
+    return true;
+}
+
+bool Object::tryRepeat(VM& vm, const AddedExtraProperty& added, JSValue value)
+{
+    if (structureID() != added.structureBefore || orderWord() != added.orderWordBefore || isInFrame())
+        return false;
+    JSObject* extra = extraPropertiesIfCreated(*this);
+    if (added.extraPropertiesBefore ? !extra || extra->structureID() != added.extraPropertiesBefore : hasExtraProperties())
+        return false;
+    if (!admitsMutation(vm, *this, ObjectMutation::AddProperty))
+        return true;
+    // A collection forgets the addition, and then these pointers alone keep the Structures alive.
+    auto* structureAfter = WTF::opaque(uncheckedDowncast<CompiledStructure>(added.structureAfter.decode()));
+    Structure* extraStructureAfter = WTF::opaque(added.extraPropertiesAfter.decode());
+    PropertyOffset offset = added.offset;
+    if (!isInlineOffset(offset) || added.attributes & PropertyAttribute::Accessor) [[unlikely]] {
+        if (added.attributes & PropertyAttribute::Accessor && !perCellBit())
+            setBearsMark(true);
+        countEvent(vm, RuntimeCounterID::SlowPropertyAdditionsReplayed);
+        if (extra)
+            extra->growOutOfLineStorageForTransition(vm, extraStructureAfter);
+    }
+    if (extra) {
+        extra->putDirectOffset(vm, offset, value);
+        extra->setStructure(vm, extraStructureAfter);
+        setVariantOfStructure(vm, structureAfter);
+    } else {
+        extra = constructEmptyObject(vm, extraStructureAfter);
+        extra->putDirectOffset(vm, offset, value);
+        setExtraProperties(vm, extra, structureAfter);
+    }
+    ensureStillAliveHere(structureAfter);
+    ensureStillAliveHere(extraStructureAfter);
+    return true;
+}
+
+bool Object::tryDefineAsOnTheLastObject(VM& vm, PropertyName name, const PropertyDescriptor& descriptor)
+{
+    if (descriptor.isAccessorDescriptor() || isPreparedBeforeLookups(vm, name.uid()))
+        return false;
+    const AddedExtraProperty* added = state().propertyCaches->findAddedExtraProperty(structureID(), name.uid());
+    return added && added->attributes == (descriptor.attributes() & ~PropertyAttribute::Accessor) && tryRepeat(vm, *added, descriptor.value() ? descriptor.value() : jsUndefined());
+}
+
+bool Object::tryRepeatAccessorDefinition(VM& vm, JSGlobalObject* globalObject, const FieldData* field, PropertyName name, const PropertyDescriptor& descriptor)
+{
+    ASSERT(descriptor.isAccessorDescriptor());
+    if (!descriptor.enumerablePresent() || !descriptor.configurablePresent())
+        return false;
+    const unsigned attributes = (descriptor.attributes() & ~PropertyAttribute::ReadOnly) | PropertyAttribute::Accessor;
+    return tryRepeatAccessorDefinition(vm, globalObject, field, name, descriptor.getterPresent() ? descriptor.getterObject() : nullptr, descriptor.setterPresent() ? descriptor.setterObject() : nullptr, attributes);
+}
+
+bool Object::tryRepeatAccessorDefinition(VM& vm, JSGlobalObject* globalObject, const FieldData* field, PropertyName name, JSObject* getter, JSObject* setter, unsigned attributes)
+{
+    if (isPreparedBeforeLookups(vm, name.uid()))
+        return false;
+    if (field && (field->isAccessor() || field->getterIsProven || field->setterIsProven))
+        return false;
+    PropertyCaches& caches = *state().propertyCaches;
+    FieldExit* exit = nullptr;
+    AddedExtraProperty* added = nullptr;
+    auto findsDefinition = [&] {
+        if (field) {
+            exit = caches.findFieldExit(structureID(), field->name);
+            return exit && exit->isDefinition && exit->attributes == attributes;
+        }
+        added = caches.findAddedExtraProperty(structureID(), name.uid());
+        return added && added->attributes == attributes;
+    };
+    if (!findsDefinition())
+        return false;
+    GetterSetter* accessor = exit ? exit->accessorOfDefinition : added->lastAccessor;
+    bool holdsBoth = accessor && accessor->getter() == (getter ? getter : globalObject->nullGetterFunction()) && accessor->setter() == (setter ? setter : globalObject->nullSetterFunction());
+    if (!holdsBoth) {
+        accessor = GetterSetter::create(vm, globalObject, getter, setter);
+        if (!findsDefinition())
+            return false;
+        if (exit)
+            exit->accessorOfDefinition = accessor;
+        else
+            added->lastAccessor = accessor;
+    }
+    if (exit ? !tryRepeat(vm, *exit, accessor) : !tryRepeat(vm, *added, accessor))
+        return false;
+    if (holdsBoth)
+        countEvent(vm, RuntimeCounterID::AccessorsShared);
+    countEvent(vm, RuntimeCounterID::AccessorDefinitionsReplayed);
+    return true;
+}
+
+bool Object::tryAddAbsentExtraProperty(VM& vm, PropertyName name, JSValue valueOrAccessor, unsigned attributes, MemoryOfAddedNames memory)
+{
+    State& state = this->state();
+    const AddedExtraProperty* seen = memory == MemoryOfAddedNames::IsAsked ? state.propertyCaches->findAddedExtraProperty(structureID(), name.uid()) : nullptr;
+    if (seen && seen->attributes == attributes && tryRepeat(vm, *seen, valueOrAccessor))
+        return true;
     if (isNotExtensible())
         return false;
+    bool hadOtherCellInPlaceOfExtraProperties = hasExtraProperties() && !extraPropertiesIfCreated(*this);
     JSObject* extra = extraProperties();
-    willAddExtraProperty(vm, name);
-    // The first property is added before the object gets its extra properties, so the object changes Structure only once.
+    Structure* structureBefore = WTF::opaque(structure());
+    Structure* extraStructureBefore = WTF::opaque(extra ? extra->structure() : nullptr);
+    AddedExtraProperty added { .name = name.uid(), .structureBefore = structureBefore->id(), .extraPropertiesBefore = extraStructureBefore ? extraStructureBefore->id() : StructureID(), .orderWordBefore = orderWord(), .attributes = attributes };
+    if (!mayAddExtraProperty(vm, name))
+        return true;
     bool isFirst = !extra;
     if (isFirst)
         extra = constructEmptyObject(vm, Instance::of(structure()->realm())->realm.emptyExtraPropertiesStructure);
-    if (!extra->tryPutDirectByExistingTransition(vm, name, valueOrAccessor, attributes))
+    bool followsEarlierObject = extra->tryPutDirectByExistingTransition(vm, name, valueOrAccessor, attributes);
+    if (!followsEarlierObject)
         putProperty(vm, extra, name, { valueOrAccessor, attributes });
     if (isFirst)
         adoptExtraProperties(vm, extra);
     else
         didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Add, name.uid());
+
+    if (!followsEarlierObject || attributes & PropertyAttribute::CustomAccessorOrValue || hadOtherCellInPlaceOfExtraProperties || hasOutOfLineKeyOrder() || !compiledStructure().extraPropertiesSlot() || isInFrame())
+        return true;
+    Structure* extraStructure = extra->structure();
+    if (orderWord() != (added.orderWordBefore | orderWordHasExtraProperties) || structure()->mayBePrototype() || extraStructure->isDictionary() || extraStructure->transitionPropertyName() != name.uid())
+        return true;
+    added.offset = extraStructure->transitionOffset();
+    if (!isValidOffset(added.offset) || (isFirst && !isInlineOffset(added.offset)))
+        return true;
+    added.structureAfter = structureID();
+    added.extraPropertiesAfter = extraStructure->id();
+    state.propertyCaches->remember(added);
+    ensureStillAliveHere(structureBefore);
+    ensureStillAliveHere(extraStructureBefore);
     return true;
 }
 
@@ -592,6 +938,22 @@ Object::ExtraPropertyFound Object::findExtraProperty(VM& vm, PropertyName name) 
         return { Kind::Absent, { } };
     bool isFixed = current.attributes & (PropertyAttribute::DontDelete | PropertyAttribute::CustomAccessorOrValue);
     return { isFixed ? Kind::Other : Kind::MayBeRedefinedInEveryWay, current };
+}
+
+Object::LeavingProperty Object::findConfigurableFieldOutsideSlot(VM& vm, const FieldData& field) const
+{
+    if (!(orderWord() & orderWordHasFieldOutsideSlot) || hasPendingStars(*this))
+        return { };
+    FieldProperty current = findFieldProperty(vm, *this, field);
+    if (current.isInSlot || current.attributes & (PropertyAttribute::DontDelete | PropertyAttribute::CustomAccessorOrValue))
+        return { };
+    return { current.valueOrAccessor, current.attributes };
+}
+
+void Object::replaceFieldOutsideSlot(VM& vm, const FieldData& field, PropertyName name, LeavingProperty property)
+{
+    if (!tryMoveFieldBackToSlot(vm, field, property, HowFieldComesBack::Redefined))
+        replaceExtraProperty(vm, name, property);
 }
 
 void Object::replaceExtraProperty(VM& vm, PropertyName name, LeavingProperty property)
@@ -653,15 +1015,31 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         bits |= orderWordIsFrozen;
     if (testIntegrity(vm, integrity))
         return;
-    validateMutation(vm, *this, ObjectMutation::ChangeIntegrity);
+    if (!admitsMutation(vm, *this, ObjectMutation::ChangeIntegrity))
+        return;
     bool interceptedIndexedAccesses = interceptsIndexedAccesses(*this);
     if (JSObject* extra = extraProperties()) {
         setOrdinaryObjectIntegrity(globalObject, extra, integrity);
         didChangeExtraProperties(vm);
     }
     at<uint32_t>(offsetOfOrderWord) |= bits;
+    if (layout().marksFrozenObjects && integrity == Integrity::Frozen)
+        setBearsMark(true);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, nullptr);
     didChangeIndexedProperties(vm, *this, interceptedIndexedAccesses);
+    countEvent(vm, RuntimeCounterID::ObjectsGivenIntegrityLevel);
+}
+
+bool Object::tryFreezeFields(VM& vm)
+{
+    const LayoutData& layout = this->layout();
+    if (orderWord() & (orderWordHasExtraProperties | orderWordIntegrityBits) || mayBePrototype() || layout.hasFieldsWithSymbolKeys || layout.impossibleMutations().contains(ObjectMutation::ChangeIntegrity))
+        return false;
+    at<uint32_t>(offsetOfOrderWord) |= orderWordIntegrityBits;
+    if (layout.marksFrozenObjects)
+        setBearsMark(true);
+    countEvent(vm, RuntimeCounterID::ObjectsGivenIntegrityLevel);
+    return true;
 }
 
 bool Object::testIntegrity(VM& vm, Integrity integrity) const
@@ -675,7 +1053,8 @@ bool Object::testIntegrity(VM& vm, Integrity integrity) const
         const RuntimeLayoutTable& layouts = state().objects->layouts;
         for (const FieldData& field : layout().fields()) {
             bool isListed = layouts.hasStringKey(field) || layouts.hasSymbolKey(field);
-            if (!isListed || !read(field))
+            bool leavesClosureUnmade = field.slot.representation() == SlotRepresentation::DeferredClosure;
+            if (!isListed || !(leavesClosureUnmade ? isInSlot(field) : !!read(field)))
                 continue;
             unsigned attributes = attributesOf(field);
             if (!(attributes & PropertyAttribute::DontDelete))
@@ -685,7 +1064,6 @@ bool Object::testIntegrity(VM& vm, Integrity integrity) const
         }
         return true;
     };
-    // The bits speak for the fields alone: native code may define an extra property on an object that is closed.
     if (!(testsFrozen ? isFrozen() : isSealed()) && !fieldsHaveIntegrity())
         return false;
     JSObject* extra = extraProperties();
@@ -709,14 +1087,16 @@ bool Object::isExtensible(JSObject* cell, JSGlobalObject*)
 
 void Object::setPrototypeKeepingShape(VM& vm, JSValue prototype)
 {
-    validateMutation(vm, *this, ObjectMutation::ChangePrototype);
+    if (!admitsMutation(vm, *this, ObjectMutation::ChangePrototype))
+        return;
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
     bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
-    JSCell::setStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
+    setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Prototype, nullptr);
     if (mayBePrototype() && !chainAlreadyMayInterceptIndexedAccesses && anyObjectInChainMayInterceptIndexedAccesses())
         structure()->realm()->haveABadTime(vm, this);
+    countEvent(vm, RuntimeCounterID::ObjectPrototypesChanged);
 }
 
 void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
@@ -724,7 +1104,17 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
     ASSERT(!mayBePrototype());
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
-    JSCell::setStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
+    StructureTable& structures = state().objects->structures;
+    const CompiledStructure& current = compiledStructure();
+    // An object that was made before its class had a prototype is laid out like one below another prototype.
+    if (current.hasOtherPrototype() && !current.hasExtraProperties() && !current.hasSpareWord() && !current.hasOutOfLineKeyOrder() && !current.hasKeyOrderOfOneObject()) {
+        CompiledStructure* usual = structures.objectStructure(vm, layout().shape);
+        if (!usual->hasOtherPrototype() && usual->storedPrototype() == prototype) {
+            setVariantOfStructure(vm, usual);
+            return;
+        }
+    }
+    setVariantOfStructure(vm, structures.withPrototype(vm, current, prototype));
 }
 
 bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)
@@ -741,6 +1131,7 @@ bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue 
             return typeError(globalObject, scope, shouldThrow, "cyclic __proto__ value"_s);
     }
     object->setPrototypeKeepingShape(vm, prototype);
+    RETURN_IF_EXCEPTION(scope, false);
     return true;
 }
 
@@ -754,15 +1145,38 @@ static void finishSlotOfExtraProperty(Object* object, PropertySlot& slot, bool f
 bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     Object* object = uncheckedDowncast<Object>(cell);
+    if (name.isSymbol() || object->hasExtraProperties()) [[unlikely]]
+        return getOwnPropertySlotSlow(cell, globalObject, name, slot);
+    return getOwnPropertySlotWithoutExtraProperties(cell, globalObject, name, slot);
+}
+
+NEVER_INLINE bool Object::getOwnPropertySlotWithoutExtraProperties(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    Object* object = uncheckedDowncast<Object>(cell);
+    const FieldData* field = object->fieldNamed(object->state(), name);
+    if (!field)
+        return false;
+    if (!field->isPrivate() && !field->isAccessor()) [[likely]] {
+        if (JSValue value = object->readInline(*field)) [[likely]] {
+            slot.setValue(object, object->attributesOf(*field), value);
+            return true;
+        }
+    }
+    return getOwnPropertySlotSlow(cell, globalObject, name, slot);
+}
+
+NEVER_INLINE bool Object::getOwnPropertySlotSlow(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (name.isSymbol() && slot.internalMethodType() != PropertySlot::InternalMethodType::VMInquiry) [[unlikely]] {
+        prepareForLookup(globalObject, object, name.uid());
+        RETURN_IF_EXCEPTION(scope, false);
+    }
     if (const FieldData* field = object->fieldNamed(object->state(), name)) {
         if (field->isPrivate()) [[unlikely]]
             return false;
-        if (name.isSymbol() && slot.internalMethodType() != PropertySlot::InternalMethodType::VMInquiry) [[unlikely]] {
-            prepareForLookup(globalObject, object, name.uid());
-            RETURN_IF_EXCEPTION(scope, false);
-        }
         JSValue value = object->readInline(*field);
         if (!value) [[unlikely]]
             value = object->read(*field);
@@ -773,17 +1187,27 @@ bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, Pr
                 slot.setValue(object, object->attributesOf(*field), value);
             return true;
         }
-    } else
-        object->state().objects->layouts.didReadAbsentField(vm, object->layout(), name.uid());
-    if (object->hasExtraProperties() && slot.internalMethodType() == PropertySlot::InternalMethodType::Get) {
+    }
+    if (object->hasExtraProperties()) {
         if (std::optional<Object*> source = sourceOfPendingBinding(vm, *object, name.uid())) {
             if (!*source)
                 return false;
-            JSValue value = (*source)->get(globalObject, name);
-            RETURN_IF_EXCEPTION(scope, false);
-            slot.setValue(object, 0, value);
-            slot.disableCaching();
-            return true;
+            if (slot.internalMethodType() == PropertySlot::InternalMethodType::Get) {
+                if (!vm.isSafeToRecurse()) [[unlikely]] {
+                    throwStackOverflowError(globalObject, scope);
+                    return false;
+                }
+                JSValue value = (*source)->get(globalObject, name);
+                RETURN_IF_EXCEPTION(scope, false);
+                slot.setValue(object, 0, value);
+                slot.disableCaching();
+                return true;
+            }
+            if (slot.internalMethodType() == PropertySlot::InternalMethodType::HasProperty) {
+                slot.setValue(object, attributesOfStarBinding & ~PropertyAttribute::Accessor, jsUndefined());
+                slot.disableCaching();
+                return true;
+            }
         }
     }
     JSObject* extra = object->extraProperties();
@@ -797,7 +1221,7 @@ bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, Pr
 
 bool Object::getOwnPropertySlotByIndex(JSObject* cell, JSGlobalObject* globalObject, unsigned index, PropertySlot& slot)
 {
-    JSObject* extra = uncheckedDowncast<Object>(cell)->extraProperties();
+    JSObject* extra = extraPropertiesIfCreated(*uncheckedDowncast<Object>(cell));
     if (!extra)
         return false;
     bool found = extra->methodTable()->getOwnPropertySlotByIndex(extra, globalObject, index, slot);
@@ -812,13 +1236,11 @@ void Object::getOwnPropertyNames(JSObject* cell, JSGlobalObject* globalObject, P
     State& state = object->state();
     RuntimeLayoutTable& layouts = state.objects->layouts;
     const LayoutData& layout = object->layout();
-    validateKeyListing(vm, *object);
     std::span<const FieldData> fields = layout.fields();
     JSObject* extra = object->extraProperties();
     ASSERT(!extra || extra->type() == FinalObjectType);
     if (extra)
         extra->getOwnIndexedPropertyNames(globalObject, names, mode);
-    // The keys of one object are unique, so an empty list needs no lookups. add() does not find what addUnchecked() appended after it.
     bool knownUnique = names.canAddKnownUniqueForStructure();
     auto add = [&](UniquedStringImpl* name) ALWAYS_INLINE_LAMBDA {
         if (knownUnique) [[likely]]
@@ -883,7 +1305,6 @@ static bool ordinarySet(JSGlobalObject* globalObject, Object* object, PropertyNa
             if (isIntercepted)
                 return isStored;
         }
-        // The words of JSObject::putByIndex().
         if (index && object->isNotExtensible())
             return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
         ownDescriptor = PropertyDescriptor(jsUndefined(), static_cast<unsigned>(PropertyAttribute::None));
@@ -914,20 +1335,35 @@ static bool putOutsideDataSlot(JSGlobalObject* globalObject, Object* object, Pro
         attributes &= ~PropertyAttribute::CustomValue;
     }
     object->extraProperties()->putDirect(vm, name, value, attributes);
+    if (object->structure()->mayBePrototype()) [[unlikely]]
+        didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Change, name.uid());
     if (attributes != existing.attributes)
         object->didChangeExtraProperties(vm);
     return true;
 }
 
-static bool hasNeitherTrapOfDefinitions(VM& vm, State& state, JSObject* handler)
+static bool hasNoTraps(VM& vm, State& state, JSObject* handler, std::initializer_list<const Identifier*> traps)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
-    for (const Identifier* trap : { &vm.propertyNames->defineProperty, &vm.propertyNames->getOwnPropertyDescriptor }) {
+    Object* compiledWithFieldsAlone = compiledObjectOrNull(handler);
+    if (compiledWithFieldsAlone && !compiledWithFieldsAlone->hasFlagsInOrderWord()) {
+        JSObject* above = handler->realm()->objectPrototype();
+        Structure* structureAbove = above->structure();
+        bool inheritsNoTrap = handler->getPrototypeDirect() == JSValue(above) && std::ranges::all_of(traps, [&](const Identifier* trap) {
+            return structureAbove->isImmutablePropertyForReader(trap->impl());
+        });
+        if (inheritsNoTrap) {
+            return std::ranges::all_of(traps, [&](const Identifier* trap) {
+                const FieldData* field = compiledWithFieldsAlone->fieldNamed(state, trap->impl());
+                return !field || !compiledWithFieldsAlone->isInSlot(*field);
+            });
+        }
+    }
+    for (const Identifier* trap : traps) {
         UniquedStringImpl* uid = trap->impl();
         if (const Slot* filed = state.propertyCaches->findByKey(handler->structure(), uid, SlotAccess::Read)) {
             if (filed->kind == Slot::Kind::Absent)
                 continue;
-            // The layout has a field of the name, and this object may lack it.
             if (filed->kind != Slot::Kind::Field || !filed->has(Slot::absentIsUndefined) || handler->type() != CompiledObjectType)
                 return false;
             const Object* compiledHandler = uncheckedDowncast<Object>(handler);
@@ -936,7 +1372,6 @@ static bool hasNeitherTrapOfDefinitions(VM& vm, State& state, JSObject* handler)
                 return false;
             continue;
         }
-        // The question files its answer for the next time. It runs no code unless a proxy is asked.
         for (JSObject* object = handler; object; object = object->getPrototypeDirect().getObject()) {
             if (object->type() == ProxyObjectType || object->structure()->typeInfo().overridesGetPrototype())
                 return false;
@@ -949,12 +1384,11 @@ static bool hasNeitherTrapOfDefinitions(VM& vm, State& state, JSObject* handler)
     return true;
 }
 
-JSObject* RuntimeHooks::targetThatProxyDefinesOn(VM& vm, JSValue receiver)
+JSObject* RuntimeHooks::proxyDefinePropertyTarget(VM& vm, JSValue receiver)
 {
     if (!receiver.isCell() || receiver.asCell()->type() != ProxyObjectType)
         return nullptr;
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(receiver.asCell());
-    // A proxy that has been revoked holds null for both.
     if (!proxy->handler().isObject())
         return nullptr;
     JSObject* handler = asObject(proxy->handler());
@@ -962,27 +1396,24 @@ JSObject* RuntimeHooks::targetThatProxyDefinesOn(VM& vm, JSValue receiver)
     Object* compiled = compiledHandler ? compiledHandler : compiledObjectOrNull(proxy->target());
     if (!compiled)
         return nullptr;
-    State& state = compiled->state();
-    if (!compiledHandler || compiledHandler->hasFlagsInOrderWord())
-        return hasNeitherTrapOfDefinitions(vm, state, handler) ? proxy->target() : nullptr;
+    return hasNoTraps(vm, compiled->state(), handler, { &vm.propertyNames->defineProperty, &vm.propertyNames->getOwnPropertyDescriptor }) ? proxy->target() : nullptr;
+}
 
-    StructureID structure = handler->structureID();
-    HandlerKnownByItsSlots& known = state.handlersKnownByTheirSlots[(structure.bits() >> 4) % State::numberOfHandlersKnownByTheirSlots];
-    auto isEmpty = [&](const FieldData* field) {
-        return !field || !compiledHandler->isInSlot(*field);
-    };
-    if (known.structure != structure || known.prototype != handler->getPrototypeDirect().getObject()) {
-        JSGlobalObject* realm = handler->realm();
-        if (handler->getPrototypeDirect() != JSValue(realm->objectPrototype()) || !locksBuiltins(realm))
-            return hasNeitherTrapOfDefinitions(vm, state, handler) ? proxy->target() : nullptr;
-        known = { structure, realm->objectPrototype(), compiledHandler->fieldNamed(state, vm.propertyNames->defineProperty.impl()), compiledHandler->fieldNamed(state, vm.propertyNames->getOwnPropertyDescriptor.impl()) };
-    }
-    return isEmpty(known.fieldOfDefineProperty) && isEmpty(known.fieldOfGetOwnPropertyDescriptor) ? proxy->target() : nullptr;
+JSObject* RuntimeHooks::proxyOwnKeysTarget(VM& vm, JSObject* object, bool asksDescriptors)
+{
+    ProxyObject* proxy = uncheckedDowncast<ProxyObject>(object);
+    Object* handler = proxy->handler().isObject() ? compiledObjectOrNull(asObject(proxy->handler())) : nullptr;
+    JSObject* target = proxy->target();
+    if (!handler || !(compiledObjectOrNull(target) || target->type() == FinalObjectType || target->type() == ArrayType))
+        return nullptr;
+    State& state = handler->state();
+    bool listsTarget = asksDescriptors ? hasNoTraps(vm, state, handler, { &vm.propertyNames->ownKeys, &vm.propertyNames->getOwnPropertyDescriptor }) : hasNoTraps(vm, state, handler, { &vm.propertyNames->ownKeys });
+    return listsTarget ? target : nullptr;
 }
 
 static bool isProxyThatDefinesOnTarget(VM& vm, JSValue receiver, Object* target)
 {
-    return RuntimeHooks::targetThatProxyDefinesOn(vm, receiver) == target;
+    return RuntimeHooks::proxyDefinePropertyTarget(vm, receiver) == target;
 }
 
 bool Object::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
@@ -990,11 +1421,20 @@ bool Object::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, 
     Object* object = uncheckedDowncast<Object>(cell);
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     const FieldData* field = object->fieldNamed(object->state(), name);
-    if (field && name.isSymbol()) [[unlikely]] {
+    if (name.isSymbol()) [[unlikely]] {
         prepareForLookup(globalObject, object, name.uid());
         RETURN_IF_EXCEPTION(scope, false);
     }
     RELEASE_AND_RETURN(scope, putWithKnownField(cell, globalObject, name, value, slot, field));
+}
+
+static NEVER_INLINE bool trySetElementUnderIndexName(Object* object, PropertyName name, JSValue value)
+{
+    std::optional<uint32_t> index = parseIndex(name);
+    if (!index)
+        return false;
+    Instance* instance = &object->state().instance;
+    return object->hasExtraProperties() ? trySetElementOfCompiledObject(instance, object, *index, value) : !object->needsSlowPutIndexing() && tryDefineElementOfCompiledObject(instance, object, *index, value);
 }
 
 bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
@@ -1003,6 +1443,11 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (field && object->orderWord() & orderWordHasFieldOutsideSlot && slot.thisValue() == JSValue(object)) {
+        const FieldReturn* back = object->state().propertyCaches->findFieldReturn(object->structureID(), field->name);
+        if (back && object->tryRepeat(vm, *back, value))
+            return true;
+    }
     bool isWritableInSlot = field && !(field->flags & (fieldIsReadOnly | fieldIsAccessor)) && !(object->orderWord() & orderWordIntegrityBits);
     if (isWritableInSlot && slot.thisValue() == JSValue(object) && object->readInline(*field) && object->tryStore(vm, *field, value))
         return true;
@@ -1011,11 +1456,17 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
         RETURN_IF_EXCEPTION(scope, false);
         if (definesHere && object->tryStore(vm, *field, value))
             return true;
-        // The field is a writable data property, and no field is named by an index.
         RELEASE_AND_RETURN(scope, JSObject::definePropertyOnReceiver(globalObject, name, value, slot));
     }
-    if (slot.thisValue() != JSValue(object) || parseIndex(name)) [[unlikely]]
+    if (slot.thisValue() != JSValue(object) || parseIndex(name)) [[unlikely]] {
+        if (slot.thisValue() == JSValue(object)) {
+            bool isStored = trySetElementUnderIndexName(object, name, value);
+            RETURN_IF_EXCEPTION(scope, false);
+            if (isStored)
+                return true;
+        }
         RELEASE_AND_RETURN(scope, ordinarySet(globalObject, object, name, value, slot));
+    }
     if (field) {
         FieldProperty current = findFieldProperty(vm, *object, *field);
         if (current.isInSlot && !field->isAccessor()) {
@@ -1024,6 +1475,7 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
             if (object->tryStore(vm, *field, value))
                 return true;
             object->moveFieldToExtraProperties(vm, *field, { value, current.attributes }, SlotExitReason::StoreOfOtherType);
+            RETURN_IF_EXCEPTION(scope, false);
             return true;
         }
         if (current) {
@@ -1033,22 +1485,21 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
                 object->tryMoveFieldBackToSlot(vm, *field);
             return isStored;
         }
-    } else if (object->tryStoreExtraProperty(vm, name, value, { ExtraPropertyStoreFlag::IsKnownNotToBeField }).kind != ExtraPropertyStore::NotHandled)
-        return true;
-    else if (JSObject* extra = object->extraProperties()) {
-        unsigned attributes;
-        if (JSValue existing = extra->getDirect(vm, name, attributes))
-            RELEASE_AND_RETURN(scope, putOutsideDataSlot(globalObject, object, name, { existing, attributes }, value, slot.isStrictMode()));
+    } else {
+        bool isStored = object->tryStoreExtraProperty(vm, name, value, { ExtraPropertyStoreFlag::IsKnownNotToBeField }).kind != ExtraPropertyStore::NotHandled;
+        RETURN_IF_EXCEPTION(scope, false);
+        if (isStored)
+            return true;
+        if (JSObject* extra = object->extraProperties()) {
+            unsigned attributes;
+            if (JSValue existing = extra->getDirect(vm, name, attributes))
+                RELEASE_AND_RETURN(scope, putOutsideDataSlot(globalObject, object, name, { existing, attributes }, value, slot.isStrictMode()));
+        }
     }
     JSValue prototype = object->getPrototypeDirect();
-    if (prototype.isObject() && (!chainLetsStoresPass || vm.aotState().validatesRuntime)) {
+    if (prototype.isObject() && !chainLetsStoresPass) {
         ChainWalk walk = walkChain({ globalObject, object->structure(), object, ChainWalkMode::AllocatesNothing, ChainWalkUse::UsedAtOnce }, name.uid());
         StoreThroughChain answer = storeThroughChain(walk);
-        if (chainLetsStoresPass) {
-            // A walk that cannot allocate cannot always decide this.
-            RELEASE_ASSERT(answer == StoreThroughChain::CreatesOwnProperty || answer == StoreThroughChain::Unknown);
-            answer = StoreThroughChain::CreatesOwnProperty;
-        }
         switch (answer) {
         case StoreThroughChain::CreatesOwnProperty:
             break;
@@ -1066,6 +1517,7 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
         if (fitsSlot && tryCreateField(vm, object->state(), *object, *field, value))
             return true;
         object->moveFieldToExtraProperties(vm, *field, { value, static_cast<unsigned>(PropertyAttribute::None) }, fitsSlot ? SlotExitReason::StoreOfOtherType : SlotExitReason::Redefinition);
+        RETURN_IF_EXCEPTION(scope, false);
         return true;
     }
     RELEASE_AND_RETURN(scope, defineOwnProperty(object, globalObject, name, PropertyDescriptor(value, static_cast<unsigned>(PropertyAttribute::None)), slot.isStrictMode()));
@@ -1073,7 +1525,14 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
 
 bool Object::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
 {
+    Object* object = uncheckedDowncast<Object>(cell);
+    if (index <= MAX_ARRAY_INDEX) {
+        Instance* instance = &object->state().instance;
+        if (object->hasExtraProperties() ? trySetElementOfCompiledObject(instance, object, index, value) : !object->needsSlowPutIndexing() && tryDefineElementOfCompiledObject(instance, object, index, value))
+            return true;
+    }
     PutPropertySlot slot(cell, shouldThrow);
+    countEvent(globalObject->vm(), RuntimeCounterID::ElementsStoredByDescriptors);
     return ordinarySet(globalObject, uncheckedDowncast<Object>(cell), Identifier::from(globalObject->vm(), index), value, slot);
 }
 
@@ -1084,13 +1543,13 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
     auto scope = DECLARE_THROW_SCOPE(vm);
     State& state = object->state();
     const FieldData* field = object->fieldNamed(state, name);
+    if (name.isSymbol()) [[unlikely]] {
+        prepareForLookup(globalObject, object, name.uid());
+        RETURN_IF_EXCEPTION(scope, false);
+    }
     if (field) {
         if (field->isPrivate()) [[unlikely]]
             return true;
-        if (name.isSymbol()) [[unlikely]] {
-            prepareForLookup(globalObject, object, name.uid());
-            RETURN_IF_EXCEPTION(scope, false);
-        }
         FieldProperty current = findFieldProperty(vm, *object, *field);
         if (!current)
             return true;
@@ -1099,10 +1558,11 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
         if (current.isInSlot) {
             if (!field->isAccessor()) {
                 object->deleteField(vm, *field);
+                RETURN_IF_EXCEPTION(scope, false);
                 return true;
             }
-            // The Structure of the extra properties goes on saying that there has been an accessor, as that of an ordinary object does.
             object->moveFieldToExtraProperties(vm, *field, { current.valueOrAccessor, current.attributes }, SlotExitReason::Delete);
+            RETURN_IF_EXCEPTION(scope, false);
         }
     }
     JSObject* extra = object->extraProperties();
@@ -1112,32 +1572,40 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
     if (!field)
         place = object->placeOfExtraKey(name);
     StructureID extraStructureBefore = extra->structureID();
-    bool isDeleted = extra->methodTable()->deleteProperty(extra, globalObject, name, slot);
-    RETURN_IF_EXCEPTION(scope, false);
-    slot.disableCaching();
-    if (!isDeleted)
-        return false;
-    if (field)
-        removeFieldFromKeyOrder(vm, state, *object, *field);
-    if (extra->structureID() != extraStructureBefore)
-        object->didChangeExtraProperties(vm);
-    if (!field)
-        object->didRemoveExtraKey(vm, state, place);
-    didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Remove, name.uid());
-    return true;
+    bool isDeleted = false;
+    auto tells = makeScopeExit([&] {
+        slot.disableCaching();
+        if (!isDeleted)
+            return;
+        if (field)
+            removeFieldFromKeyOrder(vm, state, *object, *field);
+        if (extra->structureID() != extraStructureBefore)
+            object->didChangeExtraProperties(vm);
+        if (!field)
+            object->didRemoveExtraKey(vm, state, place);
+        didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Remove, name.uid());
+    });
+    isDeleted = extra->methodTable()->deleteProperty(extra, globalObject, name, slot);
+    scope.release();
+    return isDeleted;
 }
 
 bool Object::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
 {
+    if (index > MAX_ARRAY_INDEX) [[unlikely]]
+        return JSCell::deleteProperty(cell, globalObject, Identifier::from(globalObject->vm(), index));
     Object* object = uncheckedDowncast<Object>(cell);
     JSObject* extra = object->extraProperties();
     if (!extra)
         return true;
     VM& vm = globalObject->vm();
-    bool isDeleted = extra->methodTable()->deletePropertyByIndex(extra, globalObject, index);
-    object->didChangeExtraProperties(vm);
-    if (isDeleted)
-        didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Remove, nullptr);
+    bool isDeleted = false;
+    auto tells = makeScopeExit([&] {
+        object->didChangeExtraProperties(vm);
+        if (isDeleted)
+            didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Remove, nullptr);
+    });
+    isDeleted = extra->methodTable()->deletePropertyByIndex(extra, globalObject, index);
     return isDeleted;
 }
 

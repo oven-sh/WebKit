@@ -42,7 +42,7 @@
 IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 #endif
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Value;
 
@@ -950,7 +950,7 @@ public:
     // - the Addr kind with the base being either SP or FP
     // Callers of this function are allowed to expect that if it returns true, then it must be one of
     // these easy-to-recognize kinds. So, making this function recognize more kinds could break things.
-    bool LEGACY_NODELETE isStackMemory() const;
+    NODELETE bool isStackMemory() const;
 
     bool isRelCond() const
     {
@@ -1018,7 +1018,7 @@ public:
     }
 
     template<typename T>
-    bool LEGACY_NODELETE isRepresentableAs() const
+    NODELETE bool isRepresentableAs() const
     {
         return WTF::isRepresentableAs<T>(value());
     }
@@ -1279,10 +1279,10 @@ public:
         ASSERT_NOT_REACHED();
     }
 
-    bool LEGACY_NODELETE canRepresent(Type) const;
+    NODELETE bool canRepresent(Type) const;
     bool canRepresent(Value* value) const;
 
-    bool LEGACY_NODELETE isCompatibleBank(const Arg& other) const;
+    NODELETE bool isCompatibleBank(const Arg& other) const;
 
     bool isGPR() const
     {
@@ -1820,7 +1820,7 @@ public:
     }
 
     // This computes a hash for comparing this to JSAir's Arg.
-    unsigned LEGACY_NODELETE jsHash() const;
+    NODELETE unsigned jsHash() const;
     
     void dump(PrintStream&) const;
 
@@ -1864,7 +1864,8 @@ private:
 static_assert(sizeof(Arg) == 16, "Arg is expected to stay 16 bytes.");
 #endif
 
-} } } // namespace JSC::B3::Air
+} // namespace Air
+} // namespace JSC::B3
 
 namespace WTF {
 

@@ -68,6 +68,30 @@ public:
     {
         serializationForCSS(builder, context, extractorState.style, extractorState.style->testAnimationWrapperAccelerationThreadedOnly());
     }
+    static RefPtr<CSSValue> extractTestCodegenGroupVariantSecond(ExtractorState& extractorState)
+    {
+        return createCSSValue(extractorState.pool, extractorState.style, extractorState.style->testCodegenGroupVariantSecond());
+    }
+    static void extractTestCodegenGroupVariantSecondSerialization(ExtractorState& extractorState, StringBuilder& builder, const CSS::SerializationContext& context)
+    {
+        serializationForCSS(builder, context, extractorState.style, extractorState.style->testCodegenGroupVariantSecond());
+    }
+    static RefPtr<CSSValue> extractTestCodegenSubgroupVariantFirst(ExtractorState& extractorState)
+    {
+        return createCSSValue(extractorState.pool, extractorState.style, extractorState.style->testCodegenSubgroupVariantFirst());
+    }
+    static void extractTestCodegenSubgroupVariantFirstSerialization(ExtractorState& extractorState, StringBuilder& builder, const CSS::SerializationContext& context)
+    {
+        serializationForCSS(builder, context, extractorState.style, extractorState.style->testCodegenSubgroupVariantFirst());
+    }
+    static RefPtr<CSSValue> extractTestCodegenSubgroupVariantSecond(ExtractorState& extractorState)
+    {
+        return createCSSValue(extractorState.pool, extractorState.style, extractorState.style->testCodegenSubgroupVariantSecond());
+    }
+    static void extractTestCodegenSubgroupVariantSecondSerialization(ExtractorState& extractorState, StringBuilder& builder, const CSS::SerializationContext& context)
+    {
+        serializationForCSS(builder, context, extractorState.style, extractorState.style->testCodegenSubgroupVariantSecond());
+    }
     static RefPtr<CSSValue> extractTestColor(ExtractorState& extractorState)
     {
         return createCSSValue(extractorState.pool, extractorState.style, extractorState.style->testColor());
@@ -282,6 +306,14 @@ RefPtr<CSSValue> ExtractorGenerated::extractValue(ExtractorState& extractorState
     case CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo:
         // Skipped - Not computable
         return nullptr;
+    case CSSPropertyID::TestCodegenGroupVariantFirst:
+        return ExtractorCustom::extractTestCodegenGroupVariantFirst(extractorState);
+    case CSSPropertyID::TestCodegenGroupVariantSecond:
+        return ExtractorFunctions::extractTestCodegenGroupVariantSecond(extractorState);
+    case CSSPropertyID::TestCodegenSubgroupVariantFirst:
+        return ExtractorFunctions::extractTestCodegenSubgroupVariantFirst(extractorState);
+    case CSSPropertyID::TestCodegenSubgroupVariantSecond:
+        return ExtractorFunctions::extractTestCodegenSubgroupVariantSecond(extractorState);
     case CSSPropertyID::TestColor:
         return ExtractorFunctions::extractTestColor(extractorState);
     case CSSPropertyID::TestColorAllowsTypesAbsolute:
@@ -461,6 +493,9 @@ RefPtr<CSSValue> ExtractorGenerated::extractValue(ExtractorState& extractorState
     case CSSPropertyID::TestNumericValueRange:
         // Skipped - Not computable
         return nullptr;
+    case CSSPropertyID::TestPrefixedValues:
+        // Skipped - Not computable
+        return nullptr;
     case CSSPropertyID::TestProperty:
         // Skipped - Not computable
         return nullptr;
@@ -527,6 +562,9 @@ RefPtr<CSSValue> ExtractorGenerated::extractValue(ExtractorState& extractorState
         // Skipped - Not computable
         return nullptr;
     case CSSPropertyID::TestUsingSharedRuleWithOverrideFunction:
+        // Skipped - Not computable
+        return nullptr;
+    case CSSPropertyID::WebkitTestPrefixedValues:
         // Skipped - Not computable
         return nullptr;
     case CSSPropertyID::TestSinkPriority:
@@ -634,6 +672,18 @@ void ExtractorGenerated::extractValueSerialization(ExtractorState& extractorStat
         return;
     case CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo:
         // Skipped - Not computable
+        return;
+    case CSSPropertyID::TestCodegenGroupVariantFirst:
+        ExtractorCustom::extractTestCodegenGroupVariantFirstSerialization(extractorState, builder, context);
+        return;
+    case CSSPropertyID::TestCodegenGroupVariantSecond:
+        ExtractorFunctions::extractTestCodegenGroupVariantSecondSerialization(extractorState, builder, context);
+        return;
+    case CSSPropertyID::TestCodegenSubgroupVariantFirst:
+        ExtractorFunctions::extractTestCodegenSubgroupVariantFirstSerialization(extractorState, builder, context);
+        return;
+    case CSSPropertyID::TestCodegenSubgroupVariantSecond:
+        ExtractorFunctions::extractTestCodegenSubgroupVariantSecondSerialization(extractorState, builder, context);
         return;
     case CSSPropertyID::TestColor:
         ExtractorFunctions::extractTestColorSerialization(extractorState, builder, context);
@@ -818,6 +868,9 @@ void ExtractorGenerated::extractValueSerialization(ExtractorState& extractorStat
     case CSSPropertyID::TestNumericValueRange:
         // Skipped - Not computable
         return;
+    case CSSPropertyID::TestPrefixedValues:
+        // Skipped - Not computable
+        return;
     case CSSPropertyID::TestProperty:
         // Skipped - Not computable
         return;
@@ -897,6 +950,9 @@ void ExtractorGenerated::extractValueSerialization(ExtractorState& extractorStat
         // Skipped - Not computable
         return;
     case CSSPropertyID::TestUsingSharedRuleWithOverrideFunction:
+        // Skipped - Not computable
+        return;
+    case CSSPropertyID::WebkitTestPrefixedValues:
         // Skipped - Not computable
         return;
     case CSSPropertyID::TestSinkPriority:

@@ -43,17 +43,19 @@ public:
     const SVGLengthValue& width() const LIFETIME_BOUND { return m_width->currentValue(); }
     const SVGLengthValue& height() const LIFETIME_BOUND { return m_height->currentValue(); }
 
-    SVGAnimatedEnumeration& filterUnitsAnimated() { return m_filterUnits; }
-    SVGAnimatedEnumeration& primitiveUnitsAnimated() { return m_primitiveUnits; }
-    SVGAnimatedLength& xAnimated() { return m_x; }
-    SVGAnimatedLength& yAnimated() { return m_y; }
-    SVGAnimatedLength& widthAnimated() { return m_width; }
-    SVGAnimatedLength& heightAnimated() { return m_height; }
+    SVGAnimatedEnumeration& filterUnitsAnimated() LIFETIME_BOUND { return m_filterUnits; }
+    SVGAnimatedEnumeration& primitiveUnitsAnimated() LIFETIME_BOUND { return m_primitiveUnits; }
+    SVGAnimatedLength& xAnimated() LIFETIME_BOUND { return m_x; }
+    SVGAnimatedLength& yAnimated() LIFETIME_BOUND { return m_y; }
+    SVGAnimatedLength& widthAnimated() LIFETIME_BOUND { return m_width; }
+    SVGAnimatedLength& heightAnimated() LIFETIME_BOUND { return m_height; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGFilterElement, SVGElement, SVGURIReference>;
 
 private:
     SVGFilterElement(const QualifiedName&, Document&);
+
+    bool supportsFocus() const final { return false; }
 
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) final;
     void svgAttributeChanged(const QualifiedName&) final;
@@ -61,7 +63,7 @@ private:
 
     bool needsPendingResourceHandling() const final { return false; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     bool childShouldCreateRenderer(const Node&) const final;
 
     bool selfHasRelativeLengths() const final { return true; }

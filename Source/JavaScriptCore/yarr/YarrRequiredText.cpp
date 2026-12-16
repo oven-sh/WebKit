@@ -9,11 +9,13 @@
 #include "YarrPattern.h"
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <optional>
 #include <unicode/utf16.h>
 #include <wtf/ASCIICType.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/SetForScope.h>
+#include <wtf/StackCheck.h>
 #include <wtf/text/StringCommon.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -146,13 +148,28 @@ constexpr unsigned commonnessOf(unsigned unit)
 }
 constexpr unsigned commonnessOfAllNonASCII = 24;
 
+struct EquallyCommonUnits {
+    unsigned commonness { 0 };
+    std::array<uint64_t, 2> units { };
+};
+
+constexpr auto unitsByCommonness = [] {
+    std::array<EquallyCommonUnits, 8> result { };
+    for (unsigned unit = 0; unit < 128; ++unit) {
+        unsigned i = 0;
+        while (result[i].commonness && result[i].commonness != commonnessOf(unit))
+            ++i;
+        result[i].commonness = commonnessOf(unit);
+        result[i].units[unit >> 6] |= 1ull << (unit & 63);
+    }
+    return result;
+}();
+
 unsigned commonnessOf(const Place& place)
 {
     unsigned commonness = place.matchesAllNonASCII ? commonnessOfAllNonASCII : 0;
-    for (unsigned word = 0; word < 2; ++word) {
-        for (uint64_t rest = place.asciiMembers[word]; rest; rest &= rest - 1)
-            commonness += commonnessOf(word * 64 + std::countr_zero(rest));
-    }
+    for (auto& [each, units] : unitsByCommonness)
+        commonness += each * (std::popcount(place.asciiMembers[0] & units[0]) + std::popcount(place.asciiMembers[1] & units[1]));
     return commonness;
 }
 
@@ -172,30 +189,43 @@ bool beginsAtInputStartAlone(const PatternAlternative& alternative)
     return !alternative.m_terms.isEmpty() && alternative.m_terms[0].type == PatternTerm::Type::AssertionBOL && !alternative.m_terms[0].multiline();
 }
 
+bool beginsAtInputEndAlone(const PatternAlternative& alternative)
+{
+    return !alternative.m_terms.isEmpty() && alternative.m_terms[0].type == PatternTerm::Type::AssertionEOL && !alternative.m_terms[0].multiline();
+}
+
 // Of the body's alternatives: no match of it begins anywhere but at the first place that a search tries.
 bool isTriedAtFirstPlaceAlone(const PatternAlternative& alternative)
 {
     return alternative.m_onceThrough || beginsAtInputStartAlone(alternative);
 }
 
+enum class Covers : bool { AlternativesTriedAtEveryPlace, EveryAlternative };
+
 class Finder {
 public:
-    explicit Finder(const YarrPattern& pattern)
+    explicit Finder(const YarrPattern& pattern, Covers covers)
         : m_pattern(pattern)
+        , m_covers(covers)
     {
     }
 
     bool hasFailed() const { return m_hasFailed; }
+    bool allowsEmptyMatchAtEnd() const { return m_allowsEmptyMatchAtEnd; }
 
     // Of the body: the alternatives that are tried at one place after another.
     Extent walk(const PatternDisjunction& disjunction, Runs& runs, unsigned depth)
     {
         Vector<const PatternAlternative*, 8> alternatives;
         for (auto& alternative : disjunction.m_alternatives) {
-            if (depth || !isTriedAtFirstPlaceAlone(*alternative))
+            if (!depth && beginsAtInputEndAlone(*alternative)) {
+                m_allowsEmptyMatchAtEnd = true;
+                continue;
+            }
+            if (depth || m_covers == Covers::EveryAlternative || !isTriedAtFirstPlaceAlone(*alternative))
                 alternatives.append(alternative.get());
         }
-        if (depth > maxNestingDepth || alternatives.isEmpty())
+        if (depth > maxNestingDepth || alternatives.isEmpty() || !m_stackCheck.isSafeToRecurse())
             return { 0, unbounded };
         if (alternatives.size() == 1) {
             SetForScope inFront(m_inFront, depth ? std::nullopt : std::optional<Place> { Place { } });
@@ -301,8 +331,14 @@ private:
         bool hasOneUnit = false;
         bool hasTwoUnits = false;
         for (auto [begin, end] : m_pattern.m_firstFollowSets.set(term.m_matchedSet).ranges) {
-            for (char32_t unit = begin; unit <= end && unit < 128; ++unit)
-                place.asciiMembers[unit >> 6] |= 1ull << (unit & 63);
+            if (begin < 128) {
+                unsigned last = std::min<char32_t>(end, 127);
+                for (unsigned word = begin >> 6; word <= last >> 6; ++word) {
+                    unsigned low = word == begin >> 6 ? begin & 63 : 0;
+                    unsigned high = word == last >> 6 ? last & 63 : 63;
+                    place.asciiMembers[word] |= (~0ull >> (63 - high)) & (~0ull << low);
+                }
+            }
             place.matchesAllNonASCII |= end >= 128;
             hasOneUnit |= begin <= 0xffff;
             hasTwoUnits |= end > 0xffff;
@@ -412,9 +448,12 @@ private:
     }
 
     const YarrPattern& m_pattern;
+    const Covers m_covers;
+    StackCheck m_stackCheck;
     // What the match can hold between its start and the term that is walked. Without a value: anything.
     std::optional<Place> m_inFront;
     bool m_hasFailed { false };
+    bool m_allowsEmptyMatchAtEnd { false };
 };
 
 struct Candidate {
@@ -455,7 +494,8 @@ RequiredText makeRequiredText(const Candidate& candidate)
     result.matchesAllNonASCII = places[rarest].matchesAllNonASCII;
     result.leastDistance = distance.least;
     result.greatestDistance = distance.greatest;
-    if (endsWalkSoon(candidate)) {
+    // At a fixed distance the place of the unit says where the match begins.
+    if (endsWalkSoon(candidate) && distance.least != distance.greatest) {
         Place inFront = unitsInFrontOf(candidate, candidate.begin + rarest);
         result.asciiMembersInFront = inFront.asciiMembers;
         result.allNonASCIICanStandInFront = inFront.matchesAllNonASCII;
@@ -521,6 +561,16 @@ ALWAYS_INLINE size_t findText(const RequiredText& required, std::span<const Char
         if (from < before)
             continue;
         const CharType* candidate = subject.data() + (from - before);
+        if constexpr (sizeof(CharType) == 1) {
+            if (length - (from - before) >= sizeof(uint64_t) && required.text.size() <= sizeof(uint64_t)) {
+                uint64_t units;
+                memcpy(&units, candidate, sizeof(units));
+                uint64_t kept = required.text.size() == sizeof(uint64_t) ? ~0ull : (1ull << (required.text.size() * 8)) - 1;
+                if (((units | required.firstUnitsOfCaseMask) & kept) == required.firstUnitsOfText)
+                    return from;
+                continue;
+            }
+        }
         bool isSame = true;
         for (unsigned i = 0; i < required.text.size() && isSame; ++i)
             isSame = (candidate[i] | required.caseMask[i]) == required.text[i];
@@ -529,6 +579,9 @@ ALWAYS_INLINE size_t findText(const RequiredText& required, std::span<const Char
     }
 }
 
+// In place of a place: the first attempt has been made, and the walk back from the end has not.
+constexpr unsigned walkFromEndIsDue = std::numeric_limits<unsigned>::max();
+
 template<typename CharType>
 ALWAYS_INLINE unsigned nextStartOfRepeatedAlternatives(const RequiredTexts& texts, std::span<const CharType> subject, unsigned start, RequiredTextPlaces& places)
 {
@@ -536,7 +589,7 @@ ALWAYS_INLINE unsigned nextStartOfRepeatedAlternatives(const RequiredTexts& text
     for (unsigned i = 0; i < texts.size(); ++i) {
         const RequiredText& required = texts[i];
         if (required.isAllThatMatchesAtEndHold) {
-            if (!places[i]) {
+            if (!places[i] || places[i] == walkFromEndIsDue) {
                 size_t first = length;
                 while (first > start && required.isMember(subject[first - 1]))
                     --first;
@@ -553,7 +606,7 @@ ALWAYS_INLINE unsigned nextStartOfRepeatedAlternatives(const RequiredTexts& text
                 places[i] = (earliest < length ? findText(required, subject, earliest) : length) + 1;
             size_t found = places[i] - 1;
             if (found >= length)
-                return length + 1;
+                return required.allowsEmptyMatchAtEnd ? length : length + 1;
             if (found - start > required.greatestDistance) {
                 start = found - required.greatestDistance;
                 if (sizeof(CharType) > 1 && required.decodesSurrogatePairs && U16_IS_TRAIL(subject[start]) && U16_IS_LEAD(subject[start - 1]))
@@ -579,19 +632,16 @@ ALWAYS_INLINE unsigned nextStart(const RequiredTexts& texts, std::span<const Cha
     if (!isFirstAttempt || !texts[0].isFirstAttemptAlwaysMade)
         return nextStartOfRepeatedAlternatives(texts, subject, start, places);
     // The search waits until that attempt has failed: every later one begins behind place 0, and so looks for the text.
-    if (texts[0].isAllThatMatchesAtEndHold)
-        nextStartOfRepeatedAlternatives(texts, subject, start, places);
-    else
-        places[0] = 1;
+    places[0] = texts[0].isAllThatMatchesAtEndHold ? walkFromEndIsDue : 1;
     return start;
 }
 
-RequiredTexts find(const YarrPattern& pattern)
+RequiredTexts find(const YarrPattern& pattern, Covers covers)
 {
 
-    Finder finder(pattern);
+    Finder finder(pattern, covers);
     Place unitsAtEnd;
-    if (!pattern.hasEndAnchoredFixedSize() && finder.collectUnitsOfMatchesAtEnd(*pattern.m_body, unitsAtEnd)
+    if (covers == Covers::AlternativesTriedAtEveryPlace && !pattern.hasEndAnchoredFixedSize() && finder.collectUnitsOfMatchesAtEnd(*pattern.m_body, unitsAtEnd)
         && commonnessOf(Place { { ~unitsAtEnd.asciiMembers[0], ~unitsAtEnd.asciiMembers[1] }, false }) >= leastCommonnessOfWhatEndsWalk) {
         RequiredText result;
         result.asciiMembers = unitsAtEnd.asciiMembers;
@@ -631,14 +681,68 @@ RequiredTexts find(const YarrPattern& pattern)
     }
 
     RequiredTexts result;
-    if (rarest)
+    if (rarest) {
+        result.reserveInitialCapacity(maxRequiredTexts);
         result.append(makeRequiredText(*rarest));
+    }
     if (nearest && rarest->run->distance.greatest == unbounded && !endsWalkSoon(*rarest))
         result.append(makeRequiredText(*nearest));
+    for (auto& required : result)
+        required.allowsEmptyMatchAtEnd = finder.allowsEmptyMatchAtEnd();
     return result;
 }
 
+void fillTables(RequiredText& required, const YarrPattern& pattern)
+{
+    for (unsigned i = 0; i < std::min<size_t>(required.text.size(), sizeof(uint64_t)); ++i) {
+        required.firstUnitsOfText |= static_cast<uint64_t>(required.text[i]) << (i * 8);
+        required.firstUnitsOfCaseMask |= static_cast<uint64_t>(required.caseMask[i]) << (i * 8);
+    }
+    for (unsigned word = 0; word < 2; ++word) {
+        for (uint64_t rest = required.asciiMembers[word]; rest; rest &= rest - 1) {
+            unsigned unit = word * 64 + std::countr_zero(rest);
+            required.rowsOfLowBits[unit & 15] |= 1 << (unit >> 4);
+        }
+    }
+    required.decodesSurrogatePairs = pattern.eitherUnicode();
+}
+
+template<typename CharType>
+ALWAYS_INLINE bool holds(const RequiredText& required, std::span<const CharType> subject, unsigned start)
+{
+    size_t earliest = static_cast<size_t>(start) + required.leastDistance;
+    return earliest < subject.size() && findText(required, subject, earliest) < subject.size();
+}
+
 } // namespace
+
+std::optional<RequiredText> findTextOfEveryMatch(const YarrPattern& pattern)
+{
+    if (pattern.m_analysis != PatternAnalysis::Performed || pattern.sticky())
+        return std::nullopt;
+    // For any other pattern byteCompile() has no use for it.
+    bool triesOnlyFirstPosition = std::ranges::all_of(pattern.m_body->m_alternatives, [](auto& alternative) {
+        return isTriedAtFirstPlaceAlone(*alternative) || beginsAtInputEndAlone(*alternative);
+    });
+    if (!triesOnlyFirstPosition)
+        return std::nullopt;
+    RequiredTexts result = find(pattern, Covers::EveryAlternative);
+    if (result.isEmpty())
+        return std::nullopt;
+    fillTables(result[0], pattern);
+    result[0].isForFirstAttemptOnly = result[0].allowsEmptyMatchAtEnd;
+    return WTF::move(result[0]);
+}
+
+bool holdsRequiredText(const RequiredText& required, std::span<const Latin1Character> subject, unsigned start)
+{
+    return holds(required, subject, start);
+}
+
+bool holdsRequiredText(const RequiredText& required, std::span<const char16_t> subject, unsigned start)
+{
+    return holds(required, subject, start);
+}
 
 RequiredTexts findRequiredTexts(const YarrPattern& pattern)
 {
@@ -651,15 +755,9 @@ RequiredTexts findRequiredTexts(const YarrPattern& pattern)
     };
     if (std::ranges::all_of(alternatives, isTriedOnce))
         return { };
-    RequiredTexts result = find(pattern);
+    RequiredTexts result = find(pattern, Covers::AlternativesTriedAtEveryPlace);
     for (auto& required : result) {
-        for (unsigned word = 0; word < 2; ++word) {
-            for (uint64_t rest = required.asciiMembers[word]; rest; rest &= rest - 1) {
-                unsigned unit = word * 64 + std::countr_zero(rest);
-                required.rowsOfLowBits[unit & 15] |= 1 << (unit >> 4);
-            }
-        }
-        required.decodesSurrogatePairs = pattern.eitherUnicode();
+        fillTables(required, pattern);
         required.isFirstAttemptAlwaysMade = std::ranges::any_of(alternatives, isTriedOnce);
         required.isSilentOnSomeRepeatedAlternative = std::ranges::any_of(alternatives, [](auto& alternative) {
             return !alternative->m_onceThrough && beginsAtInputStartAlone(*alternative);

@@ -58,7 +58,7 @@ public:
     ~GraphicsContextGLImageExtractor();
 
     bool extractSucceeded() { return m_extractSucceeded; }
-    std::span<const uint8_t> imagePixelData() { return m_imagePixelData; }
+    std::span<const uint8_t> imagePixelData() LIFETIME_BOUND { return m_imagePixelData; }
     unsigned imageWidth() { return m_imageWidth; }
     unsigned imageHeight() { return m_imageHeight; }
     DataFormat imageSourceFormat() { return m_imageSourceFormat; }
@@ -73,7 +73,7 @@ private:
     // The alpha op that converts contents of sourceAlphaPremultiplication to the premultiplication
     // the upload needs. Contents without a meaningful alpha channel must use AlphaOp::DoNothing
     // instead, as the alpha values would not be usable for either conversion.
-    static AlphaOp LEGACY_NODELETE alphaOpForPremultiplication(std::optional<AlphaPremultiplication> sourceAlphaPremultiplication, bool premultiplyAlpha);
+    NODELETE static AlphaOp alphaOpForPremultiplication(std::optional<AlphaPremultiplication> sourceAlphaPremultiplication, bool premultiplyAlpha);
 
 #if USE(CG)
     bool makeAlphaChannelOpaque(size_t sourceBytesPerRow, bool pixelsAreConvertedRGBA8);

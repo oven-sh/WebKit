@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "AOTKeyedLookup.h"
 #include "CachedCallInlines.h"
 #include "ExceptionHelpers.h"
 #include "JSCellButterfly.h"
@@ -37,6 +38,7 @@
 #include "RegExpObject.h"
 #include "RegExpObjectInlines.h"
 #include <wtf/Range.h>
+#include <wtf/SIMDHelpers.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringSearch.h>
 
@@ -467,7 +469,10 @@ ALWAYS_INLINE JSString* stringReplaceAllStringString(JSGlobalObject* globalObjec
         if (matchStart == notFound)
             break;
 
-        matchStarts.append(matchStart);
+        if (!matchStarts.tryAppend(matchStart)) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return nullptr;
+        }
         matchStart += searchLength;
         if (search.isEmpty())
             ++matchStart;
@@ -498,7 +503,7 @@ ALWAYS_INLINE JSString* stringReplaceAllStringString(JSGlobalObject* globalObjec
         return nullptr;
     }
 
-    return jsString(vm, resultBuilder.toString());
+    return jsString(vm, WTF::move(resultBuilder).toString());
 }
 
 enum class StringReplaceMode : bool { Single, Global };
@@ -575,7 +580,10 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject, 
         }
 
         size_t matchEnd = matchStart + searchStringLength;
-        replacements.append(WTF::move(replaceString));
+        if (!replacements.tryAppend(WTF::move(replaceString))) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return nullptr;
+        }
 
         endOfLastMatch = matchEnd;
         if constexpr (mode == StringReplaceMode::Single)
@@ -689,6 +697,99 @@ static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject, 
         return nullptr; \
     } while (false)
 
+// Records the last match the generic global loop would: the empty match at the end for \s*, and the
+// trailing (or else the leading) run for \s+, which leaves the RegExp statics untouched when nothing matches.
+static NEVER_INLINE JSString* removeLeadingOrTrailingSpaces(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
+{
+    unsigned sourceLen = source.length();
+    auto [left, right] = extractTrimOffsets<TrimKind::TrimBoth>(source);
+    bool nothingToRemove = !left && right == sourceLen;
+
+    MatchResult lastMatch { sourceLen, sourceLen };
+    if (regExp->specificPattern() == Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus) {
+        if (nothingToRemove)
+            return string;
+        lastMatch = right < sourceLen ? MatchResult { right, sourceLen } : MatchResult { 0, left };
+    }
+    globalObject->regExpGlobalData().resetResultFromCache(globalObject, regExp, string, lastMatch, { });
+    if (nothingToRemove)
+        return string;
+    return jsSubstringOfResolved(vm, string, left, right - left);
+}
+
+template<typename CharacterType>
+static ALWAYS_INLINE uint64_t characterMatchBits(const CharacterType* characters, CharacterType character)
+{
+    using LaneType = WTF::SameSizeUnsignedInteger<CharacterType>;
+    auto matches = SIMD::equal(SIMD::load(std::bit_cast<const LaneType*>(characters)), SIMD::splat<LaneType>(character));
+    if constexpr (sizeof(CharacterType) == 1) {
+#if CPU(X86_64)
+        return static_cast<uint16_t>(simde_mm_movemask_epi8(simde_uint8x16_to_m128i(matches)));
+#else
+        return simde_vget_lane_u64(simde_vreinterpret_u64_u8(simde_vshrn_n_u16(simde_vreinterpretq_u16_u8(matches), 4)), 0) & 0x1111111111111111ULL;
+#endif
+    } else {
+#if CPU(X86_64)
+        return static_cast<uint16_t>(simde_mm_movemask_epi8(simde_uint16x8_to_m128i(matches))) & 0x5555;
+#else
+        return simde_vget_lane_u64(simde_vreinterpret_u64_u8(simde_vmovn_u16(matches)), 0) & 0x0101010101010101ULL;
+#endif
+    }
+}
+
+template<typename CharacterType>
+static NEVER_INLINE std::optional<size_t> appendRangesBetweenOccurrences(Vector<Range<int32_t>, 64>& ranges, std::span<const CharacterType> input, CharacterType character)
+{
+    constexpr size_t stride = SIMD::stride<WTF::SameSizeUnsignedInteger<CharacterType>>;
+#if CPU(X86_64)
+    constexpr unsigned bitsPerCharacter = sizeof(CharacterType);
+#else
+    constexpr unsigned bitsPerCharacter = sizeof(CharacterType) * 4;
+#endif
+
+    size_t index = WTF::find(input, character);
+    if (index == notFound)
+        return notFound;
+
+    size_t startIndex = 0;
+    auto appendUntil = [&](size_t end) ALWAYS_INLINE_LAMBDA {
+        return startIndex >= end || ranges.tryConstructAndAppend(startIndex, end);
+    };
+
+    while (input.size() - index >= stride) {
+        uint64_t bits = characterMatchBits(input.data() + index, character);
+        if (!bits) {
+            index = WTF::find(input, character, index + stride);
+            if (index == notFound) {
+                index = input.size();
+                break;
+            }
+            continue;
+        }
+        do {
+            size_t found = index + std::countr_zero(bits) / bitsPerCharacter;
+            if (!appendUntil(found)) [[unlikely]]
+                return std::nullopt;
+            startIndex = found + 1;
+            bits &= bits - 1;
+        } while (bits);
+        index += stride;
+    }
+
+    for (; index < input.size(); ++index) {
+        if (input[index] != character)
+            continue;
+        if (!appendUntil(index)) [[unlikely]]
+            return std::nullopt;
+        startIndex = index + 1;
+    }
+
+    size_t lastFound = startIndex - 1;
+    if (!appendUntil(input.size())) [[unlikely]]
+        return std::nullopt;
+    return lastFound;
+}
+
 static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -701,34 +802,22 @@ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject
 
     auto genericMatches = [&](VM& vm, auto input, auto pattern) ALWAYS_INLINE_LAMBDA -> size_t {
         ASSERT(!pattern.empty());
-        unsigned startIndex = 0;
         if (pattern.size() == 1) {
-            size_t lastFound = notFound;
-            auto patternCharacter = pattern[0];
-            for (size_t i = 0; i < input.size(); ++i) {
-                if (input[i] != patternCharacter)
-                    continue;
-                if (startIndex < i) {
-                    if (!sourceRanges.tryConstructAndAppend(startIndex, i)) [[unlikely]] {
-                        throwOutOfMemoryError(globalObject, scope);
-                        return notFound;
-                    }
-                }
-                lastFound = i;
-                startIndex = i + 1;
-            }
-            if (lastFound == notFound)
-                return lastFound;
-
-            if (startIndex < sourceLen) {
-                if (!sourceRanges.tryConstructAndAppend(startIndex, sourceLen)) [[unlikely]] {
-                    throwOutOfMemoryError(globalObject, scope);
+            using InputCharacterType = typename decltype(input)::value_type;
+            char16_t character = pattern[0];
+            if constexpr (sizeof(InputCharacterType) == 1) {
+                if (!isLatin1(character))
                     return notFound;
-                }
             }
-            return lastFound;
+            auto lastFound = appendRangesBetweenOccurrences(sourceRanges, input, static_cast<InputCharacterType>(character));
+            if (!lastFound) [[unlikely]] {
+                throwOutOfMemoryError(globalObject, scope);
+                return notFound;
+            }
+            return *lastFound;
         }
 
+        unsigned startIndex = 0;
         AdaptiveStringSearcher<typename decltype(pattern)::value_type, typename decltype(input)::value_type> search(vm.adaptiveStringSearcherTables(), pattern);
         size_t found = search.search(input, startIndex);
         if (found == notFound)
@@ -755,6 +844,10 @@ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject
         }
         return lastFound;
     };
+
+    auto specificPattern = regExp->specificPattern();
+    if (specificPattern == Yarr::SpecificPattern::LeadingOrTrailingSpacesStar || specificPattern == Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus)
+        RELEASE_AND_RETURN(scope, removeLeadingOrTrailingSpaces(vm, globalObject, string, source, regExp));
 
     if (regExp->hasValidAtom()) {
         const String& pattern = regExp->atom();
@@ -850,6 +943,10 @@ ALWAYS_INLINE JSCellButterfly* addToRegExpSearchCache(VM& vm, JSGlobalObject* gl
         }
 
         results.append(jsNumber(result.start));
+        if (results.hasOverflowed()) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return nullptr;
+        }
 
         lastIndex = result.end;
         startPosition = lastIndex;
@@ -881,6 +978,261 @@ ALWAYS_INLINE JSCellButterfly* addToRegExpSearchCache(VM& vm, JSGlobalObject* gl
     RELEASE_AND_RETURN(scope, result);
 }
 
+#if ENABLE(AOT)
+// Pieces are short: a call of memcpy() would cost more than the copy.
+static ALWAYS_INLINE void copyShortPiece(Latin1Character* to, const Latin1Character* from, size_t length)
+{
+    auto copyBothEnds = [&]<typename Word>(Word) {
+        Word first = WTF::unalignedLoad<Word>(from);
+        Word last = WTF::unalignedLoad<Word>(from + length - sizeof(Word));
+        WTF::unalignedStore<Word>(to, first);
+        WTF::unalignedStore<Word>(to + length - sizeof(Word), last);
+    };
+    if (length > 2 * sizeof(uint64_t))
+        memcpy(to, from, length);
+    else if (length >= sizeof(uint64_t))
+        copyBothEnds(uint64_t { });
+    else if (length >= sizeof(uint32_t))
+        copyBothEnds(uint32_t { });
+    else if (length >= sizeof(uint16_t))
+        copyBothEnds(uint16_t { });
+    else if (length)
+        *to = *from;
+}
+
+// Replaces each match with the result of a function that only looks the match up in a table, usually without a call.
+class ReplacerByKeyedLookup {
+    WTF_MAKE_NONCOPYABLE(ReplacerByKeyedLookup);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ReplacerByKeyedLookup(JSGlobalObject* globalObject, JSString* string, const String& source, JSObject* function, const CallData& callData, AOT::KeyedLookup& lookup)
+        : m_globalObject(globalObject)
+        , m_string(string)
+        , m_source(source)
+        , m_function(function)
+        , m_callData(callData)
+        , m_lookup(lookup)
+    {
+    }
+
+    ~ReplacerByKeyedLookup() { forgetRecentReplacements(); }
+
+    NEVER_INLINE JSString* replace(VM& vm, JSCellButterfly* matches)
+    {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        EnsureStillAliveScope keepMatches(matches);
+        unsigned endOfLastMatch = 0;
+        unsigned length = matches->length();
+        m_numberOfMatches = length / 2;
+        // Reading maxShortLength characters at any offset below this stays inside the source.
+        const Latin1Character* source = m_source.is8Bit() ? m_source.span8().data() : nullptr;
+        unsigned endOfFullReads = source && m_source.length() > maxShortLength ? m_source.length() - maxShortLength : 0;
+        for (unsigned index = 0; index < length; index += 2) {
+            JSString* matched = asString(matches->get(index));
+            unsigned start = matches->get(index + 1).asInt32();
+            const StringImpl* key = matched->tryGetValueImpl();
+            const RecentReplacement& recent = recentReplacement(key);
+            unsigned between = start - endOfLastMatch;
+            if (key && recent.key == key && recent.length <= maxShortLength && between <= maxShortLength && endOfLastMatch < endOfFullReads && m_characters.size() - m_used >= 3 * maxShortLength && !m_builder) [[likely]] {
+                Latin1Character* to = m_characters.mutableSpan().data() + m_used;
+                memcpy(to, source + endOfLastMatch, maxShortLength);
+                memcpy(to + between, recent.characters.data(), maxShortLength);
+                m_used += between + recent.length;
+                endOfLastMatch = start + recent.keyLength;
+                continue;
+            }
+            JSString* replacement = nullptr;
+            StringImpl* text = nullptr;
+            if (key && recent.key == key && recent.length > maxShortLength)
+                text = recent.longText();
+            else {
+                replacement = findReplacement(vm, matched, start);
+                RETURN_IF_EXCEPTION(scope, nullptr);
+                text = replacement->getValueImpl();
+            }
+            bool isWritten = append(m_source, endOfLastMatch, between) && append(text, 0, text->length());
+            EnsureStillAliveScope keepReplacement(replacement);
+            if (!isWritten) [[unlikely]] {
+                throwOutOfMemoryError(m_globalObject, scope);
+                return nullptr;
+            }
+            endOfLastMatch = start + matched->length();
+        }
+        if (!append(m_source, endOfLastMatch, m_source.length() - endOfLastMatch)) [[unlikely]] {
+            throwOutOfMemoryError(m_globalObject, scope);
+            return nullptr;
+        }
+        if (m_builder)
+            RELEASE_AND_RETURN(scope, jsString(vm, m_builder->toString()));
+        RELEASE_AND_RETURN(scope, jsString(vm, String(m_characters.span().first(m_used))));
+    }
+
+private:
+    // By the atom of the match, which the array of matches keeps. No code runs while these are read.
+    static constexpr unsigned maxShortLength = 16;
+    struct RecentReplacement {
+        const StringImpl* key { nullptr };
+        unsigned keyLength { 0 };
+        unsigned length { 0 };
+        // The characters, or the address of a longer string, which is referenced.
+        std::array<Latin1Character, maxShortLength> characters { };
+
+        StringImpl* longText() const
+        {
+            StringImpl* text;
+            memcpy(&text, characters.data(), sizeof(text));
+            return text;
+        }
+
+        void clear()
+        {
+            if (length > maxShortLength)
+                longText()->deref();
+            key = nullptr;
+            length = 0;
+        }
+    };
+    static constexpr unsigned maxNumberOfRecentReplacements = 2048;
+    static_assert(hasOneBitSet(maxNumberOfRecentReplacements));
+
+    ALWAYS_INLINE size_t placeOf(const StringImpl* key) const
+    {
+        uintptr_t address = std::bit_cast<uintptr_t>(key) >> 4;
+        return (address ^ address >> 11) & (m_recent.size() - 1);
+    }
+
+    ALWAYS_INLINE const RecentReplacement& recentReplacement(const StringImpl* key) const { return m_recent[placeOf(key)]; }
+
+    void remember(const StringImpl& key, StringImpl& text)
+    {
+        if (m_memoryOfRecent.isEmpty()) {
+            m_memoryOfRecent.grow(std::min(maxNumberOfRecentReplacements, roundUpToPowerOfTwo(m_numberOfMatches)));
+            m_recent = m_memoryOfRecent.mutableSpan();
+        }
+        size_t place = placeOf(&key);
+        RecentReplacement& recent = m_recent[place];
+        if (recent.key)
+            recent.clear();
+        else
+            m_usedPlaces.append(static_cast<uint16_t>(place));
+        recent.key = &key;
+        recent.keyLength = key.length();
+        recent.length = text.length();
+        if (recent.length <= maxShortLength) {
+            memcpy(recent.characters.data(), text.span8().data(), recent.length);
+            return;
+        }
+        text.ref();
+        StringImpl* address = &text;
+        memcpy(recent.characters.data(), &address, sizeof(address));
+    }
+
+    void forgetRecentReplacements()
+    {
+        for (uint16_t place : m_usedPlaces)
+            m_recent[place].clear();
+        m_usedPlaces.shrink(0);
+    }
+
+    NEVER_INLINE JSString* findReplacement(VM& vm, JSString* matched, unsigned start)
+    {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        JSValue answer;
+        // While most matches need a call, looking first is tried ever less often.
+        if (m_balanceOfLookups >= 0 || hasOneBitSet(m_numberOfCalls)) {
+            if (std::exchange(m_wasCalled, false))
+                m_lookup.didCall();
+            answer = m_lookup.tryGet(m_globalObject, matched);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            m_balanceOfLookups = answer ? std::max<int64_t>(m_balanceOfLookups, 0) + 1 : m_balanceOfLookups - 1;
+        }
+        bool isCalled = !answer;
+        if (isCalled) {
+            ++m_numberOfCalls;
+            m_wasCalled = true;
+            if (!m_cachedCall) {
+                CachedCall::tryEmplace(m_cachedCall, m_globalObject, m_function, m_callData, 3);
+                RETURN_IF_EXCEPTION(scope, nullptr);
+            }
+            answer = m_cachedCall->callWithArguments(m_globalObject, jsUndefined(), matched, jsNumber(start), m_string);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+        }
+        bool isString = answer.isString();
+        JSString* replacement = answer.toString(m_globalObject);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        replacement->value(m_globalObject);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (isCalled)
+            forgetRecentReplacements();
+        else if (StringImpl* key = matched->tryGetValueImpl(); isString && key && key->isAtom()) {
+            if (StringImpl* text = replacement->getValueImpl(); text->is8Bit())
+                remember(*key, *text);
+        }
+        return replacement;
+    }
+
+    template<typename Text>
+    ALWAYS_INLINE bool append(const Text& text, unsigned start, unsigned length)
+    {
+        auto* impl = [&] {
+            if constexpr (std::is_pointer_v<Text>)
+                return text;
+            else
+                return text.impl();
+        }();
+        if (!length)
+            return true;
+        if (m_builder || !impl->is8Bit()) [[unlikely]]
+            return appendToBuilder(StringView(*impl).substring(start, length));
+        if (m_characters.size() - m_used < length) [[unlikely]] {
+            if (!grow(length))
+                return false;
+        }
+        copyShortPiece(m_characters.mutableSpan().data() + m_used, impl->span8().data() + start, length);
+        m_used += length;
+        return true;
+    }
+
+    NEVER_INLINE bool grow(size_t length)
+    {
+        size_t needed = m_used + length;
+        if (needed > String::MaxLength)
+            return false;
+        return m_characters.tryGrow(std::min<size_t>(String::MaxLength, std::max<size_t>(needed, m_characters.size() + m_characters.size() / 2 + m_source.length())));
+    }
+
+    NEVER_INLINE bool appendToBuilder(StringView piece)
+    {
+        if (!m_builder) {
+            m_builder.emplace(OverflowPolicy::RecordOverflow);
+            m_builder->append(m_characters.span().first(m_used));
+        }
+        m_builder->append(piece);
+        return !m_builder->hasOverflowed();
+    }
+
+    JSGlobalObject* m_globalObject;
+    JSString* m_string;
+    const String& m_source;
+    JSObject* m_function;
+    const CallData& m_callData;
+    AOT::KeyedLookup& m_lookup;
+    std::optional<CachedCall> m_cachedCall;
+    unsigned m_numberOfMatches { 0 };
+    unsigned m_numberOfCalls { 0 };
+    bool m_wasCalled { false };
+    int64_t m_balanceOfLookups { 0 };
+    // One entry that holds nothing until a replacement is remembered.
+    RecentReplacement m_emptyReplacement;
+    std::span<RecentReplacement> m_recent { singleElementSpan(m_emptyReplacement) };
+    Vector<RecentReplacement> m_memoryOfRecent;
+    Vector<uint16_t> m_usedPlaces;
+    Vector<Latin1Character> m_characters;
+    size_t m_used { 0 };
+    std::optional<StringBuilder> m_builder;
+};
+#endif
+
 static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArguments(VM& vm, JSGlobalObject* globalObject, JSString* string, const String& source, RegExp* regExp, JSObject* replaceFunction, const CallData& callData, JSCellButterfly* result)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -892,6 +1244,12 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArgument
     unsigned length = result->length();
     unsigned items = length / cachedCount;
 
+#if ENABLE(AOT)
+    if (callData.type == CallData::Type::Compiled) {
+        if (AOT::KeyedLookup lookup(replaceFunction, callData.compiled.realm); lookup.hasObject())
+            RELEASE_AND_RETURN(scope, ReplacerByKeyedLookup(globalObject, string, source, replaceFunction, callData, lookup).replace(vm, result));
+    }
+#endif
     MarkedArgumentBuffer replacements;
     replacements.fill(vm, items, [](JSValue*) { });
     if (replacements.hasOverflowed()) [[unlikely]] {
@@ -959,7 +1317,7 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArgument
             bufferPos += substring.length();
 
             auto replacement = asString(slot)->value(globalObject);
-            StringView { replacement }.getCharacters8(buffer.subspan(bufferPos));
+            StringView { replacement }.getCharacters(buffer.subspan(bufferPos));
             bufferPos += replacement->length();
 
             ++index;
@@ -1237,6 +1595,8 @@ static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObjec
     }
     case Yarr::SpecificPattern::TrailingSpacesStar:
     case Yarr::SpecificPattern::LeadingSpacesStar:
+    case Yarr::SpecificPattern::LeadingOrTrailingSpacesStar:
+    case Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus:
     case Yarr::SpecificPattern::Atom:
     case Yarr::SpecificPattern::Newlines:
     case Yarr::SpecificPattern::CharacterClass:
@@ -1349,7 +1709,7 @@ struct StringReplaceTemplatePart {
 
 using StringReplaceTemplateParts = Vector<StringReplaceTemplatePart, 16>;
 
-ALWAYS_INLINE void parseReplacementTemplate(StringReplaceTemplateParts& parts, StringView replacement, RegExp* regExp, size_t dollarPos)
+[[nodiscard]] ALWAYS_INLINE bool tryParseReplacementTemplate(StringReplaceTemplateParts& parts, StringView replacement, RegExp* regExp, size_t dollarPos)
 {
     bool hasNamedCaptures = regExp->hasNamedCaptures();
     size_t i = dollarPos;
@@ -1362,8 +1722,8 @@ ALWAYS_INLINE void parseReplacementTemplate(StringReplaceTemplateParts& parts, S
         if (ref == '$') {
             // "$$" -> "$"
             ++i;
-            if (i - offset)
-                parts.append(StringReplaceTemplatePart::literal(offset, i - offset));
+            if (i - offset && !parts.tryAppend(StringReplaceTemplatePart::literal(offset, i - offset))) [[unlikely]]
+                return false;
             offset = i + 1;
             continue;
         }
@@ -1409,15 +1769,17 @@ ALWAYS_INLINE void parseReplacementTemplate(StringReplaceTemplateParts& parts, S
         } else
             continue;
 
-        if (i - offset)
-            parts.append(StringReplaceTemplatePart::literal(offset, i - offset));
+        if (i - offset && !parts.tryAppend(StringReplaceTemplatePart::literal(offset, i - offset))) [[unlikely]]
+            return false;
         i += 1 + advance;
         offset = i + 1;
-        parts.append(part);
+        if (!parts.tryAppend(part)) [[unlikely]]
+            return false;
     } while ((i = replacement.find('$', i + 1)) != notFound);
 
     if (replacement.length() - offset)
-        parts.append(StringReplaceTemplatePart::literal(offset, replacement.length() - offset));
+        return parts.tryAppend(StringReplaceTemplatePart::literal(offset, replacement.length() - offset));
+    return true;
 }
 
 ALWAYS_INLINE void appendReplacementUsingTemplate(StringBuilder& result, std::span<const StringReplaceTemplatePart> parts, StringView replacement, StringView source, const int* ovector, RegExp* regExp)
@@ -1484,7 +1846,8 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
 
         if (!anyMatch) {
             anyMatch = true;
-            parseReplacementTemplate(templateParts, replacementString, regExp, dollarPos);
+            if (!tryParseReplacementTemplate(templateParts, replacementString, regExp, dollarPos)) [[unlikely]]
+                OUT_OF_MEMORY(globalObject, scope);
             firstMatch = result;
             firstOvector.append(std::span<const int> { ovector, static_cast<size_t>(regExp->offsetVectorSize()) });
         } else {
@@ -1535,7 +1898,7 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
         resultBuilder.append(StringView { source }.substring(lastIndex));
     if (resultBuilder.hasOverflowed()) [[unlikely]]
         OUT_OF_MEMORY(globalObject, scope);
-    RELEASE_AND_RETURN(scope, jsString(vm, resultBuilder.toString()));
+    RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(resultBuilder).toString()));
 }
 
 ALWAYS_INLINE JSString* replaceOneWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp, const String& replacementString)
@@ -1603,7 +1966,7 @@ ALWAYS_INLINE JSString* replace(VM& vm, JSGlobalObject* globalObject, JSValue th
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (!checkObjectCoercible(thisValue)) [[unlikely]] {
-        throwVMTypeError(globalObject, scope);
+        throwVMTypeError(globalObject, scope, replaceMode == StringReplaceMode::Single ? "String.prototype.replace requires that |this| not be null or undefined"_s : "String.prototype.replaceAll requires |this| not to be null nor undefined"_s);
         return nullptr;
     }
     JSString* string = thisValue.toString(globalObject);

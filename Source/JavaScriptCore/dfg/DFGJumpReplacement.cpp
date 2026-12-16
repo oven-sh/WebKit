@@ -31,7 +31,7 @@
 #include "MacroAssembler.h"
 #include "Options.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 void JumpReplacement::fire()
 {
@@ -52,7 +52,14 @@ void JumpReplacement::installVMTrapBreakpoint()
 #endif
 }
 
-} } // namespace JSC::DFG
+void JumpReplacement::installCrash()
+{
+    dataLogLnIf(Options::dumpDisassembly(),
+        "Inserting crash at ", RawPointer(m_source.dataLocation()));
+    MacroAssembler::replaceWithVMHalt(m_source);
+}
+
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

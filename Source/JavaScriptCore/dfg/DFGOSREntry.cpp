@@ -44,7 +44,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -62,8 +62,7 @@ OSREntryExpectedValues::OSREntryExpectedValues(const FixedOperands<AbstractValue
     , m_numberOfLocals(values.numberOfLocals())
 {
     unsigned numberOfOperands = m_numberOfArguments + m_numberOfLocals;
-    Vector<uint8_t> bytes;
-    bytes.reserveInitialCapacity(numberOfOperands);
+    Vector<uint8_t> bytes(ReserveCapacityTag { }, numberOfOperands);
     for (unsigned index = 0; index < numberOfOperands; ++index) {
         const AbstractValue& value = values[index];
         if (value.isBytecodeTop()) {
@@ -512,7 +511,7 @@ CodePtr<ExceptionHandlerPtrTag> prepareCatchOSREntry(VM& vm, CallFrame* callFram
     return catchEntrypoint->machineCode;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

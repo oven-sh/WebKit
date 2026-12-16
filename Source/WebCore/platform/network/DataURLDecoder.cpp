@@ -27,7 +27,7 @@
 #include "DataURLDecoder.h"
 
 #include "HTTPParsers.h"
-#include "ParsedContentType.h"
+#include "MIMEType.h"
 #include <pal/text/DecodeEscapeSequences.h>
 #include <pal/text/TextEncoding.h>
 #include <wtf/MainThread.h>
@@ -43,8 +43,7 @@
 #include <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #endif
 
-namespace WebCore {
-namespace DataURLDecoder {
+namespace WebCore::DataURLDecoder {
 
 static bool shouldRemoveFragmentIdentifier(const String& mediaType)
 {
@@ -71,8 +70,8 @@ static WorkQueue& decodeQueueSingleton()
 
 static Result parseMediaType(const String& mediaType)
 {
-    if (std::optional<ParsedContentType> parsedContentType = ParsedContentType::create(mediaType))
-        return { parsedContentType->mimeType().isolatedCopy(), parsedContentType->charset().isolatedCopy(), parsedContentType->serialize().isolatedCopy(), { } };
+    if (std::optional<MIMEType> mimeType = MIMEType::parse(mediaType))
+        return { mimeType->essence().isolatedCopy(), mimeType->charset().isolatedCopy(), mimeType->serialize().isolatedCopy(), { } };
     return { "text/plain"_s, "US-ASCII"_s, "text/plain;charset=US-ASCII"_s, { } };
 }
 
@@ -204,5 +203,4 @@ std::optional<Result> decode(const URL& url, ShouldValidatePadding shouldValidat
     return decodeSynchronously(*task);
 }
 
-} // namespace DataURLDecoder
-} // namespace WebCore
+} // namespace WebCore::DataURLDecoder

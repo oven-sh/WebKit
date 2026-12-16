@@ -32,6 +32,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/Vector.h>
 #include <wtf/WeakRef.h>
 
@@ -72,7 +73,7 @@ public:
     WEBCORE_EXPORT void addDictationStreamingOpacityMarker(const SimpleRange&, float opacity);
     WEBCORE_EXPORT void removeAllDictationStreamingOpacityMarkers();
 
-    WEBCORE_EXPORT size_t LEGACY_NODELETE appliedGrammarTextEffectCount() const;
+    NODELETE WEBCORE_EXPORT size_t appliedGrammarTextEffectCount() const;
 
     void copyMarkers(Node& source, OffsetRange, Node& destination);
     bool hasMarkers() const;
@@ -104,7 +105,7 @@ public:
     void invalidateRectsForAllMarkers();
     void invalidateRectsForMarkersInNode(Node&);
 
-    WeakPtr<DocumentMarker> markerContainingPoint(const LayoutPoint&, DocumentMarkerType);
+    WeakPtr<RenderedDocumentMarker> markerContainingPoint(const LayoutPoint&, DocumentMarkerType);
     WEBCORE_EXPORT Vector<FloatRect> renderedRectsForMarkers(DocumentMarkerType);
 
     template<IterationDirection = IterationDirection::Forwards>
@@ -123,9 +124,10 @@ private:
     };
     Vector<TextRange> collectTextRanges(const SimpleRange&);
 
-    using MarkerMap = HashMap<Ref<Node>, std::unique_ptr<Vector<RenderedDocumentMarker>>>;
+    using MarkerList = Vector<UniqueRef<RenderedDocumentMarker>>;
+    using MarkerMap = HashMap<Ref<Node>, std::unique_ptr<MarkerList>>;
 
-    bool LEGACY_NODELETE possiblyHasMarkers(OptionSet<DocumentMarkerType>) const;
+    NODELETE bool possiblyHasMarkers(OptionSet<DocumentMarkerType>) const;
     OptionSet<DocumentMarkerType> removeMarkersFromList(MarkerMap::iterator, OptionSet<DocumentMarkerType>, NOESCAPE const Function<FilterMarkerResult(const RenderedDocumentMarker&)>& filterFunction = nullptr);
 
     void forEachOfTypes(OptionSet<DocumentMarkerType>, NOESCAPE const Function<bool(Node&, RenderedDocumentMarker&)>&);

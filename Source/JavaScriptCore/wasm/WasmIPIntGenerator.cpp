@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WasmIPIntGenerator.h"
 #include <cstdint>
+#include <limits>
 
 #if ENABLE(WEBASSEMBLY)
 
@@ -39,6 +40,7 @@
 #include "WasmFunctionParser.h"
 #include "WasmModuleDebugInfo.h"
 #include <wtf/Assertions.h>
+#include <wtf/CheckedArithmetic.h>
 
 /*
  * WebAssembly in-place interpreter metadata generator
@@ -105,7 +107,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #define RECORD_NEXT_INSTRUCTION(fromPC, toPC) do { (void)(fromPC); (void)(toPC); } while (0)
 #endif
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 using ErrorType = String;
 using PartialResult = std::expected<void, ErrorType>;
@@ -134,28 +136,28 @@ struct IPIntControlType {
         , m_stackSize(stackSize)
     { }
 
-    static bool LEGACY_NODELETE isIf(const IPIntControlType& control) { return control.blockType() == BlockType::If; }
-    static bool LEGACY_NODELETE isElse(const IPIntControlType& control) { return control.blockType() == BlockType::Else; }
-    static bool LEGACY_NODELETE isTry(const IPIntControlType& control) { return control.blockType() == BlockType::Try; }
-    static bool LEGACY_NODELETE isTryTable(const IPIntControlType& control) { return control.blockType() == BlockType::TryTable; }
-    static bool LEGACY_NODELETE isAnyCatch(const IPIntControlType& control) { return control.blockType() == BlockType::Catch; }
-    static bool LEGACY_NODELETE isTopLevel(const IPIntControlType& control) { return control.blockType() == BlockType::TopLevel; }
-    static bool LEGACY_NODELETE isLoop(const IPIntControlType& control) { return control.blockType() == BlockType::Loop; }
-    static bool LEGACY_NODELETE isBlock(const IPIntControlType& control) { return control.blockType() == BlockType::Block; }
-    static bool LEGACY_NODELETE isCatch(const IPIntControlType& control)
+    NODELETE static bool isIf(const IPIntControlType& control) { return control.blockType() == BlockType::If; }
+    NODELETE static bool isElse(const IPIntControlType& control) { return control.blockType() == BlockType::Else; }
+    NODELETE static bool isTry(const IPIntControlType& control) { return control.blockType() == BlockType::Try; }
+    NODELETE static bool isTryTable(const IPIntControlType& control) { return control.blockType() == BlockType::TryTable; }
+    NODELETE static bool isAnyCatch(const IPIntControlType& control) { return control.blockType() == BlockType::Catch; }
+    NODELETE static bool isTopLevel(const IPIntControlType& control) { return control.blockType() == BlockType::TopLevel; }
+    NODELETE static bool isLoop(const IPIntControlType& control) { return control.blockType() == BlockType::Loop; }
+    NODELETE static bool isBlock(const IPIntControlType& control) { return control.blockType() == BlockType::Block; }
+    NODELETE static bool isCatch(const IPIntControlType& control)
     {
         if (control.blockType() != BlockType::Catch)
             return false;
         return control.catchKind() == CatchKind::Catch;
     }
 
-    void LEGACY_NODELETE dump(PrintStream&) const
+    NODELETE void dump(PrintStream&) const
     { }
 
-    BlockType LEGACY_NODELETE blockType() const { return m_blockType; }
-    CatchKind LEGACY_NODELETE catchKind() const { return m_catchKind; }
-    const BlockSignature& LEGACY_NODELETE signature() const { return m_signature; }
-    unsigned LEGACY_NODELETE stackSize() const { return m_stackSize; }
+    NODELETE BlockType blockType() const { return m_blockType; }
+    NODELETE CatchKind catchKind() const { return m_catchKind; }
+    NODELETE const BlockSignature& signature() const { return m_signature; }
+    NODELETE unsigned stackSize() const { return m_stackSize; }
 
     Type branchTargetType(unsigned i) const
     {
@@ -217,14 +219,13 @@ public:
     using CatchHandler = FunctionParser<IPIntGenerator>::CatchHandler;
     using ArgumentList = FunctionParser<IPIntGenerator>::ArgumentList;
 
-    static ExpressionType LEGACY_NODELETE emptyExpression() { return { }; };
+    NODELETE static ExpressionType emptyExpression() { return { }; };
     [[nodiscard]] PartialResult addDrop(ExpressionType);
 
     template <typename ...Args>
     [[nodiscard]] NEVER_INLINE UnexpectedResult fail(Args... args) const
     {
-        using namespace FailureHelper; // See ADL comment in WasmParser.h.
-        return UnexpectedResult(makeString("WebAssembly.Module failed compiling: "_s, makeString(args)...));
+        return UnexpectedResult(FailureHelper::makeMessage("WebAssembly.Module failed compiling: "_s, std::nullopt, std::array<FailureHelper::MessagePart, sizeof...(args)> { FailureHelper::messagePart(args)... }));
     }
 #define WASM_COMPILE_FAIL_IF(condition, ...) do { \
         if (condition) [[unlikely]]                  \
@@ -239,8 +240,8 @@ public:
 
     // SIMD
 
-    bool LEGACY_NODELETE usesSIMD() { return m_usesSIMD; }
-    void LEGACY_NODELETE notifyFunctionUsesSIMD() { ASSERT(Options::useWasmSIMD()); m_usesSIMD = true; }
+    NODELETE bool usesSIMD() { return m_usesSIMD; }
+    NODELETE void notifyFunctionUsesSIMD() { ASSERT(Options::useWasmSIMD()); m_usesSIMD = true; }
     [[nodiscard]] PartialResult addSIMDLoad(ExpressionType, uint64_t, ExpressionType&, uint8_t);
     [[nodiscard]] PartialResult addSIMDStore(ExpressionType, ExpressionType, uint64_t, uint8_t);
     [[nodiscard]] PartialResult addSIMDSplat(SIMDLane, ExpressionType, ExpressionType&);
@@ -521,10 +522,10 @@ public:
     [[nodiscard]] PartialResult endTopLevel(std::span<const TypedExpression>);
 
     // Fused comparison stubs (TODO: make use of these for better codegen)
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedBranchCompare(OpType, ControlType&, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedBranchCompare(OpType, ControlType&, ExpressionType, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedIfCompare(OpType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedIfCompare(OpType, ExpressionType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedBranchCompare(OpType, ControlType&, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedBranchCompare(OpType, ControlType&, ExpressionType, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedIfCompare(OpType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedIfCompare(OpType, ExpressionType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
 
     // Calls
 
@@ -532,21 +533,20 @@ public:
     [[nodiscard]] PartialResult addCallIndirect(unsigned, unsigned, const RTT&, ArgumentList&, ResultList&, CallType = CallType::Call);
     [[nodiscard]] PartialResult addCallRef(unsigned, const RTT&, ArgumentList&, ResultList&, CallType = CallType::Call);
     [[nodiscard]] PartialResult addUnreachable();
-    [[nodiscard]] PartialResult addCrash();
 
-    void LEGACY_NODELETE setParser(FunctionParser<IPIntGenerator>* parser) { m_parser = parser; };
-    size_t LEGACY_NODELETE getCurrentInstructionLength()
+    NODELETE void setParser(FunctionParser<IPIntGenerator>* parser) { m_parser = parser; };
+    NODELETE size_t getCurrentInstructionLength()
     {
         return m_parser->offset() - m_parser->currentOpcodeStartingOffset();
     }
-    void addTailCallCommonData(const RTT&, const CallInformation&);
-    void LEGACY_NODELETE didFinishParsingLocals()
+    void addTailCallCommonData(const RTT&);
+    NODELETE void didFinishParsingLocals()
     {
         m_metadata->m_bytecodeOffset = m_parser->offset();
     }
-    void LEGACY_NODELETE didPopValueFromStack(ExpressionType, ASCIILiteral) { }
-    void LEGACY_NODELETE willParseOpcode() { }
-    void LEGACY_NODELETE willParseExtendedOpcode() { }
+    NODELETE void didPopValueFromStack(ExpressionType, ASCIILiteral) { }
+    NODELETE void willParseOpcode() { }
+    NODELETE void willParseExtendedOpcode() { }
     void didParseOpcode()
     {
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
@@ -582,6 +582,20 @@ public:
             m_maxStackSize = std::max(m_maxStackSize, m_stackSize.value());
     }
 
+    std::expected<IPInt::BranchTargetMetadata, ErrorType> branchTargetMetadataFor(const ControlType& targetBlock, unsigned extraPops = 0)
+    {
+        using ToPopType = decltype(IPInt::BranchTargetMetadata::toPop);
+        Checked<uint32_t> toPop = m_stackSize - targetBlock.stackSize() - targetBlock.branchTargetArity() - extraPops;
+        if (!isInBounds<ToPopType>(toPop)) [[unlikely]]
+            return fail("Branch target would discard too many stack values: ", toPop.value(), " max: ", std::numeric_limits<ToPopType>::max());
+        return IPInt::BranchTargetMetadata {
+            .block = { .deltaPC = 0xbeef, .deltaMC = 0xbeef },
+            .toPop = safeCast<ToPopType>(toPop),
+            // Branch arity is bounded by maxFunctionParams / maxFunctionReturns, so it always fits.
+            .toKeep = safeCast<uint16_t>(targetBlock.branchTargetArity()),
+        };
+    }
+
     void coalesceControlFlow(bool force = false);
     void resolveEntryTarget(unsigned, IPIntLocation);
     void resolveExitTarget(unsigned, IPIntLocation);
@@ -615,16 +629,7 @@ public:
         }
     }
 
-    ALWAYS_INLINE const CallInformation& cachedCallInformationFor(const RTT& signature)
-    {
-        if (m_cachedSignature != &signature) {
-            m_cachedSignature = &signature;
-            m_cachedCallInformation = wasmCallingConvention().callInformationFor(signature, CallRole::Caller);
-        }
-        return m_cachedCallInformation;
-    }
-
-    static constexpr bool LEGACY_NODELETE tierSupportsSIMD() { return true; }
+    NODELETE static constexpr bool tierSupportsSIMD() { return true; }
     static constexpr bool validateFunctionBodySize = true;
 
 private:
@@ -666,10 +671,10 @@ private:
     // all jumps that go to the top level and return
     Vector<IPIntLocation> m_jumpLocationsAwaitingEnd;
 
-    inline uint32_t LEGACY_NODELETE curPC() { return Checked<uint32_t>(m_parser->currentOpcodeStartingOffset()) - m_metadata->m_bytecodeOffset; }
-    inline uint32_t LEGACY_NODELETE nextPC() { return Checked<uint32_t>(m_parser->offset()) - m_metadata->m_bytecodeOffset; }
+    NODELETE inline uint32_t curPC() { return Checked<uint32_t>(m_parser->currentOpcodeStartingOffset()) - m_metadata->m_bytecodeOffset; }
+    NODELETE inline uint32_t nextPC() { return Checked<uint32_t>(m_parser->offset()) - m_metadata->m_bytecodeOffset; }
     // FIXME: Should return size_t, but BlockMetadata::deltaMC is int32_t and the interpreter loads it with loadpairi.
-    inline uint32_t LEGACY_NODELETE curMC()
+    NODELETE inline uint32_t curMC()
     {
         Checked<uint32_t> size = m_metadata->m_metadata.size();
         return size;
@@ -681,9 +686,6 @@ private:
         Checked<int32_t> dMC = static_cast<int64_t>(to.mc) - static_cast<int64_t>(from.mc);
         return { dPC, dMC };
     }
-
-    CallInformation m_cachedCallInformation { };
-    const RTT* m_cachedSignature { nullptr };
 
     Checked<int32_t> m_argumentAndResultsStackSize;
 
@@ -2591,12 +2593,12 @@ void IPIntGenerator::convertTryToCatch(ControlType& tryBlock, CatchKind catchKin
     if (isBrIf)
         RECORD_NEXT_INSTRUCTION(here.pc, nextPC());
 
+    auto target = branchTargetMetadataFor(block);
+    if (!target) [[unlikely]]
+        return makeUnexpected(WTF::move(target.error()));
+
     IPInt::BranchMetadata branch {
-        .target = {
-            .block = { .deltaPC = 0xbeef, .deltaMC = 0xbeef },
-            .toPop = safeCast<uint16_t>(m_stackSize - block.stackSize() - block.branchTargetArity()),
-            .toKeep = safeCast<uint16_t>(block.branchTargetArity()),
-        },
+        .target = *target,
         .instructionLength = { .length = safeCast<uint8_t>(getCurrentInstructionLength()) }
     };
     m_metadata->appendMetadata(branch);
@@ -2612,18 +2614,13 @@ void IPIntGenerator::convertTryToCatch(ControlType& tryBlock, CatchKind catchKin
     IPIntLocation here = { curPC(), curMC() };
     RECORD_NEXT_INSTRUCTION(here.pc, nextPC());
 
-    unsigned toPop = m_stackSize - block.stackSize() - block.branchTargetArity();
-
     // if we branch_on_null, we'll pop the null first
-    if (!shouldNegate)
-        toPop -= 1;
+    auto target = branchTargetMetadataFor(block, shouldNegate ? 0 : 1);
+    if (!target) [[unlikely]]
+        return makeUnexpected(WTF::move(target.error()));
 
     IPInt::BranchMetadata branch {
-        .target = {
-            .block = { .deltaPC = 0xbeef, .deltaMC = 0xbeef },
-            .toPop = safeCast<uint16_t>(toPop),
-            .toKeep = safeCast<uint16_t>(block.branchTargetArity()),
-        },
+        .target = target.value(),
         .instructionLength = { .length = safeCast<uint8_t>(getCurrentInstructionLength()) }
     };
     m_metadata->appendMetadata(branch);
@@ -2644,12 +2641,12 @@ void IPIntGenerator::convertTryToCatch(ControlType& tryBlock, CatchKind catchKin
     IPIntLocation here = { curPC(), curMC() };
     RECORD_NEXT_INSTRUCTION(here.pc, nextPC());
 
+    auto target = branchTargetMetadataFor(block);
+    if (!target) [[unlikely]]
+        return makeUnexpected(WTF::move(target.error()));
+
     m_metadata->appendMetadata<IPInt::BranchMetadata>({
-        .target = {
-            .block = { .deltaPC = 0xbeef, .deltaMC = 0xbeef },
-            .toPop = safeCast<uint16_t>(m_stackSize - block.stackSize() - block.branchTargetArity()),
-            .toKeep = safeCast<uint16_t>(block.branchTargetArity()),
-        },
+        .target = target.value(),
         .instructionLength = { .length = safeCast<uint8_t>(getCurrentInstructionLength()) }
     });
 
@@ -2667,22 +2664,19 @@ void IPIntGenerator::convertTryToCatch(ControlType& tryBlock, CatchKind catchKin
     m_metadata->appendMetadata(mdSwitch);
 
     for (auto* block : jumps) {
-        IPInt::BranchTargetMetadata target {
-            .block = { .deltaPC = 0xbeef, .deltaMC = 0xbeef },
-            .toPop = safeCast<uint16_t>(m_stackSize - block->stackSize() - block->branchTargetArity()),
-            .toKeep = safeCast<uint16_t>(block->branchTargetArity())
-        };
+        auto target = branchTargetMetadataFor(*block);
+        if (!target) [[unlikely]]
+            return makeUnexpected(WTF::move(target.error()));
         IPIntLocation here = { curPC(), curMC() };
-        m_metadata->appendMetadata(target);
+        m_metadata->appendMetadata(target.value());
         tryToResolveBranchTarget(*block, here, m_metadata->m_metadata.mutableSpan().data());
     }
-    IPInt::BranchTargetMetadata defaultTarget {
-        .block = { .deltaPC = 0xbeef, .deltaMC = 0xbeef },
-        .toPop = safeCast<uint16_t>(m_stackSize - defaultJump.stackSize() - defaultJump.branchTargetArity()),
-        .toKeep = safeCast<uint16_t>(defaultJump.branchTargetArity())
-    };
+
+    auto defaultTarget = branchTargetMetadataFor(defaultJump);
+    if (!defaultTarget) [[unlikely]]
+        return makeUnexpected(WTF::move(defaultTarget.error()));
     IPIntLocation here = { curPC(), curMC() };
-    m_metadata->appendMetadata(defaultTarget);
+    m_metadata->appendMetadata(defaultTarget.value());
     tryToResolveBranchTarget(defaultJump, here, m_metadata->m_metadata.mutableSpan().data());
 
     return { };
@@ -2806,20 +2800,24 @@ auto IPIntGenerator::endTopLevel(std::span<const TypedExpression>) -> PartialRes
 
 // Calls
 
-void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& callConvention)
+void IPIntGenerator::addTailCallCommonData(const RTT& signature)
 {
-    size_t stackArgumentsAndResultsInBytes = roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes) - callConvention.headerIncludingThisSizeInBytes;
+    size_t headerAndArgumentStackSizeInBytes = wasmCallingConvention().headerAndArgumentStackSizeInBytes(signature, CallRole::Caller);
+    Checked<uint32_t> tailCallFrameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(headerAndArgumentStackSizeInBytes + sizeof(CallerFrameAndPC));
+    m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(tailCallFrameSize), m_metadata->m_maxCalleeStackSize);
+
+    size_t stackArgumentsAndResultsInBytes = headerAndArgumentStackSizeInBytes - WasmCallingConvention::headerIncludingThisSizeInBytes(CallRole::Caller);
     // The WASM stack slots are always 16-bytes.
     size_t extraWasmStackInBytes = roundUpToMultipleOf<16>(stackArgumentsAndResultsInBytes);
     if (m_stackSize + extraWasmStackInBytes / 16 > m_maxStackSize)
         m_maxStackSize = m_stackSize + extraWasmStackInBytes / 16;
 
     ASSERT(!(stackArgumentsAndResultsInBytes % 16)); // mINT requires this for 16-bytes at a time tail-call arguments copy
+    m_info.m_usesTailCalls.storeRelaxed(true);
 }
 
 [[nodiscard]] PartialResult IPIntGenerator::addCall(unsigned callProfileIndex, FunctionSpaceIndex index, const RTT& signature, ArgumentList&, ResultList& results, CallType callType)
 {
-    const CallInformation& callConvention = cachedCallInformationFor(signature);
     m_metadata->addCallTarget(callProfileIndex, index);
 
     if (callType == CallType::TailCall) {
@@ -2828,8 +2826,6 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
         // put arguments into registers / sp (reutilize mINT)
         // jump to entrypoint
         changeStackSize(-signature.argumentCount());
-        Checked<uint32_t> tailCallFrameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes + sizeof(CallerFrameAndPC));
-        m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(tailCallFrameSize), m_metadata->m_maxCalleeStackSize);
 
         IPInt::TailCallMetadata functionIndexMetadata {
             .length = safeCast<uint8_t>(getCurrentInstructionLength()),
@@ -2839,7 +2835,7 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
             .callerStackArgSize = static_cast<int32_t>(m_argumentAndResultsStackSize),
         };
         m_metadata->appendMetadata(functionIndexMetadata);
-        addTailCallCommonData(signature, callConvention);
+        addTailCallCommonData(signature);
         return { };
     }
 
@@ -2848,7 +2844,7 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
     });
     changeStackSize(signature.returnCount() - signature.argumentCount());
 
-    Checked<uint32_t> frameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes);
+    Checked<uint32_t> frameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallingConvention().headerAndArgumentStackSizeInBytes(signature, CallRole::Caller));
     m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(frameSize), m_metadata->m_maxCalleeStackSize);
     IPInt::CallMetadata functionIndexMetadata {
         .length = safeCast<uint8_t>(getCurrentInstructionLength()),
@@ -2867,15 +2863,11 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
 
 [[nodiscard]] PartialResult IPIntGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIndex, const RTT& signature, ArgumentList&, ResultList& results, CallType callType)
 {
-    const CallInformation& callConvention = cachedCallInformationFor(signature);
     m_metadata->addCallTarget(callProfileIndex, { });
 
     if (callType == CallType::TailCall) {
         const unsigned callIndex = 1;
         changeStackSize(-signature.argumentCount() - callIndex);
-
-        Checked<uint32_t> tailCallFrameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes + sizeof(CallerFrameAndPC));
-        m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(tailCallFrameSize), m_metadata->m_maxCalleeStackSize);
 
         // on a tail call, we need to:
         // roll back to old SP, shift SP to accommodate arguments
@@ -2889,7 +2881,7 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
             .callerStackArgSize = static_cast<int32_t>(m_argumentAndResultsStackSize),
         };
         m_metadata->appendMetadata(functionIndexMetadata);
-        addTailCallCommonData(signature, callConvention);
+        addTailCallCommonData(signature);
         return { };
     }
 
@@ -2899,7 +2891,7 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
     const unsigned callIndex = 1;
     changeStackSize(signature.returnCount() - signature.argumentCount() - callIndex);
 
-    Checked<uint32_t> frameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes);
+    Checked<uint32_t> frameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallingConvention().headerAndArgumentStackSizeInBytes(signature, CallRole::Caller));
     m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(frameSize), m_metadata->m_maxCalleeStackSize);
     IPInt::CallIndirectMetadata functionIndexMetadata {
         .length = safeCast<uint8_t>(getCurrentInstructionLength()),
@@ -2919,15 +2911,11 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
 
 [[nodiscard]] PartialResult IPIntGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature, ArgumentList&, ResultList& results, CallType callType)
 {
-    const CallInformation& callConvention = cachedCallInformationFor(signature);
     m_metadata->addCallTarget(callProfileIndex, { });
 
     if (callType == CallType::TailCall) {
         const unsigned callIndex = 1;
         changeStackSize(-signature.argumentCount() - callIndex);
-
-        Checked<uint32_t> tailCallFrameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes + sizeof(CallerFrameAndPC));
-        m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(tailCallFrameSize), m_metadata->m_maxCalleeStackSize);
 
         // on a tail call, we need to:
         // roll back to old SP, shift SP to accommodate arguments
@@ -2940,7 +2928,7 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
             .callerStackArgSize = static_cast<int32_t>(m_argumentAndResultsStackSize),
         };
         m_metadata->appendMetadata(callMetadata);
-        addTailCallCommonData(signature, callConvention);
+        addTailCallCommonData(signature);
         return { };
     }
 
@@ -2950,7 +2938,7 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
     const unsigned callRef = 1;
     changeStackSize(signature.returnCount() - signature.argumentCount() - callRef);
 
-    Checked<uint32_t> frameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callConvention.headerAndArgumentStackSizeInBytes);
+    Checked<uint32_t> frameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallingConvention().headerAndArgumentStackSizeInBytes(signature, CallRole::Caller));
     m_metadata->m_maxCalleeStackSize = std::max(static_cast<unsigned>(frameSize), m_metadata->m_maxCalleeStackSize);
     IPInt::CallRefMetadata callMetadata {
         .length = safeCast<uint8_t>(getCurrentInstructionLength()),
@@ -2970,11 +2958,6 @@ void IPIntGenerator::addTailCallCommonData(const RTT&, const CallInformation& ca
 // Traps
 
 [[nodiscard]] PartialResult IPIntGenerator::addUnreachable()
-{
-    return { };
-}
-
-[[nodiscard]] PartialResult IPIntGenerator::addCrash()
 {
     return { };
 }
@@ -3025,7 +3008,7 @@ void IPIntGenerator::dump(const ControlStack&, const Stack*)
     dataLogLn("PC: ", m_parser->currentOpcodeStartingOffset() - m_metadata->m_bytecodeOffset, " MC: ", m_metadata->m_metadata.size());
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

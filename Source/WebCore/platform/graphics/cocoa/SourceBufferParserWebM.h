@@ -288,7 +288,7 @@ public:
 
     void allowLimitedMatroska() { m_allowLimitedMatroska = true; }
 private:
-    TrackData* LEGACY_NODELETE trackDataForTrackNumber(uint64_t);
+    NODELETE TrackData* trackDataForTrackNumber(uint64_t);
     bool isSupportedVideoCodec(StringView);
     bool isSupportedAudioCodec(StringView);
     void flushPendingVideoSamples();
@@ -310,7 +310,7 @@ private:
     webm::Status OnBlockGroupEnd(const webm::ElementMetadata&, const webm::BlockGroup&);
     webm::Status OnFrame(const webm::FrameMetadata&, webm::Reader*, uint64_t* bytesRemaining) final;
 
-    const Logger* loggerPtr() const { return m_logger.get(); }
+    const Logger* loggerPtr() const LIFETIME_BOUND { return m_logger.get(); }
     const Logger& logger() const final { ASSERT(m_logger); return *m_logger.get(); }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const final { return "WebMParser"_s; }
@@ -353,7 +353,7 @@ public:
 
     ~SourceBufferParserWebM();
 
-    static bool LEGACY_NODELETE isAvailable();
+    NODELETE static bool isAvailable();
 
     Type type() const { return Type::WebM; }
     WEBCORE_EXPORT std::expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None) final;
@@ -386,7 +386,7 @@ private:
 
     void returnSamples(MediaSamplesBlock&&, CMFormatDescriptionRef);
 
-    const Logger* loggerPtr() const { return m_logger.get(); }
+    const Logger* loggerPtr() const LIFETIME_BOUND { return m_logger.get(); }
     const Logger& logger() const final { ASSERT(m_logger); return *m_logger.get(); }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const final { return "SourceBufferParserWebM"_s; }

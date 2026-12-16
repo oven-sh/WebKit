@@ -34,7 +34,7 @@
 #include "DFGGraph.h"
 #include "JSCInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bool makeSafe)
 {
@@ -204,7 +204,7 @@ ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bo
     }
 }
 
-static bool LEGACY_NODELETE canBecomeGetArrayLength(Graph& graph, Node* node)
+NODELETE static bool canBecomeGetArrayLength(Graph& graph, Node* node)
 {
     if (node->op() == GetArrayLength)
         return true;
@@ -833,7 +833,7 @@ void ArrayMode::dump(PrintStream& out) const
         out.print("+ResizableOrGrowableSharedTypedArray");
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

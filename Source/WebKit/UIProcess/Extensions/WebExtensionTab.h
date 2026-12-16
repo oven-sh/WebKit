@@ -29,6 +29,7 @@
 
 #include "WebExtensionError.h"
 #include "WebExtensionEventListenerType.h"
+#include "WebExtensionMatchPattern.h"
 #include "WebExtensionTabIdentifier.h"
 #include "WebExtensionTabParameters.h"
 #include "WebPageProxyIdentifier.h"
@@ -49,7 +50,6 @@ OBJC_PROTOCOL(WKWebExtensionTab);
 namespace WebKit {
 
 class WebExtensionContext;
-class WebExtensionMatchPattern;
 class WebExtensionWindow;
 class WebProcessProxy;
 struct WebExtensionTabParameters;
@@ -117,7 +117,7 @@ public:
     HasChanges removeUnchangedParameters(WebExtensionTabParameters&);
     WebExtensionTabParameters parametersApplying(const WebExtensionTabParameters&) const;
 
-    WebExtensionContext* LEGACY_NODELETE extensionContext() const;
+    NODELETE WebExtensionContext* extensionContext() const;
 
     bool operator==(const WebExtensionTab&) const;
 
@@ -134,6 +134,7 @@ public:
     void setTemporaryPermissionMatchPattern(RefPtr<WebExtensionMatchPattern>&& matchPattern) { m_temporaryPermissionMatchPattern = WTF::move(matchPattern); }
 
     OptionSet<ChangedProperties> changedProperties() const { return m_changedProperties; }
+    uint64_t changedPropertiesBatch() const { return m_changedPropertiesBatch; }
     void addChangedProperties(OptionSet<ChangedProperties>);
     void clearChangedProperties();
 
@@ -191,7 +192,7 @@ public:
     void captureVisibleWebpage(CompletionHandler<void(std::expected<CocoaImage *, WebExtensionError>&&)>&&);
 #endif
 
-    void loadURL(URL, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void loadURL(const URL&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
 
     void reload(ReloadFromOrigin, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
 
@@ -213,6 +214,10 @@ public:
 
     bool shouldGrantPermissionsOnUserGesture() const;
 
+#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebExtensionTabAdditions.h>)
+#include <WebKitAdditions/WebExtensionTabAdditions.h>
+#endif
+
     WebProcessProxySet processes(WebExtensionEventListenerType, WebExtensionContentWorldType) const;
 
 #ifdef __OBJC__
@@ -233,6 +238,7 @@ private:
     OptionSet<ChangedProperties> m_changedProperties;
     WebExtensionTabParameters m_pendingChangedParameters;
     WebExtensionTabParameters m_reportedParameters;
+    uint64_t m_changedPropertiesBatch { 0 };
     bool m_activeUserGesture : 1 { false };
     bool m_isOpen : 1 { false };
     mutable bool m_private : 1 { false };

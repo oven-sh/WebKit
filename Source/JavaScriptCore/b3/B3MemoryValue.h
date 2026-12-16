@@ -34,7 +34,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class JS_EXPORT_PRIVATE MemoryValue : public Value {
 public:
@@ -51,7 +51,7 @@ public:
 
     // You don't have to worry about using legal offsets unless you've entered quirks mode.
     template<std::signed_integral Int>
-    bool LEGACY_NODELETE isLegalOffset(Int offset) const { return isLegalOffsetImpl(offset); }
+    NODELETE bool isLegalOffset(Int offset) const { return isLegalOffsetImpl(offset); }
 
     // A necessary consequence of MemoryValue having an offset is that it participates in instruction
     // selection. This tells you if this will get lowered to something that requires an offsetless
@@ -80,9 +80,9 @@ public:
     bool hasFence() const { return !!fenceRange(); }
     bool isExotic() const { return hasFence() || isAtom(opcode()); }
 
-    Type LEGACY_NODELETE accessType() const;
-    Bank LEGACY_NODELETE accessBank() const;
-    size_t LEGACY_NODELETE accessByteSize() const;
+    NODELETE Type accessType() const;
+    NODELETE Bank accessBank() const;
+    NODELETE size_t accessByteSize() const;
     
     inline Width accessWidth() const;
 
@@ -106,8 +106,8 @@ private:
     friend class Procedure;
     friend class Value;
 
-    inline bool LEGACY_NODELETE isLegalOffsetImpl(int32_t offset) const;
-    bool LEGACY_NODELETE isLegalOffsetImpl(int64_t offset) const;
+    NODELETE inline bool isLegalOffsetImpl(int32_t offset) const;
+    NODELETE bool isLegalOffsetImpl(int64_t offset) const;
 
     enum MemoryValueLoad { MemoryValueLoadTag };
     enum MemoryValueLoadImplied { MemoryValueLoadImpliedTag };
@@ -159,7 +159,7 @@ private:
     bool m_controlDependent : 1 { true };
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

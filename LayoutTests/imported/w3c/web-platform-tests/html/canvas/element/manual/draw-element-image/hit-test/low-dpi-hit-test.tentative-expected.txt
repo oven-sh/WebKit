@@ -1,0 +1,5 @@
+
+FAIL single target promise_test: Unhandled rejection with value: "no hit"
+PASS multiple targets, should only hit first
+FAIL single target miss promise_test: Unhandled rejection with value: [16, 35]
+

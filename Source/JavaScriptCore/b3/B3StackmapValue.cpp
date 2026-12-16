@@ -30,7 +30,7 @@
 
 #include "B3ValueInlines.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace B3StackmapValueInternal {
 constexpr bool dumpRegisters = false;
@@ -102,6 +102,10 @@ void StackmapValue::dumpMeta(CommaPrinter& comma, PrintStream& out) const
         out.print(comma, "isSuspension"_s);
     if (m_sharesLatePath)
         out.print(comma, "sharesLatePath"_s);
+    if (m_releasesDeadValues)
+        out.print(comma, "releasesDeadValues"_s);
+    if (!m_childrenLetGoByCallee.isEmpty())
+        out.print(comma, "childrenLetGoByCallee = "_s, m_childrenLetGoByCallee);
     if constexpr (B3StackmapValueInternal::dumpRegisters) {
         out.print(", earlyClobbered = ", m_earlyClobbered,
             ", lateClobbered = ", m_lateClobbered, ", usedRegisters = ", m_usedRegisters);
@@ -114,7 +118,7 @@ StackmapValue::StackmapValue(CheckedOpcodeTag, Kind kind, Type type, Origin orig
     ASSERT(accepts(kind));
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

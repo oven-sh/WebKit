@@ -28,28 +28,27 @@
 #include <WebCore/FormattingConstraints.h>
 #include <WebCore/LayoutSize.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct ConstraintsForInlineContent : public ConstraintsForInFlowContent {
-    ConstraintsForInlineContent(const ConstraintsForInFlowContent&, LayoutUnit visualLeft, LayoutSize formattingRootBorderBoxSize);
+    ConstraintsForInlineContent(const ConstraintsForInFlowContent&, LayoutUnit contentBoxLineLeftEdge, LayoutSize formattingRootBorderBoxSize);
 
-    LayoutUnit visualLeft() const { return m_visualLeft; }
+    LayoutUnit contentBoxLineLeftEdge() const { return m_contentBoxLineLeftEdge; }
+    LayoutUnit contentBoxLineRightEdge() const { return m_contentBoxLineLeftEdge + horizontal().logicalWidth; }
     LayoutSize formattingRootBorderBoxSize() const { return m_formattingRootBorderBoxSize; }
 
 private:
-    LayoutUnit m_visualLeft;
+    LayoutUnit m_contentBoxLineLeftEdge;
     LayoutSize m_formattingRootBorderBoxSize;
 };
 
-inline ConstraintsForInlineContent::ConstraintsForInlineContent(const ConstraintsForInFlowContent& genericContraints, LayoutUnit visualLeft, LayoutSize formattingRootBorderBoxSize)
+inline ConstraintsForInlineContent::ConstraintsForInlineContent(const ConstraintsForInFlowContent& genericContraints, LayoutUnit contentBoxLineLeftEdge, LayoutSize formattingRootBorderBoxSize)
     : ConstraintsForInFlowContent(genericContraints.horizontal(), genericContraints.logicalTop(), InlineContent)
-    , m_visualLeft(visualLeft)
+    , m_contentBoxLineLeftEdge(contentBoxLineLeftEdge)
     , m_formattingRootBorderBoxSize(formattingRootBorderBoxSize)
 {
 }
 
-}
 }
 
 SPECIALIZE_TYPE_TRAITS_LAYOUT_FORMATTING_CONSTRAINTS(ConstraintsForInlineContent, isConstraintsForInlineContent())

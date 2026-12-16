@@ -45,9 +45,14 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/ImageDecoderTests.cpp
 
     Tests/WebCore/glib/BitmapTexturePool.cpp
+    Tests/WebCore/glib/CoordinatedPlatformLayerOffscreenCanvasContents.cpp
+    Tests/WebCore/glib/CoordinatedPlatformLayerRenderingUpdate.cpp
+    Tests/WebCore/glib/CoordinatedPlatformLayerScrollingPosition.cpp
+    Tests/WebCore/glib/CoordinatedTileBuffer.cpp
     Tests/WebCore/glib/Damage.cpp
     Tests/WebCore/glib/GraphicsContextGLCoordinated.cpp
     Tests/WebCore/glib/RunLoopObserver.cpp
+    Tests/WebCore/glib/SkiaBackingStore.cpp
     Tests/WebCore/glib/SkiaCompositingLayerDamage.cpp
     Tests/WebCore/glib/UserAgentQuirks.cpp
 
@@ -71,6 +76,8 @@ list(APPEND TestWebCore_LIBRARIES
 
 # TestWebKit
 list(APPEND TestWebKit_SOURCES
+    Tests/WebKit/WKPage/glib/PendingTouchAndWheelEventCallbacks.cpp
+
     gtk/PlatformUtilitiesGtk.cpp
     gtk/PlatformWebViewGtk.cpp
     gtk/main.cpp

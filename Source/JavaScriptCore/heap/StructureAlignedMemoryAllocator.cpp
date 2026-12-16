@@ -34,6 +34,7 @@
 #include "StructureID.h"
 #include <bmalloc/bmalloc.h>
 #include <wtf/BitVector.h>
+#include <wtf/PageBlock.h>
 #include <wtf/RAMSize.h>
 #include <wtf/Vector.h>
 
@@ -240,6 +241,31 @@ public:
         m_hasReleasedReserve = false;
     }
 
+    // keepReserve() takes a block whenever a block is allocated, but the heap may go a long way on the blocks it already has.
+    bool tryFillReserve()
+    {
+        for (;;) {
+            {
+                Locker locker(m_reserveLock);
+                if (m_hasReleasedReserve)
+                    return false;
+                if (m_reserve.size() == reserveBlockCount)
+                    return true;
+            }
+            void* block = tryMallocStructureBlockWithoutReserve();
+            if (!block)
+                return false;
+            {
+                Locker locker(m_reserveLock);
+                if (!m_hasReleasedReserve && m_reserve.size() < reserveBlockCount) {
+                    m_reserve.append(block);
+                    continue;
+                }
+            }
+            freeStructureBlock(block);
+        }
+    }
+
     void keepReserve()
     {
         if (m_blockCount.load(std::memory_order_relaxed) * MarkedBlock::blockSize <= g_jscConfig.sizeOfStructureHeap / reserveThresholdDivisor)
@@ -267,8 +293,41 @@ public:
         void* block = tryMallocStructureBlockImpl();
         if (block)
             m_blockCount.fetch_add(1, std::memory_order_relaxed);
+#if OS(WINDOWS)
+        if (block && !tryCommitSideTableFor(block)) [[unlikely]]
+            freeStructureBlock(std::exchange(block, nullptr));
+#endif
         return block;
     }
+
+#if OS(WINDOWS)
+    void* reserveSideTable(unsigned shift)
+    {
+        Locker locker(m_sideTableLock);
+        RELEASE_ASSERT(!m_sideTable && !((sideTableStep >> shift) % pageSize()));
+        void* table = OSAllocator::reserveUncommitted(g_jscConfig.sizeOfStructureHeap >> shift, OSAllocator::FastMallocPages);
+        OSAllocator::protect(table, m_endOfBlocks.load(std::memory_order_relaxed) >> shift, true, true);
+        m_sideTable = std::bit_cast<uintptr_t>(table);
+        m_sideTableShift = shift;
+        return table;
+    }
+
+    bool tryCommitSideTableFor(void* block)
+    {
+        size_t end = std::bit_cast<uintptr_t>(block) - g_jscConfig.startOfStructureHeap + MarkedBlock::blockSize;
+        if (end <= m_endOfBlocks.load(std::memory_order_acquire)) [[likely]]
+            return true;
+        Locker locker(m_sideTableLock);
+        size_t oldEnd = m_endOfBlocks.load(std::memory_order_relaxed);
+        if (end <= oldEnd)
+            return true;
+        end = std::min<size_t>(roundUpToMultipleOf<sideTableStep>(end), g_jscConfig.sizeOfStructureHeap);
+        if (m_sideTable && !OSAllocator::tryProtect(std::bit_cast<void*>(m_sideTable + (oldEnd >> m_sideTableShift)), (end - oldEnd) >> m_sideTableShift, true, true))
+            return false;
+        m_endOfBlocks.store(end, std::memory_order_release);
+        return true;
+    }
+#endif
 
     void* tryMallocStructureBlockImpl()
     {
@@ -367,6 +426,13 @@ private:
     Lock m_reserveLock;
     Vector<void*, reserveBlockCount> m_reserve WTF_GUARDED_BY_LOCK(m_reserveLock);
     bool m_hasReleasedReserve WTF_GUARDED_BY_LOCK(m_reserveLock) { false };
+#if OS(WINDOWS)
+    static constexpr size_t sideTableStep = MB;
+    Lock m_sideTableLock;
+    std::atomic<size_t> m_endOfBlocks { 0 };
+    uintptr_t m_sideTable WTF_GUARDED_BY_LOCK(m_sideTableLock) { 0 };
+    unsigned m_sideTableShift WTF_GUARDED_BY_LOCK(m_sideTableLock) { 0 };
+#endif
 };
 
 static LazyNeverDestroyed<StructureMemoryManager> s_structureMemoryManager;
@@ -398,10 +464,22 @@ void StructureAlignedMemoryAllocator::didThrowOutOfMemoryError()
     s_structureMemoryManager->didThrowOutOfMemoryError();
 }
 
+bool StructureAlignedMemoryAllocator::tryFillReserve()
+{
+    return s_structureMemoryManager->tryFillReserve();
+}
+
 void StructureAlignedMemoryAllocator::initializeStructureAddressSpace()
 {
     s_structureMemoryManager.construct();
 }
+
+#if OS(WINDOWS)
+void* StructureAlignedMemoryAllocator::reserveSideTable(unsigned shift)
+{
+    return s_structureMemoryManager->reserveSideTable(shift);
+}
+#endif
 
 size_t StructureMemoryManager::computePreferredStructureHeapReservationSize()
 {
@@ -462,6 +540,11 @@ bool StructureAlignedMemoryAllocator::tryRestoreReleasedReserve()
 
 void StructureAlignedMemoryAllocator::didThrowOutOfMemoryError()
 {
+}
+
+bool StructureAlignedMemoryAllocator::tryFillReserve()
+{
+    return true;
 }
 
 void StructureAlignedMemoryAllocator::initializeStructureAddressSpace()

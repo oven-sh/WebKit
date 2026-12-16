@@ -220,15 +220,13 @@ impl CFGBuilder {
             let mut non_merge_blocks =
                 self.interm_blocks.iter().rev().filter(|&block| !block.is_merge_block);
             // If this is the first block of the first `case`, the parent would be the `switch`.
-            let parent_is_switch = matches!(
-                non_merge_blocks.next().unwrap().block.get_terminating_op(),
-                OpCode::Switch(..)
-            );
+            let parent_is_switch = non_merge_blocks.next().is_some_and(|block| {
+                matches!(block.block.get_terminating_op(), OpCode::Switch(..))
+            });
             // Otherwise the grandparent is the `switch`.
-            let grandparent = non_merge_blocks.next();
-            let grandparent_is_switch = grandparent
-                .map(|block| matches!(block.block.get_terminating_op(), OpCode::Switch(..)))
-                .unwrap_or(false);
+            let grandparent_is_switch = non_merge_blocks.next().is_some_and(|block| {
+                matches!(block.block.get_terminating_op(), OpCode::Switch(..))
+            });
             if parent_is_switch || grandparent_is_switch {
                 self.current_block.block.add_variable_declaration(variable_id);
             }
@@ -4486,8 +4484,11 @@ impl BuilderWrapper {
             .fields
             .iter()
             .map(|field| {
+                let built_in = Self::ast_type_built_in(&field.ast_type);
                 Field::new(
-                    if is_internal {
+                    if built_in.is_some() {
+                        Name::new_exact("")
+                    } else if is_internal {
                         Name::new_exact_struct_field(field.name)
                     } else if is_part_of_interface {
                         Name::new_interface(field.name)
@@ -4498,6 +4499,7 @@ impl BuilderWrapper {
                     field.ast_type.precision.into(),
                     field.ast_type.precise,
                     Self::ast_type_decorations(&field.ast_type),
+                    built_in,
                 )
             })
             .collect::<Vec<_>>();

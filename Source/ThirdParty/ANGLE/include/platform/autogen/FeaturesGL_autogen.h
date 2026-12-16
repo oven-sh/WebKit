@@ -254,26 +254,26 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
-    FeatureInfo resetBaseLevelForASTCImage = {
-        "resetBaseLevelForASTCImage",
+    FeatureInfo virtualizeBaseLevelAndMipchain = {
+        "virtualizeBaseLevelAndMipchain",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
 
-    FeatureInfo recreateImmutableTextureOnBaseLevelIncrease = {
-        "recreateImmutableTextureOnBaseLevelIncrease",
+    FeatureInfo copyImageSubData3DFailsOnTailMipLevels = {
+        "copyImageSubData3DFailsOnTailMipLevels",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
 
-    FeatureInfo resetTexStorage2DBaseLevel = {
-        "resetTexStorage2DBaseLevel",
+    FeatureInfo readback3DDepthStencilPbosDuringUpload = {
+        "readback3DDepthStencilPbosDuringUpload",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
 
-    FeatureInfo useTempForNonZeroBaseLevelGenMipmapUsingCopyImageSubData = {
-        "useTempForNonZeroBaseLevelGenMipmapUsingCopyImageSubData",
+    FeatureInfo useScratchTextureForConvertingCopySubImage = {
+        "useScratchTextureForConvertingCopySubImage",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -752,8 +752,14 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
-    FeatureInfo limitOutputVaryingsTo256AtCompileTime = {
-        "limitOutputVaryingsTo256AtCompileTime",
+    FeatureInfo limitVaryingsAtCompileTime = {
+        "limitVaryingsAtCompileTime",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitShaderVariableFieldsAtCompileTime = {
+        "limitShaderVariableFieldsAtCompileTime",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -772,12 +778,6 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo reattachTextureToFboAfterLayerIncrease = {
         "reattachTextureToFboAfterLayerIncrease",
-        FeatureCategory::OpenGLWorkarounds,
-        &members,
-    };
-
-    FeatureInfo uploadOversizedMipLevelsViaUnpackBuffer = {
-        "uploadOversizedMipLevelsViaUnpackBuffer",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -808,6 +808,48 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo deferGlDeleteBuffers = {
         "deferGlDeleteBuffers",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo recreateFboOnAttachmentRespecification = {
+        "recreateFboOnAttachmentRespecification",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo finishBeforeSameTextureCopy = {
+        "finishBeforeSameTextureCopy",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo disablePixelLocalStorage = {
+        "disablePixelLocalStorage",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo readPixelsViaSingleAttachmentFramebuffer = {
+        "readPixelsViaSingleAttachmentFramebuffer",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo rejectRenderbufferStorageWrappingDriverSize = {
+        "rejectRenderbufferStorageWrappingDriverSize",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitMaxTextureImageUnitsTo13 = {
+        "limitMaxTextureImageUnitsTo13",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo flushBeforeDrawFramebufferChange = {
+        "flushBeforeDrawFramebufferChange",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };

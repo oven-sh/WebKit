@@ -62,48 +62,46 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LibWebRTCVPXVideoDecoder);
 
-static WorkQueue& vpxDecoderQueueSingleton()
-{
-    static std::once_flag onceKey;
-    static LazyNeverDestroyed<Ref<WorkQueue>> queue;
-    std::call_once(onceKey, [] {
-        queue.construct(WorkQueue::create("VPx VideoDecoder Queue"_s));
-    });
-    return queue.get();
-}
-
 class LibWebRTCVPXInternalVideoDecoder : public ThreadSafeRefCounted<LibWebRTCVPXInternalVideoDecoder> , public webrtc::DecodedImageCallback {
 public:
     static Ref<LibWebRTCVPXInternalVideoDecoder> create(LibWebRTCVPXVideoDecoder::Type type, const VideoDecoder::Config& config, VideoDecoder::OutputCallback&& outputCallback) { return adoptRef(*new LibWebRTCVPXInternalVideoDecoder(type, config, WTF::move(outputCallback))); }
     ~LibWebRTCVPXInternalVideoDecoder() = default;
 
     Ref<VideoDecoder::DecodePromise> decode(VideoEncodedData&&);
-    void LEGACY_NODELETE close() { m_isClosed = true; }
+    NODELETE void close() { m_isClosed = true; }
+    void setColorSpaceOverride(const std::optional<PlatformVideoColorSpace>&);
+
+    WorkQueue& queue() { return m_queue; }
+
 private:
     LibWebRTCVPXInternalVideoDecoder(LibWebRTCVPXVideoDecoder::Type, const VideoDecoder::Config&, VideoDecoder::OutputCallback&&);
-    bool LEGACY_NODELETE isVPx() const { return m_type == LibWebRTCVPXVideoDecoder::Type::VP8 || m_type == LibWebRTCVPXVideoDecoder::Type::VP9 || m_type == LibWebRTCVPXVideoDecoder::Type::VP9_P2; }
+    NODELETE bool isVPx() const { return m_type == LibWebRTCVPXVideoDecoder::Type::VP8 || m_type == LibWebRTCVPXVideoDecoder::Type::VP9 || m_type == LibWebRTCVPXVideoDecoder::Type::VP9_P2; }
     int32_t Decoded(webrtc::VideoFrame&) final;
     CVPixelBufferPoolRef pixelBufferPool(size_t width, size_t height, OSType) WTF_REQUIRES_LOCK(m_pixelBufferPoolLock);
     CVPixelBufferRef createPixelBuffer(size_t width, size_t height, webrtc::BufferType, bool isFullRange, const std::optional<PlatformVideoColorSpace>&);
 
     const LibWebRTCVPXVideoDecoder::Type m_type;
-    VideoDecoder::OutputCallback m_outputCallback;
-    int64_t m_timestamp { 0 };
-    std::optional<uint64_t> m_duration;
-    std::atomic<bool> m_isClosed { false };
-    RefPtr<VideoInfo> m_videoInfo WTF_GUARDED_BY_CAPABILITY(vpxDecoderQueueSingleton());
-    bool m_hasUnsupportedOutput WTF_GUARDED_BY_CAPABILITY(vpxDecoderQueueSingleton()) { false };
+    const bool m_useIOSurface { false };
+    const bool m_isMirrored { false };
+    const ProcessIdentity m_resourceOwner;
+    const VideoFrame::Rotation m_rotation;
+    const Ref<WorkQueue> m_queue;
+
+    const UniqueRef<webrtc::VideoDecoder> m_internalDecoder WTF_GUARDED_BY_CAPABILITY(m_queue.get());
+    std::optional<PlatformVideoColorSpace> m_colorSpace WTF_GUARDED_BY_CAPABILITY(m_queue.get());
+    RefPtr<VideoInfo> m_videoInfo WTF_GUARDED_BY_CAPABILITY(m_queue.get());
+    bool m_hasUnsupportedOutput WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { false };
+
     RetainPtr<CVPixelBufferPoolRef> m_pixelBufferPool WTF_GUARDED_BY_LOCK(m_pixelBufferPoolLock);
     Lock m_pixelBufferPoolLock;
     size_t m_pixelBufferPoolWidth WTF_GUARDED_BY_LOCK(m_pixelBufferPoolLock) { 0 };
     size_t m_pixelBufferPoolHeight WTF_GUARDED_BY_LOCK(m_pixelBufferPoolLock) { 0 };
     OSType m_pixelBufferPoolType WTF_GUARDED_BY_LOCK(m_pixelBufferPoolLock);
-    const UniqueRef<webrtc::VideoDecoder> m_internalDecoder WTF_GUARDED_BY_CAPABILITY(vpxDecoderQueueSingleton());
-    const bool m_useIOSurface { false };
-    const std::optional<PlatformVideoColorSpace> m_colorSpace;
-    const ProcessIdentity m_resourceOwner;
-    const VideoFrame::Rotation m_rotation;
-    const bool m_isMirrored { false };
+
+    VideoDecoder::OutputCallback m_outputCallback;
+    int64_t m_timestamp { 0 };
+    std::optional<uint64_t> m_duration;
+    std::atomic<bool> m_isClosed { false };
 };
 
 void LibWebRTCVPXVideoDecoder::create(Type type, const Config& config, CreateCallback&& callback, OutputCallback&& outputCallback)
@@ -114,6 +112,7 @@ void LibWebRTCVPXVideoDecoder::create(Type type, const Config& config, CreateCal
 
 LibWebRTCVPXVideoDecoder::LibWebRTCVPXVideoDecoder(Type type, const Config& config, OutputCallback&& outputCallback)
     : m_internalDecoder(LibWebRTCVPXInternalVideoDecoder::create(type, config, WTF::move(outputCallback)))
+    , m_queue(m_internalDecoder->queue())
 {
 }
 
@@ -121,14 +120,20 @@ LibWebRTCVPXVideoDecoder::~LibWebRTCVPXVideoDecoder() = default;
 
 Ref<VideoDecoder::DecodePromise> LibWebRTCVPXVideoDecoder::decode(VideoEncodedData&& frame)
 {
-    return invokeAsync(vpxDecoderQueueSingleton(), [frame = WTF::move(frame).isolatedCopy(), decoder = m_internalDecoder] mutable {
+    if (m_queue->isCurrent())
+        return m_internalDecoder->decode(WTF::move(frame));
+
+    return invokeAsync(m_queue, [frame = WTF::move(frame).isolatedCopy(), decoder = m_internalDecoder] mutable {
         return decoder->decode(WTF::move(frame));
     });
 }
 
 Ref<GenericPromise> LibWebRTCVPXVideoDecoder::flush()
 {
-    return invokeAsync(vpxDecoderQueueSingleton(), [] { });
+    if (m_queue->isCurrent())
+        return GenericPromise::createAndResolve();
+
+    return invokeAsync(m_queue, [] { });
 }
 
 void LibWebRTCVPXVideoDecoder::reset()
@@ -141,10 +146,28 @@ void LibWebRTCVPXVideoDecoder::close()
     m_internalDecoder->close();
 }
 
+void LibWebRTCVPXVideoDecoder::setColorSpaceOverride(const std::optional<PlatformVideoColorSpace>& colorSpace)
+{
+    if (m_queue->isCurrent()) {
+        m_internalDecoder->setColorSpaceOverride(colorSpace);
+        return;
+    }
+
+    m_queue->dispatch([colorSpace, decoder = m_internalDecoder] {
+        decoder->setColorSpaceOverride(colorSpace);
+    });
+}
+
+void LibWebRTCVPXInternalVideoDecoder::setColorSpaceOverride(const std::optional<PlatformVideoColorSpace>& colorSpace)
+{
+    assertIsCurrent(m_queue.get());
+    m_colorSpace = colorSpace;
+}
+
 
 Ref<VideoDecoder::DecodePromise> LibWebRTCVPXInternalVideoDecoder::decode(VideoEncodedData&& frame)
 {
-    assertIsCurrent(vpxDecoderQueueSingleton());
+    assertIsCurrent(m_queue.get());
 
     m_timestamp = frame.timestamp;
     m_duration = frame.duration;
@@ -156,9 +179,9 @@ Ref<VideoDecoder::DecodePromise> LibWebRTCVPXInternalVideoDecoder::decode(VideoE
         if (auto record = vpCodecConfigurationRecordFromVPXByteStream(m_type == LibWebRTCVPXVideoDecoder::Type::VP8 ? VPXCodec::Vp8 : VPXCodec::Vp9, data)) {
             if (record->bitDepth > 10)
                 return VideoDecoder::DecodePromise::createAndReject("VPx decoding of 12-bit content is not supported"_s);
-            m_videoInfo = createVideoInfoFromVPCodecConfigurationRecord(*record, m_colorSpace);
+            m_videoInfo = createVideoInfoFromVPCodecConfigurationRecord(*record);
         }
-    } else if (RefPtr videoInfo = createVideoInfoFromAV1Stream(data, std::nullopt, m_colorSpace))
+    } else if (RefPtr videoInfo = createVideoInfoFromAV1Stream(data))
         m_videoInfo = WTF::move(videoInfo);
 
     webrtc::EncodedImage image;
@@ -200,20 +223,21 @@ static RefPtr<VideoInfo> createVideoInfo(LibWebRTCVPXVideoDecoder::Type type, co
     if (!isVPx)
         return nullptr;
     if (auto record = createVPCodecConfigurationRecordFromVPCC(config.description))
-        return createVideoInfoFromVPCodecConfigurationRecord(*record, config.colorSpace);
+        return createVideoInfoFromVPCodecConfigurationRecord(*record);
     return nullptr;
 }
 
 LibWebRTCVPXInternalVideoDecoder::LibWebRTCVPXInternalVideoDecoder(LibWebRTCVPXVideoDecoder::Type type, const VideoDecoder::Config& config, VideoDecoder::OutputCallback&& outputCallback)
     : m_type(type)
-    , m_outputCallback(WTF::move(outputCallback))
-    , m_videoInfo(createVideoInfo(type, config))
-    , m_internalDecoder(createInternalDecoder(type))
     , m_useIOSurface(config.pixelBuffer == VideoDecoder::HardwareBuffer::Yes)
-    , m_colorSpace(config.colorSpace)
+    , m_isMirrored(config.isMirrored)
     , m_resourceOwner(config.resourceOwner)
     , m_rotation(config.rotation)
-    , m_isMirrored(config.isMirrored)
+    , m_queue(config.preferredQueue ? Ref { *config.preferredQueue } : WorkQueue::create("VPx VideoDecoder Queue"_s))
+    , m_internalDecoder(createInternalDecoder(type))
+    , m_colorSpace(config.colorSpace)
+    , m_videoInfo(createVideoInfo(type, config))
+    , m_outputCallback(WTF::move(outputCallback))
 {
     m_internalDecoder->RegisterDecodeCompleteCallback(this);
     webrtc::VideoDecoder::Settings settings;
@@ -244,8 +268,10 @@ CVPixelBufferRef LibWebRTCVPXInternalVideoDecoder::createPixelBuffer(size_t widt
 
     switch (bufferType) {
     case webrtc::BufferType::I420:
-    case webrtc::BufferType::I422:
         pixelBufferType = isFullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        break;
+    case webrtc::BufferType::I422:
+        pixelBufferType = isFullRange ? kCVPixelFormatType_422YpCbCr8BiPlanarFullRange : kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange;
         break;
     case webrtc::BufferType::I010:
         pixelBufferType = isFullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
@@ -284,13 +310,13 @@ CVPixelBufferRef LibWebRTCVPXInternalVideoDecoder::createPixelBuffer(size_t widt
 
 int32_t LibWebRTCVPXInternalVideoDecoder::Decoded(webrtc::VideoFrame& frame)
 {
-    assertIsCurrent(vpxDecoderQueueSingleton());
+    assertIsCurrent(m_queue.get());
 
     if (m_isClosed)
         return 0;
 
     auto colorSpace = m_videoInfo ? std::optional { m_videoInfo->colorSpace() } : colorSpaceFromLibWebRTCVideoFrame(frame);
-    if (!m_videoInfo && m_colorSpace) {
+    if (m_colorSpace) {
         if (!colorSpace)
             colorSpace = m_colorSpace;
         else

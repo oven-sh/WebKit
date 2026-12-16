@@ -31,6 +31,7 @@
 #include "ICStatusUtils.h"
 #include "InlineCacheCompiler.h"
 #include "PropertyInlineCache.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -106,17 +107,18 @@ DeleteByStatus DeleteByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedb
             ASSERT(!access.viaGlobalProxy());
 
             Structure* structure = access.structure();
-            ASSERT(structure);
 
             switch (access.type()) {
             case AccessCase::DeleteMiss:
             case AccessCase::DeleteNonConfigurable: {
+                ASSERT(structure);
                 DeleteByVariant variant(access.identifier(), access.type() == AccessCase::DeleteMiss, structure, nullptr, invalidOffset);
                 if (!result.appendVariant(variant))
                     return DeleteByStatus(JSC::slowVersion(summary), *propertyCache);
                 break;
             }
             case AccessCase::Delete: {
+                ASSERT(structure);
                 PropertyOffset offset;
                 Structure* newStructure = Structure::removePropertyTransitionFromExistingStructureConcurrently(structure, access.identifier().uid(), offset);
                 if (!newStructure)
@@ -128,6 +130,10 @@ DeleteByStatus DeleteByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedb
                     return DeleteByStatus(JSC::slowVersion(summary), *propertyCache);
                 break;
             }
+            case AccessCase::IndexedInt32Delete:
+            case AccessCase::IndexedDoubleDelete:
+            case AccessCase::IndexedContiguousDelete:
+                return DeleteByStatus(JSC::slowVersion(summary), *propertyCache);
             default:
                 ASSERT_NOT_REACHED();
                 return DeleteByStatus(JSC::slowVersion(summary), *propertyCache);
@@ -292,7 +298,7 @@ void DeleteByStatus::dump(PrintStream& out) const
         out.print("ObservedTakesSlowPath");
         break;
     }
-    out.print(", ", listDump(m_variants), ")");
+    out.print(", ", listDump(borrow(m_variants)), ")");
 }
 
 } // namespace JSC

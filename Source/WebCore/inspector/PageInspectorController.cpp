@@ -34,15 +34,16 @@
 
 #include "CommandLineAPIHost.h"
 #include "CommonVM.h"
+#include "DOMWindow.h"
 #include "DOMWrapperWorld.h"
 #include "DebuggerSuspensionController.h"
 #include "Document.h"
+#include "DocumentPage.h"
 #include "Frame.h"
 #include "FrameDebuggerAgent.h"
 #include "FrameInspectorController.h"
 #include "FrameTree.h"
 #include "GraphicsContext.h"
-#include "InspectorAnimationAgent.h"
 #include "InspectorBackendClient.h"
 #include "InspectorCPUProfilerAgent.h"
 #include "InspectorCSSAgent.h"
@@ -57,11 +58,14 @@
 #include "InstrumentingAgents.h"
 #include "JSDOMBindingSecurity.h"
 #include "JSDOMWindow.h"
+#include "JSDOMWindowBase.h"
 #include "JSExecState.h"
+#include "JSWindowProxy.h"
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "NodeDocument.h"
 #include "Page.h"
+#include "PageAnimationAgent.h"
 #include "PageAuditAgent.h"
 #include "PageCanvasAgent.h"
 #include "PageConsoleAgent.h"
@@ -78,7 +82,6 @@
 #include "SharedBuffer.h"
 #include "WebInjectedScriptHost.h"
 #include "WebInjectedScriptManager.h"
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/InspectorAgent.h>
 #include <JavaScriptCore/InspectorBackendDispatcher.h>
 #include <JavaScriptCore/InspectorBackendDispatchers.h>
@@ -123,15 +126,52 @@ void PageInspectorController::suspendForDebuggerSession(DebuggerPauseSessionIden
     if (!CheckedRef { m_debuggerSuspensionController }->addSessionHold(sessionID))
         return;
 
-    protect(m_page.get())->forEachLocalFrame([](LocalFrame& frame) {
-        if (CheckedPtr debuggerAgent = frame.inspectorController().instrumentingAgents().enabledFrameDebuggerAgent())
-            debuggerAgent->cancelPauseAtNextOpportunity();
+    forEachEnabledFrameDebuggerAgent([](FrameDebuggerAgent& debuggerAgent) {
+        debuggerAgent.cancelPauseAtNextOpportunity();
     });
 }
 
 void PageInspectorController::resumeFromDebuggerSession(DebuggerPauseSessionIdentifier sessionID)
 {
     CheckedRef { m_debuggerSuspensionController.get() }->removeSessionHold(sessionID);
+}
+
+void PageInspectorController::mainFrameStartedLoading()
+{
+    if (!DebuggerSuspensionController::isFrameDebuggerPaused())
+        return;
+
+    bool hasPausedAgent = false;
+    forEachEnabledFrameDebuggerAgent([&](FrameDebuggerAgent& debuggerAgent) {
+        hasPausedAgent |= debuggerAgent.isPaused();
+    });
+    if (!hasPausedAgent)
+        return;
+
+    m_isSuppressingPausesForNavigation = true;
+    forEachEnabledFrameDebuggerAgent([](FrameDebuggerAgent& debuggerAgent) {
+        debuggerAgent.setSuppressAllPauses(true);
+        if (debuggerAgent.isPaused())
+            std::ignore = debuggerAgent.resume();
+    });
+}
+
+void PageInspectorController::endPauseSuppressionForNavigation()
+{
+    if (!std::exchange(m_isSuppressingPausesForNavigation, false))
+        return;
+
+    forEachEnabledFrameDebuggerAgent([](FrameDebuggerAgent& debuggerAgent) {
+        debuggerAgent.setSuppressAllPauses(false);
+    });
+}
+
+void PageInspectorController::forEachEnabledFrameDebuggerAgent(NOESCAPE const Function<void(FrameDebuggerAgent&)>& function)
+{
+    protect(m_page.get())->forEachLocalFrame([&](LocalFrame& frame) {
+        if (CheckedPtr debuggerAgent = frame.inspectorController().instrumentingAgents().enabledFrameDebuggerAgent())
+            function(*debuggerAgent);
+    });
 }
 
 PageInspectorController::~PageInspectorController()
@@ -217,12 +257,14 @@ void PageInspectorController::createLazyAgents()
     m_agents.append(makeUniqueRef<PageAuditAgent>(pageContext));
     m_agents.append(makeUniqueRef<PageCanvasAgent>(pageContext));
     m_agents.append(makeUniqueRef<PageTimelineAgent>(pageContext));
-    m_agents.append(makeUniqueRef<InspectorAnimationAgent>(pageContext));
+    m_agents.append(makeUniqueRef<PageAnimationAgent>(pageContext));
 }
 
 void PageInspectorController::siteIsolationFirstEnabled()
 {
     m_identifierRegistry = Inspector::BackendIdentifierRegistry::create();
+    m_executionStopwatch->startAtMonotonicEpoch();
+    m_executionStopwatchIsShared = true;
 }
 
 void PageInspectorController::inspectedPageDestroyed()
@@ -256,7 +298,8 @@ bool PageInspectorController::hasRemoteFrontend() const
 
 unsigned PageInspectorController::inspectionLevel() const
 {
-    return m_inspectorFrontendClient ? m_inspectorFrontendClient->inspectionLevel() : 0;
+    RefPtr inspectorFrontendClient = m_inspectorFrontendClient;
+    return inspectorFrontendClient ? inspectorFrontendClient->inspectionLevel() : 0;
 }
 
 void PageInspectorController::didClearWindowObjectInWorld(LocalFrame& frame, DOMWrapperWorld& world)
@@ -269,8 +312,10 @@ void PageInspectorController::didClearWindowObjectInWorld(LocalFrame& frame, DOM
 
     // If the page is supposed to serve as InspectorFrontend notify inspector frontend
     // client that it's cleared so that the client can expose inspector bindings.
-    if (m_inspectorFrontendClient && frame.isMainFrame())
-        m_inspectorFrontendClient->windowObjectCleared();
+    if (!frame.isMainFrame())
+        return;
+    if (RefPtr inspectorFrontendClient = m_inspectorFrontendClient)
+        inspectorFrontendClient->windowObjectCleared();
 }
 
 void PageInspectorController::connectFrontend(Inspector::FrontendChannel& frontendChannel, bool isAutomaticInspection, bool immediatelyPause)
@@ -327,8 +372,8 @@ void PageInspectorController::disconnectFrontend(FrontendChannel& frontendChanne
 void PageInspectorController::disconnectAllFrontends()
 {
     // If the local frontend page was destroyed, close the window.
-    if (m_inspectorFrontendClient)
-        m_inspectorFrontendClient->closeWindow();
+    if (RefPtr inspectorFrontendClient = m_inspectorFrontendClient)
+        inspectorFrontendClient->closeWindow();
 
     // The frontend should call setInspectorFrontendClient(nullptr) under closeWindow().
     ASSERT(!m_inspectorFrontendClient);
@@ -426,7 +471,7 @@ bool PageInspectorController::shouldShowOverlay() const
 
 // The page DOM agent covers the main frame's document and the documents of the frames below it that live in
 // this process. A frame with a RemoteFrame ancestor is only reachable through its own FrameDOMAgent.
-static bool isCoveredByPageDOMAgent(const LocalFrame& frame)
+bool PageInspectorController::isCoveredByPageDOMAgent(const LocalFrame& frame)
 {
     for (RefPtr<const Frame> ancestor = &frame; ancestor; ancestor = ancestor->tree().parent()) {
         if (!is<LocalFrame>(*ancestor))
@@ -451,6 +496,12 @@ void PageInspectorController::inspect(Node* node)
     }
 
     CheckedRef { ensureDOMAgent() }->inspect(node);
+}
+
+RefPtr<Node> PageInspectorController::nodeForId(int nodeId) const
+{
+    CheckedPtr domAgent = m_domAgent;
+    return domAgent ? domAgent->nodeForId(nodeId) : nullptr;
 }
 
 bool PageInspectorController::enabled() const
@@ -586,15 +637,26 @@ JSC::Debugger* PageInspectorController::debugger()
     return m_debugger.get();
 }
 
-void PageInspectorController::forEachDebugger(NOESCAPE const Function<void(JSC::Debugger&)>& functor)
+bool PageInspectorController::coversGlobalObject(JSC::JSGlobalObject& globalObject) const
 {
-    if (m_debugger)
-        functor(*m_debugger);
+    Ref page = m_page;
+    if (page->settings().siteIsolationEnabled()) {
+        // Under Site Isolation, each frame's samples go to its own frame target.
+        return false;
+    }
 
-    protect(m_page)->forEachLocalFrame([&](LocalFrame& frame) {
-        if (auto* frameDebugger = protect(frame.inspectorController())->debugger())
-            functor(*frameDebugger);
-    });
+    auto* window = dynamicDowncast<JSDOMWindowBase>(globalObject);
+    if (!window)
+        return false;
+
+    // See FrameInspectorController::coversGlobalObject() for why this goes through the window proxy.
+    RefPtr frame = protect(window->proxy().wrapped())->frame();
+    return frame && frame->page() == page.ptr();
+}
+
+bool PageInspectorController::takesUncoveredSamples() const
+{
+    return !m_page->settings().siteIsolationEnabled();
 }
 
 JSC::VM& PageInspectorController::vm()

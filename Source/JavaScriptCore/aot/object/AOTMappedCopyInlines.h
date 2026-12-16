@@ -22,7 +22,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
-// False where the slot holds nothing. The type of what store gets is as wide as the slot of the target. What takes more than loads is left to moveInOtherWay.
 template<typename Store, typename Functor>
 ALWAYS_INLINE bool tryMove(uintptr_t cellCageBase, const MappedCopy::Move& move, const uint8_t* slot, const Store& store, const Functor& moveInOtherWay)
 {
@@ -133,6 +132,44 @@ ALWAYS_INLINE bool tryMove(uintptr_t cellCageBase, const MappedCopy::Move& move,
             return bits && moveInOtherWay();
         return storeAlways(static_cast<uint32_t>(bits >> MarkedBlockCage::shift));
     }
+    case Kind::BoxedAsInt32:
+    case Kind::BoxedAsInt64:
+    case Kind::BoxedAsDouble: {
+        JSValue value = JSValue::decode(load(uint64_t()));
+        if (value.isInt32()) [[likely]] {
+            int32_t integer = value.asInt32();
+            if (integer < move.leastInt32 || integer > move.greatestInt32) [[unlikely]]
+                return moveInOtherWay();
+            if (move.kind == Kind::BoxedAsInt32)
+                return storeAlways(static_cast<uint32_t>(integer));
+            return storeAlways(move.kind == Kind::BoxedAsInt64 ? static_cast<uint64_t>(static_cast<int64_t>(integer)) : std::bit_cast<uint64_t>(static_cast<double>(integer)));
+        }
+        if (move.kind == Kind::BoxedAsDouble && value.isDouble() && move.acceptedKinds & static_cast<uint8_t>(ValueKind::Double))
+            return storeAlways(std::bit_cast<uint64_t>(withoutPayload(value.asDouble())));
+        return moveInOtherWay();
+    }
+    case Kind::BoxedAsNarrowString: {
+        uint64_t bits = load(uint64_t());
+        JSValue value = JSValue::decode(bits);
+        if (bits - cellCageBase >= MarkedBlockCage::maxSize || !value.isCell() || !value.asCell()->isString()) [[unlikely]]
+            return moveInOtherWay();
+        return storeAlways(static_cast<uint32_t>(bits >> MarkedBlockCage::shift));
+    }
+    case Kind::BoxedAsJSValue: {
+        JSValue value = JSValue::decode(load(uint64_t()));
+        bool isTaken;
+        if (value.isInt32())
+            isTaken = value.asInt32() >= move.leastInt32 && value.asInt32() <= move.greatestInt32;
+        else if (value.isCell())
+            isTaken = value && value.asCell()->isString() && move.acceptedKinds & static_cast<uint8_t>(ValueKind::String);
+        else if (value.isDouble())
+            isTaken = move.acceptedKinds & static_cast<uint8_t>(ValueKind::Double);
+        else
+            isTaken = value.isBoolean() && move.acceptedKinds & static_cast<uint8_t>(value.isTrue() ? ValueKind::True : ValueKind::False);
+        if (!isTaken) [[unlikely]]
+            return moveInOtherWay();
+        return storeAlways(load(uint64_t()));
+    }
     case Kind::OtherForm:
     case Kind::Tested:
         return !slotHoldsAbsent(move.representationOfSource, slot) && moveInOtherWay();
@@ -152,7 +189,6 @@ ALWAYS_INLINE void storeBitsOfWidth(unsigned width, uint8_t* slot, uint64_t bits
         *reinterpret_cast<uint16_t*>(slot) = static_cast<uint16_t>(bits);
 }
 
-// It collects nothing, throws nothing and tells nobody, so it runs before the operation has a frame. While the collector marks, every owner needs a barrier, so no thread of it sees the target here.
 ALWAYS_INLINE bool tryCopyByFieldMapWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue encodedSource, uint32_t excludedRunNumberPlusOne)
 {
     static_assert(std::endian::native == std::endian::little && offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t));
@@ -174,15 +210,31 @@ ALWAYS_INLINE bool tryCopyByFieldMapWithoutFrame(Instance& instance, JSCell* tar
 
     std::array<const uint8_t*, 2> storagesOfSource { cellOfSource, nullptr };
     if (copy->granuleBitsOfSource) {
-        const uint8_t* word = cellOfSource + copy->offsetOfExtensionWordInSource;
-        if (copy->extensionWordOfSourceIsWide) [[unlikely]] {
-            storagesOfSource[1] = *reinterpret_cast<const uint8_t* const*>(word);
-            if (!storagesOfSource[1])
+        if (copy->readsOrdinaryObject && !copy->granuleBitsFilled) {
+            for (const MappedCopy::Move& move : copy->moves) {
+                uint8_t* slotOfTarget = cellOfTarget + move.to;
+                bool didMove = tryMove(instance.cellCageBase, move, cellOfSource + move.from, [&]<typename T>(T bits) ALWAYS_INLINE_LAMBDA {
+                    *reinterpret_cast<T*>(slotOfTarget) = bits;
+                }, [] {
+                    return false;
+                });
+                if (!didMove) [[unlikely]]
+                    return clearFieldsMovedInVain(*copy, &move, target);
+            }
+            *reinterpret_cast<uint32_t*>(cellOfTarget + offsetOfOrderWord) = copy->orderWordAfter;
+            return true;
+        }
+        if (!copy->readsOrdinaryObject) {
+            const uint8_t* word = cellOfSource + copy->offsetOfExtensionWordInSource;
+            if (copy->extensionWordOfSourceIsWide) [[unlikely]] {
+                storagesOfSource[1] = *reinterpret_cast<const uint8_t* const*>(word);
+                if (!storagesOfSource[1])
+                    return false;
+            } else
+                storagesOfSource[1] = reinterpret_cast<const uint8_t*>(MarkedBlockCage::decode(instance.cellCageBase, *reinterpret_cast<const uint32_t*>(word))) + offsetOfEmptyExtensionInCage;
+            if (*reinterpret_cast<const uint64_t*>(storagesOfSource[1] + offsetOfExtensionGranuleBits) != copy->granuleBitsOfSource)
                 return false;
-        } else
-            storagesOfSource[1] = reinterpret_cast<const uint8_t*>(MarkedBlockCage::decode(instance.cellCageBase, *reinterpret_cast<const uint32_t*>(word))) + offsetOfEmptyExtensionInCage;
-        if (*reinterpret_cast<const uint64_t*>(storagesOfSource[1] + offsetOfExtensionGranuleBits) != copy->granuleBitsOfSource)
-            return false;
+        }
     }
     std::array<uint8_t*, 2> storagesOfTarget { cellOfTarget, nullptr };
     if (copy->granuleBitsFilled) {

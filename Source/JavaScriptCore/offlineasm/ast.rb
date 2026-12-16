@@ -1002,6 +1002,7 @@ class Instruction < Node
         when "section"
             $asm.putsSection(operands[0].value)
         when "tagCodePtr", "tagReturnAddress", "untagReturnAddress", "removeCodePtrTag", "untagArrayPtr", "removeArrayPtrTag"
+        when "beginSigningLinkRegister", "endSigningLinkRegister"
         else
             raise "Unhandled opcode #{opcode} at #{codeOriginString}"
         end
@@ -1089,6 +1090,7 @@ $referencedExternLabels = Array.new
 
 class Label < Node
     attr_accessor :section
+    attr_reader :alignTo
 
     def initialize(codeOrigin, name, definedInFile = false)
         super(codeOrigin)

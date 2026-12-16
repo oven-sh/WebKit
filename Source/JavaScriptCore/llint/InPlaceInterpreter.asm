@@ -622,6 +622,9 @@ if WEBASSEMBLY_BBQJIT
         leap _g_config, ws1
         jmp JSCConfigGateMapOffset + (constexpr Gate::wasmOSREntry) * PtrSize[ws1], NativeToJITGatePtrTag # WasmEntryPtrTag
     else
+        if RETURN_ADDRESS_SIGNING
+            untagReturnAddress sp
+        end
         jmp ws0, WasmEntryPtrTag
     end
 
@@ -645,7 +648,7 @@ macro ipintLoopOSRTierUp()
 if WEBASSEMBLY_BBQJIT
     move cfr, a1
     move PC, a2
-    # Add 1 to the index due to WTF::UncheckedKeyHashMap not supporting 0 as a key
+    # Add 1 to the index due to WTF::HashMap not supporting 0 as a key
     addq 1, a2
     move sp, a3
     operationCall(macro() cCall4(_ipint_extern_loop_osr) end)
@@ -659,6 +662,9 @@ if WEBASSEMBLY_BBQJIT
         leap _g_config, ws1
         jmp JSCConfigGateMapOffset + (constexpr Gate::wasmOSREntry) * PtrSize[ws1], NativeToJITGatePtrTag # WasmEntryPtrTag
     else
+        if RETURN_ADDRESS_SIGNING
+            untagReturnAddress sp
+        end
         jmp r1, WasmEntryPtrTag
     end
 
@@ -1016,8 +1022,7 @@ end
     getWebAssemblyFunctionAndSetNativeCalleeAndInstance(ws1, ws0)
 
     # Load callee entrypoint
-    loadp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::entrypointLoadLocation[ws1], ws0
-    loadp [ws0], ws0
+    loadp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::entrypoint[ws1], ws0
 
     # Set the callee's interpreter Wasm::Callee
     transferp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::boxedCallee[ws1], constexpr (CallFrameSlot::callee - CallerFrameAndPC::sizeInRegisters) * 8[sp]
@@ -1248,6 +1253,8 @@ macro jumpToException()
         validateOpcodeConfig(a1)
         leap _g_config, a1
         jmp JSCConfigGateMapOffset + (constexpr Gate::exceptionHandler) * PtrSize[a1], NativeToJITGatePtrTag # ExceptionHandlerPtrTag
+    elsif BRANCH_TARGET_IDENTIFICATION
+        jmp r0
     else
         jmp r0, ExceptionHandlerPtrTag
     end
@@ -1325,6 +1332,9 @@ end)
 
 op(ipint_entry, macro()
 if WEBASSEMBLY and (ARM64 or ARM64E or X86_64)
+    if RETURN_ADDRESS_SIGNING
+        tagReturnAddress sp
+    end
     preserveCallerPCAndCFR()
     saveIPIntRegisters()
     storep wasmInstance, CodeBlock[cfr]
@@ -1524,7 +1534,9 @@ end)
 # Trampoline entrypoints
 
 op(ipint_trampoline, macro ()
-    tagReturnAddress sp
+    if not RETURN_ADDRESS_SIGNING
+        tagReturnAddress sp
+    end
     jmp _ipint_entry
 end)
 
@@ -1750,7 +1762,7 @@ if ARM64E
 end
 
 _get_sentinel_frame_return_pc_trampoline:
-if ARM64E
+if ARM64E or RETURN_ADDRESS_SIGNING
     pcrtoaddr _exit_implanted_slice, ws0
     tagCodePtr ws0, a0
     move ws0, r0

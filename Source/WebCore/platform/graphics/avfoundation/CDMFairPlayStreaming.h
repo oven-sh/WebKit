@@ -40,9 +40,9 @@ struct FourCC;
 class CDMFactoryFairPlayStreaming final : public CDMFactory {
     WTF_MAKE_TZONE_ALLOCATED(CDMFactoryFairPlayStreaming);
 public:
-    static CDMFactoryFairPlayStreaming& LEGACY_NODELETE singleton();
+    NODELETE static CDMFactoryFairPlayStreaming& singleton();
 
-    virtual ~CDMFactoryFairPlayStreaming();
+    NODELETE virtual ~CDMFactoryFairPlayStreaming();
 
     // Do nothing since this is a singleton object.
     void ref() const final { }
@@ -65,7 +65,7 @@ public:
 
 #if !RELEASE_LOG_DISABLED
     void setLogIdentifier(uint64_t logIdentifier) final { m_logIdentifier = logIdentifier; }
-    const Logger& logger() const { return m_logger; };
+    const Logger& logger() const LIFETIME_BOUND { return m_logger; };
     uint64_t logIdentifier() const { return m_logIdentifier; }
     ASCIILiteral logClassName() const { return "CDMPrivateFairPlayStreaming"_s; }
 #endif

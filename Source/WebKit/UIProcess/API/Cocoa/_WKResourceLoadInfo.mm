@@ -29,12 +29,12 @@
 #import "APIFrameHandle.h"
 #import "APIResourceLoadInfo.h"
 #import "ResourceLoadInfo.h"
+#import "WKObject.h"
 #import "_WKFrameHandleInternal.h"
 #import "_WKResourceLoadInfoInternal.h"
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
-static _WKResourceLoadInfoResourceType LEGACY_NODELETE toWKResourceLoadInfoResourceType(WebKit::ResourceLoadInfo::Type type)
+NODELETE static _WKResourceLoadInfoResourceType toWKResourceLoadInfoResourceType(WebKit::ResourceLoadInfo::Type type)
 {
     using namespace WebKit;
     switch (type) {
@@ -77,10 +77,10 @@ static _WKResourceLoadInfoResourceType LEGACY_NODELETE toWKResourceLoadInfoResou
 
 @implementation _WKResourceLoadInfo
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKResourceLoadInfo);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKResourceLoadInfo.class, self))
-        return;
     SUPPRESS_UNRETAINED_ARG _info->API::ResourceLoadInfo::~ResourceLoadInfo();
     [super dealloc];
 }

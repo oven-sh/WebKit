@@ -30,7 +30,7 @@
 #include "DFGAvailability.h"
 #include "DFGPromotedHeapLocation.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 struct AvailabilityMap {
     AvailabilityMap() = default;
@@ -84,9 +84,9 @@ struct AvailabilityMap {
     void validateAvailability(Graph& graph, Node* where) const;
 
     Operands<Availability> m_locals;
-    UncheckedKeyHashMap<PromotedHeapLocation, Availability> m_heap;
+    HashMap<PromotedHeapLocation, Availability> m_heap;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

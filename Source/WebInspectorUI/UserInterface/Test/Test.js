@@ -177,8 +177,10 @@ WI.updateDockedState = () => {};
 WI.updateDockingAvailability = () => {};
 WI.updateVisibilityState = () => {};
 WI.updateFindString = () => {};
+WI.setSiteIsolationDisablingAvailable = () => {};
 
-WI.isSiteIsolationEnabled = () => WI.targets.some((x) => x instanceof WI.FrameTarget);
+// Unlike Main.js, use the answer computed when the test code arrived, so that it stays fixed as targets come and go.
+WI.isSiteIsolationEnabled = () => InspectorTest.siteIsolationEnabled ?? WI.targets.some((x) => x instanceof WI.FrameTarget);
 
 // FIXME: <https://webkit.org/b/201149> Web Inspector: replace all uses of `window.*Agent` with a target-specific call
 (function() {
@@ -216,16 +218,9 @@ WI.isSiteIsolationEnabled = () => WI.targets.some((x) => x instanceof WI.FrameTa
 
 window.InspectorTest = new FrontendTestHarness();
 
-Object.defineProperty(InspectorTest, "mainFrameTarget",
-{
-    get() {
-        let mainFrame = WI.networkManager.mainFrame;
-        return mainFrame && WI.targets.find((target) => target instanceof WI.FrameTarget && target.executionContext?.frame === mainFrame) || WI.mainTarget;
-    }
-});
-
 InspectorTest.redirectConsoleToTestOutput();
 
+// eslint-disable-next-line no-console
 WI.reportInternalError = (e) => { console.error(e); };
 
 window.reportUnhandledRejection = InspectorTest.reportUnhandledRejection.bind(InspectorTest);

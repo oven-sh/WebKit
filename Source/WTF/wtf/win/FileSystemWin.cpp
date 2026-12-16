@@ -45,13 +45,11 @@
 #include <wtf/text/win/WCharStringExtras.h>
 #include <wtf/win/PathWalker.h>
 
-namespace WTF {
-
-namespace FileSystemImpl {
+namespace WTF::FileSystemImpl {
 
 static const ULONGLONG kSecondsFromFileTimeToTimet = 11644473600;
 
-static bool getFindData(String path, WIN32_FIND_DATAW& findData)
+static bool getFindData(const String& path, WIN32_FIND_DATAW& findData)
 {
     HANDLE handle = FindFirstFileW(path.wideCharacters().span().data(), &findData);
     if (handle == INVALID_HANDLE_VALUE)
@@ -246,5 +244,4 @@ std::optional<uint32_t> volumeFileBlockSize(const String& path)
     return sectorsPerCluster * bytesPerSector;
 }
 
-} // namespace FileSystemImpl
-} // namespace WTF
+} // namespace WTF::FileSystemImpl

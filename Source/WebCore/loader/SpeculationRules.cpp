@@ -29,6 +29,7 @@
 #include "Node.h"
 #include "ReferrerPolicy.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/JSONValues.h>
 #include <wtf/NeverDestroyed.h>
@@ -65,7 +66,7 @@ static std::optional<Vector<String>> parseStringOrStringList(JSON::Object& objec
     if (value->type() == JSON::Value::Type::String) {
         String stringValue = value->asString();
         if (!stringValue.isNull()) {
-            result.append(stringValue);
+            result.append(WTF::move(stringValue));
             return result;
         }
     }
@@ -76,7 +77,7 @@ static std::optional<Vector<String>> parseStringOrStringList(JSON::Object& objec
                 String element = item->asString();
                 if (element.isNull())
                     return std::nullopt;
-                result.append(element);
+                result.append(WTF::move(element));
             } else
                 return std::nullopt;
         }
@@ -259,7 +260,7 @@ static std::optional<SpeculationRules::Rule> parseSingleRule(const JSON::Object&
                 String requirement = reqValue->asString();
                 if (requirement != "anonymous-client-ip-when-cross-origin"_s)
                     return std::nullopt;
-                rule.requirements.append(requirement);
+                rule.requirements.append(WTF::move(requirement));
             }
         }
     }
@@ -311,7 +312,7 @@ static std::optional<SpeculationRules::Rule> parseSingleRule(const JSON::Object&
         String processedRuleTag = ruleTagBuilder.toString();
         // 18.2 Append input["tag"] to tags if it's different from ruleset tag.
         if (processedRuleTag != rulesetLevelTag)
-            rule.tags.append(processedRuleTag);
+            rule.tags.append(WTF::move(processedRuleTag));
     }
 
     // 19. If tags is empty, then append null to tags.
@@ -402,8 +403,8 @@ Vector<URL> SpeculationRules::unregisterSpeculationRules(Node& sourceNode)
     Vector<URL> removedURLs;
     auto it = m_prefetchRulesByNode.find(sourceNode);
     if (it != m_prefetchRulesByNode.end()) {
-        for (const auto& rule : it->value) {
-            for (const auto& url : rule.urls)
+        for (const auto& rule : borrow(it->value)) {
+            for (const auto& url : borrow(rule.urls))
                 removedURLs.append(url);
         }
         m_prefetchRulesByNode.remove(it);

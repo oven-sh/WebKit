@@ -50,13 +50,13 @@ class CustomPaintCanvas final : public CanvasBase, public RefCounted<CustomPaint
     WTF_MAKE_TZONE_ALLOCATED(CustomPaintCanvas);
 public:
 
-    static Ref<CustomPaintCanvas> LEGACY_NODELETE create(ScriptExecutionContext&, unsigned width, unsigned height);
+    NODELETE static Ref<CustomPaintCanvas> create(ScriptExecutionContext&, unsigned width, unsigned height);
     virtual ~CustomPaintCanvas();
     bool isCustomPaintCanvas() const final { return true; }
 
     RefPtr<PaintRenderingContext2D> getContext();
 
-    CanvasRenderingContext* renderingContext() const final { return m_context.get(); }
+    CanvasRenderingContext* renderingContext() const LIFETIME_BOUND final { return m_context.get(); }
 
     void willUpdateContents(const std::optional<FloatRect>&, ShouldApplyPostProcessingToDirtyRect) final { }
     void setSizeForControllingContext(IntSize) { };

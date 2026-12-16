@@ -29,6 +29,7 @@
 #include "StyleInvalidImage.h"
 #include "StylePrimitiveNumeric.h"
 #include "StyleString.h"
+#include "StyleWrappingImageClient.h"
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
@@ -37,66 +38,78 @@ class Document;
 
 namespace Style {
 
-struct ImageWithScale {
+struct ImageWithResolution {
     RefPtr<Image> image { InvalidImage::create() };
-    Style::Resolution<> scaleFactor { 1 };
+    Style::Resolution<> resolution { 1 };
     std::optional<FunctionNotation<CSSValueID::Type, Style::String>> mimeType;
 
-    bool operator==(const ImageWithScale& other) const
+    bool operator==(const ImageWithResolution& other) const
     {
-        return image == other.image && scaleFactor == other.scaleFactor;
+        return image == other.image && resolution == other.resolution;
     }
 };
 
-class MultiImage : public Image {
+class MultiImage : public Image, private WrappingImageClient<MultiImage> {
     WTF_MAKE_TZONE_ALLOCATED(MultiImage);
 public:
     virtual ~MultiImage();
+
+    // ImageClient.
+    void ref() const override final { Image::ref(); }
+    void deref() const override final { Image::deref(); }
 
 protected:
     MultiImage(Type);
 
     bool equals(const MultiImage& other) const;
 
-    virtual ImageWithScale selectBestFitImage(const Document&) = 0;
-    WebCore::CachedImage* cachedImage() const final;
+    virtual ImageWithResolution selectBestFitImage(const Document&) = 0;
+    NODELETE WebCore::CachedImage* cachedImage() const final;
 
 private:
-    WrappedImagePtr data() const final;
 
     bool canRender(const RenderElement*) const final;
     bool isPending() const final { return m_isPending; }
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
     bool isLoaded(const RenderElement*) const final;
-    bool errorOccurred() const final;
+    NODELETE bool errorOccurred() const final;
     bool hasDecodedImage() const final;
     NaturalDimensions naturalDimensions(const RenderElement&, const ImageSizingContext&) const final;
-    ImageDrawingExtras drawingExtrasForRenderer(const RenderElement&) const override;
-    void addClient(RenderElement&) final;
-    void removeClient(RenderElement&) final;
-    bool hasClient(RenderElement&) const final;
-    ImageDrawResult draw(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const FloatRect& destination, const FloatRect& source, ImageDrawingOptions, bool isForFirstLine) const final;
-    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, ImageDrawingOptions, bool isForFirstLine) const final;
-    ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, ImageDrawingOptions, bool isForFirstLine) const final;
-    ImageDrawResult drawNinePiece(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const NinePieceGeometry&, ImageDrawingOptions) const final;
-    RefPtr<NativeImage> nativeImage(const RenderElement&, ConcreteObjectSize, float resolutionScale, ImageDrawingOptions) const final;
+    ImageRenditionOptions renditionOptionsForRenderer(const RenderElement&, ImageRenditionOptions) const override;
+    void didAddFirstClient() override final;
+    void didRemoveLastClient() override final;
+    void sendInitialNotifications(ImageClient&, const Image& shownImage) const override final;
+    void addClientWaitingForAsyncDecoding(ImageClient&) override final;
+    bool isClientWaitingForAsyncDecoding(const ImageClient&) const override final;
+    void removeAllClientsWaitingForAsyncDecoding() override final;
+    ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
+    ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const final;
+    ImageDrawResult drawNinePiece(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const NinePieceGeometry&) const final;
+    RefPtr<NativeImage> nativeImage(const RenderElement&, const ImageDrawDescriptor&, float resolutionScale) const final;
     bool currentFrameIsComplete(const RenderElement*) const final;
     std::optional<IntPoint> hotSpot() const final;
-    float imageScaleFactor() const final;
+    Resolution<> imageResolution() const final;
     bool knownToBeOpaque(const RenderElement&) const final;
     bool canDraw(const RenderElement&) const final;
     bool containsCurrentColor() const final;
     bool canDrawAtSize(const RenderElement&, const FloatSize&) const final;
     bool drawsSVGImage() const final;
+    bool hasHDRContent() const override final;
     WTF::String accessibilityDescription() const final;
     bool isAnimated() const final;
+    void startAnimation() final;
     void stopAnimation() final;
+    void clearAnimationOverride() final;
     void resetAnimation() final;
     DecodingMode decodingModeForImageDraw(const RenderBoxModelObject&, const PaintInfo&) const final;
     InterpolationQuality interpolationQualityForImageDraw(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const void* layer, const LayoutSize&) const final;
     FloatRect mapChangedRectToSource(const RenderElement&, ConcreteObjectSize, const FloatRect& changedRect) const final;
     const Image* selectedImage() const final { return m_selectedImage.get(); }
     Image* selectedImage() final { return m_selectedImage.get(); }
+
+    friend class WrappingImageClient<MultiImage>;
+    static constexpr bool wrapsImageUnchanged = true;
 
     RefPtr<Image> m_selectedImage;
     bool m_isPending { true };

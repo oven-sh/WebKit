@@ -62,7 +62,7 @@ public:
 
     const ServiceWorkerRegistrationKey& key() const LIFETIME_BOUND { return m_registrationKey; }
 
-    SWServerWorker* LEGACY_NODELETE getNewestWorker();
+    NODELETE SWServerWorker* getNewestWorker();
     WEBCORE_EXPORT ServiceWorkerRegistrationData data() const;
 
     void setLastUpdateTime(WallTime);
@@ -80,10 +80,10 @@ public:
     void removeClientServiceWorkerRegistration(SWServerConnectionIdentifier);
 
     void setPreInstallationWorker(SWServerWorker*);
-    SWServerWorker* preInstallationWorker() const { return m_preInstallationWorker.get(); }
-    SWServerWorker* installingWorker() const { return m_installingWorker.get(); }
-    SWServerWorker* waitingWorker() const { return m_waitingWorker.get(); }
-    SWServerWorker* activeWorker() const { return m_activeWorker.get(); }
+    SWServerWorker* preInstallationWorker() const LIFETIME_BOUND { return m_preInstallationWorker.get(); }
+    SWServerWorker* installingWorker() const LIFETIME_BOUND { return m_installingWorker.get(); }
+    SWServerWorker* waitingWorker() const LIFETIME_BOUND { return m_waitingWorker.get(); }
+    SWServerWorker* activeWorker() const LIFETIME_BOUND { return m_activeWorker.get(); }
 
     MonotonicTime creationTime() const { return m_creationTime; }
 

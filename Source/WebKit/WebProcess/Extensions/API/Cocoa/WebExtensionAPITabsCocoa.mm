@@ -39,9 +39,9 @@
 #import <JavaScriptCore/MathCommon.h>
 #import "WebExtensionAPINamespace.h"
 #import "WebExtensionAPIPort.h"
-#import "WebExtensionContext.h"
 #import "WebExtensionContextMessages.h"
 #import "WebExtensionContextProxy.h"
+#import "WebExtensionMatchPattern.h"
 #import "WebExtensionMessageSenderParameters.h"
 #import "WebExtensionMessageTargetParameters.h"
 #import "WebExtensionScriptInjectionParameters.h"
@@ -161,6 +161,30 @@ static bool parseTabIdentifiers(NSObject *tabIDs, Vector<WebExtensionTabIdentifi
     }
 
     return true;
+}
+
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPITabs::tabStatus()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/TabStatus
+
+    static NSDictionary *statuses = @{
+        @"LOADING": loadingKey,
+        @"COMPLETE": completeKey,
+    };
+
+    return statuses;
+}
+
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPITabs::windowType()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/WindowType
+
+    static NSDictionary *types = @{
+        @"NORMAL": normalKey,
+        @"POPUP": popupKey,
+    };
+
+    return types;
 }
 
 bool WebExtensionAPITabs::parseTabCreateOptions(NSDictionary *options, WebExtensionTabParameters& parameters, NSString *sourceKey, NSString **outExceptionString)
@@ -417,11 +441,12 @@ bool WebExtensionAPITabs::parseCaptureVisibleTabOptions(NSDictionary *options, W
     return true;
 }
 
-bool WebExtensionAPITabs::parseSendMessageOptions(NSDictionary *options, WebExtensionMessageTargetParameters& targetParameters, NSString *sourceKey, NSString **outExceptionString)
+bool WebExtensionAPITabs::parseSendMessageOptions(NSDictionary *options, WebExtensionMessageTargetParameters& targetParameters, bool& usesStructuredClone, NSString *sourceKey, NSString **outExceptionString)
 {
     static NSDictionary<NSString *, id> *types = @{
         frameIdKey: NSNumber.class,
         documentIdKey: NSString.class,
+        serializationKey: NSString.class,
     };
 
     if (!validateDictionary(options, sourceKey, nil, types, outExceptionString))
@@ -452,12 +477,20 @@ bool WebExtensionAPITabs::parseSendMessageOptions(NSDictionary *options, WebExte
         targetParameters.documentIdentifier = parsedUUID.value();
     }
 
+    if (NSString *serialization = options[serializationKey]) {
+        String errorString;
+        if (!parseMessageSerializationOption(serialization, makeString(String(sourceKey), ".serialization"_s), usesStructuredClone, errorString)) {
+            *outExceptionString = errorString.createNSString().autorelease();
+            return false;
+        }
+    }
+
     return true;
 }
 
-bool WebExtensionAPITabs::parseConnectOptions(NSDictionary *options, std::optional<String>& name, WebExtensionMessageTargetParameters& targetParameters, NSString *sourceKey, NSString **outExceptionString)
+bool WebExtensionAPITabs::parseConnectOptions(NSDictionary *options, std::optional<String>& name, WebExtensionMessageTargetParameters& targetParameters, bool& usesStructuredClone, NSString *sourceKey, NSString **outExceptionString)
 {
-    if (!parseSendMessageOptions(options, targetParameters, sourceKey, outExceptionString))
+    if (!parseSendMessageOptions(options, targetParameters, usesStructuredClone, sourceKey, outExceptionString))
         return false;
 
     static NSDictionary<NSString *, id> *types = @{
@@ -817,8 +850,6 @@ void WebExtensionAPITabs::reload(WebPageProxyIdentifier webPageProxyIdentifier, 
     if (properties && !validateDictionary(properties, @"properties", nil, types, outExceptionString))
         return;
 
-    using ReloadFromOrigin = WebExtensionContext::ReloadFromOrigin;
-
     NSNumber *bypassCacheNumber = objectForKey<NSNumber>(properties, bypassCacheKey);
     ReloadFromOrigin reloadFromOrigin = bypassCacheNumber.boolValue ? ReloadFromOrigin::Yes : ReloadFromOrigin::No;
 
@@ -974,7 +1005,7 @@ void WebExtensionAPITabs::captureVisibleTab(WebPageProxyIdentifier webPageProxyI
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPITabs::sendMessage(WebFrame& frame, double tabID, const String& messageJSON, NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPITabs::sendMessage(WebFrame& frame, JSContextRef context, double tabID, JSValue *serializableMessage, NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/sendMessage
 
@@ -982,7 +1013,19 @@ void WebExtensionAPITabs::sendMessage(WebFrame& frame, double tabID, const Strin
     if (!isValid(tabIdentifer, outExceptionString))
         return;
 
-    if (messageJSON.length() > webExtensionMaxMessageLength) {
+    WebExtensionMessageTargetParameters targetParameters;
+    bool usesStructuredClone = usesStructuredCloneMessageSerialization();
+    if (!parseSendMessageOptions(options, targetParameters, usesStructuredClone, @"options", outExceptionString))
+        return;
+
+    String serializationError;
+    auto message = serializeMessage(context, serializableMessage.JSValueRef, usesStructuredClone, serializationError);
+    if (!message) {
+        *outExceptionString = serializationError.createNSString().autorelease();
+        return;
+    }
+
+    if (message->length() > webExtensionMaxMessageLength) {
         *outExceptionString = toErrorString(nullString(), @"message", @"it exceeded the maximum allowed length").createNSString().autorelease();
         return;
     }
@@ -993,10 +1036,6 @@ void WebExtensionAPITabs::sendMessage(WebFrame& frame, double tabID, const Strin
         return;
     }
 
-    WebExtensionMessageTargetParameters targetParameters;
-    if (!parseSendMessageOptions(options, targetParameters, @"options", outExceptionString))
-        return;
-
     WebExtensionMessageSenderParameters senderParameters {
         extensionContext().uniqueIdentifier(),
         std::nullopt, // tabParameters
@@ -1005,16 +1044,19 @@ void WebExtensionAPITabs::sendMessage(WebFrame& frame, double tabID, const Strin
         contentWorldType(),
         frame.url(),
         documentIdentifier,
+        std::nullopt, // windowIdentifier
+        usesStructuredClone,
     };
 
     bool userGesture = WebCore::UserGestureIndicator::processingUserGesture();
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::TabsSendMessage(tabIdentifer.value(), messageJSON, targetParameters, senderParameters, userGesture), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<String, WebExtensionError>&& result) {
+    // The message keeps any Blob it references alive, so hold it until the receiver replies.
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::TabsSendMessage(tabIdentifer.value(), *message, targetParameters, senderParameters, userGesture), [protectedThis = Ref { *this }, callback = WTF::move(callback), message = *message](std::expected<WebExtensionMessage, WebExtensionError>&& result) {
         if (!result) {
             callback->reportError(result.error().createNSString().get());
             return;
         }
 
-        callback->call(fromJSON(callback->globalContext(), JSON::Value::parseJSON(result.value())));
+        callback->call(result->toJSValue(callback->globalContext()));
     }, extensionContext().identifier());
 }
 
@@ -1034,7 +1076,8 @@ RefPtr<WebExtensionAPIPort> WebExtensionAPITabs::connect(WebFrame& frame, JSCont
 
     std::optional<String> name;
     WebExtensionMessageTargetParameters targetParameters;
-    if (!parseConnectOptions(options, name, targetParameters, @"options", outExceptionString))
+    bool usesStructuredClone = usesStructuredCloneMessageSerialization();
+    if (!parseConnectOptions(options, name, targetParameters, usesStructuredClone, @"options", outExceptionString))
         return nullptr;
 
     String resolvedName = name.value_or(nullString());
@@ -1047,9 +1090,12 @@ RefPtr<WebExtensionAPIPort> WebExtensionAPITabs::connect(WebFrame& frame, JSCont
         contentWorldType(),
         frame.url(),
         documentIdentifier,
+        std::nullopt, // windowIdentifier
+        usesStructuredClone,
     };
 
     Ref port = WebExtensionAPIPort::create(*this, frame.page()->webPageProxyIdentifier(), WebExtensionContentWorldType::ContentScript, resolvedName);
+    port->setUsesStructuredCloneMessageSerialization(usesStructuredClone);
 
     bool userGesture = WebCore::UserGestureIndicator::processingUserGesture();
     WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::TabsConnect(tabIdentifer.value(), port->channelIdentifier(), resolvedName, targetParameters, senderParameters, userGesture), [=, this, protectedThis = Ref { *this }, globalContext = JSRetainPtr { JSContextGetGlobalContext(context) }](std::expected<void, WebExtensionError>&& result) {
@@ -1057,7 +1103,7 @@ RefPtr<WebExtensionAPIPort> WebExtensionAPITabs::connect(WebFrame& frame, JSCont
             return;
 
         port->setError(globalContext.get(), protect(runtime())->reportError(result.error().createNSString().get(), globalContext.get()));
-        port->disconnect();
+        port->fireDisconnectEventIfNeeded();
     }, extensionContext().identifier());
 
     return port;
@@ -1130,7 +1176,7 @@ void WebExtensionAPITabs::removeCSS(WebPageProxyIdentifier webPageProxyIdentifie
     }, extensionContext().identifier());
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onActivated()
+WebExtensionAPIEvent& WebExtensionAPITabs::onActivated() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onActivated
 
@@ -1140,7 +1186,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onActivated()
     return *m_onActivated;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onAttached()
+WebExtensionAPIEvent& WebExtensionAPITabs::onAttached() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onAttached
 
@@ -1150,7 +1196,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onAttached()
     return *m_onAttached;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onCreated()
+WebExtensionAPIEvent& WebExtensionAPITabs::onCreated() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onCreated
 
@@ -1160,7 +1206,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onCreated()
     return *m_onCreated;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onDetached()
+WebExtensionAPIEvent& WebExtensionAPITabs::onDetached() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onDetached
 
@@ -1170,7 +1216,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onDetached()
     return *m_onDetached;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onHighlighted()
+WebExtensionAPIEvent& WebExtensionAPITabs::onHighlighted() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onHighlighted
 
@@ -1180,7 +1226,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onHighlighted()
     return *m_onHighlighted;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onMoved()
+WebExtensionAPIEvent& WebExtensionAPITabs::onMoved() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onMoved
 
@@ -1190,7 +1236,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onMoved()
     return *m_onMoved;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onRemoved()
+WebExtensionAPIEvent& WebExtensionAPITabs::onRemoved() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onRemoved
 
@@ -1200,7 +1246,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onRemoved()
     return *m_onRemoved;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onReplaced()
+WebExtensionAPIEvent& WebExtensionAPITabs::onReplaced() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onReplaced
 
@@ -1210,7 +1256,7 @@ WebExtensionAPIEvent& WebExtensionAPITabs::onReplaced()
     return *m_onReplaced;
 }
 
-WebExtensionAPIEvent& WebExtensionAPITabs::onUpdated()
+WebExtensionAPIEvent& WebExtensionAPITabs::onUpdated() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onUpdated
 
@@ -1323,11 +1369,11 @@ void WebExtensionContextProxy::dispatchTabsHighlightedEvent(const Vector<WebExte
     });
 }
 
-void WebExtensionContextProxy::dispatchTabsRemovedEvent(WebExtensionTabIdentifier tabIdentifier, WebExtensionWindowIdentifier windowIdentifier, WebExtensionContext::WindowIsClosing windowIsClosing)
+void WebExtensionContextProxy::dispatchTabsRemovedEvent(WebExtensionTabIdentifier tabIdentifier, WebExtensionWindowIdentifier windowIdentifier, WebExtensionContextWindowIsClosing windowIsClosing)
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onRemoved
 
-    auto *removeInfo = @{ windowIdKey: @(toWebAPI(windowIdentifier)), isWindowClosingKey: @(windowIsClosing == WebExtensionContext::WindowIsClosing::Yes) };
+    auto *removeInfo = @{ windowIdKey: @(toWebAPI(windowIdentifier)), isWindowClosingKey: @(windowIsClosing == WebExtensionContextWindowIsClosing::Yes) };
 
     enumerateNamespaceObjects([&](auto& namespaceObject) {
         protect(protect(namespaceObject.tabs())->onRemoved())->invokeListenersWithArgument(@(toWebAPI(tabIdentifier)), removeInfo);

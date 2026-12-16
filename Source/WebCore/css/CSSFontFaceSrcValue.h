@@ -41,20 +41,20 @@ class WeakPtrImplWithEventTargetData;
 
 class CSSFontFaceSrcLocalValue final : public CSSValue {
 public:
-    static Ref<CSSFontFaceSrcLocalValue> create(AtomString fontFaceName);
+    static Ref<CSSFontFaceSrcLocalValue> create(AtomString&& fontFaceName);
     ~CSSFontFaceSrcLocalValue();
 
     bool isEmpty() const { return m_fontFaceName.isEmpty(); }
     const AtomString& fontFaceName() const LIFETIME_BOUND { return m_fontFaceName; }
 
-    SVGFontFaceElement* LEGACY_NODELETE svgFontFaceElement() const;
-    void LEGACY_NODELETE setSVGFontFaceElement(SVGFontFaceElement&);
+    NODELETE SVGFontFaceElement* svgFontFaceElement() const;
+    NODELETE void setSVGFontFaceElement(SVGFontFaceElement&);
 
     String customCSSText(const CSS::SerializationContext&) const;
-    bool LEGACY_NODELETE equals(const CSSFontFaceSrcLocalValue&) const;
+    NODELETE bool equals(const CSSFontFaceSrcLocalValue&) const;
 
 private:
-    explicit CSSFontFaceSrcLocalValue(AtomString&&);
+    NODELETE explicit CSSFontFaceSrcLocalValue(AtomString&&);
 
     AtomString m_fontFaceName;
     WeakPtr<SVGFontFaceElement, WeakPtrImplWithEventTargetData> m_element;
@@ -108,7 +108,7 @@ inline ASCIILiteral cssTextFromFontTech(FontTechnology tech)
 
 class CSSFontFaceSrcResourceValue final : public CSSValue {
 public:
-    static Ref<CSSFontFaceSrcResourceValue> create(CSS::URL, String format, Vector<FontTechnology>&&);
+    static Ref<CSSFontFaceSrcResourceValue> create(CSS::URL&&, String&& format, Vector<FontTechnology>&&);
 
     bool isEmpty() const { return m_location.specified.isEmpty(); }
     RefPtr<FontLoadRequest> fontLoadRequest(ScriptExecutionContext&, bool isInitiatingElementInUserAgentShadowTree);

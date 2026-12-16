@@ -40,10 +40,10 @@ public:
 
     String customCSSText(const CSS::SerializationContext&) const;
 
-    CSSKeywordValue* modifier() const { return m_modifier.get(); }
-    CSSPrimitiveValue* angle() const { return m_angle.get(); }
+    CSSKeywordValue* modifier() const LIFETIME_BOUND { return m_modifier.get(); }
+    CSSPrimitiveValue* angle() const LIFETIME_BOUND { return m_angle.get(); }
 
-    bool LEGACY_NODELETE isInitialValue() const;
+    NODELETE bool isInitialValue() const;
 
     bool equals(const CSSOffsetRotateValue&) const;
 

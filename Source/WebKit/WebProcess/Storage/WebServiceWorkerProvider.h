@@ -41,7 +41,7 @@ namespace WebKit {
 
 class WebServiceWorkerProvider final : public WebCore::ServiceWorkerProvider {
 public:
-    static WebServiceWorkerProvider& LEGACY_NODELETE singleton();
+    NODELETE static WebServiceWorkerProvider& singleton();
 
     void didReceiveServiceWorkerClientRegistrationMatch(IPC::Connection&, IPC::Decoder&);
     void updateThrottleState(bool isThrottleable);
@@ -50,8 +50,8 @@ private:
     friend NeverDestroyed<WebServiceWorkerProvider>;
     WebServiceWorkerProvider();
 
-    WebCore::SWClientConnection& serviceWorkerConnection() final;
-    WebCore::SWClientConnection* existingServiceWorkerConnection() final;
+    Ref<WebCore::SWClientConnection> serviceWorkerConnection() final;
+    RefPtr<WebCore::SWClientConnection> existingServiceWorkerConnection() final;
     void terminateWorkerForTesting(WebCore::ServiceWorkerIdentifier, CompletionHandler<void()>&&) final;
 }; // class WebServiceWorkerProvider
 

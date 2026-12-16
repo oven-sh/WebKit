@@ -92,6 +92,11 @@ InspectorFrontendAPI = {
             WI.diagnosticController.diagnosticLoggingAvailable = available;
     },
 
+    setSiteIsolationDisablingAvailable: function(available)
+    {
+        WI.setSiteIsolationDisablingAvailable(available);
+    },
+
     systemAppearanceDidChange: function()
     {
         if (WI.Platform.name === "mac")
@@ -176,7 +181,7 @@ InspectorFrontendAPI = {
         }
 
         var methodName = signature.shift();
-        console.assert(InspectorFrontendAPI[methodName], "Unexpected InspectorFrontendAPI method name: " + methodName);
+        console.assert(InspectorFrontendAPI[methodName], methodName);
         if (!InspectorFrontendAPI[methodName])
             return null;
 

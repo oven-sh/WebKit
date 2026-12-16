@@ -51,6 +51,7 @@
 #include "TextIterator.h"
 #include "VisibleSelection.h"
 #include <unicode/ubrk.h>
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextBreakIterator.h>
@@ -130,7 +131,7 @@ static Position nextLineCandidatePosition(Node* node, const VisiblePosition& vis
     return Position();
 }
 
-static bool LEGACY_NODELETE isTextOrLineBreakBox(InlineIterator::LeafBoxIterator box)
+NODELETE static bool isTextOrLineBreakBox(InlineIterator::LeafBoxIterator box)
 {
     return box && (box->isText() || box->renderer().isBR());
 }
@@ -187,7 +188,7 @@ static const InlineIterator::LeafBoxIterator logicallyPreviousBox(const VisibleP
         if (!startNode)
             break;
 
-        Position position = previousLineCandidatePosition(startNode.get(), visiblePosition, ContentIsEditable);
+        Position position = previousLineCandidatePosition(startNode.get(), visiblePosition, EditableType::Content);
         if (position.isNull())
             break;
 
@@ -225,7 +226,7 @@ static const InlineIterator::LeafBoxIterator logicallyNextBox(const VisiblePosit
         if (!startNode)
             break;
 
-        Position position = nextLineCandidatePosition(startNode.get(), visiblePosition, ContentIsEditable);
+        Position position = nextLineCandidatePosition(startNode.get(), visiblePosition, EditableType::Content);
         if (position.isNull())
             break;
 
@@ -268,7 +269,7 @@ static UBreakIterator* wordBreakIteratorForMinOffsetBoundary(const VisiblePositi
     }
     append(string, textBox->originalText());
 
-    return WTF::wordBreakIterator(string.span());
+    return WTF::wordBreakIterator(borrow(string)->span());
 }
 
 static UBreakIterator* wordBreakIteratorForMaxOffsetBoundary(const VisiblePosition& visiblePosition, InlineIterator::TextBoxIterator textBox,
@@ -292,7 +293,7 @@ static UBreakIterator* wordBreakIteratorForMaxOffsetBoundary(const VisiblePositi
         append(string, nextTextBox->originalText());
     }
 
-    return WTF::wordBreakIterator(string.span());
+    return WTF::wordBreakIterator(borrow(string)->span());
 }
 
 static bool isLogicalStartOfWord(UBreakIterator* iter, int position, bool hardLineBreak)
@@ -494,7 +495,7 @@ unsigned backwardSearchForBoundaryWithTextIterator(SimplifiedBackwardsTextIterat
             prependRepeatedCharacter(string, 'x', it.text().length());
         }
         if (string.size() > suffixLength) {
-            next = searchFunction(string.span(), string.size() - suffixLength, MayHaveMoreContext, needMoreContext);
+            next = searchFunction(borrow(string)->span(), string.size() - suffixLength, MayHaveMoreContext, needMoreContext);
             if (next > 1) // FIXME: This is a work around for https://webkit.org/b/115070. We need to provide more contexts in general case.
                 break;
         }
@@ -503,7 +504,7 @@ unsigned backwardSearchForBoundaryWithTextIterator(SimplifiedBackwardsTextIterat
     if (needMoreContext && string.size() > suffixLength) {
         // The last search returned the beginning of the buffer and asked for more context,
         // but there is no earlier text. Force a search with what's available.
-        next = searchFunction(string.span(), string.size() - suffixLength, DontHaveMoreContext, needMoreContext);
+        next = searchFunction(borrow(string)->span(), string.size() - suffixLength, DontHaveMoreContext, needMoreContext);
         ASSERT(!needMoreContext);
     }
     
@@ -525,7 +526,7 @@ unsigned forwardSearchForBoundaryWithTextIterator(TextIterator& it, Vector<char1
             appendRepeatedCharacter(string, 'x', it.text().length());
         }
         if (string.size() > prefixLength) {
-            next = searchFunction(string.span(), prefixLength, MayHaveMoreContext, needMoreContext);
+            next = searchFunction(borrow(string)->span(), prefixLength, MayHaveMoreContext, needMoreContext);
             if (next != string.size())
                 break;
         }
@@ -534,7 +535,7 @@ unsigned forwardSearchForBoundaryWithTextIterator(TextIterator& it, Vector<char1
     if (needMoreContext && string.size() > prefixLength) {
         // The last search returned the end of the buffer and asked for more context,
         // but there is no further text. Force a search with what's available.
-        next = searchFunction(string.span(), prefixLength, DontHaveMoreContext, needMoreContext);
+        next = searchFunction(borrow(string)->span(), prefixLength, DontHaveMoreContext, needMoreContext);
         ASSERT(!needMoreContext);
     }
     
@@ -954,7 +955,7 @@ static inline LayoutPoint absoluteLineDirectionPointToLocalPointInBlock(InlineIt
     return LayoutPoint(contentStartInBlockDirection(*lineBox), lineDirectionPoint - absoluteBlockPoint.y());
 }
 
-static Element* rootEditableOrDocumentElement(Node& node, EditableType editableType)
+static RefPtr<Element> rootEditableOrDocumentElement(Node& node, EditableType editableType)
 {
     if (hasEditableStyle(node, editableType))
         return editableRootForPosition(firstPositionInOrBeforeNode(&node), editableType);
@@ -1140,9 +1141,9 @@ RefPtr<Node> findStartOfParagraph(Node* startNode, Node* highestRoot, Node* star
     RefPtr n = startNode;
     bool startNodeIsEditable = startNode->hasEditableStyle();
     while (n) {
-        if (boundaryCrossingRule == CannotCrossEditingBoundary && !Position::nodeIsUserSelectAll(n.get()) && n->hasEditableStyle() != startNodeIsEditable)
+        if (boundaryCrossingRule == EditingBoundaryCrossingRule::CannotCross && !Position::nodeIsUserSelectAll(n.get()) && n->hasEditableStyle() != startNodeIsEditable)
             break;
-        if (boundaryCrossingRule == CanSkipOverEditingBoundary) {
+        if (boundaryCrossingRule == EditingBoundaryCrossingRule::CanSkipOver) {
             while (n && n->hasEditableStyle() != startNodeIsEditable)
                 n = NodeTraversal::previousPostOrder(*n, startBlock);
             if (!n || !n->isDescendantOf(highestRoot))
@@ -1198,9 +1199,9 @@ RefPtr<Node> findEndOfParagraph(Node* startNode, Node* highestRoot, Node* stayIn
     RefPtr n = startNode;
     bool startNodeIsEditable = startNode->hasEditableStyle();
     while (n) {
-        if (boundaryCrossingRule == CannotCrossEditingBoundary && !Position::nodeIsUserSelectAll(n.get()) && n->hasEditableStyle() != startNodeIsEditable)
+        if (boundaryCrossingRule == EditingBoundaryCrossingRule::CannotCross && !Position::nodeIsUserSelectAll(n.get()) && n->hasEditableStyle() != startNodeIsEditable)
             break;
-        if (boundaryCrossingRule == CanSkipOverEditingBoundary) {
+        if (boundaryCrossingRule == EditingBoundaryCrossingRule::CanSkipOver) {
             while (n && n->hasEditableStyle() != startNodeIsEditable)
                 n = NodeTraversal::next(*n, stayInsideBlock);
             if (!n || !n->isDescendantOf(highestRoot))
@@ -1311,12 +1312,12 @@ VisiblePosition endOfParagraph(const VisiblePosition& c, EditingBoundaryCrossing
 // FIXME: isStartOfParagraph(startOfNextParagraph(pos)) is not always true
 VisiblePosition startOfNextParagraph(const VisiblePosition& visiblePosition)
 {
-    VisiblePosition paragraphEnd(endOfParagraph(visiblePosition, CanSkipOverEditingBoundary));
-    VisiblePosition afterParagraphEnd(paragraphEnd.next(CannotCrossEditingBoundary));
+    VisiblePosition paragraphEnd(endOfParagraph(visiblePosition, EditingBoundaryCrossingRule::CanSkipOver));
+    VisiblePosition afterParagraphEnd(paragraphEnd.next(EditingBoundaryCrossingRule::CannotCross));
     // The position after the last position in the last cell of a table
     // is not the start of the next paragraph.
     if (isFirstPositionAfterTable(afterParagraphEnd))
-        return afterParagraphEnd.next(CannotCrossEditingBoundary);
+        return afterParagraphEnd.next(EditingBoundaryCrossingRule::CannotCross);
     return afterParagraphEnd;
 }
 
@@ -1391,12 +1392,12 @@ bool inSameBlock(const VisiblePosition& a, const VisiblePosition& b)
 
 bool isStartOfBlock(const VisiblePosition& pos)
 {
-    return pos.isNotNull() && pos == startOfBlock(pos, CanCrossEditingBoundary);
+    return pos.isNotNull() && pos == startOfBlock(pos, EditingBoundaryCrossingRule::CanCross);
 }
 
 bool isEndOfBlock(const VisiblePosition& pos)
 {
-    return pos.isNotNull() && pos == endOfBlock(pos, CanCrossEditingBoundary);
+    return pos.isNotNull() && pos == endOfBlock(pos, EditingBoundaryCrossingRule::CanCross);
 }
 
 // ---------
@@ -1444,12 +1445,12 @@ VisiblePosition endOfDocument(const VisiblePosition& c)
 
 bool isStartOfDocument(const VisiblePosition& p)
 {
-    return p.isNotNull() && p.previous(CanCrossEditingBoundary).isNull();
+    return p.isNotNull() && p.previous(EditingBoundaryCrossingRule::CanCross).isNull();
 }
 
 bool isEndOfDocument(const VisiblePosition& p)
 {
-    return p.isNotNull() && p.next(CanCrossEditingBoundary).isNull();
+    return p.isNotNull() && p.next(EditingBoundaryCrossingRule::CanCross).isNull();
 }
 
 // ---------
@@ -1481,7 +1482,7 @@ VisiblePosition rightBoundaryOfLine(const VisiblePosition& c, TextDirection dire
     return direction == TextDirection::LTR ? logicalEndOfLine(c, reachedBoundary) : logicalStartOfLine(c, reachedBoundary);
 }
 
-static bool LEGACY_NODELETE directionIsDownstream(SelectionDirection direction)
+NODELETE static bool directionIsDownstream(SelectionDirection direction)
 {
     if (direction == SelectionDirection::Backward)
         return false;
@@ -1753,7 +1754,7 @@ VisiblePosition positionOfNextBoundaryOfGranularity(const VisiblePosition& vp, T
 {
     switch (granularity) {
     case TextGranularity::CharacterGranularity:
-        return nextCharacterBoundaryInDirection(vp, direction, CanCrossEditingBoundary);
+        return nextCharacterBoundaryInDirection(vp, direction, EditingBoundaryCrossingRule::CanCross);
     case TextGranularity::WordGranularity:
         return nextWordBoundaryInDirection(vp, direction);
     case TextGranularity::SentenceGranularity:
@@ -1856,14 +1857,14 @@ void charactersAroundPosition(const VisiblePosition& position, char32_t& oneAfte
     VisiblePosition startPosition = position;
     VisiblePosition endPosition = position;
 
-    VisiblePosition nextPosition = nextCharacterBoundaryInDirection(position, SelectionDirection::Forward, CannotCrossEditingBoundary);
+    VisiblePosition nextPosition = nextCharacterBoundaryInDirection(position, SelectionDirection::Forward, EditingBoundaryCrossingRule::CannotCross);
     if (nextPosition.isNotNull())
         endPosition = nextPosition;
 
-    VisiblePosition previousPosition = nextCharacterBoundaryInDirection(position, SelectionDirection::Backward, CannotCrossEditingBoundary);
+    VisiblePosition previousPosition = nextCharacterBoundaryInDirection(position, SelectionDirection::Backward, EditingBoundaryCrossingRule::CannotCross);
     if (previousPosition.isNotNull()) {
         startPosition = previousPosition;
-        previousPosition = nextCharacterBoundaryInDirection(previousPosition, SelectionDirection::Backward, CannotCrossEditingBoundary);
+        previousPosition = nextCharacterBoundaryInDirection(previousPosition, SelectionDirection::Backward, EditingBoundaryCrossingRule::CannotCross);
         if (previousPosition.isNotNull())
             startPosition = previousPosition;
     }
@@ -1958,30 +1959,20 @@ std::optional<SimpleRange> rangeExpandedAroundPositionByCharacters(const Visible
     return makeSimpleRange(start, end);
 }
 
-std::optional<SimpleRange> rangeExpandedAroundRangeByCharacters(const VisibleSelection& selection, uint64_t numberOfCharactersToExpandBackwards, uint64_t numberOfCharactersToExpandForwards)
+std::optional<SimpleRange> rangeExpandedAroundRangeByCharacters(const VisibleSelection& selection, uint64_t numberOfCharactersToExpandBackwards, uint64_t numberOfCharactersToExpandForwards, TextIteratorBehaviors behaviors)
 {
     auto range = selection.firstRange();
     if (!range)
         return std::nullopt;
 
-    auto extendedPosition = [](const BoundaryPoint& point, uint64_t characterCount, SelectionDirection direction) {
-        auto visiblePosition = VisiblePosition { makeContainerOffsetPosition(point) };
+    RefPtr root = highestEditableRoot(selection.start());
+    auto scope = root ? makeRangeSelectingNodeContents(*root) : makeRangeSelectingNodeContents(protect(range->start.document()));
+    auto rangeInScope = characterRange(scope, *range, behaviors);
 
-        for (uint64_t i = 0; i < characterCount; ++i) {
-            auto nextVisiblePosition = positionOfNextBoundaryOfGranularity(visiblePosition, TextGranularity::CharacterGranularity, direction);
-            if (nextVisiblePosition.isNull())
-                break;
+    auto location = rangeInScope.location - std::min(numberOfCharactersToExpandBackwards, rangeInScope.location);
+    auto length = rangeInScope.location - location + rangeInScope.length + numberOfCharactersToExpandForwards;
 
-            visiblePosition = nextVisiblePosition;
-        }
-
-        return visiblePosition;
-    };
-
-    auto start = extendedPosition(range->start, numberOfCharactersToExpandBackwards, SelectionDirection::Backward);
-    auto end = extendedPosition(range->end, numberOfCharactersToExpandForwards, SelectionDirection::Forward);
-
-    return makeSimpleRange(start, end);
+    return resolveCharacterRange(scope, { location, length }, behaviors);
 }
 
 std::pair<VisiblePosition, WithinWordBoundary> wordBoundaryForPositionWithoutCrossingLine(const VisiblePosition& position)

@@ -48,6 +48,7 @@
 #include "RenderObject.h"
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -119,7 +120,7 @@ RefPtr<ImageBuffer> snapshotFrameRectWithClip(LocalFrame& frame, const IntRect& 
     // Other paint behaviors are set by paintContentsForSnapshot.
     frame.view()->setPaintBehavior(paintBehavior);
 
-    float scaleFactor = frame.page()->deviceScaleFactor();
+    float scaleFactor = options.scaleFactor.value_or(frame.page()->deviceScaleFactor());
     if (options.flags.contains(SnapshotFlags::PaintWith3xBaseScale))
         scaleFactor = 3;
 
@@ -141,7 +142,7 @@ RefPtr<ImageBuffer> snapshotFrameRectWithClip(LocalFrame& frame, const IntRect& 
 
     if (!clipRects.isEmpty()) {
         Path clipPath;
-        for (auto& rect : clipRects)
+        for (auto& rect : borrow(clipRects))
             clipPath.addRect(encloseRectToDevicePixels(rect, scaleFactor));
         buffer->context().clipPath(clipPath);
     }
@@ -226,12 +227,12 @@ Color estimatedBackgroundColorForRange(const SimpleRange& range, const LocalFram
         if (styleContainsComplexBackground(style))
             return estimatedBackgroundColor;
 
-        auto visitedDependentBackgroundColor = style->visitedDependentUsedBackgroundColor();
+        auto visitedDependentBackgroundColor = style->visitedDependentUsedBackgroundColorApplyingColorFilter();
         if (visitedDependentBackgroundColor != Color::transparentBlack)
             parentRendererBackgroundColors.append(visitedDependentBackgroundColor);
     }
     parentRendererBackgroundColors.reverse();
-    for (const auto& backgroundColor : parentRendererBackgroundColors)
+    for (const auto& backgroundColor : borrow(parentRendererBackgroundColors))
         estimatedBackgroundColor = blendSourceOver(estimatedBackgroundColor, backgroundColor);
 
     return estimatedBackgroundColor;

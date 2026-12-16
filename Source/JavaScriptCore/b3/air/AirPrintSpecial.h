@@ -64,7 +64,7 @@ inline void appendAirArgs(Vector<B3::Air::Arg>& args, T&& t, Arguments&&... othe
     appendAirArgs(args, std::forward<Arguments>(others)...);
 }
 
-[[noreturn]] void LEGACY_NODELETE printAirArg(PrintStream&, Context&);
+NODELETE [[noreturn]] void printAirArg(PrintStream&, Context&);
 
 // Printer<Arg&> is only a place-holder which PrintSpecial::generate() will later
 // replace with a Printer for a register, constant, etc. as appropriate. 
@@ -84,7 +84,7 @@ struct Printer<Reg> : public PrintRecord {
 
 } // namespace Printer
 
-namespace B3 { namespace Air {
+namespace B3::Air {
 
 class PrintSpecial final : public Special {
     WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED(PrintSpecial);
@@ -110,6 +110,7 @@ private:
     Printer::PrintRecordList* m_printRecordList;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace B3::Air
+} // namespace JSC
 
 #endif // ENABLE(B3_JIT)

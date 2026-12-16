@@ -65,6 +65,8 @@ NS_HEADER_AUDIT_BEGIN(nullability, sendability)
 - (void)superscript:(nullable id)sender;
 - (void)subscript:(nullable id)sender;
 - (void)unscript:(nullable id)sender;
+- (BOOL)writeSelectionToPasteboard:(NSPasteboard *)pasteboard types:(NSArray<NSPasteboardType> *)types;
+@property (nonatomic, getter=isAutomaticQuoteSubstitutionEnabled) BOOL automaticQuoteSubstitutionEnabled;
 #endif
 @end
 
@@ -273,6 +275,7 @@ NS_SWIFT_UI_ACTOR
 - (BOOL)acceptsFirstMouseAtPoint:(NSPoint)pointInWindow;
 - (void)magnifyAtPoint:(NSPoint)pointInWindow phase:(NSEventPhase)phase magnification:(CGFloat)magnification NS_SWIFT_UNAVAILABLE("Spins the run loop");
 - (nullable NSWindow *)hostWindow;
+- (void)waitForWindowRendering;
 - (nullable NSEvent *)_mouseEventWithType:(NSEventType)type atLocation:(NSPoint)pointInWindow;
 - (void)typeCharacter:(char)character modifiers:(NSEventModifierFlags)modifiers;
 - (void)sendKey:(NSString *)characters code:(unsigned short)keyCode isDown:(BOOL)isDown modifiers:(NSEventModifierFlags)modifiers;

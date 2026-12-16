@@ -38,18 +38,15 @@
 #include <wtf/text/StringBuilder.h>
 
 // Forward declaration to ensure proper linkage
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 void parseForDebugInfo(std::span<const uint8_t>, const RTT&, ModuleInformation&, FunctionCodeIndex, FunctionDebugInfo&);
 }
-}
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ModuleDebugInfo);
 
-UncheckedKeyHashSet<uint32_t>* FunctionDebugInfo::findNextInstructions(uint32_t offset)
+HashSet<uint32_t>* FunctionDebugInfo::findNextInstructions(uint32_t offset)
 {
     auto itr = offsetToNextInstructions.find(offset);
     return itr == offsetToNextInstructions.end() ? nullptr : &itr->value;
@@ -58,7 +55,7 @@ UncheckedKeyHashSet<uint32_t>* FunctionDebugInfo::findNextInstructions(uint32_t 
 void FunctionDebugInfo::addNextInstruction(uint32_t offset, uint32_t nextInstruction)
 {
     dataLogLnIf(Options::verboseWasmDebugger(), "[ModuleDebugInfo] addNextInstruction offset:", RawHex(offset), " nextInstruction:", RawHex(nextInstruction));
-    offsetToNextInstructions.add(offset, UncheckedKeyHashSet<uint32_t>()).iterator->value.add(nextInstruction);
+    offsetToNextInstructions.add(offset, HashSet<uint32_t>()).iterator->value.add(nextInstruction);
 }
 
 void FunctionDebugInfo::addLocalType(Type type)
@@ -67,8 +64,6 @@ void FunctionDebugInfo::addLocalType(Type type)
     locals.append(type);
 }
 
-
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_DEBUGGER)

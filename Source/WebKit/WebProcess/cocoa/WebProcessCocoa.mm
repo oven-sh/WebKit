@@ -122,6 +122,7 @@
 #import <pal/spi/mac/NSApplicationSPI.h>
 #import <stdio.h>
 #import <wtf/AvailableMemory.h>
+#import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/FileHandle.h>
@@ -148,7 +149,6 @@
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-#import "AccessibilityUtilitiesSPI.h"
 #import "UIKitSPI.h"
 #import <WebCore/RenderThemeIOS.h>
 #import <wtf/spi/darwin/MemoryStatusSPI.h>
@@ -214,6 +214,10 @@
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
 SOFT_LINK_FRAMEWORK_IN_UMBRELLA(ApplicationServices, HIServices)
 SOFT_LINK_FUNCTION_MAY_FAIL_FOR_SOURCE(WebKit, HIServices, _AXSetAuditTokenIsAuthenticatedCallback, void, (AXAuditTokenIsAuthenticatedCallback callback), (callback))
+#endif
+
+#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebProcessCocoaAdditionsBefore.mm>)
+#import <WebKitAdditions/WebProcessCocoaAdditionsBefore.mm>
 #endif
 
 namespace WebKit {
@@ -335,18 +339,42 @@ void WebProcess::setAllowAXAuthenticationForTesting(bool allow)
     allowAllAXAuthenticationForTesting = allow;
 }
 
-static Boolean isAXAuthenticatedCallback(audit_token_t auditToken)
+// The decision is opaque to WebKit: it's handed to HIServices, so WebKitAdditions defines its values.
+static uint32_t axAuthenticationDecision(bool allowed)
+{
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    return axAuthenticationDecisionForAllowedAdditions(allowed);
+#else
+    return allowed;
+#endif
+}
+
+static bool axAuthenticationDecisionIsAllowed(uint32_t decision)
+{
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    return axAuthenticationDecisionIsAllowedAdditions(decision);
+#else
+    return decision == axAuthenticationDecision(true);
+#endif
+}
+
+static uint32_t requestAXAuthenticationDecision(audit_token_t requester)
 {
     if (allowAllAXAuthenticationForTesting) [[unlikely]]
-        return true;
+        return axAuthenticationDecision(true);
 
-    bool authenticated = false;
+    uint32_t decision = axAuthenticationDecision(false);
     // IPC must be done on the main runloop, so dispatch it to avoid crashes when the secondary AX thread handles this callback.
-    callOnMainRunLoopAndWait([&authenticated, auditToken] {
-        auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebProcessProxy::IsAXAuthenticated(auditToken), 0);
-        std::tie(authenticated) = sendResult.takeReplyOr(false);
+    callOnMainRunLoopAndWait([&decision, requester] {
+        auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebProcessProxy::RequestAXAuthenticationDecision(requester), 0);
+        std::tie(decision) = sendResult.takeReplyOr(axAuthenticationDecision(false));
     });
-    return authenticated;
+    return decision;
+}
+
+static Boolean isAXAuthenticatedCallback(audit_token_t auditToken)
+{
+    return axAuthenticationDecisionIsAllowed(requestAXAuthenticationDecision(auditToken));
 }
 #endif
 
@@ -645,7 +673,11 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 #endif
 
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-    if (canLoad_HIServices__AXSetAuditTokenIsAuthenticatedCallback())
+    bool installedAuthenticationCallback = false;
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    installedAuthenticationCallback = installAXAuthenticationDecisionCallbackAdditions(requestAXAuthenticationDecision);
+#endif
+    if (!installedAuthenticationCallback && canLoad_HIServices__AXSetAuditTokenIsAuthenticatedCallback())
         softLink_HIServices__AXSetAuditTokenIsAuthenticatedCallback(isAXAuthenticatedCallback);
 #endif
 
@@ -711,7 +743,7 @@ void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParame
 
     if (!parameters.javaScriptConfigurationDirectory.isEmpty()) {
         auto javaScriptConfigFile = makeString(parameters.javaScriptConfigurationDirectory, "/JSC.config"_s);
-        JSC::processConfigFile(javaScriptConfigFile.utf8().data(), "com.apple.WebKit.WebContent"_s, m_uiProcessBundleIdentifier.utf8());
+        JSC::processConfigFile(makeUTF8CString(javaScriptConfigFile).data(), "com.apple.WebKit.WebContent"_s, makeUTF8CString(m_uiProcessBundleIdentifier));
     }
 }
 
@@ -852,9 +884,11 @@ static void registerWithAccessibility()
     RetainPtr webProcessAXBundlePath = webProcessAccessibilityBundlePath();
     RetainPtr bundle = [NSBundle bundleWithPath:webProcessAXBundlePath.get()];
     error = nil;
-    if ([bundle loadAndReturnError:&error])
-        [[bundle principalClass] safeValueForKey:@"accessibilityInitializeBundle"];
-    else
+    if ([bundle loadAndReturnError:&error]) {
+        BEGIN_BLOCK_OBJC_EXCEPTIONS
+        [[bundle principalClass] valueForKey:@"accessibilityInitializeBundle"];
+        END_BLOCK_OBJC_EXCEPTIONS
+    } else
         LOG_ERROR("Failed to load accessibility bundle at %@: %@", webProcessAXBundlePath.get(), error);
 #endif
 }
@@ -1339,10 +1373,6 @@ void WebProcess::setMediaAccessibilityPreferredCaptionDisplayMode(WebCore::Capti
 
 void WebProcess::updatePageAccessibilitySettings()
 {
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    Image::setSystemAllowsAnimationControls(!imageAnimationEnabled());
-#endif
-
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL) || ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL) || ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
     for (auto& page : m_pageMap.values()) {
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
@@ -1464,7 +1494,7 @@ void WebProcess::grantAccessToAssetServices(Vector<WebKit::SandboxExtensionHandl
 
 void WebProcess::revokeAccessToAssetServices()
 {
-    for (auto extension : m_assetServicesExtensions)
+    for (auto extension : borrow(m_assetServicesExtensions))
         extension->revoke();
     m_assetServicesExtensions.clear();
 }
@@ -1490,6 +1520,9 @@ void WebProcess::switchFromStaticFontRegistryToUserFontRegistry(Vector<WebKit::S
 void WebProcess::setScreenProperties(WebCore::ScreenProperties&& properties)
 {
 #if HAVE(SUPPORT_HDR_DISPLAY)
+    // Contents formats for testing are only ever set in this process, so the UI process's properties never include them.
+    properties.screenContentsFormatsForTesting = WebCore::PlatformScreen::singleton()->screenContentsFormatsForTesting();
+
     auto propertiesWithStyleAffectingOnly = [](auto properties) {
         for (auto& value : properties.screenDataMap.values()) {
             value.suppressEDR = false;
@@ -1623,7 +1656,7 @@ void WebProcess::postNotification(const String& message, std::optional<uint64_t>
 {
     if (state)
         setNotifyState(message, state.value());
-    notify_post(message.ascii().data());
+    notify_post(makeLossyASCIICString(message).data());
 }
 
 void WebProcess::postObserverNotification(const String& message)
@@ -1646,11 +1679,11 @@ void WebProcess::setNotifyState(const String& name, uint64_t state)
     int status = NOTIFY_STATUS_OK;
     if (auto maybeToken = m_notifyTokens.getOptional(name))
         token = maybeToken.value();
-    else if ((status = notify_register_check(name.ascii().data(), &token)) == NOTIFY_STATUS_OK)
+    else if ((status = notify_register_check(makeLossyASCIICString(name).data(), &token)) == NOTIFY_STATUS_OK)
         m_notifyTokens.set(name, token);
 
     if (token == NOTIFY_TOKEN_INVALID) {
-        WEBPROCESS_RELEASE_LOG_ERROR(Process, "setNotifyState: Couldn't create token for %" PUBLIC_LOG_STRING ": %d", name.utf8(), status);
+        WEBPROCESS_RELEASE_LOG_ERROR(Process, "setNotifyState: Couldn't create token for %" PUBLIC_LOG_STRING ": %d", makeUTF8CString(name), status);
         return;
     }
 
@@ -1662,7 +1695,7 @@ void WebProcess::getNotifyStateForTesting(const String& name, CompletionHandler<
     int token = NOTIFY_TOKEN_INVALID;
     uint64_t state = 0;
 
-    if (notify_register_check(name.ascii().data(), &token) != NOTIFY_STATUS_OK)
+    if (notify_register_check(makeLossyASCIICString(name).data(), &token) != NOTIFY_STATUS_OK)
         completionHandler(std::nullopt);
     else if (notify_get_state(token, &state) != NOTIFY_STATUS_OK)
         completionHandler(std::nullopt);

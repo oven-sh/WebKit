@@ -67,9 +67,9 @@ public:
 
     bool isServiceWorkerGlobalScope() const final { return true; }
 
-    ServiceWorkerClients& clients() { return m_clients.get(); }
-    ServiceWorkerRegistration& registration() { return m_registration.get(); }
-    ServiceWorker& serviceWorker() { return m_serviceWorker.get(); }
+    ServiceWorkerClients& clients() LIFETIME_BOUND { return m_clients.get(); }
+    ServiceWorkerRegistration& registration() LIFETIME_BOUND { return m_registration.get(); }
+    ServiceWorker& serviceWorker() LIFETIME_BOUND { return m_serviceWorker.get(); }
     
     void skipWaiting(Ref<DeferredPromise>&&);
 
@@ -89,14 +89,14 @@ public:
 
     FetchOptions::Destination destination() const final { return FetchOptions::Destination::Serviceworker; }
 
-    WEBCORE_EXPORT Page* LEGACY_NODELETE serviceWorkerPage();
+    NODELETE WEBCORE_EXPORT Page* serviceWorkerPage();
 
     void dispatchPushEvent(PushEvent&);
-    PushEvent* pushEvent() { return m_pushEvent.get(); }
+    PushEvent* pushEvent() LIFETIME_BOUND { return m_pushEvent.get(); }
 
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     void dispatchDeclarativePushEvent(PushEvent&);
-    PushEvent* declarativePushEvent() { return m_declarativePushEvent.get(); }
+    PushEvent* declarativePushEvent() LIFETIME_BOUND { return m_declarativePushEvent.get(); }
     void clearDeclarativePushEvent();
 #endif
 
@@ -118,8 +118,8 @@ public:
     using FetchKey = std::pair<SWServerConnectionIdentifier, FetchIdentifier>;
     void addFetchTask(FetchKey, Ref<ServiceWorkerFetch::Client>&&);
     void addFetchEvent(FetchKey, FetchEvent&);
-    RefPtr<ServiceWorkerFetch::Client> LEGACY_NODELETE fetchTask(FetchKey);
-    bool LEGACY_NODELETE hasFetchTask() const;
+    NODELETE RefPtr<ServiceWorkerFetch::Client> fetchTask(FetchKey);
+    NODELETE bool hasFetchTask() const;
     void removeFetchTask(FetchKey);
     RefPtr<ServiceWorkerFetch::Client> takeFetchTask(FetchKey);
     void navigationPreloadFailed(FetchKey, ResourceError&&);

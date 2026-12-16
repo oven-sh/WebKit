@@ -33,7 +33,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class CFGSimplificationPhase : public Phase {
 public:
@@ -42,7 +42,7 @@ public:
     {
     }
 
-    bool LEGACY_NODELETE canMergeBlocks(BasicBlock* block, BasicBlock* targetBlock)
+    NODELETE bool canMergeBlocks(BasicBlock* block, BasicBlock* targetBlock)
     {
         return targetBlock->predecessors.size() == 1 && targetBlock != block;
     }
@@ -303,7 +303,7 @@ private:
         jettisonedBlock->removePredecessor(block);
     }
 
-    Vector<BasicBlock*, 1> LEGACY_NODELETE noBlocks()
+    NODELETE Vector<BasicBlock*, 1> noBlocks()
     {
         return Vector<BasicBlock*, 1>();
     }
@@ -382,7 +382,7 @@ bool performCFGSimplification(Graph& graph)
     return runPhase<CFGSimplificationPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

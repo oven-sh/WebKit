@@ -162,7 +162,7 @@ String HTMLElement::nodeName() const
     return Element::nodeName();
 }
 
-static inline CSSValueID LEGACY_NODELETE unicodeBidiAttributeForDirAuto(HTMLElement& element)
+NODELETE static inline CSSValueID unicodeBidiAttributeForDirAuto(HTMLElement& element)
 {
     if (element.hasTagName(preTag) || element.hasTagName(textareaTag))
         return CSSValueID::Plaintext;
@@ -1585,7 +1585,7 @@ void dumpInnerHTML(WebCore::HTMLElement*);
 
 void dumpInnerHTML(WebCore::HTMLElement* element)
 {
-    SAFE_PRINTF("%s\n", element->innerHTML().ascii());
+    SAFE_PRINTF("%s\n", makeLossyASCIICString(element->innerHTML()));
 }
 
 #endif

@@ -1279,107 +1279,6 @@ TEST_P(OcclusionQueriesTestES3, OcclusionQueryDeleteAfterFailedBeginNoUAF)
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2 - 1, getWindowHeight() / 2, GLColor::green);
 }
 
-// Test deleting a occlusion query while it is active.
-TEST_P(OcclusionQueriesTestES3, DeleteActiveOcclusionQueryLeavesValidState)
-{
-    GLuint queryId = 0;
-    glGenQueries(1, &queryId);
-    glBeginQuery(GL_ANY_SAMPLES_PASSED, queryId);
-    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
-    glEndQuery(GL_ANY_SAMPLES_PASSED);
-    ASSERT_GL_NO_ERROR();
-
-    GLuint queryResult = 0;
-    glGetQueryObjectuiv(queryId, GL_QUERY_RESULT, &queryResult);
-    ASSERT_GL_NO_ERROR();
-    EXPECT_EQ(queryResult, static_cast<GLuint>(GL_TRUE));
-
-    glBeginQuery(GL_ANY_SAMPLES_PASSED, queryId);
-    EXPECT_GL_NO_ERROR();
-
-    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
-    GLint activeQueryId = 0;
-    glGetQueryiv(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY, &activeQueryId);
-    EXPECT_GL_NO_ERROR();
-    EXPECT_EQ(static_cast<GLuint>(activeQueryId), queryId);
-
-    glDeleteQueries(1, &queryId);
-    EXPECT_GL_NO_ERROR();
-
-    EXPECT_GL_FALSE(glIsQuery(queryId));
-
-    // NOTE: This is unspecified and confusing: what should the return value be
-    // if the query has been deleted? If 0, then it's confusing because EndQuery
-    // doesn't fail. If non-zero, how can it return deleted value?
-    // If EndQuery should fail and return should be 0?
-    GLint activeQueryAfterDelete = 0;
-    glGetQueryiv(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY, &activeQueryAfterDelete);
-    EXPECT_GL_NO_ERROR();
-    EXPECT_EQ(static_cast<GLuint>(activeQueryAfterDelete), queryId);
-
-    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.8f);
-    EXPECT_GL_NO_ERROR();
-
-    glEndQuery(GL_ANY_SAMPLES_PASSED);
-    EXPECT_GL_NO_ERROR();  // NOTE: This is unspecified and confusing.
-    glEndQuery(GL_ANY_SAMPLES_PASSED);
-    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
-
-    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
-}
-
-// Test that a query spanning two render passes (broken by glClear) accumulates results correctly.
-// First draw fails depth test (no samples pass), then glClear breaks the render pass, then
-// second draw passes. Query result must be TRUE.
-TEST_P(OcclusionQueriesTestES3, QuerySpansRenderPassBreak)
-{
-    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::SimpleForPoints(), essl1_shaders::fs::Green());
-    glUseProgram(program);
-    glViewport(0, 0, getWindowWidth(), getWindowHeight());
-
-    glEnable(GL_DEPTH_TEST);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    
-    // Draw with GL_NEVER does not pass samples.
-    glDepthFunc(GL_NEVER);
-
-    GLQuery query;
-    glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
-    glDrawArrays(GL_POINTS, 0, 1);
-    glEndQuery(GL_ANY_SAMPLES_PASSED);
-    GLuint result = GL_FALSE;
-    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
-    EXPECT_GL_NO_ERROR();
-
-    // Test setup validation: draw with GL_NEVER does not pass samples.
-    EXPECT_GL_FALSE(result);
-    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2 - 1, getWindowHeight() / 2, GLColor::black);
-
-    // Test the sample accumulation across render passes:
-    // Draw with GL_NEVER -> no samples pass yet.
-    // Break render pass
-    // Draw with GL_ALWAYS -> samples pass.
-    glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
-    glDrawArrays(GL_POINTS, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glDepthFunc(GL_ALWAYS);
-    glDrawArrays(GL_POINTS, 0, 1);
-    glEndQuery(GL_ANY_SAMPLES_PASSED);
-    EXPECT_GL_NO_ERROR();
-
-    // Query should report TRUE because the second draw passed samples.
-    result = GL_FALSE;
-    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
-    EXPECT_GL_NO_ERROR();
-    EXPECT_GL_TRUE(result);
-
-    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2 - 1, getWindowHeight() / 2, GLColor::green);
-}
-
 // Test that deleting an FBO while a query result on that FBO is pending does not crash the driver
 // when calling glGetQueryObjectuiv.
 TEST_P(OcclusionQueriesTestES3, DeleteFBOWithPendingQuery)
@@ -1576,12 +1475,437 @@ TEST_P(OcclusionQueriesTest, ExcessiveNumberOfQueries)
     }
 }
 
-ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(OcclusionQueriesTest);
+// Test deleting a occlusion query while it is active.
+TEST_P(OcclusionQueriesTestES3, DeleteActiveOcclusionQueryLeavesValidState)
+{
+    GLQuery query;
+    const GLuint queryId = query;
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, queryId);
+    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    ASSERT_GL_NO_ERROR();
+
+    GLuint queryResult = 0;
+    glGetQueryObjectuiv(queryId, GL_QUERY_RESULT, &queryResult);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_EQ(queryResult, static_cast<GLuint>(GL_TRUE));
+
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, queryId);
+    EXPECT_GL_NO_ERROR();
+
+    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+
+    GLint activeQueryId = 0;
+    glGetQueryiv(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY, &activeQueryId);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_EQ(static_cast<GLuint>(activeQueryId), queryId);
+
+    // Calls glDeleteQueries().
+    query.reset();
+    EXPECT_GL_NO_ERROR();
+
+    EXPECT_GL_FALSE(glIsQuery(queryId));
+
+    GLint activeQueryAfterDelete = 0;
+    glGetQueryiv(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY, &activeQueryAfterDelete);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_EQ(static_cast<GLuint>(activeQueryAfterDelete), queryId);
+
+    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.8f);
+    EXPECT_GL_NO_ERROR();
+
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    EXPECT_GL_NO_ERROR();
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    EXPECT_GL_NO_ERROR();
+}
+
+// Test that a query spanning two render passes (broken by glClear) accumulates results correctly.
+// First draw fails depth test (no samples pass), then glClear breaks the render pass, then
+// second draw passes. Query result must be TRUE.
+TEST_P(OcclusionQueriesTestES3, QuerySpansRenderPassBreak)
+{
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::SimpleForPoints10(), essl1_shaders::fs::Green());
+    glUseProgram(program);
+    glViewport(0, 0, getWindowWidth(), getWindowHeight());
+
+    glEnable(GL_DEPTH_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    // Draw with GL_NEVER does not pass samples.
+    glDepthFunc(GL_NEVER);
+
+    GLQuery query;
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+    glDrawArrays(GL_POINTS, 0, 1);
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    GLuint result = GL_FALSE;
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+    EXPECT_GL_NO_ERROR();
+
+    // Test setup validation: draw with GL_NEVER does not pass samples.
+    EXPECT_GL_FALSE(result);
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2 - 1, getWindowHeight() / 2, GLColor::black);
+
+    // Test the sample accumulation across render passes:
+    // Draw with GL_NEVER -> no samples pass yet.
+    // Mid-render-pass clear
+    // Draw with GL_ALWAYS -> samples pass.
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+    glDrawArrays(GL_POINTS, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDepthFunc(GL_ALWAYS);
+    glDrawArrays(GL_POINTS, 0, 1);
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    EXPECT_GL_NO_ERROR();
+
+    // Query should report TRUE because the second draw passed samples.
+    result = GL_FALSE;
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_TRUE(result);
+
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2 - 1, getWindowHeight() / 2, GLColor::green);
+}
+
+// Binds a vertex buffer with a quad to the position attribute of the program. The draw calls of the
+// quad do not stream client memory, which may end the render pass.
+void BindQuadVertexBuffer(GLuint program, GLuint buffer)
+{
+    constexpr std::array<GLfloat, 18> vertices = {
+        -1.0f, 1.0f, 0.5f, -1.0f, -1.0f, 0.5f, 1.0f, -1.0f, 0.5f,
+        -1.0f, 1.0f, 0.5f, 1.0f,  -1.0f, 0.5f, 1.0f, 1.0f,  0.5f,
+    };
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices.data(), GL_STATIC_DRAW);
+    const GLint positionLocation = glGetAttribLocation(program, essl1_shaders::PositionAttrib());
+    ASSERT_NE(-1, positionLocation);
+    glVertexAttribPointer(positionLocation, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glEnableVertexAttribArray(positionLocation);
+}
+
+// Test that a query whose render passes are split by glReadPixels, glClear or glFlush counts the
+// draw calls of all of them, and only those of the query.
+TEST_P(OcclusionQueriesTest, QuerySpansRenderPassSplits)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_EXT_occlusion_query_boolean"));
+
+    enum class Split
+    {
+        ReadPixels,
+        Clear,
+        Flush,
+    };
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+
+    for (Split split : {Split::ReadPixels, Split::Clear, Split::Flush})
+    {
+        GLQueryEXT queries[2];
+        for (int i = 0; i < 2; ++i)
+        {
+            const bool visibleAfterSplit = i == 1;
+            glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, queries[i]);
+            glDepthFunc(GL_NEVER);
+            drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+            switch (split)
+            {
+                case Split::ReadPixels:
+                    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+                    break;
+                case Split::Clear:
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    break;
+                case Split::Flush:
+                    glFlush();
+                    break;
+            }
+            glDepthFunc(visibleAfterSplit ? GL_ALWAYS : GL_NEVER);
+            drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+            glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+        }
+        EXPECT_GL_NO_ERROR();
+
+        GLuint result = GL_TRUE;
+        glGetQueryObjectuivEXT(queries[0], GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GL_FALSE(result) << "split " << static_cast<int>(split);
+
+        result = GL_FALSE;
+        glGetQueryObjectuivEXT(queries[1], GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GL_TRUE(result) << "split " << static_cast<int>(split);
+
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+}
+
+// Test queries that begin and end in a render pass that has draw calls before them, so that a
+// render pass has several queries and draw calls that no query counts.
+TEST_P(OcclusionQueriesTest, QueriesInRenderPassWithOtherDraws)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_EXT_occlusion_query_boolean"));
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+
+    glUseProgram(mProgram);
+    GLBuffer vertexBuffer;
+    BindQuadVertexBuffer(mProgram, vertexBuffer);
+
+    // The second iteration has the queries of the first one in flight.
+    for (int iteration = 0; iteration < 2; ++iteration)
+    {
+        // Not counted: there is no query.
+        glDepthFunc(GL_ALWAYS);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        GLQueryEXT occludedQuery;
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, occludedQuery);
+        glDepthFunc(GL_NEVER);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+
+        // Not counted: the query has ended.
+        glDepthFunc(GL_ALWAYS);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        GLQueryEXT visibleQuery;
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, visibleQuery);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+
+        GLQueryEXT emptyQuery;
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, emptyQuery);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+
+        GLQueryEXT occludedQuery2;
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, occludedQuery2);
+        glDepthFunc(GL_NEVER);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+
+        // Not counted: the query has ended.
+        glDepthFunc(GL_ALWAYS);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        EXPECT_GL_NO_ERROR();
+
+        GLuint result = GL_TRUE;
+        glGetQueryObjectuivEXT(occludedQuery, GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GL_FALSE(result);
+
+        result = GL_FALSE;
+        glGetQueryObjectuivEXT(visibleQuery, GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GL_TRUE(result);
+
+        result = GL_TRUE;
+        glGetQueryObjectuivEXT(emptyQuery, GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GL_FALSE(result);
+
+        result = GL_TRUE;
+        glGetQueryObjectuivEXT(occludedQuery2, GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GL_FALSE(result);
+    }
+
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Test many queries in a row with draw calls that do not end the render pass, more than a render
+// pass may have on some back ends.
+TEST_P(OcclusionQueriesTest, ManyQueriesWithoutRenderPassSplits)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_EXT_occlusion_query_boolean"));
+
+    constexpr int kQueryCount = 1000;
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+
+    glUseProgram(mProgram);
+    GLBuffer vertexBuffer;
+    BindQuadVertexBuffer(mProgram, vertexBuffer);
+
+    // Every third query is visible.
+    std::vector<GLQueryEXT> queries(kQueryCount);
+    for (int i = 0; i < kQueryCount; ++i)
+    {
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, queries[i]);
+        glDepthFunc(i % 3 == 0 ? GL_ALWAYS : GL_NEVER);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    for (int i = 0; i < kQueryCount; ++i)
+    {
+        GLuint result = GL_FALSE;
+        glGetQueryObjectuivEXT(queries[i], GL_QUERY_RESULT_EXT, &result);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_EQ(i % 3 == 0 ? static_cast<GLuint>(GL_TRUE) : static_cast<GLuint>(GL_FALSE), result)
+            << "query " << i;
+    }
+}
+
+// Test that deleting queries whose results are pending does not affect the next queries.
+TEST_P(OcclusionQueriesTest, DeleteQueriesWithPendingResults)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_EXT_occlusion_query_boolean"));
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+
+    {
+        GLQueryEXT query;
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, query);
+        drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+    }
+    {
+        GLQueryEXT query;
+        glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, query);
+        drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+        // Lets the result become available.
+        GLuint available = GL_FALSE;
+        glGetQueryObjectuivEXT(query, GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    GLQueryEXT occludedQuery;
+    glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, occludedQuery);
+    glDepthFunc(GL_NEVER);
+    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+
+    GLQueryEXT visibleQuery;
+    glBeginQueryEXT(GL_ANY_SAMPLES_PASSED_EXT, visibleQuery);
+    glDepthFunc(GL_ALWAYS);
+    drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    glEndQueryEXT(GL_ANY_SAMPLES_PASSED_EXT);
+    EXPECT_GL_NO_ERROR();
+
+    GLuint result = GL_TRUE;
+    glGetQueryObjectuivEXT(occludedQuery, GL_QUERY_RESULT_EXT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_FALSE(result);
+
+    result = GL_FALSE;
+    glGetQueryObjectuivEXT(visibleQuery, GL_QUERY_RESULT_EXT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_TRUE(result);
+}
+
+// Test that a query whose render passes are split by glBlitFramebuffer counts the draw calls of
+// all of them, and not the blit.
+TEST_P(OcclusionQueriesTestES3, QuerySpansBlit)
+{
+    constexpr GLuint kSize = 16;
+
+    GLTexture dstTex;
+    glBindTexture(GL_TEXTURE_2D, dstTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kSize, kSize);
+    GLFramebuffer dstFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, dstFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+
+    GLQuery queries[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        const bool visibleAfterBlit = i == 1;
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, queries[i]);
+        glDepthFunc(GL_NEVER);
+        drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+
+        // Scaled, so that it may be a draw call.
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dstFbo);
+        glBlitFramebuffer(0, 0, getWindowWidth(), getWindowHeight(), 0, 0, kSize, kSize,
+                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        glDepthFunc(visibleAfterBlit ? GL_ALWAYS : GL_NEVER);
+        drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    GLuint result = GL_TRUE;
+    glGetQueryObjectuiv(queries[0], GL_QUERY_RESULT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_FALSE(result);
+
+    result = GL_FALSE;
+    glGetQueryObjectuiv(queries[1], GL_QUERY_RESULT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_TRUE(result);
+
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Test that an ANY_SAMPLES_PASSED_CONSERVATIVE query that spans render passes counts the draw
+// calls of all of them.
+TEST_P(OcclusionQueriesTestES3, ConservativeQuerySpansRenderPasses)
+{
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+
+    GLQuery queries[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        const bool visibleAfterReadPixels = i == 1;
+        glBeginQuery(GL_ANY_SAMPLES_PASSED_CONSERVATIVE, queries[i]);
+        glDepthFunc(GL_NEVER);
+        drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+        glDepthFunc(visibleAfterReadPixels ? GL_ALWAYS : GL_NEVER);
+        drawQuad(mProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        glEndQuery(GL_ANY_SAMPLES_PASSED_CONSERVATIVE);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    GLuint result = GL_TRUE;
+    glGetQueryObjectuiv(queries[0], GL_QUERY_RESULT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_FALSE(result);
+
+    result = GL_FALSE;
+    glGetQueryObjectuiv(queries[1], GL_QUERY_RESULT, &result);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_GL_TRUE(result);
+}
+
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(OcclusionQueriesTest, ES3_WEBGPU());
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(OcclusionQueriesTestES3);
-ANGLE_INSTANTIATE_TEST_ES3_AND(
-    OcclusionQueriesTestES3,
-    ES3_VULKAN().enable(Feature::PreferSubmitOnAnySamplesPassedQueryEnd));
+ANGLE_INSTANTIATE_TEST_ES3_AND(OcclusionQueriesTestES3,
+                               ES3_VULKAN().enable(Feature::PreferSubmitOnAnySamplesPassedQueryEnd),
+                               ES3_WEBGPU());
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(OcclusionQueriesNoSurfaceTestES3);
-ANGLE_INSTANTIATE_TEST_ES3(OcclusionQueriesNoSurfaceTestES3);
+ANGLE_INSTANTIATE_TEST_ES3_AND(OcclusionQueriesNoSurfaceTestES3, ES3_WEBGPU());

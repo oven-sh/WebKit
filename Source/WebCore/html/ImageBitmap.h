@@ -149,7 +149,7 @@ public:
 
     ~ImageBitmap();
 
-    ImageBuffer* LEGACY_NODELETE buffer() const;
+    NODELETE ImageBuffer* buffer() const;
 
     RefPtr<ImageBuffer> takeImageBuffer();
 
@@ -167,7 +167,7 @@ public:
     bool isDetached() const { return !m_bitmap; }
     void close();
 
-    size_t LEGACY_NODELETE memoryCost() const;
+    NODELETE size_t memoryCost() const;
 private:
     friend class ImageBitmapImageObserver;
     friend class PendingImageBitmap;
@@ -192,7 +192,7 @@ private:
     static void createCompletionHandler(ScriptExecutionContext&, Ref<Blob>&&, ImageBitmapOptions&&, std::optional<IntRect>, ImageBitmapCompletionHandler&&);
     static void createCompletionHandler(ScriptExecutionContext&, Ref<ImageData>&&, ImageBitmapOptions&&, std::optional<IntRect>, ImageBitmapCompletionHandler&&);
     static void createCompletionHandler(ScriptExecutionContext&, Ref<CSSStyleImageValue>&&, ImageBitmapOptions&&, std::optional<IntRect>, ImageBitmapCompletionHandler&&);
-    static void createFromBuffer(ScriptExecutionContext&, Ref<ArrayBuffer>&&, String mimeType, long long expectedContentLength, const URL&, ImageBitmapOptions&&, std::optional<IntRect>, ImageBitmapCompletionHandler&&);
+    static void createFromBuffer(ScriptExecutionContext&, Ref<ArrayBuffer>&&, String&& mimeType, long long expectedContentLength, const URL&, ImageBitmapOptions&&, std::optional<IntRect>, ImageBitmapCompletionHandler&&);
 
     RefPtr<ImageBuffer> m_bitmap;
     std::atomic<size_t> m_memoryCost { 0 }; // Atomic, accessed from arbitrary thread by GC.

@@ -69,7 +69,6 @@ symbols = [
     "MTCoreMaterialRecipePlatformContentUltraThinLight",
     "MTCoreMaterialVisualStyleCategoryFill",
     "MTCoreMaterialVisualStyleCategoryStroke",
-    "MTCoreMaterialVisualStyleNone",
     "MTCoreMaterialVisualStylePrimary",
     "MTCoreMaterialVisualStyleQuaternary",
     "MTCoreMaterialVisualStyleSecondary",
@@ -222,4 +221,212 @@ request = "rdar://190546075"
 cleanup = "rdar://190550227"
 symbols = [
     "CABackingStoreCollectBlocking",
+]
+
+[[temporary-usage]]
+request = "rdar://191997444"
+cleanup = "rdar://191997690"
+selectors = [
+    { name = "disableUpdateMask", class = "?" },
+    { name = "setDisableUpdateMask:", class = "?" },
+]
+
+[[temporary-usage]]
+request = "rdar://192956280"
+cleanup = "rdar://192956366"
+selectors = [
+    { name = "initWithURL:uti:options:", class = "QLPreviewConverter" },
+    { name = "previewParts", class = "QLPreviewConverter" },
+]
+requires = ["ENABLE_BLOCKING_OF_WEBCONTENT_FILE_WRITE"]
+
+[[not-web-essential]]
+# This is not really a permanent exception request; it's a bug to change
+# audit-spi to stop tracking WebPrivacy as SPI and instead treat it as a
+# component of the engine.
+request = "rdar://157886589"
+symbols = [
+    "WPDisabledSecurityFlagsChangedNotificationName",
+]
+requires = ["ENABLE_ADVANCED_PRIVACY_PROTECTIONS"]
+
+# CFNetwork SPI used by WebKit's network stack implementation. Other browser engines
+# can, and often do, provide their own network stack implementation, and would
+# not need this SPI.
+[[not-web-essential]]
+request = "rdar://193957895"
+classes = [
+    "NSURLFileTypeMappings",
+]
+selectors = [
+    { name = "_CFCachedURLResponse", class = "?" },
+    { name = "_CFURLRequest", class = "?" },
+    { name = "_CFURLResponse", class = "?" },
+    { name = "_cookieForSetCookieString:forURL:partition:", class = "?" },
+    { name = "_cookieStorage", class = "?" },
+    { name = "_getCookiesForURL:mainDocumentURL:partition:policyProperties:completionHandler:", class = "?" },
+    { name = "_GetInternalCFHTTPCookie", class = "?" },
+    { name = "_initWithCFCachedURLResponse:", class = "?" },
+    { name = "_initWithCFHTTPCookieStorage:", class = "?" },
+    { name = "_initWithCFURLRequest:", class = "?" },
+    { name = "_initWithRequest:delegate:usesCache:maxContentLength:startImmediately:connectionProperties:", class = "?" },
+    { name = "_privacyProxyFailClosedForUnreachableNonMainHosts", class = "?" },
+    { name = "_propertyForKey:", class = "?" },
+    { name = "_protocolClassForRequest:skipAppSSO:", class = "?" },
+    { name = "_schemeWasUpgradedDueToDynamicHSTS", class = "?" },
+    { name = "_setCookies:forURL:mainDocumentURL:policyProperties:", class = "?" },
+    { name = "_setMIMEType:", class = "?" },
+    { name = "_setPrivacyProxyFailClosedForUnreachableNonMainHosts:", class = "?" },
+    { name = "_setProperty:forKey:", class = "?" },
+    { name = "_setUseEnhancedPrivacyMode:", class = "?" },
+    { name = "_storagePartition", class = "?" },
+    { name = "_useEnhancedPrivacyMode", class = "?" },
+    { name = "contentDispositionEncodingFallbackArray", class = "?" },
+    { name = "extensionsForMIMEType:", class = "?" },
+    { name = "MIMETypeForExtension:", class = "?" },
+    { name = "preferredExtensionForMIMEType:", class = "?" },
+    { name = "setContentDispositionEncodingFallbackArray:", class = "?" },
+    { name = "setDefersCallbacks:", class = "?" },
+    { name = "setURLSession:", class = "?" },
+    { name = "sharedMappings", class = "?" },
+]
+symbols = [
+    "_CFCachedURLResponseGetMemMappedData",
+    "_CFCachedURLResponseSetBecameFileBackedCallBackBlock",
+    "_CFHostIsDomainTopLevel",
+    "_CFHTTPCookieStorageGetDefault",
+    "_CFNetworkHTTPConnectionCacheGetLimit",
+    "_CFNetworkHTTPConnectionCacheSetLimit",
+    "_CFURLRequestSetProtocolProperty",
+    "_CFURLRequestSetStorageSession",
+    "_CFURLResponseGetSSLCertificateContext",
+    "_CFURLStorageSessionCopyCache",
+    "_CFURLStorageSessionCopyCookieStorage",
+    "_CFURLStorageSessionCreate",
+    "_CFURLStorageSessionDisableCache",
+    "CFHTTPCookieStorageDeleteAllCookies",
+    "CFHTTPCookieStorageDeleteCookie",
+    "CFHTTPCookieStorageGetCookieAcceptPolicy",
+    "CFHTTPCookieStorageSetCookieAcceptPolicy",
+    "CFReadStreamCreate",
+    "CFReadStreamSignalEvent",
+    "CFURLCacheCopyResponseForRequest",
+    "CFURLCacheCopySharedURLCache",
+    "CFURLCacheMemoryCapacity",
+    "CFURLCacheSetDiskCapacity",
+    "CFURLCacheSetMemoryCapacity",
+    "CFURLRequestCreateMutableCopy",
+    "CFURLRequestGetRequestPriority",
+    "CFURLRequestSetHTTPRequestBody",
+    "CFURLRequestSetHTTPRequestBodyStream",
+    "CFURLRequestSetRequestPriority",
+    "CFURLRequestSetShouldPipelineHTTP",
+    "CFURLRequestSetShouldStartSynchronously",
+    "CFURLResponseCopySuggestedFilename",
+    "CFURLResponseGetHTTPResponse",
+    "CFURLResponseGetMIMEType",
+    "CFURLResponseGetURL",
+    "CFURLResponseSetMIMEType",
+    "NSURLAuthenticationMethodOAuth",
+]
+
+# Network SPI used by WebKit's network stack implementation. Other browser engines
+# can, and often do, provide their own network stack implementation, and would
+# not need this SPI.
+[[not-web-essential]]
+request = "rdar://193957895"
+symbols = [
+    "nw_array_get_count",
+    "nw_array_get_object_at_index",
+    "nw_context_create",
+    "nw_context_set_privacy_level",
+    "nw_endpoint_get_known_tracker_name",
+    "nw_parameters_set_context",
+    "nw_resolver_cancel",
+    "nw_resolver_set_update_handler",
+]
+
+[[not-web-essential]]
+request = "rdar://194138704"
+classes = [
+    "AVContentKeyReportGroup",
+    "AVOutputContext",
+    "AVStreamDataParser",
+    "AVValueTiming",
+]
+selectors = [
+    { name = "_setPreventsSleepDuringVideoPlayback:", class = "?" },
+    { name = "_setSuppressesAudioRendering:", class = "?" },
+    { name = "appendStreamData:", class = "?" },
+    { name = "appendStreamData:withFlags:", class = "?" },
+    { name = "assetCacheWithURL:", class = "?" },
+    { name = "defaultContentKeyGroup", class = "?" },
+    { name = "deviceFeatures", class = "?" },
+    { name = "earliestAvailablePixelBufferItemTime", class = "?" },
+    { name = "eligibleForBTSmartRoutingConsideration", class = "?" },
+    { name = "initAuxiliarySession", class = "?" },
+    { name = "initWithAssumedIdentity:", class = "?" },
+    { name = "initWithFileType:error:", class = "?" },
+    { name = "isPlayableExtendedMIMEType:options:", class = "?" },
+    { name = "lastModifiedDateOfEntryForKey:", class = "?" },
+    { name = "makeContentKeyGroup", class = "?" },
+    { name = "outputContextForID:", class = "?" },
+    { name = "outputDevice", class = "?" },
+    { name = "outputDevices", class = "?" },
+    { name = "outputMIMECodecParameterForInputMIMECodecParameter:", class = "?" },
+    { name = "processContentKeyResponseData:", class = "?" },
+    { name = "providePendingMediaData", class = "?" },
+    { name = "removeEntryForKey:", class = "?" },
+    { name = "requestNotificationOfMediaDataChangeAsSoonAsPossible", class = "?" },
+    { name = "resolvedURL", class = "?" },
+    { name = "routingContextUID", class = "?" },
+    { name = "setAuditTokensForProcessAssertion:error:", class = "?" },
+    { name = "setEligibleForBTSmartRoutingConsideration:error:", class = "?" },
+    { name = "setHostProcessAttribution:error:", class = "?" },
+    { name = "setPIPModeEnabled:", class = "?" },
+    { name = "setPreferSandboxedParsing:", class = "?" },
+    { name = "setResourceConservationLevelWhilePaused:", class = "?" },
+    { name = "setToneMapToStandardDynamicRange:", class = "?" },
+    { name = "sharedAudioPresentationOutputContext", class = "?" },
+    { name = "supportsMultipleOutputDevices", class = "?" },
+    { name = "URLSession", class = "?" },
+    { name = "URLSessionDataDelegate", class = "?" },
+    { name = "URLSessionDataDelegateQueue", class = "?" },
+    { name = "videoPerformanceMetrics", class = "?" },
+]
+symbols = [
+    "AVAssetPrefersSandboxedParsingOptionKey",
+    "AVOutOfBandAlternateTrackDisplayNameKey",
+    "AVOutOfBandAlternateTrackExtendedLanguageTagKey",
+    "AVOutOfBandAlternateTrackIdentifierKey",
+    "AVOutOfBandAlternateTrackIsDefaultKey",
+    "AVOutOfBandAlternateTrackMediaCharactersticsKey",
+    "AVOutOfBandAlternateTrackSourceKey",
+    "AVURLAssetAllowableAudioCodecTypesKey",
+    "AVURLAssetAllowableCaptionFormatsKey",
+    "AVURLAssetAllowableTypeCategoriesKey",
+    "AVURLAssetAllowableVideoCodecTypesKey",
+    "AVURLAssetBoundNetworkInterfaceName",
+    "AVURLAssetCacheKey",
+    "AVURLAssetClientBundleIdentifierKey",
+    "AVURLAssetDoNotLogURLsKey",
+    "AVURLAssetExtendedMIMETypePlayabilityTreatPlaylistMIMETypesAsISOBMFFMediaDataContainersKey",
+    "AVURLAssetInheritURIQueryComponentFromReferencingURIKey",
+    "AVURLAssetOutOfBandAlternateTracksKey",
+    "AVURLAssetOutOfBandMIMETypeKey",
+    "AVURLAssetUseClientURLLoadingExclusively",
+    "AVURLAssetUsesNoPersistentCacheKey",
+    "AVVideoRangeDolbyVisionPQ",
+    "AVVideoRangeHDR10",
+    "MTEnableCaption2015Behavior",
+]
+
+# SPI soft-linked by WebCore only so that WebKit's API tests can use it.
+[[not-web-essential]]
+request = "rdar://194038593"
+classes = [
+    "SOAuthorizationHintsCore",
+    "VKCRemoveBackgroundRequestHandler",
+    "VKImageAnalyzer",
+    "VKImageAnalyzerRequest",
 ]

@@ -42,10 +42,10 @@ public:
     const SVGLengthValue& x2() const LIFETIME_BOUND { return m_x2->currentValue(); }
     const SVGLengthValue& y2() const LIFETIME_BOUND { return m_y2->currentValue(); }
 
-    SVGAnimatedLength& x1Animated() { return m_x1; }
-    SVGAnimatedLength& y1Animated() { return m_y1; }
-    SVGAnimatedLength& x2Animated() { return m_x2; }
-    SVGAnimatedLength& y2Animated() { return m_y2; }
+    SVGAnimatedLength& x1Animated() LIFETIME_BOUND { return m_x1; }
+    SVGAnimatedLength& y1Animated() LIFETIME_BOUND { return m_y1; }
+    SVGAnimatedLength& x2Animated() LIFETIME_BOUND { return m_x2; }
+    SVGAnimatedLength& y2Animated() LIFETIME_BOUND { return m_y2; }
 
 private:
     SVGLinearGradientElement(const QualifiedName&, Document&);
@@ -55,7 +55,7 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void svgAttributeChanged(const QualifiedName&) override;
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
 
     bool selfHasRelativeLengths() const override;
     bool supportsFocus() const final { return false; }

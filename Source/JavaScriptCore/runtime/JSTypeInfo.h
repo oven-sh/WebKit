@@ -64,9 +64,14 @@ static constexpr unsigned OverridesPut = 1 << 18;
 static constexpr unsigned WriteHooksHonorImmutableProperties = 1 << 19;
 static constexpr unsigned GetOwnPropertySlotMayBeWrongAboutDontEnum = 1 << 20;
 static constexpr unsigned OverridesIsExtensible = 1 << 21;
-static constexpr unsigned HasPristineNames = 1 << 22; // Structure::setPristineBits() alone sets it. IsPristine is what the cells copy: the same, and for an array only beside pristine elements.
+static constexpr unsigned HasPristineNames = 1 << 22; // Structure::setPristineBits() alone sets it. IsPristine is what the cells copy: the same, and where pristineFlagOfCellCoversElements() only beside pristine elements.
 
 static constexpr unsigned numberOfInlineBits = 8;
+
+constexpr bool pristineFlagOfCellCoversElements(JSType type)
+{
+    return type == ArrayType || type == DerivedArrayType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType;
+}
 
 class TypeInfo {
 public:
@@ -100,6 +105,7 @@ public:
     bool overridesGetOwnPropertySlot() const { return overridesGetOwnPropertySlot(inlineTypeFlags()); }
     bool hasStaticPropertyTable() const { return isSetOnFlags1<HasStaticPropertyTable>(); }
     static bool overridesGetOwnPropertySlot(InlineTypeFlags flags) { return flags & OverridesGetOwnPropertySlot; }
+    static bool overridesGetPrototype(InlineTypeFlags flags) { return flags & OverridesGetPrototype; }
     static bool hasStaticPropertyTable(InlineTypeFlags flags) { return flags & HasStaticPropertyTable; }
     static bool isPristine(InlineTypeFlags flags) { return flags & IsPristine; }
     static bool perCellBit(InlineTypeFlags flags) { return flags & TypeInfoPerCellBit; }

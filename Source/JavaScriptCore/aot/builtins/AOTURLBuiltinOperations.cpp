@@ -7,6 +7,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTNativeHelpers.h"
 #include "AOTPlainURL.h"
 #include "IterationKind.h"
 #include "JSArrayInlines.h"
@@ -240,7 +241,6 @@ static std::optional<unsigned> forEachPlainQueryPair(std::span<const Latin1Chara
 
 using NarrowCopy = Vector<Latin1Character, 128>;
 
-// The width is that of the storage now: what was 8-bit at one call may be 16-bit at the next, and its Latin-1 characters are copied then.
 static std::optional<std::span<const Latin1Character>> latin1SpanWithoutResolving(JSGlobalObject* globalObject, JSValue value, NarrowCopy& copy)
 {
     if (!value.isString() || asString(value)->isNonSubstringRope())
@@ -300,7 +300,7 @@ static EncodedJSValue listQueryPairs(JSGlobalObject* globalObject, JSValue textV
     VM& vm = globalObject->vm();
     NarrowCopy copy;
     auto text = *latin1SpanWithoutResolving(globalObject, textValue, copy);
-    Structure* structure = globalObject->originalArrayStructureForIndexingType(ArrayWithContiguous);
+    Structure* structure = globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous);
     JSArray* list = JSArray::create(vm, structure, Typed::PlainURL::numberOfPairs(query.asInt32()));
     unsigned index = 0;
     forEachPlainQueryPair(text, [&](auto name, size_t value, size_t end) {

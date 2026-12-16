@@ -33,6 +33,7 @@
 #include "TestController.h"
 #include "UIScriptController.h"
 #include "WebCoreTestSupport.h"
+#include <WebCore/CSSUnits.h>
 #include <WebKit/WKCast.h>
 #include <WebKit/WKContextPrivate.h>
 #include <WebKit/WKData.h>
@@ -49,6 +50,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 #include <wtf/text/TextStream.h>
 
 #if PLATFORM(MAC) && !PLATFORM(IOS_FAMILY)
@@ -139,6 +141,7 @@ WKRetainPtr<WKMutableDictionaryRef> TestInvocation::createTestSettingsDictionary
     setValue(beginTestMessageBody, "TestIdentifier", m_identifier);
     setValue(beginTestMessageBody, "UseFlexibleViewport", options().useFlexibleViewport());
     setValue(beginTestMessageBody, "DumpPixels", m_dumpPixels);
+    setValue(beginTestMessageBody, "DumpCSSPageBoxes", options().dumpCSSPageBoxes());
     setValue(beginTestMessageBody, "Timeout", static_cast<uint64_t>(m_timeout.milliseconds()));
     setValue(beginTestMessageBody, "additionalSupportedImageTypes", options().additionalSupportedImageTypes().c_str());
     auto allowedHostsValue = adoptWK(WKMutableArrayCreate());
@@ -172,7 +175,7 @@ void TestInvocation::loadTestInCrossOriginIframe()
         "<script>"
         "    testRunner.dumpChildFramesAsText()"
         "</script>"
-        "<iframe src=\""_s, url.utf8().span(), "\" style=\"position:absolute; top:0; left:0; width:100%; height:100%; border:0\">"_s));
+        "<iframe src=\""_s, makeUTF8CString(url).span(), "\" style=\"position:absolute; top:0; left:0; width:100%; height:100%; border:0\">"_s));
     WKPageLoadHTMLString(TestController::singleton().mainWebView()->page(), htmlString.get(), baseURL.get());
 }
 
@@ -224,8 +227,12 @@ end:
         WKInspectorClose(WKPageGetInspector(TestController::singleton().mainWebView()->page()));
 #endif // !PLATFORM(IOS_FAMILY)
 
-    if (TestController::singleton().resetStateToConsistentValues(m_options, TestController::ResetStage::AfterTest))
+    if (TestController::singleton().resetStateToConsistentValues(m_options, TestController::ResetStage::AfterTest)) {
+#if PLATFORM(MAC)
+        TestController::singleton().terminateWebContentProcessesIfAXAuthenticationWasDenied();
+#endif
         return;
+    }
 
     // The process is unresponsive, so let's start a new one.
     TestController::singleton().terminateWebContentProcess();
@@ -321,6 +328,63 @@ void TestInvocation::dumpResourceLoadStatisticsIfNecessary()
         m_savedResourceLoadStatistics = TestController::singleton().dumpResourceLoadStatistics();
 }
 
+// WPT print reftests default to a 5in by 3in page. wptrunner prints them with 0.5in margins.
+static constexpr double printReftestPageWidth = 5 * WebCore::CSS::pixelsPerInch;
+static constexpr double printReftestPageHeight = 3 * WebCore::CSS::pixelsPerInch;
+static constexpr double printReftestPageMargin = 0.5 * WebCore::CSS::pixelsPerInch;
+
+static Vector<WKPageRangeForTesting> printReftestPageRanges()
+{
+    struct ScriptResult {
+        bool done { false };
+        String pages;
+    } result;
+    WKRetainPtr script = toWK("document.querySelector('meta[name=\"reftest-pages\"]')?.content ?? ''");
+    WKPageEvaluateJavaScriptInMainFrame(TestController::singleton().mainWebView()->page(), script.get(), &result, [](WKTypeRef value, WKErrorRef, void* context) {
+        auto& result = *static_cast<ScriptResult*>(context);
+        if (auto pages = dynamic_wk_cast<WKStringRef>(value))
+            result.pages = toWTFString(pages);
+        result.done = true;
+    });
+    TestController::singleton().runUntil(result.done, TestController::noTimeout);
+
+    auto pageNumber = [](StringView number, unsigned numberIfEmpty) {
+        number = number.trim(isASCIIWhitespace<char16_t>);
+        return number.isEmpty() ? std::optional { numberIfEmpty } : parseInteger<unsigned>(number);
+    };
+
+    Vector<WKPageRangeForTesting> ranges;
+    for (auto range : StringView(result.pages).split(',')) {
+        auto dash = range.find('-');
+        auto first = dash == notFound ? parseInteger<unsigned>(range) : pageNumber(range.left(dash), 1);
+        auto last = dash == notFound ? first : pageNumber(range.substring(dash + 1), std::numeric_limits<unsigned>::max());
+        if (!first || !last) {
+            SAFE_FPRINTF(stderr, "WARNING: Ignoring malformed reftest-pages value \"%s\"\n", makeUTF8CString(result.pages));
+            return { };
+        }
+        ranges.append({ *first, *last });
+    }
+    return ranges;
+}
+
+// FIXME: Apply fuzzy matching to each page separately, as WPT does (rdar://191464055). It applies to the whole image.
+static WKRetainPtr<WKImageRef> takePrintReftestSnapshot(bool isReference)
+{
+    struct SnapshotResult {
+        bool done { false };
+        WKRetainPtr<WKImageRef> image;
+    } result;
+    // FIXME: Read reftest-pages in webkitpy like fuzzy so a value keyed to a reference (ref.html:1-2) applies to it.
+    auto pageRanges = isReference ? Vector<WKPageRangeForTesting> { } : printReftestPageRanges();
+    WKPageTakeCSSPageBoxesSnapshotForTesting(TestController::singleton().mainWebView()->page(), WKSizeMake(printReftestPageWidth, printReftestPageHeight), printReftestPageMargin, pageRanges.span().data(), pageRanges.size(), &result, [](WKImageRef image, void* context) {
+        auto& result = *static_cast<SnapshotResult*>(context);
+        result.image = image;
+        result.done = true;
+    });
+    TestController::singleton().runUntil(result.done, TestController::noTimeout);
+    return result.image;
+}
+
 void TestInvocation::dumpResults()
 {
     auto& testController = TestController::singleton();
@@ -329,6 +393,12 @@ void TestInvocation::dumpResults()
         *(bool*)context = true;
     });
     testController.runUntil(flushedNetworkProcessMessages, TestController::noTimeout);
+
+    if (m_options.enhancedSecurityEnabled() && !testController.isEnhancedSecurity())
+        m_textOutput.append("FAIL: Enhanced Security was requested for this test but is not enabled in the web process\n"_s);
+
+    if (m_shouldDumpBackForwardListsForAllWindows)
+        m_textOutput.append(testController.dumpBackForwardListsForAllPages());
 
     if (!m_savedResourceLoadCallbacks.isEmpty()) {
         m_textOutput.append(m_savedResourceLoadCallbacks.toString());
@@ -344,13 +414,15 @@ void TestInvocation::dumpResults()
     if (m_textOutput.hasOverflowed())
         dump("text output overflowed"_s);
     else if (m_textOutput.length() || !m_audioResult)
-        dump(m_textOutput.toString().utf8());
+        dump(makeUTF8CString(m_textOutput.toString()));
     else
         dumpAudio(m_audioResult.get());
 
     if (m_dumpPixels) {
         if (m_pixelResult)
             dumpPixelsAndCompareWithExpected(SnapshotResultType::WebContents, m_repaintRects.get(), m_pixelResult.get());
+        else if (m_pixelResultIsPending && options().dumpCSSPageBoxes())
+            dumpPixelsAndCompareWithExpected(SnapshotResultType::WebContents, nullptr, takePrintReftestSnapshot(m_isReference).get());
         else if (m_pixelResultIsPending) {
             if (m_forceRepaint) {
                 m_gotRepaint = false;
@@ -682,6 +754,11 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
     if (WKStringIsEqualToUTF8CString(messageName, "InitializeWebProcessAccessibility")) {
         // Initialize accessibility in the web content process by sending the IPC message
         TestController::singleton().initializeWebProcessAccessibility();
+        return nullptr;
+    }
+
+    if (WKStringIsEqualToUTF8CString(messageName, "SetAXAuthenticationDeniedForTesting")) {
+        TestController::singleton().setAXAuthenticationDeniedForTesting(booleanValue(messageBody));
         return nullptr;
     }
 #endif
@@ -1023,6 +1100,9 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
     if (WKStringIsEqualToUTF8CString(messageName, "DidLoadNonAppInitiatedRequest"))
         return adoptWK(WKBooleanCreate(TestController::singleton().didLoadNonAppInitiatedRequest()));
 
+    if (WKStringIsEqualToUTF8CString(messageName, "IsDisplayCaptureCapabilityActive"))
+        return adoptWK(WKBooleanCreate(WKPageIsDisplayCaptureCapabilityActiveForTesting(TestController::singleton().mainWebView()->page())));
+
     if (WKStringIsEqualToUTF8CString(messageName, "SetStatisticsGrandfathered")) {
         auto messageBodyDictionary = dictionaryValue(messageBody);
         auto hostName = stringValue(messageBodyDictionary, "HostName");
@@ -1090,6 +1170,11 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
         auto toHost = stringValue(messageBodyDictionary, "ToHost");
         auto wasFiltered = booleanValue(messageBodyDictionary, "WasFiltered");
         TestController::singleton().setStatisticsCrossSiteLoadWithLinkDecoration(fromHost, toHost, wasFiltered);
+        return nullptr;
+    }
+
+    if (WKStringIsEqualToUTF8CString(messageName, "SetStatisticsLinkDecorationFilteringData")) {
+        TestController::singleton().setStatisticsLinkDecorationFilteringData(stringValue(messageBody));
         return nullptr;
     }
 
@@ -1382,9 +1467,6 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
         return nullptr;
     }
 
-    if (WKStringIsEqualToUTF8CString(messageName, "ShouldDumpBackForwardListsForAllWindows"))
-        return adoptWK(WKBooleanCreate(m_shouldDumpBackForwardListsForAllWindows));
-
     if (WKStringIsEqualToUTF8CString(messageName, "DumpChildFrameScrollPositions")) {
         m_shouldDumpAllFrameScrollPositions = true;
         return nullptr;
@@ -1395,6 +1477,11 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
 
     if (WKStringIsEqualToUTF8CString(messageName, "SetHasMouseDeviceForTesting")) {
         TestController::singleton().setHasMouseDeviceForTesting((booleanValue(messageBody)));
+        return nullptr;
+    }
+
+    if (WKStringIsEqualToUTF8CString(messageName, "SetHasFakePaymentUIForTesting")) {
+        TestController::singleton().setHasFakePaymentUIForTesting(booleanValue(messageBody));
         return nullptr;
     }
 

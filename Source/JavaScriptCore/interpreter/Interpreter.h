@@ -38,6 +38,7 @@
 #include <JavaScriptCore/VariableEnvironment.h>
 #include <optional>
 #include <span>
+#include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/Platform.h>
 #include <wtf/ScopedLambda.h>
@@ -192,6 +193,7 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
         JS_EXPORT_PRIVATE static JSCell* asyncFunctionIn(JSValue context);
         JS_EXPORT_PRIVATE static JSPromise* asyncFunctionPromise(JSCell* awaiter);
         JS_EXPORT_PRIVATE static JSCell* appendDirectAsyncCallers(VM&, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize);
+        JS_EXPORT_PRIVATE static JSCell* findAsyncCaller(JSCell* awaiter);
 
         // Says of each frame on the stack whether it goes into the results. A frame that it refuses does not count against maxStackSize.
         using StackFrameFilter = ScopedLambda<bool(const StackFrame&)>;
@@ -206,12 +208,11 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
             const StackFrameFilter* filter { nullptr };
             // If set, the walk ends at the first compiled frame that is shown and hands it over, unless frames of suspended async functions belong above it.
             std::optional<AOT::CompiledFrameIterator>* compiledFramesBelow { nullptr };
-            // The slow way, which the quick one is checked against.
-            bool visitsEachCompiledFrame { false };
         };
         JS_EXPORT_PRIVATE void appendStackTrace(JSCell* owner, Vector<StackFrame>& results, const StackTraceStart&, size_t maxStackSize);
         void getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize);
         bool isExceptionCaughtByUserCatchClause();
+        bool isCaughtByInterpretedTopFrame();
 
     private:
         void getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSAsyncFunctionGenerator* initialGenerator, size_t maxStackSize);
@@ -234,7 +235,7 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
 
 #if ENABLE(COMPUTED_GOTO_OPCODES)
 #if !ENABLE(LLINT_EMBEDDED_OPCODE_ID) || ASSERT_ENABLED
-        static UncheckedKeyHashMap<Opcode, OpcodeID>& opcodeIDTable(); // Maps Opcode => OpcodeID.
+        static HashMap<Opcode, OpcodeID>& opcodeIDTable(); // Maps Opcode => OpcodeID.
 #endif // !ENABLE(LLINT_EMBEDDED_OPCODE_ID) || ASSERT_ENABLED
 #endif // ENABLE(COMPUTED_GOTO_OPCODES)
     };
@@ -266,10 +267,15 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
     unsigned sizeOfVarargs(JSGlobalObject*, JSValue arguments, uint32_t firstVarArgOffset);
     static constexpr unsigned maxArguments = 0x100000;
     unsigned sizeFrameForVarargs(JSGlobalObject*, CallFrame*, VM&, JSValue arguments, unsigned numUsedStackSlots, uint32_t firstVarArgOffset);
+    unsigned sizeFrameForVarargsWithSpread(JSGlobalObject*, CallFrame*, VM&, JSValue* values, unsigned argc, const BitVector&, unsigned numUsedStackSlots);
     unsigned sizeFrameForForwardArguments(JSGlobalObject*, CallFrame*, VM&, unsigned numUsedStackSlots);
     void loadVarargs(JSGlobalObject*, JSValue* firstElementDest, JSValue source, uint32_t offset, uint32_t length);
     void setupVarargsFrame(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue arguments, uint32_t firstVarArgOffset, uint32_t length);
     void setupVarargsFrameAndSetThis(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue thisValue, JSValue arguments, uint32_t firstVarArgOffset, uint32_t length);
+    void setupVarargsFrameWithSpread(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue* values, unsigned argc, const BitVector&, unsigned length);
+    void setupVarargsFrameWithSpreadAndSetThis(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue thisValue, JSValue* values, unsigned argc, const BitVector&, unsigned length);
+    unsigned sizeFrameForVarargsWithSpreadBuffer(JSGlobalObject*, CallFrame*, VM&, JSValue* buffer, unsigned argc, unsigned numUsedStackSlots);
+    void setupVarargsFrameWithSpreadBuffer(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue* buffer, unsigned argc, unsigned length);
     void setupForwardArgumentsFrame(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, uint32_t length);
     void setupForwardArgumentsFrameAndSetThis(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue thisValue, uint32_t length);
 

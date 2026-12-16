@@ -30,8 +30,7 @@
 
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC {
-namespace Probe {
+namespace JSC::Probe {
 
 static void SYSV_ABI flushDirtyStackPages(State*);
 
@@ -71,13 +70,12 @@ static void SYSV_ABI flushDirtyStackPages(State* state)
 }
 
 // Not for general use. This should only be for writing tests.
-JS_EXPORT_PRIVATE void* probeStateForContext(Context&);
+NODELETE JS_EXPORT_PRIVATE void* probeStateForContext(Context&);
 void* probeStateForContext(Context& context)
 {
     return context.m_state;
 }
 
-} // namespace Probe
-} // namespace JSC
+} // namespace JSC::Probe
 
 #endif // ENABLE(ASSEMBLER)

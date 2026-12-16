@@ -31,8 +31,10 @@
 #include "WebProcess.h"
 #include "WebScreenOrientationManagerMessages.h"
 #include "WebScreenOrientationManagerProxyMessages.h"
+#include <WebCore/Document.h>
 #include <WebCore/Exception.h>
 #include <WebCore/NodeDocument.h>
+#include <WebCore/Page.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -67,7 +69,7 @@ WebCore::ScreenOrientationType WebScreenOrientationManager::currentOrientation()
 
     auto sendResult = protect(m_page)->sendSync(Messages::WebScreenOrientationManagerProxy::CurrentOrientation { });
     auto [currentOrientation] = sendResult.takeReplyOr(WebCore::naturalScreenOrientationType());
-    if (!m_observers.isEmptyIgnoringNullReferences())
+    if (!m_observers.computeIsEmpty())
         m_currentOrientation = currentOrientation;
     return currentOrientation;
 }
@@ -75,8 +77,18 @@ WebCore::ScreenOrientationType WebScreenOrientationManager::currentOrientation()
 void WebScreenOrientationManager::orientationDidChange(WebCore::ScreenOrientationType orientation)
 {
     m_currentOrientation = orientation;
-    for (Ref observer : m_observers)
-        observer->screenOrientationDidChange(orientation);
+
+    RefPtr page = m_page->corePage();
+    if (!page)
+        return;
+
+    // The spec requires the top document first, then its descendants in tree order. Observers outside the frame tree get no event.
+    page->forEachDocument([&](WebCore::Document& document) {
+        for (Ref observer : m_observers) {
+            if (observer->observedDocument() == &document)
+                observer->screenOrientationDidChange(orientation);
+        }
+    });
 }
 
 void WebScreenOrientationManager::lock(WebCore::ScreenOrientationLockType lockType, CompletionHandler<void(std::optional<WebCore::Exception>&&)>&& completionHandler)
@@ -91,7 +103,7 @@ void WebScreenOrientationManager::unlock()
 
 void WebScreenOrientationManager::addObserver(WebCore::ScreenOrientationManagerObserver& observer)
 {
-    bool wasEmpty = m_observers.isEmptyIgnoringNullReferences();
+    bool wasEmpty = m_observers.computeIsEmpty();
     m_observers.add(observer);
     if (wasEmpty)
         protect(m_page)->send(Messages::WebScreenOrientationManagerProxy::SetShouldSendChangeNotification { true });
@@ -100,7 +112,7 @@ void WebScreenOrientationManager::addObserver(WebCore::ScreenOrientationManagerO
 void WebScreenOrientationManager::removeObserver(WebCore::ScreenOrientationManagerObserver& observer)
 {
     m_observers.remove(observer);
-    if (m_observers.isEmptyIgnoringNullReferences()) {
+    if (m_observers.computeIsEmpty()) {
         m_currentOrientation = std::nullopt;
         protect(m_page)->send(Messages::WebScreenOrientationManagerProxy::SetShouldSendChangeNotification { false });
     }

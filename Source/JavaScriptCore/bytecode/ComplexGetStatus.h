@@ -98,11 +98,13 @@ public:
     
     Kind kind() const { return m_kind; }
     PropertyOffset offset() const { return m_offset; }
+    unsigned attributes() const { return m_attributes; }
     const ObjectPropertyConditionSet& conditionSet() const LIFETIME_BOUND { return m_conditionSet; }
     
 private:
     Kind m_kind;
     PropertyOffset m_offset;
+    unsigned m_attributes { 0 };
     ObjectPropertyConditionSet m_conditionSet;
 };
 

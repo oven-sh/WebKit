@@ -35,9 +35,9 @@ namespace WebCore {
 class RTCTransformEvent final : public Event {
     WTF_MAKE_TZONE_ALLOCATED(RTCTransformEvent);
 public:
-    static Ref<RTCTransformEvent> LEGACY_NODELETE create(const AtomString& type, Ref<RTCRtpScriptTransformer>&&, IsTrusted = IsTrusted::No);
+    NODELETE static Ref<RTCTransformEvent> create(const AtomString& type, Ref<RTCRtpScriptTransformer>&&, IsTrusted = IsTrusted::No);
 
-    RTCRtpScriptTransformer& transformer() { return m_transformer; }
+    RTCRtpScriptTransformer& transformer() LIFETIME_BOUND { return m_transformer; }
 
 private:
     RTCTransformEvent(const AtomString& type, Ref<RTCRtpScriptTransformer>&&, IsTrusted);

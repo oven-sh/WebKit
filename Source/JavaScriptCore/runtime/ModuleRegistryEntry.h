@@ -82,6 +82,9 @@ public:
 
     void setRecord(VM&, AbstractModuleRecord*);
     void setLoadPromise(VM&, JSPromise*);
+#if ENABLE(AOT)
+    void setModulePromise(VM& vm, JSPromise* promise) { m_modulePromise.set(vm, this, promise); }
+#endif
     void setFetchError(JSGlobalObject*, JSValue);
     void setInstantiationError(JSGlobalObject*, JSValue);
     void setEvaluationError(JSGlobalObject*, JSValue);
@@ -103,6 +106,12 @@ public:
     // loadPromise(), materializing it first for an entry that was markLoaded().
     JSPromise* loadedPromise(JSGlobalObject*);
     void replaceRecord(JSGlobalObject*, AbstractModuleRecord*);
+    // loadPromise() is of a load that JSModuleLoader::loadModuleSync() ran.
+    bool wasLoadStartedSynchronously() const { return m_wasLoadStartedSynchronously; }
+    // Every request of this module that came to the registry so far is a source phase import. While that holds, the loader
+    // makes no record of a module that can have no module source (JSModuleLoader::failLoadWithoutModuleSource()).
+    bool isRequestedAtSourcePhaseOnly() const { return m_isRequestedAtSourcePhaseOnly; }
+    void setIsRequestedAtSourcePhaseOnly(bool value) { m_isRequestedAtSourcePhaseOnly = value; }
 #endif
 
 private:
@@ -124,6 +133,8 @@ private:
     Status m_status { Status::New };
 #if USE(BUN_JSC_ADDITIONS)
     bool m_isLoaded { false };
+    bool m_wasLoadStartedSynchronously { false };
+    bool m_isRequestedAtSourcePhaseOnly { false };
 #endif
 };
 

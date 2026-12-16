@@ -39,6 +39,7 @@
 #include "CSSValueKeywords.h"
 #include "CacheStorageProvider.h"
 #include "ChildListMutationScope.h"
+#include "ColorAppearance.h"
 #include "Comment.h"
 #include "CommonAtomStrings.h"
 #include "ComposedTreeIterator.h"
@@ -117,6 +118,7 @@
 #include "VisibleUnits.h"
 #include <JavaScriptCore/JSCJSValueInlines.h>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
 #include <wtf/URLParser.h>
@@ -174,7 +176,7 @@ static void completeURLs(DocumentFragment* fragment, const String& baseURL)
         }
     }
 
-    for (auto& change : changes)
+    for (auto& change : borrow(changes))
         change.apply();
 }
 
@@ -193,7 +195,7 @@ void replaceSubresourceURLs(Ref<DocumentFragment>&& fragment, HashMap<AtomString
             }
         }
     }
-    for (auto& change : changes)
+    for (auto& change : borrow(changes))
         change.apply();
 }
 
@@ -216,14 +218,14 @@ void removeSubresourceURLAttributes(Ref<DocumentFragment>&& fragment, Function<b
             }
         }
     }
-    for (auto& [element, attribute] : attributesToRemove)
+    for (auto& [element, attribute] : borrow(attributesToRemove))
         protect(element)->removeAttribute(attribute);
 }
 
 Ref<Page> createPageForSanitizingWebContent(Document* destinationDocument, std::optional<PageConfiguration>&& overrideConfiguration)
 {
-    bool useDarkAppearance = false;
-    bool useElevatedUserInterfaceLevel = false;
+    auto useDarkAppearance = UseDarkAppearance::No;
+    auto useElevatedUserInterfaceLevel = UseElevatedUserInterfaceLevel::No;
     std::optional<FontGenericFamilies> fontGenericFamilies;
     DownloadableBinaryFontTrustedTypes fontTrustedTypes = DownloadableBinaryFontTrustedTypes::Any;
 
@@ -236,8 +238,8 @@ Ref<Page> createPageForSanitizingWebContent(Document* destinationDocument, std::
                 return false;
             }();
 
-            useDarkAppearance = documentNeedsDarkAppearance && destinationPage->useDarkAppearance();
-            useElevatedUserInterfaceLevel = destinationPage->useElevatedUserInterfaceLevel();
+            useDarkAppearance = documentNeedsDarkAppearance && destinationPage->useDarkAppearance() ? UseDarkAppearance::Yes : UseDarkAppearance::No;
+            useElevatedUserInterfaceLevel = destinationPage->useElevatedUserInterfaceLevel() ? UseElevatedUserInterfaceLevel::Yes : UseElevatedUserInterfaceLevel::No;
             fontGenericFamilies = destinationPage->settings().fontGenericFamilies();
             fontTrustedTypes = destinationPage->settings().downloadableBinaryFontTrustedTypes();
         }
@@ -311,7 +313,7 @@ String sanitizeSVG(const String& svg, Document* destinationDocument)
             element = ElementTraversal::next(*element, &root);
         }
 
-        for (auto& element : elementsToRemove)
+        for (auto& element : borrow(elementsToRemove))
             element->remove();
     };
 
@@ -343,7 +345,7 @@ String sanitizeSVG(const String& svg, Document* destinationDocument)
                 }
             }
         }
-        for (auto& item : attributesToRemove)
+        for (auto& item : borrow(attributesToRemove))
             protect(item.first)->removeAttribute(item.second);
     };
 
@@ -484,12 +486,12 @@ public:
     void wrapWithStyleNode(StyleProperties*, bool isBlock = false);
     String takeResults();
     
-    bool LEGACY_NODELETE needRelativeStyleWrapper() const { return m_needRelativeStyleWrapper; }
-    bool LEGACY_NODELETE needClearingDiv() const { return m_needClearingDiv; }
+    NODELETE bool needRelativeStyleWrapper() const { return m_needRelativeStyleWrapper; }
+    NODELETE bool needClearingDiv() const { return m_needClearingDiv; }
 
     using MarkupAccumulator::append;
 
-    ContainerNode* LEGACY_NODELETE parentNode(Node& node)
+    NODELETE ContainerNode* parentNode(Node& node)
     {
         if (m_useComposedTree) [[unlikely]]
             return parentInComposedTreeIgnoringUserAgentShadow(node);
@@ -596,7 +598,7 @@ private:
         return node.hasChildNodes();
     }
 
-    bool LEGACY_NODELETE isDescendantOf(Node& node, Node& possibleAncestor)
+    NODELETE bool isDescendantOf(Node& node, Node& possibleAncestor)
     {
         if (m_useComposedTree) [[unlikely]]
             return node.isShadowIncludingDescendantOf(&possibleAncestor);
@@ -608,12 +610,12 @@ private:
 
     bool appendNodeToPreserveMSOList(Node&);
 
-    bool LEGACY_NODELETE shouldAnnotate()
+    NODELETE bool shouldAnnotate()
     {
         return m_annotate == AnnotateForInterchange::Yes;
     }
 
-    bool LEGACY_NODELETE shouldApplyWrappingStyle(const Node& node) const
+    NODELETE bool shouldApplyWrappingStyle(const Node& node) const
     {
         return m_highestNodeToBeSerialized && m_highestNodeToBeSerialized->parentNode() == node.parentNode() && m_wrappingStyle && m_wrappingStyle->style();
     }
@@ -695,7 +697,7 @@ const String& StyledMarkupAccumulator::styleNodeCloseTag(bool isBlock)
     return isBlock ? divClose : styleSpanClose;
 }
 
-bool LEGACY_NODELETE StyledMarkupAccumulator::containsOnlyASCII() const
+NODELETE bool StyledMarkupAccumulator::containsOnlyASCII() const
 {
     for (auto& preceding : m_reversedPrecedingMarkup) {
         if (!preceding.containsOnlyASCII())
@@ -711,7 +713,7 @@ String StyledMarkupAccumulator::takeResults()
         length += string.length();
     StringBuilder result;
     result.reserveCapacity(length);
-    for (auto& string : m_reversedPrecedingMarkup | std::views::reverse)
+    for (auto& string : borrow(m_reversedPrecedingMarkup).get() | std::views::reverse)
         result.append(string);
     result.append(takeMarkup());
     // Remove '\0' characters because they are not visibly rendered to the user.
@@ -1060,7 +1062,7 @@ RefPtr<Node> StyledMarkupAccumulator::traverseNodesForSerialization(Node& startN
         if (aboutToGoPastEnd)
             next = pastEnd;
 
-        for (auto& ancestor : exitedAncestors) {
+        for (auto& ancestor : borrow(exitedAncestors)) {
             if (!depth && next == pastEnd)
                 break;
             exitNode(ancestor);
@@ -1115,7 +1117,7 @@ bool StyledMarkupAccumulator::appendNodeToPreserveMSOList(Node& node)
     return false;
 }
 
-static Node* LEGACY_NODELETE ancestorToRetainStructureAndAppearanceForBlock(Node* commonAncestorBlock)
+NODELETE static Node* ancestorToRetainStructureAndAppearanceForBlock(Node* commonAncestorBlock)
 {
     if (!commonAncestorBlock)
         return nullptr;
@@ -1166,7 +1168,7 @@ static RefPtr<EditingStyle> styleFromMatchedRulesAndInlineDecl(Node& node)
     return style;
 }
 
-static bool LEGACY_NODELETE isElementPresentational(const Node& node)
+NODELETE static bool isElementPresentational(const Node& node)
 {
     return node.hasTagName(uTag) || node.hasTagName(sTag) || node.hasTagName(strikeTag)
         || node.hasTagName(iTag) || node.hasTagName(emTag) || node.hasTagName(bTag) || node.hasTagName(strongTag);
@@ -1189,13 +1191,13 @@ static RefPtr<Node> highestAncestorToWrapMarkup(const Position& start, const Pos
         }
 
         // Retain the Mail quote level by including all ancestor mail block quotes.
-        if (RefPtr highestMailBlockquote = highestEnclosingNodeOfType(start, isMailBlockquote, CanCrossEditingBoundary))
+        if (RefPtr highestMailBlockquote = highestEnclosingNodeOfType(start, isMailBlockquote, EditingBoundaryCrossingRule::CanCross))
             specialCommonAncestor = WTF::move(highestMailBlockquote);
     }
 
     RefPtr checkAncestor = specialCommonAncestor ? specialCommonAncestor : protect(commonAncestor);
     if (CheckedPtr renderer = checkAncestor->renderer(); renderer && renderer->containingBlock()) {
-        RefPtr newSpecialCommonAncestor = highestEnclosingNodeOfType(firstPositionInNode(*checkAncestor), &isElementPresentational, CanCrossEditingBoundary, protect(protect(renderer->containingBlock())->element()));
+        RefPtr newSpecialCommonAncestor = highestEnclosingNodeOfType(firstPositionInNode(*checkAncestor), &isElementPresentational, EditingBoundaryCrossingRule::CanCross, protect(protect(renderer->containingBlock())->element()));
         if (newSpecialCommonAncestor)
             specialCommonAncestor = WTF::move(newSpecialCommonAncestor);
     }
@@ -1483,8 +1485,9 @@ static void fillContainerFromString(ContainerNode& paragraph, const String& stri
     StringBuilder tabText;
     bool first = true;
     size_t numEntries = tabList.size();
+    Borrow borrowedTabList = tabList;
     for (size_t i = 0; i < numEntries; ++i) {
-        const String& s = tabList[i];
+        const String& s = borrowedTabList[i];
 
         // append the non-tab textual part
         if (!s.isEmpty()) {
@@ -1584,8 +1587,9 @@ Ref<DocumentFragment> createFragmentFromText(const SimpleRange& context, const S
 
     Vector<String> list = string.splitAllowingEmptyEntries('\n');
     size_t numLines = list.size();
+    Borrow borrowedList = list;
     for (size_t i = 0; i < numLines; ++i) {
-        const String& s = list[i];
+        const String& s = borrowedList[i];
 
         RefPtr<Element> element;
         if (s.isEmpty() && i + 1 == numLines) {
@@ -1633,7 +1637,7 @@ static ALWAYS_INLINE ExceptionOr<Ref<DocumentFragment>> createFragmentForMarkup(
     if (registryKind == Element::CustomElementRegistryKind::Null)
         fragment->setUsesNullCustomElementRegistry();
     else
-        fragment->clearUsesNullCustomElementRegistry();
+        fragment->resetCustomElementRegistryType();
 
     if (document->isHTMLDocument() || parserContentPolicy.contains(ParserContentPolicy::AlwaysParseAsHTML)) {
         fragment->parseHTML(markup, contextElement, parserContentPolicy, registry);
@@ -1733,13 +1737,13 @@ ExceptionOr<Ref<DocumentFragment>> createContextualFragment(Element& element, co
     // accommodate folks passing complete HTML documents to make the
     // child of an element.
     auto toRemove = collectElementsToRemoveFromFragment(fragment);
-    for (auto& element : toRemove)
+    for (auto& element : borrow(toRemove))
         removeElementFromFragmentPreservingChildren(fragment, element);
 
     return fragment;
 }
 
-static inline RefPtr<Text> LEGACY_NODELETE singleTextChild(ContainerNode& node)
+NODELETE static inline RefPtr<Text> singleTextChild(ContainerNode& node)
 {
     return node.hasOneChild() ? dynamicDowncast<Text>(node.firstChild()) : nullptr;
 }

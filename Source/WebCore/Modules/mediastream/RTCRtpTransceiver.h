@@ -58,15 +58,15 @@ public:
     ExceptionOr<void> setDirection(RTCRtpTransceiverDirection);
     String mid() const;
 
-    RTCRtpSender& sender() { return m_sender.get(); }
-    RTCRtpReceiver& receiver() { return m_receiver.get(); }
+    RTCRtpSender& sender() LIFETIME_BOUND { return m_sender.get(); }
+    RTCRtpReceiver& receiver() LIFETIME_BOUND { return m_receiver.get(); }
 
     bool stopped() const;
     ExceptionOr<void> stop();
     ExceptionOr<void> setCodecPreferences(const Vector<RTCRtpCodec>&);
     
     RTCRtpTransceiverBackend& backend() LIFETIME_BOUND { return m_backend.get(); }
-    void LEGACY_NODELETE setConnection(RTCPeerConnection&);
+    NODELETE void setConnection(RTCPeerConnection&);
 
     std::optional<RTCRtpTransceiverDirection> firedDirection() const { return m_firedDirection; }
     void setFiredDirection(std::optional<RTCRtpTransceiverDirection> firedDirection) { m_firedDirection = firedDirection; }

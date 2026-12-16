@@ -110,7 +110,7 @@ public:
 
     void openURLExternally(const String& url) override;
     void revealFileExternally(const String& path) override;
-    void save(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs) override;
+    void save(SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs) override;
     void load(const String& path, CompletionHandler<void(const String&)>&&) override;
     void pickColorFromScreen(CompletionHandler<void(const std::optional<WebCore::Color>&)>&&) override;
     void inspectedURLChanged(const String&) override;
@@ -121,7 +121,7 @@ public:
     double pageZoomFactor() const override;
 
     void sendMessageToBackend(const String&) override;
-    WebCore::InspectorFrontendAPIDispatcher& frontendAPIDispatcher() override { return m_frontendAPIDispatcher; }
+    WebCore::InspectorFrontendAPIDispatcher& frontendAPIDispatcher() LIFETIME_BOUND override { return m_frontendAPIDispatcher; }
     WebCore::Page* frontendPage() final;
 
 #if ENABLE(INSPECTOR_TELEMETRY)

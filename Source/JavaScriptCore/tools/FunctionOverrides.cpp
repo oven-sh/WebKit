@@ -186,7 +186,7 @@ bool FunctionOverrides::initializeOverrideFor(const SourceCode& origCode, Functi
     } while (false)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-static bool LEGACY_NODELETE hasDisallowedCharacters(const char* str, size_t length)
+NODELETE static bool hasDisallowedCharacters(const char* str, size_t length)
 {
     while (length--) {
         char c = *str++;
@@ -223,7 +223,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     if (hasDisallowedCharacters(delimiterStart, delimiterLength))
         FAIL_WITH_ERROR(SYNTAX_ERROR, ("Delimiter '", delimiter, "' cannot have '{', '}', or whitespace:\n", line, "\n"));
 
-    auto terminatorCString = makeString('}', delimiter).ascii();
+    auto terminatorCString = makeLossyASCIICString(makeString('}', delimiter));
     const char* terminator = terminatorCString.data();
     line = delimiterEnd; // Start from the {.
 

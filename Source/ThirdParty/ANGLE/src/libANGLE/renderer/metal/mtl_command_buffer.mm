@@ -481,7 +481,30 @@ void AtomicSerial::storeMaxValue(uint64_t value)
     }
 }
 
+// AtomicCommandBufferError implementation
+void AtomicCommandBufferError::store(MTLCommandBufferError value)
+{
+    // Do not overwrite an existing non-OOM GPU fault error (e.g. Timeout, PageFault,
+    // DeviceRemoved) with a subsequent error (such as NotPermitted from rejected follow-up
+    // submissions or OutOfMemory) so the root-cause fault is preserved until popped.
+    MTLCommandBufferError prevError = mValue.load(std::memory_order_relaxed);
+    while (
+        (prevError == MTLCommandBufferErrorNone || prevError == MTLCommandBufferErrorOutOfMemory) &&
+        !mValue.compare_exchange_weak(prevError, value, std::memory_order_release,
+                                      std::memory_order_consume))
+    {
+    }
+}
+
 // CommandQueue implementation
+void CommandQueue::loseDevice()
+{
+    // See onCommandBufferCompleted(). A hang fails the command buffer with
+    // MTLCommandBufferErrorTimeout, which loses the device.
+    mCmdBufferError.store(MTLCommandBufferErrorTimeout);
+    mIsDeviceLost = true;
+}
+
 void CommandQueue::reset()
 {
     finishAllCommands();
@@ -493,6 +516,11 @@ void CommandQueue::set(id<MTLCommandQueue> metalQueue)
     finishAllCommands();
 
     ParentClass::set(metalQueue);
+
+    // The errors of the previous queue do not carry over. A display whose device is lost works
+    // again once it is initialized again.
+    mCmdBufferError.pop();
+    mIsDeviceLost = false;
 }
 
 void CommandQueue::finishAllCommands()

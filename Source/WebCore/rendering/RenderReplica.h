@@ -36,7 +36,7 @@ class RenderReplica final : public RenderBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderReplica);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderReplica);
 public:
-    RenderReplica(Document&, Style::ComputedStyle&&);
+    RenderReplica(Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderReplica();
 
     ASCIILiteral renderName() const override { return "RenderReplica"_s; }
@@ -45,11 +45,10 @@ public:
 
     void layout() override;
     
-    void paint(PaintInfo&, const LayoutPoint&) override;
 
 private:
     bool canHaveChildren() const override { return false; }
-    void computeIntrinsicLogicalWidthContributions() override;
+    std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() override;
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override { ASSERT_NOT_REACHED(); return { }; }
 };
 

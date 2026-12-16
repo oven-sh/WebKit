@@ -240,10 +240,8 @@ RetainPtr<NSArray> CookieStorageSession::cookiesForURL(const URL& firstParty, co
 
 Vector<Cookie> CookieStorageSession::nsCookiesToCookieVector(NSArray *nsCookies, NOESCAPE const Function<bool(NSHTTPCookie *)>& filter)
 {
-    Vector<Cookie> cookies;
-    cookies.reserveInitialCapacity(nsCookies.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *nsCookie in nsCookies) {
+    Vector<Cookie> cookies(ReserveCapacityTag { }, nsCookies.count);
+    for (NSHTTPCookie *nsCookie in nsCookies) {
         @autoreleasepool {
             if (!filter || filter(nsCookie))
                 cookies.append(nsCookie);
@@ -266,8 +264,7 @@ std::pair<String, bool> CookieStorageSession::cookiesForSession(const URL& first
 
     StringBuilder cookiesBuilder;
     bool didAccessSecureCookies = false;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *cookie in cookies.get()) {
+    for (NSHTTPCookie *cookie in cookies.get()) {
         if (![[cookie name] length])
             continue;
         if (cookiesFor == CookiesFor::DOMAccess && [cookie isHTTPOnly])
@@ -303,8 +300,7 @@ std::optional<Vector<Cookie>> CookieStorageSession::cookiesForSessionAsVector(co
 
     Vector<Cookie> cookiesVector;
     RetainPtr name = cookieName.createNSString();
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *cookie in cookies.get()) {
+    for (NSHTTPCookie *cookie in cookies.get()) {
         if (![[cookie name] length])
             continue;
         if (cookiesFor == CookiesFor::DOMAccess && [cookie isHTTPOnly])
@@ -367,16 +363,16 @@ static RetainPtr<NSHTTPCookie> adjustScriptWrittenCookie(NSHTTPCookie *initialCo
     return cookie;
 }
 
-static RetainPtr<NSHTTPCookie> parseDOMCookie(String cookieString, NSURL* cookieURL, std::optional<Seconds> cappedLifetime, const String& partition)
+static RetainPtr<NSHTTPCookie> parseDOMCookie(const String& passedCookieString, NSURL* cookieURL, std::optional<Seconds> cappedLifetime, const String& partition)
 {
     // <rdar://problem/5632883> On 10.5, NSHTTPCookieStorage would store an empty cookie,
     // which would be sent as "Cookie: =".
-    if (cookieString.isEmpty())
+    if (passedCookieString.isEmpty())
         return nil;
 
     // <http://bugs.webkit.org/show_bug.cgi?id=6531>, <rdar://4409034>
     // cookiesWithResponseHeaderFields doesn't parse cookies without a value
-    cookieString = cookieString.contains('=') ? cookieString : makeString(cookieString, '=');
+    String cookieString = passedCookieString.contains('=') ? passedCookieString : makeString(passedCookieString, '=');
 
     // FIXME: <rdar://185837942> Remove this once CFNetwork's cookie-date parser accepts a date that
     // writes the month before the day of the month. RFC 6265 section 5.1.1 accepts either ordering.
@@ -473,8 +469,7 @@ void CookieStorageSession::deleteAllCookies(CompletionHandler<void()>&& completi
     auto work = [completionHandler = WTF::move(completionHandler), cookieStorage = RetainPtr { cookieStorage() }] () mutable {
         if (!cookieStorage) {
             RetainPtr cookieStorage = [NSHTTPCookieStorage sharedHTTPCookieStorage];
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *cookie in [cookieStorage cookies])
+            for (NSHTTPCookie *cookie in [cookieStorage cookies])
                 [cookieStorage deleteCookie:cookie];
         } else
             CFHTTPCookieStorageDeleteAllCookies(cookieStorage.get());

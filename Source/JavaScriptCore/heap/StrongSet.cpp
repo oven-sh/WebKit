@@ -26,6 +26,7 @@
 #include "config.h"
 #include "StrongSet.h"
 
+#include "Collector.h"
 #include "JSCJSValueInlines.h"
 #include "SlotVisitor.h"
 #include "VM.h"
@@ -40,7 +41,7 @@ StrongBlock::StrongBlock(StrongSet* strongSet)
 
 StrongBlock* StrongBlock::create(StrongSet* strongSet)
 {
-    void* memory = fastCompactAlignedMalloc(blockSize, blockSize);
+    void* memory = WTF_COMPACT_ALIGNED_MALLOC_FOR_CLASS(StrongBlock, blockSize, blockSize);
     return new (NotNull, memory) StrongBlock(strongSet);
 }
 
@@ -197,7 +198,6 @@ void StrongSet::didBecomeEmpty(StrongBlock* block)
 template<typename Visitor>
 void StrongSet::visitAggregateImpl(Visitor& visitor)
 {
-    ASSERT(m_vm.heap.worldIsStopped());
     forEachSlot([&](HandleSlot slot) {
         JSValue value = *slot;
         if (!value)

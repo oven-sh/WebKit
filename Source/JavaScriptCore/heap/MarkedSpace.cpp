@@ -27,6 +27,7 @@
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
 #include "WeakSetInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -132,7 +133,7 @@ static Vector<size_t> sizeClasses(double progression)
         result.shrinkCapacity(it - result.begin());
     }
 
-    dataLogLnIf(Options::dumpSizeClasses(), "JSC Heap MarkedSpace size class dump: ", listDump(result));
+    dataLogLnIf(Options::dumpSizeClasses(), "JSC Heap MarkedSpace size class dump: ", listDump(borrow(result)));
 
     // We have an optimization in MarkedSpace::optimalSizeFor() that assumes things about
     // the size class table. This checks our results against that function's assumptions.
@@ -219,7 +220,21 @@ void MarkedSpace::freeMemory()
             static_cast<IsoSubspace&>(subspace).destroyLowerTierPreciseFreeList();
         return IterationStatus::Continue;
     });
+#if BUSE(HARDENED_MALLOC)
+    releaseRetiredMemory();
+#endif
 }
+
+#if BUSE(HARDENED_MALLOC)
+void MarkedSpace::releaseRetiredMemory()
+{
+    forEachSubspace([&](Subspace& subspace) {
+        subspace.releaseRetiredMemory();
+        return IterationStatus::Continue;
+    });
+    ASSERT(m_retiredPages.isEmpty());
+}
+#endif
 
 void MarkedSpace::lastChanceToFinalize()
 {
@@ -276,8 +291,22 @@ void MarkedSpace::registerPreciseAllocation(PreciseAllocation* allocation, bool 
     }
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+bool MarkedSpace::tryMakeRoomForPreciseAllocation()
+{
+    size_t capacity = m_preciseAllocations.capacity();
+    if (m_preciseAllocations.size() < capacity) [[likely]]
+        return true;
+    return m_preciseAllocations.tryReserveCapacity(std::max<size_t>(16, capacity + capacity / 4 + 1));
+}
+#endif
+
 void MarkedSpace::sweepPreciseAllocations()
 {
+#if BUSE(HARDENED_MALLOC)
+    // The cycle that has ended had no use for these. What retires below is what the next one allocates from, so it stays however much it is.
+    m_retiredPages.releaseSurplus();
+#endif
     RELEASE_ASSERT(m_preciseAllocationsNurseryOffset == m_preciseAllocations.size());
     unsigned srcIndex = m_preciseAllocationsNurseryOffsetForSweep;
     unsigned dstIndex = srcIndex;
@@ -304,7 +333,7 @@ void MarkedSpace::sweepPreciseAllocations()
 
 void MarkedSpace::prepareForAllocation()
 {
-    ASSERT(!Thread::mayBeGCThread() || heap().worldIsStopped());
+    ASSERT(heap().isInPhase(CollectorPhase::End));
     if (!heap().isEdenCollectionWithEmptyEden()) {
         for (Subspace* subspace : m_subspaces)
             subspace->prepareForAllocation();
@@ -321,13 +350,14 @@ void MarkedSpace::prepareForAllocation()
 
 void MarkedSpace::enablePreciseAllocationTracking()
 {
-    m_preciseAllocationSet = UncheckedKeyHashSet<HeapCell*> { };
+    m_preciseAllocationSet = HashSet<HeapCell*> { };
     for (auto* allocation : m_preciseAllocations)
         m_preciseAllocationSet->add(allocation->cell());
 }
 
 void MarkedSpace::reapWeakSets()
 {
+    ASSERT(heap().isInPhase(CollectorPhase::End));
     auto visit = [&] (WeakSet* weakSet) {
         weakSet->reap();
     };
@@ -404,7 +434,7 @@ MarkedBlock::Handle* MarkedSpace::findMarkedBlockHandleDebug(MarkedBlock* block)
 
 void MarkedSpace::freeBlock(MarkedBlock::Handle* block)
 {
-    heap().assertIsMutatorOrMutatorIsStopped();
+    heap().assertIsExclusiveAccessHolder();
     m_capacity -= MarkedBlock::blockSize;
     m_blocks.remove(&block->block());
     delete block;
@@ -421,6 +451,7 @@ void MarkedSpace::shrink()
 
 void MarkedSpace::beginMarking()
 {
+    ASSERT(heap().isInPhase(CollectorPhase::Begin));
     switch (heap().collectionScope().value()) {
     case CollectionScope::Eden: {
         m_preciseAllocationsOffsetForThisCollection = m_preciseAllocationsNurseryOffset;
@@ -465,6 +496,7 @@ void MarkedSpace::beginMarking()
 
 void MarkedSpace::endMarking()
 {
+    ASSERT(heap().isInPhase(CollectorPhase::End));
     if (nextVersion(m_newlyAllocatedVersion) == initialVersion) [[unlikely]] {
         forEachBlock(
             [&] (MarkedBlock::Handle* handle) {
@@ -578,6 +610,7 @@ void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
 
 void MarkedSpace::snapshotUnswept()
 {
+    ASSERT(heap().isInPhase(CollectorPhase::End));
     if (heap().collectionScope() == CollectionScope::Eden) {
         forEachDirectory(
             [&] (BlockDirectory& directory) -> IterationStatus {

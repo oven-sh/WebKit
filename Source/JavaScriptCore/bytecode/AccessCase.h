@@ -164,6 +164,9 @@ DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(AccessCase);
     macro(IndexedResizableTypedArrayFloat16Store) \
     macro(IndexedResizableTypedArrayFloat32Store) \
     macro(IndexedResizableTypedArrayFloat64Store) \
+    macro(IndexedInt32Delete) \
+    macro(IndexedDoubleDelete) \
+    macro(IndexedContiguousDelete) \
     macro(IndexedInt32InHit) \
     macro(IndexedDoubleInHit) \
     macro(IndexedContiguousInHit) \
@@ -320,8 +323,8 @@ public:
         return !!m_polyProtoAccessChain;
     }
 
-    bool LEGACY_NODELETE requiresIdentifierNameMatch() const;
-    bool LEGACY_NODELETE requiresInt32PropertyCheck() const;
+    NODELETE bool requiresIdentifierNameMatch() const;
+    NODELETE bool requiresInt32PropertyCheck() const;
 
     UniquedStringImpl* uid() const { return m_identifier.uid(); }
     CacheableIdentifier identifier() const { return m_identifier; }
@@ -374,7 +377,7 @@ protected:
     JSObject* tryGetAlternateBaseImpl() const;
     void dumpImpl(PrintStream&, CommaPrinter&, Indenter&) const { }
 
-    bool LEGACY_NODELETE guardedByStructureCheckSkippingConstantIdentifierCheck() const;
+    NODELETE bool guardedByStructureCheckSkippingConstantIdentifierCheck() const;
 
 private:
     friend class CodeBlock;

@@ -35,8 +35,9 @@
 #include "CSSParserTokenRange.h"
 #include "CSSTokenizerInputStream.h"
 #include <wtf/NeverDestroyed.h>
-#include <wtf/text/CodePointIterator.h>
+#include <wtf/SIMDHelpers.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/text/WTFString.h>
 #include <wtf/unicode/CharacterNames.h>
 
 namespace WebCore {
@@ -48,9 +49,15 @@ StringView CSSTokenizer::preprocessString(StringView string)
     // We don't replace '\r' and '\f' with '\n' as the specification suggests, instead
     // we treat them all the same in the isCSSNewline() function from CSSParserIdioms.h.
 
-    auto preprocessSpan8 = [&](auto characters) -> StringView {
-        // Latin-1 strings only need to replace any null characters.
+    if (hasUnpairedSurrogate(string)) {
+        std::span<char16_t> buffer;
+        auto result = String::createUninitialized(string.length(), buffer);
+        WTF::toWellFormedUTF16(string.span16(), buffer);
+        std::ranges::replace(buffer, u'\0', replacementCharacter);
+        return registerString(WTF::move(result));
+    }
 
+    auto replaceNullCharacters = [&](auto characters) -> StringView {
         size_t indexOfNullCharacter = WTF::find(characters, '\0');
         if (indexOfNullCharacter == notFound)
             return string;
@@ -58,42 +65,9 @@ StringView CSSTokenizer::preprocessString(StringView string)
         return registerString(String { StringImpl::createByReplacingInCharacters(characters, '\0', replacementCharacter, indexOfNullCharacter) });
     };
 
-    auto preprocessSpan16 = [&](auto characters) -> StringView {
-        // UTF-16 string need to replace any null characters and any unpaired surrogates.
-
-        bool hasUnpairedSurrogate = [&] {
-            for (WTF::CodePointIterator<char16_t> iterator(characters); !iterator.atEnd(); ++iterator) {
-                if (U_IS_SURROGATE(*iterator))
-                    return true;
-            }
-            return false;
-        }();
-
-        if (!hasUnpairedSurrogate) {
-            // When there are no unpaired surrogates, we can treat this just like the Latin-1 case.
-
-            size_t indexOfNullCharacter = WTF::find(characters, '\0');
-            if (indexOfNullCharacter == notFound)
-                return string;
-
-            return registerString(String { StringImpl::createByReplacingInCharacters(characters, '\0', replacementCharacter, indexOfNullCharacter) });
-        } else {
-            StringBuilder result;
-            result.reserveCapacity(string.length());
-            for (WTF::CodePointIterator<char16_t> iterator(characters); !iterator.atEnd(); ++iterator) {
-                auto codePoint = *iterator;
-                if (!codePoint || U_IS_SURROGATE(codePoint))
-                    result.append(replacementCharacter);
-                else
-                    result.append(codePoint);
-            }
-            return registerString(result.toString());
-        }
-    };
-
     if (string.is8Bit())
-        return preprocessSpan8(string.span8());
-    return preprocessSpan16(string.span16());
+        return replaceNullCharacters(string.span8());
+    return replaceNullCharacters(string.span16());
 }
 
 std::unique_ptr<CSSTokenizer> CSSTokenizer::tryCreate(StringView string)
@@ -192,7 +166,7 @@ CSSParserToken CSSTokenizer::newline(char16_t)
 }
 
 // http://dev.w3.org/csswg/css-syntax/#check-if-two-code-points-are-a-valid-escape
-static bool LEGACY_NODELETE twoCharsAreValidEscape(char16_t first, char16_t second)
+NODELETE static bool twoCharsAreValidEscape(char16_t first, char16_t second)
 {
     return first == '\\' && !isCSSNewline(second);
 }
@@ -579,51 +553,84 @@ CSSParserToken CSSTokenizer::nextToken()
     return CSSParserToken(DelimiterToken, cc);
 }
 
-// This method merges the following spec sections for efficiency
-// http://www.w3.org/TR/css3-syntax/#consume-a-number
-// http://www.w3.org/TR/css3-syntax/#convert-a-string-to-a-number
+namespace {
+
+struct ScannedNumber {
+    size_t length;
+    NumericValueType valueType;
+    NumericSign sign;
+    double value;
+};
+
+}
+
+// Scans the number at the start of the characters, or returns std::nullopt if they don't start with one.
+// https://drafts.csswg.org/css-syntax/#starts-with-a-number
+// https://drafts.csswg.org/css-syntax/#consume-a-number
+// https://drafts.csswg.org/css-syntax/#convert-a-string-to-a-number
+template<typename CharacterType>
+static std::optional<ScannedNumber> scanNumber(std::span<const CharacterType> characters)
+{
+    auto length = characters.size();
+
+    auto peek = [&](size_t offset) -> CharacterType {
+        return offset < length ? characters[offset] : CharacterType { };
+    };
+    auto skipDigits = [&](size_t offset) {
+        while (offset < length && isASCIIDigit(characters[offset]))
+            ++offset;
+        return offset;
+    };
+
+    size_t numberLength = 0;
+    auto sign = NoSign;
+    if (peek(0) == '+') {
+        ++numberLength;
+        sign = PlusSign;
+    } else if (peek(0) == '-') {
+        ++numberLength;
+        sign = MinusSign;
+    }
+    if (!isASCIIDigit(peek(numberLength)) && !(peek(numberLength) == '.' && isASCIIDigit(peek(numberLength + 1))))
+        return std::nullopt;
+
+    auto valueType = IntegerValueType;
+
+    numberLength = skipDigits(numberLength);
+    if (peek(numberLength) == '.' && isASCIIDigit(peek(numberLength + 1))) {
+        valueType = NumberValueType;
+        numberLength = skipDigits(numberLength + 2);
+    }
+
+    if (peek(numberLength) == 'E' || peek(numberLength) == 'e') {
+        auto next = peek(numberLength + 1);
+        if (isASCIIDigit(next)) {
+            valueType = NumberValueType;
+            numberLength = skipDigits(numberLength + 1);
+        } else if ((next == '+' || next == '-') && isASCIIDigit(peek(numberLength + 2))) {
+            valueType = NumberValueType;
+            numberLength = skipDigits(numberLength + 3);
+        }
+    }
+
+    bool isValueOK = false;
+    double value = charactersToDouble(characters.first(numberLength), &isValueOK);
+    if (!isValueOK)
+        value = 0;
+
+    return ScannedNumber { numberLength, valueType, sign, value };
+}
+
 CSSParserToken CSSTokenizer::consumeNumber()
 {
     ASSERT(nextCharsAreNumber());
 
     auto startOffset = m_input.offset();
+    auto number = m_input.is8Bit() ? scanNumber(m_input.remainingSpan8(0)) : scanNumber(m_input.remainingSpan16(0));
+    ASSERT(number);
+    m_input.advance(number->length);
 
-    NumericValueType type = IntegerValueType;
-    NumericSign sign = NoSign;
-    unsigned numberLength = 0;
-
-    char16_t next = m_input.peek(0);
-    if (next == '+') {
-        ++numberLength;
-        sign = PlusSign;
-    } else if (next == '-') {
-        ++numberLength;
-        sign = MinusSign;
-    }
-
-    numberLength = m_input.skipWhilePredicate<isASCIIDigit>(numberLength);
-    next = m_input.peek(numberLength);
-    if (next == '.' && isASCIIDigit(m_input.peek(numberLength + 1))) {
-        type = NumberValueType;
-        numberLength = m_input.skipWhilePredicate<isASCIIDigit>(numberLength + 2);
-        next = m_input.peek(numberLength);
-    }
-
-    if (next == 'E' || next == 'e') {
-        next = m_input.peek(numberLength + 1);
-        if (isASCIIDigit(next)) {
-            type = NumberValueType;
-            numberLength = m_input.skipWhilePredicate<isASCIIDigit>(numberLength + 1);
-        } else if ((next == '+' || next == '-') && isASCIIDigit(m_input.peek(numberLength + 2))) {
-            type = NumberValueType;
-            numberLength = m_input.skipWhilePredicate<isASCIIDigit>(numberLength + 3);
-        }
-    }
-
-    double value = m_input.getDouble(0, numberLength);
-    m_input.advance(numberLength);
-
-    return CSSParserToken(value, type, sign, m_input.rangeAt(startOffset, m_input.offset() - startOffset));
+    return CSSParserToken(number->value, number->valueType, number->sign, m_input.rangeAt(startOffset, number->length));
 }
 
 // http://www.w3.org/TR/css3-syntax/#consume-a-numeric-token
@@ -635,6 +642,63 @@ CSSParserToken CSSTokenizer::consumeNumericToken()
     else if (consumeIfNext('%'))
         token.convertToPercentage();
     return token;
+}
+
+template<typename CharacterType>
+static std::optional<LexedNumericToken> lexNumericTokenImpl(std::span<const CharacterType> characters)
+{
+    auto number = scanNumber(characters);
+    if (!number)
+        return std::nullopt;
+
+    auto length = characters.size();
+    auto numberLength = number->length;
+
+    // https://drafts.csswg.org/css-syntax/#consume-a-numeric-token
+    if (numberLength == length)
+        return LexedNumericToken { NumberToken, number->valueType, number->sign, CSSUnitType::Number, number->value };
+
+    if (characters[numberLength] == '%') {
+        if (numberLength + 1 != length)
+            return std::nullopt;
+        return LexedNumericToken { PercentageToken, number->valueType, number->sign, CSSUnitType::Percentage, number->value };
+    }
+
+    // https://drafts.csswg.org/css-syntax/#would-start-an-identifier
+    auto unit = characters.subspan(numberLength);
+
+    auto isASCIINameStartCodePoint = [](CharacterType character) {
+        return isASCII(character) && isNameStartCodePoint(character);
+    };
+    if (unit[0] == '-') {
+        if (unit.size() < 2 || !(isASCIINameStartCodePoint(unit[1]) || unit[1] == '-'))
+            return std::nullopt;
+    } else if (!isASCIINameStartCodePoint(unit[0]))
+        return std::nullopt;
+
+    for (auto character : unit) {
+        if (!isASCII(character) || !isNameCodePoint(character))
+            return std::nullopt;
+    }
+
+    return LexedNumericToken { DimensionToken, number->valueType, number->sign, CSSParserToken::stringToUnitType(StringView { unit }), number->value };
+}
+
+std::optional<LexedNumericToken> lexNumericToken(std::span<const Latin1Character> characters)
+{
+    return lexNumericTokenImpl(characters);
+}
+
+std::optional<LexedNumericToken> lexNumericToken(std::span<const char16_t> characters)
+{
+    return lexNumericTokenImpl(characters);
+}
+
+std::optional<LexedNumericToken> lexNumericToken(StringView string)
+{
+    if (string.is8Bit())
+        return lexNumericTokenImpl(string.span8());
+    return lexNumericTokenImpl(string.span16());
 }
 
 // http://dev.w3.org/csswg/css-syntax/#consume-ident-like-token
@@ -655,11 +719,33 @@ CSSParserToken CSSTokenizer::consumeIdentLikeToken()
     return CSSParserToken(IdentToken, name);
 }
 
+template<typename VectorMatch, typename ScalarMatch>
+static ALWAYS_INLINE unsigned skipUntilMatch8Bit(const CSSTokenizerInputStream& input, unsigned lookaheadOffset, NOESCAPE const VectorMatch& vectorMatch, NOESCAPE const ScalarMatch& scalarMatch)
+{
+    if (!input.is8Bit())
+        return lookaheadOffset;
+    auto characters = input.remainingSpan8(lookaheadOffset);
+    return lookaheadOffset + (SIMD::find(characters, vectorMatch, scalarMatch) - characters.data());
+}
+
 // http://dev.w3.org/csswg/css-syntax/#consume-a-string-token
 CSSParserToken CSSTokenizer::consumeStringTokenUntil(char16_t endingCodePoint)
 {
+    auto endingCodePointMask = SIMD::splat<Latin1Character>(endingCodePoint);
+    constexpr auto backslashMask = SIMD::splat<Latin1Character>('\\');
+    constexpr auto newlineMask = SIMD::splat<Latin1Character>('\n');
+    constexpr auto carriageReturnMask = SIMD::splat<Latin1Character>('\r');
+    constexpr auto formFeedMask = SIMD::splat<Latin1Character>('\f');
+    auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
+        auto mask = SIMD::bitOr(SIMD::equal(input, endingCodePointMask), SIMD::equal(input, backslashMask), SIMD::equal(input, newlineMask), SIMD::equal(input, carriageReturnMask), SIMD::equal(input, formFeedMask));
+        return SIMD::findFirstNonZeroIndex(mask);
+    };
+    auto scalarMatch = [&](Latin1Character cc) ALWAYS_INLINE_LAMBDA {
+        return cc == endingCodePoint || cc == '\\' || isCSSNewline(cc);
+    };
+
     // Strings without escapes get handled without allocations
-    for (unsigned size = 0; ; size++) {
+    for (unsigned size = skipUntilMatch8Bit(m_input, 0, vectorMatch, scalarMatch); ; size++) {
         char16_t cc = m_input.peek(size);
         if (cc == endingCodePoint) {
             unsigned startOffset = m_input.offset();
@@ -696,7 +782,7 @@ CSSParserToken CSSTokenizer::consumeStringTokenUntil(char16_t endingCodePoint)
 }
 
 // http://dev.w3.org/csswg/css-syntax/#non-printable-code-point
-static bool LEGACY_NODELETE isNonPrintableCodePoint(char16_t cc)
+NODELETE static bool isNonPrintableCodePoint(char16_t cc)
 {
     return cc <= '\x8' || cc == '\xb' || (cc >= '\xe' && cc <= '\x1f') || cc == '\x7f';
 }
@@ -706,8 +792,23 @@ CSSParserToken CSSTokenizer::consumeURLToken()
 {
     m_input.advanceUntilNonWhitespace();
 
+    constexpr auto spaceMask = SIMD::splat<Latin1Character>(' ');
+    constexpr auto rightParenthesisMask = SIMD::splat<Latin1Character>(')');
+    constexpr auto backslashMask = SIMD::splat<Latin1Character>('\\');
+    constexpr auto quotationMarkMask = SIMD::splat<Latin1Character>('"');
+    constexpr auto apostropheMask = SIMD::splat<Latin1Character>('\'');
+    constexpr auto leftParenthesisMask = SIMD::splat<Latin1Character>('(');
+    constexpr auto deleteMask = SIMD::splat<Latin1Character>('\x7f');
+    auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
+        auto mask = SIMD::bitOr(SIMD::lessThanOrEqual(input, spaceMask), SIMD::equal(input, rightParenthesisMask), SIMD::equal(input, backslashMask), SIMD::equal(input, quotationMarkMask), SIMD::equal(input, apostropheMask), SIMD::equal(input, leftParenthesisMask), SIMD::equal(input, deleteMask));
+        return SIMD::findFirstNonZeroIndex(mask);
+    };
+    auto scalarMatch = [](Latin1Character cc) ALWAYS_INLINE_LAMBDA {
+        return cc <= ' ' || cc == ')' || cc == '\\' || cc == '"' || cc == '\'' || cc == '(' || cc == '\x7f';
+    };
+
     // URL tokens without escapes get handled without allocations
-    for (unsigned size = 0; ; size++) {
+    for (unsigned size = skipUntilMatch8Bit(m_input, 0, vectorMatch, scalarMatch); ; size++) {
         char16_t cc = m_input.peek(size);
         if (cc == ')') {
             unsigned startOffset = m_input.offset();
@@ -773,11 +874,20 @@ void CSSTokenizer::consumeSingleWhitespaceIfNext()
 
 void CSSTokenizer::consumeUntilCommentEndFound()
 {
+    constexpr auto asteriskMask = SIMD::splat<Latin1Character>('*');
+    auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
+        return SIMD::findFirstNonZeroIndex(SIMD::equal(input, asteriskMask));
+    };
+    auto scalarMatch = [](Latin1Character c) ALWAYS_INLINE_LAMBDA {
+        return c == '*';
+    };
+
     char16_t c = consume();
     while (true) {
         if (c == kEndOfFileMarker)
             return;
         if (c != '*') {
+            m_input.advance(skipUntilMatch8Bit(m_input, 0, vectorMatch, scalarMatch));
             c = consume();
             continue;
         }
@@ -803,8 +913,27 @@ bool CSSTokenizer::consumeIfNext(char16_t character)
 // http://www.w3.org/TR/css3-syntax/#consume-a-name
 StringView CSSTokenizer::consumeName()
 {
+    constexpr auto caseFoldMask = SIMD::splat<Latin1Character>(0x20);
+    constexpr auto lowerAMask = SIMD::splat<Latin1Character>('a');
+    constexpr auto lowerZMask = SIMD::splat<Latin1Character>('z');
+    constexpr auto zeroMask = SIMD::splat<Latin1Character>('0');
+    constexpr auto nineMask = SIMD::splat<Latin1Character>('9');
+    constexpr auto underscoreMask = SIMD::splat<Latin1Character>('_');
+    constexpr auto hyphenMask = SIMD::splat<Latin1Character>('-');
+    constexpr auto nonASCIIMask = SIMD::splat<Latin1Character>(0x80);
+    auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
+        auto folded = SIMD::bitOr(input, caseFoldMask);
+        auto isAlpha = SIMD::bitAnd(SIMD::greaterThanOrEqual(folded, lowerAMask), SIMD::lessThanOrEqual(folded, lowerZMask));
+        auto isDigit = SIMD::bitAnd(SIMD::greaterThanOrEqual(input, zeroMask), SIMD::lessThanOrEqual(input, nineMask));
+        auto isNameCodePoint = SIMD::bitOr(isAlpha, isDigit, SIMD::equal(input, underscoreMask), SIMD::equal(input, hyphenMask), SIMD::greaterThanOrEqual(input, nonASCIIMask));
+        return SIMD::findFirstNonZeroIndex(SIMD::bitNot(isNameCodePoint));
+    };
+    auto scalarMatch = [](Latin1Character cc) ALWAYS_INLINE_LAMBDA {
+        return !isNameCodePoint(cc);
+    };
+
     // Names without escapes get handled without allocations
-    for (unsigned size = 0; ; ++size) {
+    for (unsigned size = skipUntilMatch8Bit(m_input, 0, vectorMatch, scalarMatch); ; ++size) {
         char16_t cc = m_input.peek(size);
         if (isNameCodePoint(cc))
             continue;

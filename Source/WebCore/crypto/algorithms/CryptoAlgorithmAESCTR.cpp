@@ -45,7 +45,7 @@ static constexpr size_t counterSize = 16;
 static constexpr uint64_t allBitsSet = ~(uint64_t)0;
 }
 
-static inline bool LEGACY_NODELETE usagesAreInvalidForCryptoAlgorithmAESCTR(CryptoKeyUsageBitmap usages)
+NODELETE static inline bool usagesAreInvalidForCryptoAlgorithmAESCTR(CryptoKeyUsageBitmap usages)
 {
     return usages & (CryptoKeyUsageSign | CryptoKeyUsageVerify | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits);
 }
@@ -203,17 +203,17 @@ ExceptionOr<std::optional<size_t>> CryptoAlgorithmAESCTR::getKeyLength(const Cry
     return CryptoKeyAES::getKeyLength(parameters);
 }
 
-CryptoAlgorithmAESCTR::CounterBlockHelper::CounterBlockHelper(const Vector<uint8_t>& counterVector, size_t counterLength)
+CryptoAlgorithmAESCTR::CounterBlockHelper::CounterBlockHelper(std::span<const uint8_t> counter, size_t counterLength)
     : m_counterLength(counterLength)
 {
     using namespace CryptoAlgorithmAESCTRInternal;
 
-    ASSERT(counterVector.size() == counterSize);
+    ASSERT(counter.size() == counterSize);
     ASSERT(counterLength <= counterSize * 8);
-    bool littleEndian = false; // counterVector is stored in big-endian.
-    memcpySpan(asMutableByteSpan(m_bits.m_hi), counterVector.span().first(8));
+    bool littleEndian = false; // counter is stored in big-endian.
+    memcpySpan(asMutableByteSpan(m_bits.m_hi), counter.first(8));
     m_bits.m_hi = flipBytesIfLittleEndian(m_bits.m_hi, littleEndian);
-    memcpySpan(asMutableByteSpan(m_bits.m_lo), counterVector.subspan(8));
+    memcpySpan(asMutableByteSpan(m_bits.m_lo), counter.subspan(8));
     m_bits.m_lo = flipBytesIfLittleEndian(m_bits.m_lo, littleEndian);
 }
 

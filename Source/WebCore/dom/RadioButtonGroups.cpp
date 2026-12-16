@@ -34,33 +34,19 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RadioButtonGroups);
 
-class RadioButtonGroup {
-    WTF_MAKE_TZONE_ALLOCATED(RadioButtonGroup);
-public:
-    bool LEGACY_NODELETE isEmpty() const { return m_members.isEmptyIgnoringNullReferences(); }
-    bool LEGACY_NODELETE isRequired() const { return m_requiredCount; }
-    RefPtr<HTMLInputElement> LEGACY_NODELETE checkedButton() const { return m_checkedButton; }
-    void add(HTMLInputElement&);
-    void updateCheckedState(HTMLInputElement&);
-    void requiredStateChanged(HTMLInputElement&);
-    void remove(HTMLInputElement&);
-    bool LEGACY_NODELETE contains(HTMLInputElement&) const;
-    Vector<Ref<HTMLInputElement>> members() const;
-
-private:
-    void setNeedsStyleRecalcForAllButtons();
-    void updateValidityForAllButtons();
-    bool LEGACY_NODELETE isValid() const;
-    void setCheckedButton(HTMLInputElement*);
-
-    WeakHashSet<HTMLInputElement, WeakPtrImplWithEventTargetData> m_members;
-    WeakPtr<HTMLInputElement, WeakPtrImplWithEventTargetData> m_checkedButton;
-    size_t m_requiredCount { 0 };
-};
-
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RadioButtonGroup);
 
-inline bool LEGACY_NODELETE RadioButtonGroup::isValid() const
+NODELETE inline bool RadioButtonGroup::isEmpty() const
+{
+    return m_members.computeIsEmpty();
+}
+
+NODELETE inline RefPtr<HTMLInputElement> RadioButtonGroup::checkedButton() const
+{
+    return m_checkedButton;
+}
+
+NODELETE inline bool RadioButtonGroup::isValid() const
 {
     return !isRequired() || m_checkedButton;
 }
@@ -163,7 +149,7 @@ void RadioButtonGroup::remove(HTMLInputElement& button)
         }
     }
 
-    if (m_members.isEmptyIgnoringNullReferences()) {
+    if (m_members.computeIsEmpty()) {
         ASSERT(!m_requiredCount);
         ASSERT(!m_checkedButton);
     } else if (wasValid != isValid())
@@ -191,7 +177,7 @@ void RadioButtonGroup::updateValidityForAllButtons()
     }
 }
 
-bool LEGACY_NODELETE RadioButtonGroup::contains(HTMLInputElement& button) const
+NODELETE bool RadioButtonGroup::contains(HTMLInputElement& button) const
 {
     return m_members.contains(button);
 }
@@ -199,7 +185,8 @@ bool LEGACY_NODELETE RadioButtonGroup::contains(HTMLInputElement& button) const
 // ----------------------------------------------------------------
 
 // Explicitly define default constructor and destructor here outside the header
-// so we can compile the header without including the definition of RadioButtonGroup.
+// so we can compile the header without the definition of WeakPtrImplWithEventTargetData,
+// which destroying a RadioButtonGroup needs.
 RadioButtonGroups::RadioButtonGroups() = default;
 RadioButtonGroups::~RadioButtonGroups() = default;
 

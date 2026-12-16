@@ -37,6 +37,7 @@
 #include "UserGestureIndicator.h"
 #include "WebCoreOpaqueRootInlines.h"
 #include "WorkerGlobalScope.h"
+#include <wtf/CheckedPtr.h>
 #include <wtf/HexNumber.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -67,7 +68,7 @@ ALWAYS_INLINE Event::Event(MonotonicTime createTime, enum EventInterfaceType eve
     , m_type { type }
     , m_createTime { createTime }
 {
-    ASSERT(m_eventInterface == std::to_underlying(eventInterface));
+    ASSERT_WITH_SECURITY_IMPLICATION(m_eventInterface == std::to_underlying(eventInterface));
 }
 
 Event::Event(enum EventInterfaceType eventInterface, IsTrusted isTrusted)
@@ -166,11 +167,12 @@ void Event::setEventPath(const EventPath& path)
 
 Vector<Ref<EventTarget>> Event::composedPath(JSC::JSGlobalObject& lexicalGlobalObject) const
 {
-    if (!m_eventPath)
+    CheckedPtr eventPath = m_eventPath;
+    if (!eventPath)
         return Vector<Ref<EventTarget>>();
     if (downcast<JSDOMGlobalObject>(&lexicalGlobalObject)->world().shadowRootIsAlwaysOpen())
-        return m_eventPath->computePathTreatingAllShadowRootsAsOpen();
-    return m_eventPath->computePathUnclosedToTarget(*protect(currentTarget()));
+        return eventPath->computePathTreatingAllShadowRootsAsOpen();
+    return eventPath->computePathUnclosedToTarget(*protect(currentTarget()));
 }
 
 void Event::setUnderlyingEvent(Event* underlyingEvent)
@@ -188,8 +190,10 @@ DOMHighResTimeStamp Event::timeStampForBindings(ScriptExecutionContext& context)
     RefPtr<Performance> performance;
     if (auto* globalScope = dynamicDowncast<WorkerGlobalScope>(context))
         performance = globalScope->performance();
-    else if (RefPtr window = downcast<Document>(context).window())
-        performance = window->performance();
+    else if (RefPtr document = dynamicDowncast<Document>(context)) {
+        if (RefPtr window = document->window())
+            performance = window->performance();
+    }
 
     if (!performance)
         return 0;

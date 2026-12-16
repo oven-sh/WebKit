@@ -13,6 +13,7 @@
 namespace JSC { namespace AOT { namespace Typed {
 
 enum class HashTableOwner : uint8_t { Map, Set };
+enum class LookupAnswer : uint8_t { IsPresent, Value };
 
 class HashTableBuiltinEmitter final : public BuiltinFamilyEmitter {
 public:
@@ -22,25 +23,20 @@ public:
 
     void remove(const InlineCall&, HashTableOwner);
     Boxed normalizedKey(const OperationContext&, ValueID);
+    Boxed normalizedKeyForInlineSearch(const OperationContext&, ValueID);
     Word32 hashOfBits(Boxed normalizedKey);
     Integer sizeOf(CellPointer table, HashTableOwner);
+    Integer findPlace(const OperationContext&, ValueID map, ValueID key);
+    Operand lookUpNormalizedKey(const OperationContext&, ValueID collection, ValueID key, Boxed normalizedKey, HashTableOwner, LookupAnswer);
 
 private:
-    Boxed normalizedNumber(const OperationContext&, Number);
-    void lookUp(const InlineCall&, HashTableOwner, bool returnsValue);
+    bool isSoughtAtItsPlace(const OperationContext&, ValueID key);
+    Boxed normalizedNumber(Number);
+    void lookUp(const InlineCall&, HashTableOwner, LookupAnswer);
+    Operand search(const OperationContext&, ValueID collection, ValueID key, HashTableOwner, LookupAnswer);
+    Operand lookUpByStub(const OperationContext&, CellPointer owner, Boxed key, StubKey, LookupAnswer);
     void insert(const InlineCall&, HashTableOwner);
     void generateSize(const InlineCall&, HashTableOwner);
-};
-
-class KeyPartsLookupEmitter final : public BuiltinFamilyEmitter {
-public:
-    explicit KeyPartsLookupEmitter(CodeGenerator&);
-
-    void generateMapGetByKeyParts(const ValueContext&);
-    void generateHasByKeyParts(const ValueContext&);
-
-private:
-    Pointer partsBuffer(const ValueContext&);
 };
 
 } } } // namespace JSC::AOT::Typed

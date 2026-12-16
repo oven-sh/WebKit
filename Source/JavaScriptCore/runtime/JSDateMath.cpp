@@ -124,6 +124,7 @@ void OpaqueICUTimeZoneDeleter::operator()(OpaqueICUTimeZone* timeZone)
 // If this function is called with NaN it returns random value.
 LocalTimeOffset DateCache::calculateLocalTimeOffset(double millisecondsFromEpoch, TimeType inputTimeType)
 {
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Date, Abort, LocalTimeOffset)
     int32_t rawOffset = 0;
     int32_t dstOffset = 0;
     UErrorCode status = U_ZERO_ERROR;
@@ -151,6 +152,7 @@ LocalTimeOffset DateCache::calculateLocalTimeOffset(double millisecondsFromEpoch
     }
 
     return { !!dstOffset, rawOffset + dstOffset };
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 
 LocalTimeOffsetCache* DateCache::DSTCache::leastRecentlyUsed(LocalTimeOffsetCache* exclude)
@@ -368,12 +370,15 @@ ALWAYS_INLINE std::tuple<int32_t, int32_t, int32_t> DateCache::yearMonthDayFromD
 }
 
 // input is UTC
-ALWAYS_INLINE PlainGregorianDateTime DateCache::computeGregorianDateTime(double millisecondsFromEpoch, TimeType outputTimeType)
+template<TimeType outputTimeType>
+ALWAYS_INLINE PlainGregorianDateTime DateCache::computeGregorianDateTime(double millisecondsFromEpoch)
 {
     LocalTimeOffset localTime;
-    if (outputTimeType == TimeType::LocalTime && JSDateMathInternal::canNarrowToInt64Milliseconds(millisecondsFromEpoch)) {
-        localTime = localTimeOffset(static_cast<int64_t>(millisecondsFromEpoch));
-        millisecondsFromEpoch += localTime.offset;
+    if constexpr (outputTimeType == TimeType::LocalTime) {
+        if (JSDateMathInternal::canNarrowToInt64Milliseconds(millisecondsFromEpoch)) {
+            localTime = localTimeOffset(static_cast<int64_t>(millisecondsFromEpoch));
+            millisecondsFromEpoch += localTime.offset;
+        }
     }
     if (!JSDateMathInternal::canNarrowToInt64Milliseconds(millisecondsFromEpoch))
         return { };
@@ -388,19 +393,30 @@ ALWAYS_INLINE PlainGregorianDateTime DateCache::computeGregorianDateTime(double 
     return PlainGregorianDateTime(year, month, day, WTF::weekDay(days), hour, minute, second, localTime.offset / WTF::Int64Milliseconds::msPerMinute, localTime.isDST);
 }
 
-PlainGregorianDateTime DateCache::msToGregorianDateTime(double millisecondsFromEpoch, TimeType outputTimeType, UseSharedCache useSharedCache)
+template<TimeType outputTimeType>
+ALWAYS_INLINE PlainGregorianDateTime DateCache::findGregorianDateTime(double millisecondsFromEpoch, UseSharedCache useSharedCache)
 {
     if (useSharedCache == UseSharedCache::No)
-        return computeGregorianDateTime(millisecondsFromEpoch, outputTimeType);
+        return computeGregorianDateTime<outputTimeType>(millisecondsFromEpoch);
 
     auto& cache = m_brokenDownDateCaches[static_cast<unsigned>(outputTimeType)];
     if (auto cached = cache.get(millisecondsFromEpoch))
         return cached;
 
-    auto result = computeGregorianDateTime(millisecondsFromEpoch, outputTimeType);
+    auto result = computeGregorianDateTime<outputTimeType>(millisecondsFromEpoch);
     if (result)
         cache.set(millisecondsFromEpoch, result);
     return result;
+}
+
+PlainGregorianDateTime DateCache::msToLocalGregorianDateTime(double millisecondsFromEpoch, UseSharedCache useSharedCache)
+{
+    return findGregorianDateTime<TimeType::LocalTime>(millisecondsFromEpoch, useSharedCache);
+}
+
+PlainGregorianDateTime DateCache::msToUTCGregorianDateTime(double millisecondsFromEpoch, UseSharedCache useSharedCache)
+{
+    return findGregorianDateTime<TimeType::UTCTime>(millisecondsFromEpoch, useSharedCache);
 }
 
 double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& date)
@@ -410,13 +426,42 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
     if (date == m_cachedDateString)
         return m_cachedDateStringValue;
 
+    auto parseDateImpl = [&](std::span<const Latin1Character> dateString) {
+        double value;
+        if (Options::useV8DateParser()) {
+            bool local = false;
+            value = v8::ParseDateTimeString(byteCast<uint8_t>(dateString.data()), dateString.size(), local);
+
+            if (local)
+                value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
+
+            value = v8::TimeClip(value);
+        } else {
+            bool isLocalTime;
+            value = WTF::parseES5Date(dateString, isLocalTime);
+            if (std::isnan(value))
+                value = WTF::parseDate(dateString, isLocalTime);
+
+            if (isLocalTime && JSDateMathInternal::canNarrowToInt64Milliseconds(value))
+                value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
+        }
+
+        m_cachedDateString = date;
+        m_cachedDateStringValue = value;
+        return value;
+    };
+
+    bool isASCII = date.containsOnlyASCII();
+    if (isASCII && date.is8Bit())
+        return parseDateImpl(date.span8());
+
     // V8's date parser (and useful web compat) treats every ECMAScript WhiteSpace code point as a
     // separator: TAB/VT/FF/SP, NBSP, BOM, and every Unicode Zs character including the
     // narrowNoBreakSpace that ICU >= 72 emits from toLocaleString. Both parsers below scan the
     // UTF-8 encoding one byte at a time, so fold all of those into ASCII spaces here. Line
     // terminators (LS/PS) are intentionally left alone so they continue to reject, matching V8.
     String updatedString = date;
-    if (!date.containsOnlyASCII()) {
+    if (!isASCII) {
         if (date.is8Bit())
             updatedString = makeStringByReplacingAll(date, noBreakSpace, space);
         else {
@@ -431,7 +476,7 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
         }
     }
 
-    auto expectedString = updatedString.tryGetUTF8();
+    auto expectedString = tryMakeUTF8CString(updatedString);
     if (!expectedString) {
         if (expectedString.error() == UTF8ConversionError::OutOfMemory)
             throwOutOfMemoryError(globalObject, scope);
@@ -441,32 +486,8 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    auto parseDateImpl = [this] (auto dateString) {
-        if (Options::useV8DateParser()) {
-            bool local = false;
-            double value = v8::ParseDateTimeString(byteCast<uint8_t>(dateString.data()), dateString.size(), local);
-
-            if (local)
-                value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
-
-            return v8::TimeClip(value);
-        }
-        bool isLocalTime;
-        double value = WTF::parseES5Date(dateString, isLocalTime);
-        if (std::isnan(value))
-            value = WTF::parseDate(dateString, isLocalTime);
-
-        if (isLocalTime && JSDateMathInternal::canNarrowToInt64Milliseconds(value))
-            value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
-
-        return value;
-    };
-
     // FIXME: expectedString is UTF-8 but parseDateImpl requires Latin1. Which is correct?
-    double value = parseDateImpl(byteCast<Latin1Character>(expectedString.value().span()));
-    m_cachedDateString = date;
-    m_cachedDateStringValue = value;
-    return value;
+    return parseDateImpl(byteCast<Latin1Character>(expectedString.value().span()));
 }
 
 // https://tc39.es/ecma402/#sec-defaulttimezone
@@ -477,25 +498,27 @@ TimeZone DateCache::defaultTimeZone()
 
 String DateCache::timeZoneDisplayName(bool isDST)
 {
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Date, Abort, String)
     if (m_timeZoneStandardDisplayNameCache.isNull()) {
         auto& timeZoneCache = *this->timeZoneCache();
-        auto language = defaultLanguage().utf8();
+        auto language = makeUTF8CString(defaultLanguage());
         {
             Vector<char16_t, 32> standardDisplayNameBuffer;
             auto status = callBufferProducingFunction(ucal_getTimeZoneDisplayName, timeZoneCache.m_calendar.get(), UCAL_STANDARD, language.legacyCStringPointer(), standardDisplayNameBuffer);
             if (U_SUCCESS(status))
-                m_timeZoneStandardDisplayNameCache = String::adopt(WTF::move(standardDisplayNameBuffer));
+                m_timeZoneStandardDisplayNameCache = StringImpl::create8BitIfPossible(standardDisplayNameBuffer.span());
         }
         {
             Vector<char16_t, 32> dstDisplayNameBuffer;
             auto status = callBufferProducingFunction(ucal_getTimeZoneDisplayName, timeZoneCache.m_calendar.get(), UCAL_DST, language.legacyCStringPointer(), dstDisplayNameBuffer);
             if (U_SUCCESS(status))
-                m_timeZoneDSTDisplayNameCache = String::adopt(WTF::move(dstDisplayNameBuffer));
+                m_timeZoneDSTDisplayNameCache = StringImpl::create8BitIfPossible(dstDisplayNameBuffer.span());
         }
     }
     if (isDST)
         return m_timeZoneDSTDisplayNameCache;
     return m_timeZoneStandardDisplayNameCache;
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 
 static Lock timeZoneCacheLock;
@@ -564,6 +587,7 @@ ALWAYS_INLINE LocalTimeOffset DateCache::localTimeOffset(int64_t millisecondsFro
 
 void DateCache::timeZoneCacheSlow()
 {
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Date, Abort, void)
     ASSERT(!m_timeZoneCache);
     TimeZone canonical = retrieveTimeZoneInformation();
     String timeZoneForICU = canonical.toICUString();
@@ -576,6 +600,7 @@ void DateCache::timeZoneCacheSlow()
     ASSERT_UNUSED(status, U_SUCCESS(status));
     ucal_setGregorianChange(cache->m_calendar.get(), minECMAScriptTime, &status); // Ignore "unsupported" error.
     m_timeZoneCache = std::unique_ptr<OpaqueICUTimeZone, OpaqueICUTimeZoneDeleter>(cache);
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 
 void DateCache::clearForTimeZoneChange()

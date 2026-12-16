@@ -104,6 +104,8 @@ extension WKWebView {
     ///   - frame: The frame to call the function body in, or `nil` for the main frame.
     ///   - contentWorld: The content world to call the function body in.
     ///   - arguments: The arguments to pass to the function body, available in it as local variables.
+    ///   - userGesture: Whether the function body runs with a user gesture, which changes whether a page can open
+    ///     windows, whether its navigations lock the history, and whether focusing an element shows the keyboard on iOS.
     ///   - functionBody: A closure producing the JavaScript function body to call.
     /// - Returns: The value the function body returned.
     /// - Throws: ``UnexpectedJavaScriptResult`` if the function body returned a value of a
@@ -113,10 +115,20 @@ extension WKWebView {
         in frame: WKFrameInfo? = nil,
         contentWorld: WKContentWorld = .page,
         arguments: [String: Any] = [:],
+        userGesture: Bool = true,
         _ functionBody: () -> String
     ) async throws -> Result {
         let script = functionBody()
-        let result = try await __callAsyncJavaScript(script, arguments: arguments, inFrame: frame, in: contentWorld)
+
+        // WKWebViewPrivate.h isn't nullability-audited, so this imports as returning `Any?` like the public API does:
+        // `nil` when the function body returns `undefined` or `null`.
+        let result: Any? = try await _callAsyncJavaScript(
+            script,
+            arguments: arguments,
+            inFrame: frame,
+            in: contentWorld,
+            withUserGesture: userGesture
+        )
 
         guard let value = result as? Result else {
             throw UnexpectedJavaScriptResult(
@@ -135,15 +147,48 @@ extension WKWebView {
     ///   - frame: The frame to call the function body in, or `nil` for the main frame.
     ///   - contentWorld: The content world to call the function body in.
     ///   - arguments: The arguments to pass to the function body, available in it as local variables.
+    ///   - userGesture: Whether the function body runs with a user gesture, which changes whether a page can open
+    ///     windows, whether its navigations lock the history, and whether focusing an element shows the keyboard on iOS.
     ///   - functionBody: A closure producing the JavaScript function body to call.
     /// - Throws: Any error raised while running the function body.
     public func callJavaScript(
         in frame: WKFrameInfo? = nil,
         contentWorld: WKContentWorld = .page,
         arguments: [String: Any] = [:],
+        userGesture: Bool = true,
         _ functionBody: () -> String
     ) async throws {
-        _ = try await __callAsyncJavaScript(functionBody(), arguments: arguments, inFrame: frame, in: contentWorld)
+        _ = try await _callAsyncJavaScript(
+            functionBody(),
+            arguments: arguments,
+            inFrame: frame,
+            in: contentWorld,
+            withUserGesture: userGesture
+        )
+    }
+
+    /// Evaluates a script without a user gesture, and discards the result.
+    ///
+    /// Unlike the `callJavaScript` functions, which call a function body, this evaluates a script, such as an
+    /// expression. `callJavaScript(userGesture: false)` is the function-body equivalent.
+    ///
+    /// - Parameter script: The script to evaluate.
+    /// - Throws: Any error raised while evaluating the script.
+    public func evaluateJavaScriptWithoutUserGesture(_ script: String) async throws {
+        _ = try await _evaluateJavaScriptWithoutUserGesture(script)
+    }
+
+    /// Starts evaluating a script, and returns without waiting for it to run.
+    ///
+    /// Use this for a script that starts a navigation, and then wait for the navigation. Awaiting the script instead
+    /// lets the navigation's delegate callbacks happen before the test starts waiting for them.
+    ///
+    /// - Parameters:
+    ///   - script: The script to evaluate.
+    ///   - frame: The frame to evaluate the script in, or `nil` for the main frame.
+    ///   - userGesture: Whether the script runs with a user gesture, as scripts that `evaluateJavaScript` runs do.
+    public func startEvaluatingJavaScript(_ script: String, in frame: WKFrameInfo? = nil, withUserGesture userGesture: Bool = true) {
+        _evaluateJavaScript(script, withSourceURL: nil, inFrame: frame, in: .page, withUserGesture: userGesture, completionHandler: nil)
     }
 
     /// Creates a handle for the first element matching a selector.
@@ -219,5 +264,218 @@ extension TestNavigationDelegate {
 
             body()
         }
+    }
+
+    /// Waits for the main frame's next provisional navigation to fail, such as one whose policy decision is to cancel.
+    ///
+    /// Start waiting before the navigation can fail: start it without waiting for its script or load call to return,
+    /// such as with `evaluateJavaScript(_:completionHandler:)`. Any `didFailProvisionalNavigation` callback the test
+    /// set still runs.
+    ///
+    /// - Returns: The navigation error.
+    public func waitForDidFailProvisionalNavigation() async -> any Error {
+        let previousCallback = didFailProvisionalNavigation
+        defer { didFailProvisionalNavigation = previousCallback }
+
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            didFailProvisionalNavigation = { webView, navigation, error in
+                previousCallback?(webView, navigation, error)
+                guard !resumed else {
+                    return
+                }
+
+                resumed = true
+                continuation.resume(returning: error)
+            }
+        }
+    }
+
+    /// Waits for the main frame's next navigation to commit.
+    ///
+    /// Any `didCommitNavigation` callback the test set still runs.
+    public func waitForDidCommitNavigation() async {
+        let previousCallback = didCommitNavigation
+        defer { didCommitNavigation = previousCallback }
+
+        await withCheckedContinuation { continuation in
+            var resumed = false
+            didCommitNavigation = { webView, navigation in
+                previousCallback?(webView, navigation)
+                guard !resumed else {
+                    return
+                }
+
+                resumed = true
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Waits for the next load in a frame other than the main frame to finish.
+    ///
+    /// Any `didFinishLoadWithRequestInFrame` callback the test set still runs.
+    public func waitForDidFinishLoadInSubframe() async {
+        let previousCallback = didFinishLoadWithRequestInFrame
+        defer { didFinishLoadWithRequestInFrame = previousCallback }
+
+        await withCheckedContinuation { continuation in
+            var resumed = false
+            didFinishLoadWithRequestInFrame = { webView, request, frame in
+                previousCallback?(webView, request, frame)
+                guard !resumed, !frame.isMainFrame else {
+                    return
+                }
+
+                resumed = true
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Waits for the web content process of the main frame to terminate.
+    ///
+    /// Any `webContentProcessDidTerminate` callback the test set still runs.
+    ///
+    /// - Returns: Why the process terminated.
+    public func waitForWebContentProcessDidTerminate() async -> _WKProcessTerminationReason {
+        let previousCallback = webContentProcessDidTerminate
+        defer { webContentProcessDidTerminate = previousCallback }
+
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            webContentProcessDidTerminate = { webView, reason in
+                previousCallback?(webView, reason)
+                guard !resumed else {
+                    return
+                }
+
+                resumed = true
+                continuation.resume(returning: reason)
+            }
+        }
+    }
+
+    /// Waits for the policy decision of the next navigation action that matches a condition, and holds the decision,
+    /// so that the navigation waits until the test makes it.
+    ///
+    /// ```swift
+    /// let decidePolicy = await navigationDelegate.holdNextNavigationActionPolicyDecision {
+    ///     $0.request.url == pendingURL
+    /// } triggeredBy: {
+    ///     webView.load(URLRequest(url: pendingURL))
+    /// }
+    /// // Check what happens while the navigation waits for its policy decision.
+    /// decidePolicy(.cancel)
+    /// ```
+    ///
+    /// The `decidePolicyForNavigationAction` callback the test set, if any, decides every other navigation action;
+    /// without one, they are allowed.
+    ///
+    /// - Parameters:
+    ///   - condition: Whether to hold the decision for a navigation action.
+    ///   - body: Work that starts the navigation, such as a load.
+    /// - Returns: The decision handler of the navigation action. Call it once, before the test ends.
+    public func holdNextNavigationActionPolicyDecision(
+        where condition: @escaping (WKNavigationAction) -> Bool,
+        triggeredBy body: () -> Void
+    ) async -> (WKNavigationActionPolicy) -> Void {
+        let previousCallback = decidePolicyForNavigationAction
+        defer { decidePolicyForNavigationAction = previousCallback }
+
+        var heldDecisionHandler: ((WKNavigationActionPolicy) -> Void)?
+        await withCheckedContinuation { continuation in
+            decidePolicyForNavigationAction = { navigationAction, decisionHandler in
+                guard heldDecisionHandler == nil, condition(navigationAction) else {
+                    if let previousCallback {
+                        previousCallback(navigationAction, decisionHandler)
+                    } else {
+                        decisionHandler(.allow)
+                    }
+                    return
+                }
+
+                heldDecisionHandler = decisionHandler
+                continuation.resume()
+            }
+
+            body()
+        }
+
+        guard let heldDecisionHandler else {
+            fatalError("The continuation only resumes once it holds a decision handler")
+        }
+        return heldDecisionHandler
+    }
+}
+
+// MARK: Script messages
+
+/// A script message handler that records each message posted to it, so that a test can wait for them in order.
+///
+/// The recorder keeps messages that arrive before a test waits for them, so a test can start a load or script that
+/// posts a message, and then wait for it. A user content controller holds its script message handlers strongly, so the
+/// recorder lives as long as the configuration it was added to.
+@MainActor
+public final class ScriptMessageRecorder: NSObject, WKScriptMessageHandler {
+    private var messages: [WKScriptMessage] = []
+
+    /// Creates a recorder that isn't yet registered with a user content controller.
+    ///
+    /// Register it with `WKUserContentController.add(_:name:)`.
+    public override init() {
+        super.init()
+    }
+
+    /// Creates a recorder and registers it as a script message handler of a configuration.
+    ///
+    /// - Parameters:
+    ///   - configuration: The configuration whose user content controller receives the recorder.
+    ///   - name: The name JavaScript uses to reach the handler, as in `webkit.messageHandlers.<name>.postMessage()`.
+    public convenience init(addingTo configuration: WKWebViewConfiguration, name: String = "testHandler") {
+        self.init()
+        configuration.userContentController.add(self, name: name)
+    }
+
+    /// The messages that have been received but not yet returned by ``nextMessage(timeout:)``, in order.
+    ///
+    /// Use this to check that no other message was posted, or to wait for one of several outcomes.
+    public var pendingMessages: [WKScriptMessage] {
+        messages
+    }
+
+    /// Waits for the next message, if it hasn't already been received.
+    ///
+    /// - Parameter timeout: How long to wait for the message.
+    /// - Returns: The message.
+    /// - Throws: ``ConditionTimedOut`` if no message is received before the timeout.
+    public func nextMessage(timeout: Duration = .seconds(10)) async throws -> WKScriptMessage {
+        try await waitForCondition("a script message", timeout: timeout) {
+            !messages.isEmpty
+        }
+        return messages.removeFirst()
+    }
+
+    /// Waits for the next message, and returns its body as a string.
+    ///
+    /// - Parameter timeout: How long to wait for the message.
+    /// - Returns: The body of the message.
+    /// - Throws: ``ConditionTimedOut`` if no message is received before the timeout, or
+    ///   ``UnexpectedJavaScriptResult`` if the body of the message isn't a string.
+    public func nextStringMessage(timeout: Duration = .seconds(10)) async throws -> String {
+        let message = try await nextMessage(timeout: timeout)
+        guard let body = message.body as? String else {
+            throw UnexpectedJavaScriptResult(
+                script: "webkit.messageHandlers.\(message.name).postMessage(...)",
+                expectedType: "String",
+                actualValue: "\(message.body)"
+            )
+        }
+        return body
+    }
+
+    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+    public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        messages.append(message)
     }
 }

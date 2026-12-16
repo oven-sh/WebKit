@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WebBackForwardCacheEntry.h"
 
+#include "FrameProcess.h"
 #include "Logging.h"
 #include "SuspendedPageProxy.h"
 #include "WebBackForwardCache.h"
@@ -103,7 +104,7 @@ RefPtr<WebProcessProxy> WebBackForwardCacheEntry::process() const
 HashSet<Ref<WebProcessProxy>> WebBackForwardCacheEntry::iframeProcesses() const
 {
     HashSet<Ref<WebProcessProxy>> result;
-    for (Ref<WebFrameProxy> root : m_cachedChildren) {
+    for (Ref<WebFrameProxy> root : borrow(m_cachedChildren)) {
         result.add(Ref { root->process() });
         for (RefPtr frame = root->traverseNext().frame; frame; frame = frame->traverseNext().frame)
             result.add(Ref { frame->process() });
@@ -121,6 +122,13 @@ HashSet<Ref<WebProcessProxy>> WebBackForwardCacheEntry::allProcesses() const
     if (RefPtr mainProcess = process())
         result.add(mainProcess.releaseNonNull());
     return result;
+}
+
+void WebBackForwardCacheEntry::setMainFrameProcess(FrameProcess& frameProcess)
+{
+    ASSERT(!m_suspendedPage);
+    ASSERT(frameProcess.process().coreProcessIdentifier() == m_processIdentifier);
+    m_mainFrameProcess = frameProcess;
 }
 
 void WebBackForwardCacheEntry::setCachedChildren(Vector<Ref<WebFrameProxy>>&& children)
@@ -150,7 +158,7 @@ std::pair<Vector<Ref<WebFrameProxy>>, Vector<Ref<WebProcessProxy>>> WebBackForwa
 
 bool WebBackForwardCacheEntry::referencesIframeProcess(WebCore::ProcessIdentifier processIdentifier) const
 {
-    for (Ref<WebFrameProxy> root : m_cachedChildren) {
+    for (Ref<WebFrameProxy> root : borrow(m_cachedChildren)) {
         if (root->process().coreProcessIdentifier() == processIdentifier)
             return true;
         for (RefPtr frame = root->traverseNext().frame; frame; frame = frame->traverseNext().frame) {
@@ -172,7 +180,7 @@ void WebBackForwardCacheEntry::expirationTimerFired()
 {
     ASSERT(m_backForwardItemID);
     ASSERT(m_backForwardFrameItemID);
-    RELEASE_LOG(BackForwardCache, "%p - WebBackForwardCacheEntry::expirationTimerFired backForwardItemID=%s backForwardFrameItemID=%s, hasSuspendedPage=%d", this, m_backForwardItemID->toString().utf8(), m_backForwardFrameItemID->toString().utf8(), !!m_suspendedPage);
+    RELEASE_LOG(BackForwardCache, "%p - WebBackForwardCacheEntry::expirationTimerFired backForwardItemID=%s backForwardFrameItemID=%s, hasSuspendedPage=%d", this, makeUTF8CString(m_backForwardItemID->toString()), makeUTF8CString(m_backForwardFrameItemID->toString()), !!m_suspendedPage);
     RefPtr item = WebBackForwardListFrameItem::itemForID(*m_backForwardItemID, *m_backForwardFrameItemID);
     ASSERT(item);
     if (RefPtr backForwardCache = m_backForwardCache.get()) {

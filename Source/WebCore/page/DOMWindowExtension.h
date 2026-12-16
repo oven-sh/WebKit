@@ -54,8 +54,8 @@ public:
     void willDestroyGlobalObjectInFrame() final;
     void willDetachGlobalObjectFromFrame() final;
 
-    WEBCORE_EXPORT LocalFrame* LEGACY_NODELETE frame() const;
-    DOMWrapperWorld& world() const { return m_world; }
+    NODELETE WEBCORE_EXPORT LocalFrame* frame() const;
+    DOMWrapperWorld& world() const LIFETIME_BOUND { return m_world; }
 
 private:
     WEBCORE_EXPORT DOMWindowExtension(LocalDOMWindow*, DOMWrapperWorld&);

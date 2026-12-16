@@ -1,0 +1,4 @@
+
+
+PASS drawElementImage does draws CORS enabled cross-origin HTML images
+

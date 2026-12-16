@@ -234,7 +234,7 @@ void Coder<WebCore::ResourceRequest>::encodeForPersistence(Encoder& encoder, con
     encoder << instance.allowCookies();
     encoder << instance.sameSiteDisposition();
     encoder << instance.isTopSite();
-    encoder << instance.priority();
+    encoder << instance.internalPriority();
     encoder << instance.requester();
     encoder << instance.isAppInitiated();
 }
@@ -317,7 +317,7 @@ std::optional<WebCore::ResourceRequest> Coder<WebCore::ResourceRequest>::decodeF
     request.setAllowCookies(*allowCookies);
     request.setSameSiteDisposition(*sameSiteDisposition);
     request.setIsTopSite(*isTopSite);
-    request.setPriority(*priority);
+    request.setInternalPriority(*priority);
     request.setRequester(*requester);
     request.setIsAppInitiated(*isAppInitiated);
     return { request };
@@ -675,6 +675,7 @@ std::optional<WebCore::SecurityOriginData> Coder<WebCore::SecurityOriginData>::d
 
 void Coder<WebCore::ResourceResponse>::encodeForPersistence(Encoder& encoder, const WebCore::ResourceResponse& instance)
 {
+    // Changing this encoding requires bumping NetworkCache::Storage::version and backgroundFetchCurrentVersion, or existing entries become unreadable.
     encoder << instance.m_isNull;
     if (instance.m_isNull)
         return;

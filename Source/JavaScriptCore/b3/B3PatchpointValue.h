@@ -34,7 +34,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 struct PureFunction {
     uint64_t id;
@@ -73,6 +73,10 @@ public:
     bool iterationsAreShort { false };
     // Emits no code and has no result. It only keeps its children live up to this point.
     bool onlyKeepsChildrenAlive { false };
+    // The result is a pinned register.
+    bool emitsNoCode { false };
+    // x86-64: on return the zero flag reflects the first result, an Int32 in a register.
+    bool zeroFlagReflectsFirstResult { false };
     std::optional<PureFunction> pureFunction;
     ClientTag clientTag;
 
@@ -123,7 +127,7 @@ bool isSamePureCall(const PatchpointValue* a, const PatchpointValue* b, const Fu
     return true;
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -26,11 +26,14 @@
 #include "config.h"
 #include "JSTypedArrayViewPrototype.h"
 
+#include "AOTRemovableFeature.h"
 #include "BuiltinNames.h"
 #include "GetterSetter.h"
 #include "JSArrayIterator.h"
 #include "JSCInlines.h"
+#include "JSStringJoiner.h"
 #include "JSTypedArrayViewPrototypeInternal.h"
+#include "TypedArrayController.h"
 #include "VMTrapsInlines.h"
 
 namespace JSC {
@@ -163,6 +166,39 @@ JSTypedArrayViewPrototype::JSTypedArrayViewPrototype(VM& vm, Structure* structur
 {
 }
 
+#if ENABLE(AOT)
+// Array.prototype.toString, which is also a typed array's, calls join() by name. It stands in for the one of each element type that --trim removed.
+static JSC_DECLARE_HOST_FUNCTION(typedArrayViewProtoFuncJoinOfAnyType);
+JSC_DEFINE_HOST_FUNCTION(typedArrayViewProtoFuncJoinOfAnyType, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* thisObject = dynamicDowncast<JSArrayBufferView>(callFrame->thisValue());
+    if (!thisObject || !isTypedView(thisObject->type())) [[unlikely]]
+        return throwVMTypeError(globalObject, scope, "Receiver should be a typed array view"_s);
+    validateTypedArray(globalObject, thisObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    size_t length = thisObject->length();
+
+    String separator = ","_s;
+    JSValue separatorValue = callFrame->argument(0);
+    if (!separatorValue.isUndefined()) {
+        separator = separatorValue.toWTFString(globalObject);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    JSStringJoiner joiner(separator);
+    joiner.reserveCapacity(globalObject, length);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (size_t index = 0; index < length; ++index) {
+        JSValue element = JSValue(thisObject).get(globalObject, static_cast<uint64_t>(index));
+        RETURN_IF_EXCEPTION(scope, { });
+        joiner.append(globalObject, element);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(joiner.join(globalObject)));
+}
+#endif
+
 void JSTypedArrayViewPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
@@ -171,7 +207,8 @@ void JSTypedArrayViewPrototype::finishCreation(VM& vm, JSGlobalObject* globalObj
 
     putDirectWithoutTransition(vm, vm.propertyNames->toString, globalObject->arrayProtoToStringFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
-    JSC_NATIVE_GETTER_WITHOUT_TRANSITION("buffer"_s, typedArrayViewProtoGetterFuncBuffer, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
+    // FIXME: Enable TypedArrayBufferIntrinsic for WebCoreTypedArrayController too.
+    JSC_NATIVE_INTRINSIC_GETTER_WITHOUT_TRANSITION("buffer"_s, typedArrayViewProtoGetterFuncBuffer, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly, protect(vm.m_typedArrayController)->isWrapperCachedInArrayBuffer() ? TypedArrayBufferIntrinsic : NoIntrinsic);
     JSC_NATIVE_INTRINSIC_GETTER_WITHOUT_TRANSITION(vm.propertyNames->byteLength, typedArrayViewProtoGetterFuncByteLength, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly, TypedArrayByteLengthIntrinsic);
     JSC_NATIVE_INTRINSIC_GETTER_WITHOUT_TRANSITION(vm.propertyNames->byteOffset, typedArrayViewProtoGetterFuncByteOffset, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly, TypedArrayByteOffsetIntrinsic);
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION("copyWithin"_s, typedArrayViewProtoFuncCopyWithin, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
@@ -188,6 +225,10 @@ void JSTypedArrayViewPrototype::finishCreation(VM& vm, JSGlobalObject* globalObj
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->forEach, typedArrayViewProtoFuncForEach, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION("indexOf"_s, typedArrayViewProtoFuncIndexOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->join, typedArrayViewProtoFuncJoin, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+#if ENABLE(AOT)
+    if (removedFeatureAt(NativeFunction(JSC_REGISTERED_HOST_FUNCTION(typedArrayViewProtoFuncJoin)).untaggedPtr())) [[unlikely]]
+        putDirectNativeFunction(vm, globalObject, vm.propertyNames->join, 1, typedArrayViewProtoFuncJoinOfAnyType, ImplementationVisibility::Public, NoIntrinsic, static_cast<unsigned>(PropertyAttribute::DontEnum));
+#endif
     JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().keysPublicName(), typedArrayViewProtoFuncKeys, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, TypedArrayKeysIntrinsic);
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION("lastIndexOf"_s, typedArrayViewProtoFuncLastIndexOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
 

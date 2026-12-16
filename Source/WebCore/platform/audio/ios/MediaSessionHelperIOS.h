@@ -100,7 +100,7 @@ public:
     bool activeVideoRouteSupportsAirPlayVideo() const { return m_activeVideoRouteSupportsAirPlayVideo; }
     bool isPlayingToAutomotiveHeadUnit() const { return m_isPlayingToAutomotiveHeadUnit; }
 
-    MediaPlaybackTarget* playbackTarget() const { return m_playbackTarget.get(); }
+    MediaPlaybackTarget* playbackTarget() const LIFETIME_BOUND { return m_playbackTarget.get(); }
 
     using HasAvailableTargets = MediaSessionHelperClient::HasAvailableTargets;
     using PlayingToAutomotiveHeadUnit = MediaSessionHelperClient::PlayingToAutomotiveHeadUnit;
@@ -109,6 +109,7 @@ public:
     using SuspendedUnderLock = MediaSessionHelperClient::SuspendedUnderLock;
 
     void activeAudioRouteDidChange(ShouldPause);
+    WEBCORE_EXPORT void simulateActiveOutputDeviceChangeForTesting();
     void applicationWillEnterForeground(SuspendedUnderLock);
     void applicationDidEnterBackground(SuspendedUnderLock);
     void applicationWillBecomeInactive();

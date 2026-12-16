@@ -51,6 +51,7 @@ ServiceWorkerNavigationPreloader::ServiceWorkerNavigationPreloader(NetworkSessio
     : m_session(session)
     , m_parameters(WTF::move(parameters))
     , m_state(state)
+    , m_requestIncludesCredentials(m_parameters.storedCredentialsPolicy == StoredCredentialsPolicy::Use ? IncludesCredentials::Yes : IncludesCredentials::No)
     , m_shouldCaptureExtraNetworkLoadMetrics(shouldCaptureExtraNetworkLoadMetrics)
     , m_startTime(MonotonicTime::now())
 {
@@ -72,7 +73,7 @@ void ServiceWorkerNavigationPreloader::start()
 
     if (RefPtr cache = session->cache()) {
         NetworkCache::GlobalFrameID globalID { *m_parameters.webPageProxyID, *m_parameters.webPageID, *m_parameters.webFrameID };
-        cache->retrieve(m_parameters.request, globalID, m_parameters.isNavigatingToAppBoundDomain, m_parameters.allowPrivacyProxy, m_parameters.advancedPrivacyProtections, [weakThis = WeakPtr { *this }](auto&& entry, auto&&) mutable {
+        cache->retrieve(m_parameters.request, m_parameters.storedCredentialsPolicy, globalID, m_parameters.isNavigatingToAppBoundDomain, m_parameters.allowPrivacyProxy, m_parameters.advancedPrivacyProtections, [weakThis = WeakPtr { *this }](auto&& entry, auto&&) mutable {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis || protectedThis->m_isCancelled)
                 return;
@@ -183,6 +184,7 @@ void ServiceWorkerNavigationPreloader::didReceiveResponse(ResourceResponse&& res
 
     m_response = WTF::move(response);
     m_response.setRedirected(false);
+    m_response.setRequestIncludesCredentials(m_requestIncludesCredentials);
     m_responseCompletionHandler = WTF::move(completionHandler);
 
     if (auto callback = std::exchange(m_responseCallback, { }))

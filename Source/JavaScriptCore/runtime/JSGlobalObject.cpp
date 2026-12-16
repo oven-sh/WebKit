@@ -33,6 +33,8 @@
 #include "JSGlobalObject.h"
 
 #include "AOTRemovableFeature.h"
+#include "AbstractModuleSourceConstructor.h"
+#include "AbstractModuleSourcePrototype.h"
 #include "AggregateError.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
@@ -215,6 +217,7 @@
 #include "JSWebAssemblyModule.h"
 #include "JSWebAssemblyRuntimeError.h"
 #include "JSWebAssemblyStruct.h"
+#include "JSWebAssemblySuspendingWrapper.h"
 #include "JSWebAssemblyTable.h"
 #include "JSWebAssemblyTag.h"
 #include "JSWithScope.h"
@@ -483,7 +486,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonParse, (JSGlobalObject* globalObject, CallFrame* ca
     auto json = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    return JSValue::encode(JSONParse(globalObject, json));
+    return JSValue::encode(callRemovable<RemovableFeature::JSONParse, RemovedFeatureStub::Throw, static_cast<JSValue (*)(JSGlobalObject*, StringView)>(JSONParse)>(globalObject, json));
 }
 
 JSC_DEFINE_HOST_FUNCTION(jsonStringify, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -557,7 +560,7 @@ JSC_DEFINE_HOST_FUNCTION(dumpAndClearSamplingProfilerSamples, (JSGlobalObject* g
             return JSValue::encode(jsUndefined());
         }
 
-        auto utf8String = jsonData.utf8();
+        auto utf8String = makeUTF8CString(jsonData);
 
         fileHandle.write(byteCast<uint8_t>(utf8String.span()));
         dataLogLn("Dumped sampling profiler samples to ", tempFilePath);
@@ -661,7 +664,7 @@ void JSGlobalObject::startSignpost(String&& message)
         return JSCJSGlobalObjectSignpostIdentifier::generate();
     }).iterator->value.toUInt64()));
     UNUSED_VARIABLE(identifier);
-    auto string = message.utf8();
+    auto string = makeUTF8CString(message);
     WTFBeginSignpostAlways(identifier, JSCJSGlobalObject, "%" PUBLIC_LOG_STRING, string);
     ProfilerSupport::markStart(identifier, ProfilerSupport::Category::JSGlobalObjectSignpost, WTF::move(string));
 }
@@ -672,7 +675,7 @@ void JSGlobalObject::stopSignpost(String&& message)
     if (auto stored = m_signposts.takeOptional(message))
         identifier = std::bit_cast<void*>(static_cast<uintptr_t>(stored->toUInt64()));
     UNUSED_VARIABLE(identifier);
-    auto string = message.utf8();
+    auto string = makeUTF8CString(message);
     WTFEndSignpostAlways(identifier, JSCJSGlobalObject, "%" PUBLIC_LOG_STRING, string);
     ProfilerSupport::markEnd(identifier, ProfilerSupport::Category::JSGlobalObjectSignpost, WTF::move(string));
     --activeJSGlobalObjectSignpostIntervalCount;
@@ -994,8 +997,8 @@ JSGlobalObject::~JSGlobalObject()
 {
     clearWeakTickets();
 #if ENABLE(REMOTE_INSPECTOR)
-    protect(inspectorController())->globalObjectDestroyed();
-    m_inspectorDebuggable->globalObjectDestroyed();
+    if (m_inspectorController) [[likely]]
+        disconnectInspectorController();
 #endif
 
     if (m_debugger)
@@ -1039,6 +1042,11 @@ static ObjectPropertyCondition setupAdaptiveWatchpoint(JSGlobalObject* globalObj
     ObjectPropertyCondition condition = generateConditionForSelfEquivalence(vm, nullptr, base, ident.impl());
     RELEASE_ASSERT(condition.requiredValue() == functionValue);
 
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode() && AOT::RuntimeHooks::defersWatchpoints(globalObject))
+        return condition;
+#endif
+
     bool isWatchable = condition.isWatchable(PropertyCondition::EnsureWatchability);
     RELEASE_ASSERT(isWatchable); // We allow this to install the necessary watchpoints.
 
@@ -1058,6 +1066,11 @@ static ObjectPropertyCondition setupAbsenceAdaptiveWatchpoint(JSGlobalObject* gl
     RELEASE_ASSERT(slot.isUnset());
     RELEASE_ASSERT(base->getPrototypeDirect() == (prototype ? JSValue(prototype) : jsNull()));
     ObjectPropertyCondition condition = ObjectPropertyCondition::absence(vm, globalObject, base, propertyName.uid(), prototype);
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode() && AOT::RuntimeHooks::defersWatchpoints(globalObject))
+        return condition;
+#endif
 
     bool isWatchable = condition.isWatchable(PropertyCondition::EnsureWatchability);
     RELEASE_ASSERT(isWatchable); // We allow this to install the necessary watchpoints.
@@ -1122,10 +1135,7 @@ void JSGlobalObject::init(VM& vm)
 #endif
 
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorController = makeUnique<Inspector::JSGlobalObjectInspectorController>(*this);
-    m_inspectorDebuggable = JSGlobalObjectDebuggable::create(*this);
-    m_inspectorDebuggable->init();
-    m_consoleClient = protect(inspectorController())->consoleClient().get();
+    createInspectorController();
 #endif
 
     m_functionPrototype.set(vm, this, FunctionPrototype::create(vm, FunctionPrototype::createStructure(vm, this, jsNull()))); // The real prototype will be set once ObjectPrototype is created.
@@ -1144,7 +1154,7 @@ void JSGlobalObject::init(VM& vm)
 
     m_hostFunctionStructure.set(vm, this, JSFunction::createStructure(vm, this, m_functionPrototype.get()));
 #if ENABLE(AOT)
-    m_hostFunctionStructure.set(vm, this, AOT::RuntimeHooks::structureOfHostFunctions(this, m_hostFunctionStructure.get()));
+    m_hostFunctionStructure.set(vm, this, AOT::RuntimeHooks::structureForHostFunctions(this, m_hostFunctionStructure.get()));
 #endif
 
     auto initFunctionStructures = [&] (FunctionStructures& structures) {
@@ -1161,7 +1171,7 @@ void JSGlobalObject::init(VM& vm)
     m_customGetterFunctionStructure.initLater(
         [] (const Initializer<Structure>& init) {
 #if ENABLE(AOT)
-            init.set(AOT::RuntimeHooks::structureOfHostFunctions(init.owner, JSCustomGetterFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get())));
+            init.set(AOT::RuntimeHooks::structureForHostFunctions(init.owner, JSCustomGetterFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get())));
 #else
             init.set(JSCustomGetterFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()));
 #endif
@@ -1169,7 +1179,7 @@ void JSGlobalObject::init(VM& vm)
     m_customSetterFunctionStructure.initLater(
         [] (const Initializer<Structure>& init) {
 #if ENABLE(AOT)
-            init.set(AOT::RuntimeHooks::structureOfHostFunctions(init.owner, JSCustomSetterFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get())));
+            init.set(AOT::RuntimeHooks::structureForHostFunctions(init.owner, JSCustomSetterFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get())));
 #else
             init.set(JSCustomSetterFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()));
 #endif
@@ -1205,6 +1215,17 @@ void JSGlobalObject::init(VM& vm)
     m_mapProtoEntriesFunction.initLater(
         [] (const Initializer<JSFunction>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 0, init.vm.propertyNames->builtinNames().entriesPublicName().string(), mapProtoFuncEntries, ImplementationVisibility::Public, JSMapEntriesIntrinsic));
+        });
+    // Shared by for-of loops and spreads over a Map or Set without storage, which finish on their first step.
+    m_exhaustedMapIterator.initLater(
+        [](const Initializer<JSMapIterator>& init) {
+            JSMap* map = JSMap::create(init.vm, init.owner->mapStructure());
+            init.set(JSMapIterator::create(init.vm, init.owner->mapIteratorStructure(), map, IterationKind::Entries));
+        });
+    m_exhaustedSetIterator.initLater(
+        [](const Initializer<JSSetIterator>& init) {
+            JSSet* set = JSSet::create(init.vm, init.owner->setStructure());
+            init.set(JSSetIterator::create(init.vm, init.owner->setIteratorStructure(), set, IterationKind::Values));
         });
     m_setProtoValuesFunction.initLater(
         [] (const Initializer<JSFunction>& init) {
@@ -1257,6 +1278,21 @@ void JSGlobalObject::init(VM& vm)
             thrower->freeze(init.vm);
             init.set(GetterSetter::create(init.vm, init.owner, thrower, thrower));
         });
+    m_abstractModuleSourcePrototype.initLater(
+        [](const Initializer<AbstractModuleSourcePrototype>& init) {
+            init.set(AbstractModuleSourcePrototype::create(init.vm, init.owner, AbstractModuleSourcePrototype::createStructure(init.vm, init.owner, init.owner->m_objectPrototype.get())));
+
+            // Make sure that the constructor gets initialized, too.
+            init.owner->m_abstractModuleSourceConstructor.get(init.owner);
+        });
+    m_abstractModuleSourceConstructor.initLater(
+        [](const Initializer<AbstractModuleSourceConstructor>& init) {
+            AbstractModuleSourcePrototype* prototype = init.owner->m_abstractModuleSourcePrototype.get(init.owner);
+            auto* constructor = AbstractModuleSourceConstructor::create(init.vm, AbstractModuleSourceConstructor::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()), prototype);
+            prototype->putDirectWithoutTransition(init.vm, init.vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+            init.set(constructor);
+        });
+
     m_typedArrayProto.initLater(
         [] (const Initializer<JSTypedArrayViewPrototype>& init) {
             init.set(JSTypedArrayViewPrototype::create(init.vm, init.owner, JSTypedArrayViewPrototype::createStructure(init.vm, init.owner, init.owner->m_objectPrototype.get())));
@@ -1640,7 +1676,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_iteratorConstructor.set(vm, this, iteratorConstructor);
     putDirectWithoutTransition(vm, vm.propertyNames->Iterator, iteratorConstructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
-    if (Options::useSharedArrayBuffer())
+    if (Options::alwaysUseSharedArrayBuffer())
         putDirectWithoutTransition(vm, vm.propertyNames->SharedArrayBuffer, m_sharedArrayBufferStructure.constructor(this), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (Options::useExplicitResourceManagement()) {
@@ -1782,6 +1818,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 
     m_defaultCollator.initLater(
         [] (const Initializer<IntlCollator>& init) {
+            JSC_BEGIN_REMOVABLE_ENTRY_POINT(IntlCollation, Abort, void)
             JSGlobalObject* globalObject = init.owner;
             VM& vm = init.vm;
             auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1790,6 +1827,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             RETURN_IF_EXCEPTION(scope, void());
             init.set(collator);
             globalObject->m_canDoASCIIUCADUCETLocaleCompare = collator->canDoASCIIUCADUCETComparison();
+            JSC_END_REMOVABLE_ENTRY_POINT
         });
 
     m_defaultDateTimeFormat.initLater(
@@ -2163,10 +2201,10 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             init.set(JSFunction::create(init.vm, init.owner, 1, "typedArrayViewPrivateFuncIsResizableOrGrowableSharedTypedArrayView"_s, typedArrayViewPrivateFuncIsResizableOrGrowableSharedTypedArrayView, ImplementationVisibility::Private));
         });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::typedArrayFromFast)].initLater([] (const Initializer<JSCell>& init) {
-            init.set(JSFunction::create(init.vm, init.owner, 2, "typedArrayViewTypedArrayFromFast"_s, typedArrayViewPrivateFuncTypedArrayFromFast, ImplementationVisibility::Private));
+            init.set(JSFunction::create(init.vm, init.owner, 2, "typedArrayViewTypedArrayFromFast"_s, JSC_REGISTERED_HOST_FUNCTION(typedArrayViewPrivateFuncTypedArrayFromFast), ImplementationVisibility::Private));
         });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayFromFastWithoutMapFn)].initLater([] (const Initializer<JSCell>& init) {
-        init.set(JSFunction::create(init.vm, init.owner, 2, "arrayFromFastWithoutMapFn"_s, arrayConstructorPrivateFromFastWithoutMapFn, ImplementationVisibility::Private));
+        init.set(JSFunction::create(init.vm, init.owner, 2, "arrayFromFastWithoutMapFn"_s, JSC_REGISTERED_HOST_FUNCTION(arrayConstructorPrivateFromFastWithoutMapFn), ImplementationVisibility::Private));
     });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::isDetached)].initLater([] (const Initializer<JSCell>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 1, "typedArrayViewIsDetached"_s, typedArrayViewPrivateFuncIsDetached, ImplementationVisibility::Private));
@@ -2361,7 +2399,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             [] (LazyClassStructure::Initializer& init) { \
                 init.setPrototype(capitalName##Prototype::create(init.vm, init.global, capitalName##Prototype::createStructure(init.vm, init.global, init.global->prototypeBase ## Prototype()))); \
                 init.setStructure(instanceType::createStructure(init.vm, init.global, init.prototype)); \
-                auto* constructorPrototype = strcmp(#prototypeBase, "error") == 0 ? init.global->m_errorStructure.constructor(init.global) : init.global->functionPrototype(); \
+                JSObject* constructorPrototype = init.global->prototypeBase ## ConstructorBase(); \
                 init.setConstructor(capitalName ## Constructor::create(init.vm, capitalName ## Constructor::createStructure(init.vm, init.global, constructorPrototype), uncheckedDowncast<capitalName ## Prototype>(init.prototype))); \
             }); \
     }
@@ -2371,6 +2409,11 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 #undef CREATE_WEBASSEMBLY_PROTOTYPE
     }
 #endif // ENABLE(WEBASSEMBLY)
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willWatchBuiltins(this);
+#endif
 
     // Detect property change.
     installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, arrayIteratorPrototype, vm.propertyNames->next), m_arrayIteratorProtocolWatchpointSet);
@@ -2472,6 +2515,11 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     }
 
     installSaneChainWatchpoints();
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::didWatchBuiltins(this);
+#endif
 
     // Unfortunately, the prototype objects of the builtin objects can be touched from concurrent compilers. So eagerly initialize them only if we use JIT.
     if (Options::useJIT()) {
@@ -2647,7 +2695,7 @@ void JSGlobalObject::notifyArrayBufferDetachingSlow()
     m_arrayBufferDetachWatchpointSet->fireAll(vm(), "ArrayBuffer detached");
 }
 
-static inline JSObject* LEGACY_NODELETE lastInPrototypeChain(JSObject* object)
+NODELETE static inline JSObject* lastInPrototypeChain(JSObject* object)
 {
     JSObject* o = object;
     while (o->getPrototypeDirect().isObject())
@@ -2665,21 +2713,21 @@ public:
     IterationStatus operator()(HeapCell*, HeapCell::Kind) const;
 
     void addDependency(JSGlobalObject* key, JSGlobalObject* dependent);
-    UncheckedKeyHashSet<JSGlobalObject*>* dependentsFor(JSGlobalObject* key);
+    HashSet<JSGlobalObject*>* dependentsFor(JSGlobalObject* key);
 
 private:
     void visit(JSObject*);
 
-    UncheckedKeyHashMap<JSGlobalObject*, UncheckedKeyHashSet<JSGlobalObject*>> m_dependencies;
+    HashMap<JSGlobalObject*, HashSet<JSGlobalObject*>> m_dependencies;
 };
 
 inline void GlobalObjectDependencyFinder::addDependency(JSGlobalObject* key, JSGlobalObject* dependent)
 {
-    auto keyResult = m_dependencies.add(key, UncheckedKeyHashSet<JSGlobalObject*>());
+    auto keyResult = m_dependencies.add(key, HashSet<JSGlobalObject*>());
     keyResult.iterator->value.add(dependent);
 }
 
-inline UncheckedKeyHashSet<JSGlobalObject*>* GlobalObjectDependencyFinder::dependentsFor(JSGlobalObject* key)
+inline HashSet<JSGlobalObject*>* GlobalObjectDependencyFinder::dependentsFor(JSGlobalObject* key)
 {
     auto iterator = m_dependencies.find(key);
     if (iterator == m_dependencies.end())
@@ -2730,9 +2778,9 @@ template<BadTimeFinderMode mode>
 class ObjectsWithBrokenIndexingFinder : public MarkedBlock::VoidFunctor {
 public:
     ObjectsWithBrokenIndexingFinder(Vector<JSObject*>&, JSGlobalObject*);
-    ObjectsWithBrokenIndexingFinder(Vector<JSObject*>&, UncheckedKeyHashSet<JSGlobalObject*>&);
+    ObjectsWithBrokenIndexingFinder(Vector<JSObject*>&, HashSet<JSGlobalObject*>&);
 
-    bool LEGACY_NODELETE needsMultiGlobalsScan() const { return m_needsMultiGlobalsScan; }
+    NODELETE bool needsMultiGlobalsScan() const { return m_needsMultiGlobalsScan; }
     IterationStatus operator()(HeapCell*, HeapCell::Kind) const;
 
 private:
@@ -2740,7 +2788,7 @@ private:
 
     Vector<JSObject*>& m_foundObjects;
     JSGlobalObject* const m_globalObject { nullptr }; // Only used for SingleBadTimeGlobal mode.
-    UncheckedKeyHashSet<JSGlobalObject*>* m_globalObjects { nullptr }; // Only used for BadTimeGlobalGraph mode;
+    HashSet<JSGlobalObject*>* m_globalObjects { nullptr }; // Only used for BadTimeGlobalGraph mode;
     bool m_needsMultiGlobalsScan { false };
 };
 
@@ -2752,18 +2800,18 @@ ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::SingleGlobal>::ObjectsWithBro
 }
 
 template<>
-ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::MultipleGlobals>::ObjectsWithBrokenIndexingFinder(Vector<JSObject*>& foundObjects, UncheckedKeyHashSet<JSGlobalObject*>& globalObjects)
+ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::MultipleGlobals>::ObjectsWithBrokenIndexingFinder(Vector<JSObject*>& foundObjects, HashSet<JSGlobalObject*>& globalObjects)
     : m_foundObjects(foundObjects)
     , m_globalObjects(&globalObjects)
 {
 }
 
-inline bool LEGACY_NODELETE hasBrokenIndexing(IndexingType type)
+NODELETE inline bool hasBrokenIndexing(IndexingType type)
 {
     return type && !hasSlowPutArrayStorage(type);
 }
 
-inline bool LEGACY_NODELETE hasBrokenIndexing(JSObject* object)
+NODELETE inline bool hasBrokenIndexing(JSObject* object)
 {
     IndexingType type = object->indexingType();
     return hasBrokenIndexing(type);
@@ -2983,10 +3031,13 @@ private:
     Vector<JSGlobalObject*>& m_affectedRealms;
 };
 
+// Neither prototype can get an indexed property or another prototype. Object.prototype may still take a named one: a compiled test run locks it by a list of names.
 bool prototypesOfOrdinaryArraysAreLocked(JSGlobalObject* realm)
 {
-    Structure* arrayPrototype = realm->arrayPrototype()->structure();
-    return arrayPrototype->hasImmutableIndexedProperties() && arrayPrototype->hasImmutablePrototype() && realm->objectPrototype()->structure()->hasImmutableProperties();
+    auto isLocked = [](Structure* structure) {
+        return structure->hasImmutableIndexedProperties() && structure->hasImmutablePrototype();
+    };
+    return isLocked(realm->arrayPrototype()->structure()) && isLocked(realm->objectPrototype()->structure());
 }
 
 } // end private namespace for helpers for JSGlobalObject::haveABadTime()
@@ -2997,6 +3048,11 @@ void JSGlobalObject::fireWatchpointAndMakeAllArrayStructuresSlowPut(VM& vm)
 {
     if (isHavingABadTime())
         return;
+
+#if ENABLE(AOT)
+    if (aotInstance()) [[unlikely]]
+        AOT::RuntimeHooks::crashOnHavingABadTime();
+#endif
 
     // This must happen first, because the compiler thread may race with haveABadTime.
     // Let R_BT, W_BT <- Read/Fire the watchpoint, R_SC, W_SC <- Read/clear the structure cache.
@@ -3034,6 +3090,7 @@ void JSGlobalObject::fireWatchpointAndMakeAllArrayStructuresSlowPut(VM& vm)
     // isHavingABadTime() returns true. The concurrent JIT relies on this.
     m_havingABadTimeWatchpointSet->fireAll(vm, "Having a bad time");
     ASSERT(isHavingABadTime()); // The watchpoint is what tells us that we're having a bad time.
+    m_regExpGlobalData.substringGlobalAtomCache().clearMatchesButterfly();
 };
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -3050,6 +3107,11 @@ void JSGlobalObject::haveABadTime(VM& vm)
 
     if (isHavingABadTime())
         return;
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
+#endif
 
     DeferGC deferGC(vm);
 
@@ -3129,7 +3191,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
             vm.heap.objectSpace().forEachLiveCell(iterationScope, dependencies);
         }
 
-        UncheckedKeyHashSet<JSGlobalObject*> globalsHavingABadTime;
+        HashSet<JSGlobalObject*> globalsHavingABadTime;
         Deque<JSGlobalObject*> globals;
 
         globals.append(this);
@@ -3138,7 +3200,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
             global->fireWatchpointAndMakeAllArrayStructuresSlowPut(vm); // Step 1 above.
             auto result = globalsHavingABadTime.add(global);
             if (result.isNewEntry) {
-                if (UncheckedKeyHashSet<JSGlobalObject*>* dependents = dependencies.dependentsFor(global)) {
+                if (HashSet<JSGlobalObject*>* dependents = dependencies.dependentsFor(global)) {
                     for (JSGlobalObject* dependentGlobal : *dependents) {
                         if (!prototypesOfOrdinaryArraysAreLocked(dependentGlobal))
                             globals.append(dependentGlobal);
@@ -3183,6 +3245,11 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
         haveABadTime(vm);
         return;
     }
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
+#endif
 
     DeferGC deferGC(vm);
 
@@ -3238,6 +3305,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
     visitor.append(thisObject->m_globalThis);
 
+    visitor.append(thisObject->m_structureOfStackTraceLimit);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContextData);
     visitor.append(thisObject->m_internalFieldTupleStructure);
@@ -3317,6 +3385,8 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_arrayProtoValuesFunction.visit(visitor);
     thisObject->m_asyncFromSyncIteratorProtoNextFunction.visit(visitor);
     thisObject->m_mapProtoEntriesFunction.visit(visitor);
+    thisObject->m_exhaustedMapIterator.visit(visitor);
+    thisObject->m_exhaustedSetIterator.visit(visitor);
     thisObject->m_setProtoValuesFunction.visit(visitor);
     thisObject->m_stringProtoSymbolIteratorFunction.visit(visitor);
     visitor.append(thisObject->m_objectProtoValueOfFunction);
@@ -3473,6 +3543,8 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_promiseSpeciesGetterSetter);
     visitor.append(thisObject->m_unhandledRejectionCallback);
 
+    thisObject->m_abstractModuleSourcePrototype.visit(visitor);
+    thisObject->m_abstractModuleSourceConstructor.visit(visitor);
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
@@ -3676,6 +3748,14 @@ void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* 
     RELEASE_ASSERT(!speciesWatchpointSet.isBeingWatched());
     speciesWatchpointSet.touch(vm, "Set up species watchpoint.");
 
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, constructorCondition, speciesWatchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::PropertyChange)) {
+        constexpr bool watchesStructure = std::is_same_v<SpeciesWatchpoint, ObjectAdaptiveStructureWatchpoint>;
+        AOT::RuntimeHooks::deferWatchpoint(this, speciesCondition, speciesWatchpointSet, watchesStructure ? AOT::RuntimeHooks::DeferredWatchpointKind::Structure : AOT::RuntimeHooks::DeferredWatchpointKind::PropertyChange);
+        return;
+    }
+#endif
+
     constructorWatchpoint = makeUnique<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>(this, constructorCondition, speciesWatchpointSet);
     constructorWatchpoint->install(vm);
 
@@ -3843,6 +3923,42 @@ void JSGlobalObject::installTypedArrayIteratorProtocolWatchpoint(JSObject* base,
     typedArrayPrototypeSymbolIteratorAbsenceWatchpoint(typedArrayType)->install(vm);
 }
 
+JSObject* JSGlobalObject::abstractModuleSourcePrototype() const
+{
+    return m_abstractModuleSourcePrototype.get(this);
+}
+
+JSObject* JSGlobalObject::abstractModuleSourceConstructor() const
+{
+    return m_abstractModuleSourceConstructor.get(this);
+}
+
+#if ENABLE(WEBASSEMBLY)
+JSObject* JSGlobalObject::webAssemblyModuleBasePrototype() const
+{
+    if (Options::useSourcePhaseImports())
+        return abstractModuleSourcePrototype();
+    return objectPrototype();
+}
+
+JSObject* JSGlobalObject::objectConstructorBase() const
+{
+    return functionPrototype();
+}
+
+JSObject* JSGlobalObject::errorConstructorBase() const
+{
+    return m_errorStructure.constructor(this);
+}
+
+JSObject* JSGlobalObject::webAssemblyModuleBaseConstructorBase() const
+{
+    if (Options::useSourcePhaseImports())
+        return abstractModuleSourceConstructor();
+    return functionPrototype();
+}
+#endif
+
 void JSGlobalObject::installTypedArrayPrototypeIteratorProtocolWatchpoint(JSTypedArrayViewPrototype* prototype)
 {
     VM& vm = this->vm();
@@ -3881,6 +3997,10 @@ void JSGlobalObject::installSetPrototypeWatchpoint(SetPrototype* setPrototype)
 
 void JSGlobalObject::installObjectAdaptiveStructureWatchpoint(const ObjectPropertyCondition& key, InlineWatchpointSet& watchpointSet)
 {
+#if ENABLE(AOT)
+    if (m_vm->hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, key, watchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::Structure))
+        return;
+#endif
     auto watchpoint = makeUniqueRef<ObjectAdaptiveStructureWatchpoint>(this, key, watchpointSet);
     watchpoint->install(*m_vm);
     m_installedObjectAdaptiveStructureWatchpoints.append(WTF::move(watchpoint));
@@ -3888,6 +4008,10 @@ void JSGlobalObject::installObjectAdaptiveStructureWatchpoint(const ObjectProper
 
 void JSGlobalObject::installObjectPropertyChangeAdaptiveWatchpoint(const ObjectPropertyCondition& key, InlineWatchpointSet& watchpointSet)
 {
+#if ENABLE(AOT)
+    if (m_vm->hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, key, watchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::PropertyChange))
+        return;
+#endif
     auto watchpoint = makeUniqueRef<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>(this, key, watchpointSet);
     watchpoint->install(*m_vm);
     m_installedObjectPropertyChangeAdaptiveWatchpoints.append(WTF::move(watchpoint));
@@ -3981,7 +4105,7 @@ void JSGlobalObject::tryInstallPropertyDescriptorFastPathWatchpoint()
         installObjectAdaptiveStructureWatchpoint(condition, m_propertyDescriptorFastPathWatchpointSet);
 }
 
-void LEGACY_NODELETE slowValidateCell(JSGlobalObject* globalObject)
+NODELETE void slowValidateCell(JSGlobalObject* globalObject)
 {
     RELEASE_ASSERT(globalObject->isGlobalObject());
     ASSERT_GC_OBJECT_INHERITS(globalObject, JSGlobalObject::info());
@@ -3991,7 +4115,11 @@ void JSGlobalObject::setInspectable(bool inspectable)
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
+    if (!m_inspectorDebuggable) [[unlikely]]
+        return;
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
     m_inspectorDebuggable->setInspectable(inspectable);
+    JSC_END_REMOVABLE_ENTRY_POINT
 #else
     UNUSED_PARAM(inspectable);
 #endif
@@ -4001,7 +4129,7 @@ bool JSGlobalObject::inspectable() const
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
-    return m_inspectorDebuggable->inspectable();
+    return m_inspectorDebuggable && m_inspectorDebuggable->inspectable();
 #else
     return false;
 #endif
@@ -4010,7 +4138,8 @@ bool JSGlobalObject::inspectable() const
 void JSGlobalObject::setIsITML()
 {
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorDebuggable->setIsITML();
+    if (m_inspectorDebuggable)
+        m_inspectorDebuggable->setIsITML();
 #endif
 }
 
@@ -4019,7 +4148,8 @@ void JSGlobalObject::setName(const String& name)
     m_name = name;
 
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorDebuggable->update();
+    if (m_inspectorDebuggable) [[likely]]
+        m_inspectorDebuggable->update();
 #endif
 }
 
@@ -4097,12 +4227,24 @@ void JSGlobalObject::queueMicrotaskSlow(VM& vm, QueuedTask&& task)
     microtaskQueue().enqueue(WTF::move(task));
 }
 
+NEVER_INLINE void JSGlobalObject::queueMicrotaskSlow(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
+{
+    queueMicrotaskSlow(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
+}
+
+#if USE(BUN_JSC_ADDITIONS)
+NEVER_INLINE void JSGlobalObject::queueMicrotaskSlow(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3)
+{
+    queueMicrotaskSlow(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
+}
+#endif
+
 #if ENABLE(FFI)
 FFI::FFIContext& JSGlobalObject::ffiContext()
 {
     if (!m_ffiContext) [[unlikely]] {
         ASSERT(!isCompilationThread());
-        auto context = makeUnique<FFI::FFIContext>(vm());
+        auto context = makeUnique<FFI::FFIContext>(vm(), *this);
         WTF::storeStoreFence();
         m_ffiContext = WTF::move(context);
     }
@@ -4189,7 +4331,20 @@ std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
         return Options::defaultErrorStackTraceLimit();
 
     VM& vm = this->vm();
-    JSValue value = errorConstructor->getDirect(vm, vm.propertyNames->stackTraceLimit);
+    JSValue value;
+    if (errorConstructor->structureID() == m_structureOfStackTraceLimit.value()) [[likely]]
+        value = errorConstructor->getDirect(m_offsetOfStackTraceLimit);
+    else {
+        Structure* structure = errorConstructor->structure();
+        PropertyOffset offset = structure->get(vm, vm.propertyNames->stackTraceLimit);
+        if (offset == invalidOffset)
+            return std::nullopt;
+        value = errorConstructor->getDirect(offset);
+        if (!structure->isDictionary()) {
+            m_structureOfStackTraceLimit.set(vm, this, structure);
+            m_offsetOfStackTraceLimit = offset;
+        }
+    }
     if (!value.isNumber())
         return std::nullopt;
 
@@ -4237,8 +4392,10 @@ void JSGlobalObject::finishCreation(VM& vm, JSObject* thisValue)
 
 void JSGlobalObject::exposeSharedArrayBuffer()
 {
-    if (!Options::allowSharedArrayBuffer() || Options::useSharedArrayBuffer())
+    if (!Options::allowSharedArrayBuffer())
         return;
+    if (Options::alwaysUseSharedArrayBuffer())
+        return; // Nothing to do because JSGlobalObject::init() already exposed it.
     VM& vm = this->vm();
     putDirect(vm, vm.propertyNames->SharedArrayBuffer, m_sharedArrayBufferStructure.constructor(this), static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
@@ -4331,6 +4488,31 @@ void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExec
 Inspector::JSGlobalObjectInspectorController& JSGlobalObject::inspectorController() const
 {
     return *m_inspectorController.get();
+}
+
+void JSGlobalObject::createInspectorController()
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, ReturnDefault, void)
+    m_inspectorController = makeUnique<Inspector::JSGlobalObjectInspectorController>(*this);
+    lazyInitialize(m_inspectorDebuggable, JSGlobalObjectDebuggable::create(*this));
+    m_inspectorDebuggable->init();
+    m_consoleClient = protect(inspectorController())->consoleClient().get();
+    JSC_END_REMOVABLE_ENTRY_POINT
+}
+
+void JSGlobalObject::disconnectInspectorController()
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    protect(inspectorController())->globalObjectDestroyed();
+    m_inspectorDebuggable->globalObjectDestroyed();
+    JSC_END_REMOVABLE_ENTRY_POINT
+}
+
+void JSGlobalObject::InspectorControllerDeleter::operator()(Inspector::JSGlobalObjectInspectorController* controller) const
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    delete controller;
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 #endif
 

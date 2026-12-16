@@ -47,6 +47,7 @@
 #include <WebCore/JSWebKitNodeSnapshot.h>
 #include <WebCore/ScriptWrappableInlines.h>
 #include <WebCore/SerializedScriptValue.h>
+#include <wtf/Borrow.h>
 
 #if PLATFORM(COCOA)
 #include <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -56,7 +57,7 @@ namespace WebKit {
 
 class JavaScriptEvaluationResult::JSExtractor {
 public:
-    Map LEGACY_NODELETE takeMap() { return WTF::move(m_map); }
+    NODELETE Map takeMap() { return WTF::move(m_map); }
     std::optional<JSObjectID> addObjectToMap(JSGlobalContextRef, JSValueRef, size_t nestingLevel);
     bool processContainersWithoutRecursion(JSGlobalContextRef);
 
@@ -91,7 +92,7 @@ private:
 
 class JavaScriptEvaluationResult::APIExtractor {
 public:
-    Map LEGACY_NODELETE takeMap() { return WTF::move(m_map); }
+    NODELETE Map takeMap() { return WTF::move(m_map); }
     JSObjectID addObjectToMap(API::Object&);
     bool failed() const { return m_failed; }
 private:
@@ -216,7 +217,7 @@ RefPtr<API::Object> JavaScriptEvaluationResult::toAPI()
         instantiatedObjects.add(identifier, inserter.toAPI(WTF::move(value)));
 
     for (auto [vector, array] : inserter.takeArrays()) {
-        for (auto identifier : vector) {
+        for (auto identifier : borrow(vector)) {
             if (RefPtr object = instantiatedObjects.get(identifier))
                 Ref { array }->append(object.releaseNonNull());
         }

@@ -49,27 +49,27 @@ public:
         return adoptRef(*new FontDescriptionKeyRareData(WTF::move(featureSettings), WTF::move(variationSettings), WTF::move(variantAlternates), WTF::move(fontPalette), WTF::move(fontSizeAdjust)));
     }
 
-    const FontFeatureSettings& featureSettings() const
+    const FontFeatureSettings& featureSettings() const LIFETIME_BOUND
     {
         return m_featureSettings;
     }
 
-    const FontVariationSettings& variationSettings() const
+    const FontVariationSettings& variationSettings() const LIFETIME_BOUND
     {
         return m_variationSettings;
     }
 
-    const FontPalette& fontPalette() const
+    const FontPalette& fontPalette() const LIFETIME_BOUND
     {
         return m_fontPalette;
     }
 
-    const FontVariantAlternates& variantAlternates() const
+    const FontVariantAlternates& variantAlternates() const LIFETIME_BOUND
     {
         return m_variantAlternates;
     }
 
-    const FontSizeAdjust& fontSizeAdjust() const
+    const FontSizeAdjust& fontSizeAdjust() const LIFETIME_BOUND
     {
         return m_fontSizeAdjust;
     }
@@ -206,16 +206,16 @@ namespace WebCore {
 // use the rules for font family names instead of using straight string comparison.
 class FontFamilyName {
 public:
-    FontFamilyName();
-    FontFamilyName(const AtomString&);
-    const AtomString& LEGACY_NODELETE string() const;
+    NODELETE FontFamilyName();
+    NODELETE FontFamilyName(const AtomString&);
+    NODELETE const AtomString& string() const;
     friend void add(Hasher&, const FontFamilyName&);
 
 private:
     AtomString m_name;
 };
 
-bool LEGACY_NODELETE operator==(const FontFamilyName&, const FontFamilyName&);
+NODELETE bool operator==(const FontFamilyName&, const FontFamilyName&);
 
 struct FontCascadeCacheKey {
     FontDescriptionKey fontDescriptionKey; // Shared with the lower level FontCache (caching Font objects)

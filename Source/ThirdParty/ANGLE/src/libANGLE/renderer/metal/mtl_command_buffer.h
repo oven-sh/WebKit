@@ -59,7 +59,7 @@ class AtomicSerial : angle::NonCopyable
 class AtomicCommandBufferError : angle::NonCopyable
 {
   public:
-    void store(MTLCommandBufferError value) { mValue.store(value, std::memory_order_release); }
+    void store(MTLCommandBufferError value);
     MTLCommandBufferError pop()
     {
         return mValue.exchange(MTLCommandBufferErrorNone, std::memory_order_acq_rel);
@@ -124,6 +124,8 @@ class CommandQueue final : public WrappedObject<id<MTLCommandQueue>>, angle::Non
     MTLCommandBufferError popCmdBufferError() { return mCmdBufferError.pop(); }
 
     bool isDeviceLost() const { return mIsDeviceLost; }
+    // Leaves the queue as a command buffer that fails because the GPU hangs leaves it.
+    void loseDevice();
 
   private:
     using ParentClass = WrappedObject<id<MTLCommandQueue>>;

@@ -46,7 +46,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace DFG;
 
@@ -106,7 +106,7 @@ static void compileRecovery(
     CCallHelpers& jit, const ExitValue& value,
     const FixedVector<B3::ValueRep>& valueReps,
     char* registerScratch,
-    const UncheckedKeyHashMap<ExitTimeObjectMaterialization*, EncodedJSValue*>& materializationToPointer)
+    const HashMap<ExitTimeObjectMaterialization*, EncodedJSValue*>& materializationToPointer)
 {
     switch (value.kind()) {
     case ExitValueDead: {
@@ -197,7 +197,7 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
     char* registerScratch = std::bit_cast<char*>(materializationArguments + maxMaterializationNumArguments);
     uint64_t* unwindScratch = std::bit_cast<uint64_t*>(registerScratch + requiredScratchMemorySizeInBytes());
     
-    UncheckedKeyHashMap<ExitTimeObjectMaterialization*, EncodedJSValue*> materializationToPointer;
+    HashMap<ExitTimeObjectMaterialization*, EncodedJSValue*> materializationToPointer;
     unsigned materializationCount = 0;
     for (ExitTimeObjectMaterialization* materialization : exit.m_descriptor->m_materializations) {
         materializationToPointer.add(
@@ -289,7 +289,7 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
     // needing another object if the later is needed for the
     // allocation of the former.
 
-    UncheckedKeyHashSet<ExitTimeObjectMaterialization*> toMaterialize;
+    HashSet<ExitTimeObjectMaterialization*> toMaterialize;
     for (ExitTimeObjectMaterialization* materialization : exit.m_descriptor->m_materializations)
         toMaterialize.add(materialization);
 
@@ -639,6 +639,7 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
 
     handleExitCounts(vm, jit, exit);
     reifyInlinedCallFrames(jit, exit);
+    exit.m_descriptor->m_valueProfile.emitReportGeneratorLocals(jit, vm, exit.m_codeOrigin);
     adjustAndJumpToTarget(vm, jit, exit);
     
     LinkBuffer patchBuffer(jit, codeBlock, LinkBuffer::Profile::FTLOSRExit);
@@ -709,7 +710,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
     return code.taggedPtr();
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

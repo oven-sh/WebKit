@@ -24,24 +24,19 @@
 #include "PseudoElement.h"
 #include "SVGElement.h"
 #include "SVGUseElement.h"
+#include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
+#include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 #include <wtf/WeakPtr.h>
-
-namespace WebCore {
-class EventPath;
-}
-
-namespace WTF {
-template<typename T> struct IsDeprecatedWeakRefSmartPointerException;
-template<> struct IsDeprecatedWeakRefSmartPointerException<WebCore::EventPath> : std::true_type { };
-}
 
 namespace WebCore {
 
 class Touch;
 
-class EventPath : public CanMakeSingleThreadWeakPtr<EventPath> {
+class EventPath final : public CanMakeSingleThreadWeakPtr<EventPath>, public CanMakeCheckedPtr<EventPath> {
+    WTF_MAKE_TZONE_ALLOCATED(EventPath);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(EventPath);
 public:
     EventPath(Node& origin, Event&);
     explicit EventPath(std::span<EventTarget* const>);
@@ -49,10 +44,10 @@ public:
 
     bool isEmpty() const { return m_path.isEmpty(); }
     size_t size() const { return m_path.size(); }
-    const EventContext& contextAt(size_t i) const { return m_path[i]; }
-    EventContext& contextAt(size_t i) { return m_path[i]; }
-    const EventContext& last() const { return m_path.last(); }
-    EventContext& last() { return m_path.last(); }
+    const EventContext& contextAt(size_t i) const LIFETIME_BOUND { return m_path[i]; }
+    EventContext& contextAt(size_t i) LIFETIME_BOUND { return m_path[i]; }
+    const EventContext& last() const LIFETIME_BOUND { return m_path.last(); }
+    EventContext& last() LIFETIME_BOUND { return m_path.last(); }
 
     void adjustForDisabledFormControl();
 

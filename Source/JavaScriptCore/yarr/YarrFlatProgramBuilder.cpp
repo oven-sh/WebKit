@@ -35,6 +35,7 @@
 #include <wtf/ASCIICType.h>
 #include <wtf/Hasher.h>
 #include <wtf/SetForScope.h>
+#include <wtf/StackCheck.h>
 #include <wtf/StdUnorderedMap.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -47,6 +48,10 @@ public:
     FlatProgramBuilder(const YarrPattern& pattern, FlatProgramForm form)
         : m_pattern(pattern)
         , m_countsTurns(form == FlatProgramForm::CountsTurns)
+        , m_findsEndsOfRuns(form == FlatProgramForm::FindsEndsOfRuns)
+        , m_readsRunsBackward(form == FlatProgramForm::Fast)
+        , m_omitsRunsAtEndOfLookbehind(form != FlatProgramForm::CountsTurns && form != FlatProgramForm::StepsBackwardByCharacter)
+        , m_dropsEmptyTurnFrames(form == FlatProgramForm::DropsEmptyTurnFrames)
     {
     }
 
@@ -70,6 +75,7 @@ public:
             program->endAnchoredFixedSize = m_pattern.m_endAnchoredFixedSize;
         program->triesOnlyOnce = m_pattern.sticky();
         program->decodesSurrogatePairs = m_decodesSurrogatePairs;
+        program->isInUnicodeMode = m_pattern.eitherUnicode();
         program->countsTurns = m_countsTurns;
 
         auto& alternatives = m_pattern.m_body->m_alternatives;
@@ -89,10 +95,13 @@ public:
 
         if (!emitAlternatives(alternatives.span().first(count), { }))
             return makeUnexpected(*m_decline);
+        program->hasShorterLookbehinds = m_hasOmittedRuns || program->readsRunsBackward;
         emit(Kind::Match);
         program->recordFailureOp = emit(Kind::RecordFailure);
         if (m_countsTurns && !std::ranges::contains(program->ops, Kind::CountTurn, &FlatOp::kind))
             return makeUnexpected(FlatProgramDecline::NoTurnsToCount);
+        if (m_dropsEmptyTurnFrames && !m_hasDroppedFrames)
+            return makeUnexpected(FlatProgramDecline::NoFramesToDrop);
         if (hasExceededIndexLimit())
             return makeUnexpected(FlatProgramDecline::TooManySetsOrRegisters);
         program->numRegisters = m_nextRegister;
@@ -105,11 +114,22 @@ public:
         if (!m_countsTurns)
             program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns ? 32 : program->memoRows ? 8 : 0;
         program->needsFullMachine = std::ranges::any_of(program->ops, isStepBackward);
-        program->isEnteredOutOfLine = m_countsTurns || program->needsFullMachine;
-        if (!program->needsFullMachine)
+        const auto& ops = program->ops;
+        bool isOneRun = ops[0].kind == Kind::PossessiveRun && ops[0].target == 1 && ops[0].argument == quantifyInfinite;
+        // The last op is where a failure goes.
+        program->isOneSetOrRun = !m_countsTurns && !program->numSubpatterns && !program->triesOnlyOnce && !m_decodesSurrogatePairs && ops.size() == 3 && ops[1].kind == Kind::Match && (isOneRun || ops[0].kind == Kind::Set);
+        findWholeTexts();
+        program->isEnteredOutOfLine = m_countsTurns || program->needsFullMachine || program->isOneSetOrRun || program->wholeTexts;
+        if (!program->needsFullMachine && !program->wholeTexts)
             program->stepsPerCharacterBeforeStopping = program->stepsPerCharacterBeforeStoppingOnFullMachine;
-        if (!m_countsTurns)
+        if (!m_countsTurns) {
             computeStartScan(alternatives.span().first(count));
+            findFirstUnits(alternatives.span().first(count));
+        }
+        findStepsAndRunsAtStart();
+        findStartPair();
+        if (!m_countsTurns)
+            findPrecedingUnits(alternatives.span().first(count));
         computeDirtyCaptureRanges();
 
         if (!program->text.isEmpty()) {
@@ -134,6 +154,69 @@ public:
 private:
     static bool isSingleCodeUnit(char32_t character) { return U_IS_BMP(character) && !U_IS_SURROGATE(character); }
 
+    void findWholeTexts()
+    {
+        if (m_countsTurns || m_findsEndsOfRuns || m_decodesSurrogatePairs || m_program->needsFullMachine || m_pattern.m_numSubpatterns || m_pattern.ignoreCase() || m_pattern.multiline())
+            return;
+        const auto& alternatives = m_pattern.m_body->m_alternatives;
+        if (alternatives.size() != 1 || alternatives[0]->m_terms.size() != 3)
+            return;
+        const auto& terms = alternatives[0]->m_terms;
+        const PatternTerm& group = terms[1];
+        if (terms[0].type != PatternTerm::Type::AssertionBOL || terms[2].type != PatternTerm::Type::AssertionEOL || group.type != PatternTerm::Type::ParenthesesSubpattern)
+            return;
+        if (terms[0].multiline() || terms[2].multiline())
+            return;
+        if (group.capture() || group.quantityType != QuantifierType::FixedCount || group.quantityMinCount != 1 || group.quantityMaxCount != 1)
+            return;
+
+        FlatProgram::WholeTexts found;
+        for (const auto& alternative : group.parentheses.disjunction->m_alternatives) {
+            if (alternative->m_terms.isEmpty())
+                return;
+            uint32_t begin = found.units.size();
+            for (const PatternTerm& term : alternative->m_terms) {
+                if (term.type != PatternTerm::Type::PatternCharacter || term.quantityType != QuantifierType::FixedCount || term.quantityMaxCount != 1 || term.ignoreCase() || !isSingleCodeUnit(term.patternCharacter))
+                    return;
+                found.units.append(static_cast<char16_t>(term.patternCharacter));
+            }
+            uint32_t length = found.units.size() - begin;
+            found.texts.append({ begin, length });
+            found.greatestLength = std::max(found.greatestLength, length);
+        }
+        found.places.fill(0, std::bit_ceil(found.texts.size() * 4));
+        unsigned mask = found.places.size() - 1;
+        size_t takenPlacesLeftToPass = maxTakenPlacesPassedPerWholeText * found.texts.size();
+        for (unsigned index = 0; index < found.texts.size(); ++index) {
+            auto [begin, length] = found.texts[index];
+            unsigned place = FlatProgram::WholeTexts::placeOf(length, found.units[begin], found.units[begin + length - 1]) & mask;
+            while (found.places[place]) {
+                if (!takenPlacesLeftToPass--)
+                    return;
+                place = (place + 1) & mask;
+            }
+            found.places[place] = index + 1;
+        }
+        found.units.shrinkToFit();
+        found.texts.shrinkToFit();
+        m_program->wholeTexts = WTF::move(found);
+        auto& slots = m_program->wholeTextSlots;
+        slots.fill({ }, mask + 2 + m_program->wholeTexts->texts.size());
+        for (auto [begin, length] : m_program->wholeTexts->texts) {
+            const char16_t* units = m_program->wholeTexts->units.span().data() + begin;
+            unsigned place = FlatProgram::WholeTexts::placeOf(length, units[0], units[length - 1]);
+            unsigned bit = place % FlatProgram::numberOfWholeTextBits;
+            m_program->wholeTextBits[bit / 64] |= 1ull << (bit % 64);
+            unsigned slot = place & mask;
+            while (slots[slot].length)
+                ++slot;
+            slots[slot] = { length, units };
+        }
+        m_program->firstWholeTextSlot = slots.span().data();
+        m_program->wholeTextSlotMask = mask;
+        m_program->maxWholeTextLength = m_program->wholeTexts->greatestLength;
+    }
+
     static bool holdsSingleCodeUnits(const CharacterClass& characterClass)
     {
         if (characterClass.hasNonBMPCharacters())
@@ -153,9 +236,10 @@ private:
     // The parser has made classes of the letters that have other cases. RegExp::matchInline keeps a match from beginning inside a surrogate pair.
     static Steps whatStepsConsume(const PatternDisjunction& disjunction, unsigned depth = 0)
     {
-        Steps steps = Steps::SingleCodeUnits;
+        // Not looked at, and atomicRunAt() takes a run from this deep.
         if (depth > maxNestingDepth)
-            return steps;
+            return Steps::Surrogates;
+        Steps steps = Steps::SingleCodeUnits;
         for (auto& alternative : disjunction.m_alternatives) {
             for (const PatternTerm& term : alternative->m_terms) {
                 switch (term.type) {
@@ -196,7 +280,17 @@ private:
     static constexpr unsigned maxNestingDepth = 64;
     static constexpr unsigned maxTermsVisitedForEmptiness = 64;
     static constexpr unsigned maxSharedPrefixDepth = 32;
+    static constexpr unsigned maxGroupsPassedByBranch = 256;
+    static constexpr unsigned maxTakenPlacesPassedPerWholeText = 32;
     static constexpr size_t maxIndexCount = std::numeric_limits<uint16_t>::max();
+
+    // What the search goes on with behind a group that is taken exactly once.
+    struct TermsAfterGroup {
+        const PatternAlternative& alternative;
+        unsigned begin;
+        std::optional<unsigned> capturedGroup;
+        const TermsAfterGroup* outer;
+    };
 
     struct EmitContext {
         uint64_t neededAfter { 0 };
@@ -206,6 +300,10 @@ private:
         unsigned initialInputPosition { 0 };
         // FlatProgramForm::CountsTurns: an alternative that needs no more than this, and neededAfter, has been tested for.
         unsigned testedFor { 0 };
+        // Null where the alternatives are not those of a group that is taken exactly once.
+        const TermsAfterGroup* termsAfterGroup { nullptr };
+        // The alternatives are all that a lookbehind holds.
+        bool isWholeLookbehind { false };
     };
 
     // What is left of an alternative from one of its terms on.
@@ -301,7 +399,7 @@ private:
                 return { boundsInSlots(op.argument, op.argument + 1), 0, true, false };
             case Kind::DotStarEnclosure:
                 // This either ends the search or is a backward step, which always fails.
-                if (static_cast<FlatStepBackward>(op.registerIndex) == FlatStepBackward::BackReference)
+                if (static_cast<FlatStepBackward>(op.registerIndex) >= FlatStepBackward::BackReference)
                     return { boundsInSlots(op.argument, op.argument + 1), 0, false, false };
                 return { 0, 0, false, false };
             case Kind::CaptureStart:
@@ -329,8 +427,9 @@ private:
                 return { 0, 0, true, true };
             case Kind::Jump:
             case Kind::LoopBack:
-            case Kind::LoopBackUnlessEmpty:
                 return { 0, 0, false, true };
+            case Kind::LoopBackUnlessEmpty:
+                return { 0, 0, !!op.argument, true };
             case Kind::Match:
             case Kind::RecordFailure:
             case Kind::NegativeLookaheadEnd:
@@ -339,6 +438,7 @@ private:
             case Kind::LazyRun:
             case Kind::GreedyRunBeforeKnownCharacters:
             case Kind::LazyRunBeforeKnownCharacters:
+            case Kind::BackwardRun:
             case Kind::LoggedSavePosition:
             case Kind::LoggedSetRegister:
             case Kind::LoggedIncrement:
@@ -423,7 +523,11 @@ private:
             break;
         case Kind::Jump:
         case Kind::LoopBack:
+            functor(op.target);
+            break;
         case Kind::LoopBackUnlessEmpty:
+            if (op.argument)
+                functor(i + 1);
             functor(op.target);
             break;
         default:
@@ -483,11 +587,78 @@ private:
     }
 
     // An op with a single fixed-width path from the start of an attempt runs once per attempt, at a position where no other attempt runs it.
+    // Behind a run an op runs once per attempt and end of the run. Where a capture bound says where the run ended, no two of these have the same bounds.
     struct SinglePathOp {
         bool hasSinglePath { false };
-        // Capture bounds set along the path, which differ in every attempt. Same bits as computeLiveCaptureBounds().
+        bool isBehindRun { false };
+        // Capture bounds set along the path in front of the first run, which differ in every attempt. Same bits as computeLiveCaptureBounds().
         uint64_t boundsSetOnPath { 0 };
+        // Of each run on the path, the bounds that say where it ended.
+        uint64_t boundsOfRuns { 0 };
+
+        bool searchesHaveDistinctBounds(uint64_t liveBounds) const { return (liveBounds & boundsSetOnPath) && (liveBounds & boundsOfRuns) == boundsOfRuns; }
     };
+
+    struct LoopOfSeparatedRuns {
+        unsigned choice;
+        unsigned run;
+        unsigned exit;
+    };
+    // (?:\s\w+)*: a turn is steps of a fixed number of units and a run, and the first step takes nothing that the run could take. So a turn that another follows ends where its run can take no more,
+    // and what stands between the loop's begin and a position can be divided into turns in one way alone. See emitLoop() for the ops.
+    std::optional<LoopOfSeparatedRuns> findLoopOfSeparatedRuns(unsigned head, const Vector<unsigned>& predecessorCounts) const
+    {
+        auto& ops = m_program->ops;
+        auto kindAt = [&](unsigned i) {
+            return i < ops.size() ? ops[i].kind : Kind::RecordFailure;
+        };
+        unsigned i = head;
+        if (kindAt(i) == Kind::CountTurn)
+            ++i;
+        if (kindAt(i) == Kind::NeedsInputElseJump)
+            ++i;
+        if (kindAt(i) != Kind::Choice)
+            return std::nullopt;
+        const unsigned choice = i;
+        const bool isLazy = choice == head && kindAt(i + 1) == Kind::Jump && ops[i].target == i + 2;
+        const unsigned exit = isLazy ? ops[i + 1].target : ops[i].target;
+        i += isLazy ? 2 : 1;
+        while (kindAt(i) == Kind::CountTurn || kindAt(i) == Kind::NeedsInput)
+            ++i;
+        CharacterSetBits first;
+        if (kindAt(i) == Kind::Set || kindAt(i) == Kind::SetCount)
+            first = m_program->characterSets[ops[i].set];
+        else if (kindAt(i) == Kind::Character && ops[i].argument <= 0xff)
+            first.bits[ops[i].argument >> 6] |= 1ull << (ops[i].argument & 63);
+        else
+            return std::nullopt;
+        do
+            ++i;
+        while (kindAt(i) == Kind::Set || kindAt(i) == Kind::SetCount || kindAt(i) == Kind::Character);
+        switch (kindAt(i)) {
+        case Kind::GreedyRun:
+        case Kind::LazyRun:
+        case Kind::GreedyRunBeforeKnownCharacters:
+        case Kind::LazyRunBeforeKnownCharacters:
+        case Kind::PossessiveRun:
+            break;
+        default:
+            return std::nullopt;
+        }
+        const unsigned run = i++;
+        if (!areDisjoint(first, m_program->characterSets[ops[run].set]))
+            return std::nullopt;
+        if (kindAt(i) == Kind::NeedsInput)
+            ++i;
+        if ((kindAt(i) != Kind::LoopBack && kindAt(i) != Kind::Jump) || ops[i].target != head || exit != i + 1)
+            return std::nullopt;
+        for (unsigned inside = head + 1; inside <= i; ++inside) {
+            if (predecessorCounts[inside] != 1)
+                return std::nullopt;
+        }
+        return LoopOfSeparatedRuns { choice, run, exit };
+    }
+
     Vector<SinglePathOp> findSinglePathOps()
     {
         auto& ops = m_program->ops;
@@ -514,11 +685,42 @@ private:
                 ++predecessorCounts[successor];
             });
         }
-        Vector<std::pair<unsigned, uint64_t>, 8> worklist { { 0, 0 } };
+        Vector<std::pair<unsigned, SinglePathOp>, 8> worklist { { 0, SinglePathOp { true, false, 0, 0 } } };
         while (!worklist.isEmpty()) {
-            auto [i, bounds] = worklist.takeLast();
+            auto [i, path] = worklist.takeLast();
+            // The path has come by a run, at a fixed distance, whose end no bound has said yet.
+            bool endOfRunIsUnknown = false;
+            auto addBounds = [&](uint64_t bounds) {
+                if (!path.isBehindRun)
+                    path.boundsSetOnPath |= bounds;
+                else if (endOfRunIsUnknown && bounds) {
+                    path.boundsOfRuns |= bounds;
+                    endOfRunIsUnknown = false;
+                }
+            };
             for (bool continues = true; continues; ++i) {
                 const FlatOp& op = ops[i];
+                // The last Choice of tryEmitRunBeforeReference() is the frame of the run.
+                if (i + 1 < ops.size() && (op.kind == Kind::Jump || op.kind == Kind::Choice) && isRunBeforeReference(ops[i + 1 + (op.kind == Kind::Jump)])) {
+                    if (endOfRunIsUnknown)
+                        break;
+                    unsigned frameOfRun = i;
+                    while (ops[frameOfRun].kind != Kind::Choice || isRunBeforeReference(ops[frameOfRun + 1]))
+                        ++frameOfRun;
+                    result[frameOfRun] = path;
+                    break;
+                }
+                if (predecessorCounts[i] == 2 && !endOfRunIsUnknown) {
+                    if (auto loop = findLoopOfSeparatedRuns(i, predecessorCounts)) {
+                        // Within an attempt it comes to a position in one way at most.
+                        path.isBehindRun = true;
+                        result[loop->choice] = path;
+                        result[loop->run] = path;
+                        endOfRunIsUnknown = true;
+                        i = loop->exit - 1;
+                        continue;
+                    }
+                }
                 if (predecessorCounts[i] > 1)
                     break;
                 switch (op.kind) {
@@ -541,28 +743,45 @@ private:
                 case Kind::CaptureEnd:
                 case Kind::LoggedCaptureStart:
                 case Kind::LoggedCaptureEnd:
-                    bounds |= boundsInSlots(op.argument, op.argument);
+                    addBounds(boundsInSlots(op.argument, op.argument));
                     break;
                 case Kind::CaptureEmpty:
                 case Kind::LoggedCaptureEmpty:
-                    bounds |= boundsInSlots(op.argument, op.argument + 1);
+                    addBounds(boundsInSlots(op.argument, op.argument + 1));
+                    break;
+                case Kind::PossessiveRun:
+                case Kind::CapturedRun:
+                case Kind::LoggedCapturedRun:
+                    // It has one end, but searches that differ in where they begin it may end it at the same place.
+                    if (endOfRunIsUnknown) {
+                        continues = false;
+                        break;
+                    }
+                    if (op.kind != Kind::PossessiveRun)
+                        addBounds(boundsInSlots(op.argument, op.argument));
+                    path.isBehindRun = true;
                     break;
                 case Kind::Choice:
                 case Kind::ChoiceByFirst:
                 case Kind::ChoiceByTable:
-                    if (isStepBackward(ops[i + 1])) {
+                    if (isStepBackward(ops[i + 1]) || endOfRunIsUnknown) {
                         continues = false;
                         break;
                     }
-                    result[i] = { true, bounds };
-                    worklist.append({ op.target, bounds });
+                    result[i] = path;
+                    worklist.append({ op.target, path });
                     break;
                 case Kind::GreedyRun:
                 case Kind::LazyRun:
                 case Kind::GreedyRunBeforeKnownCharacters:
                 case Kind::LazyRunBeforeKnownCharacters:
-                    result[i] = { true, bounds };
-                    continues = false;
+                    if (endOfRunIsUnknown) {
+                        continues = false;
+                        break;
+                    }
+                    result[i] = path;
+                    path.isBehindRun = true;
+                    endOfRunIsUnknown = true;
                     break;
                 default:
                     continues = false;
@@ -613,7 +832,7 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
-                if (singlePathOps[i].hasSinglePath)
+                if (singlePathOps[i].hasSinglePath && !singlePathOps[i].isBehindRun)
                     return false;
                 [[fallthrough]];
             case Kind::GreedyLoopChoice:
@@ -621,7 +840,7 @@ private:
             case Kind::LazyRun:
             case Kind::GreedyRunBeforeKnownCharacters:
             case Kind::LazyRunBeforeKnownCharacters:
-                if (liveBoundsOfAllGroups[i] & singlePathOps[i].boundsSetOnPath)
+                if (singlePathOps[i].searchesHaveDistinctBounds(liveBoundsOfAllGroups[i]))
                     return false;
                 // The step behind such a Choice changes the position in its frame.
                 return !hasTooManyRows[i] && !isStepBackward(ops[i + 1]);
@@ -737,6 +956,7 @@ private:
     }
 
     static bool isStepBackward(const FlatOp& op) { return op.kind == Kind::DotStarEnclosure && op.registerIndex; }
+    static bool isRunBeforeReference(const FlatOp& op) { return isStepBackward(op) && static_cast<FlatStepBackward>(op.registerIndex) >= FlatStepBackward::LazyRunBeforeReference; }
 
     // See Enclosure::readBackward().
     FlatOp& emitStepBackward(FlatStepBackward step)
@@ -917,6 +1137,7 @@ private:
         unsigned leastSizeOfMatch { 0 };
         unsigned termsLeftToVisit { maxTermsVisitedForStartTable };
         bool mayMatchOnlyAtInputStart { false };
+        bool mayMatchOnlyAtInputEnd { false };
         std::optional<char32_t> onlyWideStart;
         bool hasSeveralWideStarts { false };
 
@@ -969,6 +1190,10 @@ private:
                 start.mayMatchOnlyAtInputStart |= !place;
                 return;
             case PatternTerm::Type::AssertionEOL:
+                if (place || term.multiline())
+                    break;
+                start.mayMatchOnlyAtInputEnd = true;
+                return;
             case PatternTerm::Type::AssertionWordBoundary:
             case PatternTerm::Type::ParentheticalAssertion:
             case PatternTerm::Type::NumberedForwardReference:
@@ -1014,6 +1239,348 @@ private:
         }
     }
 
+    static bool dependsOnMoreThanPosition(const PatternTerm& term)
+    {
+        switch (term.type) {
+        case PatternTerm::Type::NumberedBackReference:
+        case PatternTerm::Type::NamedBackReference:
+        case PatternTerm::Type::DotStarEnclosure:
+            return true;
+        case PatternTerm::Type::ParenthesesSubpattern:
+        case PatternTerm::Type::ParentheticalAssertion:
+            return std::ranges::any_of(term.parentheses.disjunction->m_alternatives, [](auto& alternative) {
+                return std::ranges::any_of(alternative->m_terms, dependsOnMoreThanPosition);
+            });
+        default:
+            return false;
+        }
+    }
+
+    static bool isTakenOnce(const PatternTerm& term)
+    {
+        return term.quantityType == QuantifierType::FixedCount && term.quantityMinCount == 1 && term.quantityMaxCount == 1 && term.parentheses.disjunction->m_alternatives.size() == 1;
+    }
+
+    using TermsInOrder = Vector<const PatternTerm*, 16>;
+
+    // A group that is taken once and has one alternative gives its terms.
+    static void appendTermsInOrder(const PatternAlternative& alternative, TermsInOrder& terms)
+    {
+        for (auto& term : alternative.m_terms) {
+            if (term.type == PatternTerm::Type::ParenthesesSubpattern && term.matchDirection() == Forward && isTakenOnce(term))
+                appendTermsInOrder(*term.parentheses.disjunction->m_alternatives[0], terms);
+            else
+                terms.append(&term);
+        }
+    }
+
+    // (?=(..))\\1: an atomic group by other means. The reference reads again what the lookahead has just read.
+    static bool isLookaheadThatEndsPattern(std::span<const PatternTerm* const> terms)
+    {
+        const PatternTerm& lookahead = *terms[0];
+        if (lookahead.type != PatternTerm::Type::ParentheticalAssertion || lookahead.matchDirection() != Forward || lookahead.invert() || lookahead.parentheses.disjunction->m_alternatives.size() != 1)
+            return false;
+        if (terms.size() == 1)
+            return true;
+        auto& inside = lookahead.parentheses.disjunction->m_alternatives[0]->m_terms;
+        const PatternTerm& reference = *terms[1];
+        return terms.size() == 2 && reference.type == PatternTerm::Type::NumberedBackReference && reference.quantityType == QuantifierType::FixedCount && reference.quantityMaxCount == 1
+            && inside.size() == 1 && inside[0].type == PatternTerm::Type::ParenthesesSubpattern && inside[0].capture() && isTakenOnce(inside[0])
+            && inside[0].parentheses.subpatternId == reference.backReferenceSubpatternId;
+    }
+
+    // See findStartBehindFailedRun(). The claim there needs an attempt to go one way up to the last run, to fail only after that run has tried all its ends, and the search from a run's
+    // end to depend on the position alone. So these are the first terms of the only alternative, in no repeated group, with no back reference behind the first run.
+    // A lookahead is not gone back into: with the runs in one, the attempt has to match as soon as the lookahead does.
+    // The JIT counts turns in the attempts that are left out here, and gives a match up by their number.
+    void findStepsAndRunsAtStart()
+    {
+        auto& alternatives = m_pattern.m_body->m_alternatives;
+        bool hasTables = m_program->startScan == FlatStartScan::OneCharacter || m_program->startScan == FlatStartScan::Table;
+        if (!hasTables || m_countsTurns || m_program->jitCountsTurns || m_pattern.eitherUnicode() || m_program->endAnchoredFixedSize || m_program->mayMatchOnlyAtInputStart)
+            return;
+        if (alternatives.size() != 1 || alternatives[0]->onceThrough())
+            return;
+
+        TermsInOrder terms;
+        appendTermsInOrder(*alternatives[0], terms);
+        auto& found = m_program->stepsAndRunsAtStart;
+        unsigned count = 0;
+        unsigned countWithLastRun = 0;
+        for (unsigned i = 0; i < terms.size(); ++i) {
+            const PatternTerm& term = *terms[i];
+            if (!countWithLastRun && isLookaheadThatEndsPattern(terms.span().subspan(i))) {
+                terms.shrink(i);
+                appendTermsInOrder(*term.parentheses.disjunction->m_alternatives[0], terms);
+                --i;
+                continue;
+            }
+            if ((term.type != PatternTerm::Type::PatternCharacter && term.type != PatternTerm::Type::CharacterClass) || term.matchDirection() != Forward)
+                break;
+            bool isRun = term.quantityType != QuantifierType::FixedCount;
+            if (isRun ? term.quantityMaxCount != quantifyInfinite : term.quantityMaxCount > FlatProgram::maxStepsAndRunsAtStart)
+                break;
+            unsigned times = isRun ? 1 : term.quantityMaxCount.value();
+            if (times > FlatProgram::maxStepsAndRunsAtStart - count || (!countWithLastRun && !isRun && times > FlatProgram::RunBehindFixedSteps::maxSteps - count))
+                break;
+            unsigned set = setForTerm(term);
+            if (hasExceededIndexLimit())
+                return;
+            if (isRun && !countWithLastRun && std::ranges::any_of(terms.span().subspan(i + 1), [](const PatternTerm* behind) { return dependsOnMoreThanPosition(*behind); }))
+                return;
+            for (; times; --times)
+                found[count++] = { static_cast<uint16_t>(set), isRun };
+            if (!isRun)
+                continue;
+            auto& oneRun = m_program->runBehindFixedSteps;
+            if (!countWithLastRun) {
+                oneRun.steps = count - 1;
+                oneRun.runSet = set;
+                for (unsigned step = 0; step < oneRun.steps; ++step)
+                    oneRun.stepSets[step] = found[step].set;
+            } else
+                oneRun.steps = FlatProgram::RunBehindFixedSteps::moreStepsThanUnits;
+            countWithLastRun = count;
+            if (!term.possessive())
+                break;
+        }
+        if (!countWithLastRun)
+            return;
+        m_program->numberOfStepsAndRunsAtStart = countWithLastRun;
+        m_program->skipsStartsBehindFailedRuns = true;
+        m_program->firstStartFoundByTablesAlone = std::numeric_limits<unsigned>::max();
+    }
+
+    void findStartPair()
+    {
+        if (m_program->startScan != FlatStartScan::Table || m_program->skipsStartsBehindFailedRuns || m_decodesSurrogatePairs)
+            return;
+        auto& pair = m_program->startPair;
+        bool hasFirst = false;
+        for (unsigned place = 0; place < m_program->startTableDepth; ++place) {
+            if (m_program->startTable[256] >> place & 1)
+                continue;
+            unsigned count = 0;
+            unsigned least = 0;
+            unsigned greatest = 0;
+            for (unsigned member = 0; member < 256; ++member) {
+                if (!(m_program->startTable[member] >> place & 1))
+                    continue;
+                if (!count++)
+                    least = member;
+                greatest = member;
+            }
+            bool isLetterInBothCases = count == 2 && isASCIIUpper(least) && greatest == toASCIILower(least);
+            if (count != 1 && !isLetterInBothCases)
+                continue;
+            if (!std::exchange(hasFirst, true)) {
+                pair.first = static_cast<Latin1Character>(greatest);
+                pair.firstCaseMask = isLetterInBothCases ? 0x20 : 0;
+                pair.firstPlace = place;
+                continue;
+            }
+            pair.second = static_cast<Latin1Character>(greatest);
+            pair.secondCaseMask = isLetterInBothCases ? 0x20 : 0;
+            pair.secondPlace = place;
+            m_program->startScan = FlatStartScan::TableBehindPair;
+        }
+    }
+
+    using PrecedingUnits = FlatProgram::PrecedingUnits;
+
+    static PrecedingUnits anyPrecedingUnits()
+    {
+        PrecedingUnits any;
+        any.latin1.fill(~0ull);
+        any.mayBeWide = true;
+        any.mayBeAbsent = true;
+        return any;
+    }
+
+    static void addAll(PrecedingUnits& units, const PrecedingUnits& other)
+    {
+        for (unsigned i = 0; i < units.latin1.size(); ++i)
+            units.latin1[i] |= other.latin1[i];
+        units.mayBeWide |= other.mayBeWide;
+        units.mayBeAbsent |= other.mayBeAbsent;
+    }
+
+    static void keepOnly(PrecedingUnits& units, const PrecedingUnits& other)
+    {
+        for (unsigned i = 0; i < units.latin1.size(); ++i)
+            units.latin1[i] &= other.latin1[i];
+        units.mayBeWide &= other.mayBeWide;
+        units.mayBeAbsent &= other.mayBeAbsent;
+    }
+
+    std::optional<PrecedingUnits> unitsMatchedBy(const PatternTerm& term) const
+    {
+        if (term.type != PatternTerm::Type::PatternCharacter && term.type != PatternTerm::Type::CharacterClass)
+            return std::nullopt;
+        PrecedingUnits units;
+        auto set = latin1Bits(term.m_matchedSet, units.mayBeWide);
+        if (!set)
+            return std::nullopt;
+        units.latin1 = set->bits;
+        return units;
+    }
+
+    PrecedingUnits unitsAtLineStart() const
+    {
+        PrecedingUnits units;
+        Vector<CharacterRange> wideRanges;
+        units.latin1 = buildCharacterSetBits(*m_pattern.newlineCharacterClass(), false, wideRanges).bits;
+        units.mayBeWide = true;
+        units.mayBeAbsent = true;
+        return units;
+    }
+
+    static PrecedingUnits unitsAtInputStart()
+    {
+        PrecedingUnits units;
+        units.mayBeAbsent = true;
+        return units;
+    }
+
+    // The last code unit that a lookbehind reads.
+    PrecedingUnits lastUnits(Alternatives alternatives, unsigned& termsLeftToVisit) const
+    {
+        PrecedingUnits units;
+        for (auto& alternative : alternatives)
+            addAll(units, lastUnits(*alternative, termsLeftToVisit));
+        return units;
+    }
+
+    PrecedingUnits lastUnits(const PatternAlternative& alternative, unsigned& termsLeftToVisit) const
+    {
+        PrecedingUnits units;
+        for (const PatternTerm& term : alternative.m_terms.span() | std::views::reverse) {
+            if (!termsLeftToVisit)
+                return anyPrecedingUnits();
+            --termsLeftToVisit;
+            switch (term.type) {
+            case PatternTerm::Type::AssertionBOL:
+                addAll(units, term.multiline() ? unitsAtLineStart() : unitsAtInputStart());
+                return units;
+            case PatternTerm::Type::AssertionEOL:
+            case PatternTerm::Type::AssertionWordBoundary:
+            case PatternTerm::Type::ParentheticalAssertion:
+            case PatternTerm::Type::NumberedForwardReference:
+            case PatternTerm::Type::NamedForwardReference:
+                break;
+            case PatternTerm::Type::PatternCharacter:
+            case PatternTerm::Type::CharacterClass: {
+                if (!term.quantityMaxCount)
+                    break;
+                auto matched = unitsMatchedBy(term);
+                if (!matched)
+                    return anyPrecedingUnits();
+                addAll(units, *matched);
+                if (term.quantityType == QuantifierType::FixedCount)
+                    return units;
+                break;
+            }
+            case PatternTerm::Type::ParenthesesSubpattern:
+                if (!term.quantityMaxCount)
+                    break;
+                addAll(units, lastUnits(term.parentheses.disjunction->m_alternatives.span(), termsLeftToVisit));
+                if (term.quantityMinCount)
+                    return units;
+                break;
+            case PatternTerm::Type::NumberedBackReference:
+            case PatternTerm::Type::NamedBackReference:
+            case PatternTerm::Type::DotStarEnclosure:
+                return anyPrecedingUnits();
+            }
+        }
+        return anyPrecedingUnits();
+    }
+
+    PrecedingUnits precedingUnitsOf(Alternatives alternatives, unsigned& termsLeftToVisit) const
+    {
+        PrecedingUnits units;
+        for (auto& alternative : alternatives)
+            addAll(units, precedingUnitsOf(*alternative, termsLeftToVisit));
+        return units;
+    }
+
+    PrecedingUnits precedingUnitsOf(const PatternAlternative& alternative, unsigned& termsLeftToVisit) const
+    {
+        PrecedingUnits units = anyPrecedingUnits();
+        for (const PatternTerm& term : alternative.m_terms) {
+            if (!termsLeftToVisit)
+                return units;
+            --termsLeftToVisit;
+            switch (term.type) {
+            case PatternTerm::Type::AssertionBOL:
+                keepOnly(units, term.multiline() ? unitsAtLineStart() : unitsAtInputStart());
+                break;
+            case PatternTerm::Type::ParentheticalAssertion: {
+                Alternatives asserted = term.parentheses.disjunction->m_alternatives.span();
+                if (!term.invert()) {
+                    keepOnly(units, term.matchDirection() == Forward ? precedingUnitsOf(asserted, termsLeftToVisit) : lastUnits(asserted, termsLeftToVisit));
+                    break;
+                }
+                if (term.matchDirection() == Forward)
+                    break;
+                for (auto& excluded : asserted) {
+                    auto matched = excluded->m_terms.size() == 1 ? unitsMatchedBy(excluded->m_terms[0]) : std::nullopt;
+                    if (!matched || excluded->m_terms[0].quantityType != QuantifierType::FixedCount || excluded->m_terms[0].quantityMaxCount != 1)
+                        continue;
+                    for (unsigned i = 0; i < units.latin1.size(); ++i)
+                        units.latin1[i] &= ~matched->latin1[i];
+                }
+                break;
+            }
+            case PatternTerm::Type::AssertionEOL:
+            case PatternTerm::Type::AssertionWordBoundary:
+            case PatternTerm::Type::NumberedForwardReference:
+            case PatternTerm::Type::NamedForwardReference:
+                break;
+            case PatternTerm::Type::ParenthesesSubpattern:
+                if (term.quantityMinCount && term.matchDirection() == Forward)
+                    keepOnly(units, precedingUnitsOf(term.parentheses.disjunction->m_alternatives.span(), termsLeftToVisit));
+                return units;
+            case PatternTerm::Type::PatternCharacter:
+            case PatternTerm::Type::CharacterClass:
+            case PatternTerm::Type::NumberedBackReference:
+            case PatternTerm::Type::NamedBackReference:
+            case PatternTerm::Type::DotStarEnclosure:
+                return units;
+            }
+        }
+        return units;
+    }
+
+    void findPrecedingUnits(Alternatives alternatives)
+    {
+        // A search that skips starts assumes that an attempt was made one position before the one it begins at.
+        if (m_program->triesOnlyOnce || m_program->skipsStartsBehindFailedRuns)
+            return;
+        unsigned termsLeftToVisit = maxTermsVisitedForStartTable;
+        PrecedingUnits units = precedingUnitsOf(alternatives, termsLeftToVisit);
+        if (units == anyPrecedingUnits())
+            return;
+        m_program->precedingUnits = units;
+        if (m_program->startScan == FlatStartScan::None)
+            m_program->startScan = FlatStartScan::PrecedingUnitOnly;
+    }
+
+    void findFirstUnits(Alternatives alternatives)
+    {
+        if (!m_program->triesOnlyOnce)
+            return;
+        FirstSetBits first;
+        bool mayBeWide = false;
+        for (auto& alternative : alternatives) {
+            auto known = firstBits(*alternative, mayBeWide);
+            if (!known)
+                return;
+            addAll(first, *known);
+        }
+        m_program->firstUnits = { first.bits, mayBeWide, true };
+    }
+
     void computeStartScan(Alternatives alternatives)
     {
         if (m_program->triesOnlyOnce)
@@ -1028,14 +1595,20 @@ private:
         // The analysis knows what a lookahead lets through.
         FirstSetBits first;
         bool firstMayBeWide = false;
-        bool knowsFirst = start.depth;
+        bool knowsFirst = true;
         for (auto& alternative : alternatives) {
             auto known = knowsFirst ? firstBits(*alternative, firstMayBeWide) : std::nullopt;
             knowsFirst = known && !known->atEnd;
             if (knowsFirst)
                 addAll(first, *known);
         }
-        if (knowsFirst) {
+        if (knowsFirst && !start.depth) {
+            // A match that may be empty begins before a code unit that its lookaheads accept.
+            start.depth = 1;
+            start.at[0] = first;
+            start.mayBeWide[0] = firstMayBeWide;
+            start.hasSeveralWideStarts = true;
+        } else if (knowsFirst) {
             for (unsigned i = 0; i < first.bits.size(); ++i)
                 start.at[0].bits[i] &= first.bits[i];
             start.mayBeWide[0] &= firstMayBeWide;
@@ -1045,10 +1618,15 @@ private:
             --start.depth;
         if (!start.depth)
             return;
+        bool hasFirstCharacter = start.mayBeWide[0] || std::ranges::any_of(start.at[0].bits, [](uint64_t word) { return !!word; });
+        if (start.mayMatchOnlyAtInputEnd && !hasFirstCharacter)
+            return;
 
         m_program->startScan = FlatStartScan::Table;
         m_program->startTableDepth = start.depth;
         m_program->mayMatchOnlyAtInputStart = start.mayMatchOnlyAtInputStart;
+        m_program->mayMatchOnlyAtInputEnd = start.mayMatchOnlyAtInputEnd;
+        m_program->firstStartFoundByTablesAlone = start.mayMatchOnlyAtInputStart;
         unsigned firstCount = 0;
         for (unsigned place = 0; place < start.depth; ++place) {
             forEachMember(start.at[place], [&](unsigned member) {
@@ -1195,7 +1773,7 @@ private:
                     home = &group;
                     break;
                 }
-                if (!mayPassOthers || !group.first || intersects(*group.first, *first))
+                if (!mayPassOthers || !group.first || intersects(*group.first, *first) || groups.size() - i > maxGroupsPassedByBranch)
                     break;
             }
             if (!home) {
@@ -1250,6 +1828,8 @@ private:
     {
         if (hasExceededIndexLimit())
             return decline(FlatProgramDecline::TooManySetsOrRegisters);
+        if (!m_stackCheck.isSafeToRecurse()) [[unlikely]]
+            return decline(FlatProgramDecline::NestedTooDeep);
         auto groups = groupBranches(branches, branches.size() > 2 && context.sharedPrefixDepth < maxSharedPrefixDepth);
         unsigned count = groups.size();
         if (count == 1)
@@ -1322,7 +1902,7 @@ private:
 
     bool emitAlternatives(Alternatives alternatives, EmitContext context)
     {
-        if (context.nestingDepth >= maxNestingDepth)
+        if (context.nestingDepth >= maxNestingDepth || !m_stackCheck.isSafeToRecurse())
             return decline(FlatProgramDecline::NestedTooDeep);
         ++context.nestingDepth;
         if (m_countsTurns || m_readsBackward)
@@ -1411,6 +1991,8 @@ private:
         std::optional<CaptureRange> captures;
         bool countsTurns { false };
         bool makesNoChoice { false };
+        // Nothing behind a turn that has matched can fail: see YarrPatternConstructor::markTailLoops().
+        bool dropsFramesOfTurns { false };
     };
 
     static bool leavesFrameToResumeAt(const FlatOp& op)
@@ -1425,6 +2007,7 @@ private:
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
+        case Kind::BackwardRun:
             return true;
         default:
             return false;
@@ -1434,10 +2017,12 @@ private:
     template<typename Body>
     bool emitLoop(const Loop& loop, const Body& emitBody)
     {
-        auto [min, max, isLazy, canBeEmpty, neededForAnotherIteration, captures, countsTurns, makesNoChoice] = loop;
+        auto [min, max, isLazy, canBeEmpty, neededForAnotherIteration, captures, countsTurns, makesNoChoice, dropsFramesOfTurns] = loop;
         bool needsCounter = min > 1 || max != quantifyInfinite;
         unsigned counter = needsCounter ? m_nextRegister++ : 0;
         unsigned start = canBeEmpty ? m_nextRegister++ : 0;
+        // As Interpreter::matchTurnsWithoutChoices(): the turn behind one that takes no input ends as that ended, and so does every turn that is left.
+        bool endsAtEmptyTurn = canBeEmpty && makesNoChoice && needsCounter;
 
         std::optional<unsigned> jumpToBody;
         std::optional<unsigned> jumpToMandatory;
@@ -1447,6 +2032,10 @@ private:
             for (unsigned group = captures->first; group <= captures->last; ++group)
                 emit(Kind::LoggedCaptureEmpty, group << 1);
         }
+        unsigned positionRegister = dropsFramesOfTurns ? m_nextRegister++ : 0;
+        unsigned frameDepthRegister = dropsFramesOfTurns ? m_nextRegister++ : 0;
+        if (dropsFramesOfTurns)
+            emitWithRegister(Kind::LookaheadBegin, positionRegister, frameDepthRegister);
         unsigned loopBegin = here();
         if (needsCounter)
             emitWithRegister(Kind::LoggedSetRegister, counter, 0);
@@ -1496,7 +2085,9 @@ private:
                 setTarget(*jumpToMandatory);
                 if (countsTurns)
                     emit(Kind::CountTurn);
-                if (canBeEmpty)
+                if (endsAtEmptyTurn)
+                    emitWithRegister(Kind::LoggedSavePosition, start);
+                else if (canBeEmpty)
                     emitWithRegister(Kind::LoggedSetRegister, start, offsetNoMatch);
                 if (skip)
                     setTarget(*skip);
@@ -1512,13 +2103,20 @@ private:
             emit(Kind::LoggedClearCaptures, captures->first, captures->last);
         if (!emitBody())
             return false;
+        if (dropsFramesOfTurns) {
+            // A turn that took nothing is made otherwise, with the frames that it has.
+            if (canBeEmpty)
+                emitWithRegister(Kind::FailIfEmpty, start);
+            emitWithRegister(Kind::SavePosition, positionRegister);
+            emitWithRegister(Kind::LookaheadEnd, positionRegister, frameDepthRegister);
+        }
         // A failure in a loop that leaves no frame to resume at goes back to before the loop. Its registers are set again on the way in, and what its captures held is logged in front of it,
         // so that no turn keeps a frame. Its turns are not steps of a search either: each takes input.
         bool keepsNoFrames = min == max && (makesNoChoice || !captures) && std::ranges::none_of(m_program->ops.span().subspan(loopBegin), leavesFrameToResumeAt);
         if (keepsNoFrames)
             removeLogging(m_program->ops.mutableSpan().subspan(loopBegin));
         if (canBeEmpty)
-            emitWithRegister(Kind::LoopBackUnlessEmpty, start, 0, head);
+            emitWithRegister(Kind::LoopBackUnlessEmpty, start, endsAtEmptyTurn, head);
         else
             emit(keepsNoFrames ? Kind::Jump : Kind::LoopBack, 0, head);
         if (canBeEmpty)
@@ -1566,6 +2164,22 @@ private:
         return InputConsumption::None;
     }
 
+    // The JIT still runs a group that is left out here, and counts the turns of the groups inside it.
+    void noteTurnsCountedInside(const PatternDisjunction& leftOut)
+    {
+        Vector<const PatternDisjunction*, 8> worklist { &leftOut };
+        while (!worklist.isEmpty() && !m_program->jitCountsTurns) {
+            for (auto& alternative : worklist.takeLast()->m_alternatives) {
+                for (auto& term : alternative->m_terms) {
+                    if (term.type == PatternTerm::Type::ParenthesesSubpattern && term.quantityMaxCount)
+                        m_program->jitCountsTurns |= jitCountsTurnsOf(term, m_knownBacktrackableContent);
+                    if (term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion)
+                        worklist.append(term.parentheses.disjunction);
+                }
+            }
+        }
+    }
+
     bool emitGroup(const PatternTerm& term, EmitContext context)
     {
         unsigned min = term.quantityMinCount;
@@ -1585,15 +2199,30 @@ private:
         // Where turns are counted: only a group none of whose turns is.
         if ((!m_countsTurns || makesNoChoice) && (min != 1 || max != 1)) {
             unsigned termsLeftToVisit = maxTermsVisitedForEmptiness;
-            if (computeInputConsumption(disjunction, termsLeftToVisit) == InputConsumption::None)
-                return !min || emitGroupBody(term, context);
+            if (computeInputConsumption(disjunction, termsLeftToVisit) == InputConsumption::None) {
+                if (min)
+                    return emitGroupBody(term, context);
+                noteTurnsCountedInside(disjunction);
+                return true;
+            }
         }
         // In a lookbehind X{1,2} is X? in front of X. It takes another turn of the same group, which begins without what the first has captured.
         if (max == 1 && !term.parentheses.isCopy)
             return min ? emitGroupBody(term, context) : emitOptionalGroup(term, context);
-        Loop loop { min, max, term.quantityType == QuantifierType::NonGreedy, !disjunction.m_minimumSize, neededToEnter(disjunction, context.neededAfter), captureRange(term), m_countsTurns && jitCountsTurns, makesNoChoice };
+        bool isLastLoop = !m_countsTurns && (term.parentheses.isTerminal || term.parentheses.isTailLoop);
+        bool dropsEmptyTurnFrames = isLastLoop && m_dropsEmptyTurnFrames && !disjunction.m_minimumSize && !min;
+        m_hasDroppedFrames |= dropsEmptyTurnFrames;
+        bool dropsFramesOfTurns = dropsEmptyTurnFrames || (isLastLoop && disjunction.m_minimumSize);
+        Loop loop { min, max, term.quantityType == QuantifierType::NonGreedy, !disjunction.m_minimumSize, neededToEnter(disjunction, context.neededAfter), captureRange(term), m_countsTurns && jitCountsTurns, makesNoChoice, dropsFramesOfTurns };
+        std::optional<Run> run = isLastLoop ? std::nullopt : runOfUnguardedCharacters(term);
+        if (run)
+            emitRun(*run, context.neededAfter);
         return emitLoop(loop, [&] {
-            return emitGroupBody(term, context);
+            if (!emitGroupBody(term, context))
+                return false;
+            if (run)
+                emitRun(*run, context.neededAfter);
+            return true;
         });
     }
 
@@ -1613,17 +2242,29 @@ private:
                 emit(Kind::InputEnd);
             return true;
         case PatternTerm::Type::AssertionWordBoundary:
-            emitWithSet(term.invert() ? Kind::NotWordBoundary : Kind::WordBoundary, internSet(m_pattern.eitherUnicode() && term.ignoreCase() ? m_pattern.wordUnicodeIgnoreCaseCharCharacterClass() : m_pattern.wordcharCharacterClass(), false, 0, 0));
+            emitWithSet(term.invert() ? Kind::NotWordBoundary : Kind::WordBoundary, wordCharacterSet(term));
             return true;
         default:
             return false;
         }
     }
 
-    static std::optional<uint32_t> fixedWidth(const PatternAlternative& alternative)
+    // A lookbehind reads its first terms last, and where those are runs that need not take anything they change nothing: (?<=.+) is (?<=.), and (?<!\s*x) is (?<!x).
+    std::span<const PatternTerm> termsNeededBehind(const PatternAlternative& alternative)
+    {
+        auto terms = alternative.m_terms.span();
+        if (!m_omitsRunsAtEndOfLookbehind)
+            return terms;
+        while (!terms.empty() && (terms[0].type == PatternTerm::Type::PatternCharacter || terms[0].type == PatternTerm::Type::CharacterClass) && terms[0].quantityType != QuantifierType::FixedCount)
+            terms = terms.subspan(1);
+        m_hasOmittedRuns |= terms.size() != alternative.m_terms.size();
+        return terms;
+    }
+
+    static std::optional<uint32_t> fixedWidth(std::span<const PatternTerm> terms)
     {
         uint64_t width = 0;
-        for (const PatternTerm& term : alternative.m_terms) {
+        for (const PatternTerm& term : terms) {
             bool isCharacter = term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass;
             bool isAssertion = term.type == PatternTerm::Type::AssertionBOL || term.type == PatternTerm::Type::AssertionEOL || term.type == PatternTerm::Type::AssertionWordBoundary;
             if (!isAssertion && (!isCharacter || term.quantityType != QuantifierType::FixedCount))
@@ -1641,11 +2282,12 @@ private:
     {
         Vector<unsigned, 8> jumpsToEnd;
         for (auto& alternative : alternatives) {
-            uint32_t width = *fixedWidth(*alternative);
+            auto terms = termsNeededBehind(*alternative);
+            uint32_t width = *fixedWidth(terms);
             bool isLast = &alternative == &alternatives.back();
             unsigned choice = isLast ? 0 : emit(Kind::Choice);
             emit(Kind::StepBack, width);
-            for (const PatternTerm& term : alternative->m_terms) {
+            for (const PatternTerm& term : terms) {
                 if (!emitAssertion(term))
                     emitFixedAtom(term);
             }
@@ -1667,13 +2309,14 @@ private:
         auto emitBody = [&] {
             if (!m_readsBackward)
                 return emitAlternatives(alternatives, context);
-            bool hasFixedWidth = std::ranges::all_of(alternatives, [](auto& alternative) {
-                return !!fixedWidth(*alternative);
+            bool hasFixedWidth = std::ranges::all_of(alternatives, [this](auto& alternative) {
+                return !!fixedWidth(termsNeededBehind(*alternative));
             });
             if (hasFixedWidth && !m_decodesSurrogatePairs)
                 return emitAlternativesOfFixedWidthBehind(alternatives);
             // As ByteCompiler::emitDisjunction(): one that must fail does not test for what its shortest alternative needs.
             context.testedFor = term.parentheses.disjunction->m_minimumSize;
+            context.isWholeLookbehind = true;
             if (context.testedFor && !term.invert())
                 emitNeedsInput(context.testedFor);
             return emitAlternatives(alternatives, context);
@@ -1696,6 +2339,11 @@ private:
         emitWithRegister(term.containsAnyCaptures() ? Kind::LookaheadEndKeepingCaptures : Kind::LookaheadEnd, positionRegister, frameDepthRegister);
         isLookaheadSince(begin);
         return true;
+    }
+
+    unsigned wordCharacterSet(const PatternTerm& assertion)
+    {
+        return internSet(m_pattern.eitherUnicode() && assertion.ignoreCase() ? m_pattern.wordUnicodeIgnoreCaseCharCharacterClass() : m_pattern.wordcharCharacterClass(), false, 0, 0);
     }
 
     struct Run {
@@ -1777,6 +2425,246 @@ private:
         run.kind = isGreedy ? Kind::GreedyRunBeforeKnownCharacters : Kind::LazyRunBeforeKnownCharacters;
         run.firstSet = internFirstSet(*following);
         return run;
+    }
+
+    // (?:(?!\*\/).)*: where the next character is none that the lookahead can begin with, a turn takes it and nothing else is to be asked. So the loop is [^*]*(?:(?!\*\/).[^*]*)*, and for a glob's
+    // (?:(?!(?:^|\/)\.).)*? it is [^./]*?(?:(?!(?:^|\/)\.).[^./]*?)*?. Only where what follows the loop begins with no character of the run:
+    // the turns of the loop would take again what the run gives back.
+    std::optional<Run> runOfUnguardedCharacters(const PatternTerm& loop)
+    {
+        if (m_countsTurns || m_decodesSurrogatePairs || loop.quantityMinCount || loop.quantityMaxCount != quantifyInfinite || loop.quantityType == QuantifierType::FixedCount || loop.containsAnyCaptures())
+            return std::nullopt;
+        auto& alternatives = loop.parentheses.disjunction->m_alternatives;
+        if (alternatives.size() != 1 || alternatives[0]->m_terms.size() < 2)
+            return std::nullopt;
+        auto& terms = alternatives[0]->m_terms;
+        const PatternTerm& atom = terms.last();
+        if (!isAtom(atom) || atom.quantityType != QuantifierType::FixedCount || atom.quantityMaxCount != 1)
+            return std::nullopt;
+
+        FirstSetBits guarded;
+        bool hasWideMembers = false;
+        for (const PatternTerm& term : terms.span().first(terms.size() - 1)) {
+            if (term.type != PatternTerm::Type::ParentheticalAssertion || !term.invert() || term.matchDirection() != Forward)
+                return std::nullopt;
+            for (auto& alternative : term.parentheses.disjunction->m_alternatives) {
+                auto first = firstBits(*alternative, hasWideMembers);
+                if (!first)
+                    return std::nullopt;
+                addAll(guarded, *first);
+            }
+        }
+
+        auto behindLoop = latin1Bits(loop.m_followSet, hasWideMembers);
+        if (!behindLoop)
+            return std::nullopt;
+
+        CharacterSetBits atomSet = m_program->characterSets[setForTerm(atom)];
+        CharacterSetBits unguarded;
+        for (unsigned word = 0; word < atomSet.bits.size(); ++word)
+            unguarded.bits[word] = atomSet.bits[word] & ~guarded.bits[word];
+        if (unguarded == CharacterSetBits { } || intersects({ unguarded.bits, false }, *behindLoop))
+            return std::nullopt;
+        Run run { Kind::PossessiveRun, static_cast<unsigned>(m_program->characterSets.size()), 0, 0, quantifyInfinite, 0 };
+        m_program->characterSets.append(unguarded);
+        return run;
+    }
+
+    struct AtomicRun {
+        unsigned set;
+        unsigned slot;
+        unsigned min;
+    };
+
+    // (?=([a-z]*))\1 and (?=([a-z]*))(?:\1): a run that gives nothing back, by other means. A lookahead is not gone back into, and the reference reads again, at the same place, what the group has just taken.
+    std::optional<AtomicRun> atomicRunAt(const PatternAlternative& alternative, unsigned i)
+    {
+        auto& terms = alternative.m_terms;
+        if (m_countsTurns || i + 1 >= terms.size())
+            return std::nullopt;
+        const PatternTerm& lookahead = terms[i];
+        if (lookahead.matchDirection() != Forward || lookahead.invert() || !isTakenOnce(lookahead))
+            return std::nullopt;
+        auto& inside = lookahead.parentheses.disjunction->m_alternatives[0]->m_terms;
+        if (inside.size() != 1 || inside[0].type != PatternTerm::Type::ParenthesesSubpattern || !inside[0].capture() || inside[0].matchDirection() != Forward || !isTakenOnce(inside[0]))
+            return std::nullopt;
+        const PatternTerm* reference = &terms[i + 1];
+        while (reference->type == PatternTerm::Type::ParenthesesSubpattern && !reference->capture() && reference->matchDirection() == Forward && isTakenOnce(*reference) && reference->parentheses.disjunction->m_alternatives[0]->m_terms.size() == 1)
+            reference = &reference->parentheses.disjunction->m_alternatives[0]->m_terms[0];
+        if (reference->type != PatternTerm::Type::NumberedBackReference || reference->matchDirection() != Forward || reference->quantityType != QuantifierType::FixedCount || reference->quantityMaxCount != 1
+            || reference->backReferenceSubpatternId != inside[0].parentheses.subpatternId)
+            return std::nullopt;
+        const PatternAlternative& group = *inside[0].parentheses.disjunction->m_alternatives[0];
+        if (group.m_terms.isEmpty() || group.matchDirection() != Forward || group.m_terms.last().quantityType != QuantifierType::Greedy)
+            return std::nullopt;
+        auto run = runAt(group, 0);
+        if (!run || run->terms != group.m_terms.size() || run->max != quantifyInfinite)
+            return std::nullopt;
+        return AtomicRun { run->set, inside[0].parentheses.subpatternId << 1, run->min };
+    }
+
+    struct ReferenceAfterRun {
+        unsigned group;
+        unsigned distance;
+        // Set if the run lies in the group.
+        std::optional<unsigned> distanceToEndOfGroup;
+    };
+
+    // A back reference that follows the run after a fixed number of units.
+    static std::optional<ReferenceAfterRun> findReferenceAfterRun(const PatternAlternative& alternativeOfRun, unsigned begin, const TermsAfterGroup* termsAfterGroup)
+    {
+        constexpr unsigned maxDistance = 64;
+        unsigned distance = 0;
+        Vector<std::pair<unsigned, unsigned>, 4> groupsEnded;
+        const PatternAlternative* alternative = &alternativeOfRun;
+        for (;;) {
+            for (unsigned i = begin; i < alternative->m_terms.size(); ++i) {
+                const PatternTerm& term = alternative->m_terms[i];
+                switch (term.type) {
+                case PatternTerm::Type::AssertionBOL:
+                case PatternTerm::Type::AssertionEOL:
+                case PatternTerm::Type::AssertionWordBoundary:
+                    break;
+                case PatternTerm::Type::PatternCharacter:
+                case PatternTerm::Type::CharacterClass:
+                    if (term.quantityType != QuantifierType::FixedCount || term.quantityMaxCount > maxDistance - distance)
+                        return std::nullopt;
+                    distance += term.quantityMaxCount;
+                    break;
+                case PatternTerm::Type::NumberedBackReference: {
+                    if (term.quantityType != QuantifierType::FixedCount || term.quantityMaxCount != 1 || term.ignoreCase())
+                        return std::nullopt;
+                    ReferenceAfterRun reference { term.backReferenceSubpatternId, distance, std::nullopt };
+                    for (auto [group, distanceToEnd] : groupsEnded) {
+                        if (group == reference.group)
+                            reference.distanceToEndOfGroup = distanceToEnd;
+                    }
+                    return reference;
+                }
+                default:
+                    return std::nullopt;
+                }
+            }
+            if (!termsAfterGroup)
+                return std::nullopt;
+            if (termsAfterGroup->capturedGroup)
+                groupsEnded.append({ *termsAfterGroup->capturedGroup, distance });
+            alternative = &termsAfterGroup->alternative;
+            begin = termsAfterGroup->begin;
+            termsAfterGroup = termsAfterGroup->outer;
+        }
+    }
+
+    // \w+\b: every end but the last one stands between two word characters.
+    bool endsOnlyAtWordBoundary(const Run& run, const PatternAlternative& alternative, unsigned begin, const TermsAfterGroup* termsAfterGroup)
+    {
+        if (m_countsTurns || m_decodesSurrogatePairs || !run.min)
+            return false;
+        const PatternAlternative* alternativeBehind = &alternative;
+        while (begin == alternativeBehind->m_terms.size()) {
+            if (!termsAfterGroup)
+                return false;
+            alternativeBehind = &termsAfterGroup->alternative;
+            begin = termsAfterGroup->begin;
+            termsAfterGroup = termsAfterGroup->outer;
+        }
+        const PatternTerm& term = alternativeBehind->m_terms[begin];
+        if (term.type != PatternTerm::Type::AssertionWordBoundary || term.invert())
+            return false;
+        const CharacterSetBits word = m_program->characterSets[wordCharacterSet(term)];
+        const CharacterSetBits members = m_program->characterSets[run.set];
+        if (members.wideRangeCount || members.invertsWideRanges)
+            return false;
+        for (unsigned i = 0; i < members.bits.size(); ++i) {
+            if (members.bits[i] & ~word.bits[i])
+                return false;
+        }
+        return true;
+    }
+
+    // As findSinglePathOps(): nothing in front of the run makes a choice. A run that gives nothing back may stand there where the group that the reference reads began in front of it,
+    // so that no two searches have the same bounds.
+    bool hasEmittedOnlyFixedSteps(unsigned group)
+    {
+        m_mayHaveEmittedOnlyFixedSteps = m_mayHaveEmittedOnlyFixedSteps && std::ranges::all_of(m_program->ops, [](const FlatOp& op) {
+            switch (op.kind) {
+            case Kind::Character:
+            case Kind::Text:
+            case Kind::CasedText:
+            case Kind::WideText:
+            case Kind::Set:
+            case Kind::SetCount:
+            case Kind::NeedsInput:
+            case Kind::InputStart:
+            case Kind::LineStart:
+            case Kind::InputEnd:
+            case Kind::LineEnd:
+            case Kind::WordBoundary:
+            case Kind::NotWordBoundary:
+            case Kind::LoggedCaptureStart:
+            case Kind::LoggedCaptureEnd:
+            case Kind::LoggedCaptureEmpty:
+            case Kind::PossessiveRun:
+            case Kind::LoggedCapturedRun:
+                return true;
+            default:
+                return false;
+            }
+        });
+        if (!m_mayHaveEmittedOnlyFixedSteps)
+            return false;
+        for (const FlatOp& op : m_program->ops) {
+            if ((op.kind == Kind::LoggedCaptureStart || op.kind == Kind::LoggedCapturedRun) && op.argument == group << 1)
+                return true;
+            if (op.kind == Kind::PossessiveRun || op.kind == Kind::LoggedCapturedRun)
+                return false;
+        }
+        return true;
+    }
+
+    // In ([\"']).*?\1 and \[(.+?)\]\(\1 nearly every end of the run fails at the back reference, after a frame, a capture and the steps between. Enclosure::endOfRunBeforeReference() goes
+    // from one end that can pass to the next. The Choice behind it comes back for the one after that.
+    bool tryEmitRunBeforeReference(const Run& run, const PatternAlternative& alternative, unsigned termsBegin, const EmitContext& context, uint64_t neededAfter)
+    {
+        if (m_countsTurns || m_decodesSurrogatePairs || run.kind == Kind::PossessiveRun || run.max != quantifyInfinite)
+            return false;
+        std::optional<ReferenceAfterRun> reference = findReferenceAfterRun(alternative, termsBegin, context.termsAfterGroup);
+        if (!reference || !hasEmittedOnlyFixedSteps(reference->group))
+            return false;
+        m_program->hasRunBeforeReference = true;
+        if (!m_findsEndsOfRuns)
+            return false;
+        bool isGreedy = run.kind == Kind::GreedyRun || run.kind == Kind::GreedyRunBeforeKnownCharacters;
+        bool knowsWhatFollows = run.kind == Kind::GreedyRunBeforeKnownCharacters || run.kind == Kind::LazyRunBeforeKnownCharacters;
+        constexpr uint64_t all = std::numeric_limits<uint64_t>::max();
+        unsigned firstSet = knowsWhatFollows ? run.firstSet : internFirstSet({ { all, all, all, all }, true });
+
+        unsigned leastEndRegister = isGreedy ? m_nextRegister++ : 0;
+        auto emitSearch = [&](FlatStepBackward kind) {
+            FlatOp& step = emitStepBackward(kind);
+            step.set = static_cast<uint16_t>(run.set);
+            step.firstSet = static_cast<uint16_t>(firstSet);
+            step.laterFirstSet = static_cast<uint16_t>(reference->distanceToEndOfGroup ? *reference->distanceToEndOfGroup + 1 : 0);
+            step.argument = reference->group << 1;
+            step.target = reference->distance | leastEndRegister << 16;
+            step.needed = isGreedy ? run.min : static_cast<uint32_t>(std::min<uint64_t>(neededAfter, std::numeric_limits<uint32_t>::max()));
+        };
+
+        // A lazy run that need not take anything tries its first end as it is.
+        std::optional<unsigned> jumpToFirstEnd;
+        if (isGreedy) {
+            emitSearch(FlatStepBackward::GreedyRunBeforeReference);
+            jumpToFirstEnd = emit(Kind::Jump);
+        } else if (run.min > 1)
+            emitWithSet(Kind::SetCount, run.set, run.min - 1);
+        else if (!run.min)
+            jumpToFirstEnd = emit(Kind::Jump);
+        unsigned searchForNextEnd = here();
+        emitSearch(isGreedy ? FlatStepBackward::ShorterGreedyRunBeforeReference : FlatStepBackward::LazyRunBeforeReference);
+        if (jumpToFirstEnd)
+            setTarget(*jumpToFirstEnd);
+        emit(Kind::Choice, 0, searchForNextEnd);
+        return true;
     }
 
     void emitRun(const Run& run, uint64_t neededAfter)
@@ -1885,7 +2773,7 @@ private:
         bool isFixed = term.quantityType == QuantifierType::FixedCount;
         if (isFixed && max == 1)
             return emitReference();
-        return emitLoop({ isFixed ? max : 0, max, term.quantityType == QuantifierType::NonGreedy, true, 0, std::nullopt }, emitReference);
+        return emitLoop({ isFixed ? max : 0, max, term.quantityType == QuantifierType::NonGreedy, true, 0, std::nullopt, false, isFixed }, emitReference);
     }
 
     bool emitAtomReadBackward(const PatternTerm& term)
@@ -1905,10 +2793,143 @@ private:
         return true;
     }
 
+    static bool hasWideMembers(const CharacterSetBits& set) { return set.wideRangeCount || set.invertsWideRanges; }
+
+    // False where that is not known.
+    bool areDisjoint(const CharacterSetBits& a, const CharacterSetBits& b) const
+    {
+        if (hasWideMembers(a) && hasWideMembers(b))
+            return false;
+        for (unsigned word = 0; word < a.bits.size(); ++word) {
+            if (a.bits[word] & b.bits[word])
+                return false;
+        }
+        return true;
+    }
+
+    // The characters that stand right in front of a run that is read backward: what stands before terms[end] is read next. False where they are not known.
+    bool collectPrecedingCharacters(std::span<const PatternTerm> terms, size_t end, const PatternTerm& run, FirstSetBits& characters, bool& areDisjointFromRun, unsigned depth = 0)
+    {
+        constexpr unsigned maxDepth = 4;
+        while (end) {
+            const PatternTerm& term = terms[--end];
+            if (!term.quantityMaxCount)
+                continue;
+            switch (term.type) {
+            case PatternTerm::Type::PatternCharacter:
+            case PatternTerm::Type::CharacterClass: {
+                CharacterSetBits members = m_program->characterSets[setForTerm(run)];
+                CharacterSetBits inFront = m_program->characterSets[setForTerm(term)];
+                bool areComplements = run.type == PatternTerm::Type::CharacterClass && term.type == PatternTerm::Type::CharacterClass && run.characterClass == term.characterClass && run.invert() != term.invert();
+                areDisjointFromRun &= areComplements || areDisjoint(members, inFront);
+                addAll(characters, { inFront.bits, false });
+                break;
+            }
+            case PatternTerm::Type::ParenthesesSubpattern:
+                if (depth == maxDepth)
+                    return false;
+                for (auto& alternative : term.parentheses.disjunction->m_alternatives) {
+                    if (alternative->matchDirection() != Backward || !collectPrecedingCharacters(alternative->m_terms.span(), alternative->m_terms.size(), run, characters, areDisjointFromRun, depth + 1))
+                        return false;
+                }
+                break;
+            case PatternTerm::Type::AssertionWordBoundary:
+            case PatternTerm::Type::ParentheticalAssertion:
+                continue;
+            default:
+                return false;
+            }
+            if (term.quantityMinCount)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether what stands in front of a run that is read backward can only match where the run has taken all that it can.
+    bool mustTakeLongestRunBackward(std::span<const PatternTerm> terms, unsigned i)
+    {
+        const PatternTerm& run = terms[i];
+        const PatternTerm& next = terms[i - 1];
+        CharacterSetBits members = m_program->characterSets[setForTerm(run)];
+        switch (next.type) {
+        case PatternTerm::Type::AssertionBOL:
+            if (!next.multiline())
+                return true;
+            if (run.type == PatternTerm::Type::CharacterClass && run.invert() && run.characterClass == m_pattern.newlineCharacterClass())
+                return true;
+            return areDisjoint(members, CharacterSetBits { m_program->characterSets[newlineSet()] });
+        case PatternTerm::Type::AssertionWordBoundary: {
+            // Only behind a character that the run could have taken, as in \b\w+: a run that takes nothing may end at either side of a boundary.
+            bool isBehindMember = i + 1 < terms.size() && matchesSameCharacters(run, terms[i + 1]) && terms[i + 1].quantityType == QuantifierType::FixedCount && terms[i + 1].quantityMaxCount;
+            if (next.invert() || !isBehindMember)
+                return false;
+            CharacterSetBits word = m_program->characterSets[wordCharacterSet(next)];
+            if (hasWideMembers(word))
+                return false;
+            if (areDisjoint(members, word))
+                return true;
+            bool areAllWordCharacters = !hasWideMembers(members);
+            for (unsigned place = 0; place < word.bits.size(); ++place)
+                areAllWordCharacters &= !(members.bits[place] & ~word.bits[place]);
+            return areAllWordCharacters;
+        }
+        default:
+            return false;
+        }
+    }
+
+    // The steps are Enclosure::endOfBackwardRun()'s. Where the run can end in more than one place, the op behind the first step goes on to the next.
+    // A lookbehind is not gone back into, and its alternatives are in no loop inside it, so no run is begun again while an end of it is left to try: one register does.
+    bool tryEmitBackwardRun(std::span<const PatternTerm> terms, unsigned i)
+    {
+        const PatternTerm& run = terms[i];
+        if (!m_readsRunsBackward || m_decodesSurrogatePairs || !i || run.quantityType == QuantifierType::FixedCount || run.quantityMaxCount != quantifyInfinite)
+            return false;
+        FirstSetBits precedingCharacters;
+        bool areDisjointFromRun = true;
+        bool knowsPrecedingCharacters = collectPrecedingCharacters(terms, i, run, precedingCharacters, areDisjointFromRun);
+        bool isPossessive = (knowsPrecedingCharacters && areDisjointFromRun) || mustTakeLongestRunBackward(terms, i);
+        // Where it can end at many places nothing is won: each of them is tried.
+        auto mayEndAtManyPositions = [&] {
+            if (!knowsPrecedingCharacters)
+                return true;
+            const auto& members = m_program->characterSets[setForTerm(run)].bits;
+            unsigned ends = 0;
+            unsigned all = 0;
+            for (unsigned word = 0; word < members.size(); ++word) {
+                ends += std::popcount(members[word] & precedingCharacters.bits[word]);
+                all += std::popcount(members[word]);
+            }
+            return ends * 4 > all;
+        };
+        if (!isPossessive && mayEndAtManyPositions())
+            return false;
+        m_program->readsRunsBackward = true;
+        auto set = static_cast<uint16_t>(setForTerm(run));
+        auto firstSet = static_cast<uint16_t>(internFirstSet(knowsPrecedingCharacters ? precedingCharacters : FirstSetBits { { }, true }));
+        if (isPossessive) {
+            FlatOp& step = emitStepBackward(FlatStepBackward::PossessiveRun);
+            step.set = set;
+            step.firstSet = firstSet;
+            return true;
+        }
+        bool isGreedy = run.quantityType == QuantifierType::Greedy;
+        unsigned beginRegister = isGreedy ? m_nextRegister++ : 0;
+        auto fill = [&](FlatOp& step) {
+            step.set = set;
+            step.firstSet = firstSet;
+            step.argument = beginRegister;
+        };
+        if (isGreedy)
+            fill(emitStepBackward(FlatStepBackward::GreedyRun));
+        fill(m_program->ops[emitWithRegister(Kind::BackwardRun, std::to_underlying(isGreedy ? FlatStepBackward::ShorterGreedyRun : FlatStepBackward::LazyRun))]);
+        return true;
+    }
+
     // The last term first, as ByteCompiler::emitDisjunction().
     bool emitAlternativeReadBackward(const PatternAlternative& alternative, EmitContext context)
     {
-        auto& terms = alternative.m_terms;
+        auto terms = context.isWholeLookbehind ? termsNeededBehind(alternative) : alternative.m_terms.span();
         // FlatProgramForm::CountsTurns: the bytecode tests for no group but one that is taken exactly once.
         auto testedFor = [&](const PatternTerm& term) {
             bool isLeftOut = m_countsTurns && term.type == PatternTerm::Type::ParenthesesSubpattern && (term.quantityMaxCount != 1 || term.quantityType != QuantifierType::FixedCount);
@@ -1917,7 +2938,8 @@ private:
         uint64_t neededAfter = context.neededAfter;
         for (auto& term : terms)
             neededAfter += testedFor(term);
-        for (const PatternTerm& term : terms.span() | std::views::reverse) {
+        for (unsigned i = terms.size(); i--;) {
+            const PatternTerm& term = terms[i];
             if (hasExceededIndexLimit())
                 return decline(FlatProgramDecline::TooManySetsOrRegisters);
             neededAfter -= testedFor(term);
@@ -1929,6 +2951,8 @@ private:
                 break;
             case PatternTerm::Type::PatternCharacter:
             case PatternTerm::Type::CharacterClass:
+                if (context.isWholeLookbehind && tryEmitBackwardRun(terms, i))
+                    break;
                 if (!emitAtomReadBackward(term))
                     return false;
                 break;
@@ -1989,17 +3013,28 @@ private:
                     return decline(FlatProgramDecline::Lookbehind);
                 if (auto run = runAt(alternative, i)) {
                     accountThrough(i + run->terms - 1);
-                    emitRun(*run, neededAfter);
+                    if (endsOnlyAtWordBoundary(*run, alternative, i + run->terms, context.termsAfterGroup))
+                        run->kind = Kind::PossessiveRun;
+                    if (!tryEmitRunBeforeReference(*run, alternative, i + run->terms, context, neededAfter))
+                        emitRun(*run, neededAfter);
                     i += run->terms - 1;
                     break;
                 }
                 i += emitFixedAtoms(alternative, i, std::numeric_limits<unsigned>::max(), m_countsTurns && m_decodesSurrogatePairs ? neededAfter : 0) - 1;
                 break;
-            case PatternTerm::Type::ParenthesesSubpattern:
-                if (!emitGroup(term, { neededAfter, context.nestingDepth, context.sharedPrefixDepth, 0, 0 }))
+            case PatternTerm::Type::ParenthesesSubpattern: {
+                TermsAfterGroup termsAfterGroup { alternative, i + 1, term.capture() ? std::optional<unsigned>(term.parentheses.subpatternId) : std::nullopt, context.termsAfterGroup };
+                bool isTakenOnce = term.quantityType == QuantifierType::FixedCount && term.quantityMaxCount == 1 && !term.parentheses.isCopy;
+                if (!emitGroup(term, { neededAfter, context.nestingDepth, context.sharedPrefixDepth, 0, 0, isTakenOnce ? &termsAfterGroup : nullptr }))
                     return false;
                 break;
+            }
             case PatternTerm::Type::ParentheticalAssertion:
+                if (auto run = atomicRunAt(alternative, i)) {
+                    accountThrough(++i);
+                    emitWithSet(Kind::LoggedCapturedRun, run->set, run->slot, run->min);
+                    break;
+                }
                 if (!emitLookahead(term, { 0, context.nestingDepth, context.sharedPrefixDepth, 0, 0 }))
                     return false;
                 break;
@@ -2037,26 +3072,38 @@ private:
     static constexpr unsigned maxTrackedReferencedGroups = 32;
     bool m_decodesSurrogatePairs { false };
     bool m_readsBackward { false };
+    bool m_mayHaveEmittedOnlyFixedSteps { true };
     unsigned m_nextRegister { 0 };
     const PatternAlternative* m_firstRepeatedAlternative { nullptr };
     KnownBacktrackableContent m_knownBacktrackableContent;
+    StackCheck m_stackCheck;
     const bool m_countsTurns;
+    const bool m_findsEndsOfRuns;
+    const bool m_readsRunsBackward;
+    const bool m_omitsRunsAtEndOfLookbehind;
+    const bool m_dropsEmptyTurnFrames;
+    bool m_hasDroppedFrames { false };
+    bool m_hasOmittedRuns { false };
 };
 
 size_t FlatProgram::estimatedSizeInBytes() const
 {
     return ops.capacity() * sizeof(FlatOp) + characterSets.capacity() * sizeof(CharacterSetBits) + firstSets.capacity() * sizeof(FirstSetBits)
         + dispatchClasses.capacity() * sizeof(uint16_t) + dispatchEntries.capacity() * sizeof(uint32_t)
-        + wideRanges.capacity() * sizeof(CharacterRange) + text.capacity() + wideText.capacity() * sizeof(char16_t)
+        + wideRanges.capacity() * sizeof(CharacterRange) + text.capacity() + wideText.capacity() * sizeof(char16_t) + wholeTextSlots.capacity() * sizeof(WholeTextSlot)
         + turnsThatMayTakeNothing.capacity() * sizeof(TurnThatMayTakeNothing) + loopsThatCountTurns.capacity() * sizeof(LoopThatCountsTurns) + aroundMemoRow.capacity() * sizeof(AroundMemoRow)
-        + referencedGroups.capacity() * sizeof(uint32_t);
+        + referencedGroups.capacity() * sizeof(uint32_t)
+        + (programThatStepsBackwardByCharacter ? sizeof(FlatProgram) + programThatStepsBackwardByCharacter->estimatedSizeInBytes() : 0)
+        + (programThatFindsEndsOfRuns ? sizeof(FlatProgram) + programThatFindsEndsOfRuns->estimatedSizeInBytes() : 0);
 }
 
 // As YarrGenerator::disjunctionContainsBacktrackableContent().
-static bool containsBacktrackableContent(const PatternDisjunction& disjunction, KnownBacktrackableContent& known)
+static bool containsBacktrackableContent(const PatternDisjunction& disjunction, KnownBacktrackableContent& known, StackCheck& stackCheck)
 {
     if (auto found = known.find(&disjunction); found != known.end())
         return found->value;
+    if (!stackCheck.isSafeToRecurse()) [[unlikely]]
+        return true;
     bool result = [&] {
         if (disjunction.m_alternatives.size() > 1)
             return true;
@@ -2066,7 +3113,7 @@ static bool containsBacktrackableContent(const PatternDisjunction& disjunction, 
                     return true;
                 if (term.type == PatternTerm::Type::NumberedBackReference || term.type == PatternTerm::Type::NamedBackReference)
                     return true;
-                if ((term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion) && containsBacktrackableContent(*term.parentheses.disjunction, known))
+                if ((term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion) && containsBacktrackableContent(*term.parentheses.disjunction, known, stackCheck))
                     return true;
             }
         }
@@ -2083,25 +3130,48 @@ bool jitCountsTurnsOf(const PatternTerm& term, KnownBacktrackableContent& known)
         return false;
     if (term.quantityType != QuantifierType::FixedCount)
         return true;
-    return term.parentheses.disjunction->m_alternatives.size() != 1 || (term.quantityMaxCount > 1 && containsBacktrackableContent(*term.parentheses.disjunction, known));
+    StackCheck stackCheck;
+    return term.parentheses.disjunction->m_alternatives.size() != 1 || (term.quantityMaxCount > 1 && containsBacktrackableContent(*term.parentheses.disjunction, known, stackCheck));
 }
 
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern& pattern, FlatProgramForm form)
 {
     ASSERT(pattern.m_executionMode == ExecutionMode::IncludeSubpatterns);
-    return FlatProgramBuilder(pattern, form).build();
+    auto program = FlatProgramBuilder(pattern, form).build();
+    if (!program || form != FlatProgramForm::Fast)
+        return program;
+    // These have ways of their own to go on behind too many steps, and take them sooner the more steps a lookbehind is.
+    bool needsEveryStep = (*program)->hasShorterLookbehinds && ((*program)->jitCountsTurns || (*program)->hasRunBeforeReference);
+    if ((*program)->readsRunsBackward || needsEveryStep) {
+        auto second = FlatProgramBuilder(pattern, FlatProgramForm::StepsBackwardByCharacter).build();
+        if (!second || needsEveryStep)
+            program = WTF::move(second);
+        else {
+            (*program)->stepsPerCharacterBeforeStoppingOnFullMachine = (*second)->stepsPerCharacterBeforeStoppingOnFullMachine;
+            (*program)->programThatStepsBackwardByCharacter = WTF::move(*second);
+        }
+    }
+    if (!program || !(*program)->hasRunBeforeReference || (*program)->jitCountsTurns)
+        return program;
+    if (auto second = FlatProgramBuilder(pattern, FlatProgramForm::FindsEndsOfRuns).build()) {
+        // Starting over costs no table here, so it pays early.
+        constexpr uint8_t stepsPerCharacter = 1;
+        FlatProgram& first = **program;
+        first.programThatFindsEndsOfRuns = WTF::move(*second);
+        first.stepsPerCharacterBeforeStoppingOnFullMachine = stepsPerCharacter;
+        if (!first.needsFullMachine)
+            first.stepsPerCharacterBeforeStopping = stepsPerCharacter;
+    }
+    return program;
 }
 
-bool hasFlatProgramsThatRememberFailedSearches(StringView patternString, OptionSet<Flags> flags)
+bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView patternString)
 {
-    ErrorCode errorCode { ErrorCode::NoError };
-    YarrPattern analyzed(patternString, flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Performed);
-    if (hasError(errorCode))
-        return false;
     auto fast = compileFlatProgram(analyzed);
     if (!fast || !(*fast)->jitCountsTurns)
         return false;
-    YarrPattern asWritten(patternString, flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Skipped);
+    ErrorCode errorCode { ErrorCode::NoError };
+    YarrPattern asWritten(patternString, analyzed.m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Skipped);
     if (hasError(errorCode))
         return false;
     auto counting = compileFlatProgram(asWritten, FlatProgramForm::CountsTurns);
@@ -2125,6 +3195,8 @@ ASCIILiteral description(FlatProgramDecline reason)
         return "too many sets or registers"_s;
     case FlatProgramDecline::NoTurnsToCount:
         return "no turns to count"_s;
+    case FlatProgramDecline::NoFramesToDrop:
+        return "no frames to drop"_s;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }

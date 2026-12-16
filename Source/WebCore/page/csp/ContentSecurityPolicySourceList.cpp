@@ -32,6 +32,7 @@
 #include "PublicSuffixStore.h"
 #include <pal/text/TextEncoding.h>
 #include <wtf/ASCIICType.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/URL.h>
 #include <wtf/text/Base64.h>
@@ -41,7 +42,7 @@
 
 namespace WebCore {
 
-static bool LEGACY_NODELETE isCSPDirectiveName(StringView name)
+NODELETE static bool isCSPDirectiveName(StringView name)
 {
     // Called with a source-expression token, not a parsed directive name, so it is not lowercased.
     return equalIgnoringASCIICase(name, ContentSecurityPolicyDirectiveNames::baseURI)
@@ -61,22 +62,22 @@ static bool LEGACY_NODELETE isCSPDirectiveName(StringView name)
         || equalIgnoringASCIICase(name, ContentSecurityPolicyDirectiveNames::styleSrc);
 }
 
-template<typename CharacterType> static bool LEGACY_NODELETE isHostCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isHostCharacter(CharacterType c)
 {
     return isASCIIAlphanumeric(c) || c == '-';
 }
 
-template<typename CharacterType> static bool LEGACY_NODELETE isPathComponentCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isPathComponentCharacter(CharacterType c)
 {
     return c != '?' && c != '#';
 }
 
-template<typename CharacterType> static bool LEGACY_NODELETE isSchemeContinuationCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isSchemeContinuationCharacter(CharacterType c)
 {
     return isASCIIAlphanumeric(c) || c == '+' || c == '-' || c == '.';
 }
 
-template<typename CharacterType> static bool LEGACY_NODELETE isNotColonOrSlash(CharacterType c)
+template<typename CharacterType> NODELETE static bool isNotColonOrSlash(CharacterType c)
 {
     return c != ':' && c != '/';
 }
@@ -136,7 +137,7 @@ bool ContentSecurityPolicySourceList::matches(const URL& url, bool didReceiveRed
     if (m_allowSelf && m_policy->urlMatchesSelf(url))
         return true;
 
-    for (auto& entry : m_list) {
+    for (auto& entry : borrow(m_list)) {
         if (entry.matches(url, didReceiveRedirectResponse))
             return true;
     }
@@ -146,7 +147,7 @@ bool ContentSecurityPolicySourceList::matches(const URL& url, bool didReceiveRed
 
 bool ContentSecurityPolicySourceList::matches(const Vector<ContentSecurityPolicyHash>& hashes) const
 {
-    for (auto& hash : hashes) {
+    for (auto& hash : borrow(hashes)) {
         if (m_hashes.contains(hash))
             return true;
     }
@@ -159,7 +160,7 @@ bool ContentSecurityPolicySourceList::matchesAll(const Vector<ContentSecurityPol
     if (hashes.isEmpty())
         return false;
 
-    for (auto& hash : hashes) {
+    for (auto& hash : borrow(hashes)) {
         if (!m_hashes.contains(hash))
             return false;
     }
@@ -180,7 +181,7 @@ static bool schemeIsInHttpFamily(StringView scheme)
     return equalLettersIgnoringASCIICase(scheme, "https"_s) || equalLettersIgnoringASCIICase(scheme, "http"_s);
 }
 
-static bool LEGACY_NODELETE isRestrictedDirectiveForMode(const String& directive, ContentSecurityPolicyModeForExtension mode)
+NODELETE static bool isRestrictedDirectiveForMode(const String& directive, ContentSecurityPolicyModeForExtension mode)
 {
     switch (mode) {
     case ContentSecurityPolicyModeForExtension::None:
@@ -226,7 +227,7 @@ bool ContentSecurityPolicySourceList::isValidSourceForExtensionMode(const Conten
     return true;
 }
 
-static bool LEGACY_NODELETE extensionModeAllowsKeywordsForDirective(ContentSecurityPolicyModeForExtension mode, const String& directiveName)
+NODELETE static bool extensionModeAllowsKeywordsForDirective(ContentSecurityPolicyModeForExtension mode, const String& directiveName)
 {
     return mode != ContentSecurityPolicyModeForExtension::ManifestV3 || !isRestrictedDirectiveForMode(directiveName, mode);
 }
@@ -584,7 +585,7 @@ template<typename CharacterType> std::optional<ContentSecurityPolicySourceList::
 // Match Blink's behavior of allowing an equal sign to appear anywhere in the value of the nonce
 // even though this does not match the behavior of Content Security Policy Level 3 spec.,
 // <https://w3c.github.io/webappsec-csp/> (29 February 2016).
-template<typename CharacterType> static bool LEGACY_NODELETE isNonceCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isNonceCharacter(CharacterType c)
 {
     return isBase64OrBase64URLCharacter(c) || c == '=';
 }

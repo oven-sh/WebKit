@@ -71,13 +71,13 @@ public:
     void bringToFront();
     void inspectedURLChanged(const String&);
 
-    bool LEGACY_NODELETE supportsShowCertificate() const;
+    NODELETE bool supportsShowCertificate() const;
     bool showCertificate(const String& serializedCertificate);
 
     void setZoomFactor(float);
     float zoomFactor();
 
-    void setForcedAppearance(String);
+    void setForcedAppearance(const String&);
 
     String userInterfaceLayoutDirection();
 
@@ -115,10 +115,12 @@ public:
     void openURLExternally(const String& url);
     void revealFileExternally(const String& path);
 
+    void requestDisableSiteIsolation();
+
     using SaveMode = InspectorFrontendClient::SaveMode;
     using SaveData = InspectorFrontendClient::SaveData;
     bool canSave(SaveMode);
-    void save(Vector<SaveData>&&, bool forceSaveAs);
+    void save(SaveMode, Vector<SaveData>&&, bool forceSaveAs);
 
     bool canLoad();
     void load(const String& path, Ref<DeferredPromise>&&);
@@ -166,7 +168,7 @@ public:
 
     // IDL extensions.
 
-    String LEGACY_NODELETE getPath(const File&) const;
+    NODELETE String getPath(const File&) const;
 
     float getCurrentX(const CanvasRenderingContext2D&) const;
     float getCurrentY(const CanvasRenderingContext2D&) const;
@@ -186,7 +188,7 @@ private:
 #endif
     WEBCORE_EXPORT InspectorFrontendHost(InspectorFrontendClient*, Page* frontendPage);
 
-    InspectorFrontendClient* m_client;
+    WeakPtr<InspectorFrontendClient> m_client;
     WeakPtr<Page> m_frontendPage;
 #if ENABLE(CONTEXT_MENUS)
     WeakPtr<FrontendMenuProvider> m_menuProvider;

@@ -31,7 +31,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class CheckValue final : public StackmapValue {
 public:
@@ -50,7 +50,7 @@ public:
 
     ~CheckValue() final;
 
-    void LEGACY_NODELETE convertToAdd();
+    NODELETE void convertToAdd();
 
     B3_SPECIALIZE_VALUE_FOR_FINAL_SIZE_VARARGS_CHILDREN
     
@@ -65,7 +65,7 @@ private:
     JS_EXPORT_PRIVATE CheckValue(Kind, Origin, Value* predicate);
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

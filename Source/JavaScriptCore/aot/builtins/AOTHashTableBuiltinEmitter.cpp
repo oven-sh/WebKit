@@ -8,14 +8,14 @@
 
 #if ENABLE(AOT)
 
+#include "AOTCollectionIntrinsicEmitter.h"
 #include "AOTCompactTable.h"
 #include "AOTConversionEmitter.h"
 #include "AOTRepresentation.h"
-#include "AOTVector.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static KeyComparison keyComparisonOf(const Type& key)
+static KeyComparison keyComparisonForType(const Type& key)
 {
     if (key.primitives & Primitive::AnyString)
         return key.hasOnlyPrimitives(Primitive::AnyString | Primitive::UndefinedOrNull) ? KeyComparison::String : KeyComparison::AnyValue;
@@ -23,12 +23,10 @@ static KeyComparison keyComparisonOf(const Type& key)
         return KeyComparison::AnyValue;
     if (!(key.primitives & Primitive::Number))
         return KeyComparison::Bits;
-    switch (defaultRepresentationOf(key)) {
+    switch (representationOf(key)) {
     case Representation::Int32:
     case Representation::Int64:
     case Representation::Double:
-    case Representation::DoubleWithPayload:
-    case Representation::ImpureDouble:
     case Representation::OptionalInt64:
     case Representation::OptionalDouble:
         return KeyComparison::Bits;
@@ -38,18 +36,17 @@ static KeyComparison keyComparisonOf(const Type& key)
     case Representation::Cell:
     case Representation::Cell32:
     case Representation::JSValue:
-    case Representation::LiteralString:
     case Representation::RawWord:
         return KeyComparison::AnyValue;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static StubKey lookupStubFor(HashTableOwner owner, bool returnsValue, KeyComparison comparison)
+static StubKey lookupStubFor(HashTableOwner owner, LookupAnswer answer, KeyComparison comparison)
 {
     switch (owner) {
     case HashTableOwner::Map:
-        return returnsValue ? mapGet(comparison) : mapHas(comparison);
+        return answer == LookupAnswer::IsPresent ? mapHas(comparison) : mapGet(comparison);
     case HashTableOwner::Set:
         return setHas(comparison);
     }
@@ -61,54 +58,56 @@ HashTableBuiltinEmitter::HashTableBuiltinEmitter(CodeGenerator& generator)
 {
 }
 
-Boxed HashTableBuiltinEmitter::normalizedNumber(const OperationContext& context, Number key)
+Boxed HashTableBuiltinEmitter::normalizedNumber(Number key)
 {
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
-    auto anyNumber = [&] {
-        // Every NaN is one key.
-        Boxed boxedKey = conversions.boxNumber(ImpureNumber(key.value()));
-        Condition isZero = equal(key, 0);
-        return select(isZero, boxInt32(word32(0)), boxedKey);
-    };
-    if (context.shape() != CodeShape::Fast)
-        return anyNumber();
-
     LBasicBlock fitsInt32 = newBlock();
     LBasicBlock otherwise = newBlock();
     Join<Boxed> join(m_out);
-    Word32 truncated = low32(conversions.toInteger(key));
+    Word32 truncated = conversions.truncateToWord(key);
     m_out.branch(equal(toNumber(truncated), key).value(), normalEdge(fitsInt32), unlikelyEdge(otherwise));
 
     m_out.appendTo(fitsInt32);
     join.add(boxInt32(truncated));
 
     m_out.appendTo(otherwise);
-    join.add(anyNumber());
+    join.add(conversions.boxDouble(conversions.purified(key)));
     return join.finish();
 }
 
 Boxed HashTableBuiltinEmitter::normalizedKey(const OperationContext& context, ValueID id)
 {
+    bool calleeNormalizes = keyComparisonForType(typeOf(id)) != KeyComparison::Bits;
+    return calleeNormalizes ? boxedOperand(context, id) : normalizedKeyForInlineSearch(context, id);
+}
+
+Boxed HashTableBuiltinEmitter::normalizedKeyForInlineSearch(const OperationContext& context, ValueID id)
+{
     const Type& type = typeOf(id);
     Boxed key = boxedOperand(context, id);
-    bool calleeNormalizes = keyComparisonOf(type) != KeyComparison::Bits;
-    if (calleeNormalizes || !(type.primitives & Primitive::Number))
+    if (!(type.primitives & Primitive::Number))
+        return key;
+
+    static constexpr RepresentationSet integers { Representation::Int32, Representation::Int64, Representation::OptionalInt64 };
+    bool numbersFitInt32 = !(type.primitives & Primitive::Double) && type.integers.isSubsetOf(Range::int32());
+    ValueID number = opcodeOf(id) == Opcode::Box ? operationAt(id).operand(0) : id;
+    if (numbersFitInt32 && integers.contains(representationOf(number)))
         return key;
 
     Condition isBoxedDouble = logicalNot(isInt32(key));
     if (!type.isNumber())
         isBoxedDouble = logicalAnd(isNumber(key), isBoxedDouble);
-    bool numbersFitInt32 = !(type.primitives & Primitive::Double) && type.integers.isSubsetOf(Range::int32());
     LBasicBlock needsNormalization = newBlock();
     LBasicBlock isNormalized = newBlock();
     Join<Boxed> join(m_out);
-    m_out.branch(isBoxedDouble.value(), numbersFitInt32 ? unlikelyEdge(needsNormalization) : normalEdge(needsNormalization), normalEdge(isNormalized));
+    bool isOutOfLine = numbersFitInt32 || (context.block() && generator().paysForCodeInLine(context.block()));
+    m_out.branch(isBoxedDouble.value(), isOutOfLine ? unlikelyEdge(needsNormalization) : normalEdge(needsNormalization), normalEdge(isNormalized));
 
     m_out.appendTo(isNormalized);
     join.add(key);
 
     m_out.appendTo(needsNormalization);
-    join.add(normalizedNumber(context, unboxDouble(key)));
+    join.add(normalizedNumber(unboxDouble(key)));
     return join.finish();
 }
 
@@ -116,8 +115,7 @@ Word32 HashTableBuiltinEmitter::hashOfBits(Boxed key)
 {
     LValue a = m_out.bitXor(key.value(), loadImmutable64(AOT_INSTANCE_OFFSET(numbers.hashSecrets)).value());
     LValue b = m_out.bitXor(key.value(), loadImmutable64(AOT_INSTANCE_OFFSET(numbers.hashSecrets) + sizeof(uint64_t)).value());
-    LValue lowerHalf = m_out.mul(a, b);
-    return Word32(m_out.castToInt32(m_out.bitXor(lowerHalf, m_out.uMulHigh(a, b))));
+    return Word32(m_out.foldedProduct(a, b));
 }
 
 Integer HashTableBuiltinEmitter::sizeOf(CellPointer table, HashTableOwner owner)
@@ -130,23 +128,73 @@ Integer HashTableBuiltinEmitter::sizeOf(CellPointer table, HashTableOwner owner)
     });
 }
 
-void HashTableBuiltinEmitter::lookUp(const InlineCall& call, HashTableOwner owner, bool returnsValue)
+Operand HashTableBuiltinEmitter::lookUpByStub(const OperationContext& context, CellPointer owner, Boxed key, StubKey stub, LookupAnswer answer)
 {
-    RELEASE_ASSERT(owner == HashTableOwner::Map || !returnsValue);
-    CellPointer table = cellOperand(call.receiver());
-    KeyComparison comparison = keyComparisonOf(typeOf(call.argument(0)));
-    Boxed key = normalizedKey(call.context(), call.argument(0));
-    Boxed answer(callStub(call.context(), lookupStubFor(owner, returnsValue, comparison), { table.value(), key.value() }).first);
-    if (returnsValue)
-        finish(call, answer);
-    else
-        finish(call, unboxBoolean(answer));
+    Boxed found(callStub(context, stub, { owner.value(), key.value() }).first);
+    switch (answer) {
+    case LookupAnswer::IsPresent:
+        return unboxBoolean(found);
+    case LookupAnswer::Value:
+        return found;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+bool HashTableBuiltinEmitter::isSoughtAtItsPlace(const OperationContext& context, ValueID key)
+{
+    const Type& type = typeOf(key);
+    return type.isInteger() && type.integers.isSubsetOf(Range::int32()) && context.block() && generator().usesLoopForms(context.block()) && emitter<CollectionIntrinsicEmitter>().isCounterOrSmallNumber(key);
+}
+
+Operand HashTableBuiltinEmitter::search(const OperationContext& context, ValueID collection, ValueID keyOfSearch, HashTableOwner owner, LookupAnswer answer)
+{
+    RELEASE_ASSERT(owner == HashTableOwner::Map || answer == LookupAnswer::IsPresent);
+
+    CellPointer table = cellOperand(collection);
+    KeyComparison comparison = keyComparisonForType(typeOf(keyOfSearch));
+    Boxed key = normalizedKey(context, keyOfSearch);
+    auto lookUpByHash = [&]() -> Operand { return lookUpByStub(context, table, key, lookupStubFor(owner, answer, comparison), answer); };
+    if (!isSoughtAtItsPlace(context, keyOfSearch))
+        return lookUpByHash();
+    using EntryAnswer = CollectionIntrinsicEmitter::EntryAnswer;
+    return emitter<CollectionIntrinsicEmitter>().findNumberAtHomeSlot(table, key, answer == LookupAnswer::Value ? EntryAnswer::Value : EntryAnswer::IsPresent, scopedLambda<Operand()>(lookUpByHash));
+}
+
+Operand HashTableBuiltinEmitter::lookUpNormalizedKey(const OperationContext& context, ValueID collection, ValueID key, Boxed normalizedKey, HashTableOwner owner, LookupAnswer answer)
+{
+    KeyComparison comparison = keyComparisonForType(typeOf(key));
+    return lookUpByStub(context, cellOperand(collection), normalizedKey, lookupStubFor(owner, answer, comparison), answer);
+}
+
+Integer HashTableBuiltinEmitter::findPlace(const OperationContext& context, ValueID map, ValueID keyOfSearch)
+{
+    CellPointer table = cellOperand(map);
+    KeyComparison comparison = keyComparisonForType(typeOf(keyOfSearch));
+    Boxed key = normalizedKey(context, keyOfSearch);
+    auto lookUpByHash = [&]() -> Operand { return Integer(callStub(context, findKeyInMap(comparison), { table.value(), key.value() }).first); };
+    if (!isSoughtAtItsPlace(context, keyOfSearch))
+        return lookUpByHash().as<Integer>();
+    return emitter<CollectionIntrinsicEmitter>().findNumberAtHomeSlot(table, key, CollectionIntrinsicEmitter::EntryAnswer::Place, scopedLambda<Operand()>(lookUpByHash)).as<Integer>();
+}
+
+void HashTableBuiltinEmitter::lookUp(const InlineCall& call, HashTableOwner owner, LookupAnswer answer)
+{
+    Operand found = search(call.context(), call.receiver(), call.argument(0), owner, answer);
+    switch (answer) {
+    case LookupAnswer::IsPresent:
+        finish(call, found.as<Condition>());
+        return;
+    case LookupAnswer::Value:
+        finish(call, found.as<Boxed>());
+        return;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 void HashTableBuiltinEmitter::insert(const InlineCall& call, HashTableOwner owner)
 {
     CellPointer table = cellOperand(call.receiver());
-    KeyComparison comparison = keyComparisonOf(typeOf(call.argument(0)));
+    KeyComparison comparison = keyComparisonForType(typeOf(call.argument(0)));
     Boxed key = normalizedKey(call.context(), call.argument(0));
     switch (owner) {
     case HashTableOwner::Map:
@@ -162,7 +210,7 @@ void HashTableBuiltinEmitter::insert(const InlineCall& call, HashTableOwner owne
 void HashTableBuiltinEmitter::remove(const InlineCall& call, HashTableOwner owner)
 {
     CellPointer table = cellOperand(call.receiver());
-    KeyComparison comparison = keyComparisonOf(typeOf(call.argument(0)));
+    KeyComparison comparison = keyComparisonForType(typeOf(call.argument(0)));
     Boxed key = normalizedKey(call.context(), call.argument(0));
     StubKey stub = owner == HashTableOwner::Map ? mapDelete(comparison) : setDelete(comparison);
     finish(call, unboxBoolean(Boxed(callStub(call.context(), stub, { table.value(), key.value() }).first)));
@@ -183,19 +231,31 @@ void HashTableBuiltinEmitter::generateNewSet(const InlineCall& call)
     finish(call, CellPointer(callStub(call.context(), newSet(), { }).first));
 }
 
+void HashTableBuiltinEmitter::generateNewWeakMap(const InlineCall& call)
+{
+    build().statistics().count(StatisticID::WeakTablesAllocatedByStub);
+    finish(call, CellPointer(callStub(call.context(), newWeakMap(), { }).first));
+}
+
+void HashTableBuiltinEmitter::generateNewWeakSet(const InlineCall& call)
+{
+    build().statistics().count(StatisticID::WeakTablesAllocatedByStub);
+    finish(call, CellPointer(callStub(call.context(), newWeakSet(), { }).first));
+}
+
 void HashTableBuiltinEmitter::generateMapGet(const InlineCall& call)
 {
-    lookUp(call, HashTableOwner::Map, true);
+    lookUp(call, HashTableOwner::Map, LookupAnswer::Value);
 }
 
 void HashTableBuiltinEmitter::generateMapHas(const InlineCall& call)
 {
-    lookUp(call, HashTableOwner::Map, false);
+    lookUp(call, HashTableOwner::Map, LookupAnswer::IsPresent);
 }
 
 void HashTableBuiltinEmitter::generateSetHas(const InlineCall& call)
 {
-    lookUp(call, HashTableOwner::Set, false);
+    lookUp(call, HashTableOwner::Set, LookupAnswer::IsPresent);
 }
 
 void HashTableBuiltinEmitter::generateMapSet(const InlineCall& call)
@@ -216,31 +276,6 @@ void HashTableBuiltinEmitter::generateMapSize(const InlineCall& call)
 void HashTableBuiltinEmitter::generateSetSize(const InlineCall& call)
 {
     generateSize(call, HashTableOwner::Set);
-}
-
-KeyPartsLookupEmitter::KeyPartsLookupEmitter(CodeGenerator& generator)
-    : BuiltinFamilyEmitter(generator)
-{
-}
-
-Pointer KeyPartsLookupEmitter::partsBuffer(const ValueContext& value)
-{
-    Vector<Boxed, 8> parts;
-    for (ValueID part : value->partsOperands())
-        parts.append(boxedOperand(value, part));
-    return argumentBuffer(parts.span());
-}
-
-void KeyPartsLookupEmitter::generateMapGetByKeyParts(const ValueContext& value)
-{
-    Word32 count = word32(static_cast<int32_t>(value->partsOperands().size()));
-    define(value, callOperation<Boxed>(value, RuntimeOperation::MapGetByKeyParts, { cellOperand(value->mapOperand()), count, partsBuffer(value) }));
-}
-
-void KeyPartsLookupEmitter::generateHasByKeyParts(const ValueContext& value)
-{
-    Word32 count = word32(static_cast<int32_t>(value->partsOperands().size()));
-    defineTest(value, callOperation<Condition>(value, RuntimeOperation::HasByKeyParts, { cellOperand(value->collectionOperand()), count, partsBuffer(value) }));
 }
 
 } } } // namespace JSC::AOT::Typed

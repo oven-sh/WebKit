@@ -48,7 +48,7 @@ protected:
     
 class PlatformSpeechSynthesisUtterance : public RefCounted<PlatformSpeechSynthesisUtterance> {
 public:
-    WEBCORE_EXPORT static Ref<PlatformSpeechSynthesisUtterance> LEGACY_NODELETE create(PlatformSpeechSynthesisUtteranceClient*);
+    NODELETE WEBCORE_EXPORT static Ref<PlatformSpeechSynthesisUtterance> create(PlatformSpeechSynthesisUtteranceClient*);
 
     const String& text() const LIFETIME_BOUND { return m_text; }
     void setText(const String& text) { m_text = text; }
@@ -56,7 +56,7 @@ public:
     const String& lang() const LIFETIME_BOUND { return m_lang; }
     void setLang(const String& lang) { m_lang = lang; }
     
-    PlatformSpeechSynthesisVoice* voice() const { return m_voice.get(); }
+    PlatformSpeechSynthesisVoice* voice() const LIFETIME_BOUND { return m_voice.get(); }
     void setVoice(PlatformSpeechSynthesisVoice* voice) { m_voice = voice; }
 
     // Range = [0, 1] where 1 is the default.

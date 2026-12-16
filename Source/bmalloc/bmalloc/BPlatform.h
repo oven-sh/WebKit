@@ -394,6 +394,14 @@
 #define BUSE_EXTERNAL_MIMALLOC 0
 #endif
 
+/* Allocations come from heaps of several mimalloc domains (MimallocDomains). Off by default. It needs a consumer
+   whose allocator has domains. The vendored mimalloc has none. */
+#if BUSE(EXTERNAL_MIMALLOC) && defined(BUN_HARDENED_MALLOC) && BCPU(ADDRESS64)
+#define BUSE_HARDENED_MALLOC 1
+#else
+#define BUSE_HARDENED_MALLOC 0
+#endif
+
 #if defined(USE_SYSTEM_MALLOC) && USE_SYSTEM_MALLOC
 #define BUSE_SYSTEM_MALLOC 1
 #elif BTSAN_ENABLED
@@ -406,9 +414,18 @@
 #endif
 #endif
 
-/* BENABLE(LIBPAS) is enabling libpas build. But this does not mean we use libpas for bmalloc replacement. */
+#if defined(USE_64KB_PAGE_BLOCK) && USE_64KB_PAGE_BLOCK
+#define BUSE_64KB_PAGE_BLOCK 1
+#else
+#define BUSE_64KB_PAGE_BLOCK 0
+#endif
+
+/* BENABLE(LIBPAS) builds libpas. It does not mean bmalloc itself is libpas; that is BUSE(LIBPAS).
+   Upstream builds libpas on every 64-bit x86 and ARM target whose MarkedBlocks are not 64KB, because its JIT heap is the
+   only one that JSC's ExecutableAllocator has there (WebKit/WebKit@6d626a42f3). Here a build whose bmalloc is mimalloc or
+   the system's malloc has no libpas: ExecutableAllocator keeps MetaAllocator for it (ENABLE(LIBPAS_JIT_HEAP)). */
 #if !defined(BENABLE_LIBPAS)
-#if (!BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)) && BCPU(ADDRESS64) && (BOS(DARWIN) || BOS(WINDOWS) || ((BOS(LINUX) || BOS(FREEBSD)) && (BCPU(X86_64) || BCPU(ARM64))) || BPLATFORM(PLAYSTATION))
+#if (!BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)) && BCPU(ADDRESS64) && !BUSE(64KB_PAGE_BLOCK) && (BOS(DARWIN) || BOS(WINDOWS) || ((BOS(LINUX) || BOS(FREEBSD)) && (BCPU(X86_64) || BCPU(ARM64))) || BPLATFORM(PLAYSTATION))
 #define BENABLE_LIBPAS 1
 #ifndef PAS_BMALLOC
 #define PAS_BMALLOC 1
@@ -418,13 +435,16 @@
 #endif
 #endif
 
-/* BUSE(LIBPAS) is using libpas for bmalloc replacement. */
 #if !defined(BUSE_LIBPAS)
-#if defined(BENABLE_LIBPAS) && BENABLE_LIBPAS
+#if BENABLE(LIBPAS) && !BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)
 #define BUSE_LIBPAS 1
 #else
 #define BUSE_LIBPAS 0
 #endif
+#endif
+
+#if BUSE(LIBPAS) && !BENABLE(LIBPAS)
+#error "Using libpas for bmalloc requires building libpas"
 #endif
 
 #if BUSE(LIBPAS)

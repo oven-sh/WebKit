@@ -34,7 +34,7 @@ struct Cookie;
 
 namespace WebKit {
 
-// A parsed cookie filter shared by the Storage inspector domain and BiDi automation: parse the
+// A parsed cookie filter for the Storage inspector domain (BiDi storage uses BidiCookieFilter): parse the
 // protocol object once via fromProtocol(), then apply it with matches(). An empty filter matches every cookie.
 struct CookieFilter {
     // Parses the protocol CookieFilter object. A null object yields an empty (match-everything) filter.
@@ -48,6 +48,8 @@ struct CookieFilter {
     String path;
     std::optional<bool> httpOnly;
     std::optional<bool> secure;
+    // Unset matches any partition; an empty string matches only unpartitioned cookies.
+    std::optional<String> partitionKey;
 };
 
 } // namespace WebKit

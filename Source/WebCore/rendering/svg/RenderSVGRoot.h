@@ -27,7 +27,7 @@
 #include "RenderReplaced.h"
 #include "SVGBoundingBoxComputation.h"
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorSVGClassifier.h>
 #endif
 
@@ -40,14 +40,17 @@ class RenderSVGRoot final : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGRoot);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGRoot);
 public:
-    RenderSVGRoot(SVGSVGElement&, Style::ComputedStyle&&);
+    void paint(PaintInfo&, const LayoutPoint&);
+    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+
+    RenderSVGRoot(SVGSVGElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGRoot();
 
-    SVGSVGElement& LEGACY_NODELETE svgSVGElement() const;
+    NODELETE SVGSVGElement& svgSVGElement() const;
     FloatSize computeViewportSize() const;
 
     bool isEmbeddedThroughSVGImage() const;
-    bool LEGACY_NODELETE isEmbeddedThroughFrameContainingSVGDocument() const;
+    NODELETE bool isEmbeddedThroughFrameContainingSVGDocument() const;
 
     FloatSize computeIntrinsicSize() const;
     FloatSize preferredAspectRatioAsSize() const final;
@@ -59,16 +62,16 @@ public:
     IntSize containerSize() const { return m_containerSize; }
     void setContainerSize(const IntSize& containerSize) { m_containerSize = containerSize; }
 
-    bool LEGACY_NODELETE hasRelativeDimensions() const final;
+    NODELETE bool hasRelativeDimensions() const final;
 
-    bool LEGACY_NODELETE shouldApplyViewportClip() const;
+    NODELETE bool shouldApplyViewportClip() const;
 
     FloatRect objectBoundingBox() const final
     {
         updateSVGTransformDependentBoundingBoxesIfNeeded();
         return m_objectBoundingBox;
     }
-    FloatRect objectBoundingBoxWithoutTransformations() const final { return m_objectBoundingBoxWithoutTransformations; }
+    FloatRect objectBoundingBoxWithoutTransforms() const final { return m_objectBoundingBoxWithoutTransforms; }
     FloatRect strokeBoundingBox() const final;
 
     void invalidateCachedSVGTransformDependentBoundingBoxes() final { m_transformDependentBoundingBoxesDirty = true; }
@@ -84,14 +87,15 @@ public:
 
     void invalidateCachedVisualOverflowRect() final { m_cachedVisualOverflowRect = std::nullopt; }
 
-    RenderSVGViewportContainer* LEGACY_NODELETE viewportContainer() const;
+    NODELETE RenderSVGViewportContainer* viewportContainer() const;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorSVGClassifier::Characteristics axCustomColorModeCharacteristics() const { return m_axCustomColorModeCharacteristics; }
     void setAXCustomColorModeCharacteristics(const AXCustomColorSVGClassifier::Characteristics& characteristics) { m_axCustomColorModeCharacteristics = characteristics; }
 #endif
 
 private:
+    void paintContentsAndDecorations(PaintInfo&, const LayoutPoint&);
     void element() const = delete;
 
     ASCIILiteral renderName() const final { return "RenderSVGRoot"_s; }
@@ -104,14 +108,12 @@ private:
     bool paintingAffectedByExternalOffset() const;
 
     // To prevent certain legacy code paths to hit assertions in debug builds, when switching off LBSE (during the teardown of the LBSE tree).
-    std::optional<FloatRect> LEGACY_NODELETE computeFloatVisibleRectInContainer(const FloatRect&, const RenderLayerModelObject*, const VisibleRectContext&, VisibleRectState) const final;
+    NODELETE std::optional<FloatRect> computeFloatVisibleRectInContainer(const FloatRect&, const RenderLayerModelObject*, const VisibleRectContext&, VisibleRectState) const final;
 
     LayoutUnit computeReplacedLogicalWidth(IsComputingIntrinsicSize  = IsComputingIntrinsicSize::No) const final;
     LayoutUnit computeReplacedLogicalHeight(std::optional<LayoutUnit> estimatedUsedWidth = std::nullopt) const final;
     void layout() final;
     void layoutChildren();
-    void paint(PaintInfo&, const LayoutPoint&) final;
-    void paintObject(PaintInfo&, const LayoutPoint&) final;
     void paintContents(PaintInfo&, const LayoutPoint&);
 
     void willBeDestroyed() final;
@@ -119,8 +121,6 @@ private:
     void updateFromStyle() final;
     bool needsHasSVGTransformFlags() const final;
     void updateLayerTransform() final;
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) final;
 
     LayoutRect overflowClipRect(const LayoutPoint& location, OverlayScrollbarSizeRelevancy = OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize, PaintPhase = PaintPhase::BlockBackground) const final;
 
@@ -141,10 +141,10 @@ private:
 
     IntSize m_containerSize;
     mutable FloatRect m_objectBoundingBox;
-    FloatRect m_objectBoundingBoxWithoutTransformations;
+    FloatRect m_objectBoundingBoxWithoutTransforms;
     mutable Markable<FloatRect> m_strokeBoundingBox;
     mutable std::optional<LayoutRect> m_cachedVisualOverflowRect;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorSVGClassifier::Characteristics m_axCustomColorModeCharacteristics;
 #endif
 };

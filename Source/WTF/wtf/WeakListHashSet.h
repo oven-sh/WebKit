@@ -50,8 +50,10 @@ public:
         using reference = T&;
 
     protected:
+        WeakListHashSetIteratorBase() = default;
+
         WeakListHashSetIteratorBase(ListHashSetType& set, IteratorType position)
-            : m_set { set }
+            : m_set { &set }
             , m_position { position }
             , m_beginPosition { set.m_set.begin() }
             , m_endPosition { set.m_set.end() }
@@ -59,7 +61,7 @@ public:
         }
 
         WeakListHashSetIteratorBase(const ListHashSetType& set, IteratorType position)
-            : m_set { set }
+            : m_set { &set }
             , m_position { position }
             , m_beginPosition { set.m_set.begin() }
             , m_endPosition { set.m_set.end() }
@@ -68,18 +70,15 @@ public:
 
         ~WeakListHashSetIteratorBase() = default;
 
-        T* get() LIFETIME_BOUND { return m_position->get(); }
-        const T* get() const { return m_position->get(); }
-        T& operator*() { return *get(); }
-        const T& operator*() const { return *get(); }
-        T* operator->() { return get(); }
-        const T* operator->() const { return get(); }
+        T* get() const { return m_position->get(); }
+        T& operator*() const { return *get(); }
+        T* operator->() const { return get(); }
 
         void advance()
         {
             ASSERT(m_position != m_endPosition);
             ++m_position;
-            m_set.increaseOperationCountSinceLastCleanup();
+            m_set->increaseOperationCountSinceLastCleanup();
         }
 
         void advanceBackwards()
@@ -88,20 +87,22 @@ public:
             --m_position;
             while (m_position != m_beginPosition && !get())
                 --m_position;
-            m_set.increaseOperationCountSinceLastCleanup();
+            m_set->increaseOperationCountSinceLastCleanup();
         }
 
-        const ListHashSetType& m_set;
+        const ListHashSetType* m_set { nullptr };
         IteratorType m_position;
         IteratorType m_beginPosition;
         IteratorType m_endPosition;
     };
 
-    class WeakListHashSetIterator : public WeakListHashSetIteratorBase<WeakListHashSet, typename SetType::iterator> {
+    class WTF_VIEW_TYPE WeakListHashSetIterator : public WeakListHashSetIteratorBase<WeakListHashSet, typename SetType::iterator> {
     public:
         using Base = WeakListHashSetIteratorBase<WeakListHashSet, typename SetType::iterator>;
 
         bool operator==(const WeakListHashSetIterator& other) const { return Base::m_position == other.Base::m_position; }
+
+        WeakListHashSetIterator() = default;
 
         using Base::get;
         using Base::operator*;
@@ -111,6 +112,13 @@ public:
         {
             Base::advance();
             return *this;
+        }
+
+        WeakListHashSetIterator operator++(int)
+        {
+            auto result = *this;
+            ++*this;
+            return result;
         }
 
         WeakListHashSetIterator& operator--()
@@ -127,11 +135,13 @@ public:
         template <typename, typename> friend class WeakListHashSet;
     };
 
-    class WeakListHashSetConstIterator : public WeakListHashSetIteratorBase<WeakListHashSet, typename SetType::const_iterator> {
+    class WTF_VIEW_TYPE WeakListHashSetConstIterator : public WeakListHashSetIteratorBase<WeakListHashSet, typename SetType::const_iterator> {
     public:
         using Base = WeakListHashSetIteratorBase<WeakListHashSet, typename SetType::const_iterator>;
 
         bool operator==(const WeakListHashSetConstIterator& other) const { return Base::m_position == other.Base::m_position; }
+
+        WeakListHashSetConstIterator() = default;
 
         using Base::get;
         using Base::operator*;
@@ -141,6 +151,13 @@ public:
         {
             Base::advance();
             return *this;
+        }
+
+        WeakListHashSetConstIterator operator++(int)
+        {
+            auto result = *this;
+            ++*this;
+            return result;
         }
 
         WeakListHashSetConstIterator& operator--()
@@ -160,29 +177,29 @@ public:
     using iterator = WeakListHashSetIterator;
     using const_iterator = WeakListHashSetConstIterator;
 
-    iterator begin() { return WeakListHashSetIterator(*this, m_set.begin()); }
-    iterator end() { return WeakListHashSetIterator(*this, m_set.end()); }
-    const_iterator begin() const { return WeakListHashSetConstIterator(*this, m_set.begin()); }
-    const_iterator end() const { return WeakListHashSetConstIterator(*this, m_set.end()); }
+    iterator begin() LIFETIME_BOUND { return WeakListHashSetIterator(*this, m_set.begin()); }
+    iterator end() LIFETIME_BOUND { return WeakListHashSetIterator(*this, m_set.end()); }
+    const_iterator begin() const LIFETIME_BOUND { return WeakListHashSetConstIterator(*this, m_set.begin()); }
+    const_iterator end() const LIFETIME_BOUND { return WeakListHashSetConstIterator(*this, m_set.end()); }
 
-    iterator find(const T* value)
+    iterator find(const T* value) LIFETIME_BOUND
     {
         increaseOperationCountSinceLastCleanup();
         return WeakListHashSetIterator(*this, m_set.find(value));
     }
 
-    iterator find(const T& value)
+    iterator find(const T& value) LIFETIME_BOUND
     {
         return find(&value);
     }
 
-    const_iterator find(const T* value) const
+    const_iterator find(const T* value) const LIFETIME_BOUND
     {
         increaseOperationCountSinceLastCleanup();
         return WeakListHashSetConstIterator(*this, m_set.find(value));
     }
 
-    const_iterator find(const T& value) const
+    const_iterator find(const T& value) const LIFETIME_BOUND
     {
         return find(&value);
     }
@@ -198,24 +215,24 @@ public:
         return contains(&value);
     }
 
-    AddResult add(const T* value)
+    AddResult add(const T* value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         return m_set.add(value);
     }
 
-    AddResult add(const T& value)
+    AddResult add(const T& value) LIFETIME_BOUND
     {
         return add(&value);
     }
 
-    AddResult appendOrMoveToLast(const T* value)
+    AddResult appendOrMoveToLast(const T* value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         return m_set.appendOrMoveToLast(value);
     }
 
-    AddResult appendOrMoveToLast(const T& value)
+    AddResult appendOrMoveToLast(const T& value) LIFETIME_BOUND
     {
         return appendOrMoveToLast(&value);
     }
@@ -231,35 +248,35 @@ public:
         return moveToLastIfPresent(&value);
     }
 
-    AddResult prependOrMoveToFirst(const T* value)
+    AddResult prependOrMoveToFirst(const T* value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         return m_set.prependOrMoveToFirst(value);
     }
 
-    AddResult prependOrMoveToFirst(const T& value)
+    AddResult prependOrMoveToFirst(const T& value) LIFETIME_BOUND
     {
         return prependOrMoveToFirst(&value);
     }
 
-    AddResult insertBefore(const T* beforeValue, const T* value)
+    AddResult insertBefore(const T* beforeValue, const T* value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         return m_set.insertBefore(beforeValue, value);
     }
 
-    AddResult insertBefore(const T& beforeValue, const T& value)
+    AddResult insertBefore(const T& beforeValue, const T& value) LIFETIME_BOUND
     {
         return insertBefore(&beforeValue, &value);
     }
 
-    AddResult insertBefore(iterator it, const T* value)
+    AddResult insertBefore(iterator it, const T* value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         return m_set.insertBefore(it.m_position, value);
     }
 
-    AddResult insertBefore(iterator it, const T& value)
+    AddResult insertBefore(iterator it, const T& value) LIFETIME_BOUND
     {
         return insertBefore(it, &value);
     }
@@ -308,15 +325,21 @@ public:
 
     unsigned capacity() const { return m_set.capacity(); }
 
-    bool isEmptyIgnoringNullReferences() const
+    unsigned computeSize() const { return m_set.computeSize(); }
+    unsigned computeSize()
     {
-        if (m_set.isEmpty())
-            return true;
+        unsigned result = m_set.computeSize();
+        cleanupHappened();
+        return result;
+    }
 
-        auto onlyContainsNullReferences = begin() == end();
-        if (onlyContainsNullReferences) [[unlikely]]
-            const_cast<WeakListHashSet&>(*this).clear();
-        return onlyContainsNullReferences;
+    bool computeIsEmpty() const { return m_set.computeIsEmpty(); }
+    bool computeIsEmpty()
+    {
+        bool result = m_set.computeIsEmpty();
+        if (result)
+            cleanupHappened();
+        return result;
     }
 
     bool hasNullReferences() const
@@ -333,12 +356,6 @@ public:
         else
             cleanupHappened();
         return result;
-    }
-
-    unsigned computeSize() const
-    {
-        const_cast<WeakListHashSet&>(*this).removeNullReferences();
-        return m_set.size();
     }
 
     void checkConsistency() { } // To be implemented.

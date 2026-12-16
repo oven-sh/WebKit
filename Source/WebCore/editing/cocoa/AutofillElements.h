@@ -34,9 +34,9 @@ class AutofillElements {
     WTF_MAKE_TZONE_ALLOCATED(AutofillElements);
 public:
     WEBCORE_EXPORT static std::optional<AutofillElements> computeAutofillElements(Ref<HTMLInputElement>);
-    WEBCORE_EXPORT void autofill(String, String);
+    WEBCORE_EXPORT void autofill(const String&, const String&);
 
-    const HTMLInputElement* username() const { return m_username.get(); }
+    const HTMLInputElement* username() const LIFETIME_BOUND { return m_username.get(); }
 private:
     AutofillElements(RefPtr<HTMLInputElement>&&, RefPtr<HTMLInputElement>&&, RefPtr<HTMLInputElement>&&);
     const RefPtr<HTMLInputElement> m_username;

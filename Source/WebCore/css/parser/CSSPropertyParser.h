@@ -68,7 +68,7 @@ public:
 
     static ComputedStyleDependencies collectParsedCustomPropertyValueDependencies(const CSSCustomPropertySyntax&, CSSParserTokenRange, const CSSParserContext&);
     static bool isValidCustomPropertyValueForSyntax(const CSSCustomPropertySyntax&, CSSParserTokenRange, const CSSParserContext&);
-    static RefPtr<CSSValue> parseWithSyntax(const CSSCustomPropertySyntax&, CSSParserTokenRange, const CSSParserContext&);
+    static RefPtr<CSSValue> parseWithSyntax(const CSSCustomPropertySyntax&, CSSParserTokenRange, CSS::PropertyParserState&);
 };
 
 // MARK: - CSSPropertyID parsing
@@ -81,6 +81,6 @@ WEBCORE_EXPORT CSSValueID cssValueKeywordID(StringView);
 
 // MARK: - Custom property name validation
 
-bool LEGACY_NODELETE isCustomPropertyName(StringView);
+NODELETE bool isCustomPropertyName(StringView);
 
 } // namespace WebCore

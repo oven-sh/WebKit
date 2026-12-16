@@ -33,7 +33,7 @@
 #include "DFGValueSource.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StackLayoutPhase : public Phase {
     static constexpr bool verbose = false;
@@ -74,6 +74,7 @@ public:
                 }
                     
                 case LoadVarargs:
+                case LoadVarargsWithSpread:
                 case ForwardVarargs: {
                     LoadVarargsData* data = node->loadVarargsData();
                     usedOperands.setOperand(data->count, true);
@@ -103,7 +104,8 @@ public:
             }
         }
 
-        for (InlineCallFrameSet::iterator iter = m_graph.m_plan.inlineCallFrames().unsafeGet()->begin(); !!iter; ++iter) {
+        RefPtr inlineCallFrames = m_graph.m_plan.inlineCallFrames();
+        for (InlineCallFrameSet::iterator iter = inlineCallFrames->begin(); !!iter; ++iter) {
             InlineCallFrame* inlineCallFrame = *iter;
             
             if (inlineCallFrame->isVarargs()) {
@@ -213,6 +215,7 @@ public:
                     Node* node = block->at(nodeIndex);
                     switch (node->op()) {
                     case LoadVarargs:
+                    case LoadVarargsWithSpread:
                     case ForwardVarargs: {
                         LoadVarargsData* data = node->loadVarargsData();
                         data->machineCount = assign(usedOperands, allocation, data->count);
@@ -233,7 +236,7 @@ public:
     }
 
 private:
-    VirtualRegister LEGACY_NODELETE assign(const Operands<bool>& usedOperands, const Vector<unsigned>& allocation, Operand operand)
+    NODELETE VirtualRegister assign(const Operands<bool>& usedOperands, const Vector<unsigned>& allocation, Operand operand)
     {
         if (operand.isArgument())
             return operand.virtualRegister();
@@ -251,7 +254,7 @@ bool performStackLayout(Graph& graph)
     return runPhase<StackLayoutPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

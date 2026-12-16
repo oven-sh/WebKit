@@ -70,18 +70,12 @@ WI.DOMNode = class DOMNode extends WI.Object
         else
             this.ownerDocument = doc;
 
-        this._frame = null;
-
         this._frameIdentifier = payload.frameId || null;
         this._contentFrameIdentifier = payload.contentFrameId || null;
         if (this._contentFrameIdentifier)
             this._domManager._registerFrameOwnerElement(this);
 
-        if (payload.frameId)
-            this._frame = WI.networkManager.frameForIdentifier(payload.frameId);
-
-        if (!this._frame && this.ownerDocument)
-            this._frame = WI.networkManager.frameForIdentifier(this.ownerDocument.frameIdentifier);
+        this._frame = this._lookUpFrame();
 
         this._attributes = [];
         this._attributesMap = new Map;
@@ -225,10 +219,18 @@ WI.DOMNode = class DOMNode extends WI.Object
     // Public
 
     get destroyed() { return this._destroyed; }
-    get frame() { return this._frame || this.parentNode?.frame || null; }
+    get frame()
+    {
+        // A frame target can send its document before NetworkManager knows about the frame, so retry until it's found.
+        if (!this._frame)
+            this._frame = this._lookUpFrame();
+        return this._frame || this.parentNode?.frame || null;
+    }
+
     get owningTarget() { return this._owningTarget || this.parentNode?.owningTarget || null; }
     get frameIdentifier() { return this._frameIdentifier; }
     get contentFrameIdentifier() { return this._contentFrameIdentifier; }
+    get contentDocument() { return this._contentDocument || null; }
     get backendNodeId() { return this._rawNodeId ?? this.id; }
     get nextSibling() { return this._nextSibling; }
     get previousSibling() { return this._previousSibling; }
@@ -578,27 +580,23 @@ WI.DOMNode = class DOMNode extends WI.Object
         target.DOMAgent.removeAttribute(this.backendNodeId, name, mycallback.bind(this));
     }
 
-    toggleClass(className, flag)
+    async toggleClass(className, flag)
     {
         if (!className || !className.length)
             return;
 
-        if (this.isPseudoElement()) {
-            this.parentNode.toggleClass(className, flag);
-            return;
-        }
+        if (this.isPseudoElement())
+            return this.parentNode.toggleClass(className, flag);
 
         if (this.nodeType() !== Node.ELEMENT_NODE)
             return;
 
-        WI.RemoteObject.resolveNode(this).then((object) => {
-            function inspectedPage_node_toggleClass(className, flag) {
-                this.classList.toggle(className, flag);
-            }
+        using object = await WI.RemoteObject.resolveNode(this);
 
-            object.callFunction(inspectedPage_node_toggleClass, [className, flag]);
-            object.release();
-        });
+        function inspectedPage_node_toggleClass(className, flag) {
+            this.classList.toggle(className, flag);
+        }
+        await object.callFunction(inspectedPage_node_toggleClass, [className, flag]);
     }
 
     querySelector(selector, callback)
@@ -813,16 +811,36 @@ WI.DOMNode = class DOMNode extends WI.Object
             this.showLayoutOverlay({color});
     }
 
-    scrollIntoView()
+    async scrollIntoView()
     {
-        WI.RemoteObject.resolveNode(this).then((object) => {
-            function inspectedPage_node_scrollIntoView() {
-                this.scrollIntoViewIfNeeded(true);
-            }
+        using object = await WI.RemoteObject.resolveNode(this);
 
-            object.callFunction(inspectedPage_node_scrollIntoView);
-            object.release();
-        });
+        function inspectedPage_node_scrollIntoView() {
+            this.scrollIntoViewIfNeeded(true);
+        }
+        await object.callFunction(inspectedPage_node_scrollIntoView);
+    }
+
+    canSnapshot()
+    {
+        if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.snapshotNode", "targetId"))
+            return true;
+
+        return !this.owningTarget && WI.assumingMainTarget()?.hasCommand("Page.snapshotNode");
+    }
+
+    async snapshot()
+    {
+        // Under Site Isolation only the backend target can draw frames that other processes host.
+        if (WI.backendTarget && WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget.hasCommand("Page.snapshotNode", "targetId")) {
+            let {dataURL} = await WI.backendTarget.PageAgent.snapshotNode(this.backendNodeId, this.owningTarget?.identifier);
+            return dataURL;
+        }
+
+        console.assert(!this.owningTarget, this);
+        let target = WI.assumingMainTarget();
+        let {dataURL} = await target.PageAgent.snapshotNode(this.id);
+        return dataURL;
     }
 
     getChildNodes(callback)
@@ -959,10 +977,21 @@ WI.DOMNode = class DOMNode extends WI.Object
 
         console.assert(WI.domManager.inspectedNode === this || !includeAncestors, this, includeAncestors);
 
-        let target = this.owningTarget || WI.assumingMainTarget();
+        // Listener ids are only unique per agent, so record the owning target (null for the page target) and the node.
+        let owningTarget = this.owningTarget;
+        let target = owningTarget || WI.assumingMainTarget();
         return target.DOMAgent.getEventListenersForNode.invoke({
             nodeId: this.backendNodeId,
             includeAncestors,
+        }).then((result) => {
+            for (let listener of result.listeners) {
+                listener.owningTarget = owningTarget;
+                if (listener.nodeId)
+                    listener.node = owningTarget ? WI.domManager.nodeForIdInFrameTarget(listener.nodeId, owningTarget) : WI.domManager.nodeForId(listener.nodeId);
+                if (listener.onWindow)
+                    listener.windowNode = this;
+            }
+            return result;
         });
     }
 
@@ -1158,6 +1187,12 @@ WI.DOMNode = class DOMNode extends WI.Object
     canEnterPowerEfficientPlaybackState()
     {
         return this.localName() === "video" || this.nodeName().toLowerCase() === "video";
+    }
+
+    _lookUpFrame()
+    {
+        let frameIdentifier = this._frameIdentifier || this.ownerDocument?.frameIdentifier;
+        return frameIdentifier ? WI.networkManager.frameForIdentifier(frameIdentifier) : null;
     }
 
     _handleDOMNodeDidFireEvent(event)
@@ -1411,12 +1446,8 @@ WI.DOMNode = class DOMNode extends WI.Object
     // COMPATIBILITY (macOS 14.4, iOS 17.4): `DOM.getMediaStats` did not exist yet.
     async getMediaStats()
     {
-        // FIXME: <https://webkit.org/b/298980> Media stats for cross-origin frame nodes are not yet supported.
-        if (this.owningTarget)
-            return null;
-
-        let target = WI.assumingMainTarget();
-        let {mediaStats} = await target.DOMAgent.getMediaStats(this.id);
+        let target = this.owningTarget || WI.assumingMainTarget();
+        let {mediaStats} = await target.DOMAgent.getMediaStats(this.backendNodeId);
         return mediaStats;
     }
 };

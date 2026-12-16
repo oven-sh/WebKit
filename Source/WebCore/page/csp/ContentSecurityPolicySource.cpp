@@ -30,6 +30,7 @@
 #include "ContentSecurityPolicy.h"
 #include "SecurityOriginData.h"
 #include <pal/text/TextEncoding.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
 
@@ -102,7 +103,7 @@ SchemeMatchResult ContentSecurityPolicySource::schemeMatches(const URL& url) con
     return SchemeMatchResult::NoMatch;
 }
 
-static bool LEGACY_NODELETE wildcardMatches(StringView host, const String& hostWithWildcard)
+NODELETE static bool wildcardMatches(StringView host, const String& hostWithWildcard)
 {
     auto hostLength = host.length();
     auto hostWithWildcardLength = hostWithWildcard.length();
@@ -161,7 +162,7 @@ bool ContentSecurityPolicySource::pathMatches(const URL& url) const
 
     // Step 8: compare each segment after percent-decoding.
     for (unsigned i = 0; i < pathListA.size(); ++i) {
-        if (PAL::decodeURLEscapeSequences(pathListA[i]) != PAL::decodeURLEscapeSequences(pathListB[i]))
+        if (PAL::decodeURLEscapeSequences(borrow(pathListA)[i]) != PAL::decodeURLEscapeSequences(borrow(pathListB)[i]))
             return false;
     }
 

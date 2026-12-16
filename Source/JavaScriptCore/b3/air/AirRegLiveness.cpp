@@ -37,7 +37,7 @@ namespace AirRegLivenessInternal {
     static constexpr bool verbose = false;
 };
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 RegLiveness::RegLiveness(Code& code)
     : m_liveAtHead(code.size())
@@ -109,9 +109,8 @@ RegLiveness::RegLiveness(Code& code)
     }
 
     CFG cfg(code);
-    Vector<unsigned, 64> worklist;
+    Vector<unsigned, 64> worklist(ReserveCapacityTag { }, code.size());
     BitVector dirtyBlocks(code.size());
-    worklist.reserveInitialCapacity(code.size());
     appendNodeIndicesInOrder(cfg, GraphOrder::PostOrder, dirtyBlocks, worklist);
     worklist.reverse();
     // Queue any active block the DFS did not reach (e.g. unreachable but not yet pruned).
@@ -170,7 +169,7 @@ RegLiveness::RegLiveness(Code& code)
 
 RegLiveness::~RegLiveness() = default;
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

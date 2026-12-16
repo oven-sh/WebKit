@@ -1,0 +1,3 @@
+
+PASS drawElementImage handles non-finite source rect parameters
+

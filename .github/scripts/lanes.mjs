@@ -53,15 +53,26 @@ const SANITIZERS = "address,undefined";
 
 // All of it is decided when a function is compiled to IR (a function attribute, a store, a call to a checked libc
 // function), so it means the same with and without LTO. _FORTIFY_SOURCE is 2 because glibc 2.31 has nothing above it.
-//
-// Not -mbranch-protection=pac-ret for arm64: it signs the return address that a C++ function saves. The run time of
-// compiled programs reads that word in the frame record of its operations (AOT_OPERATION_FRAME_RECORD) and writes it
-// (throwOutOfMemoryErrorAtReturnOf). bun would have to compile with it too: LLVM inlines no function into one that differs in it.
 const HARDENING =
   "-fstack-protector-strong -D_FORTIFY_SOURCE=2 -fstack-clash-protection -ftrivial-auto-var-init=zero -ftrivial-auto-var-init-max-size=4096" +
   " -fno-delete-null-pointer-checks -fno-strict-overflow -fno-strict-aliasing -fsanitize=array-bounds -fsanitize-trap=array-bounds" +
   " -D_GLIBCXX_ASSERTIONS=1 -fPIE -DBUN_HARDENED=1 -DENABLE_AOT_POSITION_INDEPENDENT_IMAGE=1 -DENABLE_AOT_GUARDED_PAGES=1" +
   " -DBUN_REFUSES_EXECUTE_ONLY_START=1";
+// On top of HARDENING for arm64, which alone has it (clang refuses the flag for x86-64): a function signs the return address
+// that it saves and checks it before it returns. The flag is for what clang generates, the definition for LLInt, what
+// the JITs generate and compiled programs (wtf/PlatformEnable.h). The instructions are hints, which a processor without
+// pointer authentication ignores. What reads such a word takes the signature off first (WTF::removeReturnAddressSignature).
+//
+// Code with and without the flag runs together. But LLVM inlines no function into one that differs in it, so LTO inlines
+// nothing between these libraries and a bun that is compiled without (for Rust it is -Zbranch-protection=pac-ret), and what
+// walks the frame pointers there, as bun's crash handler does, has to take the signatures off too.
+//
+// The targets of indirect branches start with BTI, which is a hint too: in what clang generates, in LLInt and in compiled programs.
+// The processor checks for it in pages that are mapped with PROT_BTI: the code of a compiled program, and jsc's own.
+const BRANCH_PROTECTION = " -mbranch-protection=pac-ret+bti -DENABLE_RETURN_ADDRESS_SIGNING=1 -DENABLE_BRANCH_TARGET_IDENTIFICATION=1";
+// On top of HARDENING: BUSE(HARDENED_MALLOC) (bmalloc/BPlatform.h). The libraries then link only with a bun whose allocator, C++ and Rust are
+// compiled for it too. jsc and the test programs link the vendored mimalloc, which keeps nothing apart.
+const HARDENED_MALLOC = " -DBUN_HARDENED_MALLOC=1";
 
 // Which ICU every platform but macOS (which uses the system's) builds and bundles: icu/source.json, and nowhere else.
 const icu = JSON.parse(readFileSync(join(root, "icu/source.json"), "utf8"));
@@ -71,25 +82,26 @@ const ICU = { ICU_VERSION: icu.version, ICU_SHA256: icu.sha256 };
 // "baseline" one, which meant every x64 consumer had to pick, and a consumer that picked wrong either raised its CPU
 // requirement silently or gave up cross-language LTO because the matching variant did not exist. A consumer that wants
 // a higher floor for its own code can still set one, it just does not get it inside JSC.
+//
+// bun has to name the same -march and -mtune (cpuTargetFlags in its scripts/build/flags.ts): LLVM 23 for AArch64 inlines
+// no function into one with another tune CPU, so LTO would inline nothing between these libraries and bun. No -mtune
+// where _FORTIFY_SOURCE is on (HARDENING, and musl, whose clang turns it on): clang emits its copies of the always-inline
+// wrappers (memcpy.inline, ...) without a tune CPU. Out of line, a wrapper cannot see the size of the destination.
 const NEHALEM = "-march=nehalem";
 const ARMV8 = "-march=armv8-a+crc";
 
-// The variant is the label's suffix: bun-webkit-linux-amd64 is "release", bun-webkit-linux-amd64-debug-asan-aot is
-// "debug-asan-aot". The optimized variants that ship in bun use mimalloc, which bun links itself (USE_EXTERNAL_MIMALLOC).
+// The variant is the label's suffix: bun-webkit-linux-amd64 is "release", bun-webkit-linux-amd64-debug-asan is
+// "debug-asan". The optimized variants that ship in bun use mimalloc, which bun links itself (USE_EXTERNAL_MIMALLOC).
 //
-// `aot: false` is ENABLE_AOT=0: neither the ahead-of-time compiler nor the run time of its programs is in the libraries.
-// That is what a bun built with --aot=off links. Each such variant has a twin with both, "-aot", which is what `bun`
-// links. Every other variant has both and no twin without. A label says which it is: a lane with both has "-aot" in its
-// label, and a lane without has the label it had before there was a compiler.
+// Every variant has the ahead-of-time compiler and the run time of its programs: wtf/PlatformEnable.h turns ENABLE(AOT)
+// on for every platform here.
 const variants = {
-  "release": { buildType: "Release", mimalloc: true, aot: false },
-  "aot": { buildType: "Release", mimalloc: true },
-  "lto": { buildType: "Release", mimalloc: true, lto: true, aot: false },
-  "lto-aot": { buildType: "Release", mimalloc: true, lto: true },
-  "debug-aot": { buildType: "Debug" },
-  "asan-aot": { buildType: "Release", sanitizers: SANITIZERS },
-  "debug-asan-aot": { buildType: "Debug", sanitizers: SANITIZERS },
-  // For fuzzing. Each is "aot" with assertions, coverage or both added and nothing else changed, so that what is
+  "release": { buildType: "Release", mimalloc: true },
+  "lto": { buildType: "Release", mimalloc: true, lto: true },
+  "debug": { buildType: "Debug" },
+  "asan": { buildType: "Release", sanitizers: SANITIZERS },
+  "debug-asan": { buildType: "Debug", sanitizers: SANITIZERS },
+  // For fuzzing. Each is "release" with assertions, coverage or both added and nothing else changed, so that what is
   // fuzzed is as close as it can be to what ships. `assertions` is the assertions of the asan variants without the
   // sanitizers. `coverage` is ENABLE_FUZZILLI: JavaScriptCore (not WTF or bmalloc) calls
   // __sanitizer_cov_trace_pc_guard on every edge. The libraries leave that for bun to define, and jsc takes --reprl.
@@ -97,24 +109,25 @@ const variants = {
   // Not "lto": coverage does not link with ThinLTO ("undefined symbol: __sancov_gen_.1"). Of an inline function that
   // several modules have, ThinLTO keeps one copy and makes the others available_externally, their guards included,
   // which are private to the module. Inlining such a copy leaves a reference to guards that nothing defines.
-  "assertions-aot": { buildType: "Release", mimalloc: true, assertions: true },
-  "coverage-aot": { buildType: "Release", mimalloc: true, coverage: true },
-  "assertions-coverage-aot": { buildType: "Release", mimalloc: true, assertions: true, coverage: true },
-  // "aot", "lto" and "lto-aot" with ICU and WebKit compiled with HARDENING, and nothing else changed but for arm64's
-  // -mtune (see MARCH_FLAG of Linux). Only what ships has a twin without the compiler.
-  "hardened-aot": { buildType: "Release", mimalloc: true, hardened: true },
-  "lto-hardened": { buildType: "Release", mimalloc: true, lto: true, hardened: true, aot: false },
-  "lto-hardened-aot": { buildType: "Release", mimalloc: true, lto: true, hardened: true },
-  // "lto-hardened-aot" with ENABLE_WEBASSEMBLY=0: there is no global of that name, and JavaScriptCore's code for it is not
+  "assertions": { buildType: "Release", mimalloc: true, assertions: true },
+  "coverage": { buildType: "Release", mimalloc: true, coverage: true },
+  "assertions-coverage": { buildType: "Release", mimalloc: true, assertions: true, coverage: true },
+  // "release" and "lto" with ICU and WebKit compiled with HARDENING, on arm64 also with BRANCH_PROTECTION, and
+  // nothing else changed.
+  "hardened": { buildType: "Release", mimalloc: true, hardened: true },
+  "lto-hardened": { buildType: "Release", mimalloc: true, lto: true, hardened: true },
+  // "lto-hardened" with ENABLE_WEBASSEMBLY=0: there is no global of that name, and JavaScriptCore's code for it is not
   // in the libraries.
-  "lto-hardened-aot-no-webassembly": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false },
+  "lto-hardened-no-webassembly": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false },
+  // Those two with HARDENED_MALLOC.
+  "lto-hardened-hardened-malloc": { buildType: "Release", mimalloc: true, lto: true, hardened: true, hardenedMalloc: true },
+  "lto-hardened-no-webassembly-hardened-malloc": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false, hardenedMalloc: true },
 };
-const NO_ASAN = ["release", "aot", "lto", "lto-aot", "debug-aot"];
-const ALL = [...NO_ASAN, "asan-aot", "debug-asan-aot"];
-const FUZZING = ["assertions-aot", "coverage-aot", "assertions-coverage-aot"];
-const HARDENED = ["hardened-aot", "lto-hardened", "lto-hardened-aot", "lto-hardened-aot-no-webassembly"];
-// "lto-aot" is "lto" with the compiler, and "asan-aot" is what bun calls "asan".
-const withoutAOT = variant => (variant === "aot" ? "release" : variant.replace(/-aot$/, ""));
+const NO_ASAN = ["release", "lto", "debug"];
+const ALL = [...NO_ASAN, "asan", "debug-asan"];
+const FUZZING = ["assertions", "coverage", "assertions-coverage"];
+const HARDENED = ["hardened", "lto-hardened", "lto-hardened-no-webassembly"];
+const WITH_HARDENED_MALLOC = ["lto-hardened-hardened-malloc", "lto-hardened-no-webassembly-hardened-malloc"];
 
 // Each platform:
 //   label(arch)     the label of the release variant; the other variants append -<variant>
@@ -126,15 +139,15 @@ const withoutAOT = variant => (variant === "aot" ? "release" : variant.replace(/
 //                   is built for one (MACOS_ARCH, FREEBSD_ARCH). See `images` below.
 //   imageInputs     files and directories the `base` stage copies in, besides the Dockerfile
 //   tested          per architecture, the variants whose jsc shell the `test` job runs the JavaScriptCore tests with,
-//                   and the runner it does that on: a machine of the lane's own platform and architecture. "lto-aot" is
-//                   what bun ships, "lto" is that without the compiler, and nothing else runs "lto-hardened-aot". The
-//                   asan lanes are not tested: the tests take 65 to 100 minutes there on Linux and macOS and do not
-//                   finish in 275 on Windows. `quick` is --quick, for a runner with few cores.
+//                   and the runner it does that on: a machine of the lane's own platform and architecture. "lto" is
+//                   what bun ships, and nothing else runs "lto-hardened". The asan lanes are not tested: the tests take
+//                   65 to 100 minutes there on Linux and macOS and do not finish in 275 on Windows. `quick` is --quick,
+//                   for a runner with few cores.
 //   testPrograms    what a tested lane builds besides what it ships, for the `test` job (the Dockerfile's TEST_PROGRAMS)
 //   fuzzed          per architecture, the variants that are downloaded to be fuzzed. See `programs`.
 //   bunTests        per architecture, the variants bun's CI links and then runs bun's tests with (buildPlatforms and
-//                   testPlatforms in bun's .buildkite/ci.ts, ltoDefault in its scripts/build/config.ts): of a variant
-//                   that has an "-aot" twin it links the twin. See `programs`.
+//                   testPlatforms in bun's .buildkite/ci.ts, ltoDefault in its scripts/build/config.ts). See
+//                   `programs`.
 const platforms = [
   {
     label: arch => `bun-webkit-linux-${arch}`,
@@ -143,18 +156,18 @@ const platforms = [
     dockerfile: "Dockerfile",
     packageOS: "linux",
     lanes: {
-      amd64: [...ALL, ...FUZZING, ...HARDENED],
+      amd64: [...ALL, ...FUZZING, ...HARDENED, ...WITH_HARDENED_MALLOC],
       // Nothing asks for the others of FUZZING and HARDENED here.
-      arm64: [...ALL, "assertions-aot", "assertions-coverage-aot", "lto-hardened", "lto-hardened-aot"],
+      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly", ...WITH_HARDENED_MALLOC],
     },
     tested: {
-      amd64: { on: "linux-x64-gh", variants: ["lto", "lto-aot", "lto-hardened-aot"] },
-      arm64: { on: "linux-arm64-gh", variants: ["lto", "lto-aot", "lto-hardened-aot"] },
+      amd64: { on: "linux-x64-gh", variants: ["lto", "lto-hardened"] },
+      arm64: { on: "linux-arm64-gh", variants: ["lto", "lto-hardened"] },
     },
     testPrograms: ["testb3", "testair", "testmasm", "TestWTF"],
-    // Not "asan-aot" of amd64: it has the objects of testaot, for bun's CI.
-    fuzzed: { amd64: FUZZING, arm64: ["assertions-aot", "assertions-coverage-aot", "asan-aot"] },
-    bunTests: arch => (arch === "arm64" ? ["lto"] : ["lto", "asan"]),
+    // Not "asan" of amd64: it has the objects of testaot, for bun's CI.
+    fuzzed: { amd64: FUZZING, arm64: ["assertions", "assertions-coverage", "asan"] },
+    bunTests: arch => ["lto", "lto-hardened-hardened-malloc", ...(arch === "arm64" ? [] : ["asan"])],
     image: () => "linux-glibc",
     args: (arch, v) => ({
       ...ICU,
@@ -163,18 +176,11 @@ const platforms = [
       ENABLE_SANITIZERS: v.sanitizers ?? "",
       ENABLE_ASSERTS: v.assertions ? "ON" : "AUTO",
       ENABLE_FUZZILLI: v.coverage ? "ON" : "OFF",
-      HARDENING_FLAGS: v.hardened ? HARDENING : "",
+      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? BRANCH_PROTECTION : "") + (v.hardenedMalloc ? HARDENED_MALLOC : "") : "",
       ENABLE_WEBASSEMBLY: v.webAssembly === false ? "OFF" : "ON",
       // Explicit --target: Ubuntu's clang defaults to x86_64-pc-linux-gnu, while bun's own objects and its Rust code
       // are <arch>-unknown-linux-gnu; with LTO, lld warns about the vendor mismatch once per JavaScriptCore object.
-      //
-      // No -mtune with HARDENING: clang emits its copies of glibc's always-inline _FORTIFY_SOURCE wrappers (memcpy.inline,
-      // ...) without a tune CPU, and LLVM 23 for AArch64 inlines no such function into one that has one. Out of line, a
-      // wrapper cannot see the size of the destination and calls the plain function: nothing is checked.
-      MARCH_FLAG:
-        arch === "arm64"
-          ? `--target=aarch64-unknown-linux-gnu ${ARMV8}${v.hardened ? "" : " -mtune=ampere1"}`
-          : `--target=x86_64-unknown-linux-gnu ${NEHALEM}`,
+      MARCH_FLAG: arch === "arm64" ? `--target=aarch64-unknown-linux-gnu ${ARMV8}` : `--target=x86_64-unknown-linux-gnu ${NEHALEM}`,
     }),
   },
   {
@@ -189,7 +195,7 @@ const platforms = [
     args: arch => ({
       ...ICU,
       LINUX_ARCH: arch === "arm64" ? "aarch64" : "x86_64",
-      MARCH_FLAG: arch === "arm64" ? `${ARMV8} -mtune=ampere1` : NEHALEM,
+      MARCH_FLAG: arch === "arm64" ? ARMV8 : NEHALEM,
     }),
   },
   {
@@ -210,7 +216,7 @@ const platforms = [
       CPP_FLAGS: v.mimalloc ? "" : "-D_LIBCXX_ENABLE_ASSERTIONS=1",
       ENABLE_SANITIZERS: v.sanitizers ?? "",
       // Debug builds break the heap down by type, except under ASAN.
-      ENABLE_MALLOC_HEAP_BREAKDOWN: variant === "debug-aot" ? "ON" : "OFF",
+      ENABLE_MALLOC_HEAP_BREAKDOWN: variant === "debug" ? "ON" : "OFF",
     }),
   },
   {
@@ -218,25 +224,20 @@ const platforms = [
     label: arch => `bun-webkit-windows-${arch}`,
     dockerfile: "Dockerfile.windows",
     packageOS: "windows",
-    // There is no asan lane for arm64, and no lto one: bun ships its plain release build.
-    lanes: {
-      // ASAN is x64 only: LLVM ships no Windows ARM64 ASAN runtime. The sanitizer runtime (import lib, /MT runtime
-      // thunk, DLL) comes from the compiler-rt-windows-* release tag.
-      amd64: ["release", "aot", "lto", "lto-aot", "debug-aot", "asan-aot"],
-      // No arm64 lto: LLVM's CodeView emitter (still true of 23.1) has no register mapping for ARM64 NEON quad-register tuples
-      // ("LLVM ERROR: unknown codeview register Q22_Q23_Q24_Q25") and the LTO codegen allocates values into them.
-      arm64: ["release", "aot", "debug-aot"],
-    },
+    // ASAN is x64 only: LLVM ships no Windows ARM64 ASAN runtime. The sanitizer runtime (import lib, /MT runtime
+    // thunk, DLL) comes from the compiler-rt-windows-* release tag.
+    lanes: { amd64: [...NO_ASAN, "asan"], arm64: NO_ASAN },
     lto: LTO_WINDOWS,
-    bunTests: arch => [arch === "arm64" ? "release" : "lto"],
+    bunTests: () => ["lto"],
     image: () => "windows",
     args: (arch, v) => ({
       ...ICU,
       WIN_ARCH: arch === "arm64" ? "arm64" : "x64",
       WIN_TRIPLE_ARCH: arch === "arm64" ? "aarch64" : "x86_64",
-      // WebKit is built by clang-cl, ICU by clang's GNU driver.
-      MARCH_FLAG: `/clang:${arch === "arm64" ? ARMV8 : NEHALEM}`,
-      ICU_MARCH_FLAG: arch === "arm64" ? ARMV8 : NEHALEM,
+      // WebKit is built by clang-cl, ICU by clang's GNU driver. -moutline-atomics is clang's default on the other arm64
+      // targets and rustc's on this one too: without it LTO inlines nothing of bun into these libraries.
+      MARCH_FLAG: arch === "arm64" ? `/clang:${ARMV8} /clang:-moutline-atomics` : `/clang:${NEHALEM}`,
+      ICU_MARCH_FLAG: arch === "arm64" ? `${ARMV8} -moutline-atomics` : NEHALEM,
       ENABLE_SANITIZERS: v.sanitizers ?? "",
     }),
   },
@@ -251,7 +252,7 @@ const platforms = [
       ...ICU,
       FREEBSD_ARCH: arch === "arm64" ? "aarch64" : "x86_64",
       FREEBSD_VERSION: "14.4",
-      MARCH_FLAG: arch === "arm64" ? `${ARMV8} -mtune=ampere1` : NEHALEM,
+      MARCH_FLAG: arch === "arm64" ? ARMV8 : NEHALEM,
     }),
   },
   {
@@ -278,22 +279,21 @@ const platforms = [
 //   testaot    in the lanes the `test` job here runs, and in the ones that are fuzzed. It has the table of built-ins of the
 //              stand-in host (aot/tests/host).
 // and, in lib/, the objects of jsc and of testaot without a table (shell/CMakeLists.txt), which bun links with its own:
-//   jsc-objects, testaot-objects   in those same lanes, and in linux-amd64-debug-asan-aot for bun's "AoT cargo test" job.
+//   jsc-objects, testaot-objects   in those same lanes, and in linux-amd64-debug-asan for bun's "AoT cargo test" job.
 //                                  bun's build looks for them in the tarball (scripts/build/deps/webkit.ts).
 function programs(platform, arch, variant, test) {
   const objects = ["jsc-objects", "testaot-objects"];
-  if (test && variants[variant].aot === false) return ["jsc", "testFFI"];
   if (test) return ["jsc", "testFFI", "testaot", ...objects];
-  if (platform.bunTests?.(arch).includes(withoutAOT(variant))) return variants[variant].aot === false ? ["jsc", "testFFI"] : ["jsc", "testFFI", ...objects];
+  if (platform.bunTests?.(arch).includes(variant)) return ["jsc", "testFFI", ...objects];
   if (platform.fuzzed?.[arch]?.includes(variant)) return ["jsc", "testaot"];
-  return platform.label(arch) === "bun-webkit-linux-amd64" && variant === "debug-asan-aot" ? ["jsc", ...objects] : ["jsc"];
+  return platform.label(arch) === "bun-webkit-linux-amd64" && variant === "debug-asan" ? ["jsc", ...objects] : ["jsc"];
 }
 
 // One more asset of every release, next to the lanes' tarballs: what a tarball has under Source/JavaScriptCore/aot but the
 // tests, at the same paths. That is the schema, the two generators and the generated files the engine was compiled with:
 // 2 MB. bun's jobs that link no engine (its lint and type-check jobs) read it in place of a lane's tarball.
 // `from` packs it, out of its own output.
-const SOURCES = { label: "bun-webkit-aot-sources", from: "bun-webkit-linux-amd64-lto-aot" };
+const SOURCES = { label: "bun-webkit-aot-sources", from: "bun-webkit-linux-amd64-lto" };
 
 // A toolchain image is tagged with a hash of what goes into it: the Dockerfile up to the end of its `base` stage (less
 // comments, and less the global ARGs that `base` does not take, which are lane settings), the files that stage copies
@@ -331,15 +331,10 @@ const lanes = platforms.flatMap(platform =>
         LTO_FLAG: v.lto ? (platform.lto ?? LTO) : "",
         USE_MIMALLOC: v.mimalloc ? "ON" : "OFF",
         USE_EXTERNAL_MIMALLOC: v.mimalloc ? "ON" : "OFF",
-        // Not without the compiler: testb3 and testair set the policies that only the compiler sets.
-        ...(platform.testPrograms ? { TEST_PROGRAMS: test && v.aot !== false ? platform.testPrograms.join(" ") : "" } : {}),
+        ...(platform.testPrograms ? { TEST_PROGRAMS: test ? platform.testPrograms.join(" ") : "" } : {}),
         ...platform.args(arch, v, variant),
       };
-      // wtf/PlatformEnable.h turns it on wherever the FTL is on, unless it is defined. Every Dockerfile hands MARCH_FLAG to
-      // each compile of WebKit.
-      if (v.aot === false) buildArgs.MARCH_FLAG += " -DENABLE_AOT=0";
       const label = platform.label(arch) + (variant === "release" ? "" : `-${variant}`);
-      if ((v.aot !== false) !== /-aot(-|$)/.test(label)) throw new Error(`${label}: a lane has "-aot" in its label where it has the compiler, and only there`);
       return {
         label,
         sources: label === SOURCES.from ? SOURCES.label : "",
@@ -351,9 +346,8 @@ const lanes = platforms.flatMap(platform =>
         test_runner: platform.tested?.[arch]?.on,
         test_quick: platform.tested?.[arch]?.quick ?? false,
         programs: programs(platform, arch, variant, test).join(" "),
-        aot: v.aot === false ? 0 : 1,
-        // What of HARDENING the headers in the tarball test: they lay classes out by it.
-        defines: v.hardened ? [...HARDENING.matchAll(/-D((?:BUN|ENABLE)_\w+=\S+)/g)].map(match => match[1]).join(" ") : "",
+        // What of HARDENING_FLAGS the headers in the tarball test: they lay classes out by it, and generate code by it.
+        defines: [...(buildArgs.HARDENING_FLAGS ?? "").matchAll(/-D((?:BUN|ENABLE)_\w+=\S+)/g)].map(match => match[1]).join(" "),
         image: imageRef(platform, arch, buildArgs),
         build_args: buildArgs,
       };
@@ -366,11 +360,21 @@ const lanes = platforms.flatMap(platform =>
 // on another runner.
 //   compressSeconds  icu/compress-data.ts does the same work in every lane that runs it. It takes 67 to 115 seconds, and
 //                    over 440 on a slow runner.
-//   minutes(lane)    the whole docker build: twice the longest that the lane takes (19 minutes; 36 with musl, LTO and
-//                    the compiler). It has to stay under the job's timeout-minutes.
+//   minutes(lane)    the whole docker build: twice the longest that the lane takes (19 minutes; 36 with musl and LTO).
+//                    It has to stay under the job's timeout-minutes.
 const SLOW = {
   compressSeconds: 240,
-  minutes: lane => (lane.dockerfile === "Dockerfile.musl" && lane.build_args.LTO_FLAG && lane.aot ? 75 : 40),
+  minutes: lane => (lane.dockerfile === "Dockerfile.musl" && lane.build_args.LTO_FLAG ? 75 : 40),
+};
+
+// `build --fail-if-slow` also says why a build failed as annotations of the job: the first lines that name an error, and
+// the last lines. They show on the page of the run and of the pull request, and the API gives them without the log.
+// GitHub shows ten error annotations of a step.
+const FAILURE = {
+  names: /\berror\b|\bERROR\b|FAILED:|Undefined symbols|undefined (reference|symbol)|No such file or directory/,
+  firstLines: 7,
+  lastLines: 3,
+  lineLength: 800,
 };
 
 const labels = lanes.map(lane => lane.label);
@@ -417,14 +421,26 @@ function dockerUnlessSlow(lane, argv) {
   };
   setTimeout(giveUp, SLOW.minutes(lane) * 60_000, `the build has taken ${SLOW.minutes(lane)} minutes`);
   let compress;
+  const firstErrors = [];
+  const lastLines = [];
   createInterface({ input: child.stderr }).on("line", line => {
     console.error(line);
+    if (firstErrors.length < FAILURE.firstLines && FAILURE.names.test(line)) firstErrors.push(line);
+    if (lastLines.push(line) > FAILURE.lastLines) lastLines.shift();
     if (line.includes("[icu-compress] round-trip OK")) compress = setTimeout(giveUp, SLOW.compressSeconds * 1000, `icu/compress-data.ts has taken ${SLOW.compressSeconds} seconds`);
     else if (/\[icu-compress\] \d+ items/.test(line)) clearTimeout(compress);
   });
   child.on("error", error => { throw error; });
   child.on("exit", () => gaveUp && process.exit(1));
-  child.on("close", status => process.exit(status ?? 1));
+  child.on("close", status => {
+    if (status && !gaveUp) {
+      for (const line of new Set([...firstErrors, ...lastLines])) {
+        const text = line.slice(0, FAILURE.lineLength).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+        console.log(`::error::${lane.label}: ${text}`);
+      }
+    }
+    process.exit(status ?? 1);
+  });
 }
 
 function option(args, name) {
@@ -461,10 +477,13 @@ if (command === "build") {
   docker(image.lane, ["--target=base", "--tag", image.image, "--provenance=false", "--push"], args.includes("--dry-run"));
 } else if (command === "plan") {
   const matrix = include => JSON.stringify({ include });
-  const build = ({ label, sources, runner, image, package_os, package_cpu, test, programs, aot, defines }) => ({ label, sources, runner, image, package_os, package_cpu, test, programs, aot, defines });
+  const build = ({ label, sources, runner, image, package_os, package_cpu, test, programs, defines }) => ({ label, sources, runner, image, package_os, package_cpu, test, programs, defines });
+  // As wtf/PlatformEnable.h decides it.
+  const signsReturnAddresses = ({ defines, package_cpu }) =>
+    defines.includes("ENABLE_RETURN_ADDRESS_SIGNING=1") || (defines.includes("BUN_HARDENED=") && package_cpu === "arm64" && !defines.includes("ENABLE_RETURN_ADDRESS_SIGNING=0"));
   console.log(`build=${matrix(lanes.filter(lane => !lane.test).map(build))}`);
   console.log(`build_tested=${matrix(lanes.filter(lane => lane.test).map(build))}`);
-  console.log(`test=${matrix(lanes.filter(lane => lane.test).map(lane => ({ label: lane.label, runner: lane.test_runner, quick: lane.test_quick })))}`);
+  console.log(`test=${matrix(lanes.filter(lane => lane.test).map(lane => ({ label: lane.label, runner: lane.test_runner, quick: lane.test_quick, signs_return_addresses: signsReturnAddresses(lane) })))}`);
   console.log(`labels=${JSON.stringify([...labels, SOURCES.label])}`);
   // Only the toolchain images that are not in the registry yet get an `image` job: normally none.
   const missing = images.filter(({ image }) => {

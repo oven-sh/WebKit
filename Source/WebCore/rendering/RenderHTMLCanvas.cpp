@@ -27,6 +27,7 @@
 #include "RenderHTMLCanvas.h"
 
 #include "CanvasRenderingContext.h"
+#include "ContainerNodeInlines.h"
 #include "DisplayListRecorderImpl.h"
 #include "Document.h"
 #include "GraphicsContext.h"
@@ -58,7 +59,7 @@ using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderHTMLCanvas);
 
-RenderHTMLCanvas::RenderHTMLCanvas(HTMLCanvasElement& element, Style::ComputedStyle&& style)
+RenderHTMLCanvas::RenderHTMLCanvas(HTMLCanvasElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced(Type::HTMLCanvas, element, WTF::move(style), element.size())
 {
     ASSERT(isRenderHTMLCanvas());
@@ -66,7 +67,7 @@ RenderHTMLCanvas::RenderHTMLCanvas(HTMLCanvasElement& element, Style::ComputedSt
 
 RenderHTMLCanvas::~RenderHTMLCanvas() = default;
 
-HTMLCanvasElement& LEGACY_NODELETE RenderHTMLCanvas::canvasElement() const
+NODELETE HTMLCanvasElement& RenderHTMLCanvas::canvasElement() const
 {
     return downcast<HTMLCanvasElement>(nodeForNonAnonymous());
 }
@@ -81,6 +82,11 @@ bool RenderHTMLCanvas::requiresLayer() const
 {
     if (RenderReplaced::requiresLayer())
         return true;
+
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+    if (RefPtr renderingContext = canvasElement().renderingContext(); renderingContext && renderingContext->isHDR())
+        return true;
+#endif
 
     return canvasCompositingStrategy(*this) != CanvasPaintedToEnclosingLayer;
 }
@@ -101,13 +107,21 @@ void RenderHTMLCanvas::layout()
     RenderReplaced::layout();
 
     if (CheckedPtr innerRenderer = this->innerRenderer()) {
-        for (CheckedRef renderer : descendantsOfType<RenderElement>(*innerRenderer)) {
-            if (renderer->everHadLayout() || !renderer->isCanvasDrawable() || renderer->drawableCanvas() != this)
+        for (CheckedRef renderer : descendantsOfType<RenderBox>(*innerRenderer)) {
+            if (renderer->everHadLayout() || !renderer->isCanvasDrawableIntoCanvas(*this))
                 continue;
             if (RefPtr drawableElement = renderer->element())
                 protect(canvasElement())->drawableElementDidChange(*drawableElement);
         }
+
         innerRenderer->layoutIfNeeded();
+
+        // Drawable elements are out-of-flow, so their containing block may have already
+        // laid them out before this canvas resized and dirtied them again.
+        for (CheckedRef renderer : descendantsOfType<RenderBox>(*innerRenderer)) {
+            if (renderer->isCanvasDrawableIntoCanvas(*this))
+                renderer->layoutIfNeeded();
+        }
     }
 
     m_canvasDrawableRecorderMap.clear();
@@ -122,7 +136,7 @@ void RenderHTMLCanvas::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& pa
     LayoutRect contentBoxRect = this->contentBoxRect();
 
     if (context.detectingContentfulPaint()) {
-        if (!context.contentfulPaintDetected() && protect(canvasElement())->renderingContext())
+        if (!context.contentfulPaintDetected() && canvasElement().renderingContext())
             context.setContentfulPaintDetected();
         return;
     }
@@ -153,30 +167,32 @@ void RenderHTMLCanvas::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& pa
     canvasEl->setIsSnapshotting(false);
 }
 
-DisplayList::RecorderImpl* RenderHTMLCanvas::canvasDrawableRecorder(RenderElement& element, GraphicsContext& context, const IntRect& elementRelativeBounds) const
+DisplayList::RecorderImpl* RenderHTMLCanvas::canvasDrawableRecorder(RenderBox& renderBox, GraphicsContext& context, const FloatSize& snapshotSize) const
 {
-    if (!element.isCanvasDrawable())
+    if (!renderBox.isCanvasDrawable())
         return nullptr;
 
     // FIXME: Clearing the recorder should happen only when a repaint or a layout happens.
     auto initialState = context.state().clone(GraphicsContextState::Purpose::Initial);
-    auto initialCTM = context.getCTM(GraphicsContext::DefinitelyIncludeDeviceScale);
-    Ref snapshotRecorder = DisplayList::RecorderImpl::create(initialState, elementRelativeBounds, initialCTM, context.colorSpace());
-    snapshotRecorder->translate(-elementRelativeBounds.x(), -elementRelativeBounds.y());
+    Ref snapshotRecorder = DisplayList::RecorderImpl::create(initialState, { { }, snapshotSize }, AffineTransform { }, context.colorSpace());
 
-    m_canvasDrawableRecorderMap.set(element, WTF::move(snapshotRecorder));
-    return m_canvasDrawableRecorderMap.get(element);
+    m_canvasDrawableRecorderMap.set(renderBox, WTF::move(snapshotRecorder));
+    return m_canvasDrawableRecorderMap.get(renderBox);
 }
 
-std::optional<CanvasElementSnapshot> RenderHTMLCanvas::canvasDrawableSnapshot(RenderElement& element) const
+std::optional<CanvasElementSnapshot> RenderHTMLCanvas::canvasDrawableSnapshot(RenderBox& renderBox) const
 {
-    if (!element.isCanvasDrawable())
+    if (!renderBox.isCanvasDrawable())
         return std::nullopt;
 
-    if (RefPtr snapshotRecorder = m_canvasDrawableRecorderMap.get(element))
-        return { { snapshotRecorder->copyDisplayList(), snapshotRecorder->initialClip().size() } };
+    RefPtr snapshotRecorder = m_canvasDrawableRecorderMap.get(renderBox);
+    if (!snapshotRecorder)
+        return std::nullopt;
 
-    return std::nullopt;
+    return CanvasElementSnapshot {
+        .displayList = snapshotRecorder->copyDisplayList(),
+        .size = snapshotRecorder->initialClip().size()
+    };
 }
 
 void RenderHTMLCanvas::requestPaintEventIfNeeded(const RenderElement& repaintedRenderer) const
@@ -186,31 +202,53 @@ void RenderHTMLCanvas::requestPaintEventIfNeeded(const RenderElement& repaintedR
     if (!hasDrawableContent())
         return;
 
-    for (CheckedRef renderer : lineageOfType<RenderElement>(repaintedRenderer)) {
-        if (renderer.ptr() == this)
+    for (CheckedRef renderBox : lineageOfType<RenderBox>(repaintedRenderer)) {
+        if (renderBox.ptr() == this)
             return;
 
-        if (!renderer->isCanvasDrawable())
+        if (!renderBox->isCanvasDrawable())
             continue;
 
-        if (RefPtr drawableElement = renderer->element())
+        if (RefPtr drawableElement = renderBox->element())
             protect(canvasElement())->drawableElementDidChange(*drawableElement);
         return;
     }
 }
 
-bool RenderHTMLCanvas::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
+std::optional<TransformationMatrix> RenderHTMLCanvas::localToCanvasTransform(const Element& element) const
 {
-    if (CheckedPtr innerRenderer = this->innerRenderer()) {
-        ASSERT(canHaveChildren());
+    CheckedPtr renderer = dynamicDowncast<RenderBox>(element.renderer());
+    if (!renderer)
+        return std::nullopt;
 
-        for (CheckedRef child : childrenOfType<RenderElement>(*innerRenderer)) {
-            if (child->nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
-                return true;
-        }
-    }
+    CheckedPtr container = renderer->container();
+    if (!container)
+        return std::nullopt;
 
-    return RenderReplaced::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction);
+    if (!(container.get() == this || container->isDescendantOf(this)))
+        return std::nullopt;
+
+    auto contentBoxOffset = toFloatSize(FloatPoint { contentBoxLocation() });
+
+    auto mapToCanvas = [&](const FloatPoint& point) {
+        return container->localToContainerPoint(point, this) - contentBoxOffset;
+    };
+
+    // mappedOrigin is the e and f of T
+    FloatPoint origin { renderer->location() };
+    auto mappedOrigin = mapToCanvas(origin);
+
+    // Find a and b of T from: T * { x + 1, y, 0 } - T * { x, y, 0 }
+    auto mappedX = mapToCanvas(origin + FloatSize { 1, 0 }) - mappedOrigin;
+
+    // Find c and d of T from: T * { x, y + 1, 0 } - T * { x, y, 0 }
+    auto mappedY = mapToCanvas(origin + FloatSize { 0, 1 }) - mappedOrigin;
+
+    return TransformationMatrix {
+        mappedX.width(), mappedX.height(),
+        mappedY.width(), mappedY.height(),
+        mappedOrigin.x(), mappedOrigin.y()
+    };
 }
 
 void RenderHTMLCanvas::canvasSizeChanged()
@@ -230,10 +268,12 @@ void RenderHTMLCanvas::canvasSizeChanged()
 
 void RenderHTMLCanvas::styleDidChange(Style::Difference difference, const Style::ComputedStyle* oldStyle)
 {
-    RenderReplaced::styleDidChange(difference, oldStyle);
-
+    // Update the context first: whether it is HDR depends on the dynamic range limit, and that decides
+    // whether this canvas needs its own layer, which the base class updates.
     if (!oldStyle || style().dynamicRangeLimit() != oldStyle->dynamicRangeLimit())
         protect(canvasElement())->dynamicRangeLimitDidChange(style().dynamicRangeLimit().toPlatformDynamicRangeLimit());
+
+    RenderReplaced::styleDidChange(difference, oldStyle);
 }
 
 NaturalDimensions RenderHTMLCanvas::zoomedNaturalDimensions() const

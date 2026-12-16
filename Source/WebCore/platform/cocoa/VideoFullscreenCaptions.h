@@ -46,8 +46,10 @@ public:
     WEBCORE_EXPORT virtual void setupCaptionsLayer(CALayer *parent, const FloatSize&);
     WEBCORE_EXPORT void removeCaptionsLayer();
 
+    virtual bool captionsLayerIsLaidOutExternally() const { return false; }
+
 protected:
-    WEBCORE_EXPORT VideoFullscreenCaptions();
+    NODELETE WEBCORE_EXPORT VideoFullscreenCaptions();
 
     bool m_captionsLayerHidden  { false };
     RetainPtr<CALayer> m_captionsLayer;

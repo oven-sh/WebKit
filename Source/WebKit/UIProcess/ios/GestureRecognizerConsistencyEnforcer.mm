@@ -31,6 +31,8 @@
 #import "Logging.h"
 #import "WKContentViewInteraction.h"
 #import <wtf/TZoneMallocInlines.h>
+#import <wtf/cf/TypeCastsCF.h>
+#import <wtf/cocoa/VectorCocoa.h>
 
 namespace WebKit {
 
@@ -82,7 +84,7 @@ void GestureRecognizerConsistencyEnforcer::timerFired()
     if (touchEventState == UIGestureRecognizerStatePossible || touchEventState == UIGestureRecognizerStateBegan || touchEventState == UIGestureRecognizerStateChanged)
         return;
 
-    for (WKDeferringGestureRecognizer *gesture in possibleDeferringGestures)
+    for (RetainPtr gesture : makeVector<RetainPtr<WKDeferringGestureRecognizer>>(possibleDeferringGestures))
         [gesture setState:UIGestureRecognizerStateEnded];
 
     RELEASE_LOG_FAULT(ViewGestures, "Touch event gesture recognizer failed to reset after ending gesture deferral: %@", possibleDeferringGestures);
@@ -90,14 +92,12 @@ void GestureRecognizerConsistencyEnforcer::timerFired()
 
 void GestureRecognizerConsistencyEnforcer::ref() const
 {
-    auto strongView = m_view.get();
-    [strongView retain];
+    safeCFRetain(bridgeCFCast(m_view.get()));
 }
 
 void GestureRecognizerConsistencyEnforcer::deref() const
 {
-    auto strongView = m_view.get();
-    [strongView release];
+    safeCFRelease(bridgeCFCast(m_view.get()));
 }
 
 } // namespace WebKit

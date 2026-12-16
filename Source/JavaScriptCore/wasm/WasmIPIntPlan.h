@@ -31,9 +31,7 @@
 #include "WasmEntryPlan.h"
 #include "WasmIPIntGenerator.h"
 
-namespace JSC {
-
-namespace Wasm {
+namespace JSC::Wasm {
 
 class IPIntCallee;
 struct ModuleInImage;
@@ -42,7 +40,11 @@ class IPIntPlan final : public EntryPlan {
     using Base = EntryPlan;
 
 public:
-    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&);
+    // No: the function bodies are kept and validated even if an image of this process holds the module's code.
+    enum class UsesCodeInImage : bool { No, Yes };
+    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&, UsesCodeInImage = UsesCodeInImage::Yes);
+    // The bytes are read only until the constructor returns.
+    IPIntPlan(VM&, std::span<const uint8_t>, CompilerMode, CompletionTask&&);
     IPIntPlan(VM&, Ref<ModuleInformation>, Ref<IPIntCallees>, CompletionTask&&);
     IPIntPlan(VM&, Ref<ModuleInformation>, CompilerMode, CompletionTask&&); // For StreamingCompiler.
 
@@ -60,6 +62,11 @@ public:
     }
 
     void work() final;
+    bool hasCodeInImage() const { return m_moduleInImage; }
+    // Whether more than one thread can have a part of what is left to do. False with the code in an image, where nothing is
+    // left to compile, and where one call of work() takes every function: EntryPlan::compileFunctions() hands out at least
+    // wasmSmallPartialCompileLimit bytes.
+    bool hasWorkForSeveralThreads() const { return hasWork() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
 
     bool didReceiveFunctionData(FunctionCodeIndex, const FunctionData&) final;
 
@@ -70,6 +77,7 @@ public:
     void didFailInStreaming(String&&);
 
 private:
+    void parseSource(VM&, std::span<const uint8_t>, UsesCodeInImage = UsesCodeInImage::Yes);
     bool prepareImpl() final;
     void didCompleteCompilation() WTF_REQUIRES_LOCK(m_lock) final;
 
@@ -79,6 +87,6 @@ private:
     bool m_calleesAlreadyRegistered { false };
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

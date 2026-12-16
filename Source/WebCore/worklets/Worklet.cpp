@@ -29,6 +29,7 @@
 #include "ContentSecurityPolicy.h"
 #include "ContextDestructionObserverInlines.h"
 #include "DocumentPage.h"
+#include "InspectorObjectIdentifier.h"
 #include "JSDOMPromiseDeferred.h"
 #include "ScriptSourceCode.h"
 #include "ScriptWrappableInlines.h"
@@ -37,9 +38,9 @@
 #include "WorkletGlobalScope.h"
 #include "WorkletGlobalScopeProxy.h"
 #include "WorkletPendingTasks.h"
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
+#include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -49,11 +50,20 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Worklet);
 
 Worklet::Worklet(Document& document)
     : ActiveDOMObject(&document)
-    , m_identifier(makeString("worklet:"_s, Inspector::IdentifiersFactory::createIdentifier()))
+    , m_identifier(makeString("worklet:"_s, generateInspectorObjectIdentifierString()))
 {
 }
 
-Worklet::~Worklet() = default;
+Worklet::~Worklet()
+{
+    ASSERT(isMainThread());
+
+    // Sever each proxy's back-pointer from its worklet thread while we still hold the owning
+    // reference, so that a worklet thread can never observe a non-null back-pointer to a proxy
+    // whose refcount has already reached zero.
+    for (Ref proxy : m_proxies)
+        proxy->detachFromThread();
+}
 
 Document* Worklet::document()
 {
@@ -87,9 +97,9 @@ void Worklet::addModule(const String& moduleURLString, WorkletOptions&& options,
     m_pendingTasksSet.add(pendingTasks);
 
     for (Ref proxy : borrow(m_proxies).get()) {
-        proxy->postTaskForModeToWorkletGlobalScope([pendingTasks = pendingTasks.copyRef(), moduleURL = moduleURL.isolatedCopy(), credentials = options.credentials, pendingActivity = makePendingActivity(*this)](ScriptExecutionContext& context) mutable {
-            downcast<WorkletGlobalScope>(context).fetchAndInvokeScript(moduleURL, credentials, [pendingTasks = WTF::move(pendingTasks), pendingActivity = WTF::move(pendingActivity)](std::optional<Exception>&& exception) mutable {
-                callOnMainThread([pendingTasks = WTF::move(pendingTasks), exception = crossThreadCopy(WTF::move(exception)), pendingActivity = WTF::move(pendingActivity)]() mutable {
+        proxy->postTaskForModeToWorkletGlobalScope([pendingTasks = pendingTasks.copyRef(), moduleURL = moduleURL.isolatedCopy(), credentials = options.credentials](ScriptExecutionContext& context) mutable {
+            downcast<WorkletGlobalScope>(context).fetchAndInvokeScript(moduleURL, credentials, [pendingTasks = WTF::move(pendingTasks)](std::optional<Exception>&& exception) mutable {
+                callOnMainThread([pendingTasks = WTF::move(pendingTasks), exception = crossThreadCopy(WTF::move(exception))] mutable {
                     if (exception)
                         pendingTasks->abort(WTF::move(*exception));
                     else
@@ -100,9 +110,14 @@ void Worklet::addModule(const String& moduleURLString, WorkletOptions&& options,
     }
 }
 
+bool Worklet::virtualHasPendingActivity() const
+{
+    return !m_pendingTasksSet.isEmpty();
+}
+
 void Worklet::finishPendingTasks(WorkletPendingTasks& tasks)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_pendingTasksSet.contains(tasks));
 
     m_pendingTasksSet.remove(tasks);

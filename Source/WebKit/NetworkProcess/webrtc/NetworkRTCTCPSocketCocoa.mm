@@ -54,7 +54,7 @@ using namespace WebCore;
 
 static dispatch_queue_t tcpSocketQueueSingleton()
 {
-    static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> queue = adoptOSObject(dispatch_queue_create("WebRTC TCP socket queue", serialQueueWithAutoreleasePoolAttrSingleton()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> queue = adoptOSObject(dispatch_queue_create("WebRTC TCP socket queue", serialQueueWithAutoreleasePoolAttrSingleton()));
     return queue.get().get();
 }
 
@@ -89,9 +89,9 @@ static inline void processIncomingData(RetainPtr<nw_connection_t>&& nwConnection
 
 static RetainPtr<nw_connection_t> createNWConnection(NetworkRTCProvider& rtcProvider, UTF8CStringView hostName, UTF8CStringView port, bool isTLS, const String& attributedBundleIdentifier, RTCSocketCreationFlags flags, const WebCore::RegistrableDomain& domain)
 {
-    RetainPtr host = adoptNS(nw_endpoint_create_host(hostName.utf8(), port.utf8()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr host = adoptNS(nw_endpoint_create_host(hostName.utf8(), port.utf8()));
     // FIXME: Handle TLS certificate validation like for other network code paths, using sec_protocol_options_set_verify_block
-    RetainPtr tcpTLS = adoptNS(nw_parameters_create_secure_tcp(isTLS ? NW_PARAMETERS_DEFAULT_CONFIGURATION : NW_PARAMETERS_DISABLE_PROTOCOL, ^(nw_protocol_options_t tcp_options) {
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr tcpTLS = adoptNS(nw_parameters_create_secure_tcp(isTLS ? NW_PARAMETERS_DEFAULT_CONFIGURATION : NW_PARAMETERS_DISABLE_PROTOCOL, ^(nw_protocol_options_t tcp_options) {
         nw_tcp_options_set_no_delay(tcp_options, true);
     }));
 
@@ -103,7 +103,7 @@ static RetainPtr<nw_connection_t> createNWConnection(NetworkRTCProvider& rtcProv
         nw_parameters_set_service_class(tcpTLS.get(), nw_service_class_interactive_video);
     }
 
-    return adoptNS(nw_connection_create(host.get(), tcpTLS.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT return adoptNS(nw_connection_create(host.get(), tcpTLS.get()));
 }
 
 NetworkRTCTCPSocketCocoa::NetworkRTCTCPSocketCocoa(LibWebRTCSocketIdentifier identifier, NetworkRTCProvider& rtcProvider, const webrtc::SocketAddress& remoteAddress, int options, const String& attributedBundleIdentifier, RTCSocketCreationFlags flags, const WebCore::RegistrableDomain& domain, Ref<IPC::Connection>&& connection)
@@ -117,7 +117,7 @@ NetworkRTCTCPSocketCocoa::NetworkRTCTCPSocketCocoa(LibWebRTCSocketIdentifier ide
     if (hostName.empty())
         hostName = remoteAddress.ipaddr().ToString();
     bool isTLS = options & webrtc::PacketSocketFactory::OPT_TLS;
-    lazyInitialize(m_nwConnection, createNWConnection(rtcProvider, UTF8CStringView::unsafeFromUTF8(hostName.c_str()), String::number(remoteAddress.port()).utf8(), isTLS, attributedBundleIdentifier, flags, domain));
+    lazyInitialize(m_nwConnection, createNWConnection(rtcProvider, UTF8CStringView::unsafeFromUTF8(hostName.c_str()), makeUTF8CString(String::number(remoteAddress.port())), isTLS, attributedBundleIdentifier, flags, domain));
 
     nw_connection_set_queue(m_nwConnection.get(), tcpSocketQueueSingleton());
     nw_connection_set_state_changed_handler(m_nwConnection.get(), makeBlockPtr([weakNWConnection = WeakObjCPtr { m_nwConnection.get() }, identifier = m_identifier, rtcProvider = Ref { rtcProvider }, connection = m_connection.copyRef()](nw_connection_state_t state, _Nullable nw_error_t error) {
@@ -131,8 +131,8 @@ NetworkRTCTCPSocketCocoa::NetworkRTCTCPSocketCocoa(LibWebRTCSocketIdentifier ide
                 RetainPtr nwConnection = weakNWConnection.get();
                 if (!nwConnection)
                     return;
-                RetainPtr path = adoptNS(nw_connection_copy_current_path(nwConnection.get()));
-                RetainPtr interface = adoptNS(nw_path_copy_interface(path.get()));
+                SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr path = adoptNS(nw_connection_copy_current_path(nwConnection.get()));
+                SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr interface = adoptNS(nw_path_copy_interface(path.get()));
                 if (auto name = String::fromUTF8(nw_interface_get_name(interface.get())); !name.isNull())
                     connection->send(Messages::LibWebRTCNetwork::SignalUsedInterface(identifier, WTF::move(name)), 0);
             });
@@ -202,8 +202,7 @@ Vector<uint8_t> NetworkRTCTCPSocketCocoa::createMessageBuffer(std::span<const ui
         if (messageLengths->messageLengthWithPadding < data.size())
             return { };
 
-        Vector<uint8_t> buffer;
-        buffer.reserveInitialCapacity(messageLengths->messageLengthWithPadding);
+        Vector<uint8_t> buffer(ReserveCapacityTag { }, messageLengths->messageLengthWithPadding);
         buffer.append(data);
         for (size_t cptr = 0 ; cptr < messageLengths->messageLengthWithPadding - data.size(); ++cptr)
             buffer.append(0);
@@ -211,8 +210,7 @@ Vector<uint8_t> NetworkRTCTCPSocketCocoa::createMessageBuffer(std::span<const ui
     }
 
     // Prepend length.
-    Vector<uint8_t> buffer;
-    buffer.reserveInitialCapacity(data.size() + 2);
+    Vector<uint8_t> buffer(ReserveCapacityTag { }, data.size() + 2);
     buffer.appendList({ (data.size() >> 8) & 0xFF, data.size() & 0xFF });
     buffer.append(data);
     return buffer;
@@ -235,7 +233,7 @@ auto NetworkRTCTCPSocketCocoa::getInterfaceName(NetworkRTCProvider& rtcProvider,
 
     bool isHTTPS = url.protocolIs("https"_s);
     auto port = url.port().value_or(isHTTPS ? 443 : 80);
-    auto nwConnection = createNWConnection(rtcProvider, url.host().toString().utf8(), String::number(port).utf8(), isHTTPS, attributedBundleIdentifier, flags, domain);
+    auto nwConnection = createNWConnection(rtcProvider, makeUTF8CString(url.host().toString()), makeUTF8CString(String::number(port)), isHTTPS, attributedBundleIdentifier, flags, domain);
 
     NamePromise::AutoRejectProducer promiseProducer;
     Ref promise = promiseProducer.promise();
@@ -246,8 +244,8 @@ auto NetworkRTCTCPSocketCocoa::getInterfaceName(NetworkRTCProvider& rtcProvider,
             if (promiseProducer.isSettled())
                 return;
 
-            auto path = adoptNS(nw_connection_copy_current_path(nwConnection.get()));
-            auto interface = adoptNS(nw_path_copy_interface(path.get()));
+            SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr path = adoptNS(nw_connection_copy_current_path(nwConnection.get()));
+            SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr interface = adoptNS(nw_path_copy_interface(path.get()));
 
             auto* name = nw_interface_get_name(interface.get());
             promiseProducer.resolve(name ? String::fromUTF8(name) : String { });

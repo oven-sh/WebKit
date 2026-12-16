@@ -57,12 +57,12 @@
 #include "LocalFrameLoaderClient.h"
 #include "LocalFrameView.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaQueryEvaluator.h"
 #include "MediaQueryParser.h"
 #include "MouseEvent.h"
 #include "NodeName.h"
 #include "Page.h"
-#include "ParsedContentType.h"
 #include "RequestPriority.h"
 #include "SecurityOrigin.h"
 #include "Settings.h"
@@ -70,7 +70,6 @@
 #include "StyleResolveForDocument.h"
 #include "StyleScope.h"
 #include "StyleSheetContents.h"
-#include "SubresourceIntegrity.h"
 #include "TreeScopeInlines.h"
 #include <wtf/Ref.h>
 #include <wtf/Scope.h>
@@ -316,6 +315,7 @@ void HTMLLinkElement::process()
         attributeWithoutSynchronization(imagesrcsetAttr),
         attributeWithoutSynchronization(imagesizesAttr),
         nonce(),
+        attributeWithoutSynchronization(integrityAttr),
         referrerPolicy(),
         fetchPriority(),
     };
@@ -326,8 +326,8 @@ void HTMLLinkElement::process()
     if (m_relAttribute.isStyleSheet) {
         if (m_type.isNull())
             treatAsStyleSheet = true;
-        else if (auto parsedContentType = ParsedContentType::create(m_type))
-            treatAsStyleSheet = equalLettersIgnoringASCIICase(parsedContentType->mimeType(), "text/css"_s);
+        else if (auto mimeType = MIMEType::parse(m_type))
+            treatAsStyleSheet = mimeType->essence() == "text/css"_s;
     }
     if (!treatAsStyleSheet)
         treatAsStyleSheet = document->settings().treatsAnyTextCSSLinkAsStylesheet() && m_type.containsIgnoringASCIICase("text/css"_s);
@@ -369,19 +369,17 @@ void HTMLLinkElement::process()
         if (!isActive)
             priority = DefaultResourceLoadPriority::inactiveStyleSheet;
 
-        m_integrityMetadataForPendingSheetRequest = attributeWithoutSynchronization(HTMLNames::integrityAttr);
-
         ResourceLoaderOptions options = CachedResourceLoader::defaultCachedResourceOptions();
         options.nonce = nonce();
         options.sameOriginDataURLFlag = SameOriginDataURLFlag::Set;
         if (protect(document->contentSecurityPolicy())->allowStyleWithNonce(options.nonce))
             options.contentSecurityPolicyImposition = ContentSecurityPolicyImposition::SkipPolicyCheck;
-        options.integrity = m_integrityMetadataForPendingSheetRequest;
+        options.integrity = attributeWithoutSynchronization(HTMLNames::integrityAttr);
         options.referrerPolicy = params.referrerPolicy;
-        options.fetchPriority = fetchPriority();
+        options.priority = fetchPriority();
 
         auto request = createPotentialAccessControlRequest(URL { m_url }, WTF::move(options), document, crossOrigin());
-        request.setPriority(WTF::move(priority));
+        request.setInternalPriority(WTF::move(priority));
         request.setCharset(WTF::move(charset));
         request.setInitiator(*this);
 
@@ -598,18 +596,7 @@ void HTMLLinkElement::setCSSStyleSheet(const String& href, const URL& baseURL, A
     // Completing the sheet load may cause scripts to execute.
     Ref<HTMLLinkElement> protectedThis(*this);
 
-    if (!cachedStyleSheet.errorOccurred() && !matchIntegrityMetadata(cachedStyleSheet, m_integrityMetadataForPendingSheetRequest)) {
-        document->addConsoleMessage(MessageSource::Security, MessageLevel::Error, makeString("Cannot load stylesheet "_s, integrityMismatchDescription(cachedStyleSheet, m_integrityMetadataForPendingSheetRequest)));
-
-        m_loading = false;
-        sheetLoaded();
-        notifyLoadedSheetAndAllCriticalSubresources(true);
-        return;
-    }
-
-    CSSParserContext parserContext(document.get(), baseURL, charset);
-    if (!cachedStyleSheet.isCORSSameOrigin())
-        parserContext.loadedFromOpaqueSource = LoadedFromOpaqueSource::Yes;
+    CSSParserContext parserContext(document.get(), baseURL, charset, IsExternalStyleSheet::Yes, cachedStyleSheet.referrerPolicy(), cachedStyleSheet.isCORSSameOrigin() ? LoadedFromOpaqueSource::No : LoadedFromOpaqueSource::Yes);
     auto cachePolicy = frame->loader().subresourceCachePolicy(baseURL);
 
     if (auto restoredSheet = const_cast<CachedCSSStyleSheet&>(cachedStyleSheet).restoreParsedStyleSheet(parserContext, cachePolicy, frame->loader())) {
@@ -772,7 +759,7 @@ std::optional<LinkIconType> HTMLLinkElement::iconType() const
     return m_relAttribute.iconType;
 }
 
-static bool LEGACY_NODELETE mayFetchResource(LinkRelAttribute relAttribute)
+NODELETE static bool mayFetchResource(LinkRelAttribute relAttribute)
 {
     // https://html.spec.whatwg.org/multipage/links.html#linkTypes
     return relAttribute.isStyleSheet

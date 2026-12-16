@@ -28,9 +28,7 @@
 #include <stddef.h>
 #include <wtf/Platform.h>
 
-namespace JSC {
-
-namespace Wasm {
+namespace JSC::Wasm {
 #if ENABLE(WEBASSEMBLY)
 void activateSignalingMemory();
 void prepareSignalingMemory();
@@ -39,6 +37,6 @@ inline void activateSignalingMemory() { }
 inline void prepareSignalingMemory() { }
 #endif // ENABLE(WEBASSEMBLY)
 
-ptrdiff_t LEGACY_NODELETE maxAcceptableOffsetForNullReference();
+NODELETE ptrdiff_t maxAcceptableOffsetForNullReference();
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm

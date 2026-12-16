@@ -33,11 +33,13 @@
 #include "NaturalDimensions.h"
 #include "NodeInlines.h"
 #include "PaintInfo.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
 #include "RenderObjectNode.h"
 #include "RenderTheme.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleDifference.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -46,7 +48,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderModel);
 
-RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style)
+RenderModel::RenderModel(HTMLModelElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced { Type::Model, element, WTF::move(style) }
 {
     ASSERT(isRenderModel());
@@ -55,7 +57,7 @@ RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style
 // Do not add any code to the destructor, instead, add it to willBeDestroyed().
 RenderModel::~RenderModel() = default;
 
-HTMLModelElement& LEGACY_NODELETE RenderModel::modelElement() const
+NODELETE HTMLModelElement& RenderModel::modelElement() const
 {
     return downcast<HTMLModelElement>(nodeForNonAnonymous());
 }

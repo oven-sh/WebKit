@@ -27,6 +27,7 @@
 #include "PureNaN.h"
 #include <atomic>
 #include <cmath>
+#include <wtf/FastMalloc.h>
 #include <wtf/Forward.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/HashTraits.h>
@@ -37,8 +38,20 @@
 
 namespace JSC {
 class JSCell;
+class JSValue;
+enum class Unknown;
+template<typename T, typename Traits> class WriteBarrier;
 }
 WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE(JSC::JSCell);
+
+namespace WTF {
+template<> struct AllocatorOfElements<JSC::JSValue> {
+    using Type = ValuesMalloc;
+};
+template<> struct AllocatorOfElements<JSC::WriteBarrier<JSC::Unknown, RawValueTraits<JSC::Unknown>>> {
+    using Type = ValuesMalloc;
+};
+}
 
 namespace JSC {
 
@@ -210,9 +223,9 @@ public:
     inline const ClassInfo* classInfoOrNull() const; // Defined in JSCJSValueStructure.h
 
     // Non-inline versions of above for use in header ASSERT macros:
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isGetterSetterSlow() const;
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isCustomGetterSetterSlow() const;
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isStringSlow() const;
+    NODELETE JS_EXPORT_PRIVATE bool isGetterSetterSlow() const;
+    NODELETE JS_EXPORT_PRIVATE bool isCustomGetterSetterSlow() const;
+    NODELETE JS_EXPORT_PRIVATE bool isStringSlow() const;
 
     // Extracting the value.
     inline bool getString(JSGlobalObject*, WTF::String&) const; // Defined in JSCJSValueCell.h
@@ -236,7 +249,7 @@ public:
     inline JSBigInt* asHeapBigInt() const; // Defined in JSCJSValueBigInt.h
 
     // toNumber conversion if it can be done without side effects.
-    std::optional<double> LEGACY_NODELETE toNumberFromPrimitive() const;
+    NODELETE std::optional<double> toNumberFromPrimitive() const;
 
     inline JSString* toString(JSGlobalObject*) const; // On exception, this returns the empty string. Defined in JSCJSValuePropertyInlines.h
     inline JSString* toStringOrNull(JSGlobalObject*) const; // On exception, this returns null, to make exception checks faster. Defined in JSCJSValuePropertyInlines.h

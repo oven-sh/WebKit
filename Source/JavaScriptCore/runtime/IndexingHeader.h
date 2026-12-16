@@ -26,6 +26,7 @@
 #pragma once
 
 #include "PropertyStorage.h"
+#include <wtf/Atomics.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -56,6 +57,7 @@ public:
     }
     
     uint32_t vectorLength() const { return u.lengths.vectorLength; }
+    Dependency fencedVectorLength(uint32_t& length) const { return Dependency::loadAndFence(&u.lengths.vectorLength, length); }
     
     void setVectorLength(uint32_t length)
     {
@@ -64,6 +66,7 @@ public:
     }
     
     uint32_t publicLength() const { return u.lengths.publicLength; }
+    Dependency fencedPublicLength(uint32_t& length) const { return Dependency::loadAndFence(&u.lengths.publicLength, length); }
     void setPublicLength(uint32_t auxWord) { u.lengths.publicLength = auxWord; }
     
     ArrayBuffer* arrayBuffer() { return u.typedArray.buffer; }

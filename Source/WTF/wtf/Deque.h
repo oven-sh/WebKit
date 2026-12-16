@@ -66,6 +66,7 @@ public:
 
     size_t size() const { return (m_end - m_start) & m_capacityMask; }
     bool isEmpty() const { return m_start == m_end; }
+    bool canAppendWithoutExpanding() const { return ((m_end + 1) & m_capacityMask) != m_start; }
 
     iterator begin() LIFETIME_BOUND { return iterator(this, m_start); }
     iterator end() LIFETIME_BOUND { return iterator(this, m_end); }
@@ -88,6 +89,8 @@ public:
 
     void append(T&& value) { append<T>(std::forward<T>(value)); }
     template<typename U> void append(U&&);
+    void uncheckedAppend(T&& value) { uncheckedAppend<T>(std::forward<T>(value)); }
+    template<typename U> void uncheckedAppend(U&&);
     template<typename... Args> void constructAndAppend(Args&&...);
     template<typename U> void prepend(U&&);
     void removeFirst();
@@ -118,7 +121,7 @@ public:
 
     template<std::predicate<T&> Predicate> iterator findIf(NOESCAPE const Predicate&) LIFETIME_BOUND;
     template<std::predicate<const T&> Predicate> const_iterator findIf(NOESCAPE const Predicate&) const LIFETIME_BOUND;
-    template<std::predicate<const T&> Predicate> bool containsIf(NOESCAPE const Predicate& predicate) const LIFETIME_BOUND
+    template<std::predicate<const T&> Predicate> bool containsIf(NOESCAPE const Predicate& predicate) const
     {
         return findIf(predicate) != end();
     }
@@ -154,7 +157,7 @@ private:
 };
 
 template<typename T, size_t inlineCapacity = 0>
-class DequeIteratorBase {
+class WTF_VIEW_TYPE DequeIteratorBase {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DequeIteratorBase);
 protected:
     DequeIteratorBase();
@@ -191,7 +194,7 @@ private:
 };
 
 template<typename T, size_t inlineCapacity = 0>
-class DequeIterator : public DequeIteratorBase<T, inlineCapacity> {
+class WTF_VIEW_TYPE DequeIterator : public DequeIteratorBase<T, inlineCapacity> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DequeIterator);
 private:
     typedef DequeIteratorBase<T, inlineCapacity> Base;
@@ -229,7 +232,7 @@ public:
 };
 
 template<typename T, size_t inlineCapacity = 0>
-class DequeConstIterator : public DequeIteratorBase<T, inlineCapacity> {
+class WTF_VIEW_TYPE DequeConstIterator : public DequeIteratorBase<T, inlineCapacity> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DequeConstIterator);
 private:
     typedef DequeIteratorBase<T, inlineCapacity> Base;
@@ -515,6 +518,16 @@ inline void Deque<T, inlineCapacity>::constructAndAppend(Args&&... args)
 }
 
 template<typename T, size_t inlineCapacity> template<typename U>
+inline void Deque<T, inlineCapacity>::uncheckedAppend(U&& value)
+{
+    checkValidity();
+    ASSERT(canAppendWithoutExpanding());
+    new (NotNull, std::addressof(m_buffer.capacitySpan()[m_end])) T(std::forward<U>(value));
+    m_end = (m_end + 1) & m_capacityMask;
+    checkValidity();
+}
+
+template<typename T, size_t inlineCapacity> template<typename U>
 inline void Deque<T, inlineCapacity>::prepend(U&& value)
 {
     checkValidity();
@@ -792,7 +805,7 @@ template<typename T, size_t inlineCapacity>
 inline T* DequeIteratorBase<T, inlineCapacity>::after() const
 {
     checkValidity();
-    ASSERT(m_index != m_deque->m_end);
+    ASSERT_WITH_SECURITY_IMPLICATION(m_index != m_deque->m_end);
     return std::addressof(m_deque->m_buffer.capacitySpan()[m_index]);
 }
 
@@ -800,7 +813,7 @@ template<typename T, size_t inlineCapacity>
 inline T* DequeIteratorBase<T, inlineCapacity>::before() const
 {
     checkValidity();
-    ASSERT(m_index != m_deque->m_start);
+    ASSERT_WITH_SECURITY_IMPLICATION(m_index != m_deque->m_start);
     return std::addressof(m_deque->m_buffer.capacitySpan()[(m_index - 1) & m_deque->m_capacityMask]);
 }
 

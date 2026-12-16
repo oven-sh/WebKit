@@ -118,12 +118,12 @@ namespace WebCore {
 
         WEBCORE_EXPORT static bool currentCapsLockState();
         WEBCORE_EXPORT static void getCurrentModifierState(bool& shiftKey, bool& ctrlKey, bool& altKey, bool& metaKey);
-        WEBCORE_EXPORT static void LEGACY_NODELETE setCurrentModifierState(OptionSet<Modifier>);
+        NODELETE WEBCORE_EXPORT static void setCurrentModifierState(OptionSet<Modifier>);
         WEBCORE_EXPORT static OptionSet<Modifier> currentStateOfModifierKeys();
 
 #if PLATFORM(COCOA)
 #if !PLATFORM(IOS_FAMILY)
-        NSEvent* macEvent() const { return m_macEvent.get(); }
+        NSEvent* macEvent() const LIFETIME_BOUND { return m_macEvent.get(); }
 #else
         ::WebEvent *event() const { return m_Event.get(); }
 #endif

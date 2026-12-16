@@ -65,6 +65,9 @@ struct PrintInfo {
 #if PLATFORM(IOS_FAMILY)
         , bool snapshotFirstPage
 #endif
+#if PLATFORM(COCOA)
+        , float minimumTopMargin, float minimumBottomMargin
+#endif
 #if PLATFORM(GTK)
         , GRefPtr<GtkPrintSettings>&&, GRefPtr<GtkPageSetup>&&, PrintMode
 #endif
@@ -79,6 +82,11 @@ struct PrintInfo {
 #if PLATFORM(IOS_FAMILY)
     bool snapshotFirstPage { false };
 #endif
+#if PLATFORM(COCOA)
+    // Room for the app's header and footer, which explicit @page margins don't cover. 0 if there is none.
+    float minimumTopMargin { 0 };
+    float minimumBottomMargin { 0 };
+#endif
 
 #if PLATFORM(GTK)
     GRefPtr<GtkPrintSettings> printSettings;
@@ -86,5 +94,12 @@ struct PrintInfo {
     PrintMode printMode { PrintMode::Async };
 #endif
 };
+
+#if PLATFORM(IOS_FAMILY)
+struct PrintPageInfo {
+    size_t count { 0 };
+    WebCore::FloatBoxExtent margin;
+};
+#endif
 
 } // namespace WebKit

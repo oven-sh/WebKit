@@ -45,7 +45,7 @@ Ref<CStringBuffer> CStringBuffer::createUninitialized(size_t length)
 {
     // The +1 is for the terminating null character.
     size_t size = Checked<size_t>(sizeof(CStringBuffer)) + length + 1U;
-    auto* stringBuffer = CStringBufferMalloc::malloc(size);
+    auto* stringBuffer = MallocForElements<char, CStringBufferMalloc>::malloc(size);
 
     Ref buffer = adoptRef(*new (NotNull, stringBuffer) CStringBuffer(length));
     buffer->mutableSpanIncludingNullTerminator()[length] = '\0';
@@ -117,11 +117,6 @@ void CStringBase::copyBufferIfNeeded()
     size_t length = buffer->length();
     m_buffer = CStringBuffer::createUninitialized(length);
     memcpySpan(m_buffer->mutableSpanIncludingNullTerminator(), buffer->spanIncludingNullTerminator());
-}
-
-bool CStringBase::isSafeToSendToAnotherThread() const
-{
-    return !m_buffer || m_buffer->hasOneRef();
 }
 
 void CStringBase::grow(size_t newLength)

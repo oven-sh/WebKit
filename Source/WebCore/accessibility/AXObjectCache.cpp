@@ -60,7 +60,7 @@
 #include "AccessibilityTableColumn.h"
 #include "AccessibilityTableHeaderContainer.h"
 #include "AriaNotifyOptions.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "CaretRectComputation.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
@@ -103,6 +103,7 @@
 #include "HTMLProgressElement.h"
 #include "HTMLSelectElement.h"
 #include "HTMLSummaryElement.h"
+#include "HTMLTableCaptionElement.h"
 #include "HTMLTableElement.h"
 #include "HTMLTablePartElement.h"
 #include "HTMLTableRowElement.h"
@@ -113,6 +114,7 @@
 #include "InlineIteratorLogicalOrderTraversal.h"
 #include "InlineRunAndOffset.h"
 #include "KeyboardEvent.h"
+#include "LayoutIntegrationLineLayout.h"
 #include "LocalFrame.h"
 #include "Logging.h"
 #include "MathMLElement.h"
@@ -131,7 +133,7 @@
 #include "RenderLayer.h"
 #include "RenderLineBreak.h"
 #include "RenderListBox.h"
-#include "RenderListOutsideMarker.h"
+#include "RenderListItem.h"
 #include "RenderMathMLOperator.h"
 #include "RenderMeter.h"
 #include "RenderObjectInlines.h"
@@ -190,22 +192,82 @@ static bool isSecureFieldOrContainedBySecureField(AccessibilityObject& object)
 
 #endif // PLATFORM(COCOA)
 
-static bool LEGACY_NODELETE rendererNeedsDeferredUpdate(const RenderObject& renderer)
+NODELETE static bool rendererNeedsDeferredUpdate(const RenderObject& renderer)
 {
     AX_ASSERT(!renderer.beingDestroyed());
     auto& document = renderer.document();
     return renderer.needsLayout() || document.needsStyleRecalc() || document.inRenderTreeUpdate() || (document.view() && document.view()->layoutContext().isInRenderTreeLayout());
 }
 
-static bool LEGACY_NODELETE nodeRendererIsValid(Node& node)
+NODELETE static bool nodeRendererIsValid(Node& node)
 {
     auto* renderer = node.renderer();
     return renderer && !renderer->beingDestroyed();
 }
 
-static bool LEGACY_NODELETE nodeAndRendererAreValid(Node* node)
+NODELETE static bool nodeAndRendererAreValid(Node* node)
 {
     return node ? nodeRendererIsValid(*node) : false;
+}
+
+static bool isClosedBaseSelectPicker(SelectPopoverElement& picker)
+{
+    RefPtr select = picker.selectElement();
+    return select && select->usesBaseAppearancePicker() && !picker.isPopoverShowing();
+}
+
+// Rules out most nodes without walking their ancestors. A picker is in the user agent shadow tree of its select, and
+// IsInSelectOrDataListSubtree doesn't cross shadow boundaries, so also check shadow hosts, like the select itself.
+static bool mightBeInSelectPicker(Node& node)
+{
+    RefPtr<Element> element = dynamicDowncast<Element>(node);
+    if (!element)
+        element = node.parentElement();
+    if (!element) {
+        if (RefPtr shadowRoot = node.containingShadowRoot())
+            element = shadowRoot->host();
+    }
+    while (element) {
+        if (element->isInSelectOrDataListSubtree())
+            return true;
+        RefPtr shadowRoot = element->containingShadowRoot();
+        element = shadowRoot ? shadowRoot->host() : nullptr;
+    }
+    return false;
+}
+
+// Like the menu of a native pop-up button, the picker of a base-appearance select, and everything in it, only has
+// accessibility objects while it's open. Otherwise, an assistive technology could be left on a hidden option once
+// the picker closes. VoiceOver, for instance, doesn't move when focus moves to an ancestor of an object that's still valid.
+static bool isInClosedBaseSelectPicker(Node& node)
+{
+    if (!mightBeInSelectPicker(node))
+        return false;
+
+    for (RefPtr<Node> ancestor = &node; ancestor; ancestor = ancestor->parentElementInComposedTree()) {
+        if (RefPtr picker = dynamicDowncast<SelectPopoverElement>(*ancestor))
+            return isClosedBaseSelectPicker(*picker);
+        // Content of a select that isn't in its picker, like its button.
+        if (is<HTMLSelectElement>(*ancestor))
+            return false;
+    }
+    return false;
+}
+
+static bool isInClosedBaseSelectPicker(RenderObject& renderer)
+{
+    // Anonymous renderers take the node of their nearest ancestor that has one.
+    CheckedPtr<RenderObject> rendererWithNode = &renderer;
+    while (rendererWithNode && !rendererWithNode->node())
+        rendererWithNode = rendererWithNode->parent();
+    if (!rendererWithNode || !mightBeInSelectPicker(*protect(rendererWithNode->node())))
+        return false;
+
+    for (CheckedPtr<RenderObject> current = &renderer; current; current = current->parent()) {
+        if (RefPtr picker = dynamicDowncast<SelectPopoverElement>(current->node()))
+            return isClosedBaseSelectPicker(*picker);
+    }
+    return false;
 }
 
 AccessibilityReplacedText::AccessibilityReplacedText(const VisibleSelection& selection)
@@ -228,7 +290,7 @@ void AccessibilityReplacedText::postTextStateChangeNotification(AXObjectCache* c
         return;
 
     VisiblePosition position = selection.start();
-    auto node = highestEditableRoot(position.deepEquivalent(), HasEditableAXRole);
+    auto node = highestEditableRoot(position.deepEquivalent(), EditableType::AXRole);
     if (m_replacedText.length())
         cache->postTextReplacementNotification(node.get(), AXTextEditType::Delete, m_replacedText, type, text, position);
     else
@@ -246,7 +308,7 @@ std::atomic<bool> AXObjectCache::gAccessibilityDOMIdentifiersEnabled = false;
 std::atomic<bool> AXObjectCache::gShouldRepostNotificationsForTests = false;
 #endif
 
-static AXObjectCache::SyncModeToOtherProcessesCallback& LEGACY_NODELETE syncModeToOtherProcessesCallback()
+NODELETE static AXObjectCache::SyncModeToOtherProcessesCallback& syncModeToOtherProcessesCallback()
 {
     static NeverDestroyed<AXObjectCache::SyncModeToOtherProcessesCallback> callback;
     return callback.get();
@@ -665,7 +727,7 @@ bool AXObjectCache::modalElementHasAccessibleContent(Element& element)
 
 void AXObjectCache::updateCurrentModalNode()
 {
-    auto recomputeModalElement = [&] () -> Element* {
+    auto recomputeModalElement = [&] -> RefPtr<Element> {
         // There might be multiple modal dialog nodes.
         // We use this function to pick the one we want.
         if (m_modalElements.isEmpty())
@@ -678,7 +740,7 @@ void AXObjectCache::updateCurrentModalNode()
         // Pick the document active modal <dialog> element if it exists.
         if (RefPtr activeModalDialog = document->activeModalDialog()) {
             AX_ASSERT(m_modalElements.contains(activeModalDialog.get()));
-            return activeModalDialog.unsafeGet();
+            return activeModalDialog;
         }
 
         SetForScope retrievingCurrentModalNode(m_isRetrievingCurrentModalNode, true);
@@ -717,7 +779,7 @@ void AXObjectCache::updateCurrentModalNode()
         RefPtr object = getOrCreate(modalElementToReturn.get());
         if (!object || object->isAXHidden())
             return nullptr;
-        return modalElementToReturn.unsafeGet();
+        return modalElementToReturn;
     };
 
     RefPtr previousModal = m_currentModalElement.get();
@@ -811,7 +873,7 @@ AccessibilityObject* AXObjectCache::focusedImageMapUIElement(HTMLAreaElement& ar
     return nullptr;
 }
 
-AccessibilityObject* AXObjectCache::focusedObjectForPage(const Page* page)
+RefPtr<AccessibilityObject> AXObjectCache::focusedObjectForPage(const Page* page)
 {
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
     return focusedObjectForLocalFrame();
@@ -837,7 +899,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForPage(const Page* page)
         // so ATs can follow it to the remote process to get the actual focused element.
         if (RefPtr remoteFrameView = remoteFrame->view()) {
             if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(getOrCreate(remoteFrameView.get())))
-                return scrollView->remoteFrame().unsafeGet();
+                return scrollView->remoteFrame();
         }
     }
 
@@ -846,7 +908,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForPage(const Page* page)
     return focusedObjectForNode(document.get());
 }
 
-AccessibilityObject* AXObjectCache::focusedObjectForLocalFrame()
+RefPtr<AccessibilityObject> AXObjectCache::focusedObjectForLocalFrame()
 {
     AX_ASSERT(isMainThread());
 
@@ -878,7 +940,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForLocalFrame()
         // so ATs can follow it to the remote process to get the actual focused element.
         if (RefPtr remoteFrameView = remoteFrame->view()) {
             if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(getOrCreate(remoteFrameView.get())))
-                return scrollView->remoteFrame().unsafeGet();
+                return scrollView->remoteFrame();
         }
     }
 
@@ -889,7 +951,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForLocalFrame()
 }
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-AccessibilityObject* AXObjectCache::localFrameLeadingToFocusedFrame()
+RefPtr<AccessibilityObject> AXObjectCache::localFrameLeadingToFocusedFrame()
 {
     AX_ASSERT(isMainThread());
 
@@ -933,7 +995,7 @@ void AXObjectCache::updateAncestorFramesFocusedObject()
 }
 #endif // ENABLE(ACCESSIBILITY_ISOLATED_TREE) && ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 
-AccessibilityObject* AXObjectCache::focusedObjectForNode(Node* focusedNode)
+RefPtr<AccessibilityObject> AXObjectCache::focusedObjectForNode(Node* focusedNode)
 {
     if (auto* area = dynamicDowncast<HTMLAreaElement>(focusedNode))
         return focusedImageMapUIElement(*area);
@@ -944,12 +1006,12 @@ AccessibilityObject* AXObjectCache::focusedObjectForNode(Node* focusedNode)
 
     if (focus->shouldFocusActiveDescendant()) {
         if (RefPtr descendant = focus->activeDescendant())
-            return dynamicDowncast<AccessibilityObject>(descendant.unsafeGet());
+            return dynamicDowncast<AccessibilityObject>(WTF::move(descendant));
     }
 
     if (focus->isIgnored())
         return focus->parentObjectUnignored();
-    return focus.unsafeGet();
+    return focus;
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1226,7 +1288,7 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Widget& widget)
         return nullptr;
 
     cacheAndInitializeWrapper(*newObject, &widget);
-    return newObject.unsafeGet();
+    return m_objects.get(newObject->objectID());
 }
 
 AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation isPartOfRelation)
@@ -1253,6 +1315,9 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
     if (!composedParent)
         return nullptr;
 
+    if (isInClosedBaseSelectPicker(node))
+        return nullptr;
+
     Ref protectedNode { node };
 
     RefPtr optionElement = dynamicDowncast<HTMLOptionElement>(node);
@@ -1271,7 +1336,7 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
         } else
             object = AccessibilityListBoxOption::create(AXID::generate(), downcast<HTMLElement>(node), *this);
         cacheAndInitializeWrapper(*object, &node);
-        return object.unsafeGet();
+        return m_objects.get(object->objectID());
     }
 
     bool inCanvasSubtree = lineageOfType<HTMLCanvasElement>(*composedParent).first();
@@ -1299,8 +1364,8 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
     }
 
     // The object may have already been created during relations update.
-    if (RefPtr object = get(node))
-        return object.unsafeGet();
+    if (auto* object = get(node))
+        return object;
 
     // Fallback content is only focusable as long as the canvas is displayed and visible.
     // Update the style before Element::isFocusable() gets called.
@@ -1318,7 +1383,7 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
     // it will disappear when this function is finished, leading to a use-after-free.
     if (newObject->isDetached())
         return nullptr;
-    return newObject.unsafeGet();
+    return m_objects.get(newObject->objectID());
 }
 
 AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
@@ -1326,11 +1391,15 @@ AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
     if (renderer.isYouTubeReplacement()) [[unlikely]]
         return getOrCreate(protect(renderer.node()));
 
-    if (RefPtr object = get(renderer))
-        return object.unsafeGet();
+    if (auto* object = get(renderer))
+        return object;
 
     // Don't create an object for this renderer if it's being destroyed.
     if (renderer.beingDestroyed())
+        return nullptr;
+
+    // The renderers of a closed picker remain until the next style update.
+    if (isInClosedBaseSelectPicker(renderer))
         return nullptr;
 
     // We should never create objects that have dirty layout. Doing so can cause
@@ -1351,7 +1420,7 @@ AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
     if (object->isDetached())
         return nullptr;
 
-    return object.unsafePtr();
+    return m_objects.get(object->objectID());
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1478,10 +1547,8 @@ void AXObjectCache::setFrameGeometry(LocalFrame& frame, const AXFrameGeometry& g
 
     // Reset to zero to avoid leaving a stale value in the case of a null frame.view().
     m_frameViewOriginScrollPosition = { };
-    if (CheckedPtr view = frame.view()) {
-        // FIXME: Remove suppression once rdar://189998444 is fixed.
-        SUPPRESS_MEMORY_UNSAFE_CAST m_frameViewOriginScrollPosition = IntPoint(view->documentScrollPositionRelativeToViewOrigin());
-    }
+    if (CheckedPtr view = frame.view())
+        m_frameViewOriginScrollPosition = IntPoint(view->documentScrollPositionRelativeToViewOrigin());
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     if (RefPtr tree = AXIsolatedTree::treeForFrameID(m_frameID))
@@ -1536,7 +1603,7 @@ AccessibilityObject* AXObjectCache::create(AccessibilityRole role)
     // root's wrapper on the AXLocalFrame via setWrapperFrom(); attaching one here would
     // immediately be discarded.
     cacheAndInitializeWrapper(*object, /* DOMObjectVariant */ nullptr, role == AccessibilityRole::LocalFrame ? ShouldAttachWrapper::No : ShouldAttachWrapper::Yes);
-    return object.unsafeGet();
+    return m_objects.get(object->objectID());
 }
 
 Ref<AccessibilitySpinButton> AXObjectCache::createSpinButton(SpinButtonElement& spinButtonElement)
@@ -1892,7 +1959,7 @@ void AXObjectCache::handleChildrenChanged(AccessibilityObject& object)
         return;
     } else if (RefPtr nodeObject = dynamicDowncast<AccessibilityNodeObject>(object); nodeObject && nodeObject->isTable())
         deferRecomputeTableCellSlots(*nodeObject);
-    else if (auto* parentTable = dynamicDowncast<AccessibilityNodeObject>(object.parentTableIfExposedTableRow()))
+    else if (RefPtr parentTable = dynamicDowncast<AccessibilityNodeObject>(object.parentTableIfExposedTableRow()))
         deferRecomputeTableCellSlots(*parentTable);
     else if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(object)) {
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
@@ -1928,8 +1995,15 @@ void AXObjectCache::handleChildrenChanged(AccessibilityObject& object)
     // The select popover is only exposed as a base appearance picker, which depends on the box type.
     if (RefPtr select = dynamicDowncast<HTMLSelectElement>(object.node())) {
         if (RefPtr popover = select->pickerPopoverElement()) {
-            if (RefPtr axPopover = get(*popover))
-                axPopover->recomputeIsIgnored();
+            if (RefPtr axPopover = get(*popover)) {
+                // A box type change can make a closed popover the picker, which only has objects while it's open.
+                // Its object can only exist from before that change, so this doesn't walk the picker each time
+                // the children of a select with a closed picker change.
+                if (isClosedBaseSelectPicker(*popover))
+                    removeSelectPickerObjects(*popover);
+                else
+                    axPopover->recomputeIsIgnored();
+            }
         }
     }
 
@@ -2000,6 +2074,19 @@ void AXObjectCache::handleRecomputeCellSlots(AccessibilityNodeObject& axTable)
 #endif
 }
 
+void AXObjectCache::remoteFrameDidChangeProcess(RemoteFrame& frame)
+{
+    // The remote frame child is still bound to the process the frame left, so bind it to the new one.
+    RefPtr view = frame.view();
+    if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(view ? get(*view) : nullptr))
+        scrollView->rebindRemoteFrame();
+}
+
+void AXObjectCache::repostFocusedUIElementChanged()
+{
+    platformHandleFocusedUIElementChanged(nullptr, focusedObjectForLocalFrame().get());
+}
+
 void AXObjectCache::onRemoteFrameInitialized(AXRemoteFrame& remoteFrame)
 {
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -2048,7 +2135,7 @@ void AXObjectCache::setDirtyStitchGroups(const RenderBlock& renderBlock)
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 void AXObjectCache::onTextRunsChanged(const RenderObject& renderer)
 {
-    if (renderer.isInlineBox() || is<RenderListOutsideMarker>(renderer)) {
+    if (renderer.isInlineBox() || renderer.isOutsideListMarker()) {
         // Fast-path exit for common renderers that will never produce text runs.
         return;
     }
@@ -2118,11 +2205,15 @@ void AXObjectCache::initializeLiveRegionManager()
     // ignored many times over, so cache the answers.
     AXAttributeCacheScope enableCache(this);
 
-    RefPtr current = rootWebArea();
-    while ((current = current ? downcast<AccessibilityObject>(current->nextInPreOrder()) : nullptr)) {
-        if (current->supportsLiveRegion())
-            m_liveRegionManager->registerLiveRegion(*current);
-    }
+    RefPtr webArea = rootWebArea();
+    if (!webArea)
+        return;
+
+    webArea->traverseDescendantsIncludingIgnored([&](AXCoreObject& descendant) {
+        if (descendant.supportsLiveRegion())
+            m_liveRegionManager->registerLiveRegion(downcast<AccessibilityObject>(descendant));
+        return AXTraversalResult::Descend;
+    });
 }
 #endif
 
@@ -2152,8 +2243,8 @@ void AXObjectCache::deferAddUnconnectedNode(AccessibilityObject& axObject)
 AccessibilityObject* AXObjectCache::getIncludingAncestors(RenderObject& renderer) const
 {
     for (CheckedPtr current = &renderer; current; current = current->parent()) {
-        if (RefPtr object = get(*current))
-            return object.unsafeGet();
+        if (auto* object = get(*current))
+            return object;
     }
     return nullptr;
 }
@@ -2252,8 +2343,7 @@ void AXObjectCache::notificationPostTimerFired()
     m_pendingLayoutCompleteObjectIDs.clear();
 
     // Filter out the notifications that are not going to be posted to platform clients.
-    Vector<std::pair<Ref<AccessibilityObject>, AXNotificationWithData>> notificationsToPost;
-    notificationsToPost.reserveInitialCapacity(notifications.size());
+    Vector<std::pair<Ref<AccessibilityObject>, AXNotificationWithData>> notificationsToPost(ReserveCapacityTag { }, notifications.size());
     for (auto& note : notifications) {
         Ref noteObject = note.first;
         if (noteObject->isDetached() || !noteObject->axObjectCache())
@@ -2333,7 +2423,7 @@ void AXObjectCache::enqueueNotificationToPost(Ref<AccessibilityObject>&& object,
         m_notificationPostTimer.startOneShot(0_s);
 }
 
-static std::optional<Seconds>& LEGACY_NODELETE announcementTranslationTimeoutOverrideForTesting()
+NODELETE static std::optional<Seconds>& announcementTranslationTimeoutOverrideForTesting()
 {
     static NeverDestroyed<std::optional<Seconds>> override;
     return override;
@@ -2422,7 +2512,7 @@ void AXObjectCache::deferReRenderedContent(Node& node)
 
 bool AXObjectCache::isReRenderedContent(const AccessibilityObject& object) const
 {
-    if (m_deferredReRenderedContent.isEmptyIgnoringNullReferences())
+    if (m_deferredReRenderedContent.computeIsEmpty())
         return false;
 
     RefPtr document = m_document.get();
@@ -2692,9 +2782,9 @@ void AXObjectCache::onAnnouncedText(const String& text)
         m_formActivityMonitor->onAnnouncedText(text);
 }
 
-void AXObjectCache::postPossibleFormValidationErrorNotification(AccessibilityObject& object, Vector<String>&& unannouncedText, unsigned errorFieldCount, bool targetIsSubmitter)
+void AXObjectCache::postPossibleFormValidationErrorNotification(AccessibilityObject& object, Vector<String>&& unannouncedText, unsigned errorFieldCount, bool targetIsSubmitter, Element* container)
 {
-    enqueueNotificationToPost(Ref { object }, AXNotificationWithData(AXNotification::PossibleFormValidationError, PossibleFormValidationErrorData { WTF::move(unannouncedText), errorFieldCount, targetIsSubmitter }));
+    enqueueNotificationToPost(Ref { object }, AXNotificationWithData(AXNotification::PossibleFormValidationError, PossibleFormValidationErrorData { WTF::move(unannouncedText), errorFieldCount, targetIsSubmitter, container }));
 }
 #endif
 
@@ -2914,6 +3004,11 @@ void AXObjectCache::onInertOrVisibilityChange(RenderElement& renderer)
 
 void AXObjectCache::onPopoverToggle(const HTMLElement& popover)
 {
+    if (RefPtr picker = dynamicDowncast<SelectPopoverElement>(const_cast<HTMLElement&>(popover))) {
+        handleSelectPickerToggle(*picker);
+        return;
+    }
+
     RefPtr axPopover = get(const_cast<HTMLElement*>(&popover));
     if (!axPopover)
         return;
@@ -2966,7 +3061,7 @@ void AXObjectCache::handleFocusedUIElementChanged(Element* oldElement, Element* 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     // Use focusedObjectForLocalFrame() instead of focusedObjectForNode() to properly handle
     // the case where focus is in a site-isolated sub-frame (returns the AXRemoteFrame).
-    setIsolatedTreeFocusedObject(protect(focusedObjectForLocalFrame()));
+    setIsolatedTreeFocusedObject(focusedObjectForLocalFrame().get());
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     // Only the focused frame's own cache runs this handler, so also refresh the isolated-tree focus
     // of each ancestor local frame. This keeps an ancestor tree (e.g. the main frame's, which
@@ -3068,14 +3163,52 @@ void AXObjectCache::onScrollbarFrameRectChange(const Scrollbar& scrollbar)
 #endif
 }
 
+void AXObjectCache::removeSelectPickerObjects(SelectPopoverElement& picker)
+{
+    // Once the picker is closed, isInClosedBaseSelectPicker() keeps these objects from being created again.
+    Vector<Ref<Node>> nodesToRemove;
+    for (Ref node : composedTreeDescendants</* InlineContextCapacity */ 0>(picker)) {
+        if (get(node.get()))
+            nodesToRemove.append(WTF::move(node));
+    }
+    for (Ref node : nodesToRemove)
+        remove(node.get());
+    remove(picker);
+}
+
+void AXObjectCache::handleSelectPickerToggle(SelectPopoverElement& picker)
+{
+    if (!picker.isPopoverShowing())
+        removeSelectPickerObjects(picker);
+
+    RefPtr select = picker.selectElement();
+    RefPtr axSelect = get(select.get());
+    if (!axSelect)
+        return;
+
+    // The picker's object is created, or was removed, as a child of the select's.
+    childrenChanged(axSelect.get());
+
+    // Posting notifications requires the select's updated children, so defer this to a time we know it's safe.
+    m_deferredToggledSelectPickers.append(axSelect.releaseNonNull());
+    if (!m_performCacheUpdateTimer.isActive())
+        m_performCacheUpdateTimer.startOneShot(0_s);
+}
+
 void AXObjectCache::onSelectedOptionChanged(Element& element)
 {
     if (hasCellARIARole(element))
         postNotification(&element, AXNotification::SelectedCellsChanged);
     else if (RefPtr option = dynamicDowncast<HTMLOptionElement>(element)) {
         postNotification(&element, AXNotification::SelectedStateChanged);
-        if (RefPtr select = option->ownerSelectElement(); select && !select->isDropdownBox())
-            deferSelectedChildrenChanged(*select);
+        if (RefPtr select = option->ownerSelectElement()) {
+            if (!select->isDropdownBox())
+                deferSelectedChildrenChanged(*select);
+            else if (select->multiple()) {
+                // Its value lists the selected options, which can change without their count changing.
+                deferMenuListValueChange(select.get());
+            }
+        }
     } else if (RefPtr axObject = getOrCreate(element)) {
         if (RefPtr ancestor = Accessibility::findAncestor<AccessibilityObject>(*axObject, false, [] (const auto& object) {
             return object.canHaveSelectedChildren();
@@ -3103,6 +3236,15 @@ void AXObjectCache::onSelectedOptionChanged(HTMLSelectElement& select, int optio
     // Make sure the string value is updated in the same cycle as the expanded-state change.
     updateIsolatedTree(protect(get(select)), AXProperty::StringValue);
 #endif
+}
+
+void AXObjectCache::onSelectPickerStyleChange(HTMLSelectElement& select)
+{
+    if (RefPtr object = get(select)) {
+        m_deferredRendererChangedList.add(*object);
+        if (!m_performCacheUpdateTimer.isActive())
+            m_performCacheUpdateTimer.startOneShot(0_s);
+    }
 }
 
 void AXObjectCache::onSlottedContentChange(const HTMLSlotElement& slot)
@@ -3180,7 +3322,7 @@ void AXObjectCache::handleRemoteFrameGainedFocus(RemoteFrame& remoteFrame, Eleme
     recomputeIsIgnored(oldFocusedElement);
 }
 
-static bool LEGACY_NODELETE isContentVisibilityHidden(const Style::ComputedStyle& style)
+NODELETE static bool isContentVisibilityHidden(const Style::ComputedStyle& style)
 {
     return style.usedContentVisibility() == ContentVisibility::Hidden;
 }
@@ -3596,10 +3738,10 @@ public:
     void add(Node&);
     void addSubtree(Node&, unsigned& nodesLeftToVisit);
 
-    unsigned LEGACY_NODELETE textFieldCount() const { return m_textFieldCount; }
-    bool LEGACY_NODELETE hasButton() const { return m_hasButton; }
+    NODELETE unsigned textFieldCount() const { return m_textFieldCount; }
+    NODELETE bool hasButton() const { return m_hasButton; }
     // Enough that every ancestor qualifies whatever else it holds, so counting can stop.
-    bool LEGACY_NODELETE hasEnough() const { return m_textFieldCount >= minimumTextFieldsForFormLikeContainer && m_hasButton; }
+    NODELETE bool hasEnough() const { return m_textFieldCount >= minimumTextFieldsForFormLikeContainer && m_hasButton; }
 
 private:
     unsigned m_textFieldCount { 0 };
@@ -4190,8 +4332,7 @@ void AXObjectCache::postLiveRegionChangeNotification(AccessibilityObject& object
         m_liveRegionChangedPostTimer.stop();
 
     Ref objectRef = object;
-    if (!m_changedLiveRegions.contains(objectRef))
-        m_changedLiveRegions.add(WTF::move(objectRef));
+    m_changedLiveRegions.add(WTF::move(objectRef));
 
     m_liveRegionChangedPostTimer.startOneShot(0_s);
 }
@@ -4209,16 +4350,24 @@ void AXObjectCache::processChangedLiveRegions()
 
     auto changedLiveRegions = std::exchange(m_changedLiveRegions, { });
 
+    // An object can be removed from the cache (and thus detached and unregistered) after it was queued here,
+    // but before we process it. Skip those so a dead AXID isn't re-registered with the live region manager.
 #if PLATFORM(COCOA)
     if (m_liveRegionManager) {
-        for (auto& object : changedLiveRegions)
+        for (auto& object : changedLiveRegions) {
+            if (object->isDetached())
+                continue;
             m_liveRegionManager->handleLiveRegionChange(object.get());
+        }
         return;
     }
 #endif
 
-    for (auto& object : changedLiveRegions)
+    for (auto& object : changedLiveRegions) {
+        if (object->isDetached())
+            continue;
         postNotification(object.ptr(), protect(object->document()).get(), AXNotification::LiveRegionChanged);
+    }
 }
 
 void AXObjectCache::onScrollbarUpdate(ScrollView& view)
@@ -4757,6 +4906,10 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
             if (oldValue.isEmpty() || newValue.isEmpty())
                 axObject->updateRole();
         }
+
+        // ARIA labeling takes precedence over a table's caption, so the caption's LabelFor relation may need to be added or removed.
+        if (is<HTMLTableElement>(*element))
+            relationsNeedUpdate(true);
         handleTextChanged(axObject.get());
     } else if (attrName == aria_checkedAttr)
         checkedStateChanged(*element);
@@ -4879,14 +5032,14 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
             updateIsolatedTree(protect(get(*element)), AXProperty::SupportsARIAOwns);
 #endif
         auto updateStitchGroups = [&] (const AtomString& ariaOwnsValue) {
-            // Stitch groups are computed by the containing block-flow, so loop over the owned DOM id's
-            // to find the associated element's containing-block flow and mark it dirty.
+            // Stitch groups are computed by the block that establishes the inline formatting context, so loop over the owned DOM id's
+            // to find the block that establishes the associated element's inline formatting context and mark it dirty.
             SpaceSplitString ids(ariaOwnsValue, SpaceSplitString::ShouldFoldCase::No);
             for (auto& id : ids) {
                 if (RefPtr ownsTarget = protect(element->treeScope())->elementByIdResolvingReferenceTarget(id)) {
                     CheckedPtr renderer = ownsTarget->renderer();
-                    if (CheckedPtr containingBlock = renderer ? renderer->containingBlock() : nullptr)
-                        setDirtyStitchGroups(*containingBlock);
+                    if (CheckedPtr formattingContextRoot = renderer ? LayoutIntegration::LineLayout::blockContainer(*renderer) : nullptr)
+                        setDirtyStitchGroups(*formattingContextRoot);
                 }
             }
         };
@@ -4926,7 +5079,7 @@ void AXObjectCache::updateCachedTextOfAssociatedObjects(AccessibilityObject& obj
 #endif
 }
 
-static bool LEGACY_NODELETE hasAnyARIALabelling(Element& element)
+NODELETE static bool hasAnyARIALabelling(Element& element)
 {
     return element.hasAttributeWithoutSynchronization(aria_labelAttr)
         || element.hasAttributeWithoutSynchronization(aria_labelledbyAttr)
@@ -4975,6 +5128,10 @@ void AXObjectCache::updateLabeledBy(Element* element)
 
     bool changedRelation = removeRelation(*element, AXRelation::LabeledBy);
     changedRelation |= addRelation(*element, aria_labelledbyAttr);
+    // Removing the LabeledBy relations also dropped any that come from the element's own content, like a fieldset's
+    // legend or a table's caption, so add those back too.
+    if (isAnyOf<HTMLFieldSetElement, HTMLTableElement>(*element))
+        addLabelForRelation(*element);
     if (changedRelation)
         dirtyIsolatedTreeRelations();
 }
@@ -5852,7 +6009,7 @@ char32_t AXObjectCache::characterBefore(const CharacterOffset& characterOffset)
     return characterForCharacterOffset(characterOffset);
 }
 
-static bool LEGACY_NODELETE characterOffsetNodeIsBR(const CharacterOffset& characterOffset)
+NODELETE static bool characterOffsetNodeIsBR(const CharacterOffset& characterOffset)
 {
     if (characterOffset.isNull())
         return false;
@@ -5860,7 +6017,7 @@ static bool LEGACY_NODELETE characterOffsetNodeIsBR(const CharacterOffset& chara
     return WebCore::elementName(*characterOffset.node) == ElementName::HTML_br;
 }
 
-static Node* parentEditingBoundary(Node* node)
+static RefPtr<Node> parentEditingBoundary(Node* node)
 {
     if (!node)
         return nullptr;
@@ -5874,7 +6031,7 @@ static Node* parentEditingBoundary(Node* node)
     while (boundary != documentElement && boundary->nonShadowBoundaryParentNode() && nodeHasEditableStyle == protect(boundary->parentNode())->hasEditableStyle())
         boundary = boundary->nonShadowBoundaryParentNode();
 
-    return boundary.unsafeGet();
+    return boundary;
 }
 
 CharacterOffset AXObjectCache::nextBoundary(const CharacterOffset& characterOffset, BoundarySearchFunction searchFunction)
@@ -6265,10 +6422,10 @@ CharacterOffset AXObjectCache::characterOffsetForIndex(int index, const AXCoreOb
     return result;
 }
 
-const Element* AXObjectCache::rootAXEditableElement(const Node* node)
+RefPtr<Element> AXObjectCache::rootAXEditableElement(const Node* node)
 {
-    CheckedPtr<const Element> result = node->rootEditableElement();
-    CheckedPtr element = dynamicDowncast<Element>(*node);
+    RefPtr result = node->rootEditableElement();
+    RefPtr element = dynamicDowncast<Element>(const_cast<Node&>(*node));
     if (!element)
         element = node->parentElement();
 
@@ -6277,7 +6434,7 @@ const Element* AXObjectCache::rootAXEditableElement(const Node* node)
             result = element;
     }
 
-    return result.unsafeGet();
+    return result;
 }
 
 static void conditionallyAddNodeToFilterList(Node* node, const Document& document, HashSet<Ref<Node>>& nodesToRemove)
@@ -6498,6 +6655,18 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
                 markRelationsDirty();
             }
 
+            if (RefPtr table = dynamicDowncast<HTMLTableElement>(*element)) {
+                // A table was added or removed. Only one with a caption has a relation to update.
+                m_elementsWithRelationAttributes.add(*table);
+                if (table->caption())
+                    markRelationsDirty();
+            } else if (is<HTMLTableCaptionElement>(*element)) {
+                // A caption (which can label a table) was added or removed.
+                if (RefPtr parentTable = dynamicDowncast<HTMLTableElement>(element->parentNode()))
+                    m_elementsWithRelationAttributes.add(*parentTable);
+                markRelationsDirty();
+            }
+
 #if PLATFORM(COCOA)
             if (m_formActivityMonitor && element->isConnected())
                 m_formActivityMonitor->onChangedContent(*element);
@@ -6646,6 +6815,10 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
         handleDeferredPopoverToggle(toggledPopover);
     m_deferredToggledPopovers.clear();
 
+    for (auto& axSelect : m_deferredToggledSelectPickers)
+        handleDeferredSelectPickerToggle(axSelect);
+    m_deferredToggledSelectPickers.clear();
+
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     if (m_deferredRegenerateIsolatedTree) {
         if (auto tree = AXIsolatedTree::treeForFrameID(m_frameID)) {
@@ -6693,34 +6866,35 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
 #endif
 }
 
+void AXObjectCache::handleDeferredSelectPickerToggle(AccessibilityObject& axSelect)
+{
+    RefPtr selectElement = dynamicDowncast<HTMLSelectElement>(axSelect.element());
+    if (!selectElement)
+        return;
+
+    // Post ExpandedChanged on the select itself, since the picker is opened programmatically
+    // (not via popovertarget/commandfor), so its controllers() would be empty.
+    RefPtr document = this->document();
+    postNotification(&axSelect, document, AXNotification::ExpandedChanged);
+
+    RefPtr picker = selectElement->pickerPopoverElement();
+    if (!picker || !picker->isPopoverShowing())
+        return;
+
+    RefPtr option = selectElement->selectedOption();
+    if (option && (selectElement->focused() || option->focused())) {
+        // This notification isn't strictly necessary, as when handling press() via the
+        // accessibility API, the DOM will naturally move focus to the selected option.
+        // However, in practice, I've found a notification here to make VoiceOver's focus
+        // movement significantly more snappy and consistent.
+        if (RefPtr axOption = getOrCreate(*option))
+            postNotification(axOption.get(), document, AXNotification::FocusedUIElementChanged);
+    }
+}
+
 void AXObjectCache::handleDeferredPopoverToggle(AccessibilityObject& axPopover)
 {
     RefPtr document = this->document();
-    if (RefPtr popoverElement = dynamicDowncast<SelectPopoverElement>(axPopover.element())) {
-        // When a base-appearance select's popover toggles, post ExpandedChanged on the
-        // select element itself, since the popover is opened programmatically (not
-        // via popovertarget/commandfor) so controllers() would be empty.
-        if (RefPtr selectElement = popoverElement->selectElement()) {
-            if (RefPtr axSelect = get(selectElement.get()))
-                postNotification(axSelect.get(), document, AXNotification::ExpandedChanged);
-
-            bool isOpening = popoverElement->isPopoverShowing();
-            if (isOpening) {
-                RefPtr option = selectElement->selectedOption();
-                if (option && (selectElement->focused() || option->focused())) {
-                    // This notification isn't strictly necessary, as when handling press() via the
-                    // accessibility API, the DOM will naturally move focus to the selected option.
-                    // However, in practice, I've found a notification here to make VoiceOver's focus
-                    // movement significantly more snappy and consistent.
-                    if (RefPtr axOption = getOrCreate(*option))
-                        postNotification(axOption.get(), document, AXNotification::FocusedUIElementChanged);
-                }
-            }
-        }
-
-        return;
-    }
-
     // There may be multiple elements with popovertarget or commandfor attributes that point at this popover.
     for (const auto& invoker : axPopover.controllers())
         postNotification(&downcast<AccessibilityObject>(invoker.get()), document, AXNotification::ExpandedChanged);
@@ -7116,18 +7290,17 @@ void AXObjectCache::onPaint(const RenderObject& renderer, IntRect&& paintRect, c
                         [&](const Style::BasicShapePath& clipPath) {
                             auto borderRect = renderBox->borderBoxRect();
                             borderRect.inflate(shapePathInflationPx);
-                            // FIXME: Remove suppression once rdar://189998444 is fixed.
-                            SUPPRESS_MEMORY_UNSAFE_CAST auto referenceBox = FloatRect(WTF::move(borderRect));
+                            auto referenceBox = FloatRect(WTF::move(borderRect));
                             auto path = Style::path(clipPath.shape(), referenceBox, renderBox->style().usedZoomForLength());
                             mapPathToPaintRect(path);
                             m_geometryManager->cachePathForID(*axID, WTF::makeUnique<Path>(WTF::move(path)));
                         },
                         [](const auto&) { }
                     );
-                } else if (renderBox->style().border().hasBorderRadius()) {
+                } else if (renderBox->usedStyle().hasBorderRadius()) {
                     auto borderRect = renderBox->borderBoxRect();
                     borderRect.inflate(shapePathInflationPx);
-                    auto borderShape = BorderShape::shapeForBorderRect(renderBox->usedStyle(), WTF::move(borderRect));
+                    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), WTF::move(borderRect));
                     auto path = borderShape.pathForOuterShape(renderer.document().deviceScaleFactor());
                     mapPathToPaintRect(path);
                     m_geometryManager->cachePathForID(*axID, WTF::makeUnique<Path>(WTF::move(path)));
@@ -7540,14 +7713,14 @@ AXRelation AXObjectCache::attributeToRelationType(const QualifiedName& attribute
     return AXRelation::None;
 }
 
-static bool LEGACY_NODELETE validRelation(void* origin, void* target, AXRelation relation)
+NODELETE static bool validRelation(void* origin, void* target, AXRelation relation)
 {
     if (!origin || !target || relation == AXRelation::None)
         return false;
     return origin != target || relation == AXRelation::LabeledBy;
 }
 
-static bool LEGACY_NODELETE validRelation(Element& origin, Element& target, AXRelation relation)
+NODELETE static bool validRelation(Element& origin, Element& target, AXRelation relation)
 {
     if (relation == AXRelation::None)
         return false;
@@ -7573,7 +7746,7 @@ bool AXObjectCache::addRelation(Element& origin, Element& target, AXRelation rel
     return addRelation(RefPtr { getOrCreate(origin, IsPartOfRelation::Yes) }.get(), RefPtr { getOrCreate(target, IsPartOfRelation::Yes) }.get(), relation);
 }
 
-static bool LEGACY_NODELETE canHaveRelations(Element& element)
+NODELETE static bool canHaveRelations(Element& element)
 {
     auto elementName = element.elementName();
     return !(elementName == ElementName::HTML_meta || elementName == ElementName::HTML_head || elementName == ElementName::HTML_script || elementName == ElementName::HTML_html || elementName == ElementName::HTML_style);
@@ -7632,7 +7805,7 @@ bool AXObjectCache::addRelation(AccessibilityObject* origin, AccessibilityObject
         m_relations.add(originID, AXRelations { { std::to_underlying(relation), { targetID } } });
     } else if (auto targetsIterator = relationsIterator->value.find(std::to_underlying(relation)); targetsIterator == relationsIterator->value.end()) {
         // No relation of this type for this object, add the first one.
-        relationsIterator->value.add(std::to_underlying(relation), ListHashSet { targetID });
+        relationsIterator->value.add(std::to_underlying(relation), OrderedHashSet { targetID });
     } else {
         // There are already relations of this type for the object. Add the new relation.
         if (relation == AXRelation::ActiveDescendant
@@ -7686,8 +7859,6 @@ void AXObjectCache::removeAllRelations(AXID axID)
     auto it = m_relations.find(axID);
     if (it == m_relations.end())
         return;
-
-    m_recentlyRemovedRelations.add(axID, it->value);
 
     for (auto relation : it->value.keys()) {
         auto symmetric = symmetricRelation(static_cast<AXRelation>(relation));
@@ -7777,7 +7948,6 @@ void AXObjectCache::updateRelationsIfNeeded()
 
     relationsNeedUpdate(false);
     m_relations.clear();
-    m_recentlyRemovedRelations.clear();
     m_relationTargets.clear();
     m_unresolvedRelationTargetIds.clear();
     m_referencedRelationTargetIds.clear();
@@ -7828,7 +7998,7 @@ void AXObjectCache::updateRelationsForTree(ContainerNode& rootNode)
         // For instance, LabelFor in HTMLLabelElements.
         addLabelForRelation(element);
 
-        if (hasRelationAttribute || is<HTMLLabelElement>(element.get()) || is<HTMLFieldSetElement>(element.get()))
+        if (hasRelationAttribute || isAnyOf<HTMLLabelElement, HTMLFieldSetElement, HTMLTableElement>(element))
             m_elementsWithRelationAttributes.add(element);
     }
 }
@@ -7968,6 +8138,12 @@ void AXObjectCache::addLabelForRelation(Element& origin)
             addedRelation |= addRelation(*legend, origin, AXRelation::LabelFor);
     }
 
+    if (RefPtr table = dynamicDowncast<HTMLTableElement>(origin)) {
+        // A table is labeled by its first caption child, unless that caption is hidden.
+        if (RefPtr caption = table->caption(); caption && (caption->renderer() || caption->hasDisplayContents()))
+            addedRelation |= addRelation(*caption, origin, AXRelation::LabelFor);
+    }
+
     if (addedRelation)
         dirtyIsolatedTreeRelations();
 }
@@ -8059,6 +8235,21 @@ Vector<Ref<Element>> AXObjectCache::fieldsForErrorPairing(Element& container)
     return fields;
 }
 
+Vector<Ref<AccessibilityObject>> AXObjectCache::formFieldObjects(Element& container)
+{
+    auto fields = fieldsForErrorPairing(container);
+    std::ranges::sort(fields, [](const Ref<Element>& a, const Ref<Element>& b) {
+        return is_lt(treeOrder<ComposedTree>(a.get(), b.get()));
+    });
+
+    Vector<Ref<AccessibilityObject>> objects(ReserveCapacityTag { }, fields.size());
+    for (Ref field : fields) {
+        if (RefPtr object = getOrCreate(field.get()); object && !object->isIgnored())
+            objects.append(object.releaseNonNull());
+    }
+    return objects;
+}
+
 void AXObjectCache::addDetectedFormErrors(Vector<DetectedFormErrorPairing>&& detectedErrors)
 {
     bool pairingChanged = false;
@@ -8109,7 +8300,7 @@ void AXObjectCache::scheduleCacheUpdate()
 
 void AXObjectCache::updateDetectedFormErrors()
 {
-    if (m_detectedFormErrors.isEmptyIgnoringNullReferences())
+    if (m_detectedFormErrors.computeIsEmpty())
         return;
 
     Vector<Ref<Element>> fieldsWithDeadMessage;
@@ -8145,7 +8336,7 @@ void AXObjectCache::updateDetectedFormErrors()
 
 void AXObjectCache::clearDetectedErrorsForContainer(Element& container)
 {
-    if (m_detectedFormErrors.isEmptyIgnoringNullReferences())
+    if (m_detectedFormErrors.computeIsEmpty())
         return;
 
     for (Ref field : fieldsForErrorPairing(container))
@@ -8211,7 +8402,7 @@ bool AXObjectCache::isDescendantOfRelatedNode(Node& node)
     return false;
 }
 
-std::optional<ListHashSet<AXID>> AXObjectCache::relatedObjectIDsFor(const AXCoreObject& object, AXRelation relation, UpdateRelations updateRelations)
+std::optional<OrderedHashSet<AXID>> AXObjectCache::relatedObjectIDsFor(const AXCoreObject& object, AXRelation relation, UpdateRelations updateRelations)
 {
     if (updateRelations == UpdateRelations::Yes)
         updateRelationsIfNeeded();

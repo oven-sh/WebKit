@@ -44,8 +44,7 @@ extern int xpathyyparse(WebCore::XPath::Parser&);
 
 #include "XPathGrammar.h"
 
-namespace WebCore {
-namespace XPath {
+namespace WebCore::XPath {
 
 struct Parser::Token {
     int type;
@@ -196,7 +195,7 @@ Parser::Token Parser::lexString()
             if (value.isNull())
                 value = emptyString();
             ++m_nextPos; // Consume the char.
-            return Token(LITERAL, value);
+            return Token(LITERAL, WTF::move(value));
         }
     }
 
@@ -324,7 +323,7 @@ inline Parser::Token Parser::nextTokenInternal()
         String name;
         if (!lexQName(name))
             return Token(XPATH_ERROR);
-        return Token(VARIABLEREFERENCE, name);
+        return Token(VARIABLEREFERENCE, WTF::move(name));
     }
     }
 
@@ -391,11 +390,11 @@ inline Parser::Token Parser::nextTokenInternal()
         if (name == "comment"_s)
             return Token(COMMENT);
 
-        return Token(FUNCTIONNAME, name);
+        return Token(FUNCTIONNAME, WTF::move(name));
     }
 
     // At this point, it must be NAMETEST.
-    return Token(NAMETEST, name);
+    return Token(NAMETEST, WTF::move(name));
 }
 
 inline Parser::Token Parser::nextToken()
@@ -473,5 +472,4 @@ ExceptionOr<std::unique_ptr<Expression>> Parser::parseStatement(const String& st
     return WTF::move(parser.m_result);
 }
 
-} // namespace XPath
-} // namespace WebCore
+} // namespace WebCore::XPath

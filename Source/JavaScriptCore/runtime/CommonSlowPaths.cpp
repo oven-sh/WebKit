@@ -240,7 +240,7 @@ static JSClass* createInternalFieldObject(JSGlobalObject* globalObject, VM& vm, 
 
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructorAsObject, baseStructure);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    JSClass* result = JSClass::create(vm, structure);
+    JSClass* result = JSClass::create(vm, structure, bytecode.m_numberOfFrameSlots);
 
     JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
     if (constructor && constructor->canUseAllocationProfiles()) {
@@ -267,19 +267,11 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_async_generator)
     RETURN(createInternalFieldObject<JSAsyncGenerator>(globalObject, vm, codeBlock, bytecode, asObject(GET(bytecode.m_callee).jsValue()), globalObject->asyncGeneratorStructure()));
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_generator)
-{
-    BEGIN();
-    auto bytecode = pc->as<OpNewGenerator>();
-    JSGenerator* result = JSGenerator::create(vm, globalObject->generatorStructure());
-    RETURN(result);
-}
-
 JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_async_function_generator)
 {
     BEGIN();
     auto bytecode = pc->as<OpNewAsyncFunctionGenerator>();
-    JSAsyncFunctionGenerator* result = JSAsyncFunctionGenerator::create(vm, globalObject->asyncFunctionGeneratorStructure());
+    JSAsyncFunctionGenerator* result = JSAsyncFunctionGenerator::create(vm, globalObject->asyncFunctionGeneratorStructure(), bytecode.m_numberOfFrameSlots);
     RETURN(result);
 }
 
@@ -399,7 +391,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_string)
 }
 
 #if ENABLE(JIT)
-static void LEGACY_NODELETE updateArithProfileForUnaryArithOp(UnaryArithProfile& profile, JSValue result, JSValue operand)
+NODELETE static void updateArithProfileForUnaryArithOp(UnaryArithProfile& profile, JSValue result, JSValue operand)
 {
     profile.observeArg(operand);
     ASSERT(result.isNumber() || result.isBigInt());
@@ -798,6 +790,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     if (iterationMode != IterationMode::Generic && !canUseFastIterationMode(metadata.m_iterationMetadata.seenModes, iterationMode)) [[unlikely]]
         iterationMode = IterationMode::Generic;
 
+    // For-of and spread run no user code between opening the iterator and its first step, so an empty collection's
+    // iterator is never observed. Destructuring evaluates targets in between, and so can a debugger pause.
+    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes();
+
     switch (iterationMode) {
     case IterationMode::FastArray: {
         // We should be good to go.
@@ -832,7 +828,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastMap;
         GET(bytecode.m_next) = vm.fastMapEntriesSentinel();
         auto* map = uncheckedDowncast<JSMap>(iterable);
-        iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
+        if (canShareExhaustedIterator && !map->storage())
+            iterator = globalObject->exhaustedMapIterator();
+        else
+            iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastMap)));
     }
@@ -859,7 +858,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastSet;
         GET(bytecode.m_next) = vm.fastSetValuesSentinel();
         auto* set = uncheckedDowncast<JSSet>(iterable);
-        iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
+        if (canShareExhaustedIterator && !set->storage())
+            iterator = globalObject->exhaustedSetIterator();
+        else
+            iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastSet)));
     }
@@ -1351,7 +1353,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_enumerator_in_by_val)
     CHECK_EXCEPTION();
     JSPropertyNameEnumerator* enumerator = uncheckedDowncast<JSPropertyNameEnumerator>(GET(bytecode.m_enumerator).jsValue());
     if (auto* base = baseValue.getObject()) {
-        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureID())
+        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureIDForNames())
             RETURN(jsBoolean(true));
 
         if (mode == JSPropertyNameEnumerator::IndexedMode)
@@ -1390,7 +1392,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_enumerator_has_own_property)
 
     JSPropertyNameEnumerator* enumerator = uncheckedDowncast<JSPropertyNameEnumerator>(GET(bytecode.m_enumerator).jsValue());
     if (auto* base = baseValue.getObject()) {
-        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureID())
+        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureIDForNames())
             RETURN(jsBoolean(true));
 
         if (mode == JSPropertyNameEnumerator::IndexedMode)
@@ -1456,6 +1458,11 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_resolve_scope)
         RETURN(result);
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    // With a Proxy in the global object's prototype chain, the lookups below can run a `has` trap, and the trap can declare a
+    // global lexical binding with this name. Read the epoch first so that what we cache here is invalidated in that case.
+    auto globalLexicalBindingEpoch = globalObject->globalLexicalBindingEpoch();
+#endif
     JSObject* resolvedScope = JSScope::resolve(globalObject, scope, ident);
     // Proxy can throw an error here, e.g. Proxy in with statement's @unscopables.
     CHECK_EXCEPTION();
@@ -1475,7 +1482,11 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_resolve_scope)
                 ConcurrentJSLocker locker(codeBlock->m_lock);
                 metadata.m_resolveType = needsVarInjectionChecks(resolveType) ? GlobalPropertyWithVarInjectionChecks : GlobalProperty;
                 metadata.m_globalObject.set(vm, codeBlock, globalObject);
+#if USE(BUN_JSC_ADDITIONS)
+                metadata.m_globalLexicalBindingEpoch = globalLexicalBindingEpoch;
+#else
                 metadata.m_globalLexicalBindingEpoch = globalObject->globalLexicalBindingEpoch();
+#endif
             }
         } else if (resolvedScope->isGlobalLexicalEnvironment()) {
             JSGlobalLexicalEnvironment* globalLexicalEnvironment = uncheckedDowncast<JSGlobalLexicalEnvironment>(resolvedScope);

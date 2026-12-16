@@ -35,8 +35,8 @@ class Storage;
 class StorageEvent final : public Event {
     WTF_MAKE_TZONE_ALLOCATED(StorageEvent);
 public:
-    static Ref<StorageEvent> LEGACY_NODELETE create(const AtomString& type, const String& key, const String& oldValue, const String& newValue, const String& url, Storage* storageArea);
-    static Ref<StorageEvent> LEGACY_NODELETE createForBindings();
+    NODELETE static Ref<StorageEvent> create(const AtomString& type, const String& key, const String& oldValue, const String& newValue, const String& url, Storage* storageArea);
+    NODELETE static Ref<StorageEvent> createForBindings();
 
     struct Init : EventInit {
         String key;
@@ -46,14 +46,14 @@ public:
         RefPtr<Storage> storageArea;
     };
 
-    static Ref<StorageEvent> LEGACY_NODELETE create(const AtomString&, Init&&, IsTrusted = IsTrusted::No);
+    NODELETE static Ref<StorageEvent> create(const AtomString&, Init&&, IsTrusted = IsTrusted::No);
     virtual ~StorageEvent();
 
     const String& key() const LIFETIME_BOUND { return m_key; }
     const String& oldValue() const LIFETIME_BOUND { return m_oldValue; }
     const String& newValue() const LIFETIME_BOUND { return m_newValue; }
     const String& url() const LIFETIME_BOUND { return m_url; }
-    Storage* storageArea() const { return m_storageArea; }
+    Storage* storageArea() const LIFETIME_BOUND { return m_storageArea; }
 
     void initStorageEvent(const AtomString& type, bool canBubble, bool cancelable, const String& key, const String& oldValue, const String& newValue, const String& url, Storage* storageArea);
 

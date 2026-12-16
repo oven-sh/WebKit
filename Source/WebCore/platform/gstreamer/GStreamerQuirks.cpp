@@ -111,7 +111,7 @@ GStreamerQuirksManager::GStreamerQuirksManager(bool isForTesting, bool loadQuirk
             else if (WTF::equalLettersIgnoringASCIICase(identifier, "westeros"_s))
                 quirk = WTF::makeUnique<GStreamerQuirkWesteros>();
             else {
-                GST_WARNING("Unknown quirk requested: %s. Skipping", identifier.ascii().data());
+                GST_WARNING("Unknown quirk requested: %s. Skipping", makeLossyASCIICString(identifier).data());
                 continue;
             }
 
@@ -185,7 +185,7 @@ GstElement* GStreamerQuirksManager::createAudioSink()
     return nullptr;
 }
 
-GstElement* GStreamerQuirksManager::createWebAudioSink()
+GstElement* GStreamerQuirksManager::createWebAudioSink(const String& deviceId, const GRefPtr<GstDevice>& device)
 {
     for (const auto& quirk : m_quirks) {
         auto* sink = quirk->createWebAudioSink();
@@ -197,7 +197,7 @@ GstElement* GStreamerQuirksManager::createWebAudioSink()
     }
 
     GST_DEBUG("Quirks didn't specify a WebAudioSink, falling back to default sink");
-    return createPlatformAudioSink("webaudio"_s);
+    return createPlatformAudioSink("webaudio"_s, deviceId, device);
 }
 
 GstElement* GStreamerQuirksManager::createHolePunchVideoSink(bool isLegacyPlaybin, const MediaPlayer* player)
@@ -306,15 +306,6 @@ unsigned GStreamerQuirksManager::getAdditionalPlaybinFlags() const
         flags = getGstPlayFlag("text") | getGstPlayFlag("soft-colorbalance");
     }
     return flags;
-}
-
-bool GStreamerQuirksManager::shouldParseIncomingLibWebRTCBitStream() const
-{
-    for (auto& quirk : m_quirks) {
-        if (!quirk->shouldParseIncomingLibWebRTCBitStream())
-            return false;
-    }
-    return true;
 }
 
 GRefPtr<GstCaps> GStreamerQuirksManager::videoSinkGLCapsFormat() const

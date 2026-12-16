@@ -179,9 +179,7 @@ void RemotePageProxy::disconnect(ShouldSendCloseMessage shouldSendCloseMessage)
         m_isReceivingXRMessages = false;
     }
 #endif
-#if ASSERT_ENABLED
     m_disconnected = true;
-#endif
 }
 
 void RemotePageProxy::injectPageIntoNewProcess()
@@ -241,26 +239,22 @@ void RemotePageProxy::injectPageIntoNewProcess()
         ), 0
     );
 
+    page->sendPageLevelStorageAccessToProcess(m_process, m_webPageID);
+
+#if ENABLE(WRITING_TOOLS)
+    page->sendWritingToolsAvailabilityToProcess(m_process, m_webPageID);
+#endif
+
     // frameTreeCreationParameters above contains the main frame's current frameViewportInfo.
     m_lastSentMainFrameViewportInfo = protect(page->mainFrame())->frameViewportInfo();
 
     WebPageInspectorController::pageWasAddedToProcess(protect(page->browsingContextGroup()), m_process, m_webPageID);
 }
 
-void RemotePageProxy::processDidTerminate(WebProcessProxy& process, ProcessTerminationReason reason)
+void RemotePageProxy::processDidTerminate()
 {
     m_processActivityState->reset();
     m_processActivityState->dropNetworkActivity();
-
-    RefPtr page = m_page.get();
-    if (!page)
-        return;
-    page->stopAllURLSchemeTasks(&process);
-    if (RefPtr drawingArea = page->drawingArea())
-        drawingArea->remotePageProcessDidTerminate(process.coreProcessIdentifier());
-    if (RefPtr mainFrame = page->mainFrame())
-        mainFrame->remoteProcessDidTerminate(process, WebFrameProxy::ClearFrameTreeSyncData::Yes);
-    page->dispatchProcessDidTerminate(process, reason);
 }
 
 RemotePageProxy::~RemotePageProxy()
@@ -291,6 +285,12 @@ void RemotePageProxy::didReceiveMessage(IPC::Connection& connection, IPC::Decode
         IPC::handleMessage<Messages::WebPageProxy::SetCanShortCircuitHorizontalWheelEvents>(connection, decoder, this, &RemotePageProxy::setCanShortCircuitHorizontalWheelEvents);
         return;
     }
+#if ENABLE(MODEL_PROCESS)
+    if (decoder.messageName() == Messages::WebPageProxy::SetHasModelElement::name()) {
+        IPC::handleMessage<Messages::WebPageProxy::SetHasModelElement>(connection, decoder, this, &RemotePageProxy::setHasModelElement);
+        return;
+    }
+#endif
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     if (decoder.messageName() == Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation::name()) {
         IPC::handleMessage<Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation>(connection, decoder, this, &RemotePageProxy::didCreateContextInWebProcessForVisibilityPropagation);
@@ -340,7 +340,7 @@ WebPageProxy* RemotePageProxy::page() const
     return m_page.get();
 }
 
-WebProcessActivityState& RemotePageProxy::processActivityState()
+WebProcessActivityState& RemotePageProxy::processActivityState() LIFETIME_BOUND
 {
     return m_processActivityState;
 }
@@ -353,6 +353,9 @@ void RemotePageProxy::isPlayingMediaDidChange(WebCore::MediaProducerMediaStateFl
 #endif
 
     m_mediaState = newState;
+
+    m_process->updateAudibleMediaAssertions();
+    m_process->updateMediaStreamingActivity();
 
     RefPtr page = m_page.get();
     if (!page || page->isClosed())

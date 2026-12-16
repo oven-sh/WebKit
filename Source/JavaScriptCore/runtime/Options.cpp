@@ -115,10 +115,10 @@ public:
     bool operator==(const Option&) const;
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    ASCIILiteral LEGACY_NODELETE name() const { return g_constMetaData[m_id].name; }
-    ASCIILiteral LEGACY_NODELETE description() const { return g_constMetaData[m_id].description; }
-    Options::Type LEGACY_NODELETE type() const { return g_constMetaData[m_id].type; }
-    Options::Availability LEGACY_NODELETE availability() const { return g_constMetaData[m_id].availability; }
+    NODELETE ASCIILiteral name() const { return g_constMetaData[m_id].name; }
+    NODELETE ASCIILiteral description() const { return g_constMetaData[m_id].description; }
+    NODELETE Options::Type type() const { return g_constMetaData[m_id].type; }
+    NODELETE Options::Availability availability() const { return g_constMetaData[m_id].availability; }
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
     Option(Options::ID id, void* addressOfValue)
@@ -170,7 +170,7 @@ static const Option defaultFor(Options::ID id)
     return Option(id, addressOfDefault);
 }
 
-inline static void* LEGACY_NODELETE addressOfOption(Options::ID id)
+NODELETE inline static void* addressOfOption(Options::ID id)
 {
     auto offset = g_constMetaData[id].offsetOfOption;
     return reinterpret_cast<uint8_t*>(&g_jscConfig.options) + offset;
@@ -183,18 +183,18 @@ static const Option optionFor(Options::ID id)
     return Option(id, addressOfOption(id));
 }
 
-inline static bool LEGACY_NODELETE hasMetadata()
+NODELETE inline static bool hasMetadata()
 {
     return !!g_metadata.get();
 }
 
-inline static bool LEGACY_NODELETE wasOverridden(Options::ID id)
+NODELETE inline static bool wasOverridden(Options::ID id)
 {
     ASSERT(id < NumberOfOptions);
     return g_optionWasOverridden->get(id);
 }
 
-inline static void LEGACY_NODELETE setWasOverridden(Options::ID id)
+NODELETE inline static void setWasOverridden(Options::ID id)
 {
     ASSERT(id < NumberOfOptions);
     g_optionWasOverridden->set(id);
@@ -319,7 +319,7 @@ std::optional<OptionsStorage::OSLogType> parse(const char* string)
 }
 
 #if PLATFORM(COCOA)
-static os_log_type_t LEGACY_NODELETE asDarwinOSLogType(OSLogType type)
+NODELETE static os_log_type_t asDarwinOSLogType(OSLogType type)
 {
     switch (type) {
     case OSLogType::None:
@@ -390,31 +390,53 @@ bool Options::isAvailable(Options::ID id, Options::Availability availability)
     return false;
 }
 
-#if !PLATFORM(COCOA)
-
 template<typename T>
-bool overrideOptionWithHeuristic(T& variable, Options::ID id, const char* name, Options::Availability availability)
+static bool parseOption(const char* string, void* address)
 {
-    bool available = (availability == Options::Availability::Normal)
-        || Options::isAvailable(id, availability);
-
-    const char* stringValue = getenv(name);
-    if (!stringValue)
-        return false;
-    
-    if (available) {
-        std::optional<T> value = parse<T>(stringValue);
-        if (value) {
-            variable = value.value();
-            return true;
-        }
-    }
-    
-    fprintf(stderr, "WARNING: failed to parse %s=%s\n", name, stringValue);
-    return false;
+    std::optional<T> value = parse<T>(string);
+    if (value)
+        *static_cast<T*>(address) = *value;
+    return !!value;
 }
 
+static bool parseOption(Options::Type type, const char* string, void* address)
+{
+    switch (type) {
+#define PARSE_OPTION_OF_TYPE(type_) \
+    case Options::Type::type_: \
+        return parseOption<OptionsStorage::type_>(string, address);
+    PARSE_OPTION_OF_TYPE(Bool)
+    PARSE_OPTION_OF_TYPE(Unsigned)
+    PARSE_OPTION_OF_TYPE(Double)
+    PARSE_OPTION_OF_TYPE(Int32)
+    PARSE_OPTION_OF_TYPE(Size)
+    PARSE_OPTION_OF_TYPE(OptionRange)
+    PARSE_OPTION_OF_TYPE(OptionString)
+    PARSE_OPTION_OF_TYPE(GCLogLevel)
+    PARSE_OPTION_OF_TYPE(OSLogType)
+#undef PARSE_OPTION_OF_TYPE
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+#if !PLATFORM(COCOA)
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+static void overrideOptionWithHeuristic(Options::ID id)
+{
+    const OptionsHelper::ConstMetaData& option = OptionsHelper::g_constMetaData[id];
+    auto name = makeUTF8CString(makeString("JSC_"_s, option.name));
+    const char* stringValue = getenv(name.legacyCStringPointer());
+    if (!stringValue)
+        return;
+
+    bool available = option.availability == Options::Availability::Normal || Options::isAvailable(id, option.availability);
+    if (available && parseOption(option.type, stringValue, OptionsHelper::addressOfOption(id)))
+        return;
+
+    fprintf(stderr, "WARNING: failed to parse %s=%s\n", name.legacyCStringPointer(), stringValue);
+}
 
 bool Options::overrideAliasedOptionWithHeuristic(const char* name)
 {
@@ -423,7 +445,7 @@ bool Options::overrideAliasedOptionWithHeuristic(const char* name)
         return false;
 
     auto aliasedOption = makeString(unsafeSpan(&name[4]), '=', unsafeSpan(stringValue));
-    if (Options::setOption(aliasedOption.utf8().legacyCStringPointer()))
+    if (Options::setOption(makeUTF8CString(aliasedOption).legacyCStringPointer()))
         return true;
 
     fprintf(stderr, "WARNING: failed to parse %s=%s\n", name, stringValue);
@@ -446,17 +468,15 @@ unsigned Options::computeNumberOfWorkerThreads(int maxNumberOfWorkerThreads, int
     return cpusToUse;
 }
 
-int32_t Options::computePriorityDeltaOfWorkerThreads(int32_t twoCorePriorityDelta, int32_t multiCorePriorityDelta)
-{
-    if (kernTCSMAwareNumberOfProcessorCores() <= 2)
-        return twoCorePriorityDelta;
-
-    return multiCorePriorityDelta;
-}
-
 unsigned Options::computeNumberOfGCMarkers(unsigned maxNumberOfGCMarkers)
 {
     return computeNumberOfWorkerThreads(maxNumberOfGCMarkers);
+}
+
+unsigned Options::defaultThreadPoolCapacity()
+{
+    // Leave a core for the thread running JavaScript.
+    return std::max(kernTCSMAwareNumberOfProcessorCores(), 2) - 1;
 }
 
 bool Options::defaultTCSMValue()
@@ -622,10 +642,9 @@ static void overrideDefaults()
     }
 
     Options::minNumberOfWorklistThreads() = 1;
-    Options::maxNumberOfWorklistThreads() = std::min<unsigned>(4, kernTCSMAwareNumberOfProcessorCores());
-    Options::numberOfBaselineCompilerThreads() = std::min<unsigned>(4, kernTCSMAwareNumberOfProcessorCores());
-    Options::numberOfDFGCompilerThreads() = std::min<unsigned>(4, kernTCSMAwareNumberOfProcessorCores());
-    Options::numberOfFTLCompilerThreads() = std::min<unsigned>(4, kernTCSMAwareNumberOfProcessorCores());
+    Options::numberOfBaselineCompilerThreads() = std::min<unsigned>(maxJITCompilerThreads, kernTCSMAwareNumberOfProcessorCores());
+    Options::numberOfDFGCompilerThreads() = std::min<unsigned>(maxJITCompilerThreads, kernTCSMAwareNumberOfProcessorCores());
+    Options::numberOfFTLCompilerThreads() = std::min<unsigned>(maxJITCompilerThreads, kernTCSMAwareNumberOfProcessorCores());
     Options::worklistLoadFactor() = 20;
     Options::worklistBaselineLoadWeight() = 2;
     Options::worklistDFGLoadWeight() = 5;
@@ -642,6 +661,14 @@ static void overrideDefaults()
         Options::thresholdForOptimizeSoon() *= Options::dfgThresholdScaleForFewPerformanceCores();
         Options::thresholdForFTLOptimizeAfterWarmUp() *= Options::ftlThresholdScaleForFewPerformanceCores();
         Options::thresholdForFTLOptimizeSoon() *= Options::ftlThresholdScaleForFewPerformanceCores();
+    }
+#endif
+
+#if OS(LINUX) && !OS(ANDROID) && CPU(ARM64)
+    constexpr int maxCoresForThresholdScaling = 4;
+    if (WTF::numberOfProcessorCores() <= maxCoresForThresholdScaling) {
+        Options::thresholdForFTLOptimizeAfterWarmUp() *= Options::ftlThresholdScaleForFewCores();
+        Options::thresholdForFTLOptimizeSoon() *= Options::ftlThresholdScaleForFewCores();
     }
 #endif
 
@@ -695,7 +722,7 @@ void Options::setAllJITCodeValidations(bool value)
     Options::useJITAsserts() = value;
 }
 
-static inline void LEGACY_NODELETE disableAllWasmJITOptions()
+NODELETE static inline void disableAllWasmJITOptions()
 {
 #if ENABLE(WEBASSEMBLY)
     // This really only makes sense if could use wasm, otherwise we should not override this.
@@ -711,7 +738,7 @@ static inline void LEGACY_NODELETE disableAllWasmJITOptions()
     Options::dumpOMGDisassembly() = false;
 }
 
-static inline void LEGACY_NODELETE disableAllWasmOptions()
+NODELETE static inline void disableAllWasmOptions()
 {
     disableAllWasmJITOptions();
 
@@ -729,7 +756,7 @@ static inline void LEGACY_NODELETE disableAllWasmOptions()
     Options::useWasmTailCalls() = false;
 }
 
-static inline void LEGACY_NODELETE disableAllJITOptions()
+NODELETE static inline void disableAllJITOptions()
 {
 #if ENABLE(WEBASSEMBLY)
     // This really only makes sense if could use wasm, otherwise we should not override this.
@@ -758,10 +785,10 @@ static inline void LEGACY_NODELETE disableAllJITOptions()
 }
 
 #if OS(DARWIN)
-static void LEGACY_NODELETE disableAllSignalHandlerBasedOptions()
+NODELETE static void disableAllSignalHandlerBasedOptions()
 {
     Options::usePollingTraps() = true;
-    Options::useSharedArrayBuffer() = false;
+    Options::alwaysUseSharedArrayBuffer() = false;
     Options::allowSharedArrayBuffer() = false;
     Options::useWasmFastMemory() = false;
     Options::useWasmFaultSignalHandler() = false;
@@ -813,6 +840,8 @@ static void applyCompiledCodeDefaults()
     if (!Options::runsCompiledImage())
         return;
     Options::useJIT() = false;
+    // Compiled code defines a private name as the engine did before WebKit/WebKit@b0be2f45a9, and an image does not record which rule it was built for.
+    Options::useNonExtensibleAppliesToPrivate() = false;
     Options::sizeClassProgression() = Options::sizeClassProgressionWithAOT();
     // A heap that stays small gains nothing from blocks that a helper thread keeps resident, and pays for them.
     if (!OptionsHelper::wasOverridden(Options::warmUpMarkedBlockStartAfterBlocksID))
@@ -873,7 +902,6 @@ void Options::notifyOptionsChanged()
     Options::useRandomizingExecutableIslandAllocation() = false;
 #endif
 
-    Options::useHandlerICInFTL() = false; // Currently, it is not completed. Disable forcefully.
     Options::forceUnlinkedDFG() = false; // Currently, IC is rapidly changing. We disable this until we get the final form of Data IC.
 
     if (!Options::allowDoubleShape())
@@ -901,6 +929,9 @@ void Options::notifyOptionsChanged()
     Options::enableWasmDebugger() = false;
 #endif
 #endif
+
+    if (isX86_64() && !isX86_64_AVX())
+        Options::useWasmSIMD() = false;
 
     // At initialization time, we may decide that useJIT should be false for any
     // number of reasons (including failing to allocate JIT memory), and therefore,
@@ -971,9 +1002,6 @@ void Options::notifyOptionsChanged()
 
         ASSERT((static_cast<int64_t>(Options::thresholdForOptimizeAfterLongWarmUp()) << Options::reoptimizationRetryCounterMax()) > 0);
         ASSERT((static_cast<int64_t>(Options::thresholdForOptimizeAfterLongWarmUp()) << Options::reoptimizationRetryCounterMax()) <= static_cast<int64_t>(std::numeric_limits<int32_t>::max()));
-
-        if (isX86_64() && !isX86_64_AVX())
-            Options::useWasmSIMD() = false;
 
         if (Options::forceAllFunctionsToUseSIMD() && !Options::useWasmSIMD())
             Options::forceAllFunctionsToUseSIMD() = false;
@@ -1147,10 +1175,8 @@ void Options::initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<voi
 #endif // PLATFORM(COCOA) || OS(LINUX)
 
 #if !PLATFORM(COCOA)
-#define OVERRIDE_OPTION_WITH_HEURISTICS(type_, name_, defaultValue_, availability_, description_) \
-                overrideOptionWithHeuristic(name_(), name_##ID, "JSC_" #name_, Availability::availability_);
-                FOR_EACH_JSC_OPTION(OVERRIDE_OPTION_WITH_HEURISTICS)
-#undef OVERRIDE_OPTION_WITH_HEURISTICS
+                for (unsigned index = 0; index < NumberOfOptions; ++index)
+                    overrideOptionWithHeuristic(static_cast<ID>(index));
 
 #define OVERRIDE_ALIASED_OPTION_WITH_HEURISTICS(aliasedName_, unaliasedName_, equivalence_) \
                 overrideAliasedOptionWithHeuristic("JSC_" #aliasedName_);
@@ -1206,7 +1232,7 @@ void Options::finalize()
     OptionsHelper::releaseMetadata();
 }
 
-static bool LEGACY_NODELETE isSeparator(char c)
+NODELETE static bool isSeparator(char c)
 {
     return isUnicodeCompatibleASCIIWhitespace(c) || (c == ',');
 }
@@ -1304,25 +1330,21 @@ bool Options::setOptionWithoutAlias(const char* arg, bool verify)
 
     // For each option, check if the specified arg is a match. If so, set the arg
     // if the value makes sense. Otherwise, move on to checking the next option.
-#define SET_OPTION_IF_MATCH(type_, name_, defaultValue_, availability_, description_) \
-    if (strlen(#name_) == static_cast<size_t>(equalStr - arg)      \
-        && !strncasecmp(arg, #name_, equalStr - arg)) {            \
-        if (Availability::availability_ != Availability::Normal    \
-            && !isAvailable(name_##ID, Availability::availability_)) \
-            return false;                                          \
-        std::optional<OptionsStorage::type_> value;                \
-        value = parse<OptionsStorage::type_>(valueStr);            \
-        if (value) {                                               \
-            OptionsHelper::setWasOverridden(name_##ID);            \
-            name_() = value.value();                               \
-            if (verify) notifyOptionsChanged();                    \
-            return true;                                           \
-        }                                                          \
-        return false;                                              \
+    size_t length = equalStr - arg;
+    for (unsigned index = 0; index < NumberOfOptions; ++index) {
+        const OptionsHelper::ConstMetaData& option = OptionsHelper::g_constMetaData[index];
+        if (option.name.length() != length || strncasecmp(arg, option.name.characters(), length))
+            continue;
+        ID id = static_cast<ID>(index);
+        if (option.availability != Availability::Normal && !isAvailable(id, option.availability))
+            return false;
+        if (!parseOption(option.type, valueStr, OptionsHelper::addressOfOption(id)))
+            return false;
+        OptionsHelper::setWasOverridden(id);
+        if (verify)
+            notifyOptionsChanged();
+        return true;
     }
-
-    FOR_EACH_JSC_OPTION(SET_OPTION_IF_MATCH)
-#undef SET_OPTION_IF_MATCH
 
     return false; // No option matched.
 }
@@ -1365,7 +1387,7 @@ bool Options::setAliasedOption(const char* arg, bool verify)
                 return false;                                           \
             unaliasedOption = makeString(unaliasedOption, '=', invertedValueStr); \
         }                                                               \
-        return setOptionWithoutAlias(unaliasedOption.utf8().legacyCStringPointer(), verify);    \
+        return setOptionWithoutAlias(makeUTF8CString(unaliasedOption).legacyCStringPointer(), verify);    \
     }
 
     FOR_EACH_JSC_ALIASED_OPTION(FOR_EACH_OPTION)
@@ -1583,10 +1605,10 @@ SUPPRESS_ASAN bool canUseJITCage()
     return JSC_JIT_CAGE_VERSION() && !ASAN_ENABLED && WTF::processHasEntitlement("com.apple.private.verified-jit"_s);
 }
 #else
-bool LEGACY_NODELETE canUseJITCage() { return false; }
+NODELETE bool canUseJITCage() { return false; }
 #endif
 
-bool LEGACY_NODELETE canUseWasm()
+NODELETE bool canUseWasm()
 {
 #if ENABLE(WEBASSEMBLY) && !PLATFORM(WATCHOS)
     return true;
@@ -1595,7 +1617,7 @@ bool LEGACY_NODELETE canUseWasm()
 #endif
 }
 
-bool LEGACY_NODELETE hasCapacityToUseLargeGigacage()
+NODELETE bool hasCapacityToUseLargeGigacage()
 {
     // Gigacage::hasCapacityToUseLargeGigacage is determined based on EFFECTIVE_ADDRESS_WIDTH.
     // If we have enough address range to potentially use a large gigacage,

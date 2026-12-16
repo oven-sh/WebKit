@@ -35,9 +35,7 @@
 #include "ScopedArguments.h"
 #include "SymbolTableInlines.h"
 
-namespace JSC {
-
-namespace CommonSlowPaths {
+namespace JSC::CommonSlowPaths {
 
 template<typename Metadata>
 void cacheGlobalLexicalVar(CodeBlock* codeBlock, Metadata& metadata, JSGlobalLexicalEnvironment* globalLexicalEnvironment, const Identifier& ident)
@@ -84,7 +82,10 @@ inline void tryCachePutToScopeGlobal(
     case GlobalPropertyWithVarInjectionChecks: {
         // Global Lexical Binding Epoch is changed. Update op_get_from_scope from GlobalProperty to GlobalLexicalVar.
         if (scope->isGlobalLexicalEnvironment()) {
-            cacheGlobalLexicalVar(codeBlock, metadata, uncheckedDowncast<JSGlobalLexicalEnvironment>(scope), ident);
+            auto* globalLexicalEnvironment = uncheckedDowncast<JSGlobalLexicalEnvironment>(scope);
+            if (getVM(globalObject).hasCompiledCode() && globalLexicalEnvironment->symbolTable()->get(ident.impl()).isReadOnly())
+                return;
+            cacheGlobalLexicalVar(codeBlock, metadata, globalLexicalEnvironment, ident);
             return;
         }
         break;
@@ -119,6 +120,35 @@ inline void tryCachePutToScopeGlobal(
         }
         vm.writeBarrier(codeBlock);
     }
+}
+
+// The property lookup for get_from_scope's slow paths. scopeObject is what resolve_scope returned.
+inline bool shouldThrowForMissingVariable(JSObject* environment, GetPutInfo getPutInfo)
+{
+    return getPutInfo.resolveMode() == ThrowIfNotFound && (getPutInfo.ecmaMode().isStrict() || environment->inherits<JSScope>());
+}
+
+template<typename CallbackWhenNoException>
+ALWAYS_INLINE typename std::invoke_result<CallbackWhenNoException, bool, PropertySlot&>::type getPropertySlotForGetFromScope(JSGlobalObject* globalObject, JSObject* scopeObject, PropertyName propertyName, CallbackWhenNoException callback)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    // A Proxy's [[Get]] always finds the property. So with a Proxy in the global object's prototype chain, a global that
+    // doesn't exist would read as undefined instead of throwing a ReferenceError. Ask [[HasProperty]] first, as GetBindingValue does.
+    bool hasProxy = false;
+    for (JSValue prototype = scopeObject->isGlobalObject() ? scopeObject->getPrototypeDirect() : jsNull(); prototype.isObject() && !hasProxy; prototype = asObject(prototype)->getPrototypeDirect())
+        hasProxy = asObject(prototype)->type() == ProxyObjectType;
+    if (hasProxy) [[unlikely]] {
+        VM& vm = getVM(globalObject);
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        bool found = scopeObject->hasProperty(globalObject, propertyName);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (found)
+            RELEASE_AND_RETURN(scope, scopeObject->getPropertySlot(globalObject, propertyName, callback));
+        PropertySlot slot(scopeObject, PropertySlot::InternalMethodType::Get);
+        RELEASE_AND_RETURN(scope, callback(false, slot));
+    }
+#endif
+    return scopeObject->getPropertySlot(globalObject, propertyName, callback);
 }
 
 inline void tryCacheGetFromScopeGlobal(
@@ -225,6 +255,21 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
     }
 }
 
+ALWAYS_INLINE JSValue getByValObject(JSGlobalObject* globalObject, VM& vm, JSObject* base, PropertyName propertyName)
+{
+    Structure& structure = *base->structure();
+    if (JSCell::canUseFastGetOwnProperty(structure)) {
+        if (JSValue result = base->fastGetOwnProperty(vm, structure, propertyName))
+            return result;
+        if (structure.hasMonoProto() && structure.storedPrototype().isNull() && structure.typeInfo().isFinalObject()) {
+            if (std::optional<uint32_t> index = parseIndex(propertyName))
+                return base->get(globalObject, *index);
+            return jsUndefined();
+        }
+    }
+    return base->get(globalObject, propertyName);
+}
+
 inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue, JSValue propertyNameValue, JSValue value, ECMAMode ecmaMode, unsigned index, JSPropertyNameEnumerator::Flag mode, JSPropertyNameEnumerator* enumerator, ArrayProfile* arrayProfile = nullptr, uint8_t* enumeratorMetadata = nullptr)
 {
     VM& vm = getVM(globalObject);
@@ -244,7 +289,8 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
         if (baseValue.isCell()) [[likely]] {
             auto* baseCell = baseValue.asCell();
             auto* structure = baseCell->structure();
-            if (structure->id() == enumerator->cachedStructureID() && !structure->mayHaveImmutableProperties() && !structure->isWatchingReplacement() && !structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto()) {
+            // Whoever gives a property of a prototype another value tells those who have looked it up from below, and a store by offset tells nobody.
+            if (structure->id() == enumerator->cachedStructureIDForNamesAndOffsets() && !structure->mayHaveImmutableProperties() && !structure->isWatchingReplacement() && !structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto() && !(structure->mayBePrototype() && vm.hasCompiledCode())) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());
                 scope.release();
@@ -276,4 +322,4 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-}} // namespace JSC::CommonSlowPaths
+} // namespace JSC::CommonSlowPaths

@@ -14,6 +14,50 @@ namespace WebCore {
 
 using namespace CSSPropertyParserHelpers;
 
+static bool isKeywordValidForTestCodegenGroupVariantFirst(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Bar:
+    case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool isKeywordValidForTestCodegenGroupVariantSecond(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Bar:
+    case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool isKeywordValidForTestCodegenSubgroupVariantFirst(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Bar:
+    case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool isKeywordValidForTestCodegenSubgroupVariantSecond(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Bar:
+    case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool isKeywordValidForTestKeyword(CSSValueID keyword)
 {
     switch (keyword) {
@@ -78,6 +122,17 @@ static bool isKeywordValidForTestMatchOneWithReferenceWithSettingsFlag(CSSValueI
     case CSSValueID::Bar:
     case CSSValueID::Baz:
     case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool isKeywordValidForTestPrefixedValues(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Auto:
+    case CSSValueID::None:
         return true;
     default:
         return false;
@@ -161,6 +216,17 @@ static bool isKeywordValidForTestUsingSharedRuleWithOverrideFunction(CSSValueID 
 {
     switch (keyword) {
     case CSSValueID::Auto:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool isKeywordValidForWebkitTestPrefixedValues(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Auto:
+    case CSSValueID::Normal:
         return true;
     default:
         return false;
@@ -3361,6 +3427,14 @@ RefPtr<CSSValue> CSSPropertyParsing::parseStylePropertyLonghand(CSSParserTokenRa
         return consumeTestBoundedRepetitionWithSpacesWithTypeWithDefaultPrevious(range, state);
     case CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo:
         return consumeTestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo(range, state);
+    case CSSPropertyID::TestCodegenGroupVariantFirst:
+        return consumeIdent(range, isKeywordValidForTestCodegenGroupVariantFirst);
+    case CSSPropertyID::TestCodegenGroupVariantSecond:
+        return consumeIdent(range, isKeywordValidForTestCodegenGroupVariantSecond);
+    case CSSPropertyID::TestCodegenSubgroupVariantFirst:
+        return consumeIdent(range, isKeywordValidForTestCodegenSubgroupVariantFirst);
+    case CSSPropertyID::TestCodegenSubgroupVariantSecond:
+        return consumeIdent(range, isKeywordValidForTestCodegenSubgroupVariantSecond);
     case CSSPropertyID::TestColor:
     case CSSPropertyID::TestColorPropertyWithVisitedLinkSupport:
         return consumeColor(range, state, { .allowedColorTypes = { CSS::ColorType::Absolute, CSS::ColorType::Current, CSS::ColorType::System } });
@@ -3480,6 +3554,8 @@ RefPtr<CSSValue> CSSPropertyParsing::parseStylePropertyLonghand(CSSParserTokenRa
         return consumeTestMatchOneWithSettingsFlag(range, state);
     case CSSPropertyID::TestNumericValueRange:
         return consumeTestNumericValueRange(range, state);
+    case CSSPropertyID::TestPrefixedValues:
+        return consumeIdent(range, isKeywordValidForTestPrefixedValues);
     case CSSPropertyID::TestRenderStyleGetterNodeleteFalse:
         return consumeIdent(range, isKeywordValidForTestRenderStyleGetterNodeleteFalse);
     case CSSPropertyID::TestRenderStyleStorageOneLevelEnum:
@@ -3516,6 +3592,8 @@ RefPtr<CSSValue> CSSPropertyParsing::parseStylePropertyLonghand(CSSParserTokenRa
         return consumeTestUsingSharedRuleExported(range, state);
     case CSSPropertyID::TestUsingSharedRuleWithOverrideFunction:
         return consumeTestUsingSharedRuleWithOverrideFunction(range, state);
+    case CSSPropertyID::WebkitTestPrefixedValues:
+        return consumeIdent(range, isKeywordValidForWebkitTestPrefixedValues);
     default:
         return { };
     }
@@ -3544,6 +3622,14 @@ bool CSSPropertyParsing::parseStylePropertyShorthand(CSSParserTokenRange& range,
 bool CSSPropertyParsing::isKeywordValidForStyleProperty(CSSPropertyID id, CSSValueID keyword, CSS::PropertyParserState& state)
 {
     switch (id) {
+    case CSSPropertyID::TestCodegenGroupVariantFirst:
+        return isKeywordValidForTestCodegenGroupVariantFirst(keyword);
+    case CSSPropertyID::TestCodegenGroupVariantSecond:
+        return isKeywordValidForTestCodegenGroupVariantSecond(keyword);
+    case CSSPropertyID::TestCodegenSubgroupVariantFirst:
+        return isKeywordValidForTestCodegenSubgroupVariantFirst(keyword);
+    case CSSPropertyID::TestCodegenSubgroupVariantSecond:
+        return isKeywordValidForTestCodegenSubgroupVariantSecond(keyword);
     case CSSPropertyID::TestKeyword:
         return isKeywordValidForTestKeyword(keyword);
     case CSSPropertyID::TestKeywordWithAliasedTo:
@@ -3556,6 +3642,8 @@ bool CSSPropertyParsing::isKeywordValidForStyleProperty(CSSPropertyID id, CSSVal
         return isKeywordValidForTestMatchOneWithMultipleKeywords(keyword);
     case CSSPropertyID::TestMatchOneWithReferenceWithSettingsFlag:
         return isKeywordValidForTestMatchOneWithReferenceWithSettingsFlag(keyword);
+    case CSSPropertyID::TestPrefixedValues:
+        return isKeywordValidForTestPrefixedValues(keyword);
     case CSSPropertyID::TestRenderStyleGetterNodeleteFalse:
         return isKeywordValidForTestRenderStyleGetterNodeleteFalse(keyword);
     case CSSPropertyID::TestRenderStyleStorageOneLevelEnum:
@@ -3572,6 +3660,8 @@ bool CSSPropertyParsing::isKeywordValidForStyleProperty(CSSPropertyID id, CSSVal
         return isKeywordValidForTestUsingSharedRuleExported(keyword);
     case CSSPropertyID::TestUsingSharedRuleWithOverrideFunction:
         return isKeywordValidForTestUsingSharedRuleWithOverrideFunction(keyword);
+    case CSSPropertyID::WebkitTestPrefixedValues:
+        return isKeywordValidForWebkitTestPrefixedValues(keyword);
     default:
         return false;
     }
@@ -3580,12 +3670,17 @@ bool CSSPropertyParsing::isKeywordValidForStyleProperty(CSSPropertyID id, CSSVal
 bool CSSPropertyParsing::isKeywordFastPathEligibleStyleProperty(CSSPropertyID id)
 {
     switch (id) {
+    case CSSPropertyID::TestCodegenGroupVariantFirst:
+    case CSSPropertyID::TestCodegenGroupVariantSecond:
+    case CSSPropertyID::TestCodegenSubgroupVariantFirst:
+    case CSSPropertyID::TestCodegenSubgroupVariantSecond:
     case CSSPropertyID::TestKeyword:
     case CSSPropertyID::TestKeywordWithAliasedTo:
     case CSSPropertyID::TestMatchOneWithGroupWithSettingsFlag:
     case CSSPropertyID::TestMatchOneWithKeywordWithSettingsFlag:
     case CSSPropertyID::TestMatchOneWithMultipleKeywords:
     case CSSPropertyID::TestMatchOneWithReferenceWithSettingsFlag:
+    case CSSPropertyID::TestPrefixedValues:
     case CSSPropertyID::TestRenderStyleGetterNodeleteFalse:
     case CSSPropertyID::TestRenderStyleStorageOneLevelEnum:
     case CSSPropertyID::TestRenderStyleStorageTwoLevelEnum:
@@ -3594,6 +3689,7 @@ bool CSSPropertyParsing::isKeywordFastPathEligibleStyleProperty(CSSPropertyID id
     case CSSPropertyID::TestUsingSharedRule:
     case CSSPropertyID::TestUsingSharedRuleExported:
     case CSSPropertyID::TestUsingSharedRuleWithOverrideFunction:
+    case CSSPropertyID::WebkitTestPrefixedValues:
         return true;
     default:
         return false;

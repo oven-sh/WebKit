@@ -36,7 +36,7 @@
 #include "OperandsInlines.h"
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -206,7 +206,7 @@ private:
     }
 
     InsertionSet m_insertionSet;
-    UncheckedKeyHashMap<std::underlying_type_t<UseKind>, Node*, WTF::IntHash<std::underlying_type_t<UseKind>>, WTF::UnsignedWithZeroKeyHashTraits<std::underlying_type_t<UseKind>>> m_constants;
+    HashMap<std::underlying_type_t<UseKind>, Node*> m_constants;
     bool m_changed;
 };
 
@@ -217,7 +217,7 @@ bool performMovHintRemoval(Graph& graph)
     return runPhase<MovHintRemovalPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

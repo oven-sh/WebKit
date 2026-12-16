@@ -39,17 +39,17 @@ namespace WebCore {
 class ImageDataArray {
 public:
     static constexpr bool isSupported(JSC::TypedArrayType type) { return !!toImageDataPixelFormat(type); }
-    static bool LEGACY_NODELETE isSupported(const JSC::ArrayBufferView&);
+    NODELETE static bool isSupported(const JSC::ArrayBufferView&);
 
     ImageDataArray(Ref<JSC::ArrayBufferView>&&);
     ImageDataArray(ImageDataArray&& original, std::optional<ImageDataPixelFormat> overridingPixelFormat);
 
     static std::optional<ImageDataArray> tryCreate(size_t, ImageDataPixelFormat, std::span<const uint8_t> = { });
 
-    ImageDataPixelFormat LEGACY_NODELETE pixelFormat() const;
+    NODELETE ImageDataPixelFormat pixelFormat() const;
     size_t length() const;
 
-    JSC::ArrayBufferView& arrayBufferView() const { return m_arrayBufferView.get(); }
+    JSC::ArrayBufferView& arrayBufferView() const LIFETIME_BOUND { return m_arrayBufferView.get(); }
     auto byteLength() const { return protect(arrayBufferView())->byteLength(); }
     auto isDetached() const { return protect(arrayBufferView())->isDetached(); }
 

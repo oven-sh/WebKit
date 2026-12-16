@@ -13,6 +13,7 @@
 #include "B3Generate.h"
 #include "B3LoopUtilities.h"
 #include "B3VectorizeLoops.h"
+#include "Disassembler.h"
 #include "LinkBuffer.h"
 
 namespace {
@@ -54,9 +55,12 @@ Vector<CPUFeatureSet> featureSets()
 
 #if CPU(X86_64) && ENABLE(DISASSEMBLER)
 // Each line of the disassembly is an address, a colon and an instruction. Every instruction in a VEX form has a name that begins with v, and no other that a compiler emits does.
-void checkUsesOnlyWhatTargetHas(Compilation& code, CPUFeatureSet features)
+void checkUsesOnlyWhatTargetHas(Compilation& code, size_t size, CPUFeatureSet features)
 {
-    auto disassembly = code.disassembly();
+    // Compilation::disassembly() covers the whole allocation, which is rounded up. The bytes after the code can be left over from an earlier compilation for another target.
+    StringPrintStream out;
+    CHECK(tryToDisassemble(code.codeRef().retaggedCode<DisassemblyPtrTag>(), size, "", out));
+    auto disassembly = out.toUTF8CString();
     CHECK(disassembly.length());
     auto uses = [&](const char* text) {
         return contains(disassembly.span(), byteCast<char8_t>(unsafeSpan(text)));
@@ -86,7 +90,7 @@ void checkUsesOnlyWhatTargetHas(Compilation& code, CPUFeatureSet features)
     }
 }
 #else
-void checkUsesOnlyWhatTargetHas(Compilation&, CPUFeatureSet) { }
+void checkUsesOnlyWhatTargetHas(Compilation&, size_t, CPUFeatureSet) { }
 #endif
 
 std::unique_ptr<Compilation> compileForTarget(Procedure& proc)
@@ -98,8 +102,9 @@ std::unique_ptr<Compilation> compileForTarget(Procedure& proc)
     jit.setPolicy(policy);
     generate(proc, jit);
     LinkBuffer linkBuffer(jit, nullptr);
+    size_t size = linkBuffer.size();
     auto code = makeUnique<Compilation>(FINALIZE_CODE(linkBuffer, JITCompilationPtrTag, nullptr, "Compilation"), proc.releaseByproducts());
-    checkUsesOnlyWhatTargetHas(*code, proc.policy().targetFeatures);
+    checkUsesOnlyWhatTargetHas(*code, size, proc.policy().targetFeatures);
     return code;
 }
 
@@ -493,7 +498,7 @@ static void testVectorizeLoopsReportsAccessesThatAreTakenToLieApartAndDoNot()
             for (bool logsMovedLoads : { false, true }) {
                 Policy policy = vectorPolicy(CPUFeatureSet::buildTarget());
                 policy.validation.logsMovedLoads = logsMovedLoads;
-                policy.validation.takesAccessesOfVectorTurnsToLieApart = isBroken;
+                policy.validation.assumesVectorIterationAccessesAreDisjoint = isBroken;
                 policy.reportsMovedLoad = createSharedTask<void(CCallHelpers&, const MovedLoad&, GPRReg, GPRReg)>([](CCallHelpers& jit, const MovedLoad&, GPRReg, GPRReg) {
                     jit.move(CCallHelpers::TrustedImm64(reported), GPRInfo::returnValueGPR);
                     jit.emitFunctionEpilogue();
@@ -1365,6 +1370,23 @@ static void testVectorizeLoopsSkipsSumThatTurnLooksAt()
     CHECK(!vectorizeLoopsAndValidate(numbers.proc));
 }
 
+static void testVectorizeLoopsSkipsLeastAndGreatestOfWhatIsNotRead()
+{
+    // Nothing is read or stored, so there is no element, and no number of lanes.
+    for (B3::Opcode relation : { GreaterThan, GreaterEqual, LessThan, LessEqual, Above, Below }) {
+        for (bool comparesCounter : { false, true }) {
+            LoopThatAddsUp loop { vectorPolicy(), Int32 };
+            Graph& graph = loop.graph;
+            BasicBlock* body = loop.loop.body;
+            Value* candidate = comparesCounter ? graph.make(body, Trunc, graph.get(body, loop.loop.index)) : graph.int32(body, 0);
+            Value* found = graph.get(body, loop.total);
+            graph.set(body, loop.total, graph.select(body, graph.make(body, relation, candidate, found), candidate, found));
+            loop.loop.endBody(body);
+            CHECK(!vectorizeLoopsAndValidate(loop.proc));
+        }
+    }
+}
+
 static void testVectorizeLoopsSkipsLoopsWhoseTurnsAreNotAlike()
 {
     const ElementKind& bytes = elementKinds[0];
@@ -1563,6 +1585,41 @@ static void testVectorConstantIsNotHeldAcrossPatchpointThatKeepsLowerHalves()
             for (int64_t position = 0; position < 48; ++position)
                 CHECK_EQ(words[position], position < bound ? 5 + 3 * 0x01020304 : 5);
         }
+    }
+}
+
+// do { poll; store splat(0) } while (load). The first run folds the splat where it stands. A second run finds a constant, and puts every other constant into the first block.
+static void testReduceStrengthLeavesVectorConstantBehindPatchpoint()
+{
+    for (bool keepsOnlyLowerHalves : { true, false }) {
+        Policy policy = vectorPolicy(CPUFeatureSet::buildTarget());
+        policy.air.registers.patchpointsKeepOnlyLowerHalvesOfVectors = keepsOnlyLowerHalves;
+        Procedure proc { policy };
+        proc.setUsesSIMD();
+        Graph graph { proc };
+        BasicBlock* root = proc.addBlock();
+        BasicBlock* loop = proc.addBlock();
+        BasicBlock* exit = proc.addBlock();
+        auto arguments = cCallArgumentValues<int64_t, int64_t*, int64_t>(proc, root).eager();
+        graph.jump(root, loop);
+        PatchpointValue* poll = graph.emptyPatchpoint(loop);
+        poll->effects = Effects::none();
+        poll->effects.writesLocalState = true;
+        poll->effects.reads = HeapRange::top();
+        poll->effects.exitsSideways = true;
+        poll->isLoopPoll = true;
+        poll->setGenerator([](CCallHelpers&, const StackmapGenerationParams&) { });
+        graph.store(loop, loop->appendNew<SIMDValue>(proc, Origin(), VectorSplat, V128, SIMDLane::i16x8, SIMDSignMode::None, graph.int32(loop, 0)), arguments[1], 0, firstHeap);
+        graph.branch(loop, graph.load(loop, Int64, arguments[1], 32, secondHeap), loop, exit);
+        graph.ret(exit, graph.int64(exit, 0));
+        proc.resetReachability();
+        validate(proc);
+        for (unsigned run = 0; run < 2; ++run) {
+            reduceStrength(proc);
+            validate(proc);
+        }
+        CHECK(proc.hasEverAdded(Const128));
+        CHECK_EQ(findPatchpointWhereVectorIsAlive(proc), keepsOnlyLowerHalves ? nullptr : poll);
     }
 }
 
@@ -1938,12 +1995,14 @@ void addBunLoopVectorizingTests(const TestConfig* config, BunTestTasks& tasks)
     RUN(testVectorizeLoopsTakesBranchWhoseWaysOnlyChoose());
     RUN(testVectorizeLoopsSkipsBranchWhoseWayStores());
     RUN(testVectorizeLoopsSkipsSumThatTurnLooksAt());
+    RUN(testVectorizeLoopsSkipsLeastAndGreatestOfWhatIsNotRead());
     RUN(testVectorizeLoopsSkipsLoopsWhoseTurnsAreNotAlike());
     RUN(testVectorizeLoopsSkipsLoopWithSecondWayOut());
     RUN(testVectorizeLoopsTakesBranchOnConstantForJump());
     RUN(testVectorizeLoopsKeepsWhatHoldsValuesAlive());
     RUN(testVectorizeLoopsCountsWithIntegersOf32Bits());
     RUN(testVectorConstantIsNotHeldAcrossPatchpointThatKeepsLowerHalves());
+    RUN(testReduceStrengthLeavesVectorConstantBehindPatchpoint());
     RUN(testPipelineVectorizesLoopOverElements());
     RUN(testFindsPatchpointWhereVectorIsAlive());
     RUN(testVectorizeLoopsAsksWhatTargetHas());

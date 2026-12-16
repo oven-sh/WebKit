@@ -27,7 +27,11 @@
 
 #import "WebNSStringExtrasIOS.h"
 #import "WebNSURLExtras.h"
-#import <pal/spi/cocoa/NSStringSPI.h>
+
+static BOOL hasCaseInsensitivePrefix(NSString *string, NSString *prefix)
+{
+    return [string rangeOfString:prefix options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound;
+}
 
 @implementation NSString (WebNSStringExtrasIOS)
 
@@ -50,7 +54,10 @@
         if ([workString characterAtIndex:0] == '/' || 
             [workString characterAtIndex:0] == '~') {
             // - treat it as a pathname
-            NSURL *URL = [NSURL fileURLWithPath:[workString _web_stringByExpandingTildeInPath]];
+            NSString *path = [workString stringByExpandingTildeInPath];
+            if ([workString hasSuffix:@"/"] && ![path hasSuffix:@"/"])
+                path = [path stringByAppendingString:@"/"];
+            NSURL *URL = [NSURL fileURLWithPath:path];
             if (URL != nil) {
                 [result addObject:URL];
             }
@@ -69,14 +76,14 @@
                 // Perhaps this could be improved to be a dynamic list of schemes
                 // based on loaded protocol handlers, but I do not see the need for
                 // the extra complexity.
-                if ([workString _web_hasCaseInsensitivePrefix:@"http:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"https:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"file:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"ftp:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"javascript:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"about:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"radar:"] ||
-                    [workString _web_hasCaseInsensitivePrefix:@"rdar:"]) {
+                if (hasCaseInsensitivePrefix(workString, @"http:")
+                    || hasCaseInsensitivePrefix(workString, @"https:")
+                    || hasCaseInsensitivePrefix(workString, @"file:")
+                    || hasCaseInsensitivePrefix(workString, @"ftp:")
+                    || hasCaseInsensitivePrefix(workString, @"javascript:")
+                    || hasCaseInsensitivePrefix(workString, @"about:")
+                    || hasCaseInsensitivePrefix(workString, @"radar:")
+                    || hasCaseInsensitivePrefix(workString, @"rdar:")) {
                     URLHasScheme = YES;
                 }
                 else if ([workString length] > firstColonRange.location + 1) {
@@ -101,13 +108,12 @@
                     [result addObject:URL];
                 }
             } else {
-                NSURL *URL;
                 
                 // apparent hostname contains a dot and starts with "www." 
                 if ([[workString lowercaseString] hasPrefix:@"www."]) {
                     // - just prepend "http://"
                     [workString insertString:@"http://" atIndex:0];
-                    URL = [NSURL _webkit_URLWithUserTypedString:workString];
+                    NSURL *URL = [NSURL _webkit_URLWithUserTypedString:workString];
                     if (URL != nil) {
                         [result addObject:URL];
                     }
@@ -116,7 +122,7 @@
                 } else if ([[workString lowercaseString] hasPrefix:@"ftp."]) {
                     // - just prepend "ftp://"
                     [workString insertString:@"ftp://" atIndex:0];
-                    URL = [NSURL _webkit_URLWithUserTypedString:workString];
+                    NSURL *URL = [NSURL _webkit_URLWithUserTypedString:workString];
                     if (URL != nil) {
                         [result addObject:URL];
                     }
@@ -125,7 +131,7 @@
                 } else if (firstAtRange.location != NSNotFound && firstAtRange.location < firstSlashRange.location) {
                     // - justprepend "http://"
                     [workString insertString:@"http://" atIndex:0];
-                    URL = [NSURL _webkit_URLWithUserTypedString:workString];
+                    NSURL *URL = [NSURL _webkit_URLWithUserTypedString:workString];
                     if (URL != nil) {
                         [result addObject:URL];
                     }
@@ -134,7 +140,7 @@
                 } else if (firstDotRange.location != NSNotFound && firstDotRange.location < firstSlashRange.location) {
                     // - try prepending "http://"
                     [workString insertString:@"http://" atIndex:0];
-                    URL = [NSURL _webkit_URLWithUserTypedString:workString];
+                    NSURL *URL = [NSURL _webkit_URLWithUserTypedString:workString];
                     if (URL != nil) {
                         [result addObject:URL];
                     }
@@ -151,7 +157,7 @@
                            [[workString lowercaseString] hasPrefix:@"localhost/"]) {
                     // - just prepend "http://"
                     [workString insertString:@"http://" atIndex:0];
-                    URL = [NSURL _webkit_URLWithUserTypedString:workString];
+                    NSURL *URL = [NSURL _webkit_URLWithUserTypedString:workString];
                     if (URL != nil) {
                         [result addObject:URL];
                     }
@@ -160,7 +166,7 @@
                 } else {
                     // - try prepending "http://"
                     [workString insertString:@"http://" atIndex:0];
-                    URL = [NSURL _webkit_URLWithUserTypedString:workString];
+                    NSURL *URL = [NSURL _webkit_URLWithUserTypedString:workString];
                     if (URL != nil) {
                         [result addObject:URL];
                     }

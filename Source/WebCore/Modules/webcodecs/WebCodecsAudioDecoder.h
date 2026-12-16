@@ -67,15 +67,15 @@ public:
 
     static void isConfigSupported(ScriptExecutionContext&, WebCodecsAudioDecoderConfig&&, Ref<DeferredPromise>&&);
 
-    WebCodecsAudioDataOutputCallback& outputCallbackConcurrently() { return m_output.get(); }
-    WebCodecsErrorCallback& errorCallbackConcurrently() { return m_error.get(); }
+    WebCodecsAudioDataOutputCallback& outputCallbackConcurrently() LIFETIME_BOUND { return m_output.get(); }
+    WebCodecsErrorCallback& errorCallbackConcurrently() LIFETIME_BOUND { return m_error.get(); }
 
 private:
     WebCodecsAudioDecoder(ScriptExecutionContext&, Init&&);
 
     // ActiveDOMObject.
     void stop() final;
-    void LEGACY_NODELETE suspend(ReasonForSuspension) final;
+    NODELETE void suspend(ReasonForSuspension) final;
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::WebCodecsAudioDecoder; }

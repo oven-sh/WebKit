@@ -59,8 +59,8 @@ enum class ApplePayButtonStyle : uint8_t {
 
 class ApplePayButtonPart : public ControlPart {
 public:
-    static Ref<ApplePayButtonPart> LEGACY_NODELETE create();
-    WEBCORE_EXPORT static Ref<ApplePayButtonPart> LEGACY_NODELETE create(ApplePayButtonType, ApplePayButtonStyle, const String& locale);
+    NODELETE static Ref<ApplePayButtonPart> create();
+    NODELETE WEBCORE_EXPORT static Ref<ApplePayButtonPart> create(ApplePayButtonType, ApplePayButtonStyle, const String& locale);
 
     ApplePayButtonType buttonType() const { return m_buttonType; }
     void setButtonType(ApplePayButtonType buttonType) { m_buttonType = buttonType; }
@@ -69,7 +69,7 @@ public:
     void setButtonStyle(ApplePayButtonStyle buttonStyle) { m_buttonStyle = buttonStyle; }
 
     String locale() const { return m_locale; }
-    void setLocale(String locale) { m_locale = locale; }
+    void setLocale(String&& locale) { m_locale = WTF::move(locale); }
 
 private:
     ApplePayButtonPart(ApplePayButtonType, ApplePayButtonStyle, const String& locale);

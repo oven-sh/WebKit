@@ -333,11 +333,11 @@ void AXObjectCache::postPlatformNotification(AccessibilityObject& object, AXNoti
         macNotification = NSAccessibilitySortDirectionChangedNotification;
         break;
     case AXNotification::MenuClosed:
-        macNotification = (id)kAXMenuClosedNotification;
+        macNotification = bridge_cast(kAXMenuClosedNotification);
         break;
     case AXNotification::MenuListItemSelected:
     case AXNotification::MenuListValueChanged:
-        macNotification = (id)kAXMenuItemSelectedNotification;
+        macNotification = bridge_cast(kAXMenuItemSelectedNotification);
         break;
     case AXNotification::PressDidSucceed:
         macNotification = NSAccessibilityPressDidSucceedNotification;
@@ -346,22 +346,22 @@ void AXObjectCache::postPlatformNotification(AccessibilityObject& object, AXNoti
         macNotification = NSAccessibilityPressDidFailNotification;
         break;
     case AXNotification::MenuOpened:
-        macNotification = (id)kAXMenuOpenedNotification;
+        macNotification = bridge_cast(kAXMenuOpenedNotification);
         break;
     case AXNotification::DraggingStarted:
-        macNotification = (id)NSAccessibilityDraggingSourceDragBeganNotification;
+        macNotification = NSAccessibilityDraggingSourceDragBeganNotification;
         break;
     case AXNotification::DraggingEnded:
-        macNotification = (id)NSAccessibilityDraggingSourceDragEndedNotification;
+        macNotification = NSAccessibilityDraggingSourceDragEndedNotification;
         break;
     case AXNotification::DraggingEnteredDropZone:
-        macNotification = (id)NSAccessibilityDraggingDestinationDropAllowedNotification;
+        macNotification = NSAccessibilityDraggingDestinationDropAllowedNotification;
         break;
     case AXNotification::DraggingDropped:
-        macNotification = (id)NSAccessibilityDraggingDestinationDragAcceptedNotification;
+        macNotification = NSAccessibilityDraggingDestinationDragAcceptedNotification;
         break;
     case AXNotification::DraggingExitedDropZone:
-        macNotification = (id)NSAccessibilityDraggingDestinationDragNotAcceptedNotification;
+        macNotification = NSAccessibilityDraggingDestinationDragNotAcceptedNotification;
         break;
     case AXNotification::TextCompositionBegan:
         macNotification = NSAccessibilityTextInputMarkingSessionBeganNotification;
@@ -442,17 +442,26 @@ void AXObjectCache::postPlatformPossibleFormValidationErrorNotification(Accessib
     RetainPtr unannouncedText = createNSArray(formData.unannouncedText, [] (const String& text) {
         return text.createNSString();
     });
-    NSDictionary *userInfo = @{
+    RetainPtr userInfo = adoptNS([[NSMutableDictionary alloc] initWithDictionary:@{
         NSAccessibilityFormValidationUnannouncedTextKey: unannouncedText.get(),
         NSAccessibilityFormValidationErrorFieldCountKey: @(formData.errorFieldCount),
         NSAccessibilityFormValidationTargetIsSubmitterKey: @(formData.targetIsSubmitter),
-    };
+    }]);
+
+    // Send the fields themselves, since an assistive technology searching the form misses fields associated by form="id"
+    // from outside it, and can't search a form that is hidden from accessibility at all.
+    if (RefPtr container = formData.container) {
+        RetainPtr fields = createNSArray(formFieldObjects(*container), [](const Ref<AccessibilityObject>& field) -> id {
+            return field->wrapper();
+        });
+        [userInfo setObject:fields.get() forKey:NSAccessibilityFormValidationFieldsKey];
+    }
 
     RetainPtr wrapper = object.wrapper();
-    NSAccessibilityPostNotificationWithUserInfo(wrapper, NSAccessibilityPossibleFormValidationErrorNotification, userInfo);
+    NSAccessibilityPostNotificationWithUserInfo(wrapper, NSAccessibilityPossibleFormValidationErrorNotification, userInfo.get());
 
     if (gShouldRepostNotificationsForTests) [[unlikely]]
-        [wrapper accessibilityPostedNotification:NSAccessibilityPossibleFormValidationErrorNotification userInfo:userInfo];
+        [wrapper accessibilityPostedNotification:NSAccessibilityPossibleFormValidationErrorNotification userInfo:userInfo.get()];
 }
 
 void AXObjectCache::onDocumentRenderTreeCreation(const Document& document)
@@ -516,22 +525,22 @@ AXTextStateChangeIntent AXObjectCache::inferDirectionFromIntent(AccessibilityObj
     auto intent = originalIntent;
     if (m_lastSelection.isCaret() && selection.isCaret()) {
         // Cursor movement
-        if (selection.visibleStart() == m_lastSelection.visibleStart().next(CannotCrossEditingBoundary)) {
+        if (selection.visibleStart() == m_lastSelection.visibleStart().next(EditingBoundaryCrossingRule::CannotCross)) {
             intent.type = AXTextStateChangeType::SelectionMove;
             intent.selection.direction = AXTextSelectionDirection::Next;
             intent.selection.granularity = AXTextSelectionGranularity::Character;
-        } else if (selection.visibleStart() == m_lastSelection.visibleStart().previous(CannotCrossEditingBoundary)) {
+        } else if (selection.visibleStart() == m_lastSelection.visibleStart().previous(EditingBoundaryCrossingRule::CannotCross)) {
             intent.type = AXTextStateChangeType::SelectionMove;
             intent.selection.direction = AXTextSelectionDirection::Previous;
             intent.selection.granularity = AXTextSelectionGranularity::Character;
         }
     } else if (selection.visibleBase() == m_lastSelection.visibleBase()) {
         // Selection
-        if (selection.visibleExtent() == m_lastSelection.visibleExtent().next(CannotCrossEditingBoundary)) {
+        if (selection.visibleExtent() == m_lastSelection.visibleExtent().next(EditingBoundaryCrossingRule::CannotCross)) {
             intent.type = AXTextStateChangeType::SelectionExtend;
             intent.selection.direction = AXTextSelectionDirection::Next;
             intent.selection.granularity = AXTextSelectionGranularity::Character;
-        } else if (selection.visibleExtent() == m_lastSelection.visibleExtent().previous(CannotCrossEditingBoundary)) {
+        } else if (selection.visibleExtent() == m_lastSelection.visibleExtent().previous(EditingBoundaryCrossingRule::CannotCross)) {
             intent.type = AXTextStateChangeType::SelectionExtend;
             intent.selection.direction = AXTextSelectionDirection::Previous;
             intent.selection.granularity = AXTextSelectionGranularity::Character;
@@ -819,7 +828,7 @@ void AXObjectCache::platformPerformDeferredCacheUpdate()
     m_deferredUnsortedObjects.clear();
 }
 
-static bool LEGACY_NODELETE isTestAXClientType(AXClientType client)
+NODELETE static bool isTestAXClientType(AXClientType client)
 {
     return client == kAXClientTypeWebKitTesting || client == kAXClientTypeXCTest;
 }
@@ -971,21 +980,17 @@ void AXObjectCache::addSortedObjects(Vector<Ref<AccessibilityObject>>&& objectsT
     sortedList.clear();
     sortedList.reserveCapacity(totalExpectedObjectCount);
 
-    RefPtr current = rootWebArea();
-    while ((current = current ? downcast<AccessibilityObject>(current->nextInPreOrder()) : nullptr)) {
-        bool shouldAppend = type == PreSortedObjectType::LiveRegion && current->supportsLiveRegion();
-        shouldAppend = shouldAppend || (type == PreSortedObjectType::WebArea && current->isWebArea());
+    webArea->traverseDescendantsIncludingIgnored([&](AXCoreObject& descendant) {
+        bool shouldAppend = type == PreSortedObjectType::LiveRegion && descendant.supportsLiveRegion();
+        shouldAppend = shouldAppend || (type == PreSortedObjectType::WebArea && descendant.isWebArea());
 
         if (shouldAppend) {
-            // There's no reason to ever add the same object twice, as that means we walked over it twice
-            // in our pre-order tree traversal.
-            AX_ASSERT(!sortedList.contains(current->objectID()));
-            sortedList.appendIfNotContains(current->objectID());
-
+            sortedList.appendIfNotContains(descendant.objectID());
             if (sortedList.size() >= totalExpectedObjectCount)
-                break;
+                return AXTraversalResult::Stop;
         }
-    }
+        return AXTraversalResult::Descend;
+    });
     sortedList.shrinkToFit();
 
 #if ASSERT_ENABLED
@@ -1016,17 +1021,14 @@ void AXObjectCache::initializeSortedIDLists()
         return;
     m_sortedIDListsInitialized = true;
 
-    RefPtr current = rootWebArea();
-    while ((current = current ? downcast<AccessibilityObject>(current->nextInPreOrder()) : nullptr)) {
-        if (current->supportsLiveRegion()) {
-            // There's no reason to ever add the same object twice, as that means we walked over it twice
-            // in our pre-order tree traversal.
-            AX_ASSERT(!m_sortedLiveRegionIDs.contains(current->objectID()));
-            m_sortedLiveRegionIDs.appendIfNotContains(current->objectID());
-        } else if (current->isWebArea()) {
-            AX_ASSERT(!m_sortedNonRootWebAreaIDs.contains(current->objectID()));
-            m_sortedNonRootWebAreaIDs.appendIfNotContains(current->objectID());
-        }
+    if (RefPtr webArea = rootWebArea()) {
+        webArea->traverseDescendantsIncludingIgnored([&](AXCoreObject& descendant) {
+            if (descendant.supportsLiveRegion())
+                m_sortedLiveRegionIDs.appendIfNotContains(descendant.objectID());
+            else if (descendant.isWebArea())
+                m_sortedNonRootWebAreaIDs.appendIfNotContains(descendant.objectID());
+            return AXTraversalResult::Descend;
+        });
     }
 
     if (RefPtr tree = AXIsolatedTree::treeForFrameID(m_frameID)) {

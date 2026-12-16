@@ -36,21 +36,20 @@
 #include "TextUtil.h"
 #include <ranges>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
-static inline InlineLayoutUnit LEGACY_NODELETE fullWidthAdvance(const Box& box)
+NODELETE static inline InlineLayoutUnit fullWidthAdvance(const Box& box)
 {
     // A fullwidth character (including fullwidth punctuation) advances one em.
     return box.style().usedFontSize();
 }
 
-static inline InlineLayoutUnit LEGACY_NODELETE halfOfAFullWidthCharacter(const Box& annotationBox)
+NODELETE static inline InlineLayoutUnit halfOfAFullWidthCharacter(const Box& annotationBox)
 {
     return fullWidthAdvance(annotationBox) / 2.f;
 }
 
-static inline size_t LEGACY_NODELETE baseContentIndex(size_t rubyBaseStart, std::span<InlineDisplay::Box> boxes)
+NODELETE static inline size_t baseContentIndex(size_t rubyBaseStart, std::span<InlineDisplay::Box> boxes)
 {
     auto baseContentIndex = rubyBaseStart + 1;
     if (boxes[baseContentIndex].layoutBox().isRubyAnnotationBox())
@@ -58,7 +57,7 @@ static inline size_t LEGACY_NODELETE baseContentIndex(size_t rubyBaseStart, std:
     return baseContentIndex;
 }
 
-static RubyPosition LEGACY_NODELETE rubyPosition(const Box& rubyBaseLayoutBox)
+NODELETE static RubyPosition rubyPosition(const Box& rubyBaseLayoutBox)
 {
     ASSERT(rubyBaseLayoutBox.isRubyBase());
     auto computedRubyPosition = rubyBaseLayoutBox.style().rubyPosition();
@@ -68,20 +67,20 @@ static RubyPosition LEGACY_NODELETE rubyPosition(const Box& rubyBaseLayoutBox)
     return rubyBaseLayoutBox.style().isInterCharacterRubyPosition() ? RubyPosition::Over : computedRubyPosition;
 }
 
-static inline InlineRect annotationMarginBoxVisualRect(const Box& annotationBox, InlineLayoutUnit lineHeight, InlineFormattingContext& inlineFormattingContext)
+static inline InlineRect annotationMarginBoxPhysicalRect(const Box& annotationBox, InlineLayoutUnit lineHeight, InlineFormattingContext& inlineFormattingContext)
 {
     auto marginBoxLogicalRect = InlineRect { BoxGeometry::marginBoxRect(inlineFormattingContext.geometryForBox(annotationBox)) };
     auto writingMode = inlineFormattingContext.root().writingMode();
     if (writingMode.isHorizontal())
         return marginBoxLogicalRect;
-    auto visualTopLeft = marginBoxLogicalRect.topLeft().transposedPoint();
+    auto physicalTopLeft = marginBoxLogicalRect.topLeft().transposedPoint();
     if (writingMode.isBlockFlipped())
-        return InlineRect { visualTopLeft, marginBoxLogicalRect.size().transposedSize() };
-    visualTopLeft.move(lineHeight - marginBoxLogicalRect.height(), { });
-    return InlineRect { visualTopLeft, marginBoxLogicalRect.size().transposedSize() };
+        return InlineRect { physicalTopLeft, marginBoxLogicalRect.size().transposedSize() };
+    physicalTopLeft.move(lineHeight - marginBoxLogicalRect.height(), { });
+    return InlineRect { physicalTopLeft, marginBoxLogicalRect.size().transposedSize() };
 }
 
-static InlineLayoutUnit LEGACY_NODELETE baseLogicalWidthFromRubyBaseEnd(const Box& rubyBaseLayoutBox, const Line::RunList& lineRuns, const InlineContentBreaker::ContinuousContent::RunList& candidateRuns)
+NODELETE static InlineLayoutUnit baseLogicalWidthFromRubyBaseEnd(const Box& rubyBaseLayoutBox, const Line::RunList& lineRuns, const InlineContentBreaker::ContinuousContent::RunList& candidateRuns)
 {
     ASSERT(rubyBaseLayoutBox.isRubyBase());
     // Candidate content is supposed to hold the base content and in case of soft wrap opportunities, line may have some base content too.
@@ -111,7 +110,7 @@ static bool annotationOverlapCheck(const InlineDisplay::Box& adjacentDisplayBox,
     // We are in the middle of a line, should not see any line breaks or ellipsis boxes here.
     ASSERT(!adjacentDisplayBox.isEllipsis() && !adjacentDisplayBox.isRootInlineBox());
     // Skip empty content like <span></span>
-    if (adjacentDisplayBox.visualRectIgnoringBlockDirection().isEmpty())
+    if (adjacentDisplayBox.blockStartRelativePhysicalRect().isEmpty())
         return false;
 
     if (adjacentDisplayBox.inkOverflow().intersects(overhangingRect))
@@ -119,7 +118,7 @@ static bool annotationOverlapCheck(const InlineDisplay::Box& adjacentDisplayBox,
     CheckedRef adjacentLayoutBox = adjacentDisplayBox.layoutBox();
     // Adjacent ruby may have overlapping annotation.
     if (adjacentLayoutBox->isRubyBase() && adjacentLayoutBox->associatedRubyAnnotationBox())
-        return annotationMarginBoxVisualRect(*protect(adjacentLayoutBox->associatedRubyAnnotationBox()), lineLogicalHeight, inlineFormattingContext).intersects(overhangingRect);
+        return annotationMarginBoxPhysicalRect(*protect(adjacentLayoutBox->associatedRubyAnnotationBox()), lineLogicalHeight, inlineFormattingContext).intersects(overhangingRect);
     return false;
 }
 
@@ -185,7 +184,7 @@ static InlineLayoutUnit overhangableSpaceAdvance(const InlineDisplay::Box& adjac
             ++end;
         return { displayText.start(), end };
     }();
-    return TextUtil::width(*adjacentTextBox, protect(adjacentDisplayBox.style().fontCascade()), whitespaceStart, whitespaceEnd, { }, TextUtil::UseTrailingWhitespaceMeasuringOptimization::No);
+    return TextUtil::width(*adjacentTextBox, adjacentDisplayBox.style().fontCascade(), whitespaceStart, whitespaceEnd, { }, TextUtil::UseTrailingWhitespaceMeasuringOptimization::No);
 }
 
 InlineLayoutUnit RubyFormattingContext::annotationBoxLogicalWidth(const Box& rubyBaseLayoutBox, InlineFormattingContext& inlineFormattingContext)
@@ -374,8 +373,9 @@ void RubyFormattingContext::adjustLayoutBoundsAndStretchAncestorRubyBase(LineBox
                     ASSERT_NOT_REACHED();
                     break;
                 }
-                auto previousDescendantLayoutBounds = descendantRubySet.get(ancestorInlineBox);
-                descendantRubySet.set(ancestorInlineBox, InlineLevelBox::AscentAndDescent { std::max(previousDescendantLayoutBounds.ascent, layoutBounds.ascent), std::max(previousDescendantLayoutBounds.descent, layoutBounds.descent) });
+                auto& descendantLayoutBounds = descendantRubySet.add(ancestorInlineBox, InlineLevelBox::AscentAndDescent { }).iterator->value;
+                descendantLayoutBounds.ascent = std::max(descendantLayoutBounds.ascent, layoutBounds.ascent);
+                descendantLayoutBounds.descent = std::max(descendantLayoutBounds.descent, layoutBounds.descent);
                 break;
             }
         }
@@ -480,11 +480,11 @@ InlineLayoutUnit RubyFormattingContext::overhangForAnnotationBefore(const Box& r
     }
     // FIXME: Usually the first content box is visually the leftmost, but we should really look for content shifted to the left through negative margins on inline boxes.
     auto gapBetweenBaseAndContent = [&] {
-        auto contentVisualRect = boxes[baseContentStart].visualRectIgnoringBlockDirection();
-        auto baseVisualRect = boxes[rubyBaseStart].visualRectIgnoringBlockDirection();
+        auto contentPhysicalRect = boxes[baseContentStart].blockStartRelativePhysicalRect();
+        auto basePhysicalRect = boxes[rubyBaseStart].blockStartRelativePhysicalRect();
         if (isHorizontalWritingMode)
-            return std::max(0.f, contentVisualRect.x() - baseVisualRect.x());
-        return std::max(0.f, contentVisualRect.y() - baseVisualRect.y());
+            return std::max(0.f, contentPhysicalRect.x() - basePhysicalRect.x());
+        return std::max(0.f, contentPhysicalRect.y() - basePhysicalRect.y());
     };
     auto overhangValue = std::min(halfOfAFullWidthCharacter(*annotationBox), gapBetweenBaseAndContent());
     if (rubyBaseLayoutBox.style().rubyOverhang() == RubyOverhang::Spaces) {
@@ -495,16 +495,16 @@ InlineLayoutUnit RubyFormattingContext::overhangForAnnotationBefore(const Box& r
     }
     auto wouldAnnotationOrBaseOverlapAdjacentContent = [&] {
         // Check of adjacent (previous) content for overlapping.
-        auto overhangingAnnotationVisualRect = annotationMarginBoxVisualRect(*annotationBox, lineLogicalHeight, inlineFormattingContext);
+        auto overhangingAnnotationPhysicalRect = annotationMarginBoxPhysicalRect(*annotationBox, lineLogicalHeight, inlineFormattingContext);
         auto baseContentBoxRect = boxes[baseContentStart].inkOverflow();
         // This is how much the annotation box/base content would be closer to content outside of base.
         auto offset = isHorizontalWritingMode ? InlineLayoutPoint(-overhangValue, 0.f) : InlineLayoutPoint(0.f, -overhangValue);
-        overhangingAnnotationVisualRect.moveBy(offset);
+        overhangingAnnotationPhysicalRect.moveBy(offset);
         baseContentBoxRect.moveBy(offset);
 
         for (size_t index = 1; index < rubyBaseStart - 1; ++index) {
             auto& previousDisplayBox = boxes[index];
-            if (annotationOverlapCheck(previousDisplayBox, overhangingAnnotationVisualRect, lineLogicalHeight, inlineFormattingContext))
+            if (annotationOverlapCheck(previousDisplayBox, overhangingAnnotationPhysicalRect, lineLogicalHeight, inlineFormattingContext))
                 return true;
             if (annotationOverlapCheck(previousDisplayBox, baseContentBoxRect, lineLogicalHeight, inlineFormattingContext))
                 return true;
@@ -528,11 +528,11 @@ InlineLayoutUnit RubyFormattingContext::overhangForAnnotationAfter(const Box& ru
     // FIXME: Currently justified content always expands producing 0 value for gapBetweenBaseEndAndContent.
     auto rubyBaseContentEnd = rubyBaseRange.end() - 1;
     auto gapBetweenBaseEndAndContent = [&] {
-        auto baseStartVisualRect = boxes[rubyBaseRange.begin()].visualRectIgnoringBlockDirection();
-        auto baseContentEndVisualRect = boxes[rubyBaseContentEnd].visualRectIgnoringBlockDirection();
+        auto baseStartPhysicalRect = boxes[rubyBaseRange.begin()].blockStartRelativePhysicalRect();
+        auto baseContentEndPhysicalRect = boxes[rubyBaseContentEnd].blockStartRelativePhysicalRect();
         if (isHorizontalWritingMode)
-            return std::max(0.f, baseStartVisualRect.maxX() - baseContentEndVisualRect.maxX());
-        return std::max(0.f, baseStartVisualRect.maxY() - baseContentEndVisualRect.maxY());
+            return std::max(0.f, baseStartPhysicalRect.maxX() - baseContentEndPhysicalRect.maxX());
+        return std::max(0.f, baseStartPhysicalRect.maxY() - baseContentEndPhysicalRect.maxY());
     };
     auto overhangValue = std::min(halfOfAFullWidthCharacter(*annotationBox), gapBetweenBaseEndAndContent());
     if (rubyBaseLayoutBox.style().rubyOverhang() == RubyOverhang::Spaces) {
@@ -543,16 +543,16 @@ InlineLayoutUnit RubyFormattingContext::overhangForAnnotationAfter(const Box& ru
     }
     auto wouldAnnotationOrBaseOverlapLineContent = [&] {
         // Check of adjacent (next) content for overlapping.
-        auto overhangingAnnotationVisualRect = annotationMarginBoxVisualRect(*annotationBox, lineLogicalHeight, inlineFormattingContext);
+        auto overhangingAnnotationPhysicalRect = annotationMarginBoxPhysicalRect(*annotationBox, lineLogicalHeight, inlineFormattingContext);
         auto baseContentBoxRect = boxes[rubyBaseContentEnd].inkOverflow();
         // This is how much the base content would be closer to content outside of base.
         auto offset = isHorizontalWritingMode ? InlineLayoutPoint(overhangValue, 0.f) : InlineLayoutPoint(0.f, overhangValue);
-        overhangingAnnotationVisualRect.moveBy(offset);
+        overhangingAnnotationPhysicalRect.moveBy(offset);
         baseContentBoxRect.moveBy(offset);
 
         for (size_t index = boxes.size() - 1; index >= rubyBaseRange.end(); --index) {
             auto& previousDisplayBox = boxes[index];
-            if (annotationOverlapCheck(previousDisplayBox, overhangingAnnotationVisualRect, lineLogicalHeight, inlineFormattingContext))
+            if (annotationOverlapCheck(previousDisplayBox, overhangingAnnotationPhysicalRect, lineLogicalHeight, inlineFormattingContext))
                 return true;
             if (annotationOverlapCheck(previousDisplayBox, baseContentBoxRect, lineLogicalHeight, inlineFormattingContext))
                 return true;
@@ -615,7 +615,7 @@ void RubyFormattingContext::applyRubyOverhang(InlineFormattingContext& parentFor
                     parentFormattingContext.geometryForBox(layoutBox).moveHorizontally(LayoutUnit { -shiftValue });
 
                 if (layoutBox->isRubyBase() && layoutBox->associatedRubyAnnotationBox())
-                    parentFormattingContext.geometryForBox(*layoutBox->associatedRubyAnnotationBox()).moveHorizontally(LayoutUnit { -shiftValue });
+                    parentFormattingContext.geometryForBox(*protect(layoutBox->associatedRubyAnnotationBox())).moveHorizontally(LayoutUnit { -shiftValue });
             }
         };
         auto hasJustifiedAdjacentAfterContent = [&] {
@@ -651,5 +651,3 @@ void RubyFormattingContext::applyRubyOverhang(InlineFormattingContext& parentFor
 }
 
 }
-}
-

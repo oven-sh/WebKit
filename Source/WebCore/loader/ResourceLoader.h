@@ -86,8 +86,8 @@ public:
     virtual const ResourceRequest& iOSOriginalRequest() const { return request(); }
 #endif
 
-    WEBCORE_EXPORT FrameLoader* LEGACY_NODELETE frameLoader() const;
-    DocumentLoader* documentLoader() const { return m_documentLoader.get(); }
+    NODELETE WEBCORE_EXPORT FrameLoader* frameLoader() const;
+    DocumentLoader* documentLoader() const LIFETIME_BOUND { return m_documentLoader.get(); }
     const ResourceRequest& originalRequest() const LIFETIME_BOUND { return m_originalRequest; }
 
     WEBCORE_EXPORT void start();
@@ -113,7 +113,7 @@ public:
     const FragmentedSharedBuffer* resourceData() const;
     void clearResourceData();
     
-    virtual bool LEGACY_NODELETE isSubresourceLoader() const;
+    NODELETE virtual bool isSubresourceLoader() const;
 
     virtual void willSendRequest(ResourceRequest&&, const ResourceResponse& redirectResponse, CompletionHandler<void(ResourceRequest&&)>&& callback);
     virtual void didSendData(unsigned long long bytesSent, unsigned long long totalBytesToBeSent);
@@ -121,6 +121,9 @@ public:
     virtual void didReceiveData(const SharedBuffer&, long long encodedDataLength, DataPayloadType);
     virtual void didReceiveBuffer(const FragmentedSharedBuffer&, long long encodedDataLength, DataPayloadType);
     virtual void didFinishLoading(const NetworkLoadMetrics&);
+#if USE(QUICK_LOOK)
+    virtual void didFinishQuickLookLoading(URL&& temporaryQuickLookFileURL);
+#endif
     virtual void didFail(const ResourceError&);
 
     WEBCORE_EXPORT void didBlockAuthenticationChallenge();
@@ -137,13 +140,13 @@ public:
 #endif
 
     const URL& url() const LIFETIME_BOUND { return m_request.url(); }
-    ResourceHandle* handle() const { return m_handle.get(); }
+    ResourceHandle* handle() const LIFETIME_BOUND { return m_handle.get(); }
     bool shouldSendResourceLoadCallbacks() const { return m_options.sendLoadCallbacks == SendCallbackPolicy::SendCallbacks; }
     void setSendCallbackPolicy(SendCallbackPolicy sendLoadCallbacks) { m_options.sendLoadCallbacks = sendLoadCallbacks; }
     bool shouldSniffContent() const { return m_options.sniffContent == ContentSniffingPolicy::SniffContent; }
     ContentEncodingSniffingPolicy contentEncodingSniffingPolicy() const { return m_options.contentEncodingSniffingPolicy; }
     WEBCORE_EXPORT bool isAllowedToAskUserForCredentials() const;
-    WEBCORE_EXPORT bool LEGACY_NODELETE shouldIncludeCertificateInfo() const;
+    NODELETE WEBCORE_EXPORT bool shouldIncludeCertificateInfo() const;
 
     virtual CachedResource* cachedResource() const { return nullptr; }
 
@@ -161,28 +164,29 @@ public:
     void unschedule(WTF::SchedulePair&);
 #endif
 
-    WEBCORE_EXPORT LocalFrame* LEGACY_NODELETE frame() const;
+    NODELETE WEBCORE_EXPORT LocalFrame* frame() const;
 
     const ResourceLoaderOptions& options() const LIFETIME_BOUND { return m_options; }
 
     const ResourceRequest& deferredRequest() const LIFETIME_BOUND { return m_deferredRequest; }
     ResourceRequest takeDeferredRequest() { return std::exchange(m_deferredRequest, { }); }
 
-    bool LEGACY_NODELETE isPDFJSResourceLoad() const;
+    NODELETE bool isPDFJSResourceLoad() const;
 
 #if ENABLE(CONTENT_EXTENSIONS)
-    WEBCORE_EXPORT ResourceMonitor* LEGACY_NODELETE resourceMonitorIfExists();
+    NODELETE WEBCORE_EXPORT ResourceMonitor* resourceMonitorIfExists();
 #endif
 
 protected:
     ResourceLoader(LocalFrame&, ResourceLoaderOptions);
 
     void didFinishLoadingOnePart(const NetworkLoadMetrics&);
-    void cleanupForError(const ResourceError&);
+    void cleanupForError(const ResourceError&, LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
 
     bool wasCancelled() const { return m_cancellationStatus >= Cancelled; }
 
     void setReferrerPolicy(ReferrerPolicy referrerPolicy) { m_options.referrerPolicy = referrerPolicy; }
+    void setStoredCredentialsPolicy(StoredCredentialsPolicy storedCredentialsPolicy) { m_options.storedCredentialsPolicy = storedCredentialsPolicy; }
     ReferrerPolicy referrerPolicy() const { return m_options.referrerPolicy; }
 
 #if PLATFORM(COCOA)

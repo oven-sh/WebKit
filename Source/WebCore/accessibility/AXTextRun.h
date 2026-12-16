@@ -136,8 +136,8 @@ public:
     String debugDescription() const;
 
     size_t size() const { return runs.size(); }
-    const AXTextRun& at(size_t index) const { return (*this)[index]; }
-    const AXTextRun& operator[](size_t index) const { return runs[index]; }
+    const AXTextRun& at(size_t index) const LIFETIME_BOUND { return (*this)[index]; }
+    const AXTextRun& operator[](size_t index) const LIFETIME_BOUND { return runs[index]; }
 
     unsigned runLength(size_t index) const { return runs[index].length(); }
     size_t lastRunIndex() const { return size() - 1; }
@@ -152,10 +152,10 @@ public:
         unsigned size = runs.size();
         return size ? runLengthSumTo(size - 1) : 0;
     }
-    unsigned LEGACY_NODELETE runLengthSumTo(size_t index) const;
-    unsigned LEGACY_NODELETE domOffset(unsigned) const;
+    NODELETE unsigned runLengthSumTo(size_t index) const;
+    NODELETE unsigned domOffset(unsigned) const;
 
-    size_t LEGACY_NODELETE indexForOffset(unsigned textOffset, Affinity) const;
+    NODELETE size_t indexForOffset(unsigned textOffset, Affinity) const;
     AXTextRunLineID lineID(size_t index) const { return { containingBlock, runs[index].lineIndex }; }
     String toString() const { return text; }
     StringView toStringView() const { return StringView(text); }

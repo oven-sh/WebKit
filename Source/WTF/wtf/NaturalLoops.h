@@ -46,7 +46,7 @@ public:
     {
     }
 
-    NaturalLoop(Graph& graph, typename Graph::Node header, unsigned index)
+    NaturalLoop(Graph& graph LIFETIME_BOUND, typename Graph::Node header, unsigned index)
         : m_graph(&graph)
         , m_header(header)
         , m_outerLoopIndex(UINT_MAX)
@@ -65,8 +65,7 @@ public:
 
     // This is the slower, but simpler, way of asking if a block belongs to
     // a natural loop. It's faster to call NaturalLoops::belongsTo(), which
-    // tries to be O(loop depth) rather than O(loop size). Loop depth is
-    // almost always smaller than loop size. A *lot* smaller.
+    // is O(1) rather than O(loop size).
     bool contains(typename Graph::Node block) const
     {
         for (unsigned i = m_body.size(); i--;) {
@@ -112,6 +111,9 @@ private:
     unsigned m_outerLoopIndex;
     unsigned m_innerLoopIndex;
     unsigned m_index;
+    unsigned m_nestBegin { 0 };
+    unsigned m_nestEnd { 0 };
+    unsigned m_depth { 0 };
 };
 
 template<typename Graph>
@@ -121,7 +123,7 @@ public:
     typedef std::array<unsigned, 2> InnerMostLoopIndices;
 
     template<typename DominatorsType>
-    NaturalLoops(Graph& graph, DominatorsType& dominators, bool selfCheck = false)
+    NaturalLoops(Graph& graph LIFETIME_BOUND, DominatorsType& dominators, bool selfCheck = false)
         : m_graph(graph)
         , m_innerMostLoopIndices(graph.template newMap<InnerMostLoopIndices>())
     {
@@ -243,6 +245,35 @@ public:
             if (loop.m_outerLoopIndex != UINT_MAX)
                 m_loops[loop.m_outerLoopIndex].m_innerLoopIndex = loop.index();
         }
+
+        // Number the loops in preorder, so that a loop and everything nested in it occupy one range of numbers.
+        Vector<unsigned> firstInnerLoop(FillWith { }, m_loops.size(), UINT_MAX);
+        Vector<unsigned> nextSiblingLoop(FillWith { }, m_loops.size(), UINT_MAX);
+        unsigned firstOuterMostLoop = UINT_MAX;
+        for (unsigned i = m_loops.size(); i--;) {
+            unsigned& first = m_loops[i].isOuterMostLoop() ? firstOuterMostLoop : firstInnerLoop[m_loops[i].m_outerLoopIndex];
+            nextSiblingLoop[i] = first;
+            first = i;
+        }
+        unsigned nextNumber = 0;
+        unsigned depth = 0;
+        for (unsigned i = firstOuterMostLoop; i != UINT_MAX;) {
+            m_loops[i].m_nestBegin = nextNumber++;
+            m_loops[i].m_depth = ++depth;
+            if (firstInnerLoop[i] != UINT_MAX) {
+                i = firstInnerLoop[i];
+                continue;
+            }
+            while (i != UINT_MAX) {
+                m_loops[i].m_nestEnd = nextNumber;
+                --depth;
+                if (nextSiblingLoop[i] != UINT_MAX) {
+                    i = nextSiblingLoop[i];
+                    break;
+                }
+                i = m_loops[i].m_outerLoopIndex;
+            }
+        }
     
         if (selfCheck) {
             // Do some self-verification that we've done some of this correctly.
@@ -271,20 +302,20 @@ public:
         dataLogLnIf(verbose, "Results: ", *this);
     }
     
-    Graph& graph() LIFETIME_BOUND { return m_graph; }
+    Graph& graph() { return m_graph; }
 
     unsigned numLoops() const
     {
         return m_loops.size();
     }
-    const NaturalLoop<Graph>& loop(unsigned i) const
+    const NaturalLoop<Graph>& loop(unsigned i) const LIFETIME_BOUND
     {
         return m_loops[i];
     }
     
     // Return either null if the block isn't a loop header, or the
     // loop it belongs to.
-    const NaturalLoop<Graph>* headerOf(typename Graph::Node block) const
+    const NaturalLoop<Graph>* headerOf(typename Graph::Node block) const LIFETIME_BOUND
     {
         const NaturalLoop<Graph>* loop = innerMostLoopOf(block);
         if (!loop)
@@ -298,7 +329,7 @@ public:
         return nullptr;
     }
     
-    const NaturalLoop<Graph>* innerMostLoopOf(typename Graph::Node block) const
+    const NaturalLoop<Graph>* innerMostLoopOf(typename Graph::Node block) const LIFETIME_BOUND
     {
         unsigned index = m_innerMostLoopIndices[block][0];
         if (index == UINT_MAX)
@@ -306,7 +337,7 @@ public:
         return &m_loops[index];
     }
     
-    const NaturalLoop<Graph>* innerMostOuterLoop(const NaturalLoop<Graph>& loop) const
+    const NaturalLoop<Graph>* innerMostOuterLoop(const NaturalLoop<Graph>& loop) const LIFETIME_BOUND
     {
         if (loop.m_outerLoopIndex == UINT_MAX)
             return nullptr;
@@ -315,23 +346,14 @@ public:
     
     bool belongsTo(typename Graph::Node block, const NaturalLoop<Graph>& candidateLoop) const
     {
-        // It's faster to do this test using the loop itself, if it's small.
-        if (candidateLoop.size() < 4)
-            return candidateLoop.contains(block);
-        
-        for (const NaturalLoop<Graph>* loop = innerMostLoopOf(block); loop; loop = innerMostOuterLoop(*loop)) {
-            if (loop == &candidateLoop)
-                return true;
-        }
-        return false;
+        const NaturalLoop<Graph>* loop = innerMostLoopOf(block);
+        return loop && loop->m_nestBegin >= candidateLoop.m_nestBegin && loop->m_nestBegin < candidateLoop.m_nestEnd;
     }
     
     unsigned loopDepth(typename Graph::Node block) const
     {
-        unsigned depth = 0;
-        for (const NaturalLoop<Graph>* loop = innerMostLoopOf(block); loop; loop = innerMostOuterLoop(*loop))
-            depth++;
-        return depth;
+        const NaturalLoop<Graph>* loop = innerMostLoopOf(block);
+        return loop ? loop->m_depth : 0;
     }
     
     // Return all loops this belongs to. The first entry in the vector is the innermost loop. The last is the

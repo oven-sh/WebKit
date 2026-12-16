@@ -43,6 +43,7 @@
 #include "ElementTextDirection.h"
 #include "HTMLElement.h"
 #include "HTMLSlotElement.h"
+#include "ImmutableStyleProperties.h"
 #include "SVGElement.h"
 #include "SelectorCheckerTestFunctions.h"
 #include "SelectorCompiler.h"
@@ -58,53 +59,51 @@
 #include "StyledElement.h"
 #include "UserAgentStyle.h"
 #if ENABLE(VIDEO)
+#include "ElementAncestorIteratorInlines.h"
+#include "TextTrack.h"
+#include "TextTrackCue.h"
 #include "UserAgentParts.h"
 #endif
 #include <ranges>
 #include <wtf/SetForScope.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-static const StyleProperties& leftToRightDeclaration()
+static const StyleProperties& leftToRightDeclarationSingleton()
 {
-IGNORE_GCC_WARNINGS_BEGIN("dangling-reference")
-    static auto& declaration = [] () -> const StyleProperties& {
+    static NeverDestroyed<Ref<const StyleProperties>> declaration = [] {
         auto properties = MutableStyleProperties::create();
         properties->setProperty(CSSPropertyID::Direction, CSSValueID::Ltr);
-        return properties.leakRef();
+        return properties;
     }();
-IGNORE_GCC_WARNINGS_END
-    return declaration;
+    return declaration.get();
 }
 
-static const StyleProperties& rightToLeftDeclaration()
+static const StyleProperties& rightToLeftDeclarationSingleton()
 {
-IGNORE_GCC_WARNINGS_BEGIN("dangling-reference")
-    static auto& declaration = [] () -> const StyleProperties& {
+    static NeverDestroyed<Ref<const StyleProperties>> declaration = [] {
         auto properties = MutableStyleProperties::create();
         properties->setProperty(CSSPropertyID::Direction, CSSValueID::Rtl);
-        return properties.leakRef();
+        return properties;
     }();
-IGNORE_GCC_WARNINGS_END
-    return declaration;
+    return declaration.get();
 }
 
 struct MatchRequest {
-    MatchRequest(const RuleSet& ruleSet, ScopeOrdinal styleScopeOrdinal = ScopeOrdinal::Element)
-        : ruleSet(ruleSet)
-        , styleScopeOrdinal(styleScopeOrdinal)
+    explicit MatchRequest(ScopeOrdinal styleScopeOrdinal = ScopeOrdinal::Element)
+        : styleScopeOrdinal(styleScopeOrdinal)
     {
     }
-    const RuleSet& ruleSet;
     ScopeOrdinal styleScopeOrdinal;
     bool matchingPartPseudoElementRules { false };
+    bool orderAfterUnscopedRules { false };
 };
 
 ElementRuleCollector::ElementRuleCollector(const Element& element, const ScopeRuleSets& ruleSets, SelectorMatchingState* selectorMatchingState, SelectorChecker::Mode mode)
     : m_element(element)
     , m_authorStyle(ruleSets.authorStyle())
     , m_userStyle(ruleSets.userStyle())
+    , m_quirkStyle(ruleSets.quirkStyle())
     , m_userAgentMediaQueryStyle(ruleSets.userAgentMediaQueryStyle())
     , m_dynamicViewTransitionsStyle(ruleSets.dynamicViewTransitionsStyle())
     , m_selectorMatchingState(selectorMatchingState)
@@ -114,9 +113,9 @@ ElementRuleCollector::ElementRuleCollector(const Element& element, const ScopeRu
     ASSERT(!m_selectorMatchingState || m_selectorMatchingState->selectorFilter.parentStackIsConsistent(element.parentNode()));
 }
 
-ElementRuleCollector::ElementRuleCollector(const Element& element, const RuleSet& authorStyle, SelectorMatchingState* selectorMatchingState, SelectorChecker::Mode mode)
+ElementRuleCollector::ElementRuleCollector(const Element& element, Ref<const RuleSet>&& authorStyle, SelectorMatchingState* selectorMatchingState, SelectorChecker::Mode mode)
     : m_element(element)
-    , m_authorStyle(authorStyle)
+    , m_authorStyle(WTF::move(authorStyle))
     , m_selectorMatchingState(selectorMatchingState)
     , m_mode(mode)
     , m_result(MatchResult::create(element.isLink()))
@@ -141,9 +140,9 @@ const Vector<Ref<const StyleRule>>& ElementRuleCollector::matchedRuleList() cons
     return m_matchedRuleList;
 }
 
-inline void ElementRuleCollector::addMatchedRule(const RuleData& ruleData, unsigned specificity, unsigned scopingRootDistance, const MatchRequest& matchRequest)
+inline void ElementRuleCollector::addMatchedRule(const RuleData& ruleData, unsigned specificity, unsigned scopingRootDistance, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
-    auto cascadeLayerPriority = matchRequest.ruleSet.cascadeLayerPriorityFor(ruleData);
+    auto cascadeLayerPriority = ruleSet.cascadeLayerPriorityFor(ruleData);
     m_matchedRules.append({ &ruleData, specificity, scopingRootDistance, matchRequest.styleScopeOrdinal, cascadeLayerPriority });
 }
 
@@ -153,12 +152,12 @@ void ElementRuleCollector::clearMatchedRules()
     m_matchedRuleTransferIndex = 0;
 }
 
-inline void ElementRuleCollector::addElementStyleProperties(const StyleProperties* propertySet, CascadeLayerPriority priority, IsCacheable isCacheable, FromStyleAttribute fromStyleAttribute)
+inline void ElementRuleCollector::addElementStyleProperties(RefPtr<const StyleProperties>&& propertySet, CascadeLayerPriority priority, IsCacheable isCacheable, FromStyleAttribute fromStyleAttribute)
 {
     if (!propertySet || propertySet->isEmpty())
         return;
 
-    auto matchedProperty = MatchedProperties { *propertySet };
+    auto matchedProperty = MatchedProperties { propertySet.releaseNonNull() };
     matchedProperty.cascadeLayerPriority = priority;
     matchedProperty.fromStyleAttribute = fromStyleAttribute;
     matchedProperty.isCacheable = isCacheable;
@@ -174,17 +173,28 @@ void ElementRuleCollector::collectMatchingRules(DeclarationOrigin origin)
 {
     switch (origin) {
     case DeclarationOrigin::Author: {
-        MatchRequest matchRequest(m_authorStyle);
-        collectMatchingRules(matchRequest);
+        collectMatchingRules(m_authorStyle, MatchRequest { });
         if (isFirstMatchModeAndHasMatchedAnyRules())
             return;
+#if ENABLE(VIDEO)
+        matchWebVTTEmbeddedStyleRules();
+        if (isFirstMatchModeAndHasMatchedAnyRules())
+            return;
+#endif
         break;
     }
 
     case DeclarationOrigin::User:
         if (m_userStyle) {
-            MatchRequest matchRequest(*m_userStyle);
-            collectMatchingRules(matchRequest);
+            collectMatchingRules(*m_userStyle, MatchRequest { });
+            if (isFirstMatchModeAndHasMatchedAnyRules())
+                return;
+        }
+        break;
+
+    case DeclarationOrigin::Quirk:
+        if (m_quirkStyle) {
+            collectMatchingRules(*m_quirkStyle, MatchRequest { });
             if (isFirstMatchModeAndHasMatchedAnyRules())
                 return;
         }
@@ -195,8 +205,7 @@ void ElementRuleCollector::collectMatchingRules(DeclarationOrigin origin)
         return;
     }
 
-    auto* parent = element().parentElement();
-    if (parent && parent->shadowRoot()) {
+    if (element().parentElement() && element().parentElement()->shadowRoot()) {
         matchSlottedPseudoElementRules(origin);
         if (isFirstMatchModeAndHasMatchedAnyRules())
             return;
@@ -219,27 +228,24 @@ void ElementRuleCollector::collectMatchingRules(DeclarationOrigin origin)
     }
 }
 
-void ElementRuleCollector::collectMatchingRules(const MatchRequest& matchRequest)
+void ElementRuleCollector::collectMatchingRules(const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
     ASSERT_WITH_MESSAGE(!(m_mode == SelectorChecker::Mode::StyleInvalidation && m_pseudoElementRequest), "When in StyleInvalidation or SharingRules, SelectorChecker does not try to match the pseudo ID. While ElementRuleCollector supports matching a particular pseudoId in this case, this would indicate a error at the call site since matching a particular element should be unnecessary.");
 
     auto& element = this->element();
-    auto* shadowRoot = element.containingShadowRoot();
-    if (shadowRoot && shadowRoot->mode() == ShadowRootMode::UserAgent)
-        collectMatchingUserAgentPartRules(matchRequest);
+    if (element.isInUserAgentShadowTree())
+        collectMatchingUserAgentPartRules(ruleSet, matchRequest);
 
     bool isHTMLElement = element.isHTMLElement();
     bool isCaseInsensitiveForHTML = isHTMLElement && element.document().isHTMLDocument();
-    auto& ruleSet = matchRequest.ruleSet;
-
     // We need to collect the rules for id, class, tag, and everything else into a buffer and
     // then sort the buffer.
     auto& id = element.idForStyleResolution();
     if (!id.isNull())
-        collectMatchingRulesForList(ruleSet.idRules(id), matchRequest);
+        collectMatchingRulesForList(ruleSet.idRules(id), ruleSet, matchRequest);
     if (element.hasClass()) {
         for (auto& className : element.classNames())
-            collectMatchingRulesForList(ruleSet.classRules(className), matchRequest);
+            collectMatchingRulesForList(ruleSet.classRules(className), ruleSet, matchRequest);
     }
     if (element.hasAttributesWithoutUpdate() && ruleSet.hasAttributeRules()) {
         Vector<const RuleSet::RuleDataVector*, 4> ruleVectors;
@@ -248,36 +254,36 @@ void ElementRuleCollector::collectMatchingRules(const MatchRequest& matchRequest
                 ruleVectors.append(rules);
         }
         for (auto* rules : ruleVectors)
-            collectMatchingRulesForList(rules, matchRequest);
+            collectMatchingRulesForList(rules, ruleSet, matchRequest);
     }
 
     if (m_pseudoElementRequest) {
         if (m_pseudoElementRequest->type() == PseudoElementType::UserAgentPartFallback)
-            collectMatchingRulesForList(ruleSet.userAgentPartRules(m_pseudoElementRequest->nameOrPart()), matchRequest);
+            collectMatchingRulesForList(ruleSet.userAgentPartRules(m_pseudoElementRequest->nameOrPart()), ruleSet, matchRequest);
         else if (!m_pseudoElementRequest->nameOrPart().isNull())
-            collectMatchingRulesForList(ruleSet.namedPseudoElementRules(m_pseudoElementRequest->nameOrPart()), matchRequest);
+            collectMatchingRulesForList(ruleSet.namedPseudoElementRules(m_pseudoElementRequest->nameOrPart()), ruleSet, matchRequest);
     }
 
     if (element.isLink())
-        collectMatchingRulesForList(ruleSet.linkPseudoClassRules(), matchRequest);
+        collectMatchingRulesForList(ruleSet.linkPseudoClassRules(), ruleSet, matchRequest);
     if (matchesFocusPseudoClass(element))
-        collectMatchingRulesForList(ruleSet.focusPseudoClassRules(), matchRequest);
+        collectMatchingRulesForList(ruleSet.focusPseudoClassRules(), ruleSet, matchRequest);
     if (matchesFocusVisiblePseudoClass(element))
-        collectMatchingRulesForList(ruleSet.focusVisiblePseudoClassRules(), matchRequest);
+        collectMatchingRulesForList(ruleSet.focusVisiblePseudoClassRules(), ruleSet, matchRequest);
 #if ENABLE(FULLSCREEN_API)
     if (auto* fullscreen = element.document().fullscreenIfExists(); fullscreen && fullscreen->isFullscreen())
-        collectMatchingRulesForList(ruleSet.fullscreenPseudoClassRules(), matchRequest);
+        collectMatchingRulesForList(ruleSet.fullscreenPseudoClassRules(), ruleSet, matchRequest);
 #endif
     if (&element == element.document().documentElement())
-        collectMatchingRulesForList(ruleSet.rootElementRules(), matchRequest);
-    collectMatchingRulesForList(ruleSet.tagRules(element.localName(), isCaseInsensitiveForHTML), matchRequest);
-    collectMatchingRulesForList(ruleSet.universalRules(), matchRequest);
+        collectMatchingRulesForList(ruleSet.rootElementRules(), ruleSet, matchRequest);
+    collectMatchingRulesForList(ruleSet.tagRules(element.localName(), isCaseInsensitiveForHTML), ruleSet, matchRequest);
+    collectMatchingRulesForList(ruleSet.universalRules(), ruleSet, matchRequest);
 
     // Shortcut selectors like "::marker" for HTML elements.
     auto pseudoElementTypes = isHTMLElement ? ruleSet.universalHTMLPseudoElementTypes() : ruleSet.universalPseudoElementTypes();
     if (m_pseudoElementRequest) {
         if (pseudoElementTypes.contains(m_pseudoElementRequest->type()))
-            collectMatchingRulesForList(ruleSet.universalPseudoElementRules(), matchRequest);
+            collectMatchingRulesForList(ruleSet.universalPseudoElementRules(), ruleSet, matchRequest);
     } else {
         // If pseudo-element is not requested then just mark the bits that tell that this element has these.
         m_matchedPseudoElements.add(pseudoElementTypes & allPublicPseudoElementTypes);
@@ -293,6 +299,7 @@ Vector<MatchedProperties>& ElementRuleCollector::declarationsForOrigin(Declarati
     case DeclarationOrigin::UserAgent: return m_result->userAgentDeclarations;
     case DeclarationOrigin::User: return m_result->userDeclarations;
     case DeclarationOrigin::Author: return m_result->authorDeclarations;
+    case DeclarationOrigin::Quirk: return m_result->quirkDeclarations;
     }
     ASSERT_NOT_REACHED();
     return m_result->authorDeclarations;
@@ -321,7 +328,7 @@ void ElementRuleCollector::transferMatchedRules(DeclarationOrigin declarationOri
             break;
 
         if (m_mode == SelectorChecker::Mode::CollectingRules) {
-            m_matchedRuleList.append(matchedRule.ruleData->styleRule());
+            m_matchedRuleList.append(protect(matchedRule.ruleData->styleRule()));
             continue;
         }
 
@@ -361,51 +368,91 @@ bool ElementRuleCollector::matchesAnyAuthorRules()
 void ElementRuleCollector::matchUserAgentPartRules(DeclarationOrigin origin)
 {
     ASSERT(element().isInShadowTree());
-    auto* shadowRoot = element().containingShadowRoot();
+    RefPtr shadowRoot = element().containingShadowRoot();
     if (!shadowRoot || shadowRoot->mode() != ShadowRootMode::UserAgent)
         return;
 
     // Look up user agent parts also from the host scope style as they are web-exposed.
-    auto* hostRules = Scope::forNode(*shadowRoot->host()).resolver().ruleSets().styleForDeclarationOrigin(origin);
+    RefPtr hostRules = protect(Scope::forNode(*shadowRoot->host()))->resolver().ruleSets().styleForDeclarationOrigin(origin);
     if (!hostRules)
         return;
 
-    MatchRequest hostRequest { *hostRules, ScopeOrdinal::ContainingHost };
-    collectMatchingUserAgentPartRules(hostRequest);
+    collectMatchingUserAgentPartRules(*hostRules, MatchRequest { ScopeOrdinal::ContainingHost });
 }
+
+#if ENABLE(VIDEO)
+void ElementRuleCollector::matchWebVTTEmbeddedStyleRules()
+{
+    bool mayMatchWebVTTRules = element().isInUserAgentShadowTree()
+        && (element().isWebVTTElement()
+        || element().userAgentPart() == UserAgentParts::cue()
+        || element().userAgentPart() == UserAgentParts::internalCueBackground());
+
+    if (!mayMatchWebVTTRules)
+        return;
+
+    RefPtr embeddedStyle = [&] -> const Style::RuleSet* {
+        RefPtr cueBox = lineageOfType<TextTrackCueBox>(element()).first();
+        if (!cueBox)
+            return nullptr;
+
+        RefPtr cue = cueBox->getCue();
+        if (!cue)
+            return nullptr;
+
+        RefPtr track = cue->track();
+        if (!track)
+            return nullptr;
+
+        return track->embeddedStyleRuleSet();
+    }();
+
+    if (!embeddedStyle)
+        return;
+
+    // WebVTT - <https://w3c.github.io/webvtt/#obtaining-css-boxes>
+    // 7.3. Obtaining CSS Boxes
+    // * For the purpose of determining the cascade of the declarations in STYLE blocks of a WebVTT
+    //   file, the relative order of appearance of the style sheets must be the same order as they
+    //   were added to the collection, and the order of appearance of the collection must be after
+    //   any style sheets that apply to the associated video element’s document.
+    // NOTE: The STYLE blocks of a track only apply to the cues of that track. Match them in the same
+    // scope as the ::cue rules of the page, and order them after the rules of the page when everything
+    // else is equal.
+    MatchRequest embeddedStyleRequest { ScopeOrdinal::ContainingHost };
+    embeddedStyleRequest.orderAfterUnscopedRules = true;
+    collectMatchingUserAgentPartRules(*embeddedStyle, embeddedStyleRequest);
+}
+#endif
 
 void ElementRuleCollector::matchHostPseudoClassRules(DeclarationOrigin origin)
 {
     ASSERT(element().shadowRoot());
 
-    auto* shadowRules = element().shadowRoot()->styleScope().resolver().ruleSets().styleForDeclarationOrigin(origin);
+    RefPtr shadowRules = protect(element().shadowRoot()->styleScope())->resolver().ruleSets().styleForDeclarationOrigin(origin);
     if (!shadowRules)
         return;
 
-    MatchRequest hostMatchRequest { *shadowRules, ScopeOrdinal::Shadow };
-    collectMatchingRulesForList(shadowRules->shadowHostRulesInUniversalBucket(), hostMatchRequest);
-    collectMatchingRulesForList(shadowRules->hostPseudoClassRules(), hostMatchRequest);
+    MatchRequest hostMatchRequest { ScopeOrdinal::Shadow };
+    collectMatchingRulesForList(shadowRules->shadowHostRulesInUniversalBucket(), *shadowRules, hostMatchRequest);
+    collectMatchingRulesForList(shadowRules->hostPseudoClassRules(), *shadowRules, hostMatchRequest);
 }
 
 void ElementRuleCollector::matchSlottedPseudoElementRules(DeclarationOrigin origin)
 {
-    auto* slot = element().assignedSlot();
+    RefPtr slot = element().assignedSlot();
     auto styleScopeOrdinal = ScopeOrdinal::FirstSlot;
 
-    for (; slot; slot = slot->assignedSlot(), ++styleScopeOrdinal) {
-        auto& styleScope = Scope::forNode(*slot);
-        if (!styleScope.resolver().ruleSets().isAuthorStyleDefined())
+    for (; slot && styleScopeOrdinal < ScopeOrdinal::SlotLimit; slot = slot->assignedSlot(), ++styleScopeOrdinal) {
+        CheckedRef styleScope = Scope::forNode(*slot);
+        if (!styleScope->resolver().ruleSets().isAuthorStyleDefined())
             continue;
 
-        auto* scopeRules = styleScope.resolver().ruleSets().styleForDeclarationOrigin(origin);
+        RefPtr scopeRules = styleScope->resolver().ruleSets().styleForDeclarationOrigin(origin);
         if (!scopeRules)
             continue;
 
-        MatchRequest scopeMatchRequest(*scopeRules, styleScopeOrdinal);
-        collectMatchingRulesForList(&scopeRules->slottedPseudoElementRules(), scopeMatchRequest);
-
-        if (styleScopeOrdinal == ScopeOrdinal::SlotLimit)
-            break;
+        collectMatchingRulesForList(&scopeRules->slottedPseudoElementRules(), *scopeRules, MatchRequest { styleScopeOrdinal });
     }
 }
 
@@ -417,8 +464,8 @@ void ElementRuleCollector::matchPartPseudoElementRules(DeclarationOrigin origin)
 
     bool isUserAgentPart = element().containingShadowRoot()->mode() == ShadowRootMode::UserAgent && !element().userAgentPart().isNull();
 
-    auto& partMatchingElement = isUserAgentPart ? *element().shadowHost() : element();
-    if (partMatchingElement.partNames().isEmpty() || !partMatchingElement.isInShadowTree())
+    Ref partMatchingElement = isUserAgentPart ? *element().shadowHost() : element();
+    if (partMatchingElement->partNames().isEmpty() || !partMatchingElement->isInShadowTree())
         return;
 
     matchPartPseudoElementRulesForScope(partMatchingElement, origin);
@@ -426,28 +473,25 @@ void ElementRuleCollector::matchPartPseudoElementRules(DeclarationOrigin origin)
 
 void ElementRuleCollector::matchPartPseudoElementRulesForScope(const Element& partMatchingElement, DeclarationOrigin origin)
 {
-    auto* element = &partMatchingElement;
+    RefPtr element = &partMatchingElement;
     auto styleScopeOrdinal = ScopeOrdinal::Element;
 
-    for (; element; element = element->shadowHost(), --styleScopeOrdinal) {
-        auto& styleScope = Scope::forNode(const_cast<Element&>(*element));
-        if (!styleScope.resolver().ruleSets().isAuthorStyleDefined())
+    for (; element && styleScopeOrdinal > ScopeOrdinal::ContainingHostLimit; element = element->shadowHost(), --styleScopeOrdinal) {
+        CheckedRef styleScope = Scope::forNode(const_cast<Element&>(*element));
+        if (!styleScope->resolver().ruleSets().isAuthorStyleDefined())
             continue;
 
-        auto* hostRules = styleScope.resolver().ruleSets().styleForDeclarationOrigin(origin);
+        RefPtr hostRules = styleScope->resolver().ruleSets().styleForDeclarationOrigin(origin);
         if (!hostRules)
             continue;
 
-        MatchRequest scopeMatchRequest(*hostRules, styleScopeOrdinal);
+        MatchRequest scopeMatchRequest { styleScopeOrdinal };
         scopeMatchRequest.matchingPartPseudoElementRules = true;
 
-        collectMatchingRulesForList(&hostRules->partPseudoElementRules(), scopeMatchRequest);
+        collectMatchingRulesForList(&hostRules->partPseudoElementRules(), *hostRules, scopeMatchRequest);
 
         // Element may only be exposed to styling from enclosing scopes via exportparts attributes.
-        if (element != &partMatchingElement && element->shadowRoot()->partMappings().isEmpty())
-            break;
-
-        if (styleScopeOrdinal == ScopeOrdinal::ContainingHostLimit)
+        if (element != &partMatchingElement && protect(element->shadowRoot())->partMappings().isEmpty())
             break;
     }
 }
@@ -455,45 +499,39 @@ void ElementRuleCollector::matchPartPseudoElementRulesForScope(const Element& pa
 void ElementRuleCollector::matchSlottedPseudoElementRulesInUserAgentShadowTree(DeclarationOrigin origin)
 {
     ASSERT(element().isInShadowTree());
-    auto* shadowRoot = element().containingShadowRoot();
-    if (!shadowRoot || shadowRoot->mode() != ShadowRootMode::UserAgent)
+    if (!element().isInUserAgentShadowTree())
         return;
 
-    auto* host = shadowRoot->host();
+    RefPtr host = element().shadowHost();
     if (!host)
         return;
 
-    auto* slot = host->assignedSlot();
+    RefPtr slot = host->assignedSlot();
     auto styleScopeOrdinal = ScopeOrdinal::FirstSlot;
 
-    for (; slot; slot = slot->assignedSlot(), ++styleScopeOrdinal) {
-        auto& styleScope = Scope::forNode(*slot);
-        if (!styleScope.resolver().ruleSets().isAuthorStyleDefined())
+    for (; slot && styleScopeOrdinal < ScopeOrdinal::SlotLimit; slot = slot->assignedSlot(), ++styleScopeOrdinal) {
+        CheckedRef styleScope = Scope::forNode(*slot);
+        if (!styleScope->resolver().ruleSets().isAuthorStyleDefined())
             continue;
 
-        auto* scopeRules = styleScope.resolver().ruleSets().styleForDeclarationOrigin(origin);
+        RefPtr scopeRules = styleScope->resolver().ruleSets().styleForDeclarationOrigin(origin);
         if (!scopeRules)
             continue;
 
-        MatchRequest scopeMatchRequest(*scopeRules, styleScopeOrdinal);
-        collectMatchingRulesForList(&scopeRules->slottedPseudoElementRules(), scopeMatchRequest);
-
-        if (styleScopeOrdinal == ScopeOrdinal::SlotLimit)
-            break;
+        collectMatchingRulesForList(&scopeRules->slottedPseudoElementRules(), *scopeRules, MatchRequest { styleScopeOrdinal });
     }
 }
 
-void ElementRuleCollector::collectMatchingUserAgentPartRules(const MatchRequest& matchRequest)
+void ElementRuleCollector::collectMatchingUserAgentPartRules(const RuleSet& rules, const MatchRequest& matchRequest)
 {
     ASSERT(element().isInUserAgentShadowTree());
 
-    auto& rules = matchRequest.ruleSet;
 #if ENABLE(VIDEO)
     if (element().isWebVTTElement() || element().userAgentPart() == UserAgentParts::cue())
-        collectMatchingRulesForList(&rules.cuePseudoRules(), matchRequest);
+        collectMatchingRulesForList(&rules.cuePseudoRules(), rules, matchRequest);
 #endif
     if (auto& part = element().userAgentPart(); !part.isEmpty())
-        collectMatchingRulesForList(rules.userAgentPartRules(part), matchRequest);
+        collectMatchingRulesForList(rules.userAgentPartRules(part), rules, matchRequest);
 }
 
 void ElementRuleCollector::matchUserRules()
@@ -505,16 +543,27 @@ void ElementRuleCollector::matchUserRules()
     sortAndTransferMatchedRules(DeclarationOrigin::User);
 }
 
+void ElementRuleCollector::matchQuirkRules()
+{
+    if (!m_quirkStyle)
+        return;
+
+    clearMatchedRules();
+
+    collectMatchingRules(DeclarationOrigin::Quirk);
+
+    sortAndTransferMatchedRules(DeclarationOrigin::Quirk);
+}
+
 void ElementRuleCollector::matchUARules()
 {
     // First we match rules from the user agent sheet.
-    auto* userAgentStyleSheet = m_isPrintStyle
-        ? UserAgentStyle::defaultPrintStyle : UserAgentStyle::defaultStyle;
-    matchUARules(*userAgentStyleSheet);
+    auto& userAgentSheets = UserAgentStyle::sheets();
+    matchUARules(m_isPrintStyle ? *userAgentSheets.defaultPrintStyle : *userAgentSheets.defaultStyle);
 
     // In quirks mode, we match rules from the quirks user agent sheet.
     if (element().document().inQuirksMode())
-        matchUARules(*UserAgentStyle::defaultQuirksStyle);
+        matchUARules(*userAgentSheets.defaultQuirksStyle);
 
     if (m_userAgentMediaQueryStyle)
         matchUARules(*m_userAgentMediaQueryStyle);
@@ -527,14 +576,14 @@ void ElementRuleCollector::matchUARules(const RuleSet& rules)
 {
     clearMatchedRules();
 
-    collectMatchingRules(MatchRequest(rules));
+    collectMatchingRules(rules, MatchRequest { });
 
     sortAndTransferMatchedRules(DeclarationOrigin::UserAgent);
 }
 
 static Vector<AtomString> classListForNamedViewTransitionPseudoElement(const Document& document, const AtomString& name)
 {
-    auto* activeViewTransition = document.activeViewTransition();
+    RefPtr activeViewTransition = document.activeViewTransition();
     if (!activeViewTransition)
         return { };
 
@@ -606,7 +655,7 @@ inline bool ElementRuleCollector::ruleMatches(const RuleData& ruleData, unsigned
         context.setRequestedPseudoElement(pseudoElementIdentifier);
         context.scrollbarState = m_pseudoElementRequest->scrollbarState();
         if (isNamedViewTransitionPseudoElement(pseudoElementIdentifier))
-            context.classList = classListForNamedViewTransitionPseudoElement(element().document(), pseudoElementIdentifier.nameOrPart);
+            context.classList = classListForNamedViewTransitionPseudoElement(protect(element().document()), pseudoElementIdentifier.nameOrPart);
     }
     context.styleScopeOrdinal = styleScopeOrdinal;
     context.selectorMatchingState = m_selectorMatchingState;
@@ -641,7 +690,7 @@ inline bool ElementRuleCollector::ruleMatches(const RuleData& ruleData, unsigned
     return selectorMatches;
 }
 
-void ElementRuleCollector::collectMatchingRulesForListSlow(const RuleSet::RuleDataVector& rules, const MatchRequest& matchRequest)
+void ElementRuleCollector::collectMatchingRulesForListSlow(const RuleSet::RuleDataVector& rules, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
     for (auto& ruleData : rules) {
         if (!ruleData.isEnabled()) [[unlikely]]
@@ -653,31 +702,39 @@ void ElementRuleCollector::collectMatchingRulesForListSlow(const RuleSet::RuleDa
         if (m_selectorMatchingState && m_selectorMatchingState->selectorFilter.fastRejectSelector(ruleData.descendantSelectorIdentifierHashes()))
             continue;
 
-        if (matchRequest.ruleSet.hasContainerQueries() && !containerQueriesMatch(ruleData, matchRequest)) {
+        if (ruleSet.hasContainerQueries() && !containerQueriesMatch(ruleData, ruleSet, matchRequest)) {
             if (ruleData.pseudoElementBoxGeneration() == PseudoElementBoxGeneration::Normal)
                 m_pseudoElementBoxGeneration = PseudoElementBoxGeneration::Normal;
             continue;
         }
 
         std::optional<Vector<ScopingRootWithDistance>> scopingRoots;
-        if (matchRequest.ruleSet.hasScopeRules()) {
-            auto [result, roots] = scopeRulesMatch(ruleData, matchRequest);
+        if (ruleSet.hasScopeRules()) {
+            auto [result, roots] = scopeRulesMatch(ruleData, ruleSet, matchRequest);
             if (!result)
                 continue;
             scopingRoots = WTF::move(roots);
         }
 
-        auto& rule = ruleData.styleRule();
-
         // If the rule has no properties to apply, then ignore it in the non-debug mode.
-        if (rule.properties().isEmpty() && !m_shouldIncludeEmptyRules)
+        if (ruleData.styleRule().properties().isEmpty() && !m_shouldIncludeEmptyRules)
             continue;
 
         auto addRuleIfMatches = [&] (const ScopingRootWithDistance* scopingRootWithDistance = nullptr) {
             unsigned specificity;
-            auto distance = scopingRootWithDistance ? scopingRootWithDistance->distance : std::numeric_limits<unsigned>::max();
+            auto distance = [&] {
+                // compareRules() orders rules with a smaller scoping root distance after rules with
+                // a larger one, and unscoped rules have the largest distance. Give the rules that
+                // must come after unscoped rules a distance just below it, so that ordering them
+                // doesn't need another comparison in compareRules().
+                if (scopingRootWithDistance)
+                    return scopingRootWithDistance->distance;
+                if (matchRequest.orderAfterUnscopedRules)
+                    return std::numeric_limits<unsigned>::max() - 1;
+                return std::numeric_limits<unsigned>::max();
+            }();
             if (ruleMatches(ruleData, specificity, matchRequest.styleScopeOrdinal, scopingRootWithDistance))
-                addMatchedRule(ruleData, specificity, distance, matchRequest);
+                addMatchedRule(ruleData, specificity, distance, ruleSet, matchRequest);
         };
 
         if (scopingRoots) {
@@ -695,9 +752,9 @@ void ElementRuleCollector::collectMatchingRulesForListSlow(const RuleSet::RuleDa
     }
 }
 
-bool ElementRuleCollector::containerQueriesMatch(const RuleData& ruleData, const MatchRequest& matchRequest)
+bool ElementRuleCollector::containerQueriesMatch(const RuleData& ruleData, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
-    auto queries = matchRequest.ruleSet.containerQueriesFor(ruleData);
+    auto queries = ruleSet.containerQueriesFor(ruleData);
 
     if (queries.isEmpty())
         return true;
@@ -722,9 +779,9 @@ bool ElementRuleCollector::containerQueriesMatch(const RuleData& ruleData, const
     return true;
 }
 
-std::pair<bool, std::optional<Vector<ElementRuleCollector::ScopingRootWithDistance>>> ElementRuleCollector::scopeRulesMatch(const RuleData& ruleData, const MatchRequest& matchRequest)
+std::pair<bool, std::optional<Vector<ElementRuleCollector::ScopingRootWithDistance>>> ElementRuleCollector::scopeRulesMatch(const RuleData& ruleData, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
-    auto scopeRules = matchRequest.ruleSet.scopeRulesFor(ruleData);
+    auto scopeRules = ruleSet.scopeRulesFor(ruleData);
 
     if (scopeRules.isEmpty())
         return { true, { } };
@@ -792,7 +849,7 @@ std::pair<bool, std::optional<Vector<ElementRuleCollector::ScopingRootWithDistan
             auto match = [&] (const auto* scopingRoot, const auto& selector) {
                 auto subContext = context;
                 subContext.scope = scopingRoot;
-                const auto* ancestor = &element();
+                CheckedPtr ancestor = &element();
                 while (ancestor) {
                     auto match = checker.match(selector, *ancestor, subContext);
                     if (match)
@@ -851,24 +908,24 @@ std::pair<bool, std::optional<Vector<ElementRuleCollector::ScopingRootWithDistan
                     scopingRoots.append({ scopingRoot, distance });
                 };
 
-                const auto* owner = client->ownerNode();
+                CheckedPtr owner = client->ownerNode();
                 if (owner) {
                     // Regular stylesheet with owner node (e.g., <style> element).
                     // Find the parent node of the <style>.
-                    const auto* implicitParentNode = owner->parentOrShadowHostElement();
+                    CheckedPtr implicitParentNode = owner->parentOrShadowHostElement();
                     if (!implicitParentNode)
                         return;
-                    addScopingRootWithDistance(implicitParentNode);
+                    addScopingRootWithDistance(implicitParentNode.get());
                 } else {
                     // Constructed stylesheet without owner node.
                     // Use the shadow host as scoping root for adopting shadow roots, and the document itself for adopting documents.
-                    for (const auto& adoptingTreeScope : client->adoptingTreeScopes()) {
-                        if (auto* shadowRoot = dynamicDowncast<ShadowRoot>(adoptingTreeScope)) {
-                            const auto* shadowHost = shadowRoot->host();
+                    for (CheckedRef adoptingTreeScope : client->adoptingTreeScopes()) {
+                        if (CheckedPtr shadowRoot = dynamicDowncast<ShadowRoot>(adoptingTreeScope)) {
+                            CheckedPtr shadowHost = shadowRoot->host();
                             if (shadowHost && &shadowHost->document() == &this->element().document())
-                                addScopingRootWithDistance(shadowHost);
-                        } else if (&adoptingTreeScope == &this->element().document())
-                            addScopingRootWithDistance(&adoptingTreeScope);
+                                addScopingRootWithDistance(shadowHost.get());
+                        } else if (adoptingTreeScope.ptr() == &this->element().document())
+                            addScopingRootWithDistance(adoptingTreeScope.ptr());
                     }
                 }
             };
@@ -898,7 +955,7 @@ std::pair<bool, std::optional<Vector<ElementRuleCollector::ScopingRootWithDistan
     return { true, WTF::move(scopingRoots) };
 }
 
-static inline bool LEGACY_NODELETE compareRules(MatchedRule r1, MatchedRule r2)
+NODELETE static inline bool compareRules(MatchedRule r1, MatchedRule r2)
 {
     // For normal properties the earlier scope wins. This may be reversed by !important which is handled when resolving cascade.
     if (r1.styleScopeOrdinal != r2.styleScopeOrdinal)
@@ -931,25 +988,27 @@ void ElementRuleCollector::matchAllRules(bool matchAuthorAndUserStyles, bool inc
         matchUserRules();
 
     if (auto* styledElement = dynamicDowncast<StyledElement>(element())) {
-        if (auto* presentationalHintStyle = styledElement->presentationalHintStyle()) {
+        if (RefPtr presentationalHintStyle = styledElement->presentationalHintStyle()) {
             // https://html.spec.whatwg.org/#presentational-hints
 
             // Presentation attributes in SVG elements tend to be unique and not restyled often. Avoid bloating the cache.
             // FIXME: Refcount is an imperfect proxy for sharing within a single document.
             static constexpr auto matchedDeclarationsCacheSharingThreshold = 4;
-            bool allowFullCaching = !styledElement->isSVGElement() || presentationalHintStyle->refCount() > matchedDeclarationsCacheSharingThreshold;
+            // A mutable style changes in place, so its properties are always applied.
+            bool allowFullCaching = !presentationalHintStyle->isMutable()
+                && (!styledElement->isSVGElement() || presentationalHintStyle->refCount() > matchedDeclarationsCacheSharingThreshold + 1); // +1 for the local reference.
 
             auto isCacheable = allowFullCaching ? IsCacheable::Yes : IsCacheable::Partially;
-            addElementStyleProperties(presentationalHintStyle, RuleSet::cascadeLayerPriorityForPresentationalHints, isCacheable);
+            addElementStyleProperties(WTF::move(presentationalHintStyle), RuleSet::cascadeLayerPriorityForPresentationalHints, isCacheable);
         }
 
         // Tables and table cells share an additional presentation style that must be applied
         // after all attributes, since their style depends on the values of multiple attributes.
-        addElementStyleProperties(styledElement->additionalPresentationalHintStyle(), RuleSet::cascadeLayerPriorityForPresentationalHints);
+        addElementStyleProperties(protect(styledElement->additionalPresentationalHintStyle()), RuleSet::cascadeLayerPriorityForPresentationalHints);
 
-        if (auto* htmlElement = dynamicDowncast<HTMLElement>(*styledElement)) {
+        if (auto* htmlElement = dynamicDowncast<HTMLElement>(element())) {
             if (auto textDirection = computeTextDirectionIfDirIsAuto(*htmlElement)) {
-                auto& properties = *textDirection == TextDirection::LTR ? leftToRightDeclaration() : rightToLeftDeclaration();
+                auto& properties = *textDirection == TextDirection::LTR ? leftToRightDeclarationSingleton() : rightToLeftDeclarationSingleton();
                 addMatchedProperties({ properties }, DeclarationOrigin::Author);
             }
         }
@@ -968,6 +1027,8 @@ void ElementRuleCollector::matchAllRules(bool matchAuthorAndUserStyles, bool inc
 
         // Rules from the host scopes override inline style.
         transferMatchedRules(DeclarationOrigin::Author);
+
+        matchQuirkRules();
     }
 }
 
@@ -977,14 +1038,14 @@ void ElementRuleCollector::addElementInlineStyleProperties(bool includeSMILPrope
     if (!styledElement)
         return;
 
-    if (auto* inlineStyle = styledElement->inlineStyle()) {
+    if (RefPtr inlineStyle = styledElement->inlineStyle()) {
         auto isInlineStyleCacheable = inlineStyle->isMutable() ? IsCacheable::No : IsCacheable::Yes;
-        addElementStyleProperties(inlineStyle, RuleSet::cascadeLayerPriorityForUnlayered, isInlineStyleCacheable, FromStyleAttribute::Yes);
+        addElementStyleProperties(WTF::move(inlineStyle), RuleSet::cascadeLayerPriorityForUnlayered, isInlineStyleCacheable, FromStyleAttribute::Yes);
     }
 
     if (includeSMILProperties) {
         if (auto* svgElement = dynamicDowncast<SVGElement>(element()))
-            addElementStyleProperties(svgElement->animatedSMILStyleProperties(), RuleSet::cascadeLayerPriorityForUnlayered, IsCacheable::No);
+            addElementStyleProperties(protect(svgElement->animatedSMILStyleProperties()), RuleSet::cascadeLayerPriorityForUnlayered, IsCacheable::No);
     }
 }
 
@@ -1017,5 +1078,4 @@ void ElementRuleCollector::addAuthorKeyframeRules(const StyleRuleKeyframe& keyfr
     m_result->authorDeclarations.append({ keyframe.properties(), SelectorChecker::MatchAll, propertyAllowlist });
 }
 
-}
-} // namespace WebCore
+} // namespace WebCore::Style

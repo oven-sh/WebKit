@@ -65,7 +65,7 @@ public:
     }
     WEBCORE_EXPORT ~VideoPresentationModelVideoElement();
     WEBCORE_EXPORT void setVideoElement(HTMLVideoElement*);
-    HTMLVideoElement* videoElement() const { return m_videoElement.get(); }
+    HTMLVideoElement* videoElement() const LIFETIME_BOUND { return m_videoElement.get(); }
     WEBCORE_EXPORT RetainPtr<PlatformLayer> createVideoFullscreenLayer();
     WEBCORE_EXPORT void setVideoFullscreenLayer(PlatformLayer*, Function<void()>&& completionHandler = [] { });
     WEBCORE_EXPORT void willExitFullscreen() final;
@@ -85,7 +85,7 @@ public:
 
     WEBCORE_EXPORT void setVideoSizeFenced(const FloatSize&, WTF::MachSendRightAnnotated&&);
 
-    WEBCORE_EXPORT void requestRouteSharingPolicyAndContextUID(CompletionHandler<void(RouteSharingPolicy, String)>&&) final;
+    WEBCORE_EXPORT void requestRouteSharingPolicyAndContextUID(CompletionHandler<void(RouteSharingPolicy, String&&)>&&) final;
     WEBCORE_EXPORT void setRequiresTextTrackRepresentation(bool) final;
     WEBCORE_EXPORT void setTextTrackRepresentationBounds(const IntRect&) final;
 
@@ -94,7 +94,7 @@ public:
     WEBCORE_EXPORT uint64_t logIdentifier() const final;
     WEBCORE_EXPORT uint64_t nextChildIdentifier() const final;
     ASCIILiteral logClassName() const { return "VideoPresentationModelVideoElement"_s; }
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
 protected:

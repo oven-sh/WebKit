@@ -49,12 +49,12 @@ struct DetachedTransformStream {
 class TransformStream : public RefCounted<TransformStream> {
 public:
     static ExceptionOr<Ref<TransformStream>> create(JSC::JSGlobalObject&, JSC::Strong<JSC::JSObject>&&, JSC::Strong<JSC::JSObject>&&, JSC::Strong<JSC::JSObject>&&);
-    static Ref<TransformStream> LEGACY_NODELETE create(Ref<ReadableStream>&&, Ref<WritableStream>&&);
+    NODELETE static Ref<TransformStream> create(Ref<ReadableStream>&&, Ref<WritableStream>&&);
 
     ~TransformStream();
 
-    ReadableStream& readable() { return m_readable.get(); }
-    WritableStream& writable() { return m_writable.get(); }
+    ReadableStream& readable() LIFETIME_BOUND { return m_readable.get(); }
+    WritableStream& writable() LIFETIME_BOUND { return m_writable.get(); }
 
     JSValueInWrappedObject& internalTransformStream() LIFETIME_BOUND { return m_internalTransformStream; }
 

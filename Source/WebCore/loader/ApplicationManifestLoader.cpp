@@ -63,7 +63,7 @@ bool ApplicationManifestLoader::startLoading()
         return false;
 
     ResourceRequest resourceRequest { URL { m_url } };
-    resourceRequest.setPriority(ResourceLoadPriority::Low);
+    resourceRequest.setInternalPriority(ResourceLoadPriority::Low);
 #if !ERROR_DISABLED
     // Copy this because we may want to access it after transferring the
     // `resourceRequest` to the `request`. If we don't, then the LOG_ERROR
@@ -101,7 +101,7 @@ bool ApplicationManifestLoader::startLoading()
     if (RefPtr resource = m_resource)
         resource->addClient(*this);
     else {
-        LOG_ERROR("Failed to start load for application manifest at url %s (error: %s)", resourceRequestURL.string().utf8(), cachedResource.error().localizedDescription().utf8());
+        LOG_ERROR("Failed to start load for application manifest at url %s (error: %s)", makeUTF8CString(resourceRequestURL.string()), makeUTF8CString(cachedResource.error().localizedDescription()));
         return false;
     }
 

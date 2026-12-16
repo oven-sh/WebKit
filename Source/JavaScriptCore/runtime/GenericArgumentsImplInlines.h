@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "DeferTermination.h"
 #include "GenericArgumentsImpl.h"
 #include "JSCInlines.h"
 
@@ -187,6 +188,7 @@ template<typename Type>
 bool GenericArgumentsImpl<Type>::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
 {
     VM& vm = globalObject->vm();
+    DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     Type* thisObject = uncheckedDowncast<Type>(cell);
@@ -226,6 +228,7 @@ bool GenericArgumentsImpl<Type>::defineOwnProperty(JSObject* object, JSGlobalObj
         thisObject->overrideThingsIfNecessary(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
     } else if (std::optional<uint32_t> optionalIndex = parseIndex(ident)) {
+        DeferTerminationForAWhile deferTermination(vm);
         uint32_t index = optionalIndex.value();
         bool isMapped = thisObject->isMappedArgument(index);
         PropertyDescriptor newDescriptor = descriptor;

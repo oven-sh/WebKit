@@ -28,7 +28,7 @@
 #include "GridFormattingContext.h"
 #include "GridTypeAliases.h"
 #include "StyleGridTrackBreadth.h"
-#include "UsedTrackSizes.h"
+#include "TrackPositions.h"
 
 namespace WebCore {
 
@@ -40,26 +40,15 @@ namespace Layout {
 
 struct GridAreaSizes;
 struct GridLayoutState;
-struct UsedMargins;
 
 class GridLayout {
 public:
-    GridLayout(const GridFormattingContext&);
+    NODELETE GridLayout(const GridFormattingContext&);
 
     GridItemRects layout(const PlacedGridItems&, const TrackSizingFunctionsList& columnTrackSizingFunctions, const TrackSizingFunctionsList& rowTrackSizingFunctions,
-        const UsedTrackSizes&, const GridLayoutState&);
+        const UsedTrackPositions&, const GridLayoutState&);
 
 private:
-
-    std::pair<UsedInlineSizes, UsedBlockSizes> layoutGridItems(const PlacedGridItems&, const GridAreaSizes&,
-        const TrackSizingFunctionsList& columnTrackSizingFunctions, const TrackSizingFunctionsList& rowTrackSizingFunctions) const;
-
-    static Vector<UsedMargins> computeInlineMargins(const PlacedGridItems&);
-    static Vector<UsedMargins> computeBlockMargins(const PlacedGridItems&);
-
-    BorderBoxPositions performInlineAxisSelfAlignment(const PlacedGridItems&, const Vector<UsedMargins>&, const UsedInlineSizes&, const Vector<LayoutUnit>& gridAreasInlineSizeList, const Vector<std::optional<LayoutUnit>>& baselineAlignedMarginBoxPositions);
-    BorderBoxPositions performBlockAxisSelfAlignment(const PlacedGridItems&, const Vector<UsedMargins>&, const UsedBlockSizes&, const Vector<LayoutUnit>& gridAreasBlockSizeList, const Vector<std::optional<LayoutUnit>>& baselineAlignedMarginBoxPositions);
-
     const GridFormattingContext& formattingContext() const LIFETIME_BOUND { return m_gridFormattingContext; }
 
     const GridFormattingContext& m_gridFormattingContext;

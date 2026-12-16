@@ -141,7 +141,7 @@ void IntlPluralRules::initializePluralRules(JSGlobalObject* globalObject, JSValu
     setNumberFormatDigitOptions(globalObject, this, options, 0, 3, m_notation);
     RETURN_IF_EXCEPTION(scope, void());
 
-    auto locale = m_locale.ascii();
+    auto locale = makeLossyASCIICString(m_locale);
     UErrorCode status = U_ZERO_ERROR;
 
     StringBuilder skeletonBuilder;
@@ -222,7 +222,7 @@ JSObject* IntlPluralRules::resolvedOptions(JSGlobalObject* globalObject) const
     int32_t resultLength;
 
     // Category names are always ASCII, so use char[].
-    UncheckedKeyHashSet<String> categoriesSet;
+    HashSet<String> categoriesSet;
     unsigned index = 0;
     while (const char* result = uenum_next(keywords.get(), &resultLength, &status)) {
         ASSERT(U_SUCCESS(status));

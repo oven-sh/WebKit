@@ -52,6 +52,7 @@ namespace JSC { namespace Yarr {
     macro(LazyRun) \
     macro(GreedyRunBeforeKnownCharacters) \
     macro(LazyRunBeforeKnownCharacters) \
+    macro(BackwardRun) \
     macro(LoggedCaptureStart) \
     macro(LoggedCaptureEnd) \
     macro(LoggedCaptureEmpty) \
@@ -108,7 +109,8 @@ namespace JSC { namespace Yarr {
     FOR_EACH_FLAT_OP_WITHOUT_FRAME(macro)
 
 // The steps of a lookbehind that is read backward are made where a machine leaves its loop, as the enclosure by .* is. They have its kind, so that a machine that never meets one has nothing of them.
-enum class FlatStepBackward : uint16_t { None, Set, NeedsInput, BackReference };
+// So is the search for the next place where a run can end in front of a back reference, which goes forward for a lazy run.
+enum class FlatStepBackward : uint16_t { None, Set, NeedsInput, PossessiveRun, GreedyRun, ShorterGreedyRun, LazyRun, BackReference, LazyRunBeforeReference, GreedyRunBeforeReference, ShorterGreedyRunBeforeReference };
 
 struct FlatOp {
     enum class Kind : uint8_t {
@@ -119,12 +121,12 @@ struct FlatOp {
     Kind kind;
     uint16_t set { 0 }; // Index into FlatProgram::characterSets.
     uint16_t firstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what this alternative can begin with. *BeforeKnownCharacters: what follows the run.
-    uint16_t laterFirstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with.
+    uint16_t laterFirstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with. *RunBeforeReference: 0 if the group ended before the run, else one more than the units between the run and the end of the group.
     uint16_t registerIndex { 0 }; // DotStarEnclosure: a FlatStepBackward.
     uint16_t memoRow { 0 }; // One more than this op's first row of the table of failed searches. 0: the search from here on depends on more than the position, or makes no choice.
-    uint32_t argument { 0 }; // Lookahead ops: the register that holds the frame depth at the lookahead's begin. ChoiceByTable: where this alternative's row of FlatProgram::dispatchEntries begins.
-    uint32_t target { 0 };
-    uint32_t needed { 0 }; // ChoiceByTable: where its table's part of FlatProgram::dispatchClasses begins. FlatStepBackward::BackReference: whether it ignores case.
+    uint32_t argument { 0 }; // Lookahead ops: the register that holds the frame depth at the lookahead's begin. ChoiceByTable: where this alternative's row of FlatProgram::dispatchEntries begins. LoopBackUnlessEmpty: whether a turn that took nothing ends the loop instead of failing.
+    uint32_t target { 0 }; // *RunBeforeReference: the units between the run and the reference, and from bit 16 up the register that holds the least end of a greedy run.
+    uint32_t needed { 0 }; // ChoiceByTable: where its table's part of FlatProgram::dispatchClasses begins. FlatStepBackward::BackReference: whether it ignores case. GreedyRunBeforeReference: the least length of the run.
 };
 
 // Says nothing about characters from 256 up.
@@ -142,7 +144,7 @@ struct FlatFrame {
     uint32_t extra;
 };
 
-enum class FlatStartScan : uint8_t { None, OneCharacter, Table, RequiredTextsAlone };
+enum class FlatStartScan : uint8_t { None, OneCharacter, Table, TableBehindPair, RequiredTextsAlone, PrecedingUnitOnly };
 
 class FlatProgram {
     WTF_MAKE_TZONE_ALLOCATED(FlatProgram);
@@ -151,10 +153,11 @@ public:
     FlatProgram() = default;
 
     JS_EXPORT_PRIVATE size_t estimatedSizeInBytes() const;
+    bool hasStartTable() const { return startScan == FlatStartScan::Table || startScan == FlatStartScan::TableBehindPair; }
     // Whether the tables of where a match can begin say as much.
     bool startScanCovers(const RequiredText& required) const
     {
-        unsigned depth = startScan == FlatStartScan::OneCharacter ? 1 : startScan == FlatStartScan::Table ? startTableDepth : 0;
+        unsigned depth = startScan == FlatStartScan::OneCharacter ? 1 : hasStartTable() ? startTableDepth : 0;
         if (required.isAllThatMatchesAtEndHold || required.greatestDistance >= depth)
             return false;
         return required.greatestDistance + (required.text.isEmpty() ? 1 : required.text.size() - required.indexInText) <= depth;
@@ -170,7 +173,7 @@ public:
                 asciiMembers[onlyStartCharacter >> 6] |= 1ull << (onlyStartCharacter & 63);
             else
                 matchesNonASCII = true;
-        } else if (startScan == FlatStartScan::Table) {
+        } else if (hasStartTable()) {
             for (unsigned character = 0; character < startTable.size(); ++character) {
                 if (!(startTable[character] & 1))
                     continue;
@@ -187,8 +190,21 @@ public:
     void setRequiredTexts(const RequiredTexts& texts)
     {
         requiredTexts = texts;
-        if (startScan == FlatStartScan::None && !texts.isEmpty())
+        if (texts.isEmpty())
+            return;
+        // A text at a fixed distance names the one place to try, and the attempt there fails as soon as the table would.
+        bool isTextAtFixedDistance = texts.size() == 1 && !texts[0].text.isEmpty() && texts[0].leastDistance == texts[0].greatestDistance;
+        if (startScan == FlatStartScan::None || startScan == FlatStartScan::PrecedingUnitOnly || isTextAtFixedDistance || (mayMatchOnlyAtInputEnd && texts[0].isAllThatMatchesAtEndHold))
             startScan = FlatStartScan::RequiredTextsAlone;
+        // The search that skips starts takes it that an attempt was made one place in front of where it is to begin.
+        if (std::exchange(skipsStartsBehindFailedRuns, false))
+            firstStartFoundByTablesAlone = 0;
+    }
+
+    void setRequiredTextsAskedLate(const RequiredTexts& texts)
+    {
+        requiredTexts = texts;
+        asksRequiredTextsLate = true;
     }
 
     Vector<FlatOp> ops;
@@ -211,17 +227,95 @@ public:
     uint8_t startTableDepth { 0 };
     // Some matches begin with a ^ that holds at the start of the input alone. The tables say nothing about them.
     bool mayMatchOnlyAtInputStart { false };
+    // Some matches begin with a $ that holds at the end of the input alone. The tables say nothing about them, and they are shorter than startTableDepth.
+    bool mayMatchOnlyAtInputEnd { false };
+    // In front of this place there is more to ask than the tables. 1: mayMatchOnlyAtInputStart. The greatest number: skipsStartsBehindFailedRuns.
+    unsigned firstStartFoundByTablesAlone { 0 };
+    bool skipsStartsBehindFailedRuns { false };
+    // How every match begins: steps of one unit and runs without an upper bound. Only the last, a run, may have a choice of where to end. See findStartBehindFailedRun().
+    struct StepOrRun {
+        uint16_t set { 0 };
+        bool isRun { false };
+    };
+    static constexpr unsigned maxStepsAndRunsAtStart = 8;
+    std::array<StepOrRun, maxStepsAndRunsAtStart> stepsAndRunsAtStart { };
+    uint8_t numberOfStepsAndRunsAtStart { 0 };
+    // The same for the search that knows one run. With several runs there are more steps than a subject has units: that search finds no room for them and hands over, at no cost to the others.
+    struct RunBehindFixedSteps {
+        static constexpr unsigned maxSteps = 4;
+        static constexpr unsigned moreStepsThanUnits = 1u << 31;
+        std::array<uint16_t, maxSteps> stepSets { };
+        uint16_t runSet { 0 };
+        unsigned steps { 0 };
+    };
+    RunBehindFixedSteps runBehindFixedSteps;
     static constexpr unsigned maxStartTableDepth = 4;
     // For sixteen characters at once. Bit i is set in the entry of a character's low four bits and in the entry of its high four bits if the character can be at place i, and for some that cannot.
     // The bits of the places from startTableDepth on are set everywhere.
     alignas(16) std::array<uint8_t, 16> startTableOfLowBits { };
     alignas(16) std::array<uint8_t, 16> startTableOfHighBits { };
+    // FlatStartScan::TableBehindPair: two places of the table that each take one unit, or one letter in both cases. In a long subject the table is asked only where such a pair stands.
+    struct StartPair {
+        Latin1Character first { 0 };
+        Latin1Character second { 0 };
+        uint8_t firstCaseMask { 0 };
+        uint8_t secondCaseMask { 0 };
+        uint8_t firstPlace { 0 };
+        uint8_t secondPlace { 0 };
+    };
+    StartPair startPair;
+    static constexpr unsigned leastLengthSearchedByStartPair = 64;
     FlatStartScan startScan { FlatStartScan::None };
+    // The code units that may precede a match, according to the lookbehinds and the multiline ^ at the start of every match. No attempt is made after any other unit.
+    struct PrecedingUnits {
+        std::array<uint64_t, 4> latin1 { };
+        bool mayBeWide { false };
+        // A match can begin at the start of the input.
+        bool mayBeAbsent { false };
+
+        friend bool operator==(const PrecedingUnits&, const PrecedingUnits&) = default;
+    };
+    std::optional<PrecedingUnits> precedingUnits;
     // No attempt is made where these rule a match out.
     RequiredTexts requiredTexts;
+    // `\/[^\/]*\.log` on a path: the start scan is selective, so the texts are not asked at every start. But it stops at every `/` and each attempt walks a folder's name: together they walk the subject.
+    // Once the attempts have come this many units without a match, and as many are left, the texts are looked for, one time: the search walks sixteen units at a time.
+    bool asksRequiredTextsLate { false };
+    static constexpr unsigned unitsWalkedBeforeTextsAreAsked = 128;
+    // Of a program that makes one attempt, with a run in front of the text: `^(?:.*\/)?[^\/]*\.pem$` walks a path once for each of its folders.
+    // A subject of middling length whose first unit fits is looked through for the text first: the run alone costs more. Any other when the attempt has gone back this often,
+    // and then the attempt begins anew: a short attempt pays nothing, or a bounded look, however long the subject is.
+    std::optional<RequiredText> textOfEveryMatch;
+    static constexpr unsigned leastLengthLookedThroughFirst = 256;
+    static constexpr unsigned greatestLengthLookedThroughFirst = 4096;
+    // A step may walk a run again, so the number does not grow with the subject.
+    static constexpr unsigned stepsBeforeLookingForText = 9;
+    uint8_t stepsPerCharacterBehindLookForText { 0 };
+
+    void setTextOfEveryMatch(RequiredText&& text)
+    {
+        textOfEveryMatch = WTF::move(text);
+        stepsPerCharacterBehindLookForText = std::exchange(stepsPerCharacterBeforeStopping, 0);
+        isEnteredOutOfLine = true;
+    }
     Latin1Character onlyStartCharacter { 0 };
     // The first character of every match, if there is only one. Unlike onlyStartCharacter it can be wide, and the table may be deeper than one place.
     std::optional<char32_t> onlyStart;
+    // For a program that makes a single attempt, such as that of a sticky pattern: the units that can begin a match that is not empty or that starts before the end of the input.
+    struct FirstUnits {
+        std::array<uint64_t, 4> latin1 { };
+        bool mayBeWide { false };
+        bool isKnown { false };
+
+        template<typename CharType>
+        ALWAYS_INLINE bool contains(CharType unit) const
+        {
+            if (sizeof(CharType) > 1 && unit > 0xff)
+                return mayBeWide;
+            return latin1[static_cast<uint8_t>(unit) >> 6] >> (unit & 63) & 1;
+        }
+    };
+    FirstUnits firstUnits;
     unsigned numSubpatterns { 0 };
     unsigned numRegisters { 0 };
     unsigned framesOfRegisters { 0 }; // The registers lie below the frames, in as many frames' room.
@@ -238,6 +332,7 @@ public:
     // Of a pattern in unicode mode with a step that can consume a surrogate. There a lead surrogate and the trail surrogate behind it are one character, and that trail surrogate alone is none.
     // A match that meets a surrogate, in a step that tests for a class or goes back, where an attempt begins or where one might, is made again by the full machine.
     bool decodesSurrogatePairs { false };
+    bool isInUnicodeMode { false };
     // Whether the JIT takes turns off matchLimit for this pattern, and so can give a match up.
     bool jitCountsTurns { false };
     bool countsTurns { false };
@@ -247,8 +342,46 @@ public:
     // A lookbehind with a group, a run or a reference is read backward, a surrogate pair is taken as one character, and the table is kept beside references, by a machine of its own,
     // so that the machines for everything else stay small. needsFullMachine: from the start, and then stepsPerCharacterBeforeStopping is 0.
     uint8_t stepsPerCharacterBeforeStoppingOnFullMachine { 0 };
+    // FlatProgramForm::Fast: whether the pattern has a program of the form FindsEndsOfRuns, and that program. A search that has taken the steps above is made again with it.
+    bool hasRunBeforeReference { false };
+    std::unique_ptr<FlatProgram> programThatFindsEndsOfRuns;
+    // FlatProgramForm::Fast: a run of a lookbehind, (?<=a.*), is read at once. No entry of the table says that it has failed before. Each character counts as a step, as it is one where a run is read
+    // a character at a time: so a search that comes to the table there comes to it here after as many, and then is made again with a program of the form StepsBackwardByCharacter.
+    bool readsRunsBackward { false };
+    // Either readsRunsBackward, or a run at the end of a lookbehind was omitted.
+    bool hasShorterLookbehinds { false };
+    std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
     bool needsFullMachine { false };
     bool isEnteredOutOfLine { false };
+    // The pattern is one set, or a run of at least one of its members: [aeiou], \d+. A match needs no machine.
+    bool isOneSetOrRun { false };
+    // `^(?:break|case|catch)$`: the subject is one of the texts or there is no match. A match needs no machine: a text is found by its length, its first unit and its last.
+    struct WholeTexts {
+        struct Text {
+            uint32_t begin { 0 };
+            uint32_t length { 0 };
+        };
+        static ALWAYS_INLINE unsigned placeOf(unsigned length, char16_t first, char16_t last) { return (first * 31u + last) * 31u + length; }
+
+        Vector<char16_t> units;
+        Vector<Text> texts;
+        // The index of a text and one more, or 0. A text that finds its place taken stands at the next free one.
+        Vector<uint32_t> places;
+        unsigned greatestLength { 0 };
+    };
+    std::optional<WholeTexts> wholeTexts;
+    // The hash table of wholeTexts for compiled code. A free slot has length 0. The table is followed by as many slots as there are texts, so a search never wraps around.
+    struct WholeTextSlot {
+        uint32_t length { 0 };
+        const char16_t* units { nullptr };
+    };
+    Vector<WholeTextSlot> wholeTextSlots;
+    const WholeTextSlot* firstWholeTextSlot { nullptr };
+    uint32_t wholeTextSlotMask { 0 };
+    uint32_t maxWholeTextLength { 0 };
+    // For each text, the bit at the low bits of its placeOf() is set. Most subjects equal no text, and their bit is clear, so they need no search.
+    static constexpr unsigned numberOfWholeTextBits = 256;
+    std::array<uint64_t, numberOfWholeTextBits / 64> wholeTextBits { };
     // Rows are numbered in this order: position-keyed, run-suffix, capture-keyed.
     unsigned memoRows { 0 };
     unsigned positionKeyedMemoRows { 0 };
@@ -301,7 +434,10 @@ public:
 // Fast: leaves out every part of the search that it can tell will fail. It gives up at matchLimit steps, which says nothing about where the JIT gives up.
 // CountsTurns: makes the same search as the bytecode, which tests for input where the JIT does, and takes one off matchLimit where the JIT does: see jitCountsTurnsOf(). Where no turn is left there is no match.
 // It still gives up at matchLimit steps between two turns.
-enum class FlatProgramForm : bool { Fast, CountsTurns };
+// FindsEndsOfRuns: Fast, but for a run in front of a back reference: see FlatProgramBuilder::tryEmitRunBeforeReference(). It needs the full machine, which costs a short search more than the form saves.
+// StepsBackwardByCharacter: Fast, but a run of a lookbehind is read a character at a time: see FlatProgram::readsRunsBackward.
+// DropsEmptyTurnFrames: Fast, but a loop at the end of the pattern whose turns may take nothing keeps no frames for the turns it has made. It takes more ops a turn, so it is for a match that Fast has given up for want of frames.
+enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, StepsBackwardByCharacter, DropsEmptyTurnFrames };
 
 // A search that goes back far more often than its subject is long is making the same searches again. From an op that has a memoRow the search depends on the position alone, so where it has failed once
 // it fails again: a table of rows by positions says where, and how many turns the failed search began. With the table a match takes time in proportion to ops times positions.
@@ -318,6 +454,7 @@ enum class FlatProgramDecline : uint8_t {
     NestedTooDeep,
     TooManySetsOrRegisters,
     NoTurnsToCount,
+    NoFramesToDrop,
 };
 
 struct RegExpMatchOutcome {
@@ -327,16 +464,18 @@ struct RegExpMatchOutcome {
 
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
-bool hasFlatProgramsThatRememberFailedSearches(StringView pattern, OptionSet<Flags>);
+bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
 // Whether the JIT takes one off matchLimit for each turn that this repeated group begins: it does where it keeps a context for each turn (YarrGenerator::opCompileParenthesesSubpattern()).
 // It depends on whether the group has anything to go back into. What has been found out about a disjunction is kept, so that each is walked once however deep groups are nested.
-using KnownBacktrackableContent = UncheckedKeyHashMap<const PatternDisjunction*, bool>;
+using KnownBacktrackableContent = HashMap<const PatternDisjunction*, bool>;
 bool jitCountsTurnsOf(const PatternTerm&, KnownBacktrackableContent&);
 void removeUnneededLogging(FlatProgram&);
 // For ops that run with nothing to undo: each becomes the form that pushes no undo frame.
 void removeLogging(std::span<FlatOp>);
 JSRegExpResult matchFlatProgram(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
 JS_EXPORT_PRIVATE JSRegExpResult matchFlatProgram(const FlatProgram&, std::span<const Latin1Character> input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
+// Of a program with isOneSetOrRun: the start and end of every match, as a global search finds them. False: out of memory.
+bool collectMatchesOfOneSetOrRun(const FlatProgram&, StringView input, Vector<unsigned, 128>& matches);
 // For a match that matchFlatProgram() has given up with JSRegExpResult::JITCodeFailure: see FlatProgram::decodesSurrogatePairs.
 JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
 void validateFlatProgramResult(const FlatProgram&, StringView input, unsigned start, RegExpMatchOutcome flatProgramOutcome, RegExpMatchOutcome interpreterOutcome);

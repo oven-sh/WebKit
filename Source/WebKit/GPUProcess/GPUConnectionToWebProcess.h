@@ -169,7 +169,7 @@ public:
     void close() { didClose(connection()); }
 #endif
     IPC::MessageReceiverMap& messageReceiverMap() LIFETIME_BOUND { return m_messageReceiverMap; }
-    GPUProcess& gpuProcess() { return m_gpuProcess.get(); }
+    GPUProcess& gpuProcess() LIFETIME_BOUND { return m_gpuProcess.get(); }
     WebCore::ProcessIdentifier webProcessIdentifier() const { return m_webProcessIdentifier; }
 
     struct NowPlayingCandidate {
@@ -185,7 +185,7 @@ public:
     Ref<RemoteSharedResourceCache> sharedResourceCache();
 
 #if ENABLE(VIDEO)
-    RemoteAudioVideoRendererProxyManager& remoteAudioVideoRendererProxyManager();
+    RemoteAudioVideoRendererProxyManager& remoteAudioVideoRendererProxyManager() LIFETIME_BOUND;
     void canDecodeExtendedType(WebCore::PlatformMediaDecodingType, WebCore::ContentType, CompletionHandler<void(bool)>&&) const;
 #endif
 
@@ -197,25 +197,26 @@ public:
 
     Logger& logger();
 
-    const String& LEGACY_NODELETE mediaCacheDirectory() const LIFETIME_BOUND;
+    NODELETE const String& mediaCacheDirectory() const LIFETIME_BOUND;
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA) || ENABLE(ENCRYPTED_MEDIA)
-    const String& LEGACY_NODELETE mediaKeysStorageDirectory() const LIFETIME_BOUND;
+    NODELETE const String& mediaKeysStorageDirectory() const LIFETIME_BOUND;
 #endif
 
 #if ENABLE(MEDIA_STREAM)
     void setOrientationForMediaCapture(WebCore::IntDegrees);
+    void reapplyCaptureEnvironment(WebCore::PageIdentifier);
     void rotationAngleForCaptureDeviceChanged(const String&, WebCore::VideoFrameRotation);
     void startMonitoringCaptureDeviceRotation(WebCore::PageIdentifier, const String&);
     void stopMonitoringCaptureDeviceRotation(WebCore::PageIdentifier, const String&);
     void updateCaptureAccess(bool allowAudioCapture, bool allowVideoCapture, bool allowDisplayCapture, bool willUseEchoCancellation);
     void updateCaptureOrigin(const WebCore::SecurityOriginData&);
-    bool LEGACY_NODELETE setCaptureAttributionString();
+    NODELETE bool setCaptureAttributionString();
     bool allowsAudioCapture() const { return m_allowsAudioCapture; }
     bool allowsVideoCapture() const { return m_allowsVideoCapture; }
     bool allowsDisplayCapture() const { return m_allowsDisplayCapture; }
 #endif
 #if ENABLE(VIDEO)
-    RemoteVideoFrameObjectHeap& LEGACY_NODELETE videoFrameObjectHeap() const;
+    NODELETE RemoteVideoFrameObjectHeap& videoFrameObjectHeap() const;
 #endif
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     void startCapturingAudio();
@@ -223,30 +224,26 @@ public:
     bool isLastToCaptureAudio() const { return m_isLastToCaptureAudio; }
 #endif
 
-#if ENABLE(APP_PRIVACY_REPORT)
-    void setTCCIdentity();
-#endif
-
     const WebCore::ProcessIdentity& webProcessIdentity() const LIFETIME_BOUND { return m_webProcessIdentity; }
 #if ENABLE(ENCRYPTED_MEDIA)
-    RemoteCDMFactoryProxy& cdmFactoryProxy();
+    RemoteCDMFactoryProxy& cdmFactoryProxy() LIFETIME_BOUND;
 #endif
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
-    RemoteLegacyCDMFactoryProxy& legacyCdmFactoryProxy();
+    RemoteLegacyCDMFactoryProxy& legacyCdmFactoryProxy() LIFETIME_BOUND;
 #endif
-    RemoteMediaEngineConfigurationFactoryProxy& mediaEngineConfigurationFactoryProxy();
+    RemoteMediaEngineConfigurationFactoryProxy& mediaEngineConfigurationFactoryProxy() LIFETIME_BOUND;
 #if ENABLE(VIDEO)
-    RemoteMediaPlayerManagerProxy& remoteMediaPlayerManagerProxy() { return m_remoteMediaPlayerManagerProxy.get(); }
+    RemoteMediaPlayerManagerProxy& remoteMediaPlayerManagerProxy() LIFETIME_BOUND { return m_remoteMediaPlayerManagerProxy.get(); }
 #endif
 #if ENABLE(LINEAR_MEDIA_PLAYER)
-    VideoReceiverEndpointManager& videoReceiverEndpointManager();
+    VideoReceiverEndpointManager& videoReceiverEndpointManager() LIFETIME_BOUND;
 #endif
 #if USE(AUDIO_SESSION)
     RemoteAudioSessionProxyManager& audioSessionManager();
 #endif
 
 #if HAVE(AVASSETREADER)
-    RemoteImageDecoderAVFProxy& imageDecoderAVFProxy();
+    RemoteImageDecoderAVFProxy& imageDecoderAVFProxy() LIFETIME_BOUND;
 #endif
 
     void updateSupportedRemoteCommands();
@@ -265,7 +262,7 @@ public:
     using RemoteRenderingBackendMap = HashMap<RemoteRenderingBackendIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteRenderingBackend>>;
     const RemoteRenderingBackendMap& remoteRenderingBackendMap() const LIFETIME_BOUND { return m_remoteRenderingBackendMap; }
 
-    RemoteRenderingBackend* LEGACY_NODELETE remoteRenderingBackend(RemoteRenderingBackendIdentifier);
+    NODELETE RemoteRenderingBackend* remoteRenderingBackend(RemoteRenderingBackendIdentifier);
 
 #if HAVE(AUDIT_TOKEN)
     const HashMap<WebCore::PageIdentifier, CoreIPCAuditToken>& presentingApplicationAuditTokens() const LIFETIME_BOUND { return m_presentingApplicationAuditTokens; }
@@ -292,10 +289,10 @@ public:
     void takeInvalidMessageStringForTesting(CompletionHandler<void(String&&)>&&);
 #endif
 
-    bool LEGACY_NODELETE isAlwaysOnLoggingAllowed() const;
+    NODELETE bool isAlwaysOnLoggingAllowed() const;
 
 #if USE(AUDIO_SESSION)
-    RemoteAudioSessionProxy& audioSessionProxy();
+    RemoteAudioSessionProxy& audioSessionProxy() LIFETIME_BOUND;
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -306,11 +303,11 @@ private:
     GPUConnectionToWebProcess(GPUProcess&, WebCore::ProcessIdentifier, PAL::SessionID, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
 
 #if ENABLE(WEB_AUDIO)
-    RemoteAudioDestinationManager& remoteAudioDestinationManager();
+    RemoteAudioDestinationManager& remoteAudioDestinationManager() LIFETIME_BOUND;
 #endif
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
-    UserMediaCaptureManagerProxy& userMediaCaptureManagerProxy();
-    RemoteAudioMediaStreamTrackRendererInternalUnitManager& audioMediaStreamTrackRendererInternalUnitManager();
+    UserMediaCaptureManagerProxy& userMediaCaptureManagerProxy() LIFETIME_BOUND;
+    RemoteAudioMediaStreamTrackRendererInternalUnitManager& audioMediaStreamTrackRendererInternalUnitManager() LIFETIME_BOUND;
 #endif
 
     void createRenderingBackend(RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
@@ -321,8 +318,8 @@ private:
     void releaseGraphicsContextGL(RemoteGraphicsContextGLIdentifier);
 #endif
 
-    void createGPU(WebGPUIdentifier, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
-    void releaseGPU(WebGPUIdentifier);
+    void createGPU(RemoteGPUIdentifier, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
+    void releaseGPU(RemoteGPUIdentifier);
 
     void setNowPlayingInfoForPage(WebCore::NowPlayingInfo&&, std::optional<WebCore::PageIdentifier>);
     void abandonSnapshotFrame(RemoteSnapshotIdentifier, WebCore::FrameIdentifier);
@@ -332,6 +329,9 @@ private:
     void isActiveNowPlayingSessionForTesting(WebCore::MediaSessionIdentifier, CompletionHandler<void(bool)>&&);
     void isRemoteCommandTargetSessionForTesting(WebCore::MediaSessionIdentifier, CompletionHandler<void(bool)>&&);
     void postNowPlayingRemoteControlCommandForTesting(WebCore::PlatformMediaSessionRemoteControlCommandType, const WebCore::PlatformMediaSessionRemoteCommandArgument&);
+#if PLATFORM(COCOA) && ENABLE(VIDEO)
+    void hostedVideoLayerBoundsForTesting(WebCore::MediaPlayerClientIdentifier, CompletionHandler<void(std::optional<WebCore::FloatRect>)>&&);
+#endif
 
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     void updateSampleBufferDisplayLayerBoundsAndPosition(WebKit::SampleBufferDisplayLayerIdentifier, WebCore::FloatRect, std::optional<WTF::MachSendRightAnnotated>&&);
@@ -348,7 +348,7 @@ private:
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-    RemoteMediaSessionHelperProxy& mediaSessionHelperProxy();
+    RemoteMediaSessionHelperProxy& mediaSessionHelperProxy() LIFETIME_BOUND;
     void ensureMediaSessionHelper();
 #endif
 
@@ -435,7 +435,7 @@ private:
     using RemoteGraphicsContextGLMap = HashMap<RemoteGraphicsContextGLIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteGraphicsContextGL>>;
     RemoteGraphicsContextGLMap m_remoteGraphicsContextGLMap;
 #endif
-    using RemoteGPUMap = HashMap<WebGPUIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteGPU>>;
+    using RemoteGPUMap = HashMap<RemoteGPUIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteGPU>>;
     RemoteGPUMap m_remoteGPUMap;
 #if ENABLE(ENCRYPTED_MEDIA)
     const RefPtr<RemoteCDMFactoryProxy> m_cdmFactoryProxy;

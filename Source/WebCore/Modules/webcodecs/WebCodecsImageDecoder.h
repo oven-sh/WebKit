@@ -84,7 +84,7 @@ public:
     bool complete() const { return m_completedPromise->isFulfilled(); }
 
     using CompletedPromise = DOMPromiseProxy<IDLUndefined>;
-    CompletedPromise& completed() { return m_completedPromise.get(); }
+    CompletedPromise& completed() LIFETIME_BOUND { return m_completedPromise.get(); }
 
     Ref<WebCodecsImageTrackList> tracks() const { return m_tracks; }
 
@@ -100,7 +100,7 @@ private:
     WebCodecsImageDecoder(ScriptExecutionContext&, Init&&, const WebCodecsTransferList&);
 
     // ActiveDOMObject.
-    void LEGACY_NODELETE suspend(ReasonForSuspension) final;
+    NODELETE void suspend(ReasonForSuspension) final;
     void stop() final;
 
     void sinkStreamToInternalDecoder(const Ref<ReadableStream>&);

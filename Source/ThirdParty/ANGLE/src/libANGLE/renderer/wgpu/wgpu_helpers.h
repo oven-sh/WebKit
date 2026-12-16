@@ -49,19 +49,9 @@ struct SubresourceUpdate
 
     SubresourceUpdate(UpdateSource targetUpdateSource,
                       gl::LevelIndex newTargetLevel,
-                      BufferHandle targetBuffer,
-                      const WGPUTexelCopyBufferLayout &targetBufferLayout)
-    {
-        updateSource      = targetUpdateSource;
-        textureData       = targetBuffer;
-        textureDataLayout = targetBufferLayout;
-        targetLevel       = newTargetLevel;
-    }
-
-    SubresourceUpdate(UpdateSource targetUpdateSource,
-                      gl::LevelIndex newTargetLevel,
                       uint32_t newLayerIndex,
                       uint32_t newLayerCount,
+                      const gl::Box &newBox,
                       BufferHandle targetBuffer,
                       const WGPUTexelCopyBufferLayout &targetBufferLayout)
     {
@@ -71,6 +61,7 @@ struct SubresourceUpdate
         targetLevel       = newTargetLevel;
         layerIndex        = newLayerIndex;
         layerCount        = newLayerCount;
+        box               = newBox;
     }
 
     SubresourceUpdate(UpdateSource targetUpdateSource,
@@ -92,6 +83,9 @@ struct SubresourceUpdate
     WGPUTexelCopyBufferLayout textureDataLayout;
 
     gl::LevelIndex targetLevel;
+    // The texel region within a layer. `z` and `depth` are only used for 3D textures; 2D array and
+    // cube map layers are tracked in `layerIndex` and `layerCount`.
+    gl::Box box         = gl::Box(0, 0, 0, 0, 0, 1);
     uint32_t layerIndex = 0;
     uint32_t layerCount = 1;
 };
@@ -138,7 +132,8 @@ class ImageHelper : public angle::Subject
                                      uint32_t outputDepthPitch,
                                      uint32_t allocationSize,
                                      const gl::ImageIndex &index,
-                                     const uint8_t *pixels);
+                                     const uint8_t *pixels,
+                                     const gl::Offset &destOffset = gl::kOffsetZero);
 
     void stageClear(gl::LevelIndex targetLevel,
                     ClearValues clearValues,
@@ -290,10 +285,29 @@ class BufferHelper : public angle::NonCopyable
                                     webgpu::RenderPassClosureReason reason,
                                     BufferReadback *result);
 
+    // Writes |data| with a copy from a staging buffer that is recorded in the current command
+    // encoder, so that the write happens after the commands recorded before it. Ends the current
+    // render pass. |offset| and |size| must be aligned to kBufferCopyToBufferAlignment.
+    angle::Result recordWriteData(ContextWgpu *context,
+                                  size_t offset,
+                                  const uint8_t *data,
+                                  size_t size);
+
+    // Records that commands of |context| that are not submitted yet use the buffer.
+    void markUsedByUnsubmittedCommands(const ContextWgpu *context);
+    // Whether commands of |context| that are not submitted yet may use the buffer. A queue write
+    // happens before these commands, so it must not be used to update the buffer. Can also be true
+    // when only the commands of another context, whose serial is larger, use the buffer.
+    bool isUsedByUnsubmittedCommands(const ContextWgpu *context) const;
+
   private:
     const DawnProcTable *mProcTable = nullptr;
     webgpu::BufferHandle mBuffer;
     size_t mRequestedSize = 0;
+    // The largest ContextWgpu::getUnsubmittedCommandsSerial() of the commands that use the buffer.
+    // A context that is current on another thread can use the buffer between the commands of a
+    // context, so a later use must not replace the serial of an earlier one.
+    uint64_t mUnsubmittedCommandsSerial = 0;
 
     std::optional<BufferMapState> mMappedState;
 };

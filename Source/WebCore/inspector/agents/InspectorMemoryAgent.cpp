@@ -41,7 +41,7 @@ using namespace Inspector;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InspectorMemoryAgent);
 
-InspectorMemoryAgent::InspectorMemoryAgent(PageAgentContext& context)
+InspectorMemoryAgent::InspectorMemoryAgent(WebAgentContext& context)
     : InspectorAgentBase("Memory"_s, context)
     , m_frontendDispatcher(makeUniqueRef<Inspector::MemoryFrontendDispatcher>(context.frontendRouter))
     , m_backendDispatcher(Inspector::MemoryBackendDispatcher::create(protect(context.backendDispatcher), this))
@@ -57,6 +57,7 @@ void InspectorMemoryAgent::didCreateFrontendAndBackend()
 
 void InspectorMemoryAgent::willDestroyFrontendAndBackend(DisconnectReason)
 {
+    std::ignore = stopTracking();
     std::ignore = disable();
 
     Ref { m_instrumentingAgents.get() }->setPersistentMemoryAgent(nullptr);
@@ -81,9 +82,8 @@ Inspector::Protocol::ErrorStringOr<void> InspectorMemoryAgent::disable()
 
     agents->setEnabledMemoryAgent(nullptr);
 
-    m_tracking = false;
-
-    ResourceUsageThread::removeObserver(this);
+    // Complete tracking so the frontend does not keep waiting for `trackingComplete`.
+    std::ignore = stopTracking();
 
     return { };
 }

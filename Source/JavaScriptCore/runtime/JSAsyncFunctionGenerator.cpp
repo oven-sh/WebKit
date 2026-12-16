@@ -26,6 +26,8 @@
 #include "config.h"
 #include "JSAsyncFunctionGenerator.h"
 
+#include "BytecodeStructs.h"
+#include "CodeBlock.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 
@@ -33,18 +35,16 @@ namespace JSC {
 
 const ClassInfo JSAsyncFunctionGenerator::s_info = { "AsyncFunctionGenerator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSAsyncFunctionGenerator) };
 
-JSAsyncFunctionGenerator* JSAsyncFunctionGenerator::create(VM& vm, Structure* structure)
+JSAsyncFunctionGenerator* JSAsyncFunctionGenerator::create(VM& vm, Structure* structure, unsigned numberOfFrameSlots)
 {
-    JSAsyncFunctionGenerator* generator = new (NotNull, allocateCell<JSAsyncFunctionGenerator>(vm)) JSAsyncFunctionGenerator(vm, structure);
+    JSAsyncFunctionGenerator* generator = new (NotNull, allocateCell<JSAsyncFunctionGenerator>(vm, allocationSize(numberOfFrameSlots))) JSAsyncFunctionGenerator(vm, structure, numberOfFrameSlots);
     generator->finishCreation(vm);
     return generator;
 }
 
-JSAsyncFunctionGenerator* JSAsyncFunctionGenerator::createWithInitialValues(VM& vm, Structure* structure)
+JSAsyncFunctionGenerator* JSAsyncFunctionGenerator::createWithInitialValues(VM& vm, Structure* structure, unsigned numberOfFrameSlots)
 {
-    JSAsyncFunctionGenerator* generator = new (NotNull, allocateCell<JSAsyncFunctionGenerator>(vm)) JSAsyncFunctionGenerator(vm, structure);
-    generator->finishCreation(vm);
-    return generator;
+    return create(vm, structure, numberOfFrameSlots);
 }
 
 Structure* JSAsyncFunctionGenerator::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
@@ -52,8 +52,8 @@ Structure* JSAsyncFunctionGenerator::createStructure(VM& vm, JSGlobalObject* glo
     return Structure::create(vm, globalObject, prototype, TypeInfo(JSAsyncFunctionGeneratorType, StructureFlags), info());
 }
 
-JSAsyncFunctionGenerator::JSAsyncFunctionGenerator(VM& vm, Structure* structure)
-    : Base(vm, structure)
+JSAsyncFunctionGenerator::JSAsyncFunctionGenerator(VM& vm, Structure* structure, unsigned numberOfFrameSlots)
+    : Base(vm, structure, numberOfFrameSlots)
 {
 }
 
@@ -64,6 +64,31 @@ void JSAsyncFunctionGenerator::finishCreation(VM& vm)
     ASSERT(values.size() == numberOfInternalFields);
     for (unsigned index = 0; index < values.size(); ++index)
         internalField(index).set(vm, this, values[index]);
+}
+
+std::optional<BytecodeIndex> JSAsyncFunctionGenerator::resumeBytecodeIndex(CodeBlock& codeBlock) const
+{
+    int32_t suspendedState = state();
+    if (suspendedState <= 0)
+        return std::nullopt;
+
+    // Generatorification inserts the resume switch immediately after op_enter.
+    const auto& instructions = codeBlock.instructions();
+    auto enter = instructions.at(0);
+    if (!enter->is<OpEnter>())
+        return std::nullopt;
+    auto resumeSwitch = enter.next();
+    if (!resumeSwitch.isValid() || !resumeSwitch->is<OpSwitchImm>())
+        return std::nullopt;
+    const auto& jumpTable = codeBlock.unlinkedSwitchJumpTable(resumeSwitch->as<OpSwitchImm>().m_tableIndex);
+    int32_t offset = jumpTable.offsetForValue(suspendedState);
+    if (offset <= 0)
+        return std::nullopt;
+
+    // This is where the resumed await checks its resume mode and rethrows a rejection.
+    // The try range is split at suspension, so look up handlers on the resume side.
+    auto resume = instructions.at(resumeSwitch.offset() + offset);
+    return resume->is<OpRestoreGeneratorLocals>() ? resume.next().index() : resume.index();
 }
 
 template<typename Visitor>

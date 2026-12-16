@@ -56,7 +56,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "SuperSampler.h"
 #include "YarrJITRegisters.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 void SpeculativeJIT::boxInt52(GPRReg sourceGPR, GPRReg targetGPR, DataFormat format)
 {
@@ -160,7 +160,6 @@ GPRReg SpeculativeJIT::fillJSValue(Edge edge)
 
 void SpeculativeJIT::cachedGetById(Node* node, CodeOrigin codeOrigin, GPRReg baseGPR, GPRReg resultGPR, CacheableIdentifier identifier, bool needsBaseCellCheck, AccessType type, CacheType cacheType)
 {
-    UNUSED_PARAM(node);
     CallSiteIndex callSite = recordCallSiteAndGenerateExceptionHandlingOSRExitIfNeeded(codeOrigin, m_stream.size());
     RegisterSet usedRegisters = this->usedRegisters();
 
@@ -175,6 +174,11 @@ void SpeculativeJIT::cachedGetById(Node* node, CodeOrigin codeOrigin, GPRReg bas
     JITGetByIdGenerator gen(
         codeBlock(), propertyCache, JITType::DFGJIT, codeOrigin, callSite, usedRegisters, identifier,
         BaselineJITRegisters::GetById::baseGPR, resultGPR, BaselineJITRegisters::GetById::propertyCacheGPR, type, cacheType);
+    if (node->hasGetByIdData() && node->getByIdData().m_throwsIfAbsent) {
+        WTF::visit([&](auto* propertyCache) {
+            propertyCache->throwsIfAbsent = true;
+        }, propertyCache);
+    }
     JumpList slowCases;
     if (needsBaseCellCheck)
         slowCases.append(branchIfNotCell(BaselineJITRegisters::GetById::baseGPR));
@@ -585,6 +589,7 @@ void SpeculativeJIT::emitCall(Node* node)
     CallLinkInfo::CallType callType;
     bool isVarargs = false;
     bool isForwardVarargs = false;
+    bool isSpreadVarargs = false;
     bool isTail = false;
     bool isEmulatedTail = false;
     bool isDirect = false;
@@ -611,6 +616,11 @@ void SpeculativeJIT::emitCall(Node* node)
     case CallVarargs:
         callType = CallLinkInfo::CallVarargs;
         isVarargs = true;
+        break;
+    case CallVarargsWithSpread:
+        callType = CallLinkInfo::CallVarargs;
+        isVarargs = true;
+        isSpreadVarargs = true;
         break;
     case TailCallVarargs:
         callType = CallLinkInfo::TailCallVarargs;
@@ -697,7 +707,7 @@ void SpeculativeJIT::emitCall(Node* node)
         CallVarargsData* data = node->callVarargsData();
 
         int numUsedStackSlots = m_graph.m_nextMachineLocal;
-        
+
         if (isForwardVarargs) {
             flushRegisters();
             if (node->child3())
@@ -725,12 +735,65 @@ void SpeculativeJIT::emitCall(Node* node)
             callOperation(operationThrowStackOverflowForVarargs, LinkableConstant::globalObject(*this, node));
             abortWithReason(DFGVarargsThrowingPathDidNotThrow);
             done.link(this);
+        } else if (isSpreadVarargs) {
+            unsigned numElems = node->numChildren() - 2;
+            BitVector* bitVector = node->bitVector();
+            EncodedJSValue* buffer = fillSpreadArgumentsBuffer(node, 2, numElems);
+
+            // emitCall consumes children explicitly (UseChildrenCalledExplicitly), so the spread
+            // element edges filled above must be use()d here; otherwise they stay live to the end of
+            // the block and trip the RELEASE_ASSERT(!info.alive()) consistency check.
+            for (unsigned e = 0; e < numElems; ++e)
+                use(m_graph.varArgChild(node, 2 + e));
+
+            flushRegisters();
+
+            // Fast path for the single-trailing-spread shape f(prefix..., ...c): build the frame inline
+            // with no C calls. Bails to the buffer ops otherwise. The trailing spread is always a
+            // materialized Spread here (arguments elimination is FTL-only), so its butterfly is
+            // contiguous and its slots can be copied into the argument slots verbatim.
+            bool singleTrailingSpread = numElems && bitVector->get(numElems - 1);
+            for (unsigned e = 0; singleTrailingSpread && e + 1 < numElems; ++e) {
+                if (bitVector->get(e))
+                    singleTrailingSpread = false;
+            }
+            std::optional<Jump> spreadFastDone;
+            if (singleTrailingSpread) {
+                unsigned numPrefix = numElems - 1;
+                GPRReg bufBaseGPR = selectScratchGPR();
+                move(TrustedImmPtr(buffer), bufBaseGPR);
+                GPRReg butterflyGPR = selectScratchGPR(bufBaseGPR);
+                load64(Address(bufBaseGPR, numPrefix * sizeof(EncodedJSValue)), butterflyGPR);
+                GPRReg numUsedGPR = selectScratchGPR(bufBaseGPR, butterflyGPR);
+                move(TrustedImm32(numUsedStackSlots), numUsedGPR);
+                GPRReg resultFrameGPR = selectScratchGPR(bufBaseGPR, butterflyGPR, numUsedGPR);
+                GPRReg spreadScratch1 = selectScratchGPR(bufBaseGPR, butterflyGPR, numUsedGPR, resultFrameGPR);
+                GPRReg spreadScratch2 = selectScratchGPR(bufBaseGPR, butterflyGPR, numUsedGPR, resultFrameGPR, spreadScratch1);
+                JumpList slowSpread;
+                emitInlineVarargsFrameForSpreadButterfly(vm(), *this, butterflyGPR, numUsedGPR, resultFrameGPR, spreadScratch1, spreadScratch2, slowSpread, numPrefix);
+                for (unsigned p = 0; p < numPrefix; ++p) {
+                    load64(Address(bufBaseGPR, p * sizeof(EncodedJSValue)), spreadScratch1);
+                    store64(spreadScratch1, calleeArgumentSlot(1 + p));
+                }
+                spreadFastDone = jump();
+                slowSpread.link(this);
+            }
+
+            callOperation(operationSizeFrameForVarargsWithSpreadBuffer, GPRInfo::returnValueGPR, LinkableConstant::globalObject(*this, node), TrustedImmPtr(buffer), TrustedImm32(numElems), numUsedStackSlots);
+
+            GPRReg scratchGPR1 = selectScratchGPR(GPRInfo::returnValueGPR);
+            move(TrustedImm32(numUsedStackSlots), scratchGPR1);
+            emitSetVarargsFrame(*this, GPRInfo::returnValueGPR, false, scratchGPR1, scratchGPR1);
+            addPtr(TrustedImm32(-static_cast<int32_t>(sizeof(CallerFrameAndPC) + WTF::roundUpToMultipleOf<stackAlignmentBytes()>(5 * sizeof(void*)))), scratchGPR1, stackPointerRegister);
+
+            callOperation(operationSetupVarargsFrameWithSpreadBuffer, GPRInfo::returnValueGPR, LinkableConstant::globalObject(*this, node), scratchGPR1, TrustedImmPtr(buffer), TrustedImm32(numElems), GPRInfo::returnValueGPR);
+            addPtr(TrustedImm32(sizeof(CallerFrameAndPC)), GPRInfo::returnValueGPR, stackPointerRegister);
+
+            if (spreadFastDone)
+                spreadFastDone->link(this);
         } else {
             GPRReg argumentsGPR;
-            GPRReg scratchGPR1;
-            GPRReg scratchGPR2;
-            GPRReg scratchGPR3;
-            
+
             auto loadArgumentsGPR = [&] (GPRReg reservedGPR) {
                 if (reservedGPR != InvalidGPRReg)
                     lock(reservedGPR);
@@ -739,38 +802,62 @@ void SpeculativeJIT::emitCall(Node* node)
                 if (reservedGPR != InvalidGPRReg)
                     unlock(reservedGPR);
                 flushRegisters();
-                
-                scratchGPR1 = selectScratchGPR(argumentsGPR, reservedGPR);
-                scratchGPR2 = selectScratchGPR(argumentsGPR, scratchGPR1, reservedGPR);
-                scratchGPR3 = selectScratchGPR(argumentsGPR, scratchGPR1, scratchGPR2, reservedGPR);
             };
-            
+
             loadArgumentsGPR(InvalidGPRReg);
-            
+
             DFG_ASSERT(m_graph, node, isFlushed());
-            
+
+            JumpList slowVarargs;
+            std::optional<Jump> fastVarargsDone;
+            // Fast path: build the callee frame inline for a small dense Int32/Contiguous JSArray or spread butterfly.
+            if (!data->firstVarArgOffset) {
+                GPRReg arrayGPR = selectScratchGPR(argumentsGPR);
+                GPRReg numUsedGPR = selectScratchGPR(argumentsGPR, arrayGPR);
+                GPRReg resultFrameGPR = selectScratchGPR(argumentsGPR, arrayGPR, numUsedGPR);
+                GPRReg fpScratch1 = selectScratchGPR(argumentsGPR, arrayGPR, numUsedGPR, resultFrameGPR);
+                GPRReg fpScratch2 = selectScratchGPR(argumentsGPR, arrayGPR, numUsedGPR, resultFrameGPR, fpScratch1);
+                GPRReg fpScratch3 = selectScratchGPR(argumentsGPR, arrayGPR, numUsedGPR, resultFrameGPR, fpScratch1, fpScratch2);
+                // The helper clobbers its array register, and the slow path still needs argumentsGPR.
+                move(argumentsGPR, arrayGPR);
+                move(TrustedImm32(numUsedStackSlots), numUsedGPR);
+                emitInlineVarargsFrameForContiguousArray(vm(), *this, arrayGPR, numUsedGPR, resultFrameGPR, fpScratch1, fpScratch2, fpScratch3, slowVarargs);
+                fastVarargsDone = jump();
+            }
+
+            slowVarargs.link(this);
+
             // Right now, arguments is in argumentsGPR and the register file is flushed.
             callOperation(operationSizeFrameForVarargs, GPRInfo::returnValueGPR, LinkableConstant::globalObject(*this, node), argumentsGPR, numUsedStackSlots, data->firstVarArgOffset);
-            
+
             // Now we have the argument count of the callee frame, but we've lost the arguments operand.
             // Reconstruct the arguments operand while preserving the callee frame.
             loadArgumentsGPR(GPRInfo::returnValueGPR);
-            move(TrustedImm32(numUsedStackSlots), scratchGPR1);
-            emitSetVarargsFrame(*this, GPRInfo::returnValueGPR, false, scratchGPR1, scratchGPR1);
-            addPtr(TrustedImm32(-static_cast<int32_t>(sizeof(CallerFrameAndPC) + WTF::roundUpToMultipleOf<stackAlignmentBytes()>(5 * sizeof(void*)))), scratchGPR1, stackPointerRegister);
-            
-            callOperation(operationSetupVarargsFrame, GPRInfo::returnValueGPR, LinkableConstant::globalObject(*this, node), scratchGPR1, argumentsGPR, data->firstVarArgOffset, GPRInfo::returnValueGPR);
+#if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
+            // The fast path jumps over this re-fill; the register file is flushed on both sides of the join.
+            clearRegisterAllocationOffsets();
+#endif
+
+            GPRReg frameGPR = selectScratchGPR(GPRInfo::returnValueGPR, argumentsGPR);
+            move(TrustedImm32(numUsedStackSlots), frameGPR);
+            emitSetVarargsFrame(*this, GPRInfo::returnValueGPR, false, frameGPR, frameGPR);
+            addPtr(TrustedImm32(-static_cast<int32_t>(sizeof(CallerFrameAndPC) + WTF::roundUpToMultipleOf<stackAlignmentBytes()>(5 * sizeof(void*)))), frameGPR, stackPointerRegister);
+
+            callOperation(operationSetupVarargsFrame, GPRInfo::returnValueGPR, LinkableConstant::globalObject(*this, node), frameGPR, argumentsGPR, data->firstVarArgOffset, GPRInfo::returnValueGPR);
             addPtr(TrustedImm32(sizeof(CallerFrameAndPC)), GPRInfo::returnValueGPR, stackPointerRegister);
+
+            if (fastVarargsDone)
+                fastVarargsDone->link(this);
         }
         
         DFG_ASSERT(m_graph, node, isFlushed());
         
         // We don't need the arguments array anymore.
-        if (isVarargs)
+        if (isVarargs && !isSpreadVarargs)
             use(node->child3());
 
         // Now set up the "this" argument.
-        JSValueOperand thisArgument(this, node->child2());
+        JSValueOperand thisArgument(this, m_graph.child(node, 1));
         GPRReg thisArgumentGPR = thisArgument.gpr();
         thisArgument.use();
         
@@ -996,12 +1083,6 @@ void SpeculativeJIT::emitCall(Node* node)
                 nativeFunction = uncheckedDowncast<NativeExecutable>(executable)->function();
         }
 
-        // A tail call must not run the thunk from this CodeBlock's own code. The tail call
-        // destroys this frame, so the conservative stack scan no longer finds this CodeBlock and
-        // cannot keep it alive (CodeBlockSet::m_currentlyExecuting). A jettison plus a collection
-        // inside the host function then frees the code the host call returns into. A linked direct
-        // tail call jumps to the executable's host call thunk, which lives as long as the VM, and
-        // that thunk returns to our caller.
         if (nativeFunction && !isTail && !vm().isDebuggerHookInjected()) {
             auto emitCallTarget = [&]() {
                 emitFunctionPrologue();
@@ -1024,6 +1105,7 @@ void SpeculativeJIT::emitCall(Node* node)
                 emitFunctionEpilogue();
             };
 
+
             auto done = jump();
             auto callTarget = label();
             emitCallTarget();
@@ -1042,7 +1124,7 @@ void SpeculativeJIT::emitCall(Node* node)
             return;
         }
 
-        auto* callLinkInfo = jitCode()->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
+        auto* callLinkInfo = m_jitCode->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
         callLinkInfo->setCallType(callType);
         callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
@@ -1132,7 +1214,7 @@ GPRReg SpeculativeJIT::fillSpeculateInt32Internal(Edge edge, DataFormat& returnF
         if (!type)
             terminateUnreachableNode();
         else if (mayHaveTypeCheck(edge.useKind()))
-            terminateSpeculativeExecution(Uncountable, JSValueSource(), nullptr);
+            terminateSpeculativeExecution(BadType, JSValueSource(), nullptr);
         returnFormat = DataFormatInt32;
         return allocate();
     }
@@ -1277,7 +1359,7 @@ GPRReg SpeculativeJIT::fillSpeculateInt52(Edge edge, DataFormat desiredFormat)
         if (!type)
             terminateUnreachableNode();
         else if (mayHaveTypeCheck(edge.useKind()))
-            terminateSpeculativeExecution(Uncountable, JSValueSource(), nullptr);
+            terminateSpeculativeExecution(BadType, JSValueSource(), nullptr);
         return allocate();
     }
 
@@ -1385,7 +1467,7 @@ FPRReg SpeculativeJIT::fillSpeculateDouble(Edge edge)
                 return fpr;
             }
             if (mayHaveTypeCheck(edge.useKind()))
-                terminateSpeculativeExecution(Uncountable, JSValueSource(), nullptr);
+                terminateSpeculativeExecution(BadType, JSValueSource(), nullptr);
             return fprAllocate();
         }
         
@@ -1421,7 +1503,7 @@ GPRReg SpeculativeJIT::fillSpeculateCell(Edge edge)
         if (!type)
             terminateUnreachableNode();
         else if (mayHaveTypeCheck(edge.useKind()))
-            terminateSpeculativeExecution(Uncountable, JSValueSource(), nullptr);
+            terminateSpeculativeExecution(BadType, JSValueSource(), nullptr);
         return allocate();
     }
 
@@ -1500,7 +1582,7 @@ GPRReg SpeculativeJIT::fillSpeculateBoolean(Edge edge)
         if (!type)
             terminateUnreachableNode();
         else if (mayHaveTypeCheck(edge.useKind()))
-            terminateSpeculativeExecution(Uncountable, JSValueSource(), nullptr);
+            terminateSpeculativeExecution(BadType, JSValueSource(), nullptr);
         return allocate();
     }
 
@@ -3517,6 +3599,10 @@ void SpeculativeJIT::compile(Node* node)
     case ArithAbs:
         compileArithAbs(node);
         break;
+
+    case ArithSign:
+        compileArithSign(node);
+        break;
         
     case ArithMin:
     case ArithMax: {
@@ -4629,6 +4715,11 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
 
+    case NewProxyObject: {
+        compileNewProxyObject(node);
+        break;
+    }
+
     case ToObject:
     case CallObjectConstructor: {
         compileToObjectOrCallObjectConstructor(node);
@@ -5007,6 +5098,11 @@ void SpeculativeJIT::compile(Node* node)
 
     case GetPrototypeOf: {
         compileGetPrototypeOf(node);
+        break;
+    }
+
+    case GetTypedArrayBuffer: {
+        compileGetTypedArrayBuffer(node);
         break;
     }
 
@@ -5649,6 +5745,7 @@ void SpeculativeJIT::compile(Node* node)
     case TailCallInlinedCaller:
     case Construct:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case TailCallVarargs:
     case TailCallVarargsInlinedCaller:
     case CallForwardVarargs:
@@ -5669,8 +5766,18 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
 
+    case VarargsLengthWithSpread: {
+        compileVarargsLengthWithSpread(node);
+        break;
+    }
+
     case LoadVarargs: {
         compileLoadVarargs(node);
+        break;
+    }
+
+    case LoadVarargsWithSpread: {
+        compileLoadVarargsWithSpread(node);
         break;
     }
         
@@ -7290,8 +7397,6 @@ void SpeculativeJIT::compileDeleteByVal(Node* node)
             codeBlock(), propertyCache, JITType::DFGJIT, codeOrigin, callSite, node->ecmaMode().isStrict() ? AccessType::DeleteByValStrict : AccessType::DeleteByValSloppy, usedRegisters,
             BaselineJITRegisters::DelByVal::baseGPR, BaselineJITRegisters::DelByVal::propertyGPR, resultGPR, BaselineJITRegisters::DelByVal::propertyCacheGPR);
         JumpList slowCases;
-        if (needsTypeCheck(node->child2(), SpecCell))
-            slowCases.append(branchIfNotCell(BaselineJITRegisters::DelByVal::propertyGPR));
 
         auto* operation = node->ecmaMode().isStrict() ? operationDeleteByValStrictOptimize : operationDeleteByValSloppyOptimize;
 
@@ -8222,7 +8327,6 @@ void SpeculativeJIT::compileGetByValMegamorphic(Node* node)
     GPRReg scratch3GPR = scratch3.gpr();
     GPRReg scratch4GPR = scratch4.gpr();
 
-    speculateObject(m_graph.child(node, 0), baseGPR);
     bool propertyIsString = subscriptUseKind == StringUse;
     bool propertyIsSymbol = subscriptUseKind == SymbolUse;
     if (propertyIsString)
@@ -8239,7 +8343,12 @@ void SpeculativeJIT::compileGetByValMegamorphic(Node* node)
 
     JumpList slowCases = loadCacheableIdentifierImpl(subscriptGPR, scratch4GPR, propertyIsString, propertyIsSymbol, !propertyIsSymbol && canBeRope(m_graph.child(node, 1)));
 
-    slowCases.append(loadMegamorphicProperty(vm(), baseGPR, scratch4GPR, nullptr, scratch3GPR, scratch1GPR, scratch2GPR, scratch3GPR));
+    JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
+    move(baseGPR, scratch1GPR);
+    auto notString = branchIfNotString(baseGPR);
+    loadLinkableConstant(LinkableConstant(*this, globalObject->stringPrototype()), scratch1GPR);
+    notString.link(this);
+    slowCases.append(loadMegamorphicProperty(vm(), baseGPR, scratch1GPR, scratch4GPR, nullptr, scratch3GPR, scratch1GPR, scratch2GPR, scratch3GPR));
     addSlowPathGenerator(slowPathCall(slowCases, this, operationGetByValMegamorphicGeneric, scratch3GPR, LinkableConstant::globalObject(*this, node), baseGPR, subscriptGPR));
     jsValueResult(scratch3GPR, node);
 }
@@ -8455,7 +8564,7 @@ void SpeculativeJIT::compileEnumeratorPutByVal(Node* node)
             // FIXME: If we know there's only one structure for base we can just embed it here.
             load32(Address(baseGPR, JSCell::structureIDOffset()), scratchGPR);
 
-            genericOrRecoverCase.append(branch32(NotEqual, scratchGPR, Address(enumeratorGPR, JSPropertyNameEnumerator::cachedStructureIDOffset())));
+            genericOrRecoverCase.append(branch32(NotEqual, scratchGPR, Address(enumeratorGPR, JSPropertyNameEnumerator::cachedStructureIDForNamesAndOffsetsOffset())));
             emitNonNullDecodeZeroExtendedStructureID(scratchGPR, scratchGPR);
             genericOrRecoverCase.append(branchTest32(NonZero, Address(scratchGPR, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_anyImmutablePropertiesBits)));
 
@@ -8737,19 +8846,21 @@ void SpeculativeJIT::compileCreateClonedArguments(Node* node)
     cellResult(resultGPR, node);
 }
 
-void SpeculativeJIT::unboxRealNumberDouble(Node* node, FPRReg boxedFPR, FPRReg resultFPR, GPRReg scratchGPR)
+void SpeculativeJIT::unboxNumberAsDouble(Node* node, FPRReg boxedFPR, FPRReg resultFPR, GPRReg scratchGPR)
 {
     ASSERT(boxedFPR != resultFPR);
 
     move64ToDouble(TrustedImm64(std::bit_cast<uint64_t>(JSValue::DoubleEncodeOffset)), resultFPR);
     sub64(boxedFPR, resultFPR, resultFPR);
-    auto doneCase = branchIfNotNaN(resultFPR);
+    JumpList doneCases;
+    doneCases.append(branchIfNotNaN(resultFPR));
 
     moveDoubleTo64(boxedFPR, scratchGPR);
-    speculationCheck(BadType, JSValueSource { }, node, branchIfNotInt32(scratchGPR));
+    speculationCheck(BadType, JSValueSource { }, node, branchIfNotNumber(scratchGPR));
+    doneCases.append(branchIfNotInt32(scratchGPR));
     convertInt32ToDouble(scratchGPR, resultFPR);
 
-    doneCase.link(this);
+    doneCases.link(this);
 }
 
 void SpeculativeJIT::boxDoubleAsDouble(FPRReg inputFPR, FPRReg resultFPR)
@@ -10170,7 +10281,7 @@ void SpeculativeJIT::emitRegExpMinimumLengthFilterGuards(std::optional<unsigned>
     slowCases.append(branchIfNotInt32(scratch1GPR));
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif
 

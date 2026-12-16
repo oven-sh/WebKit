@@ -38,13 +38,13 @@
 #include "CCallHelpers.h"
 #include <wtf/Range.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 namespace AirOptimizePairedLoadStoreInternal {
 static constexpr bool verbose = false;
 static constexpr unsigned scanInstructions = 16;
 }
 
-static inline Width LEGACY_NODELETE accessWidth(Opcode opcode)
+NODELETE static inline Width accessWidth(Opcode opcode)
 {
     switch (opcode) {
     case Move:
@@ -278,7 +278,7 @@ static bool tryLoadPair(Code& code, BasicBlock* block, unsigned current, Inst& i
         return tmp == Tmp(CCallHelpers::stackPointerRegister) ? offset - bytesBelowFrameRecord : offset;
     };
     auto mayOverlap = [&](const Arg& arg, Width width) {
-        if (code.proc().policy().validation.overlooksWritesBetweenPairedLoads) [[unlikely]]
+        if (code.proc().policy().validation.ignoresWritesBetweenPairedLoads) [[unlikely]]
             return false;
         if (!arg.isAddr() && !arg.isSimpleAddr())
             return true;
@@ -392,7 +392,7 @@ bool optimizePairedLoadStore(Code& code)
     return changed;
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // CPU(ARM64)
 #endif // ENABLE(B3_JIT)

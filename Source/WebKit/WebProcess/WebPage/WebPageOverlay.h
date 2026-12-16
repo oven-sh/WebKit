@@ -72,13 +72,13 @@ public:
 
         virtual bool isPageOverlayClientImpl() const { return false; }
 
-        virtual bool copyAccessibilityAttributeStringValueForPoint(WebPageOverlay&, String /* attribute */, WebCore::FloatPoint /* parameter */, String& /* value */) { return false; }
-        virtual bool copyAccessibilityAttributeBoolValueForPoint(WebPageOverlay&, String /* attribute */, WebCore::FloatPoint /* parameter */, bool& /* value */) { return false; }
+        virtual bool copyAccessibilityAttributeStringValueForPoint(WebPageOverlay&, const String& /* attribute */, WebCore::FloatPoint /* parameter */, String& /* value */) { return false; }
+        virtual bool copyAccessibilityAttributeBoolValueForPoint(WebPageOverlay&, const String& /* attribute */, WebCore::FloatPoint /* parameter */, bool& /* value */) { return false; }
         virtual Vector<String> copyAccessibilityAttributeNames(WebPageOverlay&, bool /* parameterizedNames */) { return Vector<String>(); }
     };
 
     static Ref<WebPageOverlay> create(std::unique_ptr<Client>, WebCore::PageOverlay::OverlayType = WebCore::PageOverlay::OverlayType::View);
-    static WebPageOverlay* LEGACY_NODELETE fromCoreOverlay(WebCore::PageOverlay&);
+    NODELETE static WebPageOverlay* fromCoreOverlay(WebCore::PageOverlay&);
     virtual ~WebPageOverlay();
 
     void setNeedsDisplay(const WebCore::IntRect& dirtyRect);
@@ -86,7 +86,7 @@ public:
 
     void clear();
 
-    WebCore::PageOverlay* coreOverlay() const { return m_overlay.get(); }
+    WebCore::PageOverlay* coreOverlay() const LIFETIME_BOUND { return m_overlay.get(); }
     Client& client() const LIFETIME_BOUND { return *m_client; }
 
 #if PLATFORM(MAC)
@@ -110,8 +110,8 @@ private:
     bool mouseEvent(WebCore::PageOverlay&, const WebCore::PlatformMouseEvent&) override;
     void didScrollFrame(WebCore::PageOverlay&, WebCore::LocalFrame&) override;
 
-    bool copyAccessibilityAttributeStringValueForPoint(WebCore::PageOverlay&, String /* attribute */, WebCore::FloatPoint /* parameter */, String& value) override;
-    bool copyAccessibilityAttributeBoolValueForPoint(WebCore::PageOverlay&, String /* attribute */, WebCore::FloatPoint /* parameter */, bool& value) override;
+    bool copyAccessibilityAttributeStringValueForPoint(WebCore::PageOverlay&, const String& /* attribute */, WebCore::FloatPoint /* parameter */, String& value) override;
+    bool copyAccessibilityAttributeBoolValueForPoint(WebCore::PageOverlay&, const String& /* attribute */, WebCore::FloatPoint /* parameter */, bool& value) override;
     Vector<String> copyAccessibilityAttributeNames(WebCore::PageOverlay&, bool /* parameterizedNames */) override;
 
     RefPtr<WebCore::PageOverlay> m_overlay;

@@ -35,11 +35,11 @@ class WebTransportSendStream;
 
 class WebTransportBidirectionalStream : public RefCounted<WebTransportBidirectionalStream> {
 public:
-    static Ref<WebTransportBidirectionalStream> LEGACY_NODELETE create(Ref<WebTransportReceiveStream>&&, Ref<WebTransportSendStream>&&);
+    NODELETE static Ref<WebTransportBidirectionalStream> create(Ref<WebTransportReceiveStream>&&, Ref<WebTransportSendStream>&&);
     ~WebTransportBidirectionalStream();
 
-    WebTransportReceiveStream& readable() { return m_readable.get(); }
-    WebTransportSendStream& writable() { return m_writable.get(); }
+    WebTransportReceiveStream& readable() LIFETIME_BOUND { return m_readable.get(); }
+    WebTransportSendStream& writable() LIFETIME_BOUND { return m_writable.get(); }
 
 private:
     WebTransportBidirectionalStream(Ref<WebTransportReceiveStream>&&, Ref<WebTransportSendStream>&&);

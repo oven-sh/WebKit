@@ -16,6 +16,8 @@
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
 #include "libANGLE/Context.h"
 #include "libANGLE/Error.h"
+#include "libANGLE/Query.h"
+#include "libANGLE/renderer/renderer_utils.h"
 #include "libANGLE/renderer/wgpu/BufferWgpu.h"
 #include "libANGLE/renderer/wgpu/CompilerWgpu.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
@@ -35,6 +37,8 @@
 #include "libANGLE/renderer/wgpu/VertexArrayWgpu.h"
 #include "libANGLE/renderer/wgpu/wgpu_pipeline_state.h"
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
+
+#include <atomic>
 
 namespace rx
 {
@@ -68,12 +72,67 @@ constexpr angle::PackedEnumMap<webgpu::RenderPassClosureReason, const char *>
         {webgpu::RenderPassClosureReason::CopyImage, "Render pass closed to copy image"},
         {webgpu::RenderPassClosureReason::ClearWithDraw,
          "Render pass closed to clear with a draw call (e.g. for scissored or masked clears)"},
+        {webgpu::RenderPassClosureReason::OcclusionQueryBegin,
+         "Render pass closed to begin an occlusion query in a render pass that cannot have it"},
+        {webgpu::RenderPassClosureReason::OcclusionQueryResult,
+         "Render pass closed to read the result of an occlusion query"},
+        {webgpu::RenderPassClosureReason::BufferUpdate,
+         "Render pass closed to update a buffer that earlier commands use"},
     }};
+
+// The number of occlusion queries that a render pass can have. A render pass has one for each GL
+// occlusion query that is active during its draw calls. The render pass ends when it needs more.
+constexpr uint32_t kOcclusionQueryCount = 256;
+
+// Returns a serial that identifies the commands of a context until they are submitted. The serials
+// increase across all contexts, so that a buffer can keep the largest serial of the commands that
+// use it: a use by another context does not hide an unsubmitted use by this one.
+uint64_t AllocateUnsubmittedCommandsSerial()
+{
+    static std::atomic<uint64_t> sNextSerial{1};
+    return sNextSerial++;
+}
+
+// Returns the GL viewport in WebGPU framebuffer coordinates, within the bounds that WebGPU allows.
+// The viewport is not clipped to the framebuffer: that would change how clip space maps to window
+// coordinates. WebGPU allows viewports past the edges of the render target, with x and y at least
+// -2 * maxTextureDimension2D and x + width, y + height at most 2 * maxTextureDimension2D - 1.
+// Viewports that intersect the framebuffer are within these bounds. For the others, x and y are
+// clamped to leave room for a width and height of at least 1, and the width and height are then
+// shrunk to the upper bound, so these viewports stay outside the framebuffer.
+gl::Rectangle GetWgpuViewport(const gl::Rectangle &viewport,
+                              int framebufferHeight,
+                              bool flipY,
+                              int maxTextureDimension2D)
+{
+    // The front end clamps the size to the maximum viewport size, maxTextureDimension2D.
+    ASSERT(viewport.width >= 0 && viewport.width <= maxTextureDimension2D);
+    ASSERT(viewport.height >= 0 && viewport.height <= maxTextureDimension2D);
+
+    const int64_t boundsLow  = -2 * static_cast<int64_t>(maxTextureDimension2D);
+    const int64_t boundsHigh = 2 * static_cast<int64_t>(maxTextureDimension2D) - 1;
+
+    int64_t x = viewport.x;
+    int64_t y = viewport.y;
+    if (flipY)
+    {
+        y = static_cast<int64_t>(framebufferHeight) - y - viewport.height;
+    }
+    x = std::clamp(x, boundsLow, boundsHigh - 1);
+    y = std::clamp(y, boundsLow, boundsHigh - 1);
+    const int64_t width  = std::min<int64_t>(viewport.width, boundsHigh - x);
+    const int64_t height = std::min<int64_t>(viewport.height, boundsHigh - y);
+
+    return gl::Rectangle(static_cast<int>(x), static_cast<int>(y), static_cast<int>(width),
+                         static_cast<int>(height));
+}
 
 }  // namespace
 
 ContextWgpu::ContextWgpu(const gl::State &state, gl::ErrorSet *errorSet, DisplayWgpu *display)
-    : ContextImpl(state, errorSet), mDisplay(display)
+    : ContextImpl(state, errorSet),
+      mDisplay(display),
+      mUnsubmittedCommandsSerial(AllocateUnsubmittedCommandsSerial())
 {
     mNewRenderPassDirtyBits = DirtyBits{
         DIRTY_BIT_RENDER_PIPELINE_BINDING,  // The pipeline needs to be bound for each renderpass
@@ -155,6 +214,10 @@ angle::Result ContextWgpu::flush(webgpu::RenderPassClosureReason closureReason)
         mCurrentCommandEncoder            = nullptr;
 
         wgpu->queueSubmit(getQueue().get(), 1, &commandBuffer.get());
+        mSubmitSerial++;
+        mUnsubmittedCommandsSerial = AllocateUnsubmittedCommandsSerial();
+
+        ANGLE_TRY(checkDeviceLost());
     }
 
     return angle::Result::Continue;
@@ -264,11 +327,10 @@ angle::Result ContextWgpu::finish(const gl::Context *context)
     WGPUFutureWaitInfo onWorkSubmittedFuture = WGPU_FUTURE_WAIT_INFO_INIT;
     onWorkSubmittedFuture.future = wgpu->queueOnSubmittedWorkDone(getQueue().get(), callback);
 
-    WGPUWaitStatus status =
-        wgpu->instanceWaitAny(getInstance().get(), 1, &onWorkSubmittedFuture, -1);
-    ASSERT(!webgpu::IsWgpuError(status));
+    ANGLE_WGPU_TRY(this, wgpu->instanceWaitAny(getInstance().get(), 1, &onWorkSubmittedFuture, -1));
 
-    return angle::Result::Continue;
+    // The device may be lost while the GPU runs the work.
+    return checkDeviceLost();
 }
 
 angle::Result ContextWgpu::drawArrays(const gl::Context *context,
@@ -599,7 +661,9 @@ angle::Result ContextWgpu::multiDrawElementsInstancedBaseVertexBaseInstance(
 
 gl::GraphicsResetStatus ContextWgpu::getResetStatus()
 {
-    return gl::GraphicsResetStatus::NoError;
+    // WebGPU does not say which context caused the loss of the device.
+    return mDisplay->isDeviceLostDetected() ? gl::GraphicsResetStatus::UnknownContextReset
+                                            : gl::GraphicsResetStatus::NoError;
 }
 
 angle::Result ContextWgpu::insertEventMarker(GLsizei length, const char *marker)
@@ -655,6 +719,7 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
                 // framebuffer size.
                 invalidateDriverUniforms();
                 updatePipelineColorMasks();
+                updateFrontFace(glState);
                 ANGLE_TRY(endRenderPass(webgpu::RenderPassClosureReason::FramebufferBindingChange));
             }
             break;
@@ -853,8 +918,7 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
                 invalidateCurrentRenderPipeline();
                 break;
             case gl::state::DIRTY_BIT_FRONT_FACE:
-                mRenderPipelineDesc.setFrontFace(glState.getRasterizerState().frontFace);
-                invalidateCurrentRenderPipeline();
+                updateFrontFace(glState);
                 break;
             case gl::state::DIRTY_BIT_POLYGON_OFFSET_FILL_ENABLED:
                 break;
@@ -893,6 +957,7 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
                 break;
             case gl::state::DIRTY_BIT_PROGRAM_BINDING:
             case gl::state::DIRTY_BIT_PROGRAM_EXECUTABLE:
+                updatePipelineColorMasks();
                 invalidateCurrentRenderPipeline();
                 iter.setLaterBit(gl::state::DIRTY_BIT_TEXTURE_BINDINGS);
                 break;
@@ -930,6 +995,7 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
             case gl::state::DIRTY_BIT_CLIP_CONTROL:
                 // Driver uniforms are calculated using the clip control state.
                 invalidateDriverUniforms();
+                updateFrontFace(glState);
                 break;
             case gl::state::DIRTY_BIT_EXTENDED:
             {
@@ -965,6 +1031,9 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
                             break;
                         case gl::state::EXTENDED_DIRTY_BIT_FETCH_PER_SAMPLE_ENABLED:
                             break;
+                        case gl::state::EXTENDED_DIRTY_BIT_VARIABLE_RASTERIZATION_RATE:
+                            // ANGLE_variable_rasterization_rate_metal is only supported by the Metal backend.
+                            break;
                         default:
                             UNREACHABLE();
                     }
@@ -983,27 +1052,25 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
 
 void ContextWgpu::updatePipelineColorMasks()
 {
-
     FramebufferWgpu *framebufferWgpu      = webgpu::GetImpl(mState.getDrawFramebuffer());
     gl::DrawBufferMask enabledDrawBuffers = framebufferWgpu->getState().getEnabledDrawBuffers();
+
+    const gl::ProgramExecutable *executable = mState.getProgramExecutable();
+    if (executable)
+    {
+        enabledDrawBuffers &= executable->getActiveOutputVariablesMask();
+    }
 
     bool changed = false;
 
     const gl::BlendStateExt &blendStateExt = mState.getBlendStateExt();
     for (size_t i = 0; i < blendStateExt.getDrawBufferCount(); i++)
     {
-        bool r, g, b, a;
+        // Disabled/inactive draw buffers have their color mask set to 0.
+        bool r = 0, g = 0, b = 0, a = 0;
         if (enabledDrawBuffers.test(i))
         {
             blendStateExt.getColorMaskIndexed(i, &r, &g, &b, &a);
-        }
-        else
-        {
-            // Disabled draw buffers just have their color mask set to 0.
-            r = 0;
-            g = 0;
-            b = 0;
-            a = 0;
         }
         changed = mRenderPipelineDesc.setColorWriteMask(i, r, g, b, a) || changed;
     }
@@ -1014,6 +1081,21 @@ void ContextWgpu::updatePipelineColorMasks()
     }
 }
 
+void ContextWgpu::updateFrontFace(const gl::State &glState)
+{
+    // Inverts when the vertex shader negates gl_Position.y, which reverses the triangle winding.
+    FramebufferWgpu *framebufferWgpu = webgpu::GetImpl(glState.getDrawFramebuffer());
+    const bool upperLeftOrigin       = glState.getClipOrigin() == gl::ClipOrigin::UpperLeft;
+    const bool invert                = framebufferWgpu->flipY() == upperLeftOrigin;
+    GLenum frontFace                 = glState.getRasterizerState().frontFace;
+    if (invert)
+    {
+        frontFace = frontFace == GL_CCW ? GL_CW : GL_CCW;
+    }
+    mRenderPipelineDesc.setFrontFace(frontFace);
+    invalidateCurrentRenderPipeline();
+}
+
 GLint ContextWgpu::getGPUDisjoint()
 {
     return 0;
@@ -1022,6 +1104,16 @@ GLint ContextWgpu::getGPUDisjoint()
 GLint64 ContextWgpu::getTimestamp()
 {
     return 0;
+}
+
+angle::Result ContextWgpu::onUnMakeCurrent(const gl::Context *context)
+{
+    // EGL flushes the context that stops being current, so that its work is ordered before the
+    // work of the next context on the shared surfaces and objects.
+    angle::Result result = flush(webgpu::RenderPassClosureReason::GLFlush);
+    // A lost context is still released, so that it can be destroyed. It reports the loss through
+    // GL_CONTEXT_LOST and its reset status.
+    return context->isContextLost() ? angle::Result::Continue : result;
 }
 
 angle::Result ContextWgpu::onMakeCurrent(const gl::Context *context)
@@ -1176,13 +1268,43 @@ void ContextWgpu::handleError(GLenum errorCode,
     mErrors->handleError(errorCode, errorStream.str().c_str(), file, function, line);
 }
 
+void ContextWgpu::handleWgpuError()
+{
+    if (mDisplay->checkDeviceLost())
+    {
+        handleDeviceLost();
+        return;
+    }
+    handleError(GL_INVALID_OPERATION, "Internal WebGPU error", "", "", 0);
+}
+
+angle::Result ContextWgpu::checkDeviceLost()
+{
+    if (!mDisplay->checkDeviceLost())
+    {
+        return angle::Result::Continue;
+    }
+    handleDeviceLost();
+    return angle::Result::Stop;
+}
+
+void ContextWgpu::handleDeviceLost()
+{
+    // The context that sees the loss is lost at once. The other contexts of the display are lost
+    // when they ask for the reset status, or see the loss themselves.
+    mErrors->markContextLost(gl::GraphicsResetStatus::UnknownContextReset);
+    handleError(GL_CONTEXT_LOST, "The WebGPU device is lost", "", "", 0);
+}
+
 angle::Result ContextWgpu::startRenderPass(const webgpu::PackedRenderPassDescriptor &desc)
 {
     const DawnProcTable *wgpu = webgpu::GetProcs(this);
 
     ensureCommandEncoderCreated();
 
-    mCurrentRenderPass = webgpu::CreateRenderPass(wgpu, mCurrentCommandEncoder, desc);
+    mCurrentRenderPass =
+        webgpu::CreateRenderPass(wgpu, mCurrentCommandEncoder, desc, mOcclusionQuerySet);
+    mRenderPassHasOcclusionQuerySet = mOcclusionQuerySet != nullptr;
     mDirtyBits |= mNewRenderPassDirtyBits;
 
     return angle::Result::Continue;
@@ -1197,6 +1319,12 @@ angle::Result ContextWgpu::endRenderPass(webgpu::RenderPassClosureReason closure
         const char *reasonText = kRenderPassClosureReason[closureReason];
         ASSERT(reasonText);
 
+        if (mOcclusionQueryActiveInRenderPass)
+        {
+            mCommandBuffer.endOcclusionQuery();
+            mOcclusionQueryActiveInRenderPass = false;
+        }
+
         if (mCommandBuffer.hasCommands())
         {
             ANGLE_WGPU_SCOPED_DEBUG_TRY(this,
@@ -1206,6 +1334,8 @@ angle::Result ContextWgpu::endRenderPass(webgpu::RenderPassClosureReason closure
 
         wgpu->renderPassEncoderEnd(mCurrentRenderPass.get());
         mCurrentRenderPass = nullptr;
+
+        resolveRenderPassOcclusionQueries();
     }
 
     mDirtyBits.set(DIRTY_BIT_RENDER_PASS);
@@ -1254,11 +1384,15 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
     {
         VertexArrayWgpu *vertexArrayWgpu = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());
         // Pass in original indexTypeOrInvalid into syncClientArrays because the method will need to
-        // determine if the original draw call was a DrawElements or DrawArrays call.
+        // determine if the original draw call was a DrawElements or DrawArrays call. Primitive
+        // restart applies only to DrawElements calls.
+        const bool primitiveRestartEnabled =
+            mState.isPrimitiveRestartEnabled() &&
+            indexTypeOrInvalid != gl::DrawElementsType::InvalidEnum;
         ANGLE_TRY(vertexArrayWgpu->syncClientArrays(
             context, mState.getProgramExecutable()->getActiveAttribLocationsMask(), mode,
             firstVertexOrInvalid, vertexOrIndexCount, instanceCount, indexTypeOrInvalid, indices,
-            baseVertex, mState.isPrimitiveRestartEnabled(), &adjustedIndicesPtr, indexCountOut));
+            baseVertex, primitiveRestartEnabled, &adjustedIndicesPtr, indexCountOut));
     }
 
     bool reAddDirtyIndexBufferBit = false;
@@ -1270,6 +1404,14 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
         {
             invalidateIndexBuffer();
         }
+    }
+
+    if (mOcclusionQueryActive && !mOcclusionQueryActiveInRenderPass && hasActiveRenderPass() &&
+        !canBeginOcclusionQueryInRenderPass())
+    {
+        // The render pass began before the occlusion query set was created, or it has no occlusion
+        // query left. The next one is begun below.
+        ANGLE_TRY(endRenderPass(webgpu::RenderPassClosureReason::OcclusionQueryBegin));
     }
 
     if (mDirtyBits.any())
@@ -1346,7 +1488,101 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
         mDirtyBits.reset();
     }
 
+    // Clears and the draw calls of the back end do not go through here, so they are not counted.
+    if (mOcclusionQueryActive && !mOcclusionQueryActiveInRenderPass)
+    {
+        ANGLE_TRY(beginOcclusionQueryInRenderPass());
+    }
+
     return angle::Result::Continue;
+}
+
+angle::Result ContextWgpu::onOcclusionQueryBegin()
+{
+    ASSERT(!mOcclusionQueryActive);
+    ASSERT(!mOcclusionQueryActiveInRenderPass);
+
+    if (!mOcclusionQuerySet)
+    {
+        const DawnProcTable *wgpu = webgpu::GetProcs(this);
+
+        WGPUQuerySetDescriptor querySetDesc = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+        querySetDesc.type                   = WGPUQueryType_Occlusion;
+        querySetDesc.count                  = kOcclusionQueryCount;
+        mOcclusionQuerySet                  = webgpu::QuerySetHandle::Acquire(
+            wgpu, wgpu->deviceCreateQuerySet(getDevice().get(), &querySetDesc));
+
+        WGPUBufferDescriptor resolveBufferDesc = WGPU_BUFFER_DESCRIPTOR_INIT;
+        resolveBufferDesc.size                 = kOcclusionQueryCount * sizeof(uint64_t);
+        resolveBufferDesc.usage      = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+        mOcclusionQueryResolveBuffer = webgpu::BufferHandle::Acquire(
+            wgpu, wgpu->deviceCreateBuffer(getDevice().get(), &resolveBufferDesc));
+    }
+
+    // The query is begun in a render pass at the first draw call that it counts.
+    mOcclusionQueryActive = true;
+    return angle::Result::Continue;
+}
+
+void ContextWgpu::onOcclusionQueryEnd()
+{
+    ASSERT(mOcclusionQueryActive);
+
+    // The results of the render pass are resolved when it ends.
+    if (mOcclusionQueryActiveInRenderPass)
+    {
+        mCommandBuffer.endOcclusionQuery();
+        mOcclusionQueryActiveInRenderPass = false;
+    }
+    mOcclusionQueryActive = false;
+}
+
+bool ContextWgpu::canBeginOcclusionQueryInRenderPass() const
+{
+    return mCurrentRenderPass && mRenderPassHasOcclusionQuerySet &&
+           mRenderPassOcclusionQueryCount < kOcclusionQueryCount;
+}
+
+angle::Result ContextWgpu::beginOcclusionQueryInRenderPass()
+{
+    ASSERT(canBeginOcclusionQueryInRenderPass());
+
+    gl::Query *query = mState.getActiveQuery(gl::QueryType::AnySamples);
+    if (query == nullptr)
+    {
+        query = mState.getActiveQuery(gl::QueryType::AnySamplesConservative);
+    }
+    ASSERT(query);
+
+    if (!mRenderPassOcclusionQueryResults)
+    {
+        mRenderPassOcclusionQueryResults = std::make_shared<webgpu::OcclusionQueryResults>();
+    }
+    const uint32_t queryIndex = mRenderPassOcclusionQueryCount++;
+    webgpu::GetImpl(query)->addRenderPassResult(this, mRenderPassOcclusionQueryResults, queryIndex);
+    mCommandBuffer.beginOcclusionQuery(queryIndex);
+    mOcclusionQueryActiveInRenderPass = true;
+
+    return angle::Result::Continue;
+}
+
+void ContextWgpu::resolveRenderPassOcclusionQueries()
+{
+    ASSERT(!mCurrentRenderPass);
+    if (mRenderPassOcclusionQueryCount == 0)
+    {
+        return;
+    }
+
+    const DawnProcTable *wgpu = webgpu::GetProcs(this);
+    wgpu->commandEncoderResolveQuerySet(mCurrentCommandEncoder.get(), mOcclusionQuerySet.get(), 0,
+                                        mRenderPassOcclusionQueryCount,
+                                        mOcclusionQueryResolveBuffer.get(), 0);
+    mRenderPassOcclusionQueryResults->recordCopy(
+        this, mCurrentCommandEncoder, mOcclusionQueryResolveBuffer, mRenderPassOcclusionQueryCount);
+
+    mRenderPassOcclusionQueryCount = 0;
+    mRenderPassOcclusionQueryResults.reset();
 }
 
 angle::Result ContextWgpu::handleDirtyRenderPipelineDesc(DirtyBits::Iterator *dirtyBitsIterator)
@@ -1380,11 +1616,10 @@ angle::Result ContextWgpu::handleDirtyViewport(DirtyBits::Iterator *dirtyBitsIte
     const gl::Extents &framebufferSize = framebuffer->getExtents();
     const gl::Rectangle framebufferRect(0, 0, framebufferSize.width, framebufferSize.height);
 
-    gl::Rectangle clampedViewport;
-    if (!ClipRectangle(mState.getViewport(), framebufferRect, &clampedViewport))
-    {
-        clampedViewport = gl::Rectangle(0, 0, 1, 1);
-    }
+    FramebufferWgpu *drawFramebufferWgpu = webgpu::GetImpl(framebuffer);
+    const gl::Rectangle viewport =
+        GetWgpuViewport(mState.getViewport(), framebufferSize.height, drawFramebufferWgpu->flipY(),
+                        LimitToInt(getDisplay()->getLimitsWgpu().maxTextureDimension2D));
 
     float depthMin = mState.getNearPlane();
     float depthMax = mState.getFarPlane();
@@ -1400,7 +1635,7 @@ angle::Result ContextWgpu::handleDirtyViewport(DirtyBits::Iterator *dirtyBitsIte
         UNIMPLEMENTED();
     }
 
-    bool isDefaultViewport = (clampedViewport == framebufferRect) && depthMin == 0 && depthMax == 1;
+    bool isDefaultViewport = (viewport == framebufferRect) && depthMin == 0 && depthMax == 1;
     if (isDefaultViewport && !mCommandBuffer.hasSetViewportCommand())
     {
         // Each render pass has a default viewport set equal to the size of the render targets. We
@@ -1408,16 +1643,9 @@ angle::Result ContextWgpu::handleDirtyViewport(DirtyBits::Iterator *dirtyBitsIte
         return angle::Result::Continue;
     }
 
-    FramebufferWgpu *drawFramebufferWgpu = webgpu::GetImpl(mState.getDrawFramebuffer());
-    if (drawFramebufferWgpu->flipY())
-    {
-        clampedViewport.y =
-            drawFramebufferWgpu->getState().getDimensions().height - clampedViewport.y1();
-    }
-
     ASSERT(mCurrentGraphicsPipeline);
-    mCommandBuffer.setViewport(clampedViewport.x, clampedViewport.y, clampedViewport.width,
-                               clampedViewport.height, depthMin, depthMax);
+    mCommandBuffer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, depthMin,
+                               depthMax);
 
     return angle::Result::Continue;
 }
@@ -1521,6 +1749,7 @@ angle::Result ContextWgpu::handleDirtyVertexBuffers(const gl::AttributesMask &sl
         {
             ANGLE_TRY(buffer.buffer->unmap());
         }
+        buffer.buffer->markUsedByUnsubmittedCommands(this);
         mCommandBuffer.setVertexBuffer(static_cast<uint32_t>(slot), buffer.buffer->getBuffer(),
                                        buffer.offset, WGPU_WHOLE_SIZE);
     }
@@ -1537,6 +1766,7 @@ angle::Result ContextWgpu::handleDirtyIndexBuffer(gl::DrawElementsType indexType
     {
         ANGLE_TRY(buffer->unmap());
     }
+    buffer->markUsedByUnsubmittedCommands(this);
     mCommandBuffer.setIndexBuffer(buffer->getBuffer(),
                                   static_cast<WGPUIndexFormat>(gl_wgpu::GetIndexFormat(indexType)),
                                   0, -1);

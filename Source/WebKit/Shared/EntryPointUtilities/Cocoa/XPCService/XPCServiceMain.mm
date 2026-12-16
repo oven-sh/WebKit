@@ -54,13 +54,13 @@
 
 namespace WebKit {
 
-static Vector<String>& LEGACY_NODELETE overrideLanguagesFromBootstrap()
+NODELETE static Vector<String>& overrideLanguagesFromBootstrap()
 {
     static NeverDestroyed<Vector<String>> languages;
     return languages;
 }
 
-static void LEGACY_NODELETE stageOverrideLanguagesForMainThread(Vector<String>&& languages)
+NODELETE static void stageOverrideLanguagesForMainThread(Vector<String>&& languages)
 {
     RELEASE_ASSERT(overrideLanguagesFromBootstrap().isEmpty());
     overrideLanguagesFromBootstrap().swap(languages);
@@ -116,7 +116,7 @@ static void checkFrameworkVersion(xpc_object_t message)
     auto webkitBundleVersion = ASCIILiteral { WEBKIT_BUNDLE_VERSION };
     if (!uiProcessWebKitBundleVersion.isNull() && uiProcessWebKitBundleVersion != webkitBundleVersion) {
         auto errorMessage = makeString("WebKit framework version mismatch: "_s, uiProcessWebKitBundleVersion, " != "_s, webkitBundleVersion);
-        logAndSetCrashLogMessage(errorMessage.utf8());
+        logAndSetCrashLogMessage(makeUTF8CString(errorMessage));
         crashDueWebKitFrameworkVersionMismatch();
     }
 }
@@ -129,7 +129,7 @@ static bool s_isWebProcess = false;
 static void setUserDirSuffix(String&& suffix)
 {
 #if PLATFORM(IOS_FAMILY)
-    if (_set_user_dir_suffix(suffix.utf8().legacyCStringPointer())) {
+    if (_set_user_dir_suffix(makeUTF8CString(suffix).legacyCStringPointer())) {
         RELEASE_LOG(IPC, "Successfully set temp dir");
         confstr(_CS_DARWIN_USER_TEMP_DIR, nullptr, 0);
         return;
@@ -229,7 +229,7 @@ void XPCServiceEventHandler(xpc_connection_t peer)
             } else if (serviceName == modelServiceName)
                 entryPointFunctionName = CFSTR(STRINGIZE_VALUE_OF(MODEL_SERVICE_INITIALIZER));
             else {
-                RELEASE_LOG_ERROR(IPC, "XPCServiceEventHandler: Unexpected 'service-name': %{public}s", serviceName.utf8());
+                RELEASE_LOG_ERROR(IPC, "XPCServiceEventHandler: Unexpected 'service-name': %{public}s", makeUTF8CString(serviceName));
                 return;
             }
 
@@ -248,7 +248,7 @@ void XPCServiceEventHandler(xpc_connection_t peer)
                 return;
             }
 
-            OSObjectPtr reply = adoptOSObject(xpc_dictionary_create_reply(event));
+            SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr reply = adoptOSObject(xpc_dictionary_create_reply(event));
             xpc_dictionary_set_string(reply.get(), "message-name", "process-finished-launching");
             xpc_connection_send_message(OSObjectPtr<xpc_connection_t> { xpc_dictionary_get_remote_connection(event) }.get(), reply.get());
 
@@ -283,7 +283,7 @@ void XPCServiceEventHandler(xpc_connection_t peer)
 
 int XPCServiceMain(int, const char**)
 {
-    OSObjectPtr bootstrap = adoptOSObject(xpc_copy_bootstrap());
+    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr bootstrap = adoptOSObject(xpc_copy_bootstrap());
 
     if (bootstrap) {
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)

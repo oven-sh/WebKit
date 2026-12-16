@@ -32,6 +32,9 @@ PrintInfo::PrintInfo(float pageSetupScaleFactor, float availablePaperWidth, floa
 #if PLATFORM(IOS_FAMILY)
     , bool snapshotFirstPage
 #endif
+#if PLATFORM(COCOA)
+    , float minimumTopMargin, float minimumBottomMargin
+#endif
 #if PLATFORM(GTK)
     , GRefPtr<GtkPrintSettings>&& printSettings, GRefPtr<GtkPageSetup>&& pageSetup, PrintMode printMode
 #endif
@@ -42,6 +45,10 @@ PrintInfo::PrintInfo(float pageSetupScaleFactor, float availablePaperWidth, floa
     , margin(margin)
 #if PLATFORM(IOS_FAMILY)
     , snapshotFirstPage(snapshotFirstPage)
+#endif
+#if PLATFORM(COCOA)
+    , minimumTopMargin(minimumTopMargin)
+    , minimumBottomMargin(minimumBottomMargin)
 #endif
 #if PLATFORM(GTK)
     , printSettings(WTF::move(printSettings))

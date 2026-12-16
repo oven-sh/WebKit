@@ -31,8 +31,7 @@
 #include <unicode/utf16.h>
 #include <wtf/text/MakeString.h>
 
-namespace WebCore {
-namespace URLPatternUtilities {
+namespace WebCore::URLPatternUtilities {
 
 bool Token::isNull() const
 {
@@ -88,10 +87,10 @@ void Tokenizer::addToken(TokenType currentType)
 }
 
 // https://urlpattern.spec.whatwg.org/#process-a-tokenizing-error
-ExceptionOr<void> Tokenizer::processTokenizingError(size_t nextPosition, size_t valuePosition, const String& callerErrorInfo)
+ExceptionOr<void> Tokenizer::processTokenizingError(size_t nextPosition, size_t valuePosition, String&& callerErrorInfo)
 {
     if (m_policy == TokenizePolicy::Strict)
-        return Exception { ExceptionCode::TypeError, callerErrorInfo };
+        return Exception { ExceptionCode::TypeError, WTF::move(callerErrorInfo) };
 
     ASSERT(m_policy == TokenizePolicy::Lenient);
 
@@ -276,5 +275,4 @@ ExceptionOr<Vector<Token>> Tokenizer::tokenize()
     return WTF::move(m_tokenList);
 }
 
-} // namespace URLPatternUtilities
-} // namespace WebCore
+} // namespace WebCore::URLPatternUtilities

@@ -58,23 +58,25 @@ public:
     static constexpr ptrdiff_t idForStyleResolutionMemoryOffset() { return OBJECT_OFFSETOF(ElementData, m_idForStyleResolution); }
     void setIdForStyleResolution(const AtomString& newId) const { m_idForStyleResolution = newId; }
 
-    const StyleProperties* inlineStyle() const { return m_inlineStyle.get(); }
-    const ImmutableStyleProperties* presentationalHintStyle() const;
+    const StyleProperties* inlineStyle() const LIFETIME_BOUND { return m_inlineStyle.get(); }
+    const StyleProperties* presentationalHintStyle() const;
 
     unsigned length() const;
     bool isEmpty() const { return !length(); }
 
-    std::span<const Attribute> LEGACY_NODELETE attributes() const LIFETIME_BOUND;
-    const Attribute& LEGACY_NODELETE attributeAt(unsigned index) const;
-    const Attribute* LEGACY_NODELETE findAttributeByName(const QualifiedName&) const;
-    unsigned LEGACY_NODELETE findAttributeIndexByName(const QualifiedName&) const;
-    unsigned LEGACY_NODELETE findAttributeIndexByName(const AtomString& name, bool shouldIgnoreAttributeCase) const;
+    NODELETE std::span<const Attribute> attributes() const LIFETIME_BOUND;
+    NODELETE const Attribute& attributeAt(unsigned index) const;
+    NODELETE const Attribute* findAttributeByName(const QualifiedName&) const;
+    NODELETE unsigned findAttributeIndexByName(const QualifiedName&) const;
+    NODELETE unsigned findAttributeIndexByName(const AtomString& name, bool shouldIgnoreAttributeCase) const;
 
     bool hasID() const { return !m_idForStyleResolution.isNull(); }
     bool hasClass() const { return !m_classNames.isEmpty(); }
     bool hasName() const { return m_arraySizeAndFlags & s_flagHasNameAttribute; }
+    bool idOrClassMayBeFoldedForQuirksMode() const { return m_arraySizeAndFlags & s_flagIdOrClassMayBeFoldedForQuirksMode; }
+    NODELETE void setIdOrClassMayBeFoldedForQuirksMode(bool folded) const { updateFlag(s_flagIdOrClassMayBeFoldedForQuirksMode, folded); }
 
-    bool LEGACY_NODELETE isEquivalent(const ElementData* other) const;
+    NODELETE bool isEquivalent(const ElementData* other) const;
 
     bool isUnique() const { return m_arraySizeAndFlags & s_flagIsUnique; }
     static uint32_t isUniqueFlag() { return s_flagIsUnique; }
@@ -88,24 +90,25 @@ public:
 private:
     mutable uint32_t m_arraySizeAndFlags;
 
-    static const uint32_t s_arraySize = 27;
-    static const uint32_t s_flagCount = 5;
+    static const uint32_t s_arraySize = 26;
+    static const uint32_t s_flagCount = 6;
     static const uint32_t s_flagIsUnique = 1;
     static const uint32_t s_flagHasNameAttribute = 1 << 1;
     static const uint32_t s_flagPresentationalHintStyleIsDirty = 1 << 2;
     static const uint32_t s_flagStyleAttributeIsDirty = 1 << 3;
     static const uint32_t s_flagAnimatedSVGAttributesAreDirty = 1 << 4;
+    static const uint32_t s_flagIdOrClassMayBeFoldedForQuirksMode = 1 << 5;
     static const uint32_t s_flagsMask = (1 << s_flagCount) - 1;
     // FIXME: could the SVG specific flags go to some SVG class?
 
-    inline void updateFlag(uint32_t flag, bool set) const
+    NODELETE inline void updateFlag(uint32_t flag, bool set) const
     {
         if (set)
             m_arraySizeAndFlags |= flag;
         else
             m_arraySizeAndFlags &= ~flag;
     }
-    static inline uint32_t LEGACY_NODELETE arraySizeAndFlagsFromOther(const ElementData& other, bool isUnique);
+    NODELETE static inline uint32_t arraySizeAndFlagsFromOther(const ElementData& other, bool isUnique);
 
 protected:
     ElementData();
@@ -158,25 +161,27 @@ public:
 
     static constexpr ptrdiff_t attributeArrayMemoryOffset() { return OBJECT_OFFSETOF(ShareableElementData, m_attributeArray); }
 
-    std::span<Attribute> LEGACY_NODELETE attributes() { return unsafeMakeSpan(m_attributeArray, arraySize()); }
-    std::span<const Attribute> LEGACY_NODELETE attributes() const { return unsafeMakeSpan(m_attributeArray, arraySize()); }
+    NODELETE std::span<Attribute> attributes() { return unsafeMakeSpan(m_attributeArray, arraySize()); }
+    NODELETE std::span<const Attribute> attributes() const { return unsafeMakeSpan(m_attributeArray, arraySize()); }
 
     Attribute m_attributeArray[0];
 };
 
 class UniqueElementData : public ElementData {
 public:
-    static Ref<UniqueElementData> LEGACY_NODELETE create();
+    using AttributeVector = Vector<Attribute, 4>;
+
+    NODELETE static Ref<UniqueElementData> create();
     Ref<ShareableElementData> makeShareableCopy() const;
 
     // These functions do no error/duplicate checking.
     void addAttribute(const QualifiedName&, const AtomString&);
     void removeAttributeAt(unsigned index);
 
-    Attribute& LEGACY_NODELETE attributeAt(unsigned index);
-    Attribute* LEGACY_NODELETE findAttributeByName(const QualifiedName&);
+    NODELETE Attribute& attributeAt(unsigned index);
+    NODELETE Attribute* findAttributeByName(const QualifiedName&);
 
-    std::span<const Attribute> LEGACY_NODELETE attributes() const LIFETIME_BOUND { return m_attributeVector.span(); }
+    NODELETE std::span<const Attribute> attributes() const LIFETIME_BOUND { return m_attributeVector.span(); }
 
     UniqueElementData();
     explicit UniqueElementData(const ShareableElementData&);
@@ -184,8 +189,7 @@ public:
 
     static constexpr ptrdiff_t attributeVectorMemoryOffset() { return OBJECT_OFFSETOF(UniqueElementData, m_attributeVector); }
 
-    mutable RefPtr<ImmutableStyleProperties> m_presentationalHintStyle;
-    typedef Vector<Attribute, 4> AttributeVector;
+    mutable RefPtr<StyleProperties> m_presentationalHintStyle;
     AttributeVector m_attributeVector;
 };
 
@@ -210,7 +214,7 @@ inline const Attribute* ElementData::attributeBase() const
     return uncheckedDowncast<ShareableElementData>(*this).m_attributeArray;
 }
 
-inline const ImmutableStyleProperties* ElementData::presentationalHintStyle() const
+inline const StyleProperties* ElementData::presentationalHintStyle() const
 {
     if (auto* uniqueData = dynamicDowncast<UniqueElementData>(*this))
         return uniqueData->m_presentationalHintStyle.get();
@@ -224,7 +228,7 @@ inline std::span<const Attribute> ElementData::attributes() const LIFETIME_BOUND
     return uncheckedDowncast<ShareableElementData>(*this).attributes();
 }
 
-ALWAYS_INLINE const Attribute* LEGACY_NODELETE ElementData::findAttributeByName(const AtomString& name, bool shouldIgnoreAttributeCase) const
+NODELETE ALWAYS_INLINE const Attribute* ElementData::findAttributeByName(const AtomString& name, bool shouldIgnoreAttributeCase) const
 {
     unsigned index = findAttributeIndexByName(name, shouldIgnoreAttributeCase);
     if (index != attributeNotFound)
@@ -232,7 +236,7 @@ ALWAYS_INLINE const Attribute* LEGACY_NODELETE ElementData::findAttributeByName(
     return nullptr;
 }
 
-SUPPRESS_NODELETE ALWAYS_INLINE unsigned LEGACY_NODELETE ElementData::findAttributeIndexByName(const QualifiedName& name) const
+NODELETE SUPPRESS_NODELETE ALWAYS_INLINE unsigned ElementData::findAttributeIndexByName(const QualifiedName& name) const
 {
     auto attributes = attributeSpan();
     for (auto [i, attribute] : indexedRange(attributes)) {
@@ -244,7 +248,7 @@ SUPPRESS_NODELETE ALWAYS_INLINE unsigned LEGACY_NODELETE ElementData::findAttrib
 
 // We use a boolean parameter instead of calling shouldIgnoreAttributeCase so that the caller
 // can tune the behavior (hasAttribute is case sensitive whereas getAttribute is not).
-SUPPRESS_NODELETE ALWAYS_INLINE unsigned LEGACY_NODELETE ElementData::findAttributeIndexByName(const AtomString& name, bool shouldIgnoreAttributeCase) const
+NODELETE SUPPRESS_NODELETE ALWAYS_INLINE unsigned ElementData::findAttributeIndexByName(const AtomString& name, bool shouldIgnoreAttributeCase) const
 {
     auto attributes = attributeSpan();
     if (attributes.empty())
@@ -265,7 +269,7 @@ SUPPRESS_NODELETE ALWAYS_INLINE unsigned LEGACY_NODELETE ElementData::findAttrib
     return attributeNotFound;
 }
 
-SUPPRESS_NODELETE ALWAYS_INLINE const Attribute* LEGACY_NODELETE ElementData::findAttributeByName(const QualifiedName& name) const
+NODELETE SUPPRESS_NODELETE ALWAYS_INLINE const Attribute* ElementData::findAttributeByName(const QualifiedName& name) const
 {
     for (auto& attribute : attributeSpan()) {
         if (attribute.name().matches(name))
@@ -274,7 +278,7 @@ SUPPRESS_NODELETE ALWAYS_INLINE const Attribute* LEGACY_NODELETE ElementData::fi
     return nullptr;
 }
 
-inline const Attribute& LEGACY_NODELETE ElementData::attributeAt(unsigned index) const
+NODELETE inline const Attribute& ElementData::attributeAt(unsigned index) const
 {
     return attributeSpan()[index];
 }
@@ -289,7 +293,7 @@ inline void UniqueElementData::removeAttributeAt(unsigned index)
     m_attributeVector.removeAt(index);
 }
 
-inline Attribute& LEGACY_NODELETE UniqueElementData::attributeAt(unsigned index)
+NODELETE inline Attribute& UniqueElementData::attributeAt(unsigned index)
 {
     return m_attributeVector.at(index);
 }

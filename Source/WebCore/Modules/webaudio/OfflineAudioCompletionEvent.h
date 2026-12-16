@@ -34,12 +34,12 @@ struct OfflineAudioCompletionEventInit;
 class OfflineAudioCompletionEvent final : public Event {
     WTF_MAKE_TZONE_ALLOCATED(OfflineAudioCompletionEvent);
 public:
-    static Ref<OfflineAudioCompletionEvent> LEGACY_NODELETE create(Ref<AudioBuffer>&& renderedBuffer);
-    static Ref<OfflineAudioCompletionEvent> LEGACY_NODELETE create(const AtomString& eventType, OfflineAudioCompletionEventInit&&);
+    NODELETE static Ref<OfflineAudioCompletionEvent> create(Ref<AudioBuffer>&& renderedBuffer);
+    NODELETE static Ref<OfflineAudioCompletionEvent> create(const AtomString& eventType, OfflineAudioCompletionEventInit&&);
     
     virtual ~OfflineAudioCompletionEvent();
 
-    AudioBuffer& renderedBuffer() { return m_renderedBuffer.get(); }
+    AudioBuffer& renderedBuffer() LIFETIME_BOUND { return m_renderedBuffer.get(); }
 
 private:
     explicit OfflineAudioCompletionEvent(Ref<AudioBuffer>&& renderedBuffer);

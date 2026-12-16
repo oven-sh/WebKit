@@ -126,6 +126,7 @@ public:
         virtual void postMessageToServiceWorkerClient(ScriptExecutionContextIdentifier, const MessageWithMessagePorts&, ServiceWorkerIdentifier, const SecurityOriginData& sourceOrigin, CompletionHandlerCallingScope&& messageDispatched) = 0;
         virtual void focusServiceWorkerClient(ScriptExecutionContextIdentifier, CompletionHandler<void(std::optional<ServiceWorkerClientData>&&)>&&) = 0;
         virtual void updateBackgroundFetchRegistration(const BackgroundFetchInformation&) = 0;
+        NODELETE virtual CredentiallessSupport credentiallessSupport() const = 0;
 
         virtual void contextConnectionCreated(SWServerToContextConnection&) = 0;
 
@@ -207,7 +208,7 @@ public:
 
     WEBCORE_EXPORT void addConnection(Ref<Connection>&&);
     WEBCORE_EXPORT void removeConnection(SWServerConnectionIdentifier);
-    Connection* connection(SWServerConnectionIdentifier identifier) const { return m_connections.get(identifier); }
+    Connection* connection(SWServerConnectionIdentifier identifier) const LIFETIME_BOUND { return m_connections.get(identifier); }
 
     const HashMap<SWServerConnectionIdentifier, Ref<Connection>>& connections() const LIFETIME_BOUND { return m_connections; }
     WEBCORE_EXPORT bool canHandleScheme(StringView) const;
@@ -283,7 +284,7 @@ public:
     enum class ShouldDelayRemoval : bool { No, Yes };
     ShouldDelayRemoval removeContextConnectionIfPossible(const RegistrableDomain&);
 
-    std::optional<ServiceWorkerRegistrationIdentifier> LEGACY_NODELETE clientIdentifierToControllingRegistration(ScriptExecutionContextIdentifier) const;
+    NODELETE std::optional<ServiceWorkerRegistrationIdentifier> clientIdentifierToControllingRegistration(ScriptExecutionContextIdentifier) const;
     WEBCORE_EXPORT void forEachClientForOrigin(const ClientOrigin&, NOESCAPE const Function<void(ServiceWorkerClientData&)>&);
     void forEachClientForOrigin(const ClientOrigin&, NOESCAPE const Function<void(const ServiceWorkerClientData&)>&) const;
 
@@ -324,7 +325,7 @@ public:
 private:
     SWServer(SWServerDelegate&, UniqueRef<SWOriginStore>&&, bool processTerminationDelayEnabled, String&& registrationDatabaseDirectory, PAL::SessionID, bool shouldRunServiceWorkersOnMainThreadForTesting, bool hasServiceWorkerEntitlement, std::optional<unsigned> overrideServiceWorkerRegistrationCountTestingValue, ServiceWorkerIsInspectable);
 
-    unsigned LEGACY_NODELETE maxRegistrationCount();
+    NODELETE unsigned maxRegistrationCount();
     bool allowLoopbackIPAddress(const String&);
     void validateRegistrationDomain(RegistrableDomain, ServiceWorkerJobType, bool, CompletionHandler<void(bool)>&&);
 
@@ -348,9 +349,10 @@ private:
     bool runServiceWorker(SWServerWorker&);
 
     void tryInstallContextData(const std::optional<ProcessIdentifier>&, ServiceWorkerContextData&&);
+    std::optional<CredentiallessSupport> credentiallessSupport() const;
     void installContextData(const ServiceWorkerContextData&);
 
-    SWServerRegistration* LEGACY_NODELETE registrationFromServiceWorkerIdentifier(ServiceWorkerIdentifier);
+    NODELETE SWServerRegistration* registrationFromServiceWorkerIdentifier(ServiceWorkerIdentifier);
 
     void performGetOriginsWithRegistrationsCallbacks();
     HashSet<ClientOrigin> allClientOrigins() const;

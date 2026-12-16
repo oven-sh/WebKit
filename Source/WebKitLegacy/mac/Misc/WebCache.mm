@@ -159,11 +159,11 @@
         return nullptr;
     
     Ref image = *cachedImage->image();
-    auto nativeImage = image->nativeImage(WebCore::DefaultSizing { }.resolve(image->naturalDimensions()));
+    auto nativeImage = image->nativeImage(WebCore::ImageDrawDescriptor { WebCore::DefaultSizing { }.resolve(image->naturalDimensions()) });
     if (!nativeImage)
         return nullptr;
 
-    return nativeImage->platformImage().unsafeGet();
+    return nativeImage->platformImage().autorelease();
 }
 
 #endif // PLATFORM(IOS_FAMILY)

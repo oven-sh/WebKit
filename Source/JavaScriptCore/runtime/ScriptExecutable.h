@@ -43,7 +43,7 @@ public:
 
     static void destroy(JSCell*);
 
-    using TemplateObjectMap = UncheckedKeyHashMap<uint64_t, WriteBarrier<JSArray>, WTF::IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    using TemplateObjectMap = HashMap<uint64_t, WriteBarrier<JSArray>>;
         
     CodeBlockHash hashFor(CodeSpecializationKind) const;
 
@@ -69,9 +69,9 @@ public:
     unsigned startColumn() const { return m_source.startColumn().oneBasedInt(); }
     JS_EXPORT_PRIVATE unsigned endColumn() const;
 
-    std::optional<int> LEGACY_NODELETE overrideLineNumber(VM&) const;
-    unsigned LEGACY_NODELETE typeProfilingStartOffset() const;
-    unsigned LEGACY_NODELETE typeProfilingEndOffset() const;
+    NODELETE std::optional<int> overrideLineNumber(VM&) const;
+    NODELETE unsigned typeProfilingStartOffset() const;
+    NODELETE unsigned typeProfilingEndOffset() const;
 
     bool usesArguments() const { return m_features & ArgumentsFeature; }
     bool isArrowFunctionContext() const { return m_isArrowFunctionContext; }
@@ -109,6 +109,13 @@ public:
         m_hasCapturedVariables = hasCapturedVariables;
     }
 
+    void pinCodeGenerationModeForGeneratorBody(OptionSet<CodeGenerationMode> codeGenerationMode)
+    {
+        ASSERT(!m_codeForGeneratorBodyWasGenerated);
+        m_codeGenerationModeForGeneratorBody = codeGenerationMode;
+        m_codeForGeneratorBodyWasGenerated = true;
+    }
+
     void installCode(CodeBlock*);
     void installCode(VM&, CodeBlock*, CodeType, CodeSpecializationKind, Profiler::JettisonReason);
     CodeBlock* newCodeBlockFor(CodeSpecializationKind, JSFunction*, JSScope*);
@@ -142,14 +149,15 @@ public:
     template <typename ExecutableType>
     void prepareForExecution(VM&, JSFunction*, JSScope*, CodeSpecializationKind, CodeBlock*&);
 
-    ScriptExecutable* LEGACY_NODELETE topLevelExecutable();
+    NODELETE ScriptExecutable* topLevelExecutable();
     JSArray* createTemplateObject(JSGlobalObject*, JSTemplateObjectDescriptor*);
 
 private:
     friend class ExecutableBase;
     void prepareForExecutionImpl(VM&, JSFunction*, JSScope*, CodeSpecializationKind, CodeBlock*&);
+    void createCodeBlock(VM&, JSFunction*, JSScope*, CodeSpecializationKind, CodeBlock*&);
 
-    bool LEGACY_NODELETE hasClearableCode() const;
+    NODELETE bool hasClearableCode() const;
 
     TemplateObjectMap& ensureTemplateObjectMap(VM&);
 

@@ -37,14 +37,14 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
         this._sourceCode = sourceCode || null;
         this._lineNumber = lineNumber;
         this._columnNumber = columnNumber;
-        this._resolveFormattedLocation();
 
-        if (this._sourceCode) {
-            this._sourceCode.addEventListener(WI.SourceCode.Event.SourceMapAdded, this._sourceCodeSourceMapAdded, this);
-            this._sourceCode.addEventListener(WI.SourceCode.Event.FormatterDidChange, this._sourceCodeFormatterDidChange, this);
-        }
+        this._formattedLineNumber = lineNumber;
+        this._formattedColumnNumber = columnNumber;
 
         this._resetMappedLocation();
+
+        this._initialized = false;
+        this._addedSourceCodeListeners = false;
     }
 
     // Static
@@ -55,6 +55,12 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
     }
 
     // Public
+
+    addEventListener(eventType, listener, thisObject)
+    {
+        this._initializeIfNeeded();
+        return super.addEventListener(eventType, listener, thisObject);
+    }
 
     isEqual(other)
     {
@@ -115,11 +121,13 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
 
     get formattedLineNumber()
     {
+        this._initializeIfNeeded();
         return this._formattedLineNumber;
     }
 
     get formattedColumnNumber()
     {
+        this._initializeIfNeeded();
         return this._formattedColumnNumber;
     }
 
@@ -190,6 +198,7 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
 
     hasFormattedLocation()
     {
+        this._initializeIfNeeded();
         return this._formattedLineNumber !== this._lineNumber || this._formattedColumnNumber !== this._columnNumber;
     }
 
@@ -231,10 +240,13 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
 
         element.title = prefix + this.tooltipString() + suffix;
 
-        this.addEventListener(WI.SourceCodeLocation.Event.DisplayLocationChanged, function(event) {
+        function handleChange(event)
+        {
             if (this.sourceCode)
                 element.title = prefix + this.tooltipString() + suffix;
-        }, this);
+        }
+        this.addEventListener(WI.SourceCodeLocation.Event.DisplayLocationChanged, handleChange, this);
+        this.addEventListener(WI.SourceCodeLocation.Event.DisplayNameChanged, handleChange, this);
     }
 
     populateLiveDisplayLocationString(element, propertyName, columnStyle, nameStyle, prefix)
@@ -264,10 +276,13 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
 
         updateDisplayString.call(this, false);
 
-        this.addEventListener(WI.SourceCodeLocation.Event.DisplayLocationChanged, function(event) {
+        function handleChange(event)
+        {
             if (this.sourceCode)
                 updateDisplayString.call(this, currentDisplay, true);
-        }, this);
+        }
+        this.addEventListener(WI.SourceCodeLocation.Event.DisplayLocationChanged, handleChange, this);
+        this.addEventListener(WI.SourceCodeLocation.Event.DisplayNameChanged, handleChange, this);
 
         var boundMouseOverOrMove = mouseOverOrMove.bind(this);
         element.addEventListener("mouseover", boundMouseOverOrMove);
@@ -285,22 +300,19 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
         console.assert((this._sourceCode === null && sourceCode instanceof WI.SourceCode) || (this._sourceCode instanceof WI.SourceCode && sourceCode === null) || this._sourceCode?.contentIdentifier === sourceCode?.contentIdentifier);
 
         this._makeChangeAndDispatchChangeEventIfNeeded(function() {
-            if (this._sourceCode) {
-                this._sourceCode.removeEventListener(WI.SourceCode.Event.SourceMapAdded, this._sourceCodeSourceMapAdded, this);
-                this._sourceCode.removeEventListener(WI.SourceCode.Event.FormatterDidChange, this._sourceCodeFormatterDidChange, this);
-            }
+            this._removeSourceCodeListeners();
 
             this._sourceCode = sourceCode;
 
-            if (this._sourceCode) {
-                this._sourceCode.addEventListener(WI.SourceCode.Event.SourceMapAdded, this._sourceCodeSourceMapAdded, this);
-                this._sourceCode.addEventListener(WI.SourceCode.Event.FormatterDidChange, this._sourceCodeFormatterDidChange, this);
-            }
+            if (this._initialized)
+                this._addSourceCodeListeners();
         });
     }
 
     resolveMappedLocation()
     {
+        this._initializeIfNeeded();
+
         if (this._mappedLocationIsResolved)
             return;
 
@@ -331,13 +343,48 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
 
             let originalPosition = sourceMap.findOriginalPosition(lineNumber, columnNumber);
             if (originalPosition) {
-                [this._mappedResource, this._mappedLineNumber, this._mappedColumnNumber] = originalPosition;
+                this._setMappedLocation(...originalPosition);
                 break;
             }
         }
     }
 
     // Private
+
+    _initializeIfNeeded()
+    {
+        if (this._initialized)
+            return;
+
+        this._initialized = true;
+
+        this._addSourceCodeListeners();
+        this._resolveFormattedLocation();
+    }
+
+    _addSourceCodeListeners()
+    {
+        if (this._addedSourceCodeListeners || !this._sourceCode)
+            return;
+
+        this._addedSourceCodeListeners = true;
+
+        this._sourceCode.addEventListener(WI.SourceCode.Event.SourceMapAdded, this._sourceCodeSourceMapAdded, this);
+        this._sourceCode.addEventListener(WI.SourceCode.Event.FormatterDidChange, this._sourceCodeFormatterDidChange, this);
+        this._sourceCode.addEventListener(WI.SourceCode.Event.DisplayNameChanged, this._sourceCodeDisplayNameChanged, this);
+    }
+
+    _removeSourceCodeListeners()
+    {
+        if (!this._addedSourceCodeListeners)
+            return;
+
+        this._addedSourceCodeListeners = false;
+
+        this._sourceCode.removeEventListener(WI.SourceCode.Event.SourceMapAdded, this._sourceCodeSourceMapAdded, this);
+        this._sourceCode.removeEventListener(WI.SourceCode.Event.FormatterDidChange, this._sourceCodeFormatterDidChange, this);
+        this._sourceCode.removeEventListener(WI.SourceCode.Event.DisplayNameChanged, this._sourceCodeDisplayNameChanged, this);
+    }
 
     _locationString(sourceCode, lineNumber, columnNumber, columnStyle, nameStyle, prefix)
     {
@@ -371,13 +418,16 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
             return prefix + name + lineSuffix;
 
         default:
-            console.error("Unknown nameStyle: " + nameStyle);
+            console.assert(false, nameStyle);
             return prefix + lineString;
         }
     }
 
     _resetMappedLocation()
     {
+        if (this._mappedResource && this._mappedResource !== this._sourceCode)
+            this._mappedResource.removeEventListener(WI.SourceCode.Event.DisplayNameChanged, this._sourceCodeDisplayNameChanged, this);
+
         this._mappedLocationIsResolved = false;
         this._mappedResource = null;
         this._mappedLineNumber = NaN;
@@ -387,6 +437,13 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
     _setMappedLocation(mappedResource, mappedLineNumber, mappedColumnNumber)
     {
         // Called by SourceMapResource when it creates a SourceCodeLocation and already knows the resolved location.
+        if (this._mappedResource !== mappedResource) {
+            if (this._mappedResource && this._mappedResource !== this._sourceCode)
+                this._mappedResource.removeEventListener(WI.SourceCode.Event.DisplayNameChanged, this._sourceCodeDisplayNameChanged, this);
+            if (mappedResource && mappedResource !== this._sourceCode)
+                mappedResource.addEventListener(WI.SourceCode.Event.DisplayNameChanged, this._sourceCodeDisplayNameChanged, this);
+        }
+
         this._mappedLocationIsResolved = true;
         this._mappedResource = mappedResource;
         this._mappedLineNumber = mappedLineNumber;
@@ -471,6 +528,11 @@ WI.SourceCodeLocation = class SourceCodeLocation extends WI.Object
     {
         this._makeChangeAndDispatchChangeEventIfNeeded(null);
     }
+
+    _sourceCodeDisplayNameChanged()
+    {
+        this.dispatchEventToListeners(WI.SourceCodeLocation.Event.DisplayNameChanged);
+    }
 };
 
 WI.SourceCodeLocation.DisplayLocationClassName = "display-location";
@@ -491,5 +553,6 @@ WI.SourceCodeLocation.ColumnStyle = {
 
 WI.SourceCodeLocation.Event = {
     LocationChanged: "source-code-location-location-changed",
-    DisplayLocationChanged: "source-code-location-display-location-changed"
+    DisplayLocationChanged: "source-code-location-display-location-changed",
+    DisplayNameChanged: "source-code-location-display-name-changed",
 };

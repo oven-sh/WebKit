@@ -175,7 +175,8 @@ void SMILTimeContainer::resume()
 
 void SMILTimeContainer::setElapsed(SMILTime time)
 {
-    ASSERT(Page::nonUtilityPageCount());
+    // SVG images reset their timelines when their documents go away (see CachedImage::allClientsRemoved()), and a
+    // document can outlive every page in its process. Without a page, there's nothing to update.
     if (!Page::nonUtilityPageCount())
         return;
 
@@ -184,6 +185,8 @@ void SMILTimeContainer::setElapsed(SMILTime time)
         m_presetStartTime = Seconds(time.value());
         return;
     }
+
+    bool isRewind = time < elapsed();
 
     if (m_beginTime)
         m_timer.stop();
@@ -198,7 +201,9 @@ void SMILTimeContainer::setElapsed(SMILTime time)
     } else
         m_accumulatedActiveTime = 0_s;
 
-    processScheduledAnimations([](auto& animation) {
+    processScheduledAnimations([&](auto& animation) {
+        if (isRewind)
+            animation.clearInstanceTimesForRewind(time);
         animation.reset();
     });
 
@@ -240,7 +245,7 @@ void SMILTimeContainer::updateDocumentOrderIndexes()
 
 struct PriorityCompare {
     PriorityCompare(SMILTime elapsed) : m_elapsed(elapsed) {}
-    bool LEGACY_NODELETE operator()(auto& a, auto& b)
+    NODELETE bool operator()(auto& a, auto& b)
     {
         // FIXME: This should also consider possible timing relations between the elements.
         SMILTime aBegin = a->intervalBegin();

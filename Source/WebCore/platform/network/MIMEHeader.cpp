@@ -33,7 +33,7 @@
 
 #if ENABLE(MHTML)
 
-#include "ParsedContentType.h"
+#include "MIMEType.h"
 #include "SharedBufferChunkReader.h"
 #include <wtf/HashMap.h>
 #include <wtf/text/CString.h>
@@ -62,7 +62,7 @@ static KeyValueMap retrieveKeyValuePairs(WebCore::SharedBufferChunkReader& buffe
         // New key/value, store the previous one if any.
         if (!key.isEmpty()) {
             if (keyValuePairs.find(key) != keyValuePairs.end())
-                LOG_ERROR("Key duplicate found in MIME header. Key is '%s', previous value replaced.", key.utf8());
+                LOG_ERROR("Key duplicate found in MIME header. Key is '%s', previous value replaced.", makeUTF8CString(key));
             keyValuePairs.add(key, value.toString().trim(deprecatedIsSpaceOrNewline));
             key = String();
             value.clear();
@@ -88,11 +88,11 @@ RefPtr<MIMEHeader> MIMEHeader::parseHeader(SharedBufferChunkReader& buffer)
     KeyValueMap::iterator mimeParametersIterator = keyValuePairs.find("content-type"_s);
     if (mimeParametersIterator != keyValuePairs.end()) {
         String contentType, charset, multipartType, endOfPartBoundary;
-        if (auto parsedContentType = ParsedContentType::create(mimeParametersIterator->value)) {
-            contentType = parsedContentType->mimeType();
-            charset = parsedContentType->charset().trim(deprecatedIsSpaceOrNewline);
-            multipartType = parsedContentType->parameterValueForName("type"_s);
-            endOfPartBoundary = parsedContentType->parameterValueForName("boundary"_s);
+        if (auto mimeType = MIMEType::parse(mimeParametersIterator->value)) {
+            contentType = mimeType->essence();
+            charset = mimeType->charset().trim(deprecatedIsSpaceOrNewline);
+            multipartType = mimeType->parameter("type"_s);
+            endOfPartBoundary = mimeType->parameter("boundary"_s);
         }
         mimeHeader->m_contentType = contentType;
         if (!mimeHeader->isMultipart())
@@ -131,7 +131,7 @@ MIMEHeader::Encoding MIMEHeader::parseContentTransferEncoding(StringView text)
         return SevenBit;
     if (equalLettersIgnoringASCIICase(encoding, "binary"_s))
         return Binary;
-    LOG_ERROR("Unknown encoding '%s' found in MIME header.", text.utf8());
+    LOG_ERROR("Unknown encoding '%s' found in MIME header.", makeUTF8CString(text));
     return Unknown;
 }
 

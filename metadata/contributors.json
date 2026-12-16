@@ -413,6 +413,13 @@
    },
    {
       "emails" : [
+         "asb@igalia.com"
+      ],
+      "github" : "asb",
+      "name" : "Alex Bradbury"
+   },
+   {
+      "emails" : [
          "achristensen@apple.com",
          "achristensen@webkit.org",
          "alex.christensen@flexsim.com"
@@ -785,6 +792,19 @@
    },
    {
       "emails" : [
+         "amartinez55@apple.com",
+         "amart89531@gmail.com",
+         "AndrJMart@gmail.com"
+      ],
+      "github" : "AndrewJMart",
+      "name" : "Andrew Martinez",
+      "nicks" : [
+         "andrewmartinez"
+      ],
+      "status" : "committer"
+   },
+   {
+      "emails" : [
          "scherkus@chromium.org"
       ],
       "name" : "Andrew Scherkus",
@@ -1064,7 +1084,7 @@
       "nicks" : [
          "anuj"
       ],
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -1780,6 +1800,13 @@
       "nicks" : [
          "chirag_m_shah"
       ]
+   },
+   {
+      "emails" : [
+         "chloe_ong22@apple.com"
+      ],
+      "github" : "ChloeOngz",
+      "name" : "Chloe Ong"
    },
    {
       "emails" : [
@@ -2851,7 +2878,7 @@
       ],
       "github" : "elijahsawyers",
       "name" : "Elijah Sawyers",
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -4500,7 +4527,8 @@
       "name" : "Jintian Wang",
       "nicks" : [
          "kevinw"
-      ]
+      ],
+      "status" : "committer"
    },
    {
       "emails" : [
@@ -7410,7 +7438,7 @@
       "nicks" : [
          "robertor"
       ],
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -7784,7 +7812,8 @@
       "name" : "Sean Patterson",
       "nicks" : [
          "spatters"
-      ]
+      ],
+      "status" : "committer"
    },
    {
       "emails" : [

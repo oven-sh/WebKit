@@ -38,7 +38,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AutofillElements);
 
-static inline bool LEGACY_NODELETE isAutofillableElement(Element& node)
+NODELETE static inline bool isAutofillableElement(Element& node)
 {
     auto* inputElement = dynamicDowncast<HTMLInputElement>(node);
     return inputElement && (inputElement->isTextField() || inputElement->isEmailField());
@@ -123,7 +123,7 @@ std::optional<AutofillElements> AutofillElements::computeAutofillElements(Ref<HT
     return std::nullopt;
 }
 
-void AutofillElements::autofill(String username, String password)
+void AutofillElements::autofill(const String& username, const String& password)
 {
     if (m_username) {
         m_username->setValueForUser(username);

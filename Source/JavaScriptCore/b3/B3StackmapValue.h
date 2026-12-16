@@ -230,6 +230,9 @@ public:
     void setRunsWithoutFrame(bool runsWithoutFrame) { m_runsWithoutFrame = runsWithoutFrame; }
     bool runsWithoutFrame() const { return m_runsWithoutFrame; }
 
+    void setJumpsToSuccessorsIndirectly(bool jumpsToSuccessorsIndirectly) { m_jumpsToSuccessorsIndirectly = jumpsToSuccessorsIndirectly; }
+    bool jumpsToSuccessorsIndirectly() const { return m_jumpsToSuccessorsIndirectly; }
+
     // Of a patchpoint that runs without a frame: a frame has been set up, and torn down again, on every path to it. It relies on the stack check of the setup.
     void setFollowsFrameSetup(bool followsFrameSetup) { m_followsFrameSetup = followsFrameSetup; }
     bool followsFrameSetup() const { return m_followsFrameSetup; }
@@ -249,6 +252,18 @@ public:
     // Of a suspension: how many of the lowest words that suspensions keep have to be cleared, if the function is suspended here for the first time. They are dead across it, and not every path to it has stored to them.
     void setNumberOfFrameWordsToClearAtFirstSuspension(unsigned numberOfWords) { m_numberOfFrameWordsToClearAtFirstSuspension = numberOfWords; }
     unsigned numberOfFrameWordsToClearAtFirstSuspension() const { return m_numberOfFrameWordsToClearAtFirstSuspension; }
+
+    // The program lets go of its one child here. Air clears the places that still hold that value and are read no more:
+    // stack slots by stores behind this, and the generator clears those of registersToRelease() that are not in use.
+    void setReleasesDeadValues(bool releasesDeadValues) { m_releasesDeadValues = releasesDeadValues; }
+    bool releasesDeadValues() const { return m_releasesDeadValues; }
+    void setRegistersToRelease(const RegisterSet& registers) { m_registersToRelease = registers; }
+    const RegisterSet& registersToRelease() const { return m_registersToRelease; }
+
+    // Of a call: the children that the callee lets go of while it runs. They are the callee's from here on, so Air clears the places of this function that still hold
+    // such a value and are read no more: stack slots by stores in front of this, and the generator clears those of registersToRelease() that are not in use before it calls.
+    void setChildrenLetGoByCallee(BitVector&& children) { m_childrenLetGoByCallee = WTF::move(children); }
+    const BitVector& childrenLetGoByCallee() const { return m_childrenLetGoByCallee; }
 
     // Checks with one generator, the same operand locations and the same frame state get one late path. The code that the generator emits may depend on nothing else.
     void setSharesLatePath(bool sharesLatePath) { m_sharesLatePath = sharesLatePath; }
@@ -340,15 +355,19 @@ private:
     RefPtr<StackmapGenerator> m_generator;
     RegisterSet m_earlyClobbered;
     RegisterSet m_lateClobbered;
+    RegisterSet m_registersToRelease;
+    BitVector m_childrenLetGoByCallee;
     std::optional<BitVector> m_frameWordsDeadAcrossSuspension;
     unsigned m_numberOfFrameWordsToClearAtFirstSuspension { 0 };
     RegisterSet m_usedRegisters; // Stackmaps could be further duplicated by Air, but that's unlikely, so we just merge the used registers sets if that were to happen.
     bool m_areConstraintsFrozen { false };
     bool m_runsWithoutFrame { false };
+    bool m_jumpsToSuccessorsIndirectly { false };
     bool m_followsFrameSetup { false };
     bool m_needsFrameRecord { false };
     bool m_isSuspension { false };
     bool m_sharesLatePath { false };
+    bool m_releasesDeadValues { false };
 };
 
 } } // namespace JSC::B3

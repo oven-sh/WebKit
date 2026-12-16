@@ -91,12 +91,12 @@ public:
         std::optional<double> m_gamma;
     };
 
-    WEBCORE_EXPORT static Ref<DeviceMotionData> LEGACY_NODELETE create();
-    WEBCORE_EXPORT static Ref<DeviceMotionData> LEGACY_NODELETE create(RefPtr<Acceleration>&&, RefPtr<Acceleration>&& accelerationIncludingGravity, RefPtr<RotationRate>&&, std::optional<double> interval);
+    NODELETE WEBCORE_EXPORT static Ref<DeviceMotionData> create();
+    NODELETE WEBCORE_EXPORT static Ref<DeviceMotionData> create(RefPtr<Acceleration>&&, RefPtr<Acceleration>&& accelerationIncludingGravity, RefPtr<RotationRate>&&, std::optional<double> interval);
 
-    const Acceleration* acceleration() const { return m_acceleration.get(); }
-    const Acceleration* accelerationIncludingGravity() const { return m_accelerationIncludingGravity.get(); }
-    const RotationRate* rotationRate() const { return m_rotationRate.get(); }
+    const Acceleration* acceleration() const LIFETIME_BOUND { return m_acceleration.get(); }
+    const Acceleration* accelerationIncludingGravity() const LIFETIME_BOUND { return m_accelerationIncludingGravity.get(); }
+    const RotationRate* rotationRate() const LIFETIME_BOUND { return m_rotationRate.get(); }
     
     std::optional<double> interval() const { return m_interval; }
 

@@ -32,29 +32,41 @@ WI.MediaInstrument = class MediaInstrument extends WI.Instrument
         return WI.TimelineRecord.Type.Media;
     }
 
-    startInstrumentation(initiatedByBackend)
+    startInstrumentation(initiatingTarget)
     {
         // Audio/Video/Picture instrumentation is always happening.
 
-        if (!initiatedByBackend) {
-            // COMPATIBILITY (iOS 13): Animation domain did not exist yet.
-            if (InspectorBackend.hasDomain("Animation")) {
-                let target = WI.assumingMainTarget();
+        // COMPATIBILITY (iOS 13): Animation domain did not exist yet.
+        if (InspectorBackend.hasDomain("Animation")) {
+            let target = WI.assumingMainTarget();
+            if (target !== initiatingTarget) {
+                WI.timelineManager.willStartTrackingForTarget(target, "Animation");
                 target.AnimationAgent.startTracking();
             }
         }
     }
 
-    stopInstrumentation(initiatedByBackend)
+    startInstrumentationForTarget(target)
     {
-        // Audio/Video/Picture instrumentation is always happening.
+        // Nothing to do, a page target that replaces the main target is instrumented once it leads its process.
+    }
 
-        if (!initiatedByBackend) {
-            // COMPATIBILITY (iOS 13): Animation domain did not exist yet.
-            if (InspectorBackend.hasDomain("Animation")) {
-                let target = WI.assumingMainTarget();
-                target.AnimationAgent.stopTracking();
-            }
-        }
+    startInstrumentationForProcessLeader(target)
+    {
+        // COMPATIBILITY (iOS 13): Animation domain did not exist yet.
+        if (!InspectorBackend.hasDomain("Animation"))
+            return;
+
+        // Only the main target is instrumented, because Animation tracking is page-only.
+        if (target !== WI.mainTarget || WI.timelineManager.isTrackingDomainForTarget(target, "Animation"))
+            return;
+
+        WI.timelineManager.willStartTrackingForTarget(target, "Animation");
+        target.AnimationAgent.startTracking();
+    }
+
+    stopInstrumentation()
+    {
+        // Audio/Video/Picture instrumentation is always happening, and TimelineManager stops every domain that is tracking.
     }
 };

@@ -23,6 +23,8 @@
 #include "Collector.h"
 
 #include "AOTHeapHooks.h"
+#include "AOTRuntimeHooks.h"
+#include "AddressSpaceBudget.h"
 #include "CagedAlignedMemoryAllocator.h"
 #include "CodeBlock.h"
 #include "CodeBlockSetInlines.h"
@@ -30,6 +32,7 @@
 #include "HeapHelperPool.h"
 #include "HeapInlines.h"
 #include "HeapVerifier.h"
+#include "HelperThreadPool.h"
 #include "IncrementalSweeper.h"
 #include "JITWorklistInlines.h"
 #include "JSCInlines.h"
@@ -87,6 +90,7 @@ private:
     PollResult poll(const AbstractLocker&) final
     {
         assertIsHeld(*m_collector.m_threadLock);
+        m_collector.assertIsCollectorThread();
         if (m_collector.m_threadShouldStop) {
             m_collector.m_threadIsWorking = false;
             return PollResult::Stop;
@@ -101,6 +105,7 @@ private:
 
     WorkResult work() final
     {
+        m_collector.assertIsCollectorThread();
 #if ENABLE(AOT)
         AOT::HeapHooks::willWorkOnThisThread(m_collector.heap().vm());
 #endif
@@ -111,6 +116,9 @@ private:
     void threadDidStart() final
     {
         Thread::registerGCThread(GCThreadType::Main);
+#if ASSERT_ENABLED
+        m_collector.m_collectorThreadUID.storeRelaxed(Thread::currentSingleton().uid());
+#endif
     }
 
     void threadIsStopping(const AbstractLocker&) final
@@ -122,23 +130,73 @@ private:
     Collector& m_collector;
 };
 
+class Collector::ParallelMarkingClient final : public HelperThreadClient {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(ParallelMarkingClient);
+public:
+    explicit ParallelMarkingClient(Collector& collector)
+        : m_collector(collector)
+    {
+    }
+
+    TaskResult runOneTask() final
+    {
+        // A helper that leaves has taken the demand away first (Collector::helperWillLeave).
+        return m_collector.runParallelMarkingHelper() ? TaskResult::Ran : TaskResult::NoWork;
+    }
+
+private:
+    Collector& m_collector;
+};
+
+namespace {
+
+class GCThreadTypeScope {
+    WTF_MAKE_NONCOPYABLE(GCThreadTypeScope);
+public:
+    explicit GCThreadTypeScope(GCThreadType type)
+        : m_previousType(Thread::currentSingleton().gcThreadType())
+    {
+        Thread::registerGCThread(type);
+    }
+
+    ~GCThreadTypeScope()
+    {
+        Thread::registerGCThread(m_previousType);
+    }
+
+private:
+    GCThreadType m_previousType;
+};
+
+} // anonymous namespace
+
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Collector);
+
+auto Collector::createHelperClient(Collector& collector) -> HelperClient
+{
+    // Helpers that start lazily are threads of heapHelperPool(): a thread of it that the system refuses is left out
+    // (ParallelHelperPool::Thread::isOptional()), and a worker of the shared HelperThreadPool is not. Every other collector
+    // has its helpers on the shared pool.
+    if (!startsHelpersLazily())
+        return HelperClient(WTF::InPlaceType<std::unique_ptr<ParallelMarkingClient>>, makeUnique<ParallelMarkingClient>(collector));
+    return HelperClient(WTF::InPlaceType<ParallelHelperClient>, &heapHelperPool());
+}
 
 Collector::Collector()
     : m_sharedCollectorMarkStack(makeUnique<MarkStackArray>())
     , m_sharedMutatorMarkStack(makeUnique<MarkStackArray>())
     , m_raceMarkStack(makeUnique<MarkStackArray>())
     , m_collectorSlotVisitor(makeUnique<SlotVisitor>(*this, "C"_s))
-    , m_helperClient(&heapHelperPool())
+    , m_helperClient(createHelperClient(*this))
     , m_constraintSet(makeUnique<MarkingConstraintSet>())
     , m_threadLock(Box<Lock>::create())
     , m_threadCondition(AutomaticThreadCondition::create())
 {
-    for (unsigned i = 0, numberOfParallelThreads = std::max(heapHelperPool().numberOfThreads(), Options::numberOfGCMarkers() - 1); i < numberOfParallelThreads; ++i) {
-        std::unique_ptr<SlotVisitor> visitor = makeUnique<SlotVisitor>(*this, toASCIICString("P", i + 1));
-        m_availableParallelSlotVisitors.append(visitor.get());
-        m_parallelSlotVisitors.append(WTF::move(visitor));
-    }
+    auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient);
+    unsigned numberOfParallelThreads = parallelMarkingClient ? HelperThreadPool::singleton().maxConcurrency(HelperThreadClass::GC) : std::max(heapHelperPool().numberOfThreads(), Options::numberOfGCMarkers() - 1);
+    m_numberOfParallelSlotVisitors = numberOfParallelThreads;
+    if (parallelMarkingClient)
+        HelperThreadPool::singleton().registerClient(**parallelMarkingClient, HelperThreadClass::GC, numberOfParallelThreads);
 
     if (Options::useConcurrentGC()) {
         if (Options::useStochasticMutatorScheduler())
@@ -169,6 +227,8 @@ Collector& Collector::globalCollector()
 
 Collector::~Collector()
 {
+    if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient))
+        HelperThreadPool::singleton().unregisterClient(**parallelMarkingClient);
     RELEASE_ASSERT(m_heaps.isEmpty());
     RELEASE_ASSERT(!m_collectContinuouslyThread);
     {
@@ -252,7 +312,7 @@ GCRequest::Ticket Collector::requestCollection(Heap& requester, GCRequest reques
     // right now. This is an optimization that prevents the collector thread from ever starting in most
     // cases.
     ASSERT(m_lastServedTicket <= m_lastGrantedTicket);
-    ASSERT(requester.hasHeapAccess());
+    requester.assertIsAccessHolder();
     ASSERT(!(requester.m_worldState.load() & Heap::stoppedBit));
     // It's okay for a heap to request a GC while its membership is pending, but it can't be the conductor yet.
     if ((m_lastServedTicket == m_lastGrantedTicket) && !m_threadIsWorking && hasHeap(requester)) {
@@ -267,6 +327,15 @@ GCRequest::Ticket Collector::requestCollection(Heap& requester, GCRequest reques
     if (!anyMutatorHasConnWithLock())
         m_threadCondition->notifyOne(locker);
     return m_lastGrantedTicket;
+}
+
+void Collector::didRelinquishConn()
+{
+    Locker locker { *m_threadLock };
+    if (!hasWorkWithLock())
+        return;
+    RELEASE_ASSERT(!m_threadShouldStop);
+    m_threadCondition->notifyOne(locker);
 }
 
 bool Collector::shouldCollectInCollectorThread()
@@ -294,6 +363,7 @@ CollectionScope Collector::decideCollectionScope()
 
 void Collector::collectInCollectorThread()
 {
+    checkIsConductor(GCConductor::Collector);
     for (;;) {
         RunCurrentPhaseResult result = runCurrentPhase(GCConductor::Collector, nullptr);
         switch (result) {
@@ -322,9 +392,11 @@ bool Collector::tryEnsureThreadForWork()
 
 void Collector::collectInMutatorThread(Heap& conductor)
 {
+    conductor.assertIsAccessHolder();
     ASSERT(hasHeap(conductor));
     ASSERT(!m_conductingHeap);
     SetForScope setConductingHeap { m_conductingHeap, &conductor };
+    checkIsConductor(GCConductor::Mutator);
     for (;;) {
         RunCurrentPhaseResult result = runCurrentPhase(GCConductor::Mutator, nullptr);
         switch (result) {
@@ -335,6 +407,7 @@ void Collector::collectInMutatorThread(Heap& conductor)
         case RunCurrentPhaseResult::NeedCurrentThreadState:
             sanitizeStackForVM(conductor.vm());
             auto lambda = [&] (CurrentThreadState& state) {
+                assertIsConductor(GCConductor::Mutator);
                 for (;;) {
                     RunCurrentPhaseResult result = runCurrentPhase(GCConductor::Mutator, &state);
                     switch (result) {
@@ -356,7 +429,6 @@ void Collector::collectInMutatorThread(Heap& conductor)
 
 auto Collector::runCurrentPhase(GCConductor conn, CurrentThreadState* conductingMutatorState) -> RunCurrentPhaseResult
 {
-    assertConn(conn);
     m_conductingMutatorState = conductingMutatorState;
     m_conductorThread = &Thread::currentSingleton();
 
@@ -372,7 +444,7 @@ auto Collector::runCurrentPhase(GCConductor conn, CurrentThreadState* conducting
     }
 
     bool result = false;
-    switch (m_currentPhase) {
+    switch (m_currentPhase.load(std::memory_order_relaxed)) {
     case CollectorPhase::NotRunning:
         result = runNotRunningPhase(conn);
         break;
@@ -430,6 +502,7 @@ NEVER_INLINE bool Collector::runNotRunningPhase(GCConductor conn)
 
 NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 {
+    assertIsConductorWithWorldStopped(conn);
     MonotonicTime startTime = MonotonicTime::now();
 
     {
@@ -443,7 +516,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     CollectionScope scope = decideCollectionScope();
 
     beginSignpost(scope, conn);
-    beginCollectionInEachHeap(scope, startTime);
+    beginCollectionInEachHeap(conn, scope, startTime);
 
     if (scope == CollectionScope::Full) {
         m_opaqueRoots.clear();
@@ -468,7 +541,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                     bytesToVisit += heap.m_sizeAfterLastCollect;
                 });
             }
-            m_helperClient.pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
+            std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
         }
     } else
         startHelpers();
@@ -496,10 +569,11 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     return changePhase(conn, CollectorPhase::Fixpoint);
 }
 
-void Collector::beginCollectionInEachHeap(CollectionScope scope, MonotonicTime startTime)
+void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scope, MonotonicTime startTime)
 {
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     forEachHeap([&](Heap& heap) {
+        assertIsConductorWithWorldStopped(conn);
         // SlotVisitor caches one marking version and uses it for every heap, so they must all have the
         // same one. A heap that joined after the others have collected can take their version. That is
         // safe only because it has never been collected: all of its blocks are still at nullVersion,
@@ -527,8 +601,20 @@ void Collector::beginCollectionInEachHeap(CollectionScope scope, MonotonicTime s
     });
 }
 
+void Collector::createParallelSlotVisitors()
+{
+    Locker locker { m_parallelSlotVisitorLock };
+    for (unsigned i = 0; i < m_numberOfParallelSlotVisitors; ++i) {
+        std::unique_ptr<SlotVisitor> visitor = makeUnique<SlotVisitor>(*this, toASCIICString("P", i + 1));
+        m_availableParallelSlotVisitors.append(visitor.get());
+        m_parallelSlotVisitors.append(WTF::move(visitor));
+    }
+}
+
 void Collector::setUpVisitors(CollectionScope scope)
 {
+    if (m_parallelSlotVisitors.isEmpty() && !(startsHelpersLazily() && hasAddressSpaceLimit()))
+        createParallelSlotVisitors();
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     bool isAnalyzingHeap = false;
     bool validatesCellVisits = false;
@@ -566,40 +652,87 @@ bool Collector::canSkipMarking()
 
 void Collector::startHelpers()
 {
-    if (startsHelpersLazily() && m_collectionsWithoutHelpers.load(std::memory_order_relaxed))
+#if ENABLE(AOT)
+    if (AOT::RuntimeHooks::isInNoHelperThreadsScope())
+        return;
+#endif
+    if (startsHelpersLazily() && (hasAddressSpaceLimit() || m_parallelSlotVisitors.isEmpty() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed)))
         return;
     if (m_hasStartedHelpers.exchange(true))
         return;
     RELEASE_ASSERT(!m_parallelMarkersShouldExit);
 
-    m_helperClient.setFunction(
-        [this] () {
-            SlotVisitor* visitor;
-            {
-                Locker locker { m_parallelSlotVisitorLock };
-                RELEASE_ASSERT_WITH_MESSAGE(!m_availableParallelSlotVisitors.isEmpty(), "Parallel SlotVisitors are allocated apriori");
-                visitor = m_availableParallelSlotVisitors.takeLast();
-            }
-
-            Thread::registerGCThread(GCThreadType::Helper);
-#if ENABLE(AOT)
-            AOT::HeapHooks::willWorkOnThisThread(heap().vm());
-#endif
-
-            {
-                ParallelModeEnabler parallelModeEnabler(*visitor);
-                visitor->drainFromShared(SlotVisitor::HelperDrain);
-            }
-
-            {
-                Locker locker { m_parallelSlotVisitorLock };
-                m_availableParallelSlotVisitors.append(visitor);
-            }
+    WTF::switchOn(m_helperClient,
+        [&](ParallelHelperClient& client) {
+            client.setFunction([this] {
+                // A helper of this pool does not leave: SlotVisitor::drainFromShared.
+                runParallelMarkingHelper();
+            });
+        },
+        [&](std::unique_ptr<ParallelMarkingClient>& client) {
+            HelperThreadPool::singleton().setDemand(*client, m_parallelSlotVisitors.size());
         });
+}
+
+bool Collector::waitsForMutatorToPoll() const
+{
+    if (m_currentPhase.load(std::memory_order_relaxed) != CollectorPhase::Concurrent)
+        return false;
+    // The heaps of a Collector change only between collections, and a helper is in one.
+    for (Heap* heap : m_heaps) {
+        if (heap->m_worldState.load() & Heap::mutatorHasConnBit)
+            return true;
+    }
+    return false;
+}
+
+void Collector::helperWillLeave(const AbstractLocker&)
+{
+    // The helpers leave one behind the other: what lets one leave is the same for all, and the one that found it has
+    // notified the others. The first to leave takes the demand away, so that the pool sends no thread here in place of one
+    // that left.
+    if (std::exchange(m_helpersHaveLeft, true))
+        return;
+    // The lock order is m_markingMutex, then the lock of the pool, which is a leaf: as in startHelpers() under
+    // SlotVisitor::donateAll().
+    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), 0);
+}
+
+void Collector::recallHelpersSlow()
+{
+    m_helpersHaveLeft = false;
+    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), m_parallelSlotVisitors.size());
+}
+
+bool Collector::runParallelMarkingHelper()
+{
+    SlotVisitor* visitor;
+    {
+        Locker locker { m_parallelSlotVisitorLock };
+        RELEASE_ASSERT_WITH_MESSAGE(!m_availableParallelSlotVisitors.isEmpty(), "Parallel SlotVisitors are allocated apriori");
+        visitor = m_availableParallelSlotVisitors.takeLast();
+    }
+
+    SlotVisitor::SharedDrainResult result;
+    {
+        GCThreadTypeScope gcThreadTypeScope(GCThreadType::Helper);
+#if ENABLE(AOT)
+        AOT::HeapHooks::willWorkOnThisThread(heap().vm());
+#endif
+        ParallelModeEnabler parallelModeEnabler(*visitor);
+        result = visitor->drainFromShared(SlotVisitor::HelperDrain);
+    }
+
+    {
+        Locker locker { m_parallelSlotVisitorLock };
+        m_availableParallelSlotVisitors.append(visitor);
+    }
+    return result != SlotVisitor::SharedDrainResult::Left;
 }
 
 NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 {
+    assertIsConductorWithWorldStopped(conn);
     RELEASE_ASSERT_IMPLIES(conn == GCConductor::Mutator, m_conductingMutatorState);
 
     SlotVisitor& visitor = *m_collectorSlotVisitor;
@@ -613,7 +746,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
         assertMarkStacksEmpty();
 
-        // FIXME: Take m_mutatorDidRun into account when scheduling constraints. Most likely,
+        // FIXME: Take m_mutatorHadAccessSinceLastStop into account when scheduling constraints. Most likely,
         // we don't have to execute root constraints again unless the mutator did run. At a
         // minimum, we could use this for work estimates - but it's probably more than just an
         // estimate.
@@ -627,6 +760,10 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         // https://bugs.webkit.org/show_bug.cgi?id=180310
         if (converged && visitor.isEmpty()) {
             assertMarkStacksEmpty();
+            if (Options::runsCompiledImage()) {
+                Locker locker { m_markingMutex };
+                m_deferredRootRegions.clear();
+            }
             return changePhase(conn, CollectorPhase::End);
         }
 
@@ -708,9 +845,18 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
         return false;
     }
     case GCConductor::Collector: {
+        unsigned worldState = heap().m_worldState.load();
+        // FIXME: Heap access is only a proxy for whether the mutator's thread wants a core: a JSC API client drops
+        // access with the JSLock and may then run native code. And the choice below holds until this drain returns,
+        // even if the mutator takes or releases access meanwhile.
+        bool mutatorIsRunningWithHeapAccess = (worldState & Heap::hasAccessBit) && !(worldState & Heap::mutatorWaitingBit);
         {
             ParallelModeEnabler enabler(visitor);
-            visitor.drainInParallelPassively(m_scheduler->timeToStop());
+            // If the mutator is running, don't compete for a core. Helpers that start lazily may never start: this thread marks then.
+            if (Options::numberOfGCMarkers() > 1 && !startsHelpersLazily() && mutatorIsRunningWithHeapAccess)
+                visitor.drainInParallelPassively(m_scheduler->timeToStop());
+            else
+                visitor.drainInParallel(m_scheduler->timeToStop());
         }
         return changePhase(conn, CollectorPhase::Reloop);
     } }
@@ -721,6 +867,7 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
 
 NEVER_INLINE bool Collector::runReloopPhase(GCConductor conn)
 {
+    assertIsConductorWithWorldStopped(conn);
     dataLogIf(Options::logGC(), "[GC<", *this, ">: ", gcConductorShortName(conn), " ");
 
     m_scheduler->didStop();
@@ -733,19 +880,27 @@ NEVER_INLINE bool Collector::runReloopPhase(GCConductor conn)
 
 NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
 {
+    assertIsConductorWithWorldStopped(conn);
     m_scheduler->endCollection();
 
     {
         Locker locker { m_markingMutex };
+        // Stop dispatching helpers first, so that one which returns below is not handed this client again.
+        // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
+        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
+            m_helpersHaveLeft = false;
+            HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
+        }
         m_parallelMarkersShouldExit = true;
         m_markingConditionVariable.notifyAll();
     }
-    m_helperClient.finish();
-#if ENABLE(AOT)
-    // Let the threads this collection started finish their first-time allocations before it ends.
-    if (startsHelpersLazily() && hasStartedHelpers())
-        m_helperClient.pool().waitUntilThreadsAreUp();
-#endif
+    WTF::switchOn(m_helperClient,
+        [](ParallelHelperClient& client) {
+            client.finish();
+        },
+        [](std::unique_ptr<ParallelMarkingClient>& client) {
+            HelperThreadPool::singleton().waitUntilIdle(*client);
+        });
 
     assertMarkStacksEmpty();
     RELEASE_ASSERT(m_raceMarkStack->isEmpty());
@@ -757,7 +912,7 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
             visitor.flushExtraMemoryVisited();
         });
 
-    endCollectionInEachHeap();
+    endCollectionInEachHeap(conn);
 
     forEachSlotVisitor(
         [&](SlotVisitor& visitor) {
@@ -792,15 +947,17 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     endSignpost();
 
     forEachHeap([&](Heap& heap) {
+        assertIsConductorWithWorldStopped(conn);
         heap.setNeedCollectionEpilogue();
         heap.recordCollectionTime(m_afterGC - m_beforeGC);
     });
     return changePhase(conn, CollectorPhase::NotRunning);
 }
 
-void Collector::endCollectionInEachHeap()
+void Collector::endCollectionInEachHeap(GCConductor conn)
 {
     forEachHeap([&](Heap& heap) {
+        assertIsConductorWithWorldStopped(conn);
         ASSERT(heap.m_mutatorMarkStack->isEmpty() || heap.canSkipMarking());
 
         // Executing CodeBlocks keep writing their profiles without barriers after this collection. Remembering
@@ -815,6 +972,7 @@ void Collector::endCollectionInEachHeap()
         verifyGC();
 
     forEachHeap([&](Heap& heap) {
+        assertIsConductorWithWorldStopped(conn);
         heap.verifyHeapAfterMarking();
         heap.pruneDeadReferences();
         heap.prepareForAllocation();
@@ -824,7 +982,7 @@ void Collector::endCollectionInEachHeap()
 
 bool Collector::changePhase(GCConductor conn, CollectorPhase nextPhase)
 {
-    assertConn(conn);
+    checkIsConductor(conn);
 
     m_lastPhase = m_currentPhase;
     m_nextPhase = nextPhase;
@@ -836,12 +994,12 @@ bool Collector::changePhase(GCConductor conn, CollectorPhase nextPhase)
 // mutator is handed the conn instead, and finishes the transition at its next poll.
 NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
 {
-    assertConn(conn);
+    checkIsConductor(conn);
 
-    if (m_nextPhase == m_currentPhase)
+    if (m_nextPhase == m_currentPhase.load(std::memory_order_relaxed))
         return true;
 
-    dataLogLnIf(CollectorInternal::verbose, conn, ": Going to phase: ", m_nextPhase, " (from ", m_currentPhase, ")");
+    dataLogLnIf(CollectorInternal::verbose, conn, ": Going to phase: ", m_nextPhase, " (from ", m_currentPhase.load(), ")");
 
     m_phaseVersion++;
 
@@ -854,11 +1012,14 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             // End sets the epilogue bit just before resuming into NotRunning, and nothing else sets it during a collection.
             RELEASE_ASSERT(heap().needCollectionEpilogue() == (m_currentPhase == CollectorPhase::End));
 
-            resumeThePeriphery();
+            resumeThePeriphery(conn);
             if (conn == GCConductor::Collector)
                 heap().resumeTheMutator();
-            else
+            else {
+                // For thread-safety analysis: the conductor role does not carry the conducting heap's access.
+                heap().assertIsAccessHolder();
                 heap().handleNeedCollectionEpilogue();
+            }
         } else {
             RELEASE_ASSERT(!suspendedBefore);
             RELEASE_ASSERT(suspendedAfter);
@@ -869,6 +1030,11 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                 heap().waitWhileNeedCollectionEpilogue();
                 if (!heap().stopTheMutator()) {
                     dataLogLnIf(CollectorInternal::verbose, "Returning false.");
+                    // Bun: the helpers that wait with nothing to do waited for this thread. They now wait for a mutator to
+                    // poll, and leave (SlotVisitor::drainFromShared).
+                    Locker locker { m_markingMutex };
+                    if (m_numberOfWaitingParallelMarkers)
+                        m_markingConditionVariable.notifyAll();
                     return false;
                 }
             } else {
@@ -876,18 +1042,19 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                 // A mutator runs any pending epilogue before it starts conducting, and only End sets the bit.
                 RELEASE_ASSERT(!heap().needCollectionEpilogue());
             }
-            stopThePeriphery();
+            stopThePeriphery(conn);
         }
     }
 
-    m_currentPhase = m_nextPhase;
+    m_currentPhase.store(m_nextPhase, std::memory_order_relaxed);
     return true;
 }
 
-void Collector::stopThePeriphery()
+void Collector::stopThePeriphery(GCConductor conn)
 {
     m_isCompilerThreadsSuspended = suspendCompilerThreads();
     forEachHeap([&](Heap& heap) {
+        assertIsConductor(conn);
         unsigned worldState = heap.m_worldState.load();
         if (&heap == m_conductingHeap)
             RELEASE_ASSERT(worldState & Heap::mutatorHasConnBit, worldState);
@@ -896,13 +1063,20 @@ void Collector::stopThePeriphery()
         heap.stopThePeriphery();
     });
     m_collectorSlotVisitor->setMutatorsAreStopped(true);
+#if ASSERT_ENABLED
+    m_worldIsStopped = true;
+#endif
 
     m_stopTime = MonotonicTime::now();
 }
 
-NEVER_INLINE void Collector::resumeThePeriphery()
+NEVER_INLINE void Collector::resumeThePeriphery(GCConductor conn)
 {
-    forEachHeap([](Heap& heap) {
+#if ASSERT_ENABLED
+    m_worldIsStopped = false;
+#endif
+    forEachHeap([&](Heap& heap) {
+        assertIsConductor(conn);
         heap.resumeThePeriphery();
     });
     // Before any mutator runs again.
@@ -942,6 +1116,7 @@ void Collector::resumeCompilerThreads()
 
 auto Collector::requestMembershipChange(MembershipChange&& change) -> MembershipChange::Ticket
 {
+    change.heap->assertIsAccessHolder();
     Locker locker { *m_threadLock };
     auto ticket = ++m_lastRequestedMembershipChange;
     // If the Collector is idle, apply the change now: no collection can start while this thread holds the lock. This
@@ -979,6 +1154,8 @@ void Collector::applyAllMembershipChangesWithLock(Vector<Heap*, 8>& changedHeaps
 
 void Collector::applyMembershipChangeWithLock(MembershipChange& change)
 {
+    // An idle Collector's requester, or the conductor.
+    ASSERT(change.heap->currentThreadIsAccessHolder() || currentThreadIsConductor());
     RELEASE_ASSERT(m_currentPhase == CollectorPhase::NotRunning);
     Heap& heap = *change.heap;
     switch (change.kind) {
@@ -1000,13 +1177,55 @@ void Collector::applyMembershipChangeWithLock(MembershipChange& change)
 }
 
 // Only the conducting heap's mutator has the conn, and none does while the collector thread conducts.
-void Collector::assertConn(GCConductor conn)
+void Collector::checkIsConductor(GCConductor conn)
 {
     RELEASE_ASSERT_IMPLIES(conn == GCConductor::Mutator, m_conductingHeap);
     forEachHeap([&](Heap& heap) {
         heap.checkConn(conn == GCConductor::Mutator && &heap == m_conductingHeap ? GCConductor::Mutator : GCConductor::Collector);
     });
+    if (conn == GCConductor::Mutator)
+        ASSERT(m_conductingHeap->currentThreadAcquiredAccess());
+    else
+        assertIsCollectorThread();
 }
+
+#if ASSERT_ENABLED
+void Collector::assertIsConductor(GCConductor conn)
+{
+    checkIsConductor(conn);
+}
+
+void Collector::assertIsConductorWithWorldStopped(GCConductor conn)
+{
+    assertIsConductor(conn);
+    ASSERT(worldShouldBeSuspended(m_currentPhase));
+    ASSERT(m_worldIsStopped);
+}
+
+void Collector::assertIsCollectorThread() const
+{
+    ASSERT(m_collectorThreadUID.loadRelaxed() == Thread::currentSingleton().uid());
+}
+
+void Collector::assertIsConductorOrHelper() const
+{
+    ASSERT(currentThreadIsConductor() || Thread::currentSingleton().gcThreadType() == GCThreadType::Helper);
+}
+
+void Collector::assertIsMarkerWithWorldStopped() const
+{
+    ASSERT(m_worldIsStopped);
+    assertIsConductorOrHelper();
+}
+
+bool Collector::currentThreadIsConductor() const
+{
+    if (m_conductingHeap)
+        return m_conductingHeap->currentThreadAcquiredAccess();
+    return m_collectorThreadUID.loadRelaxed() == Thread::currentSingleton().uid();
+}
+#endif
+
 
 bool Collector::anyMutatorHasConnWithLock()
 {
@@ -1060,7 +1279,7 @@ size_t Collector::bytesMarked()
 UTF8CString Collector::bytesMarkedPerVisitorDump()
 {
     // Every heap's mutator visitor has the same name, so their counts are summed.
-    UncheckedKeyHashMap<ASCIICString, size_t> visitMap;
+    HashMap<ASCIICString, size_t> visitMap;
     forEachSlotVisitor(
         [&](SlotVisitor& visitor) {
             visitMap.add(visitor.codeName(), 0).iterator->value += visitor.bytesMarked() / 1024;
@@ -1120,6 +1339,7 @@ void Collector::runTaskInParallel(RefPtr<SharedTask<void(SlotVisitor&)>> task)
     {
         Locker locker { m_markingMutex };
         m_bonusVisitorTask = task;
+        recallHelpers(locker);
         m_markingConditionVariable.notifyAll();
     }
 
@@ -1234,6 +1454,12 @@ void Collector::startCollectingContinuously()
         [this] () {
             MonotonicTime initialTime = MonotonicTime::now();
             Seconds period = Seconds::fromMilliseconds(Options::collectContinuouslyPeriodMS());
+#if OS(WINDOWS)
+            // ThreadCondition::timedWait() rounds its timeout down to whole milliseconds and returns at once for zero, so no wait is shorter than 1 ms.
+            constexpr Seconds shortestWait = 1_ms;
+#else
+            constexpr Seconds shortestWait = 0_s;
+#endif
             while (true) {
                 Locker locker { m_collectContinuouslyLock };
                 {
@@ -1248,9 +1474,10 @@ void Collector::startCollectingContinuously()
 
                 Seconds elapsed = MonotonicTime::now() - initialTime;
                 Seconds elapsedInPeriod = elapsed % period;
-                MonotonicTime timeToWakeUp =
-                    initialTime + elapsed - elapsedInPeriod + period;
-                while (!hasElapsed(timeToWakeUp) && !m_shouldStopCollectingContinuously) {
+                MonotonicTime timeToWakeUp = std::max(
+                    initialTime + elapsed - elapsedInPeriod + period,
+                    initialTime + elapsed + 2 * shortestWait);
+                while (!hasElapsed(timeToWakeUp - shortestWait) && !m_shouldStopCollectingContinuously) {
                     m_collectContinuouslyCondition.waitUntil(
                         m_collectContinuouslyLock, timeToWakeUp);
                 }

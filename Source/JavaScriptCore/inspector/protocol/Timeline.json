@@ -2,7 +2,7 @@
     "domain": "Timeline",
     "description": "Timeline provides its clients with instrumentation records that are generated during the page runtime. Timeline instrumentation can be started and stopped using corresponding commands. While timeline is started, it is generating timeline event records.",
     "debuggableTypes": ["web-page"],
-    "targetTypes": ["page", "worker"],
+    "targetTypes": ["frame", "page", "worker"],
     "types": [
         {
             "id": "EventType",
@@ -25,6 +25,8 @@
                 "TimeStamp",
                 "Time",
                 "TimeEnd",
+                "PerformanceMark",
+                "PerformanceMeasure",
                 "FunctionCall",
                 "ProbeSample",
                 "ConsoleProfile",
@@ -75,7 +77,8 @@
             "name": "start",
             "description": "Starts capturing instrumentation events.",
             "parameters": [
-                { "name": "maxCallStackDepth", "optional": true, "type": "integer", "description": "Samples JavaScript stack traces up to <code>maxCallStackDepth</code>, defaults to 5." }
+                { "name": "maxCallStackDepth", "optional": true, "type": "integer", "description": "Samples JavaScript stack traces up to <code>maxCallStackDepth</code>, defaults to 5." },
+                { "name": "objectGroup", "optional": true, "type": "string", "description": "Object group used to retain wrapped <code>performance.measure()</code> <code>detail</code> values for this recording, released by the frontend when the recording is discarded." }
             ]
         },
         {

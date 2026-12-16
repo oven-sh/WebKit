@@ -37,8 +37,7 @@
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 // A bytecode patch persists while either a breakpoint site or single-step references it. Instances
 // of a module share one bytecode buffer, so a breakpoint patches that buffer once for all of them.
@@ -92,9 +91,9 @@ private:
     bool removeSiteImpl(VirtualAddress) WTF_REQUIRES_LOCK(m_lock);
 
     mutable Lock m_lock;
-    UncheckedKeyHashMap<uint8_t*, Ref<Breakpoint>> m_breakpoints WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<uint8_t*, Ref<Breakpoint>> m_breakpoints WTF_GUARDED_BY_LOCK(m_lock);
     Vector<Ref<Breakpoint>> m_oneTimeBreakpoints WTF_GUARDED_BY_LOCK(m_lock);
-    UncheckedKeyHashMap<VirtualAddress, Ref<Breakpoint>> m_addressToBreakpoint WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<VirtualAddress, Ref<Breakpoint>> m_addressToBreakpoint WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 template<DebugStopReason reason>
@@ -108,7 +107,6 @@ void BreakpointManager::setOneTimeBreakpoint(const ModuleInformation& owner, uin
     breakpoint->oneTimeClaim = reason;
 }
 
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_DEBUGGER)

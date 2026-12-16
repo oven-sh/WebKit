@@ -122,8 +122,7 @@ NSMenuItem *menuItemForTelephoneNumber(const String& telephoneNumber)
     [actionContext setAllowedActionUTIs:@[ @"com.apple.dial" ]];
 
     RetainPtr<NSArray> proposedMenuItems = [[PAL::getDDActionsManagerClassSingleton() sharedManager] menuItemsForValue:telephoneNumber.createNSString().get() type:PAL::get_DataDetectorsCore_DDBinderPhoneNumberKeySingleton() service:nil context:actionContext.get()];
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *item in proposedMenuItems.get()) {
+    for (NSMenuItem *item in proposedMenuItems.get()) {
         RetainPtr action = actionForMenuItem(item);
         if ([retainPtr(action.get().actionUTI) hasPrefix:@"com.apple.dial"]) {
             item.title = formattedPhoneNumberString(telephoneNumber.createNSString().get()).get();
@@ -165,7 +164,7 @@ struct SymbolNameWithType {
     String name;
 };
 
-static std::optional<SymbolNameWithType> symbolForTransformationItem(String symbolName)
+static std::optional<SymbolNameWithType> symbolForTransformationItem(String&& symbolName)
 {
     // The images used for the items in the transformation submenu are not all localized
     // for the same scripts, so we must ensure that the images are shown only when a
@@ -181,7 +180,7 @@ static std::optional<SymbolNameWithType> symbolForTransformationItem(String symb
     case USCRIPT_CYRILLIC:
     case USCRIPT_GREEK:
     case USCRIPT_LATIN:
-        return { { SymbolType::Public, symbolName } };
+        return { { SymbolType::Public, WTF::move(symbolName) } };
     default:
         return { };
     }

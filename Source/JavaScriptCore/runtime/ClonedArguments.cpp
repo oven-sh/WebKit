@@ -149,6 +149,7 @@ ClonedArguments* ClonedArguments::createWithInlineFrame(JSGlobalObject* globalOb
             for (unsigned i = length; i--;)
                 result->putDirectIndex(globalObject, i, targetFrame->uncheckedArgument(i));
         }
+        globalObject->vm().mutatorFence();
         break;
     }
         
@@ -179,6 +180,7 @@ ClonedArguments* ClonedArguments::createByCopyingFrom(JSGlobalObject* globalObje
     
     for (unsigned i = length; i--;)
         result->putDirectIndex(globalObject, i, argumentStart[i].jsValue());
+    globalObject->vm().mutatorFence();
     ASSERT(!result->needsSlowPutIndexing() || shouldUseSlowPut(result->structure()->indexingType()));
     return result;
 }

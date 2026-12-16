@@ -46,7 +46,7 @@ public:
 
     std::optional<ViewTransitionNavigation> navigation() const { return m_navigation; }
     ViewTransitionNavigation computedNavigation() const { return navigation().value_or(ViewTransitionNavigation::None); }
-    const Vector<AtomString>& types() const { return m_types; }
+    const Vector<AtomString>& types() const LIFETIME_BOUND { return m_types; }
     bool explicitlySetTypes() const { return m_explicitlySetTypes; }
 
 private:
@@ -65,7 +65,7 @@ class CSSViewTransitionRule final : public CSSRule {
 public:
     using ViewTransitionNavigation = WebCore::ViewTransitionNavigation;
 
-    static Ref<CSSViewTransitionRule> LEGACY_NODELETE create(StyleRuleViewTransition&, CSSStyleSheet*);
+    NODELETE static Ref<CSSViewTransitionRule> create(StyleRuleViewTransition&, CSSStyleSheet*);
     virtual ~CSSViewTransitionRule();
 
     String cssText() const final;
@@ -73,7 +73,7 @@ public:
     StyleRuleType styleRuleType() const final { return StyleRuleType::ViewTransition; }
 
     AtomString navigation() const;
-    const Vector<AtomString>& types() const { return protect(m_viewTransitionRule)->types(); }
+    const Vector<AtomString>& types() const { return m_viewTransitionRule->types(); }
 
 private:
     CSSViewTransitionRule(StyleRuleViewTransition&, CSSStyleSheet* parent);

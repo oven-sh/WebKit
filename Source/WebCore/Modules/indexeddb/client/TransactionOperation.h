@@ -55,12 +55,12 @@ class TransactionOperation : public ThreadSafeRefCounted<TransactionOperation> {
 public:
     virtual ~TransactionOperation()
     {
-        ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
+        RELEASE_ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
     }
 
     void perform()
     {
-        ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
+        RELEASE_ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
         ASSERT(m_performFunction);
         m_performFunction();
         m_performFunction = { };
@@ -68,7 +68,7 @@ public:
 
     void transitionToCompleteOnThisThread(const IDBResultData& data)
     {
-        ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
+        RELEASE_ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
         m_transaction->operationCompletedOnServer(data, *this);
     }
 
@@ -76,7 +76,7 @@ public:
 
     void doComplete(const IDBResultData& data)
     {
-        ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
+        RELEASE_ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
 
         if (m_performFunction)
             m_performFunction = { };
@@ -98,10 +98,10 @@ public:
 
     const IDBResourceIdentifier& identifier() const LIFETIME_BOUND { return m_identifier; }
 
-    Thread& originThread() const { return m_originThread.get(); }
+    Thread& originThread() const LIFETIME_BOUND { return m_originThread.get(); }
 
-    IDBRequest* idbRequest() { return m_idbRequest.get(); }
-    IDBTransaction& transaction() const { return m_transaction.get(); }
+    IDBRequest* idbRequest() LIFETIME_BOUND { return m_idbRequest.get(); }
+    IDBTransaction& transaction() const LIFETIME_BOUND { return m_transaction.get(); }
 
     bool nextRequestCanGoToServer() const { return m_nextRequestCanGoToServer && m_idbRequest; }
     void setNextRequestCanGoToServer(bool nextRequestCanGoToServer) { m_nextRequestCanGoToServer = nextRequestCanGoToServer; }

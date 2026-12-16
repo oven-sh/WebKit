@@ -72,7 +72,7 @@ public:
         return adoptRef(*new IDBKey(WTF::move(array), sizeEstimate));
     }
 
-    static Ref<IDBKey> LEGACY_NODELETE createBinary(const ThreadSafeDataBuffer&);
+    NODELETE static Ref<IDBKey> createBinary(const ThreadSafeDataBuffer&);
     static Ref<IDBKey> createBinary(JSC::JSArrayBuffer&);
     static Ref<IDBKey> createBinary(JSC::JSArrayBufferView&);
 
@@ -142,7 +142,7 @@ private:
     enum { OverheadSize = 16 };
 };
 
-inline std::strong_ordering compareBinaryKeyData(const Vector<uint8_t>& a, const Vector<uint8_t>& b)
+inline std::strong_ordering compareBinaryKeyData(std::span<const uint8_t> a, std::span<const uint8_t> b)
 {
     size_t length = std::min(a.size(), b.size());
 

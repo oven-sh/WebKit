@@ -86,6 +86,7 @@ public:
 
     enum class CacheResult : bool { No, Yes };
     enum class SuppressNotFoundErrors : bool { No, Yes };
+    enum class AllowInlineResourceURLs : bool { No, Yes };
 
     enum class Error : uint8_t {
         Unknown = 1,
@@ -106,6 +107,7 @@ public:
         InvalidDescription,
         InvalidExternallyConnectable,
         InvalidIcon,
+        InvalidMessageSerialization,
         InvalidName,
         InvalidOptionsPage,
         InvalidURLOverrides,
@@ -189,6 +191,8 @@ public:
         Vector<String> includeGlobPatternStrings;
         Vector<String> excludeGlobPatternStrings;
 
+        bool matchesURL(const URL&) const;
+
         Vector<String> expandedIncludeMatchPatternStrings() const;
         Vector<String> expandedExcludeMatchPatternStrings() const;
     };
@@ -233,7 +237,7 @@ public:
     RefPtr<API::Data> serializeLocalization();
 
 #if PLATFORM(COCOA)
-    NSBundle *bundle() const { return m_bundle.get(); }
+    NSBundle *bundle() const LIFETIME_BOUND { return m_bundle.get(); }
     SecStaticCodeRef bundleStaticCode() const;
     NSData *bundleHash() const;
 #endif
@@ -244,30 +248,32 @@ public:
 
     bool isWebAccessibleResource(const URL& resourceURL, const URL& pageURL);
 
+    bool hasResourceForPath(const String&);
     String resourceMIMETypeForPath(const String&);
 
     std::expected<String, RefPtr<API::Error>> resourceStringForPath(const String&, CacheResult = CacheResult::No, SuppressNotFoundErrors = SuppressNotFoundErrors::No);
-    std::expected<Ref<API::Data>, RefPtr<API::Error>> resourceDataForPath(const String&, CacheResult = CacheResult::No, SuppressNotFoundErrors = SuppressNotFoundErrors::No);
+    std::expected<Ref<API::Data>, RefPtr<API::Error>> resourceDataForPath(const String&, CacheResult = CacheResult::No, SuppressNotFoundErrors = SuppressNotFoundErrors::No, AllowInlineResourceURLs = AllowInlineResourceURLs::No);
 
     RefPtr<WebExtensionLocalization> localization();
 
-    const Vector<String>& supportedLocales();
-    const String& defaultLocale();
+    const Vector<String>& supportedLocales() LIFETIME_BOUND;
+    const String& defaultLocale() LIFETIME_BOUND;
     String bestMatchLocale();
 
-    const String& displayName();
-    const String& displayShortName();
-    const String& displayVersion();
-    const String& displayDescription();
-    const String& version();
+    const String& displayName() LIFETIME_BOUND;
+    const String& displayShortName() LIFETIME_BOUND;
+    const String& displayVersion() LIFETIME_BOUND;
+    const String& displayDescription() LIFETIME_BOUND;
+    const String& version() LIFETIME_BOUND;
 
-    const String& contentSecurityPolicy();
+    const String& contentSecurityPolicy() LIFETIME_BOUND;
+    bool usesStructuredCloneMessageSerialization();
 
     RefPtr<WebCore::Icon> icon(WebCore::FloatSize idealSize);
 
     RefPtr<WebCore::Icon> actionIcon(WebCore::FloatSize idealSize);
-    const String& displayActionLabel();
-    const String& actionPopupPath();
+    const String& displayActionLabel() LIFETIME_BOUND;
+    const String& actionPopupPath() LIFETIME_BOUND;
 
     bool hasAction();
     bool hasBrowserAction();
@@ -278,8 +284,8 @@ public:
     bool hasSidePanel();
     bool hasAnySidebar();
     RefPtr<WebCore::Icon> sidebarIcon(WebCore::FloatSize idealSize);
-    const std::optional<String>& sidebarDocumentPath();
-    const std::optional<String>& sidebarTitle();
+    const std::optional<String>& sidebarDocumentPath() LIFETIME_BOUND;
+    const std::optional<String>& sidebarTitle() LIFETIME_BOUND;
 #endif
 
     std::expected<Ref<WebCore::Icon>, RefPtr<API::Error>> iconForPath(const String&, WebCore::FloatSize sizeForResizing = { }, std::optional<double> displayScale = std::nullopt);
@@ -301,45 +307,45 @@ public:
     bool backgroundContentUsesModules();
     bool backgroundContentIsServiceWorker();
 
-    const String& backgroundContentPath();
-    const String& generatedBackgroundContent();
+    const String& backgroundContentPath() LIFETIME_BOUND;
+    const String& generatedBackgroundContent() LIFETIME_BOUND;
 
     bool hasInspectorBackgroundPage();
-    const String& inspectorBackgroundPagePath();
+    const String& inspectorBackgroundPagePath() LIFETIME_BOUND;
 
     bool hasOptionsPage();
     bool hasOverrideNewTabPage();
 
-    const String& optionsPagePath();
-    const String& overrideNewTabPagePath();
+    const String& optionsPagePath() LIFETIME_BOUND;
+    const String& overrideNewTabPagePath() LIFETIME_BOUND;
 
-    const CommandsVector& commands();
+    const CommandsVector& commands() LIFETIME_BOUND;
     bool hasCommands();
 
-    const DeclarativeNetRequestRulesetVector& declarativeNetRequestRulesets();
+    const DeclarativeNetRequestRulesetVector& declarativeNetRequestRulesets() LIFETIME_BOUND;
     std::optional<DeclarativeNetRequestRulesetData> declarativeNetRequestRuleset(const String&);
     bool hasContentModificationRules() { return !declarativeNetRequestRulesets().isEmpty(); }
 
-    const InjectedContentVector& staticInjectedContents();
+    const InjectedContentVector& staticInjectedContents() LIFETIME_BOUND;
     bool hasStaticInjectedContentForURL(const URL&);
     bool hasStaticInjectedContent();
 
     // Permissions requested by the extension in their manifest.
     // These are not the currently allowed permissions.
-    const PermissionsSet& requestedPermissions();
-    const PermissionsSet& optionalPermissions();
+    const PermissionsSet& requestedPermissions() LIFETIME_BOUND;
+    const PermissionsSet& optionalPermissions() LIFETIME_BOUND;
 
-    bool hasRequestedPermission(String);
+    bool hasRequestedPermission(const String&);
 
     // Match patterns requested by the extension in their manifest.
     // These are not the currently allowed permission patterns.
-    const MatchPatternSet& requestedPermissionMatchPatterns();
-    const MatchPatternSet& optionalPermissionMatchPatterns();
+    const MatchPatternSet& requestedPermissionMatchPatterns() LIFETIME_BOUND;
+    const MatchPatternSet& optionalPermissionMatchPatterns() LIFETIME_BOUND;
     const MatchPatternSet combinedPermissionMatchPatterns() { return requestedPermissionMatchPatterns().unionWith(optionalPermissionMatchPatterns()); }
 
     // Permission patterns requested by the extension in their manifest.
     // These determine which websites the extension can communicate with.
-    const MatchPatternSet& externallyConnectableMatchPatterns();
+    const MatchPatternSet& externallyConnectableMatchPatterns() LIFETIME_BOUND;
 
     // Combined pattern set that includes permission patterns and injected content patterns from the manifest.
     MatchPatternSet allRequestedMatchPatterns();
@@ -361,6 +367,7 @@ public:
 private:
     static DataResources toDataResources(const Resources&);
     static StringResources toStringResources(const Resources&);
+    static String resourceKeyForPath(const String&);
 
     static String processFileAndExtractZipArchive(const String&);
 
@@ -377,6 +384,7 @@ private:
     void populatePermissionsPropertiesIfNeeded();
     void populatePagePropertiesIfNeeded();
     void populateContentSecurityPolicyStringsIfNeeded();
+    void populateMessageSerializationIfNeeded();
     void populateWebAccessibleResourcesIfNeeded();
     void populateCommandsIfNeeded();
     void populateDeclarativeNetRequestPropertiesIfNeeded();
@@ -462,6 +470,8 @@ private:
     bool m_parsedManifest : 1 { false };
     bool m_parsedManifestDisplayStrings : 1 { false };
     bool m_parsedManifestContentSecurityPolicyStrings : 1 { false };
+    bool m_parsedManifestMessageSerialization : 1 { false };
+    bool m_usesStructuredCloneMessageSerialization : 1 { false };
     bool m_parsedManifestActionProperties : 1 { false };
     bool m_parsedManifestBackgroundProperties : 1 { false };
     bool m_parsedManifestInspectorProperties : 1 { false };

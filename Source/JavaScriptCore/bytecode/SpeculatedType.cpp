@@ -361,7 +361,7 @@ void dumpSpeculation(PrintStream& outStream, SpeculatedType value)
 
 // We don't expose this because we don't want anyone relying on the fact that this method currently
 // just returns string constants.
-static const char* LEGACY_NODELETE speculationToAbbreviatedString(SpeculatedType prediction)
+NODELETE static const char* speculationToAbbreviatedString(SpeculatedType prediction)
 {
     if (isFinalObjectSpeculation(prediction))
         return "<Final>";
@@ -589,6 +589,8 @@ SpeculatedType speculationFromStructure(Structure* structure)
 // bucket is written with no ordering against the stores that initialize a JSString, so a compiler
 // thread reading the bucket can observe the cell before the StringImpl pointer inside it. Stale
 // flags or pointer bits only cost a wrong prediction; a stale pointer, dereferenced, is a crash.
+// A cell whose StructureID is not visible yet is not a sample: the type next to it is not visible
+// either, and reads as CellType.
 template<bool avoidStringDereference>
 static ALWAYS_INLINE SpeculatedType speculationFromCellImpl(JSCell* cell)
 {
@@ -596,6 +598,13 @@ static ALWAYS_INLINE SpeculatedType speculationFromCellImpl(JSCell* cell)
     if (!Integrity::isSanePointer(cell)) [[unlikely]] {
         ASSERT_NOT_REACHED();
         return SpecNone;
+    }
+
+    if constexpr (avoidStringDereference) {
+        StructureID structureID = cell->structureID();
+        if (!structureID) [[unlikely]]
+            return SpecNone;
+        cell = Dependency::fence(structureID.bits()).consume(cell);
     }
 
     if (cell->isString()) {
@@ -792,7 +801,7 @@ SpeculatedType leastUpperBoundOfStrictlyEquivalentSpeculations(SpeculatedType ty
     return type;
 }
 
-static inline SpeculatedType LEGACY_NODELETE leastUpperBoundOfEquivalentSpeculations(SpeculatedType type)
+NODELETE static inline SpeculatedType leastUpperBoundOfEquivalentSpeculations(SpeculatedType type)
 {
     type = leastUpperBoundOfStrictlyEquivalentSpeculations(type);
 
@@ -829,7 +838,7 @@ bool valuesCouldBeEqual(SpeculatedType a, SpeculatedType b)
     return !!(a & b);
 }
 
-static SpeculatedType LEGACY_NODELETE typeOfDoubleSumOrDifferenceOrProduct(SpeculatedType a, SpeculatedType b)
+NODELETE static SpeculatedType typeOfDoubleSumOrDifferenceOrProduct(SpeculatedType a, SpeculatedType b)
 {
     SpeculatedType result = a | b;
 
@@ -876,7 +885,7 @@ SpeculatedType typeOfDoubleProduct(SpeculatedType a, SpeculatedType b)
     return typeOfDoubleSumOrDifferenceOrProduct(a, b);
 }
 
-static SpeculatedType LEGACY_NODELETE polluteDouble(SpeculatedType value)
+NODELETE static SpeculatedType polluteDouble(SpeculatedType value)
 {
     // Impure NaN could become pure NaN because the operation could clear some bits.
     if (value & SpecDoubleImpureNaN)
@@ -921,6 +930,17 @@ SpeculatedType typeOfDoubleNegation(SpeculatedType value)
 SpeculatedType typeOfDoubleAbs(SpeculatedType value)
 {
     return typeOfDoubleNegation(value);
+}
+
+SpeculatedType typeOfDoubleSign(SpeculatedType value)
+{
+    SpeculatedType result = value & SpecDoubleNaN;
+    if (result & SpecDoubleImpureNaN)
+        result |= SpecDoubleNaN;
+    // The result is 1, -1, 0 or -0, and -0 is not an int-as-double.
+    if (value & SpecDoubleReal)
+        result |= SpecDoubleReal;
+    return result;
 }
 
 SpeculatedType typeOfDoubleRounding(SpeculatedType value)

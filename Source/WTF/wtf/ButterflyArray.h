@@ -56,7 +56,7 @@ protected:
     template<typename... Args>
     static Derived* createImpl(unsigned leadingSize, unsigned trailingSize, Args&&... args)
     {
-        uint8_t* memory = std::bit_cast<uint8_t*>(fastMalloc(allocationSize(leadingSize, trailingSize)));
+        uint8_t* memory = std::bit_cast<uint8_t*>(WTF_MALLOC_FOR_CLASS(ButterflyArray, allocationSize(leadingSize, trailingSize)));
         return new (NotNull, memory + memoryOffsetForDerived(leadingSize)) Derived(leadingSize, trailingSize, std::forward<Args>(args)...);
     }
 
@@ -119,7 +119,7 @@ protected:
         return std::bit_cast<LeadingType*>(derived()) - m_leadingSize;
     }
 
-    const LeadingType leadingData() const
+    const LeadingType* leadingData() const
     {
         return std::bit_cast<const LeadingType*>(derived()) - m_leadingSize;
     }

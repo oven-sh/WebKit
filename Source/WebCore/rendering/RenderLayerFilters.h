@@ -30,8 +30,6 @@
 
 #pragma once
 
-#include "CachedResourceHandle.h"
-#include "CachedSVGDocumentClient.h"
 #include "FilterRenderingMode.h"
 #include "RenderLayer.h"
 #include <wtf/InlineWeakPtr.h>
@@ -40,31 +38,26 @@
 namespace WebCore {
 
 class CSSFilterRenderer;
-class CachedSVGDocument;
 class Element;
 class FilterOperations;
 class GraphicsContextSwitcher;
 
-class RenderLayerFilters final : public RefCounted<RenderLayerFilters>, private CachedSVGDocumentClient {
+class RenderLayerFilters final : public RefCounted<RenderLayerFilters> {
     WTF_MAKE_TZONE_ALLOCATED(RenderLayerFilters);
 public:
-    static Ref<RenderLayerFilters> LEGACY_NODELETE create(RenderLayer&, FloatSize scale);
-    virtual ~RenderLayerFilters();
+    NODELETE static Ref<RenderLayerFilters> create(RenderLayer&);
+    ~RenderLayerFilters();
 
     void detachFromLayer() { m_layer = nullptr; }
-
-    // CachedResourceClient.
-    void ref() const final { RefCounted::ref(); }
-    void deref() const final { RefCounted::deref(); }
 
     const LayoutRect& dirtySourceRect() const LIFETIME_BOUND { return m_dirtySourceRect; }
     void expandDirtySourceRect(const LayoutRect& rect) { m_dirtySourceRect.unite(rect); }
 
-    CSSFilterRenderer* filter() const { return m_filter.get(); }
+    CSSFilterRenderer* filter() const LIFETIME_BOUND { return m_filter.get(); }
     void clearFilter() { m_filter = nullptr; }
     
-    bool LEGACY_NODELETE hasFilterThatMovesPixels() const;
-    bool LEGACY_NODELETE hasFilterThatShouldBeRestrictedBySecurityOrigin() const;
+    NODELETE bool hasFilterThatMovesPixels() const;
+    NODELETE bool hasFilterThatShouldBeRestrictedBySecurityOrigin() const;
     bool hasSourceImage() const;
 
     void updateReferenceFilterClients(const Style::Filter&);
@@ -79,19 +72,16 @@ public:
     void applyFilterEffect(GraphicsContext& destinationContext);
 
 private:
-    explicit RenderLayerFilters(RenderLayer&, FloatSize scale);
+    explicit RenderLayerFilters(RenderLayer&);
 
-    void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
     void resetDirtySourceRect() { m_dirtySourceRect = LayoutRect(); }
 
     InlineWeakPtr<RenderLayer> m_layer;
     Vector<Ref<Element>> m_internalSVGReferences;
-    Vector<CachedResourceHandle<CachedSVGDocument>> m_externalSVGReferences;
 
     LayoutRect m_dirtySourceRect;
     LayoutRect m_repaintRect;
 
-    FloatSize m_filterScale { 1, 1 };
     FloatSize m_lastUnclampedFilterScale { 1, 1 };
 
     OptionSet<FilterRenderingMode> m_preferredFilterRenderingModes { FilterRenderingMode::Software };

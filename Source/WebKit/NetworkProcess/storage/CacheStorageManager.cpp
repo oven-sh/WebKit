@@ -139,7 +139,7 @@ static bool writeSizeFile(const String& sizeDirectoryPath, uint64_t size)
         return true;
 
     auto sizeFilePath = FileSystem::pathByAppendingComponent(sizeDirectoryPath, sizeFileName);
-    auto value = String::number(size).utf8();
+    auto value = makeUTF8CString(String::number(size));
     return !!FileSystem::overwriteEntireFile(sizeFilePath, byteCast<uint8_t>(value.span()));
 }
 
@@ -294,7 +294,7 @@ bool CacheStorageManager::initializeCaches()
         return false;
 
     m_isInitialized = true;
-    for (auto& [name, uniqueName] : *cachesList) {
+    for (auto& [name, uniqueName] : borrow(*cachesList)) {
         Ref cache = CacheStorageCache::create(*this, name, uniqueName, m_path, m_queue.copyRef());
         m_registry->registerCache(cache->identifier(), cache.get());
         m_caches.append(WTF::move(cache));
@@ -568,12 +568,17 @@ static void queryCaches(Vector<Ref<CacheStorageCache>>&& caches, size_t index, W
         auto matches = cache->findRecords(options);
         if (!matches.isEmpty()) {
             cache->retrieveRecords({ WTF::move(matches[0]) }, WTF::move(options), [callback = WTF::move(callback)](auto&& result) mutable {
-                if (!result.has_value()) {
+                // ServiceWorkerFetchTask, the only user, does its own CORP check and reporting.
+                if (!result.records.has_value()) {
                     callback({ });
                     return;
                 }
-                callback(WTF::move(borrow(result.value())[0]));
+                callback(WTF::move(borrow(result.records.value())[0]));
             });
+            return;
+        }
+        if (!shouldIterate) {
+            callback({ });
             return;
         }
         queryCaches(WTF::move(caches), index + 1, WTF::move(options), shouldIterate, WTF::move(callback));

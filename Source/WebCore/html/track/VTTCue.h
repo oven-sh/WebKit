@@ -102,7 +102,7 @@ public:
 protected:
     VTTCueBox(Document&, VTTCue&);
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 };
 
 // ----------------------------
@@ -141,13 +141,13 @@ public:
     bool snapToLines() const { return m_snapToLines; }
     void setSnapToLines(bool);
 
-    LineAndPositionSetting LEGACY_NODELETE line() const;
+    NODELETE LineAndPositionSetting line() const;
     void setLine(const LineAndPositionSetting&);
 
     LineAlignSetting lineAlign() const { return m_lineAlignment; }
     void setLineAlign(LineAlignSetting);
 
-    LineAndPositionSetting LEGACY_NODELETE position() const;
+    NODELETE LineAndPositionSetting position() const;
     virtual ExceptionOr<void> setPosition(const LineAndPositionSetting&);
 
     PositionAlignSetting positionAlign() const { return m_positionAlignment; }
@@ -169,19 +169,19 @@ public:
     RefPtr<DocumentFragment> createCueRenderingTree();
     String textWithoutMarkup();
 
-    void LEGACY_NODELETE notifyRegionWhenRemovingDisplayTree(bool);
+    NODELETE void notifyRegionWhenRemovingDisplayTree(bool);
 
-    VTTRegion* LEGACY_NODELETE region();
+    NODELETE VTTRegion* region();
     void setRegion(VTTRegion*);
 
-    const String& LEGACY_NODELETE regionId() LIFETIME_BOUND;
+    NODELETE const String& regionId() LIFETIME_BOUND;
 
     void setIsActive(bool) override;
 
     bool hasDisplayTree() const { return m_displayTree; }
     RefPtr<TextTrackCueBox> getDisplayTree() final;
-    HTMLSpanElement& element() const { return m_cueHighlightBox; }
-    HTMLDivElement& backdrop() const { return m_cueBackdropBox; }
+    HTMLSpanElement& element() const LIFETIME_BOUND { return m_cueHighlightBox; }
+    HTMLDivElement& backdrop() const LIFETIME_BOUND { return m_cueBackdropBox; }
 
     void updateDisplayTree(const MediaTime&) final;
     void removeDisplayTree() final;
@@ -193,10 +193,10 @@ public:
     using DisplayPosition = std::pair<std::optional<double>, std::optional<double>>;
     const DisplayPosition& getCSSPosition() const LIFETIME_BOUND { return m_displayPosition; };
 
-    CSSValueID LEGACY_NODELETE getCSSAlignment() const;
-    int LEGACY_NODELETE getCSSSize() const;
-    CSSValueID LEGACY_NODELETE getCSSWritingDirection() const;
-    CSSValueID LEGACY_NODELETE getCSSWritingMode() const;
+    NODELETE CSSValueID getCSSAlignment() const;
+    NODELETE int getCSSSize() const;
+    NODELETE CSSValueID getCSSWritingDirection() const;
+    NODELETE CSSValueID getCSSWritingMode() const;
 
     void recalculateStyles() final { m_displayTreeShouldChange = true; }
     void setFontSize(int, bool important) override;
@@ -208,12 +208,12 @@ public:
 
     void didChange(bool = false) final;
 
-    double LEGACY_NODELETE calculateComputedTextPosition() const;
-    PositionAlignSetting LEGACY_NODELETE calculateComputedPositionAlignment() const;
-    double LEGACY_NODELETE calculateMaximumSize() const;
+    NODELETE double calculateComputedTextPosition() const;
+    NODELETE PositionAlignSetting calculateComputedPositionAlignment() const;
+    NODELETE double calculateMaximumSize() const;
 
 #if ENABLE(SPEECH_SYNTHESIS)
-    SpeechSynthesisUtterance* speechUtterance() const { return m_speechUtterance.get(); }
+    SpeechSynthesisUtterance* speechUtterance() const LIFETIME_BOUND { return m_speechUtterance.get(); }
 #endif
 
     const LineAndPositionSetting& left() const LIFETIME_BOUND { return m_left; }
@@ -240,7 +240,7 @@ private:
 
     void determineTextDirection();
     void calculateDisplayParameters();
-    void LEGACY_NODELETE calculateDisplayParametersWithRegion();
+    NODELETE void calculateDisplayParametersWithRegion();
     void obtainCSSBoxes();
 
     enum CueSetting {
@@ -252,7 +252,7 @@ private:
         Align,
         Region
     };
-    CueSetting LEGACY_NODELETE settingName(VTTScanner&);
+    NODELETE CueSetting settingName(VTTScanner&);
 
     void prepareToSpeak(SpeechSynthesis&, double, double, SpeakCueCompletionHandler&&) final;
     void beginSpeaking() final;
@@ -260,7 +260,7 @@ private:
     void cancelSpeaking() final;
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return *m_logger; }
+    const Logger& logger() const LIFETIME_BOUND final { return *m_logger; }
     uint64_t logIdentifier() const final;
     WTFLogChannel& logChannel() const final;
     ASCIILiteral logClassName() const final { return "VTTCue"_s; }
@@ -310,7 +310,7 @@ private:
     LineAndPositionSetting m_height { Auto };
 
 #if !RELEASE_LOG_DISABLED
-    mutable RefPtr<Logger> m_logger;
+    const RefPtr<Logger> m_logger;
     mutable uint64_t m_logIdentifier { 0 };
 #endif
 };

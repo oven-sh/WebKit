@@ -30,15 +30,16 @@
 
 #include "B3BasicBlockInlines.h"
 #include "B3ValueInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 SwitchValue::~SwitchValue() = default;
 
 BasicBlock* SwitchValue::fallThrough(const BasicBlock* owner)
 {
-    ASSERT(hasFallThrough());
+    ASSERT(hasFallThrough(owner));
     BasicBlock* fallThrough = owner->successor(owner->numSuccessors() - 1).block();
     ASSERT(fallThrough == owner->fallThrough().block());
     return fallThrough;
@@ -102,7 +103,7 @@ void SwitchValue::dumpSuccessors(const BasicBlock* block, PrintStream& out) cons
 
 void SwitchValue::dumpMeta(CommaPrinter& comma, PrintStream& out) const
 {
-    out.print(comma, "cases = [", listDump(m_values), "]");
+    out.print(comma, "cases = [", listDump(borrow(m_values)), "]");
 }
 
 SwitchValue::SwitchValue(Origin origin, Value* child)
@@ -110,6 +111,6 @@ SwitchValue::SwitchValue(Origin origin, Value* child)
 {
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

@@ -30,19 +30,19 @@
 #import "WebScriptObjectProtocol.h"
 #import "objc_instance.h"
 #import <JavaScriptCore/JSGlobalObjectInlines.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RetainPtr.h>
 
-namespace JSC {
-namespace Bindings {
+namespace JSC::Bindings {
 
 ObjcClass::ObjcClass(ClassStructPtr aClass)
     : _isa(aClass)
 {
 }
 
-static RetainPtr<CFMutableDictionaryRef>& LEGACY_NODELETE classesByIsA()
+NODELETE static RetainPtr<CFMutableDictionaryRef>& classesByIsA()
 {
     static NeverDestroyed<RetainPtr<CFMutableDictionaryRef>> classesByIsA;
     return classesByIsA;
@@ -83,7 +83,7 @@ ObjcClass* ObjcClass::classForIsA(ClassStructPtr isa)
     @result Fills 'buffer' with the ObjectiveC method name that corresponds to 'JSName'.
 */
 typedef Vector<char, 256> JSNameConversionBuffer;
-static inline void convertJSMethodNameToObjc(const ASCIICString& jsName, JSNameConversionBuffer& buffer)
+static inline void convertJSMethodNameToObjc(const UTF8CString& jsName, JSNameConversionBuffer& buffer)
 {
     auto characters = jsName.spanIncludingNullTerminator();
     buffer.reserveInitialCapacity(characters.size());
@@ -107,10 +107,10 @@ Method* ObjcClass::methodNamed(PropertyName propertyName, Instance*) const
     if (Method* method = m_methodCache.get(name.impl()))
         return method;
 
-    auto jsName = name.ascii();
+    auto jsName = makeUTF8CString(name);
     JSNameConversionBuffer buffer;
     convertJSMethodNameToObjc(jsName, buffer);
-    RetainPtr<NSString> methodName = adoptNS([[NSString alloc] initWithCString:buffer.span().data() encoding:NSASCIIStringEncoding]);
+    RetainPtr<NSString> methodName = adoptNS([[NSString alloc] initWithCString:borrow(buffer)->span().data() encoding:NSUTF8StringEncoding]);
 
     Method* methodPtr = 0;
     RetainPtr thisClass = _isa;
@@ -133,7 +133,7 @@ Method* ObjcClass::methodNamed(PropertyName propertyName, Instance*) const
             if ([thisClass.get() respondsToSelector:@selector(webScriptNameForSelector:)])
                 mappedName = [thisClass.get() webScriptNameForSelector:objcMethodSelector];
 
-            if ((mappedName && [mappedName isEqual:methodName.get()]) || equalSpans(objcMethodSelectorName, unsafeSpan(buffer.span().data()))) {
+            if ((mappedName && [mappedName isEqual:methodName.get()]) || equalSpans(objcMethodSelectorName, unsafeSpan(borrow(buffer)->span().data()))) {
                 auto method = makeUnique<ObjcMethod>(thisClass.get(), objcMethodSelector);
                 methodPtr = method.get();
                 m_methodCache.add(name.impl(), WTF::move(method));
@@ -158,8 +158,8 @@ Field* ObjcClass::fieldNamed(PropertyName propertyName, Instance* instance) cons
 
     RetainPtr thisClass = _isa;
 
-    auto jsName = name.ascii();
-    RetainPtr<NSString> fieldName = adoptNS([[NSString alloc] initWithCString:jsName.data() encoding:NSASCIIStringEncoding]);
+    auto jsName = makeUTF8CString(name);
+    RetainPtr fieldName = name.createNSString();
     RetainPtr<id> targetObject = (downcast<ObjcInstance>(instance))->getObject();
 #if PLATFORM(IOS_FAMILY)
     IGNORE_WARNINGS_BEGIN("undeclared-selector")
@@ -170,8 +170,7 @@ Field* ObjcClass::fieldNamed(PropertyName propertyName, Instance* instance) cons
 #endif
     if (attributes) {
         // Class overrides attributeKeys, use that array of key names.
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSString* keyName in attributes) {
+        for (NSString* keyName in attributes) {
             const char* UTF8KeyName = [keyName UTF8String]; // ObjC actually only supports ASCII names.
 
             // See if the class wants to exclude the selector from visibility in JavaScript.
@@ -214,7 +213,7 @@ Field* ObjcClass::fieldNamed(PropertyName propertyName, Instance* instance) cons
                 if ([thisClass.get() respondsToSelector:@selector(webScriptNameForKey:)])
                     mappedName = [thisClass.get() webScriptNameForKey:objcIvarName];
 
-                if ((mappedName && [mappedName isEqual:fieldName.get()]) || equalSpans(unsafeSpan(objcIvarName), jsName.span())) {
+                if ((mappedName && [mappedName isEqual:fieldName.get()]) || equalSpans(unsafeSpan(objcIvarName), byteCast<char>(jsName.span()))) {
                     auto newField = makeUnique<ObjcField>(objcIVar);
                     field = newField.get();
                     m_fieldCache.add(name.impl(), WTF::move(newField));
@@ -241,5 +240,4 @@ JSValue ObjcClass::fallbackObject(JSGlobalObject* lexicalGlobalObject, Instance*
     return ObjcFallbackObjectImp::create(lexicalGlobalObject, lexicalGlobalObject, objcInstance, propertyName.publicName());
 }
 
-}
 }

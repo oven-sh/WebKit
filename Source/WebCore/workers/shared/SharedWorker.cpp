@@ -33,6 +33,7 @@
 #include "EventNames.h"
 #include "EventTargetInterfaces.h"
 #include "ExceptionOr.h"
+#include "InspectorObjectIdentifier.h"
 #include "Logging.h"
 #include "MessageChannel.h"
 #include "MessagePort.h"
@@ -44,7 +45,6 @@
 #include "SharedWorkerProvider.h"
 #include "TrustedType.h"
 #include "WorkerOptions.h"
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -57,12 +57,12 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SharedWorker);
 
-#define SHARED_WORKER_RELEASE_LOG(fmt, ...) RELEASE_LOG(SharedWorker, "%p - [identifier=%" PUBLIC_LOG_STRING "] SharedWorker::" fmt, this, identifier().toString().utf8(), ##__VA_ARGS__)
-#define SHARED_WORKER_RELEASE_LOG_ERROR(fmt, ...) RELEASE_LOG_ERROR(SharedWorker, "%p - [identifier=%" PUBLIC_LOG_STRING "] SharedWorker::" fmt, this, identifier().toString().utf8(), ##__VA_ARGS__)
+#define SHARED_WORKER_RELEASE_LOG(fmt, ...) RELEASE_LOG(SharedWorker, "%p - [identifier=%" PUBLIC_LOG_STRING "] SharedWorker::" fmt, this, makeUTF8CString(identifier().toString()), ##__VA_ARGS__)
+#define SHARED_WORKER_RELEASE_LOG_ERROR(fmt, ...) RELEASE_LOG_ERROR(SharedWorker, "%p - [identifier=%" PUBLIC_LOG_STRING "] SharedWorker::" fmt, this, makeUTF8CString(identifier().toString()), ##__VA_ARGS__)
 
-static HashMap<SharedWorkerObjectIdentifier, WeakRef<SharedWorker, WeakPtrImplWithEventTargetData>>& LEGACY_NODELETE allSharedWorkers()
+NODELETE static HashMap<SharedWorkerObjectIdentifier, WeakRef<SharedWorker, WeakPtrImplWithEventTargetData>>& allSharedWorkers()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     static NeverDestroyed<HashMap<SharedWorkerObjectIdentifier, WeakRef<SharedWorker, WeakPtrImplWithEventTargetData>>> allSharedWorkers;
     return allSharedWorkers;
 }
@@ -72,7 +72,7 @@ SharedWorker* SharedWorker::fromIdentifier(SharedWorkerObjectIdentifier identifi
     return allSharedWorkers().get(identifier);
 }
 
-static inline SharedWorkerObjectConnection* sharedWorkerMainThreadConnection()
+static inline RefPtr<SharedWorkerObjectConnection> sharedWorkerMainThreadConnection()
 {
     return SharedWorkerProvider::singleton().sharedWorkerConnection();
 }
@@ -120,7 +120,7 @@ ExceptionOr<Ref<SharedWorker>> SharedWorker::create(Document& document, Variant<
         return sharedWorker;
     }
 
-    protect(sharedWorkerMainThreadConnection())->requestSharedWorker(key, sharedWorker->identifier(), WTF::move(transferredPort), options);
+    sharedWorkerMainThreadConnection()->requestSharedWorker(key, sharedWorker->identifier(), WTF::move(transferredPort), options);
     return sharedWorker;
 }
 
@@ -128,7 +128,7 @@ SharedWorker::SharedWorker(Document& document, const SharedWorkerKey& key, Ref<M
     : ActiveDOMObject(&document)
     , m_key(key)
     , m_port(WTF::move(port))
-    , m_identifierForInspector(makeString("SharedWorker:"_s, Inspector::IdentifiersFactory::createIdentifier()))
+    , m_identifierForInspector(makeString("SharedWorker:"_s, generateInspectorObjectIdentifierString()))
     , m_blobURLExtension({ m_key.url.protocolIsBlob() ? m_key.url : URL(), document.topOrigin().data() }) // Keep blob URL alive until the worker has finished loading.
 #if ENABLE(CONTENT_EXTENSIONS)
     , m_resourceMonitor(document.resourceMonitorIfExists())
@@ -175,13 +175,13 @@ void SharedWorker::stop()
 {
     SHARED_WORKER_RELEASE_LOG("stop:");
     m_isActive = false;
-    protect(sharedWorkerMainThreadConnection())->sharedWorkerObjectIsGoingAway(m_key, identifier());
+    sharedWorkerMainThreadConnection()->sharedWorkerObjectIsGoingAway(m_key, identifier());
 }
 
 void SharedWorker::suspend(ReasonForSuspension reason)
 {
     if (reason == ReasonForSuspension::BackForwardCache) {
-        protect(sharedWorkerMainThreadConnection())->suspendForBackForwardCache(m_key, identifier());
+        sharedWorkerMainThreadConnection()->suspendForBackForwardCache(m_key, identifier());
         m_isSuspendedForBackForwardCache = true;
     }
 }
@@ -189,7 +189,7 @@ void SharedWorker::suspend(ReasonForSuspension reason)
 void SharedWorker::resume()
 {
     if (m_isSuspendedForBackForwardCache) {
-        protect(sharedWorkerMainThreadConnection())->resumeForBackForwardCache(m_key, identifier());
+        sharedWorkerMainThreadConnection()->resumeForBackForwardCache(m_key, identifier());
         m_isSuspendedForBackForwardCache = false;
     }
 }
@@ -202,7 +202,7 @@ void SharedWorker::reportNetworkUsage(size_t bytesTransferredOverNetwork)
 
     if (delta) {
         if (m_resourceMonitor) {
-            RELEASE_LOG(ResourceMonitoring, "[identifier=%" PUBLIC_LOG_STRING "] SharedWorker::reportNetworkUsage to ResourceMonitor: %zu bytes", identifier().toString().utf8(), delta.value());
+            RELEASE_LOG(ResourceMonitoring, "[identifier=%" PUBLIC_LOG_STRING "] SharedWorker::reportNetworkUsage to ResourceMonitor: %zu bytes", makeUTF8CString(identifier().toString()), delta.value());
             m_resourceMonitor->addNetworkUsage(delta);
         }
     }

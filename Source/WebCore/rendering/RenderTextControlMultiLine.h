@@ -27,19 +27,22 @@
 
 namespace WebCore {
 
+namespace Paint {
+class FormControlHitTester;
+}
+
 class RenderTextControlMultiLine final : public RenderTextControl {
     WTF_MAKE_TZONE_ALLOCATED(RenderTextControlMultiLine);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTextControlMultiLine);
+    friend class Paint::FormControlHitTester;
 public:
-    RenderTextControlMultiLine(HTMLTextAreaElement&, Style::ComputedStyle&&);
+    RenderTextControlMultiLine(HTMLTextAreaElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTextControlMultiLine();
 
-    HTMLTextAreaElement& LEGACY_NODELETE textAreaElement() const;
+    NODELETE HTMLTextAreaElement& textAreaElement() const;
 
 private:
     void element() const = delete;
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
 
     float getAverageCharWidth() override;
     LayoutUnit preferredContentLogicalWidth(float charWidth) const override;

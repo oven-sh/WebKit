@@ -8,9 +8,11 @@
 
 #if ENABLE(AOT)
 
+#include "AOTAsyncAwaitConditions.h"
 #include "AOTCellFormat.h"
 #include "AOTConvention.h"
 #include "AOTFunctionTables.h"
+#include "AOTImageFormat.h"
 #include "AOTInstance.h"
 #include "AOTProgramTables.h"
 #include "AOTStubAssembler.h"
@@ -21,12 +23,11 @@
 #include "AOTStubsClosures.h"
 #include "AOTStubsExceptions.h"
 #include "CallFrame.h"
-#include "EntryFrame.h"
 #include "JSGlobalObject.h"
+#include "MicrotaskQueue.h"
 #include "StackAlignment.h"
 #include "StackManager.h"
 #include "VM.h"
-#include "VMEntryRecord.h"
 #include <limits>
 
 namespace JSC { namespace AOT {
@@ -101,37 +102,7 @@ static void emitSaveRegistersInAdapter(StubAssembler& jit, GPRReg instance)
 #endif
 }
 
-// vmEntryToJavaScript() and its kin store only to the head of the record in their frame. The frame pointer is still the caller's.
-static void emitFillFrameOfEntryFromNativeCode(StubAssembler& jit, GPRReg vm, AdapterCaller caller)
-{
-    const ptrdiff_t begin = EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, calleeSaveRegistersBuffer);
-    RELEASE_ASSERT(begin < 0 && !(begin % static_cast<ptrdiff_t>(stackAlignmentBytes())));
-    Jump isCalledByInterpreter;
-    if (caller == AdapterCaller::NativeCodeOrInterpreter)
-        isCalledByInterpreter = jit.branchPtr(CCallHelpers::NotEqual, Address(vm, VM::topEntryFrameOffset()), fp);
-    else if (jit.options().validates) {
-        Jump isCalledByNativeCode = jit.branchPtr(CCallHelpers::Equal, Address(vm, VM::topEntryFrameOffset()), fp);
-        jit.breakpoint();
-        isCalledByNativeCode.link(&jit);
-    }
-#if CPU(ARM64)
-    for (ptrdiff_t offset = begin; offset < 0; offset += 2 * sizeof(CPURegister))
-        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, fp, TrustedImm32(static_cast<int32_t>(offset)));
-#else
-    for (ptrdiff_t offset = begin; offset < 0; offset += sizeof(CPURegister))
-        jit.store64(TrustedImm32(0), Address(fp, static_cast<int32_t>(offset)));
-    if (caller == AdapterCaller::NativeCodeOrInterpreter) {
-        // An even number of arguments, this among them, leaves one word between the arguments and the record.
-        Jump argumentsFillFrame = jit.branchTest32(CCallHelpers::NonZero, incomingFrameSlot(CallFrameSlot::argumentCountIncludingThis), TrustedImm32(1));
-        jit.store64(TrustedImm32(JSValue::ValueUndefined), Address(fp, static_cast<int32_t>(EntryFrame::vmEntryRecordOffset() - sizeof(Register))));
-        argumentsFillFrame.link(&jit);
-    }
-#endif
-    if (isCalledByInterpreter.isSet())
-        isCalledByInterpreter.link(&jit);
-}
-
-void emitEnterAdapter(StubAssembler& jit, AdapterCaller caller, unsigned extraBytes)
+void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
 {
     const GPRReg instance = jit.reuseScratch(StubRegister::EntryT12);
     const GPRReg scratch = jit.reuseScratch(StubRegister::T9);
@@ -145,28 +116,22 @@ void emitEnterAdapter(StubAssembler& jit, AdapterCaller caller, unsigned extraBy
     Label hasInstance = jit.label();
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         hasSeveralInstances.link(&jit);
+        jit.load64(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()), instance);
+        jit.add64(TrustedImm32(1), instance);
+        jit.store64(instance, Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()));
         jit.load32(Address(callee, JSCell::structureIDOffset()), instance);
         jit.add64(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfStructureIDBase()), instance);
         jit.loadPtr(Address(instance, Structure::realmOffset()), instance);
         jit.loadPtr(Address(instance, JSGlobalObject::offsetOfAOTInstance()), instance);
+        jit.store8(TrustedImm32(1), Address(instance, AOT_INSTANCE_OFFSET(propertyCaches.hasRunSinceClear)));
         jit.jump().linkTo(hasInstance, &jit);
     });
 
-    emitFillFrameOfEntryFromNativeCode(jit, scratch, caller);
     jit.emitFunctionPrologue();
     static_assert(!(AdapterFrame::saveAreaSize % stackAlignmentBytes()));
     jit.subPtr(TrustedImm32(AdapterFrame::saveAreaSize + extraBytes), sp);
     emitSaveRegistersInAdapter(jit, instance);
-    // The word that only aligns the area.
-    if constexpr (-AdapterFrame::offsetOfNewTarget < static_cast<ptrdiff_t>(AdapterFrame::saveAreaSize))
-        jit.store64(TrustedImm32(0), Address(fp, AdapterFrame::offsetOfNewTarget - static_cast<ptrdiff_t>(sizeof(CPURegister))));
     jit.move(instance, instanceGPR);
-    if (jit.options().validates) {
-        jit.store64(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(scratch.didEnterCompiledCode)));
-        // A job and a step of an async generator come here without an entry scope of the engine, and the checks of operations ask the VM whether code ran.
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), cellCageBaseGPR);
-        jit.store8(TrustedImm32(1), Address(cellCageBaseGPR, OBJECT_OFFSETOF(VM, didEnterVM)));
-    }
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(cellCageBase)), cellCageBaseGPR);
 #if !CPU(X86_64)
     jit.emitMaterializeTagCheckRegisters();
@@ -176,9 +141,6 @@ void emitEnterAdapter(StubAssembler& jit, AdapterCaller caller, unsigned extraBy
 
 void emitRestoreAdapterCallerRegisters(StubAssembler& jit, GPRReg adapterFrame)
 {
-    // What a caller expects of a method waits in these words while the method is looked up. A getter or a trap that the lookup ran has left its own calls in them.
-    if (jit.options().validates)
-        jit.store64(TrustedImm32(-1), Address(instanceGPR, AOT_INSTANCE_OFFSET(scratch.expectedCall.site)));
 #if CPU(ARM64)
     jit.loadPtr(Address(adapterFrame, offsetOfInstanceRegisterInAdapter), instanceGPR);
     jit.loadPtr(Address(adapterFrame, offsetOfCellCageBaseRegisterInAdapter), cellCageBaseGPR);
@@ -227,7 +189,7 @@ static void emitLoadArgumentRegisters(StubAssembler& jit, Address arguments)
 #endif
 }
 
-[[nodiscard]] static EntryCall emitLoadArgumentsAndCallEntry(StubAssembler& jit, GPRReg word, Address arguments, StubFrameKind kind)
+[[nodiscard]] static EntryCall emitLoadArgumentsAndCallEntry(StubAssembler& jit, GPRReg word, Address arguments, StubFrameKind kind, std::optional<StubKey> entryWithLoadedArguments = std::nullopt)
 {
     EntryCall call(arguments, kind);
     call.passesMore.append(jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs)));
@@ -238,6 +200,8 @@ static void emitLoadArgumentRegisters(StubAssembler& jit, Address arguments)
     call.passesFewer.append(jit.branch32(CCallHelpers::Below, countGPR, numberOfParameters));
     emitLoadArgumentRegisters(jit, arguments);
 
+    if (entryWithLoadedArguments)
+        jit.bindEntry(*entryWithLoadedArguments);
     call.ready = jit.label();
     call.stackMayNotFit = jit.branchPtr(CCallHelpers::Below, sp, trapAwareSoftStackLimit());
     call.readyWithTestedStack = jit.label();
@@ -251,8 +215,11 @@ static void emitLocateOutOfLineArguments(StubAssembler& jit, GPRReg source, GPRR
 {
     constexpr ptrdiff_t offsetOfTaggedCount = offsetOfFirstArgument + static_cast<ptrdiff_t>(numberOfArgumentGPRs * sizeof(Register));
     static_assert(outOfLineArgumentCountTagShift == 48);
+    JumpList areInFrame;
+    jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), count);
+    areInFrame.append(jit.branch32(CCallHelpers::NotEqual, count, TrustedImm32(adapterArgumentCountWithOutOfLineArguments + 1)));
     jit.load16(Address(fp, offsetOfTaggedCount + 6), count);
-    Jump areInFrame = jit.branch32(CCallHelpers::NotEqual, count, TrustedImm32(outOfLineArgumentCountTag));
+    areInFrame.append(jit.branch32(CCallHelpers::NotEqual, count, TrustedImm32(outOfLineArgumentCountTag)));
     jit.load32(Address(fp, offsetOfTaggedCount), count);
     jit.add32(count, countGPR);
     jit.sub32(TrustedImm32(adapterArgumentCountWithOutOfLineArguments), countGPR);
@@ -284,7 +251,6 @@ static void emitCopyStackWords(StubAssembler& jit, const StackWordCopy& copy, Ju
     emitCopyFromLastWord(jit, Address(copy.source), Address(copy.destination), copy.index, copy.value);
 }
 
-// The caller does not read the callee frame again. The stack words slide down over the adapter frame, which is rebuilt above them with the arguments that go in registers.
 static void emitRelocateFrameAboveStackWords(StubAssembler& jit, const EntryCall& call, const StackWordCopy& copy)
 {
     constexpr int32_t numberOfRegisters = numberOfArgumentGPRs;
@@ -296,6 +262,9 @@ static void emitRelocateFrameAboveStackWords(StubAssembler& jit, const EntryCall
     const GPRReg numberOfStackWords = countGPR;
     RELEASE_ASSERT(!(frameSize % stackAlignmentBytes()));
 
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+    jit.loadPtr(Address(fp, CallFrame::returnPCOffset()), CCallHelpers::linkRegister);
+#endif
     jit.sub32(TrustedImm32(numberOfRegisters), numberOfStackWords);
     jit.getEffectiveAddress(BaseIndex(copy.source, numberOfStackWords, CCallHelpers::TimesEight, sizeof(Register)), copy.destination);
     jit.andPtr(TrustedImm32(~static_cast<int32_t>(stackAlignmentBytes() - 1)), copy.destination);
@@ -319,6 +288,9 @@ static void emitRelocateFrameAboveStackWords(StubAssembler& jit, const EntryCall
     jit.move(frameSizeInWords, copy.index);
     emitCopyFromLastWord(jit, Address(sp), Address(frame), copy.index, copy.value);
     jit.addPtr(TrustedImm32(bytesBelowFramePointer), frame, fp);
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+    jit.storePtr(CCallHelpers::linkRegister, Address(fp, CallFrame::returnPCOffset()));
+#endif
     jit.move(copy.destination, sp);
     if (argumentBase != fp)
         jit.addPtr(fp, argumentBase);
@@ -388,27 +360,19 @@ static void emitStackOverflowPath(StubAssembler& jit, const EntryCall& entryCall
 StubSignature signatureOfEnterClosure(StubKey) { return { }; }
 StubSignature signatureOfEnterSlimClosure(StubKey) { return { }; }
 StubSignature signatureOfEnterModuleBody(StubKey) { return { }; }
+StubSignature signatureOfEnterClosureWithLoadedArguments(StubKey) { return { }; }
 StubSignature signatureOfEnterClosureForConstruct(StubKey) { return { }; }
-
-// toCodeAddress() does it on x86-64.
-static void clearIsRenamedBit(StubAssembler& jit, GPRReg word)
-{
-    if (isARM64())
-        jit.and64(TrustedImm64(~(1ULL << ClosureWord::isRenamedBit)), word);
-}
 
 void generateEnterClosure(StubAssembler& jit)
 {
     const GPRReg word = jit.reuseScratch(StubRegister::T11);
     JumpList hasWord;
-    emitEnterAdapter(jit, AdapterCaller::NativeCodeOrInterpreter);
+    emitEnterAdapter(jit);
     jit.load64(Address(calleeGPR, offsetOfClosureEntry), word);
-    clearIsRenamedBit(jit, word);
     hasWord.append(jit.jump());
 
-    // The callee only says which realm is entered. The first argument is the number of the function, an int32.
     jit.bindEntry(enterModuleBody());
-    emitEnterAdapter(jit, AdapterCaller::NativeCodeOrInterpreter);
+    emitEnterAdapter(jit);
     jit.load32(Address(fp, offsetOfFirstArgument), word);
     jit.lshift64(TrustedImm32(3), word);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), word);
@@ -416,17 +380,300 @@ void generateEnterClosure(StubAssembler& jit)
     hasWord.append(jit.jump());
 
     jit.bindEntry(enterSlimClosure());
-    emitEnterAdapter(jit, AdapterCaller::NativeCodeOrInterpreter);
+    emitEnterAdapter(jit);
     loadSlimClosureWord(jit, calleeGPR, word);
 
     hasWord.link(&jit);
     emitLoadThisAndCount(jit);
-    EntryCall entryCall = emitLoadArgumentsAndCallEntry(jit, word, Address(fp, offsetOfFirstArgument), StubFrameKind::Adapter);
+    EntryCall entryCall = emitLoadArgumentsAndCallEntry(jit, word, Address(fp, offsetOfFirstArgument), StubFrameKind::Adapter, enterClosureWithLoadedArguments());
     emitAdapterEpilogue(jit);
 
     emitRareArgumentPaths(jit, entryCall);
     emitPollPath(jit, entryCall);
     emitStackOverflowPath(jit, entryCall);
+}
+
+StubSignature signatureOfStartModuleThatRunTimeNames(StubKey) { return { }; }
+
+void generateStartModuleThatRunTimeNames(StubAssembler& jit)
+{
+    const GPRReg start = jit.reuseScratch(StubRegister::A0);
+    const Address named(instanceGPR, AOT_INSTANCE_OFFSET(modules.moduleThatRunTimeStartsPlusOne));
+    jit.load32(named, start);
+    jit.store32(TrustedImm32(0), named);
+    Jump isNamed = jit.branchTest32(CCallHelpers::NonZero, start);
+    jit.breakpoint();
+    isNamed.link(&jit);
+    jit.sub32(TrustedImm32(1), start);
+    jit.jumpToStub(startModule());
+}
+
+StubSignature signatureOfStartModule(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A0) }); }
+
+void generateStartModule(StubAssembler& jit)
+{
+    using Operation = ModuleStartStepData::Operation;
+    static_assert(StoredModuleStatus::Unlinked < StoredModuleStatus::InRecord && StoredModuleStatus::Linked < StoredModuleStatus::InRecord);
+    static_assert(StoredModuleStatus::InRecord < StoredModuleStatus::Evaluated && StoredModuleStatus::Evaluated < StoredModuleStatus::Evaluating);
+    static_assert(sizeof(StoredModuleStatus) == 1 && sizeof(ModuleStartStepData) == 4 && !(ModuleStartFrame::size % stackAlignmentBytes()));
+    static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::T10, StubRegister::T11));
+    const GPRReg start = jit.clobberOperand(0);
+    const GPRReg operand = jit.allocateScratch(StubRegister::A1);
+    const GPRReg operation = jit.allocateScratch(StubRegister::A2);
+    const GPRReg table = jit.allocateScratch(StubRegister::A3);
+    const GPRReg nextStep = jit.allocateScratch(StubRegister::T10);
+    const GPRReg step = jit.allocateScratch(StubRegister::T11);
+    const GPRReg status = start;
+    const GPRReg target = operation;
+    const Address nextStepInFrame(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfNextStep));
+    const Address moduleToAbandon(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfModuleToAbandon));
+    const Address resumesLoad(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfModuleToAbandon + sizeof(uint32_t)));
+    const Address exceptionInFrame(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfException));
+    const Address nextRequestInFrame(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfNextRequest));
+    const Address endOfRequestsInFrame(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfEndOfRequests));
+    const TrustedImm32 inRecord(static_cast<int32_t>(StoredModuleStatus::InRecord));
+    const TrustedImm32 flagOfStep(static_cast<int32_t>(ModuleStartStepData::flagBit));
+    RELEASE_ASSERT(start == directArgumentGPR(0) && start == operationArgumentGPR(0) && operand == operationArgumentGPR(1));
+    RELEASE_ASSERT(noOverlap(start, operand, operation, table, nextStep, step, instanceGPR));
+
+    auto callStatusOperation = [&](Entry entry, JumpList& hasThrown) {
+        jit.storePtr(nextStep, nextStepInFrame);
+        jit.move(instanceGPR, operationArgumentGPR(0));
+        jit.callOperation(entry, jit.reuseScratch(StubRegister::Operation));
+        hasThrown.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2));
+        jit.loadPtr(nextStepInFrame, nextStep);
+    };
+
+    jit.zeroExtend32ToWord(start, start);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
+    jit.load8(BaseIndex(table, start, CCallHelpers::TimesOne), operand);
+    Jump hasBegunBeforeCall = jit.branch32(CCallHelpers::Above, operand, inRecord);
+
+    Label entry = jit.label();
+    jit.emitIndirectCallTarget();
+    jit.checkStackBeforeEntering();
+    jit.emitFunctionPrologue();
+    jit.subPtr(TrustedImm32(ModuleStartFrame::size), sp);
+    jit.store64(TrustedImm32(0), moduleToAbandon);
+    jit.store64(TrustedImm32(0), endOfRequestsInFrame);
+    jit.zeroExtend32ToWord(start, start);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), table);
+    loadProgramTable(jit, table, ProgramTableIndex::moduleStarts, step);
+    jit.load32(BaseIndex(step, start, CCallHelpers::TimesFour), step);
+    loadProgramTable(jit, table, ProgramTableIndex::moduleStartSteps, nextStep);
+    jit.getEffectiveAddress(BaseIndex(nextStep, step, CCallHelpers::TimesFour), nextStep);
+
+    Label takesNextStep = jit.label();
+    jit.load32(Address(nextStep), step);
+    jit.addPtr(TrustedImm32(sizeof(ModuleStartStepData)), nextStep);
+    jit.urshift32(step, TrustedImm32(ModuleStartStepData::operandShift), operand);
+    jit.and32(TrustedImm32(static_cast<int32_t>(ModuleStartStepData::operationMask)), step, operation);
+    auto branchIfStepIs = [&](Operation tested) {
+        return jit.branch32(CCallHelpers::Equal, operation, TrustedImm32(static_cast<int32_t>(tested)));
+    };
+    JumpList begins;
+    JumpList returns;
+    JumpList hasThrown;
+    Jump callsStart = branchIfStepIs(Operation::CallStart);
+    Jump callsBody = branchIfStepIs(Operation::CallBody);
+    Jump callsStartsOfRequests = branchIfStepIs(Operation::CallStartsOfRequests);
+    begins.append(branchIfStepIs(Operation::BeginOrReturn));
+    Jump finishesAndReturns = branchIfStepIs(Operation::FinishAndReturn);
+    Jump callsStartUnlessStopped = branchIfStepIs(Operation::CallStartUnlessStopped);
+    returns.append(branchIfStepIs(Operation::Return));
+    Jump abandonsOnThrow = branchIfStepIs(Operation::AbandonOnThrow);
+    begins.append(branchIfStepIs(Operation::Begin));
+    Jump mayStopLoading = branchIfStepIs(Operation::ReturnIfLoadingStops);
+    Jump finishes = branchIfStepIs(Operation::Finish);
+    Jump resumesLoadOnThrow = branchIfStepIs(Operation::ResumeLoadOnThrow);
+    jit.breakpoint();
+
+    callsStart.link(&jit);
+    Label startsModule = jit.label();
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
+    jit.load8(BaseIndex(table, operand, CCallHelpers::TimesOne), status);
+    jit.branch32(CCallHelpers::Above, status, inRecord).linkTo(takesNextStep, &jit);
+    jit.move(operand, start);
+    Label startsFoundModule = jit.label();
+    jit.loadLabelAddress(entry, target);
+    JumpList hasTarget;
+    hasTarget.append(jit.jump());
+
+    callsBody.link(&jit);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.functionStartGroups)), table);
+    jit.urshift32(operand, TrustedImm32(FunctionStarts::groupShift), step);
+    jit.load32(BaseIndex(table, step, CCallHelpers::TimesFour), target);
+    Jump isInNarrowGroup = jit.branch32(CCallHelpers::GreaterThanOrEqual, target, TrustedImm32(0));
+    jit.and32(TrustedImm32(static_cast<int32_t>(~FunctionStarts::wideGroup)), target);
+    jit.and32(TrustedImm32(FunctionStarts::functionsInGroup - 1), operand, step);
+    jit.add32(step, target);
+    jit.load32(BaseIndex(table, target, CCallHelpers::TimesFour), target);
+    Jump hasStart = jit.jump();
+    isInNarrowGroup.link(&jit);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.functionSteps)), table);
+    jit.load16(BaseIndex(table, operand, CCallHelpers::TimesTwo), step);
+    jit.add32(step, target);
+    hasStart.link(&jit);
+    jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), target);
+    jit.move(TrustedImm64(JSValue::ValueUndefined), directArgumentGPR(0));
+
+    hasTarget.link(&jit);
+    jit.storePtr(nextStep, nextStepInFrame);
+    jit.call(target, JSEntryPtrTag);
+    Label afterCall = jit.bindReturnLabel(StubFrameKind::ModuleStart);
+    jit.emitIndirectJumpTarget(); // The unwinder jumps here as to a handler.
+    jit.addPtr(TrustedImm32(-static_cast<int32_t>(ModuleStartFrame::size)), fp, sp);
+    jit.loadPtr(nextStepInFrame, nextStep);
+    Jump callHasThrown = jit.branchTestPtr(CCallHelpers::NonZero, nextStep, TrustedImm32(static_cast<int32_t>(ModuleStartFrame::hasThrownBit)));
+    jit.loadPtr(endOfRequestsInFrame, step);
+    jit.branchTestPtr(CCallHelpers::Zero, step).linkTo(takesNextStep, &jit);
+    jit.loadPtr(nextRequestInFrame, operand);
+    Jump isAmongRequests = jit.jump();
+
+    callsStartsOfRequests.link(&jit);
+    jit.load32(Address(nextStep), step);
+    jit.addPtr(TrustedImm32(sizeof(ModuleStartStepData)), nextStep);
+    jit.urshift32(TrustedImm32(ModuleStartStepData::operandShift), step);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), table);
+    loadProgramTable(jit, table, ProgramTableIndex::moduleRequests, operation);
+    static_assert(sizeof(ModuleRequestData) == 3);
+    for (GPRReg request : { operand, step }) {
+        jit.getEffectiveAddress(BaseIndex(request, request, CCallHelpers::TimesTwo), request);
+        jit.addPtr(operation, request);
+    }
+    isAmongRequests.link(&jit);
+    Label findsStatusOfRequests = jit.label();
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
+    Label takesNextRequest = jit.label();
+    Jump isPastLastRequest = jit.branchPtr(CCallHelpers::Equal, operand, step);
+    jit.load8(Address(operand, 2), operation);
+    jit.and32(TrustedImm32(ModuleRequestData::maxTarget >> 16), operation);
+    jit.lshift32(TrustedImm32(16), operation);
+    jit.load16(Address(operand), status);
+    jit.or32(status, operation);
+    jit.addPtr(TrustedImm32(sizeof(ModuleRequestData)), operand);
+    jit.load8(BaseIndex(table, operation, CCallHelpers::TimesOne), status);
+    jit.branch32(CCallHelpers::Above, status, inRecord).linkTo(takesNextRequest, &jit);
+    jit.move(operation, start);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), table);
+    loadProgramTable(jit, table, ProgramTableIndex::moduleStarts, operation);
+    jit.load32(BaseIndex(operation, start, CCallHelpers::TimesFour), operation);
+    jit.branchTest32(CCallHelpers::Zero, operation).linkTo(findsStatusOfRequests, &jit);
+    jit.storePtr(operand, nextRequestInFrame);
+    jit.storePtr(step, endOfRequestsInFrame);
+    jit.jump().linkTo(startsFoundModule, &jit);
+    isPastLastRequest.link(&jit);
+    jit.store64(TrustedImm32(0), endOfRequestsInFrame);
+    jit.jump().linkTo(takesNextStep, &jit);
+
+    callHasThrown.link(&jit);
+    jit.move(instanceGPR, operationArgumentGPR(0));
+    jit.callOperation(Entry::operationAOTCatchException, jit.reuseScratch(StubRegister::Operation));
+    jit.store64(GPRInfo::returnValueGPR, exceptionInFrame);
+    jit.move(GPRInfo::returnValueGPR, operationArgumentGPR(2));
+    jit.load32(moduleToAbandon, operationArgumentGPR(1));
+    jit.sub32(TrustedImm32(1), operationArgumentGPR(1));
+    Jump resumes = jit.branchTest32(CCallHelpers::NonZero, resumesLoad);
+    jit.move(instanceGPR, operationArgumentGPR(0));
+    jit.callOperation(Entry::operationAOTAbandonModuleEvaluation, jit.reuseScratch(StubRegister::Operation));
+    jit.load64(exceptionInFrame, operationArgumentGPR(1));
+    jit.move(instanceGPR, operationArgumentGPR(0));
+    jit.callOperation(Entry::operationAOTThrow, jit.reuseScratch(StubRegister::Operation));
+    jit.emitFunctionEpilogue();
+    jit.jumpToExceptionHandler();
+
+    resumes.link(&jit);
+    jit.loadPtr(nextStepInFrame, operationArgumentGPR(3));
+    jit.load32(Address(operationArgumentGPR(3), -static_cast<int32_t>(sizeof(ModuleStartStepData) + ModuleStartFrame::hasThrownBit)), operationArgumentGPR(3));
+    jit.store64(TrustedImm32(0), moduleToAbandon);
+    jit.move(instanceGPR, operationArgumentGPR(0));
+    jit.callOperation(Entry::operationAOTResumeLoadAfterThrow, jit.reuseScratch(StubRegister::Operation));
+    hasThrown.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2));
+    returns.append(jit.jump());
+
+    begins.link(&jit);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
+    jit.load8(BaseIndex(table, operand, CCallHelpers::TimesOne), status);
+    Jump hasBegun = jit.branch32(CCallHelpers::Above, status, inRecord);
+    JumpList asksRunTime;
+    asksRunTime.append(jit.branchTest32(CCallHelpers::NonZero, step, flagOfStep));
+    asksRunTime.append(jit.branch32(CCallHelpers::Equal, status, inRecord));
+    jit.load32(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.evaluatingMark)), status);
+    jit.store8(status, BaseIndex(table, operand, CCallHelpers::TimesOne));
+    jit.jump().linkTo(takesNextStep, &jit);
+
+    asksRunTime.link(&jit);
+    callStatusOperation(Entry::operationAOTBeginModuleEvaluation, hasThrown);
+    jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR).linkTo(takesNextStep, &jit);
+    jit.load32(Address(nextStep, -static_cast<int32_t>(sizeof(ModuleStartStepData))), operation);
+    jit.and32(TrustedImm32(static_cast<int32_t>(ModuleStartStepData::operationMask)), operation);
+    hasBegun.link(&jit);
+    branchIfStepIs(Operation::Begin).linkTo(takesNextStep, &jit);
+    returns.append(jit.jump());
+
+    auto finish = [&] {
+        JumpList hasFinished;
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
+        Jump storesOverAnyStatus = jit.branchTest32(CCallHelpers::Zero, step, flagOfStep);
+        jit.load8(BaseIndex(table, operand, CCallHelpers::TimesOne), status);
+        hasFinished.append(jit.branch32(CCallHelpers::Equal, status, inRecord));
+        storesOverAnyStatus.link(&jit);
+        jit.move(TrustedImm32(static_cast<int32_t>(StoredModuleStatus::Evaluated)), status);
+        jit.store8(status, BaseIndex(table, operand, CCallHelpers::TimesOne));
+        hasFinished.append(jit.jump());
+        return hasFinished;
+    };
+    finishes.link(&jit);
+    finish().linkTo(takesNextStep, &jit);
+    finishesAndReturns.link(&jit);
+    returns.append(finish());
+
+    abandonsOnThrow.link(&jit);
+    jit.add32(TrustedImm32(1), operand);
+    jit.store64(operand, moduleToAbandon);
+    jit.jump().linkTo(takesNextStep, &jit);
+
+    resumesLoadOnThrow.link(&jit);
+    jit.add32(TrustedImm32(1), operand);
+    jit.store32(operand, moduleToAbandon);
+    jit.store32(TrustedImm32(static_cast<int32_t>(ModuleStartFrame::resumesLoad)), resumesLoad);
+    jit.jump().linkTo(takesNextStep, &jit);
+
+    auto branchUnlessLoadingStops = [&](Label continuation) {
+        jit.branchTest32(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.runsImportedFilesAlone))).linkTo(continuation, &jit);
+        jit.loadPtr(Address(instanceGPR, offsetOfMicrotaskQueue), table);
+        jit.load64(Address(table, MicrotaskQueue::offsetOfStart()), status);
+        jit.branch64(CCallHelpers::Equal, status, Address(table, MicrotaskQueue::offsetOfEnd())).linkTo(continuation, &jit);
+    };
+    auto loadOperandOfStep = [&](int32_t stepsBack) {
+        jit.load32(Address(nextStep, -stepsBack * static_cast<int32_t>(sizeof(ModuleStartStepData))), operand);
+        jit.and32(TrustedImm32(static_cast<int32_t>(ModuleStartStepData::operationMask)), operand, operation);
+        jit.urshift32(TrustedImm32(ModuleStartStepData::operandShift), operand);
+    };
+    mayStopLoading.link(&jit);
+    branchUnlessLoadingStops(takesNextStep);
+    Jump asksAboutOperand = jit.jump();
+    callsStartUnlessStopped.link(&jit);
+    branchUnlessLoadingStops(startsModule);
+    loadOperandOfStep(2);
+    asksAboutOperand.link(&jit);
+    callStatusOperation(Entry::operationAOTStopLoadingBehindFile, hasThrown);
+    returns.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR));
+    loadOperandOfStep(1);
+    branchIfStepIs(Operation::CallStartUnlessStopped).linkTo(startsModule, &jit);
+    jit.jump().linkTo(takesNextStep, &jit);
+
+    returns.link(&jit);
+    jit.move(TrustedImm64(JSValue::ValueUndefined), jit.result());
+    jit.emitFunctionEpilogue();
+    jit.returnToCaller();
+
+    hasBegunBeforeCall.link(&jit);
+    jit.move(TrustedImm64(JSValue::ValueUndefined), jit.result());
+    jit.returnToCaller();
+
+    hasThrown.link(&jit);
+    emitThrowFromAdapter(jit, afterCall, handleException(false));
 }
 
 Address emitLocateRememberedConstructWord(StubAssembler& jit, GPRReg wordOfCall, GPRReg entry)
@@ -437,7 +684,6 @@ Address emitLocateRememberedConstructWord(StubAssembler& jit, GPRReg wordOfCall,
     return Address(entry, AOT_INSTANCE_OFFSET(constructWords.entries));
 }
 
-// A binary search of ProgramTables::constructEntrypoints, which is ascending by function and lists every function that comes here.
 static void emitFindConstructWord(StubAssembler& jit, GPRReg word, Jump isNeeded, Label continuation, Address newTarget, GPRReg candidate)
 {
     static_assert(sizeof(ConstructEntrypointData) == 8);
@@ -451,6 +697,14 @@ static void emitFindConstructWord(StubAssembler& jit, GPRReg word, Jump isNeeded
     JumpList isNotListed;
 
     isNeeded.link(&jit);
+    Address rememberedEntry = emitLocateRememberedConstructWord(jit, word, half);
+    jit.move(bitMask(ClosureWord::isNotCallableBit), candidate);
+    jit.or64(word, candidate);
+    Jump isNotRemembered = jit.branch64(CCallHelpers::NotEqual, rememberedEntry.withOffset(OBJECT_OFFSETOF(ConstructWordCache::Entry, wordOfCall)), candidate);
+    jit.load64(rememberedEntry.withOffset(OBJECT_OFFSETOF(ConstructWordCache::Entry, wordOfConstruct)), word);
+    jit.jump().linkTo(continuation, &jit);
+
+    isNotRemembered.link(&jit);
     extractBits(jit, word, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, function);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), tables);
     jit.load32(programTableCount(tables, ProgramTableIndex::constructEntrypoints), count);
@@ -474,9 +728,14 @@ static void emitFindConstructWord(StubAssembler& jit, GPRReg word, Jump isNeeded
     jit.load32(Address(first, OBJECT_OFFSETOF(ConstructEntrypointData, constructEntrypointAndFlag)), function);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), first);
     Jump allocatesThis = jit.branchTest32(CCallHelpers::NonZero, function, TrustedImm32(static_cast<int32_t>(ConstructEntrypointData::allocatesThis)));
-    jit.load64(BaseIndex(first, function, CCallHelpers::TimesEight), word);
-    jit.branchTest64(CCallHelpers::NonZero, word).linkTo(continuation, &jit);
-    isNotListed.append(jit.jump());
+    jit.load64(BaseIndex(first, function, CCallHelpers::TimesEight), candidate);
+    isNotListed.append(jit.branchTest64(CCallHelpers::Zero, candidate));
+    Address entryTakingThis = emitLocateRememberedConstructWord(jit, word, half);
+    jit.or64(bitMask(ClosureWord::isNotCallableBit), word);
+    jit.store64(word, entryTakingThis.withOffset(OBJECT_OFFSETOF(ConstructWordCache::Entry, wordOfCall)));
+    jit.store64(candidate, entryTakingThis.withOffset(OBJECT_OFFSETOF(ConstructWordCache::Entry, wordOfConstruct)));
+    jit.move(candidate, word);
+    jit.jump().linkTo(continuation, &jit);
 
     allocatesThis.link(&jit);
     Jump hasOtherNewTarget = jit.branch64(CCallHelpers::NotEqual, newTarget, calleeGPR);
@@ -490,27 +749,19 @@ static void emitFindConstructWord(StubAssembler& jit, GPRReg word, Jump isNeeded
     jit.jump().linkTo(continuation, &jit);
 
     hasOtherNewTarget.link(&jit);
+    const GPRReg wordOfConstruct = candidate;
+    jit.and32(TrustedImm32(static_cast<int32_t>(~ConstructEntrypointData::allocatesThis)), function);
+    Address place = emitLocateRememberedConstructWord(jit, word, half);
+    jit.load64(BaseIndex(first, function, CCallHelpers::TimesEight), wordOfConstruct);
+    Jump isNotCreated = jit.branchTest64(CCallHelpers::Zero, wordOfConstruct);
+    jit.store64(word, place.withOffset(OBJECT_OFFSETOF(ConstructWordCache::Entry, wordOfCall)));
+    jit.store64(wordOfConstruct, place.withOffset(OBJECT_OFFSETOF(ConstructWordCache::Entry, wordOfConstruct)));
+    isNotCreated.link(&jit);
     jit.and64(TrustedImm64(static_cast<int64_t>(~(1ULL << ClosureWord::takesNewTargetBit))), word);
     jit.jump().linkTo(continuation, &jit);
 
     isNotListed.link(&jit);
     jit.breakpoint();
-}
-
-[[nodiscard]] static Jump emitCreateThis(StubAssembler& jit, GPRReg word)
-{
-    Jump isClassConstructor = jit.branchTest64(CCallHelpers::NonZero, word, bitMask(ClosureWord::isNotCallableBit));
-    jit.move(instanceGPR, operationArgumentGPR(0));
-    jit.load64(CCallHelpers::addressFor(CallFrameSlot::callee), operationArgumentGPR(1));
-    jit.load64(Address(fp, AdapterFrame::offsetOfNewTarget), operationArgumentGPR(2));
-    jit.callOperation(Entry::operationAOTCreateThis, jit.reuseScratch(StubRegister::Operation));
-    Jump threw = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2);
-    jit.store64(GPRInfo::returnValueGPR, Address(fp, offsetOfConstructThis));
-    Jump hasThis = jit.jump();
-    isClassConstructor.link(&jit);
-    jit.store64(TrustedImm64(JSValue::ValueUndefined), Address(fp, offsetOfConstructThis));
-    hasThis.link(&jit);
-    return threw;
 }
 
 static void emitLoadConstructReceiver(StubAssembler& jit, GPRReg word, GPRReg base)
@@ -528,46 +779,63 @@ static void emitLoadConstructReceiver(StubAssembler& jit, GPRReg word, GPRReg ba
     doesNotTakeNewTarget.link(&jit);
 }
 
-static void emitSelectConstructResult(StubAssembler& jit, ptrdiff_t offsetOfThis)
+static void emitSelectConstructResult(StubAssembler& jit, ptrdiff_t offsetOfThis, StubFrameKind frameKind)
 {
     constexpr GPRReg result = GPRInfo::returnValueGPR;
+    const GPRReg shapeWord = operationArgumentGPR(1);
+    const Address thisInFrame(fp, static_cast<int32_t>(offsetOfThis));
+    RELEASE_ASSERT(noOverlap(result, shapeWord, instanceGPR));
     JumpList isNotObject;
+    JumpList done;
     isNotObject.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
     isNotObject.append(jit.branchIfNotObject(result));
-    Jump isObject = jit.jump();
+    done.append(jit.jump());
     isNotObject.link(&jit);
-    jit.load64(Address(fp, static_cast<int32_t>(offsetOfThis)), result);
-    isObject.link(&jit);
+    jit.load64(thisInFrame, result);
+    done.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
+    jit.load32(Address(result, offsetOfShapeWord), shapeWord);
+    jit.and32(TrustedImm32(static_cast<int32_t>(compiledObjectShapeBit | shapeWordIsUnmarked)), shapeWord);
+    done.append(jit.branch32(CCallHelpers::NotEqual, shapeWord, TrustedImm32(static_cast<int32_t>(compiledObjectShapeBit))));
+    jit.move(result, operationArgumentGPR(1));
+    jit.move(instanceGPR, operationArgumentGPR(0));
+    jit.callOperation(Entry::operationAOTTryFinishBirth, jit.reuseScratch(StubRegister::Operation));
+    jit.bindReturnLabel(frameKind);
+    jit.load64(thisInFrame, result);
+    done.link(&jit);
 }
 
 void generateEnterClosureForConstruct(StubAssembler& jit)
 {
     const GPRReg word = jit.reuseScratch(StubRegister::T11);
     const GPRReg base = jit.reuseScratch(constructArgumentBaseRegister);
-    emitEnterAdapter(jit, AdapterCaller::NativeCodeOrInterpreter, constructSlotsSize);
+    emitEnterAdapter(jit, constructSlotsSize);
     jit.load64(CCallHelpers::addressFor(CallFrameSlot::thisArgument), base);
     jit.store64(base, Address(fp, AdapterFrame::offsetOfNewTarget));
 
     Jump isNotFullClosure = jit.branchIfNotType(calleeGPR, CompiledClosureType);
     jit.load64(Address(calleeGPR, offsetOfClosureEntry), word);
-    clearIsRenamedBit(jit, word);
     Jump hasWord = jit.jump();
     isNotFullClosure.link(&jit);
     loadSlimClosureWord(jit, calleeGPR, word);
     hasWord.link(&jit);
 
-    // The word of a plain function that reads new.target has the address of its [[Call]] entry, which takes no new.target.
-    Jump isNotCallable = jit.branchTest64(CCallHelpers::NonZero, word, bitMask(ClosureWord::isNotCallableBit));
-    Jump needsConstructWord = jit.branchTest64(CCallHelpers::NonZero, word, bitMask(ClosureWord::takesNewTargetBit));
-    isNotCallable.link(&jit);
-    Label hasConstructWord = jit.label();
+    Jump isNotPlainFunction = jit.branchTest64(CCallHelpers::NonZero, word, TrustedImm64((1ULL << ClosureWord::isNotCallableBit) | (1ULL << ClosureWord::takesNewTargetBit)));
     jit.store64(word, Address(fp, offsetOfConstructEntryWord));
 
-    Jump createThisThrew = emitCreateThis(jit, word);
+    Label makesThis = jit.label();
+    jit.move(instanceGPR, operationArgumentGPR(0));
+    jit.load64(CCallHelpers::addressFor(CallFrameSlot::callee), operationArgumentGPR(1));
+    jit.load64(Address(fp, AdapterFrame::offsetOfNewTarget), operationArgumentGPR(2));
+    jit.callOperation(Entry::operationAOTCreateThis, jit.reuseScratch(StubRegister::Operation));
+    jit.bindReturnLabel(StubFrameKind::ConstructAdapterMakesThis);
+    Jump createThisThrew = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2);
+    jit.store64(GPRInfo::returnValueGPR, Address(fp, offsetOfConstructThis));
+
+    Label hasThis = jit.label();
     emitLoadConstructReceiver(jit, word, base);
 
     EntryCall entryCall = emitLoadArgumentsAndCallEntry(jit, word, Address(base), StubFrameKind::ConstructAdapter);
-    emitSelectConstructResult(jit, offsetOfConstructThis);
+    emitSelectConstructResult(jit, offsetOfConstructThis, StubFrameKind::ConstructAdapterMakesThis);
     emitAdapterEpilogue(jit);
 
     createThisThrew.link(&jit);
@@ -575,10 +843,20 @@ void generateEnterClosureForConstruct(StubAssembler& jit)
     emitRareArgumentPaths(jit, entryCall);
     emitPollPath(jit, entryCall);
     emitStackOverflowPath(jit, entryCall);
+
+    isNotPlainFunction.link(&jit);
+    Jump isNotCallable = jit.branchTest64(CCallHelpers::NonZero, word, bitMask(ClosureWord::isNotCallableBit));
+    Jump needsConstructWord = jit.branchTest64(CCallHelpers::NonZero, word, bitMask(ClosureWord::takesNewTargetBit));
+    isNotCallable.link(&jit);
+    Label hasConstructWord = jit.label();
+    jit.store64(word, Address(fp, offsetOfConstructEntryWord));
+    jit.branchTest64(CCallHelpers::Zero, word, bitMask(ClosureWord::isNotCallableBit)).linkTo(makesThis, &jit);
+    jit.store64(TrustedImm64(JSValue::ValueUndefined), Address(fp, offsetOfConstructThis));
+    jit.jump().linkTo(hasThis, &jit);
+
     emitFindConstructWord(jit, word, needsConstructWord, hasConstructWord, Address(fp, AdapterFrame::offsetOfNewTarget), jit.reuseScratch(StubRegister::T9));
 }
 
-// No bit of the mask is set in the kind of a function that may be called and constructed.
 static uint32_t nonPlainFunctionKindMask()
 {
     static_assert(!static_cast<unsigned>(CallableKind::Plain));
@@ -590,7 +868,8 @@ static uint32_t nonPlainFunctionKindMask()
     uint32_t mask = std::bit_cast<uint16_t>(others);
     for (uint32_t bits = 0; bits <= std::numeric_limits<uint16_t>::max(); ++bits) {
         auto kind = std::bit_cast<FunctionKindData>(static_cast<uint16_t>(bits));
-        RELEASE_ASSERT(!(bits & mask) == (FunctionTables::executableKind(kind) == FunctionTables::ExecutableKind::Constructible));
+        bool hasCallableKind = kind.callableKind <= static_cast<unsigned>(CallableKind::Method);
+        RELEASE_ASSERT(!(bits & mask) == (hasCallableKind && FunctionTables::executableKind(kind) == FunctionTables::ExecutableKind::Constructible));
     }
     return mask;
 }
@@ -625,7 +904,7 @@ void emitConstructWithPlainFunction(StubAssembler& jit, GPRReg word, JumpList& i
     jit.load64(newTarget, operationArgumentGPR(2));
     jit.move(instanceGPR, operationArgumentGPR(0));
     jit.callOperation(Entry::operationAOTCreateThis, jit.reuseScratch(StubRegister::Operation));
-    jit.bindReturnLabel(StubFrameKind::BelowSpilledArguments);
+    jit.bindReturnLabel(StubFrameKind::PlainFunctionConstructMakesThis);
     Jump createThisThrew = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2);
     jit.move(GPRInfo::returnValueGPR, thisGPR);
     Jump hasThis = jit.jump();
@@ -636,7 +915,6 @@ void emitConstructWithPlainFunction(StubAssembler& jit, GPRReg word, JumpList& i
     jit.load64(Address(fp, offsetOfCallee), calleeGPR);
     jit.load64(Address(fp, offsetOfWord), word);
     jit.load32(Address(fp, offsetOfCount), countGPR);
-    // new.target lies in front of the arguments and is counted with them.
     jit.addPtr(TrustedImm32(static_cast<int32_t>(offsetOfStackWordFromFrame(0))), fp, base);
     Jump takesNewTarget = jit.branchTest64(CCallHelpers::NonZero, word, bitMask(ClosureWord::takesNewTargetBit));
     jit.addPtr(TrustedImm32(sizeof(Register)), base);
@@ -644,7 +922,7 @@ void emitConstructWithPlainFunction(StubAssembler& jit, GPRReg word, JumpList& i
     takesNewTarget.link(&jit);
 
     EntryCall entryCall = emitLoadArgumentsAndCallEntry(jit, word, Address(base), StubFrameKind::PlainFunctionConstruct);
-    emitSelectConstructResult(jit, offsetOfThis);
+    emitSelectConstructResult(jit, offsetOfThis, StubFrameKind::PlainFunctionConstructMakesThis);
     jit.emitFunctionEpilogue();
     emitDropSpilledArgumentRegisters(jit);
     jit.returnToCaller();

@@ -8,11 +8,11 @@
 #if ENABLE(AOT)
 
 #include "AOTSchemaEnums.h"
-#include "AOTStringBuilderStorage.h"
 #include "AOTStringBuilderWords.h"
 #include "DateTimeWriter.h"
 #include <charconv>
 #include <cmath>
+#include <span>
 #include <wtf/MathExtras.h>
 #include <wtf/dtoa.h>
 
@@ -22,9 +22,8 @@ namespace JSC { namespace AOT {
 
 inline constexpr unsigned maxJSONIntegerLength = 20;
 inline constexpr unsigned maxJSONNumberLength = numberToShortestStringBufferSize;
-inline constexpr unsigned maxJSONDateLength = maxISODateTimeLength + 2;
 
-static_assert(maxJSONIntegerLength <= jsonIntegerBytes && maxJSONNumberLength <= jsonNumberBytes && maxJSONDateLength <= jsonDateBytes);
+static_assert(maxJSONIntegerLength <= jsonIntegerBytes && maxJSONNumberLength <= jsonNumberBytes);
 
 inline constexpr char jsonDigitPairs[] =
     "0001020304050607080910111213141516171819"
@@ -42,16 +41,16 @@ ALWAYS_INLINE Latin1Character* appendFourJSONDigits(Latin1Character* cursor, uin
 
 ALWAYS_INLINE Latin1Character* appendUpToFourJSONDigits(Latin1Character* cursor, uint32_t value)
 {
-    uint32_t high = value / 100;
-    uint32_t low = value % 100;
     if (value < 100) {
         if (value < 10) {
             *cursor = '0' + value;
             return cursor + 1;
         }
-        memcpy(cursor, jsonDigitPairs + 2 * low, 2);
+        memcpy(cursor, jsonDigitPairs + 2 * value, 2);
         return cursor + 2;
     }
+    uint32_t high = value / 100;
+    uint32_t low = value % 100;
     if (value < 1000) {
         *cursor = '0' + high;
         memcpy(cursor + 1, jsonDigitPairs + 2 * low, 2);
@@ -59,6 +58,8 @@ ALWAYS_INLINE Latin1Character* appendUpToFourJSONDigits(Latin1Character* cursor,
     }
     return appendFourJSONDigits(cursor, value);
 }
+
+Latin1Character* appendLongJSONInteger(Latin1Character* cursor, int64_t);
 
 ALWAYS_INLINE Latin1Character* appendJSONInteger(Latin1Character* cursor, int64_t integer)
 {
@@ -68,8 +69,7 @@ ALWAYS_INLINE Latin1Character* appendJSONInteger(Latin1Character* cursor, int64_
         uint32_t value = static_cast<uint32_t>(integer);
         return appendFourJSONDigits(appendUpToFourJSONDigits(cursor, value / 10000), value % 10000);
     }
-    char* to = std::bit_cast<char*>(cursor);
-    return std::bit_cast<Latin1Character*>(std::to_chars(to, to + maxJSONIntegerLength, integer).ptr);
+    return appendLongJSONInteger(cursor, integer);
 }
 
 ALWAYS_INLINE Latin1Character* appendJSONLiteral(Latin1Character* cursor, ASCIILiteral text)
@@ -80,8 +80,9 @@ ALWAYS_INLINE Latin1Character* appendJSONLiteral(Latin1Character* cursor, ASCIIL
 
 ALWAYS_INLINE Latin1Character* appendJSONBoolean(Latin1Character* cursor, bool value)
 {
-    memcpy(cursor, value ? "true" : "fals", 4);
-    cursor[4] = 'e';
+    static constexpr char texts[][8] = { "false", "true" };
+    static_assert(sizeof(texts[0]) <= maxJSONNumberLength);
+    memcpy(cursor, texts[value], sizeof(texts[0]));
     return cursor + 5 - value;
 }
 
@@ -101,24 +102,8 @@ ALWAYS_INLINE Latin1Character* appendJSONNumber(Latin1Character* cursor, double 
     return cursor + numberToShortestString(number, std::span<char, numberToShortestStringBufferSize> { std::bit_cast<char*>(cursor), numberToShortestStringBufferSize });
 }
 
-// Behind a long text comes the rest of what holds it, which is mostly short.
-constexpr size_t roomBehindJSONText(size_t length) { return length / 8; }
-
-constexpr size_t maxLengthOfEscapedJSONString(size_t length) { return 6 * length + 2; }
+constexpr size_t maxEscapedJSONStringLength(size_t length) { return 6 * length + 2; }
 Latin1Character* appendQuotedAndEscapedJSONString(Latin1Character* cursor, std::span<const Latin1Character>);
-
-// The cursor behind the quoted text, with maxStringBuilderReservation bytes of room. Null with an exception.
-Latin1Character* appendEscapedJSONString(JSGlobalObject*, StringBuilderStorage&, Latin1Character* cursor, std::span<const Latin1Character>);
-
-ALWAYS_INLINE Latin1Character* appendJSONTimeValue(Latin1Character* cursor, double timeValue)
-{
-    if (!std::isfinite(timeValue)) [[unlikely]]
-        return appendJSONLiteral(cursor, "null"_s);
-    *cursor++ = '"';
-    cursor = writeISODateTime(cursor, timeValue);
-    *cursor++ = '"';
-    return cursor;
-}
 
 } } // namespace JSC::AOT
 

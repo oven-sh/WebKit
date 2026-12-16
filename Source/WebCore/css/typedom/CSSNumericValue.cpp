@@ -83,8 +83,7 @@ template<typename T> static ExceptionOr<Ref<CSSNumericValue>> convertToException
 
 static ExceptionOr<Vector<Ref<CSSNumericValue>>> reifyMathExpressions(const CSSCalc::Children& nodes)
 {
-    Vector<Ref<CSSNumericValue>> values;
-    values.reserveInitialCapacity(nodes.size());
+    Vector<Ref<CSSNumericValue>> values(ReserveCapacityTag { }, nodes.size());
     for (auto& node : nodes) {
         CSS_NUMERIC_RETURN_IF_EXCEPTION(value, CSSNumericValue::reifyMathExpression(node));
         values.append(WTF::move(value));
@@ -307,8 +306,7 @@ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::mul(FixedVector<CSSNumberish>
 
 ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::div(FixedVector<CSSNumberish>&& values)
 {
-    Vector<Ref<CSSNumericValue>> invertedValues;
-    invertedValues.reserveInitialCapacity(values.size());
+    Vector<Ref<CSSNumericValue>> invertedValues(ReserveCapacityTag { }, values.size());
     for (auto&& value : WTF::move(values)) {
         CSS_NUMERIC_RETURN_IF_EXCEPTION(inverted, invert(rectifyNumberish(WTF::move(value))));
         invertedValues.append(WTF::move(inverted));
@@ -429,8 +427,7 @@ ExceptionOr<Ref<CSSUnitValue>> CSSNumericValue::to(CSSUnitType unit)
 ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
 {
     UNUSED_PARAM(units);
-    Vector<CSSUnitType> parsedUnits;
-    parsedUnits.reserveInitialCapacity(units.size());
+    Vector<CSSUnitType> parsedUnits(ReserveCapacityTag { }, units.size());
     for (auto& unit : units) {
         auto parsedUnit = CSSUnitValue::parseUnit(unit);
         if (parsedUnit == CSSUnitType::Unknown)
@@ -441,8 +438,7 @@ ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
     if (!sumValue)
         return Exception { ExceptionCode::TypeError, "Could not create a sum value"_s };
 
-    Vector<Ref<CSSNumericValue>> values;
-    values.reserveInitialCapacity(sumValue->size());
+    Vector<Ref<CSSNumericValue>> values(ReserveCapacityTag { }, sumValue->size());
     for (auto& addend : *sumValue) {
         auto cssUnitValue = createCSSUnitValueFromAddend(addend);
         if (!cssUnitValue)
@@ -480,6 +476,15 @@ ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
 // https://drafts.css-houdini.org/css-typed-om/#dom-cssnumericvalue-parse
 ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::parse(Document& document, String&& cssText)
 {
+    auto reifyNumericToken = [](const auto& token) -> ExceptionOr<Ref<CSSNumericValue>> {
+        if (token.type() == CSSParserTokenType::DimensionToken && !CSSNumericType::create(token.unitType()))
+            return Exception { ExceptionCode::SyntaxError, "Failed to parse CSS text"_s };
+        return convertToExceptionOrNumericValue(CSSUnitValue::create(token.numericValue(), token.unitType()));
+    };
+
+    if (auto token = lexNumericToken(StringView { cssText }.trim(isASCIIWhitespace<char16_t>)))
+        return reifyNumericToken(*token);
+
     CSSTokenizer tokenizer(cssText);
     auto range = tokenizer.tokenRange();
     range.consumeWhitespace();
@@ -497,12 +502,8 @@ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::parse(Document& document, Str
     switch (componentValueRange.peek().type()) {
     case CSSParserTokenType::DimensionToken:
     case CSSParserTokenType::NumberToken:
-    case CSSParserTokenType::PercentageToken: {
-        auto& token = componentValueRange.consumeIncludingWhitespace();
-        if (token.type() == CSSParserTokenType::DimensionToken && !CSSNumericType::create(token.unitType()))
-            return Exception { ExceptionCode::SyntaxError, "Failed to parse CSS text"_s };
-        return convertToExceptionOrNumericValue(CSSUnitValue::create(token.numericValue(), token.unitType()));
-    }
+    case CSSParserTokenType::PercentageToken:
+        return reifyNumericToken(componentValueRange.consumeIncludingWhitespace());
     case CSSParserTokenType::FunctionToken: {
         auto functionID = componentValueRange.peek().functionId();
         if (functionID == CSSValueID::Calc || functionID == CSSValueID::Min || functionID == CSSValueID::Max || functionID == CSSValueID::Clamp) {

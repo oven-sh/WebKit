@@ -36,11 +36,11 @@ class CachedXSLStyleSheet;
 class XSLImportRule : public RefCounted<XSLImportRule>, private CachedStyleSheetClient {
     WTF_MAKE_TZONE_ALLOCATED(XSLImportRule);
 public:
-    static Ref<XSLImportRule> LEGACY_NODELETE create(XSLStyleSheet& parentSheet, const String& href);
+    NODELETE static Ref<XSLImportRule> create(XSLStyleSheet& parentSheet, const String& href);
     virtual ~XSLImportRule();
     
     const String& href() const LIFETIME_BOUND { return m_strHref; }
-    XSLStyleSheet* styleSheet() const { return m_styleSheet.get(); }
+    XSLStyleSheet* styleSheet() const LIFETIME_BOUND { return m_styleSheet.get(); }
 
     XSLStyleSheet* parentStyleSheet() const { return m_parentStyleSheet.get(); }
     void setParentStyleSheet(XSLStyleSheet* styleSheet) { m_parentStyleSheet = styleSheet; }

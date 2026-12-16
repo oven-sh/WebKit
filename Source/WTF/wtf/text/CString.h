@@ -32,10 +32,10 @@
 #include <wtf/HashFunctions.h>
 #include <wtf/HashTraits.h>
 #include <wtf/Ref.h>
-#include <wtf/RefCounted.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/SwiftBridging.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/Latin1Character.h>
 #include <wtf/unicode/UTF8Conversion.h>
@@ -47,11 +47,13 @@
 
 namespace WTF {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(CStringBuffer);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(CStringBuffer);
 
 // CStringBuffer is the ref-counted storage class for the characters in a CStringBase.
 // The data is implicitly allocated 1 character longer than length(), as it is zero-terminated.
-class CStringBuffer final : public RefCounted<CStringBuffer> {
+// Its reference count is atomic and its characters are never modified once it is shared (CStringBase is
+// copy-on-write), so a buffer can be shared by CStringBases on different threads.
+class CStringBuffer final : public ThreadSafeRefCounted<CStringBuffer> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(CStringBuffer, CStringBuffer);
 public:
     size_t length() const { return m_length; }
@@ -76,6 +78,10 @@ private:
 
 // A null-terminated, nullable, copy-on-write char array. Useful for interacting with C-style APIs.
 
+// A CStringBase can be copied and sent to another thread as is: its buffer is thread-safe ref-counted,
+// so there is no isolatedCopy(). As with any value type, a single CStringBase object still cannot be
+// modified on one thread while it is being accessed on another.
+
 // Like const char*, CStringBase does not know its encoding. The caller must apply the right encoding when extracting characters.
 // It only exists as the base of CString (UTF8CString / Latin1CString / ASCIICString) below, which carries the
 // encoding in the type. Its constructors, assignments and destructor are protected, so a const CStringBase& is the only
@@ -92,11 +98,10 @@ public:
 
     bool isNull() const { return !m_buffer; }
     bool isEmpty() const { return isNull() || !m_buffer->length(); }
-    bool LEGACY_NODELETE isSafeToSendToAnotherThread() const;
 
     bool isHashTableDeletedValue() const { return m_buffer.isHashTableDeletedValue(); }
 
-    WTF_EXPORT_PRIVATE unsigned LEGACY_NODELETE hash() const;
+    NODELETE WTF_EXPORT_PRIVATE unsigned hash() const;
 
 protected:
     // Any encoding. CString below exposes it typed; the encoding-erased base offers no pointer.
@@ -134,7 +139,7 @@ private:
 
 // An ASCII literal is valid in every encoding. Two CStringBases cannot be compared: both would have been
 // sliced from typed strings, and comparing them would ignore their encodings.
-WTF_EXPORT_PRIVATE bool LEGACY_NODELETE operator==(const CStringBase&, ASCIILiteral);
+NODELETE WTF_EXPORT_PRIVATE bool operator==(const CStringBase&, ASCIILiteral);
 
 WTF_EXPORT_PRIVATE UTF8CString convertToASCIILowercase(std::span<const char8_t>);
 WTF_EXPORT_PRIVATE UTF8CString convertToASCIIUppercase(std::span<const char8_t>);
@@ -169,8 +174,8 @@ inline std::string CStringBase::toStdString() const
     return std::string { span.data(), span.size() };
 }
 
-// CStringBase is null terminated
-inline const char* safePrintfType(const CStringBase& cstring) { return cstring.spanIncludingNullTerminator().data(); }
+// CStringBase is null terminated. Passing null for %s is undefined behavior, so print "(null)" like glibc does.
+inline const char* safePrintfType(const CStringBase& cstring) { return cstring.isNull() ? "(null)" : cstring.spanIncludingNullTerminator().data(); }
 
 // A C string that remembers the encoding of its bytes. Binds to const CStringBase&, which erases the encoding.
 // The character type carries the encoding, following WTF convention: char8_t is UTF-8, Latin1Character is
@@ -241,7 +246,6 @@ public:
     std::span<CharacterType> mutableSpan() LIFETIME_BOUND { return byteCast<CharacterType>(CStringBase::mutableSpan()); }
     std::span<CharacterType> mutableSpanIncludingNullTerminator() LIFETIME_BOUND { return byteCast<CharacterType>(CStringBase::mutableSpanIncludingNullTerminator()); }
     using CStringBase::grow;
-    CString isolatedCopy() const { return CString { span() }; }
     // Swift does not see members inherited from CStringBase, which it cannot import now that its destructor is protected.
     std::string toStdString() const { return CStringBase::toStdString(); }
 
@@ -250,7 +254,7 @@ public:
     // is char and not the char8_t that would otherwise be correct for UTF-8.
     // Interactions with other strings should go through the span. Only offered for UTF-8: Latin-1 bytes are
     // meaningful to a const char* API only when they happen to be ASCII, and such a string should have come from
-    // String::ascii(), whose data() is already a const char*. Callers that really want the raw bytes can use
+    // makeLossyASCIICString(), whose data() is already a const char*. Callers that really want the raw bytes can use
     // byteCast<char>(span()) or bind a const CStringBase&.
     // FIXME: Should go away once callers that only need bytes have moved to span().
     const char* legacyCStringPointer() const LIFETIME_BOUND requires std::same_as<CharacterType, char8_t> { return CStringBase::data(); }
@@ -280,14 +284,14 @@ public:
 
 // Latin-1 is refused for the same reason legacyCStringPointer() withholds a pointer from it: a printf
 // destination reads the bytes back as UTF-8 or ASCII, so a non-ASCII Latin-1 byte would be garbled. Use
-// String::utf8(), or String::ascii() where losing a non-ASCII character to '?' is as acceptable as it is
+// makeUTF8CString(), or makeLossyASCIICString() where losing a non-ASCII character to '?' is as acceptable as it is
 // for the other unprintables. This is an exact match, so it wins over the CStringBase overload above, which
 // would require a derived-to-base conversion.
 const char* safePrintfType(const Latin1CString&) = delete;
 
 // Strings of different encodings cannot be compared. Convert explicitly.
 template<typename CharacterType>
-bool LEGACY_NODELETE operator==(const CString<CharacterType>& a, const CString<CharacterType>& b)
+NODELETE bool operator==(const CString<CharacterType>& a, const CString<CharacterType>& b)
 {
     if (a.isNull() != b.isNull())
         return false;
@@ -310,7 +314,7 @@ bool operator==(const CString<A>&, const CString<B>&) = delete;
 
 template<typename CharacterType> struct CStringHash {
     static unsigned hash(const CString<CharacterType>& string) { return string.hash(); }
-    static bool LEGACY_NODELETE equal(const CString<CharacterType>& a, const CString<CharacterType>& b)
+    NODELETE static bool equal(const CString<CharacterType>& a, const CString<CharacterType>& b)
     {
         if (a.isHashTableDeletedValue())
             return b.isHashTableDeletedValue();

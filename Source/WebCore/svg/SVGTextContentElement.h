@@ -82,7 +82,7 @@ public:
     int getCharNumAtPosition(DOMPointInit&&);
     ExceptionOr<void> selectSubString(unsigned charnum, unsigned nchars);
 
-    static const SVGTextContentElement* LEGACY_NODELETE elementFromRenderer(const RenderObject*);
+    NODELETE static const SVGTextContentElement* elementFromRenderer(const RenderObject*);
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGTextContentElement, SVGGraphicsElement>;
 
@@ -91,7 +91,7 @@ public:
     SVGLengthAdjustType lengthAdjust() const { return m_lengthAdjust->currentValue<SVGLengthAdjustType>(); }
 
     SVGAnimatedLength& textLengthAnimated();
-    SVGAnimatedEnumeration& lengthAdjustAnimated() { return m_lengthAdjust; }
+    SVGAnimatedEnumeration& lengthAdjustAnimated() LIFETIME_BOUND { return m_lengthAdjust; }
 
 protected:
     SVGTextContentElement(const QualifiedName&, Document&, const SVGPropertyRegistry&);

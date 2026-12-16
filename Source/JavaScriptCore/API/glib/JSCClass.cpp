@@ -65,7 +65,7 @@ typedef struct _JSCClassPrivate {
     JSClassRef jsClass;
     JSCClassVTable* vtable;
     GDestroyNotify destroyFunction;
-    JSCClass* parentClass;
+    GRefPtr<JSCClass> parentClass;
     JSC::Weak<JSC::JSObject> prototype;
 } JSCClassPrivate;
 
@@ -151,12 +151,12 @@ static JSValueRef getProperty(JSContextRef callerContext, JSObjectRef object, JS
     VTableExceptionHandler exceptionHandler(context.get(), exception);
 
     RefPtr jsClass = wrappedObjectClass(jsObject);
-    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass) {
+    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass.get()) {
         if (!jscClass->priv->vtable)
             continue;
 
         if (auto* getPropertyFunction = jscClass->priv->vtable->get_property) {
-            if (GRefPtr<JSCValue> value = adoptGRef(getPropertyFunction(jscClass, context.get(), instance, propertyName->string().utf8().legacyCStringPointer())))
+            if (GRefPtr<JSCValue> value = adoptGRef(getPropertyFunction(jscClass, context.get(), instance, makeUTF8CString(propertyName->string()).legacyCStringPointer())))
                 return jscValueGetJSValue(value.get());
         }
     }
@@ -179,14 +179,14 @@ static bool setProperty(JSContextRef callerContext, JSObjectRef object, JSString
 
     GRefPtr<JSCValue> propertyValue;
     RefPtr jsClass = wrappedObjectClass(jsObject);
-    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass) {
+    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass.get()) {
         if (!jscClass->priv->vtable)
             continue;
 
         if (auto* setPropertyFunction = jscClass->priv->vtable->set_property) {
             if (!propertyValue)
                 propertyValue = jscContextGetOrCreateValue(context.get(), value);
-            if (setPropertyFunction(jscClass, context.get(), instance, propertyName->string().utf8().legacyCStringPointer(), propertyValue.get()))
+            if (setPropertyFunction(jscClass, context.get(), instance, makeUTF8CString(propertyName->string()).legacyCStringPointer(), propertyValue.get()))
                 return true;
         }
     }
@@ -206,12 +206,12 @@ static bool hasProperty(JSContextRef callerContext, JSObjectRef object, JSString
         return false;
 
     RefPtr jsClass = wrappedObjectClass(jsObject);
-    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass) {
+    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass.get()) {
         if (!jscClass->priv->vtable)
             continue;
 
         if (auto* hasPropertyFunction = jscClass->priv->vtable->has_property) {
-            if (hasPropertyFunction(jscClass, context.get(), instance, propertyName->string().utf8().legacyCStringPointer()))
+            if (hasPropertyFunction(jscClass, context.get(), instance, makeUTF8CString(propertyName->string()).legacyCStringPointer()))
                 return true;
         }
     }
@@ -234,12 +234,12 @@ static bool deleteProperty(JSContextRef callerContext, JSObjectRef object, JSStr
     VTableExceptionHandler exceptionHandler(context.get(), exception);
 
     RefPtr jsClass = wrappedObjectClass(jsObject);
-    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass) {
+    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass.get()) {
         if (!jscClass->priv->vtable)
             continue;
 
         if (auto* deletePropertyFunction = jscClass->priv->vtable->delete_property) {
-            if (deletePropertyFunction(jscClass, context.get(), instance, propertyName->string().utf8().legacyCStringPointer()))
+            if (deletePropertyFunction(jscClass, context.get(), instance, makeUTF8CString(propertyName->string()).legacyCStringPointer()))
                 return true;
         }
     }
@@ -259,7 +259,7 @@ static void getPropertyNames(JSContextRef callerContext, JSObjectRef object, JSP
         return;
 
     RefPtr jsClass = wrappedObjectClass(jsObject);
-    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass) {
+    for (auto* jscClass = jscContextGetRegisteredClass(context.get(), jsClass.get()); jscClass; jscClass = jscClass->priv->parentClass.get()) {
         if (!jscClass->priv->vtable)
             continue;
 
@@ -284,7 +284,7 @@ static void jscClassGetProperty(GObject* object, guint propID, GValue* value, GP
         gValueSetString(value, jscClass->priv->name);
         break;
     case PROP_PARENT:
-        g_value_set_object(value, jscClass->priv->parentClass);
+        g_value_set_object(value, jscClass->priv->parentClass.get());
         break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, propID, paramSpec);
@@ -463,7 +463,7 @@ GRefPtr<JSCClass> jscClassCreate(JSCContext* context, const char* name, JSCClass
     definition.className = priv->name.legacyCStringPointer();
 
 #define SET_IMPL_IF_NEEDED(definitionFunc, vtableFunc) \
-    for (auto* klass = jscClass.get(); klass; klass = klass->priv->parentClass) { \
+    for (auto* klass = jscClass.get(); klass; klass = klass->priv->parentClass.get()) { \
         if (klass->priv->vtable && klass->priv->vtable->vtableFunc) { \
             definition.definitionFunc = definitionFunc; \
             break; \
@@ -480,7 +480,7 @@ GRefPtr<JSCClass> jscClassCreate(JSCContext* context, const char* name, JSCClass
 
     priv->jsClass = JSClassCreate(&definition);
 
-    auto prototypeName = makeString(priv->name.span(), "Prototype"_s).utf8();
+    auto prototypeName = makeUTF8CString(makeString(priv->name.span(), "Prototype"_s));
     JSClassDefinition prototypeDefinition = kJSClassDefinitionEmpty;
     prototypeDefinition.className = prototypeName.legacyCStringPointer();
     RefPtr prototypeClass = JSClassCreate(&prototypeDefinition);
@@ -512,6 +512,7 @@ JSGlobalContextRef jscClassCreateContextWithJSWrapper(JSCClass* jscClass, JSCCon
 void jscClassInvalidate(JSCClass* jscClass)
 {
     jscClass->priv->context = nullptr;
+    jscClass->priv->prototype.clear();
 }
 
 /**
@@ -541,7 +542,7 @@ JSCClass* jsc_class_get_parent(JSCClass* jscClass)
 {
     g_return_val_if_fail(JSC_IS_CLASS(jscClass), nullptr);
 
-    return jscClass->priv->parentClass;
+    return jscClass->priv->parentClass.get();
 }
 
 static GRefPtr<JSCValue> jscClassCreateConstructor(JSCClass* jscClass, const char* name, GCallback callback, gpointer userData, GDestroyNotify destroyNotify, GType returnType, std::optional<Vector<GType>>&& parameters)

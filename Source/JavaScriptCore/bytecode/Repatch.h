@@ -76,12 +76,13 @@ enum class InByKind {
 CacheableIdentifier nonStringPrimitiveKeyForSubscript(VM&, JSValue subscript);
 
 void repatchArrayGetByVal(JSGlobalObject*, CodeBlock*, JSValue base, JSValue index, PropertyInlineCache&, GetByKind);
-void repatchGetBy(JSGlobalObject*, CodeBlock*, JSValue, CacheableIdentifier, const PropertySlot&, PropertyInlineCache&, GetByKind, bool isNonStringPrimitiveKey);
+void repatchGetBy(JSGlobalObject*, CodeBlock*, JSValue, CacheableIdentifier, const PropertySlot&, PropertyInlineCache&, GetByKind, bool isNonStringPrimitiveKey, bool lookupEnteredVM = false);
 void repatchArrayPutByVal(JSGlobalObject*, CodeBlock*, JSValue base, JSValue index, PropertyInlineCache&, PutByKind);
 void repatchPutBy(JSGlobalObject*, CodeBlock*, JSValue, Structure*, CacheableIdentifier, const PutPropertySlot&, PropertyInlineCache&, PutByKind, bool isNonStringPrimitiveKey);
 void repatchDeleteBy(JSGlobalObject*, CodeBlock*, DeletePropertySlot&, JSValue, Structure*, CacheableIdentifier, PropertyInlineCache&, DelByKind, ECMAMode);
+void repatchArrayDeleteByVal(JSGlobalObject*, CodeBlock*, JSValue base, JSValue index, PropertyInlineCache&, DelByKind, ECMAMode);
 void repatchArrayInByVal(JSGlobalObject*, CodeBlock*, JSValue base, JSValue index, PropertyInlineCache&, InByKind);
-void repatchInBy(JSGlobalObject*, CodeBlock*, JSObject*, CacheableIdentifier, bool wasFound, const PropertySlot&, PropertyInlineCache&, InByKind);
+void repatchInBy(JSGlobalObject*, CodeBlock*, JSObject*, CacheableIdentifier, bool wasFound, const PropertySlot&, PropertyInlineCache&, InByKind, bool lookupEnteredVM = false);
 void repatchHasPrivateBrand(JSGlobalObject*, CodeBlock*, JSObject*, CacheableIdentifier, bool wasFound,  PropertyInlineCache&);
 void repatchCheckPrivateBrand(JSGlobalObject*, CodeBlock*, JSObject*, CacheableIdentifier, PropertyInlineCache&);
 void repatchSetPrivateBrand(JSGlobalObject*, CodeBlock*, JSObject*, Structure*, CacheableIdentifier, PropertyInlineCache&);

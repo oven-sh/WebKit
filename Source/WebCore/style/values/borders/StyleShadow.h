@@ -30,8 +30,7 @@
 #include <WebCore/WritingMode.h>
 #include <wtf/FixedVector.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class ShadowStyle : bool { Normal, Inset };
 
@@ -44,13 +43,18 @@ template<typename T> concept Shadow = requires(const T& shadow, const Style::Zoo
 template<typename ShadowType> using ShadowList = CommaSeparatedFixedVector<ShadowType>;
 template<typename ShadowType> struct Shadows : ListOrNone<ShadowList<ShadowType>> { using ListOrNone<ShadowList<ShadowType>>::ListOrNone; };
 
-LayoutUnit paintingExtent(Shadow auto const& shadow, const Style::ZoomFactor& zoomFactor)
+inline float paintingExtent(float blurRadius)
 {
     // Blurring uses a Gaussian function whose std. deviation is m_radius/2, and which in theory
     // extends to infinity. In 8-bit contexts, however, rounding causes the effect to become
     // undetectable at around 1.4x the radius.
     constexpr const float radiusExtentMultiplier = 1.4;
-    return LayoutUnit { ceilf(shadow.blur.resolveZoom(zoomFactor) * radiusExtentMultiplier) };
+    return ceilf(blurRadius * radiusExtentMultiplier);
+}
+
+LayoutUnit paintingExtent(Shadow auto const& shadow, const Style::ZoomFactor& zoomFactor)
+{
+    return LayoutUnit { paintingExtent(shadow.blur.resolveZoom(zoomFactor)) };
 }
 
 LayoutUnit paintingExtentAndSpread(Shadow auto const& shadow, const Style::ZoomFactor& zoomFactor)
@@ -167,5 +171,4 @@ template<Shadow ShadowType> void adjustRectForShadow(FloatRect& rect, const Shad
     rect.setHeight(rect.height() - shadowExtent.top() + shadowExtent.bottom());
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -12,11 +12,13 @@
 #include "AOTInstance.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubsCollections.h"
+#include "AOTTrailingZeros.h"
 #include "AOTVector.h"
 #include "JSMap.h"
 #include "JSSet.h"
 #include "JSString.h"
 #include <wtf/MathExtras.h>
+#include <wtf/text/RapidHash.h>
 #include <wtf/text/StringImpl.h>
 
 namespace JSC { namespace AOT {
@@ -25,39 +27,40 @@ static_assert(CompactTable::maxCapacityWithTags == sizeof(uint64_t));
 static_assert(CompactTable::hashBits + StringImpl::s_flagCount == 32);
 static_assert(CompactTable::probeStartFor(CompactTable::hashBits, CompactTable::hashMask) == CompactTable::hashMask && CompactTable::probeStartFor(CompactTable::hashBits + 2, 1) == 4);
 
+static constexpr uint8_t hugeTableSignBit = 0x80;
+static_assert(!CompactTable::markedIndexBits(0) && CompactTable::markedIndexBits(CompactTable::hashBits) == CompactTable::hashBits);
+static_assert(CompactTable::markedIndexBits(CompactTable::hashBits + 1) & hugeTableSignBit);
+static_assert((CompactTable::markedIndexBits(CompactTable::hashBits + 1) & CompactTable::numberOfIndexBits) == CompactTable::hashBits + 1);
+
 struct IndexSlotFormat {
-    CCallHelpers::Scale scale;
-    unsigned tagShift;
-    unsigned entryBits;
-    uint32_t tagMask;
-    uint32_t freeSlot;
+    unsigned entryBytes;
+    CCallHelpers::Scale bytesOfSlot;
 };
 
 template<CompactTable::SlotKind kind>
 static constexpr IndexSlotFormat indexSlotFormatOf()
 {
-    using Format = CompactTable::SlotFormat<kind>;
-    using Slot = typename Format::Slot;
-    return {
-        sizeof(Slot) == sizeof(uint16_t) ? CCallHelpers::TimesTwo : CCallHelpers::TimesFour,
-        Format::tagShift,
-        Format::entryBits,
-        static_cast<Slot>(~0u << Format::entryBits),
-        Format::freeSlot,
-    };
+    constexpr unsigned entryBytes = CompactTable::SlotFormat<kind>::entryBytes;
+    static_assert(entryBytes == 1 || entryBytes == 3);
+    return { entryBytes, entryBytes == 1 ? CCallHelpers::TimesTwo : CCallHelpers::TimesFour };
 }
 
 static constexpr IndexSlotFormat shortSlotFormat = indexSlotFormatOf<CompactTable::SlotKind::Short>();
 static constexpr IndexSlotFormat longSlotFormat = indexSlotFormatOf<CompactTable::SlotKind::Long>();
-static constexpr IndexSlotFormat hugeSlotFormat = indexSlotFormatOf<CompactTable::SlotKind::Huge>();
+static_assert(4 * static_cast<uint64_t>(CompactTable::maxCapacityWithLongSlots) <= 3 * (static_cast<uint64_t>(1) << CompactTable::hashBits));
+
+enum class KeyWidth : uint8_t { Either, Narrow, Wide };
 
 struct CompactTableSearch {
-    bool isInImage;
     bool comparesStrings;
-    // Nothing but strings is looked for, so the table has seen nothing but strings unless the program got around its types: its keys are narrow.
-    bool keysAreNarrow;
+    KeyWidth keyWidth;
     bool findsInsertionPoint;
     JumpList needsCharacters;
+    bool isInImage { false };
+    bool asksForPresenceAlone { false };
+    std::optional<GPRReg> lengthOfCharactersSought { };
+    JumpList comparesCharactersInImage { };
+    bool keyIsSubstring { false };
 };
 
 ptrdiff_t offsetOfHashTableStorage()
@@ -69,18 +72,10 @@ ptrdiff_t offsetOfHashTableStorage()
 HashTableRegisters HashTableRegisters::take(StubAssembler& jit)
 {
     constexpr HashTableRegisterPlan plan = hashTableRegisterPlan;
+    GPRReg owner = jit.operand(0);
     GPRReg key = jit.operand(1);
-    GPRReg owner;
-    GPRReg hash;
-    if constexpr (plan.copyOfOwner.has_value()) {
-        hash = jit.clobberOperand(0);
-        RELEASE_ASSERT(hash == gprOf(plan.hash));
-        owner = jit.allocateScratch(*plan.copyOfOwner);
-        jit.move(hash, owner);
-    } else {
-        owner = jit.operand(0);
-        hash = jit.allocateScratch(plan.hash);
-    }
+    RELEASE_ASSERT(owner == ownerOfHashTableGPR);
+    GPRReg hash = jit.allocateScratch(plan.hash);
     GPRReg table = jit.allocateScratch(plan.table);
     GPRReg cursor = jit.allocateScratch(plan.cursor);
     GPRReg keys = jit.allocateScratch(plan.keys);
@@ -108,16 +103,54 @@ void emitHashOfBits(StubAssembler& jit, GPRReg key, GPRReg hash, GPRReg scratch,
 #endif
 }
 
-void emitLoadValuesOfCompactTable(StubAssembler& jit, const HashTableRegisters& registers, GPRReg values, JumpList* keysAreNarrow)
+void emitHashOfKeyBits(StubAssembler& jit, GPRReg key, GPRReg hash, GPRReg scratch)
+{
+    ASSERT(noOverlap(key, hash, scratch));
+    jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.keyMultiplierOfTables)), hash);
+#if CPU(ARM64)
+    jit.mul64(key, hash, scratch);
+    jit.uMulHigh64(key, hash, hash);
+#else
+    ASSERT(hash == X86Registers::eax && scratch == X86Registers::edx);
+    jit.m_assembler.mulq_r(key);
+#endif
+    jit.xor64(scratch, hash);
+}
+
+void emitLoadTagOfSlot(StubAssembler& jit, GPRReg hash)
+{
+    static_assert(CompactTable::tagOfSlot(CompactTable::hashMask) == CompactTable::takenSlot + 2 * (CompactTable::hashMask >> CompactTable::tagShiftOfSlots));
+    jit.urshift32(TrustedImm32(CompactTable::tagShiftOfSlots), hash);
+    jit.getEffectiveAddress(BaseIndex(hash, hash, CCallHelpers::TimesOne, CompactTable::takenSlot), hash);
+}
+
+void emitMarkThatKeyLeftHomeSlot(StubAssembler& jit, BaseIndex tagAtHome)
+{
+#if CPU(X86_64)
+    jit.or8(TrustedImm32(CompactTable::keyLeftHomeSlot), tagAtHome);
+#else
+    const OwnedScratchRegister ownedScratch(jit);
+    const GPRReg tag = ownedScratch;
+    jit.load8(tagAtHome, tag);
+    jit.or32(TrustedImm32(CompactTable::keyLeftHomeSlot), tag);
+    jit.store8(tag, tagAtHome);
+#endif
+}
+
+void emitLoadValuesOfCompactTable(StubAssembler& jit, const HashTableRegisters& registers, GPRReg values, JumpList* keysAreNarrow, JumpList* keysAreWide, bool everyoneKnowsTheWidth)
 {
     const GPRReg capacity = registers.cursor;
     const GPRReg keys = registers.keys;
     const Address capacityOfTable(registers.table, CompactTable::offsetOfCapacity());
-    Jump isWide = jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreWide));
+    JumpList isWide = keysAreWide ? std::exchange(*keysAreWide, { }) : JumpList();
+    if (!everyoneKnowsTheWidth)
+        isWide.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreWide)));
     if (keysAreNarrow)
         keysAreNarrow->link(&jit);
     jit.load32(capacityOfTable, capacity);
     jit.getEffectiveAddress(BaseIndex(keys, capacity, CCallHelpers::TimesFour), values);
+    if (isWide.empty())
+        return;
     Label isLoaded = jit.label();
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         isWide.link(&jit);
@@ -146,7 +179,6 @@ static Vector<GPRReg, 8> registersToSaveForLeafCall(const StubAssembler& jit, co
     return saved;
 }
 
-// The answer is in leafFunctionGPR. owner, key, entry and the operands of the stub are intact afterward. hash, table, cursor, keys and candidate are not.
 static void emitCallStringLeaf(StubAssembler& jit, const HashTableRegisters& registers, Entry leaf, GPRReg first, std::optional<GPRReg> second)
 {
     constexpr GPRReg scratch = leafFunctionGPR;
@@ -163,11 +195,9 @@ static void emitCallStringLeaf(StubAssembler& jit, const HashTableRegisters& reg
     });
 }
 
-static void emitReloadTable(StubAssembler& jit, const HashTableRegisters& registers, const CompactTableSearch& search)
+static void emitReloadTable(StubAssembler& jit, const HashTableRegisters& registers)
 {
     jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.table);
-    if (search.isInImage)
-        jit.loadPtr(Address(registers.table, CompactTable::offsetOfIndex()), registers.table);
 }
 
 static void emitLoadKeys(StubAssembler& jit, const HashTableRegisters& registers)
@@ -180,58 +210,93 @@ static void emitLoadKeys(StubAssembler& jit, const HashTableRegisters& registers
     jit.addPtr(TrustedImm32(CompactTable::offsetOfIndex()), registers.keys);
 }
 
-static void emitLoadCandidate(StubAssembler& jit, const HashTableRegisters& registers)
+void emitLoadKeysOfCompactTable(StubAssembler& jit, const HashTableRegisters& registers)
 {
-    const GPRReg candidate = registers.candidate;
-    Jump isWide = jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreWide));
-    jit.load32(BaseIndex(registers.keys, registers.entry, CCallHelpers::TimesFour), candidate);
-    Jump isImmediate = jit.branch32(CCallHelpers::Below, candidate, TrustedImm32(minCell32));
-    decodeCell32(jit, candidate, candidate);
-    Jump isDecoded = jit.jump();
-
-    isWide.link(&jit);
-    jit.load64(BaseIndex(registers.keys, registers.entry, CCallHelpers::TimesEight), candidate);
-    isImmediate.link(&jit);
-    isDecoded.link(&jit);
+    emitLoadKeys(jit, registers);
 }
 
-// Falls through or jumps to next when the entry holds another key, with table intact.
-static void emitCompareWithEntry(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, JumpList& next, HashTableExits& exits)
+static void emitCompareWithEntry(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, JumpList& next, HashTableExits& exits, const ScopedLambda<void()>* emitFound = nullptr)
 {
     const GPRReg key = registers.key;
     const GPRReg table = registers.table;
     const GPRReg candidate = registers.candidate;
     if (search.isInImage) {
-        // The operation looks at every entry whose tag matches.
-        search.needsCharacters.append(jit.jump());
+        JumpList& found = search.asksForPresenceAlone ? exits.foundInCompactTable : exits.foundInImage;
+        jit.load32(Address(table, CompactTable::offsetOfCapacity()), candidate);
+        jit.add32(registers.entry, candidate);
+        jit.load32(BaseIndex(registers.keys, candidate, CCallHelpers::TimesFour), candidate);
+        static_assert(InstanceLayout::sizeOfStringCell == sizeof(uint32_t));
+        jit.load32(BaseIndex(instanceGPR, candidate, CCallHelpers::TimesFour, InstanceLayout::offsetOfStringCells), candidate);
+        search.needsCharacters.append(jit.branchTest32(CCallHelpers::Zero, candidate));
+        decodeCell32(jit, candidate, candidate);
+        found.append(jit.branch64(CCallHelpers::Equal, candidate, key));
+        jit.loadPtr(Address(candidate, JSString::offsetOfValue()), candidate);
+        found.append(jit.branchPtr(CCallHelpers::Equal, candidate, Address(key, JSString::offsetOfValue())));
+        search.comparesCharactersInImage.append(jit.jump());
         return;
     }
 
-    JumpList& found = search.keysAreNarrow ? exits.foundAmongNarrowKeys : exits.foundInCompactTable;
-    if (search.keysAreNarrow) {
+    if (!search.comparesStrings) {
+        ASSERT(search.keyWidth == KeyWidth::Either);
+        Jump isWide = jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreWide));
         const BaseIndex word(registers.keys, registers.entry, CCallHelpers::TimesFour);
         jit.load32(word, candidate);
         decodeCell32(jit, candidate, candidate);
-        found.append(jit.branch64(CCallHelpers::Equal, candidate, key));
-        // A word that is no reference is an empty place or a value that is no cell: where it points no cell lies, so it was not taken for the key.
+        exits.foundAmongNarrowKeys.append(jit.branch64(CCallHelpers::Equal, candidate, key));
+        next.append(jit.branch32(CCallHelpers::AboveOrEqual, word, TrustedImm32(minCell32)));
+        jit.load32(word, candidate);
+        exits.foundAmongNarrowKeys.append(jit.branch64(CCallHelpers::Equal, candidate, key));
+        next.append(jit.jump());
+
+        isWide.link(&jit);
+        jit.load64(BaseIndex(registers.keys, registers.entry, CCallHelpers::TimesEight), candidate);
+        exits.foundAmongWideKeys.append(jit.branch64(CCallHelpers::Equal, candidate, key));
+        return;
+    }
+
+    if (search.lengthOfCharactersSought) {
+        ASSERT(search.keyWidth == KeyWidth::Narrow);
+        jit.load32(BaseIndex(registers.keys, registers.entry, CCallHelpers::TimesFour), candidate);
+        next.append(jit.branch32(CCallHelpers::Below, candidate, TrustedImm32(minCell32)));
+        decodeCell32(jit, candidate, candidate);
+        next.append(jit.branchIfNotType(candidate, StringType));
+        jit.loadPtr(Address(candidate, JSString::offsetOfValue()), candidate);
+        search.needsCharacters.append(jit.branch32(CCallHelpers::Equal, *search.lengthOfCharactersSought, Address(candidate, StringImpl::lengthMemoryOffset())));
+        return;
+    }
+
+    ASSERT(search.keyWidth != KeyWidth::Either);
+    JumpList& found = search.keyWidth == KeyWidth::Narrow ? exits.foundAmongNarrowKeys : exits.foundAmongWideKeys;
+    if (search.keyWidth == KeyWidth::Narrow) {
+        const BaseIndex word(registers.keys, registers.entry, CCallHelpers::TimesFour);
+        jit.load32(word, candidate);
+        decodeCell32(jit, candidate, candidate);
+        if (emitFound) {
+            Jump isOtherCell = jit.branch64(CCallHelpers::NotEqual, candidate, key);
+            (*emitFound)();
+            isOtherCell.link(&jit);
+        } else
+            found.append(jit.branch64(CCallHelpers::Equal, candidate, key));
         next.append(jit.branch32(CCallHelpers::Below, word, TrustedImm32(minCell32)));
     } else {
-        emitLoadCandidate(jit, registers);
-        exits.foundInCompactTable.append(jit.branch64(CCallHelpers::Equal, candidate, key));
-        if (!search.comparesStrings)
-            return;
+        jit.load64(BaseIndex(registers.keys, registers.entry, CCallHelpers::TimesEight), candidate);
+        found.append(jit.branch64(CCallHelpers::Equal, candidate, key));
         next.append(jit.branchTest64(CCallHelpers::Zero, candidate));
         next.append(jit.branchIfNotCell(candidate));
     }
     next.append(jit.branchIfNotType(candidate, StringType));
     jit.loadPtr(Address(candidate, JSString::offsetOfValue()), candidate);
-    found.append(jit.branchPtr(CCallHelpers::Equal, candidate, Address(key, JSString::offsetOfValue())));
-
-    jit.loadPtr(Address(key, JSString::offsetOfValue()), table);
-    jit.load32(Address(table, StringImpl::flagsOffset()), table);
+    if (search.keyIsSubstring) {
+        jit.load32(Address(key, JSRopeString::offsetOfFiber0() + static_cast<ptrdiff_t>(sizeof(uint32_t))), table);
+        jit.lshift32(TrustedImm32(StringImpl::s_flagCount), table);
+    } else {
+        found.append(jit.branchPtr(CCallHelpers::Equal, candidate, Address(key, JSString::offsetOfValue())));
+        jit.loadPtr(Address(key, JSString::offsetOfValue()), table);
+        jit.load32(Address(table, StringImpl::flagsOffset()), table);
+    }
     jit.xor32(Address(candidate, StringImpl::flagsOffset()), table);
     search.needsCharacters.append(jit.branch32(CCallHelpers::Below, table, TrustedImm32(1 << StringImpl::s_flagCount)));
-    emitReloadTable(jit, registers, search);
+    emitReloadTable(jit, registers);
 }
 
 static void emitCompareLatin1Characters(StubAssembler& jit, GPRReg first, GPRReg second, GPRReg length, GPRReg scratch, GPRReg scratch2, JumpList& areSame, JumpList& differ)
@@ -269,12 +334,70 @@ static void emitCompareLatin1Characters(StubAssembler& jit, GPRReg first, GPRReg
     differ.append(jit.jump());
 }
 
-static void emitCompareCharactersOfHeapKey(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, HashTableExits& exits)
+static void emitLoadImplOfBaseOfSubstring(StubAssembler& jit, GPRReg substring, GPRReg impl, GPRReg scratch)
 {
+    ASSERT(noOverlap(substring, impl, scratch));
+    static_assert(JSRopeString::offsetOfFiber1Lower() + static_cast<ptrdiff_t>(sizeof(uint32_t)) == JSRopeString::offsetOfFiber2());
+    jit.load16(Address(substring, JSRopeString::offsetOfFiber2()), impl);
+    jit.load32(Address(substring, JSRopeString::offsetOfFiber1Lower()), scratch);
+    jit.lshift64(TrustedImm32(32), impl);
+    jit.or64(scratch, impl);
+    jit.loadPtr(Address(impl, JSString::offsetOfValue()), impl);
+    Jump baseIsRope = jit.branchIfRopeStringImpl(impl);
+    jit.addOutOfLinePart([=](StubAssembler& jit) {
+        baseIsRope.link(&jit);
+        jit.breakpoint();
+    });
+}
+
+static void emitLoadCharactersOfSubstring(StubAssembler& jit, GPRReg substring, GPRReg characters, GPRReg scratch)
+{
+    emitLoadImplOfBaseOfSubstring(jit, substring, characters, scratch);
+    jit.loadPtr(Address(characters, StringImpl::dataOffset()), characters);
+    jit.load64(Address(substring, JSRopeString::offsetOfFiber2()), scratch);
+    jit.urshift64(TrustedImm32(16), scratch);
+    jit.add64(scratch, characters);
+}
+
+static void emitRecordSubstringHit(StubAssembler& jit, GPRReg substring)
+{
+    jit.add32(TrustedImm32(static_cast<int32_t>(CompactTable::firstSubstringHit)), Address(substring, JSRopeString::offsetOfFiber0() + static_cast<ptrdiff_t>(sizeof(uint32_t))));
+}
+
+static void emitCompareCharactersOfSubstring(StubAssembler& jit, const HashTableRegisters& registers, JumpList& needsCharacters, JumpList& found, HashTableExits& exits)
+{
+    const GPRReg candidate = registers.candidate;
+    const GPRReg length = registers.table;
+    JumpList areSame;
+    needsCharacters.link(&jit);
+    jit.load32(Address(candidate, StringImpl::lengthMemoryOffset()), length);
+    exits.unknown.append(jit.branch32(CCallHelpers::NotEqual, length, Address(registers.key, JSRopeString::offsetOfLength())));
+    exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, Address(candidate, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    jit.loadPtr(Address(candidate, StringImpl::dataOffset()), candidate);
+    emitLoadCharactersOfSubstring(jit, registers.key, registers.hash, registers.cursor);
+    emitCompareLatin1Characters(jit, candidate, registers.hash, length, registers.cursor, registers.keys, areSame, exits.unknown);
+    areSame.link(&jit);
+    emitRecordSubstringHit(jit, registers.key);
+    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.table);
+    emitLoadKeys(jit, registers);
+    found.append(jit.jump());
+}
+
+static void emitCompareCharactersOfKey(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, JumpList& needsCharacters, JumpList& found, HashTableExits& exits)
+{
+    if (lookup.keyIsSubstring) {
+        emitCompareCharactersOfSubstring(jit, registers, needsCharacters, found, exits);
+        return;
+    }
+    const bool keepsSlot = lookup.keepsSlot;
     const GPRReg impl = registers.hash;
     const GPRReg candidate = registers.candidate;
     const GPRReg length = registers.table;
-    search.needsCharacters.link(&jit);
+    needsCharacters.link(&jit);
+    if (keepsSlot) {
+        jit.lshift64(TrustedImm32(32), registers.cursor);
+        jit.or64(registers.cursor, registers.entry);
+    }
     jit.loadPtr(Address(registers.key, JSString::offsetOfValue()), impl);
     JumpList areSame;
     JumpList hasWideCharacters;
@@ -292,9 +415,61 @@ static void emitCompareCharactersOfHeapKey(StubAssembler& jit, const HashTableRe
     exits.unknown.append(jit.jump());
 
     areSame.link(&jit);
-    emitReloadTable(jit, registers, search);
+    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.table);
     emitLoadKeys(jit, registers);
-    (search.keysAreNarrow ? exits.foundAmongNarrowKeys : exits.foundInCompactTable).append(jit.jump());
+    if (keepsSlot) {
+        jit.urshift64(registers.entry, TrustedImm32(32), registers.cursor);
+        jit.zeroExtend32ToWord(registers.entry, registers.entry);
+    }
+    found.append(jit.jump());
+}
+
+static void emitCompareCharactersInImage(StubAssembler& jit, const HashTableRegisters& registers, bool keyIsSubstring, JumpList& comparesCharacters, JumpList& found, HashTableExits& exits)
+{
+    const GPRReg impl = registers.hash;
+    const GPRReg candidate = registers.candidate;
+    const GPRReg length = registers.cursor;
+    comparesCharacters.link(&jit);
+    JumpList hasWideCharacters;
+    jit.load32(Address(candidate, StringImpl::lengthMemoryOffset()), length);
+    if (keyIsSubstring) {
+        exits.unknown.append(jit.branch32(CCallHelpers::NotEqual, length, Address(registers.key, JSRopeString::offsetOfLength())));
+        exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, Address(candidate, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    } else {
+        jit.loadPtr(Address(registers.key, JSString::offsetOfValue()), impl);
+        exits.unknown.append(jit.branch32(CCallHelpers::NotEqual, length, Address(impl, StringImpl::lengthMemoryOffset())));
+        hasWideCharacters.append(jit.branchTest32(CCallHelpers::Zero, Address(candidate, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+        hasWideCharacters.append(jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+        jit.loadPtr(Address(impl, StringImpl::dataOffset()), impl);
+    }
+    jit.loadPtr(Address(candidate, StringImpl::dataOffset()), candidate);
+    jit.preserving({ registers.table, registers.keys }, [&] {
+        if (keyIsSubstring)
+            emitLoadCharactersOfSubstring(jit, registers.key, impl, registers.table);
+        JumpList areSame;
+        JumpList differ;
+        emitCompareLatin1Characters(jit, candidate, impl, length, registers.table, registers.keys, areSame, differ);
+        differ.link(&jit);
+        jit.move(TrustedImm32(0), length);
+        Jump isCompared = jit.jump();
+        areSame.link(&jit);
+        jit.move(TrustedImm32(1), length);
+        isCompared.link(&jit);
+    });
+    exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, length));
+    if (keyIsSubstring)
+        emitRecordSubstringHit(jit, registers.key);
+    found.append(jit.jump());
+    if (keyIsSubstring)
+        return;
+
+    hasWideCharacters.link(&jit);
+    RELEASE_ASSERT(noOverlap(leafFunctionGPR, registers.table, registers.keys));
+    jit.preserving({ registers.table, registers.keys }, [&] {
+        emitCallStringLeaf(jit, registers, Entry::operationAOTStringImplsAreEqual, candidate, impl);
+    });
+    exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, leafFunctionGPR));
+    found.append(jit.jump());
 }
 
 static void emitProbeTags(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, HashTableExits& exits)
@@ -302,160 +477,478 @@ static void emitProbeTags(StubAssembler& jit, const HashTableRegisters& register
     constexpr int32_t index = CompactTable::offsetOfIndex();
     auto [owner, key, hash, table, cursor, keys, entry, candidate] = registers;
     JumpList& absent = search.findsInsertionPoint ? exits.insertionPoints.amongTags : exits.absent;
-    jit.urshift32(hash, TrustedImm32(CompactTable::tagShiftOfTags), entry);
+    const GPRReg matches = search.findsInsertionPoint ? cursor : hash;
+    jit.urshift32(hash, TrustedImm32(CompactTable::tagShiftOfTags), matches);
     jit.move(TrustedImm64(0x0101010101010101), candidate);
-    jit.mul64(entry, candidate, cursor);
-    jit.xor64(Address(table, index), cursor);
-    jit.sub64(cursor, candidate, entry);
-    jit.not64(cursor);
-    jit.and64(entry, cursor);
-    jit.and64(TrustedImm64(0x8080808080808080), cursor);
-    // Whoever inserts wants the keys where the key is absent too.
-    if (search.findsInsertionPoint)
+    jit.mul64(candidate, matches);
+    jit.xor64(Address(table, index), matches);
+    jit.sub64(matches, candidate, entry);
+    jit.not64(matches);
+    jit.and64(entry, matches);
+    jit.and64(TrustedImm64(0x8080808080808080), matches);
+    if (search.findsInsertionPoint) {
         jit.addPtr(TrustedImm32(index + CompactTable::maxCapacityWithTags), table, keys);
-    absent.append(jit.branchTest64(CCallHelpers::Zero, cursor));
-    if (!search.findsInsertionPoint)
+        absent.append(jit.branchTest64(CCallHelpers::Zero, matches));
+    } else {
+#if CPU(X86_64)
+        absent.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionE)));
+#else
+        absent.append(jit.branchTest64(CCallHelpers::Zero, matches));
+#endif
         jit.addPtr(TrustedImm32(index + CompactTable::maxCapacityWithTags), table, keys);
+    }
 
     Label nextMatch = jit.label();
-    jit.countTrailingZeros64(cursor, entry);
+    countTrailingZerosOfNonZero(jit, matches, entry);
     jit.urshift32(TrustedImm32(3), entry);
     absent.append(jit.branch32(CCallHelpers::AboveOrEqual, entry, Address(table, CompactTable::offsetOfUsed())));
     JumpList next;
-    emitCompareWithEntry(jit, registers, search, next, exits);
+    emitCompareWithEntry(jit, registers, search, next, exits, exits.emitFoundAmongNarrowKeys);
     next.link(&jit);
-    jit.sub64(cursor, TrustedImm32(1), candidate);
-    jit.and64(candidate, cursor);
-    jit.branchTest64(CCallHelpers::NonZero, cursor).linkTo(nextMatch, &jit);
+    jit.sub64(matches, TrustedImm32(1), candidate);
+    jit.and64(candidate, matches);
+    jit.branchTest64(CCallHelpers::NonZero, matches).linkTo(nextMatch, &jit);
     absent.append(jit.jump());
 }
 
-static void emitMoveTagIntoSlotPosition(StubAssembler& jit, GPRReg hash, const IndexSlotFormat& format)
+static void emitCompareWithFewKeys(StubAssembler& jit, const HashTableRegisters& registers, JumpList& hasMoreKeys, HashTableExits& exits)
 {
-    if (format.tagShift >= format.entryBits)
-        jit.urshift32(TrustedImm32(format.tagShift - format.entryBits), hash);
-    else
-        jit.lshift32(TrustedImm32(format.entryBits - format.tagShift), hash);
-    jit.and32(TrustedImm32(static_cast<int32_t>(format.tagMask)), hash);
+    using Width = CompactTable::Width;
+    constexpr uint32_t few = CompactTable::initialCapacity;
+    constexpr int32_t offsetOfKeys = CompactTable::offsetOfIndex() + CompactTable::maxCapacityWithTags;
+    const GPRReg key = registers.key;
+    const GPRReg table = registers.table;
+    const GPRReg narrowKey = registers.candidate;
+    const Address used(table, CompactTable::offsetOfUsed());
+    auto compareWithEach = [&](Width width, JumpList& found) {
+        auto finishFound = [&](uint32_t entry) {
+            if (width == Width::Narrow)
+                exits.absent.append(jit.branchTest64(CCallHelpers::NonZero, key, TrustedImm32(MarkedBlock::atomSize - 1)));
+            jit.move(TrustedImm32(entry), registers.entry);
+            jit.addPtr(TrustedImm32(offsetOfKeys), table, registers.keys);
+            found.append(jit.branch32(CCallHelpers::Above, used, TrustedImm32(entry)));
+            exits.absent.append(jit.jump());
+        };
+        std::array<Jump, few - 1> isSame;
+        for (uint32_t entry = 0; entry < few; ++entry) {
+            if (entry && !(entry % 2))
+                exits.absent.append(jit.branch32(CCallHelpers::BelowOrEqual, used, TrustedImm32(entry)));
+            const auto relation = entry < isSame.size() ? CCallHelpers::Equal : CCallHelpers::NotEqual;
+            const Address word(table, offsetOfKeys + static_cast<int32_t>(entry * static_cast<uint32_t>(width)));
+            Jump jump = width == Width::Wide ? jit.branch64(relation, word, key) : jit.branch32(relation, word, narrowKey);
+            if (entry < isSame.size())
+                isSame[entry] = jump;
+            else
+                exits.absent.append(jump);
+        }
+        finishFound(few - 1);
+        for (uint32_t entry = 0; entry < isSame.size(); ++entry) {
+            isSame[entry].link(&jit);
+            finishFound(entry);
+        }
+    };
+
+    hasMoreKeys.append(jit.branch32(CCallHelpers::Above, used, TrustedImm32(few)));
+    Jump keysAreNarrow = jit.branchTest8(CCallHelpers::Zero, Address(table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreWide));
+    compareWithEach(Width::Wide, exits.foundAmongWideKeys);
+
+    keysAreNarrow.link(&jit);
+    Jump notCell = jit.branchIfNotCell(key);
+    encodeCellOfProgram(jit, key, narrowKey);
+    compareWithEach(Width::Narrow, exits.foundAmongNarrowKeys);
+
+    notCell.link(&jit);
+    exits.absent.append(jit.branch64(CCallHelpers::AboveOrEqual, key, TrustedImm32(minCell32)));
+    hasMoreKeys.append(jit.jump());
 }
 
-// candidate = CompactTable::probeStartFor(cursor, hash). keys is 1 << cursor. Overwrites cursor and entry.
-static void emitLoadProbeStart(StubAssembler& jit, const HashTableRegisters& registers, const IndexSlotFormat& format)
+static void emitLoadTagToSearchFor(StubAssembler& jit, const CompactTableSearch& search, GPRReg hash)
 {
-    const GPRReg indexBits = registers.cursor;
-    const GPRReg spreadHash = registers.entry;
-    const GPRReg start = registers.candidate;
-
-    jit.sub32(registers.keys, TrustedImm32(1), start);
-    if (format.entryBits < CompactTable::hashBits) {
-        jit.and32(registers.hash, start);
+    if (search.findsInsertionPoint) {
+        emitLoadTagOfSlot(jit, hash);
         return;
     }
-    jit.move(registers.hash, spreadHash);
-    Jump hashCoversIndex = jit.branch32(CCallHelpers::BelowOrEqual, indexBits, TrustedImm32(CompactTable::hashBits));
-    jit.sub32(TrustedImm32(CompactTable::hashBits), indexBits);
-    jit.lshift32(indexBits, spreadHash);
-    hashCoversIndex.link(&jit);
-    jit.and32(spreadHash, start);
+    jit.urshift32(TrustedImm32(CompactTable::tagShiftOfSlots - 1), hash);
+    jit.or32(TrustedImm32(CompactTable::takenSlot | CompactTable::keyLeftHomeSlot), hash);
 }
 
-static void emitProbeSlots(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, const IndexSlotFormat& format, HashTableExits& exits)
+static void emitLoadHomeSlot(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    const GPRReg slot = registers.cursor;
+    jit.sub32(registers.keys, TrustedImm32(1), slot);
+    jit.and32(registers.hash, slot);
+}
+
+static void emitLoadKeysBehindSlots(StubAssembler& jit, const HashTableRegisters& registers, CCallHelpers::Scale bytesOfSlot)
+{
+    jit.getEffectiveAddress(BaseIndex(registers.table, registers.keys, bytesOfSlot, CompactTable::offsetOfIndex()), registers.keys);
+}
+
+static void emitLoadKeysBehindSlots(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    Jump hasLongSlots = jit.branch32(CCallHelpers::Above, Address(registers.table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithShortSlots));
+    emitLoadKeysBehindSlots(jit, registers, shortSlotFormat.bytesOfSlot);
+    Label isLoaded = jit.label();
+    jit.addOutOfLinePart([=](StubAssembler& jit) {
+        hasLongSlots.link(&jit);
+        Jump hasHugeSlots = jit.branch32(CCallHelpers::Above, Address(registers.table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithLongSlots));
+        emitLoadKeysBehindSlots(jit, registers, longSlotFormat.bytesOfSlot);
+        jit.jump().linkTo(isLoaded, &jit);
+        hasHugeSlots.link(&jit);
+        emitLoadKeysBehindSlots(jit, registers, CCallHelpers::TimesEight);
+        jit.jump().linkTo(isLoaded, &jit);
+    });
+}
+
+static void emitLoadNumberOfSlots(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    const GPRReg slots = registers.keys;
+    jit.sub64(registers.keys, registers.table, slots);
+    jit.sub64(TrustedImm32(CompactTable::offsetOfIndex()), slots);
+    Jump hasLongSlots = jit.branch32(CCallHelpers::Above, Address(registers.table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithShortSlots));
+    jit.urshift64(TrustedImm32(1), slots);
+    Label isLoaded = jit.label();
+    jit.addOutOfLinePart([=](StubAssembler& jit) {
+        hasLongSlots.link(&jit);
+        Jump hasHugeSlots = jit.branch32(CCallHelpers::Above, Address(registers.table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithLongSlots));
+        jit.urshift64(TrustedImm32(2), slots);
+        jit.jump().linkTo(isLoaded, &jit);
+        hasHugeSlots.link(&jit);
+        jit.urshift64(TrustedImm32(3), slots);
+        jit.jump().linkTo(isLoaded, &jit);
+    });
+}
+
+static void emitLoadEntryNumber(StubAssembler& jit, const HashTableRegisters& registers, const IndexSlotFormat& format)
+{
+    constexpr int32_t index = CompactTable::offsetOfIndex();
+    const GPRReg slot = registers.cursor;
+    const GPRReg entry = registers.entry;
+    if (format.entryBytes == 1) {
+        jit.getEffectiveAddress(BaseIndex(registers.keys, slot, CCallHelpers::TimesOne), entry);
+        jit.load8(BaseIndex(registers.table, entry, CCallHelpers::TimesOne, index), entry);
+        return;
+    }
+    jit.getEffectiveAddress(BaseIndex(slot, slot, CCallHelpers::TimesTwo), entry);
+    jit.add64(registers.keys, entry);
+    jit.load32(BaseIndex(registers.table, entry, CCallHelpers::TimesOne, index), entry);
+    jit.and32(TrustedImm32(0xffffff), entry);
+}
+
+static void emitLoadEntryNumberAndKeys(StubAssembler& jit, const HashTableRegisters& registers, bool mayHaveHugeSlots)
+{
+    Jump hasLongSlots = jit.branch32(CCallHelpers::Above, Address(registers.table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithShortSlots));
+    emitLoadEntryNumber(jit, registers, shortSlotFormat);
+    emitLoadKeysBehindSlots(jit, registers, shortSlotFormat.bytesOfSlot);
+    Label isLoaded = jit.label();
+    jit.addOutOfLinePart([=](StubAssembler& jit) {
+        hasLongSlots.link(&jit);
+        Jump hasHugeSlots;
+        if (mayHaveHugeSlots)
+            hasHugeSlots = jit.branch32(CCallHelpers::Above, Address(registers.table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithLongSlots));
+        emitLoadEntryNumber(jit, registers, longSlotFormat);
+        emitLoadKeysBehindSlots(jit, registers, longSlotFormat.bytesOfSlot);
+        jit.jump().linkTo(isLoaded, &jit);
+        if (mayHaveHugeSlots) {
+            hasHugeSlots.link(&jit);
+            jit.lshift64(registers.cursor, TrustedImm32(3), registers.entry);
+            jit.sub64(registers.cursor, registers.entry);
+            jit.add64(registers.keys, registers.entry);
+            jit.load32(BaseIndex(registers.table, registers.entry, CCallHelpers::TimesOne, CompactTable::offsetOfIndex()), registers.entry);
+            emitLoadKeysBehindSlots(jit, registers, CCallHelpers::TimesEight);
+            jit.jump().linkTo(isLoaded, &jit);
+        }
+    });
+}
+
+static void emitCompareEightTags(StubAssembler& jit, const HashTableRegisters& registers, GPRReg tags, GPRReg matches, GPRReg taken)
+{
+    jit.xor64(registers.hash, tags, taken);
+    jit.move(TrustedImm64(-static_cast<int64_t>(CompactTable::belowDifferenceOfOtherTags)), matches);
+    jit.add64(taken, matches);
+    jit.not64(taken);
+    jit.and64(taken, matches);
+    jit.and64(TrustedImm64(CompactTable::onesOfTags << 7), matches);
+}
+
+static void emitProbeHomeSlot(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, JumpList& searchesGroups, HashTableExits& exits)
 {
     constexpr int32_t index = CompactTable::offsetOfIndex();
     auto [owner, key, hash, table, cursor, keys, entry, candidate] = registers;
-    const bool isShort = format.scale == CCallHelpers::TimesTwo;
-    JumpList& atFreeSlot = isShort ? exits.insertionPoints.atShortSlot : exits.insertionPoints.atLongSlot;
-    JumpList& absent = search.findsInsertionPoint ? atFreeSlot : exits.absent;
+    const BaseIndex tagAtHome(table, cursor, CCallHelpers::TimesOne, index);
     jit.move(TrustedImm32(1), keys);
     jit.lshift32(cursor, keys);
-    emitLoadProbeStart(jit, registers, format);
-    jit.getEffectiveAddress(BaseIndex(table, candidate, format.scale, index), cursor);
-    jit.getEffectiveAddress(BaseIndex(table, keys, format.scale, index), keys);
-    emitMoveTagIntoSlotPosition(jit, hash, format);
+    emitLoadHomeSlot(jit, registers);
+    emitLoadTagToSearchFor(jit, search, hash);
 
-    Label loop = jit.label();
-    if (isShort)
-        jit.load16(Address(cursor), entry);
-    else
-        jit.load32(Address(cursor), entry);
-    absent.append(jit.branch32(CCallHelpers::Equal, entry, TrustedImm32(static_cast<int32_t>(format.freeSlot))));
-    jit.xor32(hash, entry);
-    JumpList next;
-    next.append(jit.branch32(CCallHelpers::Above, entry, TrustedImm32((1 << format.entryBits) - 1)));
-    emitCompareWithEntry(jit, registers, search, next, exits);
-    next.link(&jit);
-    jit.addPtr(TrustedImm32(1 << format.scale), cursor);
-    jit.branchPtr(CCallHelpers::NotEqual, cursor, keys).linkTo(loop, &jit);
-    jit.addPtr(TrustedImm32(index), table, cursor);
-    jit.jump().linkTo(loop, &jit);
+#if CPU(X86_64)
+    const GPRReg difference = hash;
+    auto compareWithTagAtHome = [&] { jit.xor32(tagAtHome, hash); };
+    auto restoreTag = compareWithTagAtHome;
+#else
+    const GPRReg difference = entry;
+    auto compareWithTagAtHome = [&] {
+        jit.load8(tagAtHome, entry);
+        jit.xor32(hash, entry);
+    };
+    auto restoreTag = [] { };
+#endif
+    compareWithTagAtHome();
+    Jump isNotAtHome = jit.branchTest32(CCallHelpers::NonZero, difference, TrustedImm32(0xff & ~CompactTable::keyLeftHomeSlot));
+    JumpList hasOtherKey;
+    if (search.comparesStrings || search.isInImage || search.findsInsertionPoint) {
+        emitLoadEntryNumberAndKeys(jit, registers, false);
+        emitCompareWithEntry(jit, registers, search, hasOtherKey, exits, exits.emitFoundAmongNarrowKeys);
+    } else {
+        Jump hasLongSlots = jit.branch32(CCallHelpers::Above, Address(table, CompactTable::offsetOfCapacity()), TrustedImm32(CompactTable::maxCapacityWithShortSlots));
+        emitLoadEntryNumber(jit, registers, shortSlotFormat);
+        emitLoadKeysBehindSlots(jit, registers, shortSlotFormat.bytesOfSlot);
+        emitCompareWithEntry(jit, registers, search, hasOtherKey, exits);
+        hasOtherKey.append(jit.jump());
+        hasLongSlots.link(&jit);
+        emitLoadEntryNumber(jit, registers, longSlotFormat);
+        emitLoadKeysBehindSlots(jit, registers, longSlotFormat.bytesOfSlot);
+        emitCompareWithEntry(jit, registers, search, hasOtherKey, exits);
+    }
+    hasOtherKey.link(&jit);
+    restoreTag();
+    if (!search.findsInsertionPoint)
+        exits.absent.append(jit.branchTest8(CCallHelpers::Zero, tagAtHome, TrustedImm32(CompactTable::keyLeftHomeSlot)));
+    emitLoadNumberOfSlots(jit, registers);
+    searchesGroups.append(jit.jump());
+
+    isNotAtHome.link(&jit);
+    if (search.findsInsertionPoint) {
+        Jump homeIsTaken = jit.branchTest8(CCallHelpers::NonZero, tagAtHome);
+        emitLoadKeysBehindSlots(jit, registers);
+        exits.insertionPoints.atSlot.append(jit.jump());
+        homeIsTaken.link(&jit);
+        restoreTag();
+    } else if (exits.emitAbsent) {
+        Jump mayBeElsewhere = jit.branchTest32(CCallHelpers::Zero, difference, TrustedImm32(CompactTable::keyLeftHomeSlot));
+        (*exits.emitAbsent)();
+        mayBeElsewhere.link(&jit);
+        restoreTag();
+    } else {
+        exits.absent.append(jit.branchTest32(CCallHelpers::NonZero, difference, TrustedImm32(CompactTable::keyLeftHomeSlot)));
+        restoreTag();
+    }
+    searchesGroups.append(jit.jump());
 }
 
-static void emitSearchCompactTable(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, HashTableExits& exits)
+static void emitSearchGroups(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, HashTableExits& exits)
+{
+    constexpr uint64_t tops = CompactTable::onesOfTags << 7;
+    auto [owner, key, hash, table, cursor, keys, entry, candidate] = registers;
+    const BaseIndex eightTags(table, cursor, CCallHelpers::TimesOne, CompactTable::offsetOfIndex());
+    if (search.findsInsertionPoint)
+        jit.move(cursor, candidate);
+    jit.and32(TrustedImm32(~static_cast<int32_t>(CompactTable::slotsPerGroup - 1)), cursor);
+    jit.load64(eightTags, entry);
+    if (search.findsInsertionPoint)
+        emitMarkThatKeyLeftHomeSlot(jit, BaseIndex(table, candidate, CCallHelpers::TimesOne, CompactTable::offsetOfIndex()));
+    if (!search.comparesStrings && !search.findsInsertionPoint)
+        jit.and32(TrustedImm32(0xff), hash);
+    jit.move(TrustedImm64(CompactTable::onesOfTags), candidate);
+    jit.mul64(candidate, hash);
+
+    Label compareTags = jit.label();
+    emitCompareEightTags(jit, registers, entry, candidate, entry);
+#if CPU(X86_64)
+    Jump hasNoMatch = Jump(jit.m_assembler.jCC(X86Assembler::ConditionE));
+#else
+    Jump hasNoMatch = jit.branchTest64(CCallHelpers::Zero, candidate);
+#endif
+
+    Label nextMatch = jit.label();
+    countTrailingZerosOfNonZero(jit, candidate, candidate);
+    jit.urshift32(TrustedImm32(3), candidate);
+    jit.add32(candidate, cursor);
+    emitLoadEntryNumberAndKeys(jit, registers, true);
+    JumpList next;
+    emitCompareWithEntry(jit, registers, search, next, exits);
+
+    next.link(&jit);
+    emitLoadNumberOfSlots(jit, registers);
+    jit.and32(TrustedImm32(CompactTable::slotsPerGroup - 1), cursor, candidate);
+    jit.sub32(candidate, cursor);
+    jit.load64(eightTags, entry);
+    jit.move(candidate, table);
+    jit.lshift32(TrustedImm32(3), table);
+    jit.add32(TrustedImm32(7), table);
+    emitCompareEightTags(jit, registers, entry, candidate, entry);
+    jit.urshift64(table, candidate);
+    jit.urshift64(TrustedImm32(1), candidate);
+    jit.lshift64(TrustedImm32(1), candidate);
+    jit.lshift64(table, candidate);
+    emitReloadTable(jit, registers);
+    jit.branchTest64(CCallHelpers::NonZero, candidate).linkTo(nextMatch, &jit);
+
+    hasNoMatch.link(&jit);
+    jit.not64(entry);
+    if (search.findsInsertionPoint) {
+        jit.and64(TrustedImm64(tops), entry);
+        Jump isFull = jit.branchTest64(CCallHelpers::Zero, entry);
+        countTrailingZerosOfNonZero(jit, entry, candidate);
+        jit.urshift32(TrustedImm32(3), candidate);
+        jit.add32(candidate, cursor);
+        emitLoadKeysBehindSlots(jit, registers);
+        exits.insertionPoints.atSlot.append(jit.jump());
+        isFull.link(&jit);
+    } else
+        exits.absent.append(jit.branchTest64(CCallHelpers::NonZero, entry, TrustedImm64(tops)));
+    jit.add32(TrustedImm32(CompactTable::slotsPerGroup), cursor);
+    jit.sub32(keys, TrustedImm32(1), entry);
+    jit.and32(entry, cursor);
+    jit.load64(eightTags, entry);
+    jit.jump().linkTo(compareTags, &jit);
+}
+
+static void emitSearchCompactTable(StubAssembler& jit, const HashTableRegisters& registers, CompactTableSearch& search, HashTableExits& exits, Label* entryOfHugeTable = nullptr, JumpList* isInImage = nullptr)
 {
     const GPRReg cursor = registers.cursor;
-    const Address capacity(registers.table, CompactTable::offsetOfCapacity());
+    const GPRReg hash = registers.hash;
+    const bool isByBits = !search.comparesStrings && !search.findsInsertionPoint;
+    const Address indexBits(registers.table, CompactTable::offsetOfIndexBits());
+    Jump hasNoSlots;
+    if (!entryOfHugeTable) {
+        jit.load8SignedExtendTo32(indexBits, cursor);
+        hasNoSlots = jit.branch32(CCallHelpers::LessThanOrEqual, cursor, TrustedImm32(0));
+    } else {
+#if CPU(X86_64)
+        hasNoSlots = jit.branch8(CCallHelpers::Equal, indexBits, TrustedImm32(0));
+        jit.load8(indexBits, cursor);
+#else
+        jit.load8SignedExtendTo32(indexBits, cursor);
+        hasNoSlots = jit.branchTest32(CCallHelpers::Zero, cursor);
+#endif
+    }
+    if (isByBits)
+        emitHashOfKeyBits(jit, registers.key, hash, registers.candidate);
+    JumpList searchesGroups;
+    emitProbeHomeSlot(jit, registers, search, searchesGroups, exits);
 
-    jit.load8(Address(registers.table, CompactTable::offsetOfIndexBits()), cursor);
-    Jump hasSlots = jit.branchTest32(CCallHelpers::NonZero, cursor);
+    Label hugeTable = jit.label();
+    if (isInImage)
+        isInImage->append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreInImage)));
+    if (entryOfHugeTable) {
+        *entryOfHugeTable = jit.label();
+        jit.load8(indexBits, cursor);
+    }
+    {
+        constexpr int32_t index = CompactTable::offsetOfIndex();
+        const GPRReg keys = registers.keys;
+        const GPRReg entry = registers.entry;
+        const GPRReg table = registers.table;
+        const BaseIndex tagAtHome(table, cursor, CCallHelpers::TimesOne, index);
+        if (isByBits) {
+            emitHashOfKeyBits(jit, registers.key, hash, registers.candidate);
+            jit.and32(TrustedImm32(CompactTable::hashMask), hash);
+        }
+        jit.and32(TrustedImm32(CompactTable::numberOfIndexBits), cursor);
+        jit.move(TrustedImm32(1), keys);
+        jit.lshift64(cursor, keys);
+        jit.move(hash, entry);
+        jit.sub32(TrustedImm32(CompactTable::hashBits), cursor);
+        jit.lshift32(cursor, entry);
+        jit.sub32(keys, TrustedImm32(1), cursor);
+        jit.and32(entry, cursor);
+        emitLoadTagToSearchFor(jit, search, hash);
+        if (search.findsInsertionPoint) {
+            Jump homeIsTaken = jit.branchTest8(CCallHelpers::NonZero, tagAtHome);
+            emitLoadKeysBehindSlots(jit, registers, CCallHelpers::TimesEight);
+            exits.insertionPoints.atSlot.append(jit.jump());
+            homeIsTaken.link(&jit);
+        } else
+            exits.absent.append(jit.branchTest8(CCallHelpers::Zero, tagAtHome));
+    }
+
+    searchesGroups.link(&jit);
+    emitSearchGroups(jit, registers, search, exits);
+
+    hasNoSlots.link(&jit);
+    if (!entryOfHugeTable) {
+#if CPU(X86_64)
+        Jump(jit.m_assembler.jCC(X86Assembler::ConditionS)).linkTo(hugeTable, &jit);
+#else
+        jit.branchTest32(CCallHelpers::Signed, cursor).linkTo(hugeTable, &jit);
+#endif
+    }
+    if (isByBits) {
+        JumpList hasMoreKeys;
+        emitCompareWithFewKeys(jit, registers, hasMoreKeys, exits);
+        hasMoreKeys.link(&jit);
+        emitHashOfKeyBits(jit, registers.key, hash, registers.candidate);
+        jit.and32(TrustedImm32(CompactTable::hashMask), hash);
+    }
     emitProbeTags(jit, registers, search, exits);
-
-    hasSlots.link(&jit);
-    Jump hasLongOrHugeSlots = jit.branch32(CCallHelpers::Above, capacity, TrustedImm32(CompactTable::maxCapacityWithShortSlots));
-    emitProbeSlots(jit, registers, search, shortSlotFormat, exits);
-
-    hasLongOrHugeSlots.link(&jit);
-    Jump hasHugeSlots = jit.branch32(CCallHelpers::Above, capacity, TrustedImm32(CompactTable::maxCapacityWithLongSlots));
-    emitProbeSlots(jit, registers, search, longSlotFormat, exits);
-
-    hasHugeSlots.link(&jit);
-    emitProbeSlots(jit, registers, search, hugeSlotFormat, exits);
-
-    if (!search.comparesStrings)
-        return;
-    if (search.isInImage)
-        exits.unknown.append(search.needsCharacters);
-    else
-        emitCompareCharactersOfHeapKey(jit, registers, search, exits);
 }
 
-static void emitFindInCompactTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, bool comparesStrings, HashTableExits& exits)
+static void emitFindBitsInCompactTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, HashTableExits& exits)
 {
-    const bool keysAreNarrow = comparesStrings && lookup.comparison == KeyComparison::String;
-    const GPRReg table = registers.table;
-    // A table that holds strings beside keys that need 64 bits is left to the operation: one test here in place of one for each key that is looked at.
-    const int32_t otherTables = CompactTable::keysAreInImage | (keysAreNarrow ? CompactTable::keysAreWide : 0);
-    Jump isInImage = jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfKeysShift()), TrustedImm32(otherTables));
-    CompactTableSearch heapSearch { false, comparesStrings, keysAreNarrow, lookup.findsInsertionPoint, { } };
-    emitSearchCompactTable(jit, registers, heapSearch, exits);
+    CompactTableSearch search { false, KeyWidth::Either, lookup.findsInsertionPoint, { } };
+    emitSearchCompactTable(jit, registers, search, exits, nullptr, &(lookup.findsInsertionPoint ? exits.unknown : exits.absent));
+}
 
-    if (lookup.findsInsertionPoint)
-        exits.unknown.append(isInImage);
-    else if (!comparesStrings)
-        exits.absent.append(isInImage);
-    else if (lookup.searchesTablesInImage) {
+static void emitFindStringInCompactTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, JumpList& isLeftToFormForAnyValue, HashTableExits& exits)
+{
+    const GPRReg table = registers.table;
+    const Address flags(table, CompactTable::offsetOfKeysShift());
+    static_assert(CompactTable::offsetOfKeysShift() == CompactTable::offsetOfIndexBits() + 1);
+    Jump isOtherTable = jit.branchTest32(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfIndexBits()), TrustedImm32(hugeTableSignBit | CompactTable::keysAreWide << 8));
+    CompactTableSearch narrowSearch { true, KeyWidth::Narrow, lookup.findsInsertionPoint, { } };
+    narrowSearch.keyIsSubstring = lookup.keyIsSubstring;
+    Label entryOfHugeNarrowTable;
+    emitSearchCompactTable(jit, registers, narrowSearch, exits, &entryOfHugeNarrowTable);
+    JumpList needsCharacters = narrowSearch.needsCharacters;
+
+    const bool searchesTablesInImage = lookup.searchesTablesInImage && !lookup.findsInsertionPoint;
+    JumpList isInImage;
+    if (lookup.comparison == KeyComparison::String) {
+        if (searchesTablesInImage) {
+            isOtherTable.link(&jit);
+            isLeftToFormForAnyValue.append(jit.branchTest8(CCallHelpers::Zero, flags, TrustedImm32(CompactTable::keysAreInImage)));
+        } else
+            isLeftToFormForAnyValue.append(isOtherTable);
+    } else {
+        isOtherTable.link(&jit);
+        isInImage.append(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreInImage)));
+        jit.branchTest8(CCallHelpers::Zero, flags, TrustedImm32(CompactTable::keysAreWide)).linkTo(entryOfHugeNarrowTable, &jit);
+        CompactTableSearch wideSearch { true, KeyWidth::Wide, lookup.findsInsertionPoint, { } };
+        wideSearch.keyIsSubstring = lookup.keyIsSubstring;
+        emitSearchCompactTable(jit, registers, wideSearch, exits);
+        needsCharacters.append(wideSearch.needsCharacters);
+    }
+
+    if (searchesTablesInImage) {
         isInImage.link(&jit);
-        if (keysAreNarrow)
-            exits.unknown.append(jit.branchTest8(CCallHelpers::Zero, Address(table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreInImage)));
         jit.loadPtr(Address(table, CompactTable::offsetOfIndex()), table);
-        CompactTableSearch imageSearch { true, true, false, false, { } };
+        CompactTableSearch imageSearch { true, KeyWidth::Either, false, { }, true, lookup.asksForPresenceAlone };
         emitSearchCompactTable(jit, registers, imageSearch, exits);
+        exits.unknown.append(imageSearch.needsCharacters);
+        emitCompareCharactersInImage(jit, registers, lookup.keyIsSubstring, imageSearch.comparesCharactersInImage, lookup.asksForPresenceAlone ? exits.foundInCompactTable : exits.foundInImage, exits);
     } else
         exits.unknown.append(isInImage);
+
+    emitCompareCharactersOfKey(jit, registers, lookup, needsCharacters, lookup.comparison == KeyComparison::String ? exits.foundAmongNarrowKeys : exits.foundInCompactTable, exits);
 }
 
-static void emitClassifyAnyValue(StubAssembler& jit, GPRReg key, JumpList& isComparedByBits, HashTableExits& exits)
+static void emitClassifyOtherKeys(StubAssembler& jit, const HashTableRegisters& registers, Jump notCell, Jump notString, JumpList& isComparedByBits, HashTableExits& exits)
 {
-    Jump notCell = jit.branchIfNotCell(key);
-    Jump isString = jit.branchIfType(key, StringType);
-    exits.unknown.append(jit.branchIfType(key, HeapBigIntType));
-    isComparedByBits.append(jit.jump());
-
+    const GPRReg key = registers.key;
     notCell.link(&jit);
-    isComparedByBits.append(jit.branchIfNotNumber(key));
     isComparedByBits.append(jit.branchIfInt32(key));
+    isComparedByBits.append(jit.branchIfNotNumber(key));
+    const FPRReg number = jit.allocateScratch(FPRInfo::argumentFPR0);
+    const FPRReg rounded = jit.allocateScratch(FPRInfo::argumentFPR1);
+    unboxDouble(jit, key, registers.entry, number);
+    jit.truncateDoubleToInt32(number, registers.entry);
+    jit.convertInt32ToDouble(registers.entry, rounded);
+    isComparedByBits.append(jit.branchDouble(CCallHelpers::DoubleNotEqualAndOrdered, number, rounded));
     exits.unknown.append(jit.jump());
 
-    isString.link(&jit);
+    notString.link(&jit);
+    exits.unknown.append(jit.branchIfType(key, HeapBigIntType));
 }
 
 static void emitLoadTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, HashTableExits& exits)
@@ -465,7 +958,7 @@ static void emitLoadTable(StubAssembler& jit, const HashTableRegisters& register
     hasNoStorage.append(jit.branchTestPtr(CCallHelpers::Zero, registers.table));
 }
 
-static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, HashTableExits& exits)
+static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, JumpList& isLeftToFormForAnyValue, HashTableExits& exits)
 {
     const GPRReg hash = registers.hash;
     const GPRReg impl = registers.candidate;
@@ -479,7 +972,6 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
     jit.load32(Address(impl, StringImpl::flagsOffset()), hash);
     jit.urshift32(TrustedImm32(StringImpl::s_flagCount), hash);
 #if CPU(X86_64)
-    // The shift has set the flags.
     Jump isNotHashed = Jump(jit.m_assembler.jCC(X86Assembler::ConditionE));
 #else
     Jump isNotHashed = jit.branchTest32(CCallHelpers::Zero, hash);
@@ -487,7 +979,7 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
 
     Label isHashed = jit.label();
     emitLoadTable(jit, registers, lookup, exits);
-    emitFindInCompactTable(jit, registers, lookup, true, exits);
+    emitFindStringInCompactTable(jit, registers, lookup, isLeftToFormForAnyValue, exits);
 
     isNotHashed.link(&jit);
     branchToAbsentIfNoStorage();
@@ -497,7 +989,164 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
 
     isRope.link(&jit);
     branchToAbsentIfNoStorage();
+#if CPU(ADDRESS64)
+    if (lookup.findsHashedSubstrings && !lookup.findsInsertionPoint && !lookup.keepsSlot) {
+        exits.unknown.append(jit.branchTestPtr(CCallHelpers::Zero, impl, TrustedImm32(JSRopeString::isSubstringInPointer)));
+        exits.unknown.append(jit.branchTestPtr(CCallHelpers::Zero, impl, TrustedImm32(JSRopeString::is8BitInPointer)));
+        jit.urshift64(impl, TrustedImm32(JSRopeString::substringHashShift), hash);
+        exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, hash));
+        exits.unknown.append(jit.branchTest32(CCallHelpers::NonZero, hash, TrustedImm32(static_cast<int32_t>(CompactTable::secondSubstringHit))));
+        jit.and32(TrustedImm32(CompactTable::hashMask), hash);
+        if (lookup.comparison == KeyComparison::String) {
+            isLeftToFormForAnyValue.append(jit.jump());
+            return;
+        }
+        // The base may be 16-bit by now: a string that is atomized adopts the atom's characters.
+        emitLoadImplOfBaseOfSubstring(jit, registers.key, impl, registers.cursor);
+        exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+        HashTableLookup lookupOfSubstring = lookup;
+        lookupOfSubstring.keyIsSubstring = true;
+        emitReloadTable(jit, registers);
+        emitFindStringInCompactTable(jit, registers, lookupOfSubstring, isLeftToFormForAnyValue, exits);
+        return;
+    }
+#endif
     exits.unknown.append(jit.jump());
+}
+
+static void emitMultiplyInto(StubAssembler& jit, GPRReg low, GPRReg high, GPRReg scratch)
+{
+#if CPU(ARM64)
+    jit.mul64(low, high, scratch);
+    jit.uMulHigh64(low, high, high);
+    jit.move(scratch, low);
+#else
+    UNUSED_PARAM(scratch);
+    RELEASE_ASSERT(low == X86Registers::eax && high == X86Registers::edx);
+    jit.m_assembler.mulq_r(high);
+#endif
+}
+
+static consteval uint64_t mixOfHashOfCharacters(uint64_t a, uint64_t b)
+{
+    UInt128 product = static_cast<UInt128>(a) * b;
+    return static_cast<uint64_t>(product) ^ static_cast<uint64_t>(product >> 64);
+}
+
+void emitFindLatin1CharactersInHashTable(StubAssembler& jit, const HashTableRegisters& registers, GPRReg length, HashTableExits& exits)
+{
+    constexpr std::array<uint64_t, 3> secret = RapidHash::secret;
+    constexpr uint32_t mostCharactersHashedHere = 48;
+    const GPRReg characters = registers.key;
+    const GPRReg a = registers.hash;
+    const GPRReg b = registers.candidate;
+    const GPRReg first = registers.cursor;
+    const GPRReg second = registers.entry;
+    const GPRReg seed = registers.table;
+
+    jit.zeroExtend32ToWord(length, length);
+    if (jit.options().useWideReferences) {
+        exits.unknown.append(jit.jump());
+        return;
+    }
+
+    jit.move(TrustedImm64(mixOfHashOfCharacters(secret[0], secret[1])), seed);
+    jit.xor64(length, seed);
+    Jump isLong = jit.branch32(CCallHelpers::Above, length, TrustedImm32(16));
+    Jump isShort = jit.branch32(CCallHelpers::Below, length, TrustedImm32(4));
+    jit.compare32(CCallHelpers::AboveOrEqual, length, TrustedImm32(8), first);
+    jit.lshift32(TrustedImm32(2), first);
+    jit.load32(Address(characters), a);
+    jit.lshift64(TrustedImm32(32), a);
+    jit.sub32(length, TrustedImm32(4), second);
+    jit.load32(BaseIndex(characters, second, CCallHelpers::TimesOne), b);
+    jit.or64(b, a);
+    jit.sub32(first, second);
+    jit.load32(BaseIndex(characters, first, CCallHelpers::TimesOne), b);
+    jit.lshift64(TrustedImm32(32), b);
+    jit.load32(BaseIndex(characters, second, CCallHelpers::TimesOne), second);
+    jit.or64(second, b);
+
+    Label isRead = jit.label();
+    jit.xor64(seed, b);
+    jit.move(TrustedImm64(secret[1]), seed);
+    jit.xor64(seed, a);
+    emitMultiplyInto(jit, a, b, second);
+    jit.xor64(seed, b);
+    jit.move(TrustedImm64(secret[0]), seed);
+    jit.xor64(length, seed);
+    jit.xor64(seed, a);
+    emitMultiplyInto(jit, a, b, second);
+    jit.xor32(b, a);
+    jit.and32(TrustedImm32(CompactTable::hashMask), a);
+    Jump isZero = jit.branchTest32(CCallHelpers::Zero, a);
+    Label isHashed = jit.label();
+
+    const GPRReg table = registers.table;
+    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), table);
+    exits.absent.append(jit.branchTestPtr(CCallHelpers::Zero, table));
+    static_assert(CompactTable::offsetOfKeysShift() == CompactTable::offsetOfIndexBits() + 1);
+    Jump isOtherTable = jit.branchTest32(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfIndexBits()), TrustedImm32(hugeTableSignBit | (CompactTable::keysAreWide | CompactTable::keysAreInImage) << 8));
+    CompactTableSearch search { true, KeyWidth::Narrow, false, { } };
+    search.lengthOfCharactersSought = length;
+    Label entryOfHugeTable;
+    emitSearchCompactTable(jit, registers, search, exits, &entryOfHugeTable);
+
+    isOtherTable.link(&jit);
+    exits.unknown.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreWide | CompactTable::keysAreInImage)));
+    jit.jump().linkTo(entryOfHugeTable, &jit);
+
+    const GPRReg other = registers.candidate;
+    JumpList areSame;
+    search.needsCharacters.link(&jit);
+    exits.unknown.append(jit.branchTest32(CCallHelpers::Zero, Address(other, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    jit.loadPtr(Address(other, StringImpl::dataOffset()), other);
+    jit.move(length, table);
+    emitCompareLatin1Characters(jit, other, characters, table, registers.hash, registers.cursor, areSame, exits.unknown);
+    areSame.link(&jit);
+    emitReloadTable(jit, registers);
+    exits.foundAmongNarrowKeys.append(jit.jump());
+
+    isZero.link(&jit);
+    jit.move(TrustedImm32(1 << (CompactTable::hashBits - 1)), a);
+    jit.jump().linkTo(isHashed, &jit);
+
+    isShort.link(&jit);
+    jit.move(TrustedImm32(0), a);
+    jit.move(TrustedImm32(0), b);
+    jit.branchTest32(CCallHelpers::Zero, length).linkTo(isRead, &jit);
+    jit.load8(Address(characters), a);
+    jit.lshift64(TrustedImm32(56), a);
+    jit.urshift32(length, TrustedImm32(1), first);
+    jit.load8(BaseIndex(characters, first, CCallHelpers::TimesOne), first);
+    jit.lshift64(TrustedImm32(32), first);
+    jit.or64(first, a);
+    jit.load8(BaseIndex(characters, length, CCallHelpers::TimesOne, -1), first);
+    jit.or64(first, a);
+    jit.jump().linkTo(isRead, &jit);
+
+    isLong.link(&jit);
+    exits.unknown.append(jit.branch32(CCallHelpers::Above, length, TrustedImm32(mostCharactersHashedHere)));
+    jit.move(TrustedImm64(secret[2]), first);
+    jit.load64(Address(characters), a);
+    jit.xor64(first, a);
+    jit.load64(Address(characters, 8), b);
+    jit.xor64(seed, b);
+    jit.move(TrustedImm64(secret[1]), seed);
+    jit.xor64(seed, b);
+    emitMultiplyInto(jit, a, b, second);
+    jit.xor64(a, b, seed);
+    Jump isRest = jit.branch32(CCallHelpers::BelowOrEqual, length, TrustedImm32(32));
+    jit.load64(Address(characters, 16), a);
+    jit.xor64(first, a);
+    jit.load64(Address(characters, 24), b);
+    jit.xor64(seed, b);
+    emitMultiplyInto(jit, a, b, second);
+    jit.xor64(a, b, seed);
+    isRest.link(&jit);
+    jit.load64(BaseIndex(characters, length, CCallHelpers::TimesOne, -16), a);
+    jit.load64(BaseIndex(characters, length, CCallHelpers::TimesOne, -8), b);
+    jit.jump().linkTo(isRead, &jit);
 }
 
 void emitFindInHashTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableLookup lookup, HashTableExits& exits)
@@ -510,24 +1159,39 @@ void emitFindInHashTable(StubAssembler& jit, const HashTableRegisters& registers
     }
 
     JumpList isComparedByBits;
+    JumpList isLeftToFormForAnyValue;
     switch (lookup.comparison) {
     case KeyComparison::Bits:
         break;
-    case KeyComparison::String:
-        isComparedByBits.append(jit.branchIfNotCell(registers.key));
-        emitFindStringKey(jit, registers, lookup, exits);
+    case KeyComparison::String: {
+        isLeftToFormForAnyValue.append(jit.branchIfNotCell(registers.key));
+        emitFindStringKey(jit, registers, lookup, isLeftToFormForAnyValue, exits);
+        isLeftToFormForAnyValue.link(&jit);
+        const StubKey formForAnyValue = formForAnyValueOf(jit.key());
+        Vector<GPRReg, 4> operands;
+        for (Reg operand : std::span(jit.signature().operands).first(jit.signature().numberOfOperands))
+            operands.append(operand.gpr());
+        checkStubOperands(formForAnyValue, operands.span());
+        jit.jumpToStub(formForAnyValue);
+        return;
+    }
+    case KeyComparison::AnyValue: {
+        Jump notCell = jit.branchIfNotCell(registers.key);
+        Jump notString = jit.branchIfNotType(registers.key, StringType);
+        emitFindStringKey(jit, registers, lookup, isLeftToFormForAnyValue, exits);
+        RELEASE_ASSERT(isLeftToFormForAnyValue.empty());
+        emitClassifyOtherKeys(jit, registers, notCell, notString, isComparedByBits, exits);
         break;
-    case KeyComparison::AnyValue:
-        emitClassifyAnyValue(jit, registers.key, isComparedByBits, exits);
-        emitFindStringKey(jit, registers, lookup, exits);
-        break;
+    }
     }
 
     isComparedByBits.link(&jit);
-    emitHashOfBits(jit, registers.key, registers.hash, registers.table, registers.candidate);
-    jit.and32(TrustedImm32(CompactTable::hashMask), registers.hash);
+    if (lookup.findsInsertionPoint) {
+        emitHashOfKeyBits(jit, registers.key, registers.hash, registers.candidate);
+        jit.and32(TrustedImm32(CompactTable::hashMask), registers.hash);
+    }
     emitLoadTable(jit, registers, lookup, exits);
-    emitFindInCompactTable(jit, registers, lookup, false, exits);
+    emitFindBitsInCompactTable(jit, registers, lookup, exits);
 }
 
 } } // namespace JSC::AOT

@@ -47,6 +47,9 @@ class LegacyRenderSVGModelObject : public RenderElement {
     WTF_MAKE_TZONE_ALLOCATED(LegacyRenderSVGModelObject);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(LegacyRenderSVGModelObject);
 public:
+    // Hit testing goes through nodeAtFloatPoint().
+    virtual void paint(PaintInfo&, const LayoutPoint&) = 0;
+
     virtual ~LegacyRenderSVGModelObject();
 
     LayoutRect clippedOverflowRect(const RenderLayerModelObject* repaintContainer, const VisibleRectContext&) const override;
@@ -74,14 +77,12 @@ public:
     void setHasScalingAncestor(bool value) { m_hasScalingAncestor = value; }
 
 protected:
-    LegacyRenderSVGModelObject(Type, SVGElement&, Style::ComputedStyle&&, OptionSet<SVGModelObjectFlag> = { });
+    LegacyRenderSVGModelObject(Type, SVGElement&, UniqueRef<Style::ComputedStyle>&&, OptionSet<SVGModelObjectFlag> = { });
 
     void willBeDestroyed() override;
     void insertedIntoTree() override;
 
 private:
-    // This method should never be called, SVG uses a different nodeAtPoint method
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
     void absoluteFocusRingQuads(Vector<FloatQuad>&) final;
 
     bool m_hasScalingAncestor : 1 { false };

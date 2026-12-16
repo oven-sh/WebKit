@@ -54,6 +54,7 @@
 #include "HTMLHeadElement.h"
 #include "HTMLSlotElement.h"
 #include "HTMLStyleElement.h"
+#include "InspectorCSSAgent.h"
 #include "InspectorDOMAgent.h"
 #include "InspectorFontData.h"
 #include "InspectorHistory.h"
@@ -87,7 +88,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameCSSAgent);
 
-static std::optional<Inspector::Protocol::CSS::PseudoId> LEGACY_NODELETE protocolValueForPseudoElementType(PseudoElementType pseudoElementType)
+NODELETE static std::optional<Inspector::Protocol::CSS::PseudoId> protocolValueForPseudoElementType(PseudoElementType pseudoElementType)
 {
     switch (pseudoElementType) {
     case PseudoElementType::FirstLine:
@@ -417,12 +418,14 @@ Inspector::CommandResult<void> FrameCSSAgent::setStyleSheetText(const Inspector:
     if (!inspectorStyleSheet)
         return makeUnexpected(errorString);
 
-    // FIXME <https://webkit.org/b/314244>: Integrate with InspectorHistory for undo/redo support.
-    auto result = inspectorStyleSheet->setText(text);
-    if (result.hasException())
-        return makeUnexpected(InspectorDOMAgent::toErrorString(result.releaseException()));
+    CheckedPtr domAgent = protect(m_instrumentingAgents)->persistentFrameDOMAgent();
+    if (!domAgent)
+        return makeUnexpected("DOM domain must be enabled"_s);
 
-    inspectorStyleSheet->reparseStyleSheet(text);
+    auto performResult = domAgent->history()->perform(makeUnique<SetStyleSheetTextAction>(inspectorStyleSheet.get(), text));
+    if (performResult.hasException())
+        return makeUnexpected(InspectorDOMAgent::toErrorString(performResult.releaseException()));
+
     return { };
 }
 
@@ -531,93 +534,32 @@ Inspector::CommandResult<Ref<Inspector::Protocol::CSS::CSSRule>> FrameCSSAgent::
 
     auto action = makeUnique<AddRuleAction>(inspectorStyleSheet.get(), selector);
     auto& rawAction = *action;
-    auto performResult = domAgent->history()->perform(WTF::move(action));
+    InspectorCSSId newRuleId;
+    auto performResult = domAgent->history()->perform(WTF::move(action), [&] {
+        newRuleId = rawAction.newRuleId();
+    });
     if (performResult.hasException())
         return makeUnexpected(InspectorDOMAgent::toErrorString(performResult.releaseException()));
 
-    // FIXME <https://webkit.org/b/317684>: Reconsider whether accessing rawAction.newRuleId here is safe.
-    auto rule = inspectorStyleSheet->buildObjectForRule(protect(inspectorStyleSheet->ruleForId(rawAction.newRuleId())));
+    auto rule = inspectorStyleSheet->buildObjectForRule(protect(inspectorStyleSheet->ruleForId(newRuleId)));
     if (!rule)
         return makeUnexpected("Internal error: missing style sheet"_s);
 
     return rule.releaseNonNull();
 }
 
-Inspector::CommandResult<Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>>> FrameCSSAgent::getSupportedCSSProperties()
+Inspector::CommandResult<std::tuple<Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>>, Ref<JSON::ArrayOf<String> /* colors */>>> FrameCSSAgent::getSupportedCSSProperties()
 {
     RefPtr page = m_inspectedFrame->page();
     if (!page)
         return makeUnexpected("No page for frame"_s);
 
-    auto cssProperties = JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>::create();
-
-    auto& settings = page->settings();
-    auto parserContext = CSSParserContext { settings };
-
-    for (auto propertyID : allCSSProperties()) {
-        if (!isExposed(propertyID, &settings))
-            continue;
-
-        auto property = Inspector::Protocol::CSS::CSSPropertyInfo::create()
-            .setName(nameString(propertyID))
-            .release();
-
-        auto aliases = CSSProperty::aliasesForProperty(propertyID);
-        if (!aliases.isEmpty()) {
-            auto aliasesArray = JSON::ArrayOf<String>::create();
-            for (auto& alias : aliases)
-                aliasesArray->addItem(alias);
-            property->setAliases(WTF::move(aliasesArray));
-        }
-
-        auto shorthand = shorthandForProperty(propertyID);
-        if (shorthand.length()) {
-            auto longhands = JSON::ArrayOf<String>::create();
-            for (auto longhand : shorthand) {
-                if (isExposed(longhand, &settings))
-                    longhands->addItem(nameString(longhand));
-            }
-            if (longhands->length())
-                property->setLonghands(WTF::move(longhands));
-        }
-
-        if (CSSPropertyParsing::isKeywordFastPathEligibleStyleProperty(propertyID)) {
-            auto propertyParserState = CSS::PropertyParserState {
-                .context = parserContext,
-            };
-            auto values = JSON::ArrayOf<String>::create();
-            for (auto valueID : allCSSValueKeywords()) {
-                if (CSSPropertyParsing::isKeywordValidForStyleProperty(propertyID, valueID, propertyParserState))
-                    values->addItem(nameString(valueID));
-            }
-            if (values->length())
-                property->setValues(WTF::move(values));
-        } else {
-            auto validKeywords = CSSProperty::validKeywordsForProperty(propertyID);
-            if (!validKeywords.empty()) {
-                auto values = JSON::ArrayOf<String>::create();
-                for (auto valueID : validKeywords) {
-                    if (CSSProperty::isKeywordValidForPropertyValues(propertyID, valueID, parserContext))
-                        values->addItem(nameString(valueID));
-                }
-                if (values->length())
-                    property->setValues(WTF::move(values));
-            }
-        }
-
-        if (CSSProperty::isInheritedProperty(propertyID))
-            property->setInherited(true);
-
-        cssProperties->addItem(WTF::move(property));
-    }
-
-    return cssProperties;
+    return InspectorCSSAgent::buildSupportedCSSProperties(page->settings());
 }
 
 Inspector::CommandResult<Ref<JSON::ArrayOf<String>>> FrameCSSAgent::getSupportedSystemFontFamilyNames()
 {
-    // FIXME: <https://webkit.org/b/316844>: Consider how to deal with global CSS commands.
-    return makeUnexpected("Not supported on frame targets"_s);
+    return InspectorCSSAgent::systemFontFamilyNames();
 }
 
 Inspector::CommandResult<void> FrameCSSAgent::forcePseudoState(Inspector::Protocol::DOM::NodeId nodeId, Ref<JSON::Array>&& forcedPseudoClasses)

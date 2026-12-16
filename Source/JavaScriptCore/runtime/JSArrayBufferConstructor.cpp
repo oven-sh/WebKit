@@ -30,6 +30,7 @@
 #include "JSArrayBufferPrototype.h"
 #include "JSArrayBufferView.h"
 #include "JSCInlines.h"
+#include "MarkedBlockCage.h"
 
 namespace JSC {
 
@@ -120,7 +121,14 @@ EncodedJSValue JSGenericArrayBufferConstructor<sharingMode>::constructImpl(JSGlo
     }
 
     if (!buffer) {
-        buffer = ArrayBuffer::tryCreate(byteLength, 1, maxBytes);
+        buffer = ArrayBuffer::tryCreate(byteLength, 1, maxBytes, ArrayBufferContents::InitializationPolicy::ZeroInitialize, &vm);
+#if BUSE(HARDENED_MALLOC)
+        // (A buffer that can grow has collected by itself.) Only what buffers give back is of use to a buffer, and a collection gives back no more than the heap has counted.
+        if (!buffer && !maxBytes && vm.heap.extraMemorySize() >= byteLength) [[unlikely]] {
+            vm.heap.collectNow(Sync, CollectionScope::Full);
+            buffer = ArrayBuffer::tryCreate(byteLength, 1);
+        }
+#endif
         if (!buffer) [[unlikely]]
             return JSValue::encode(throwOutOfMemoryError(globalObject, scope));
         if constexpr (sharingMode == ArrayBufferSharingMode::Shared)
@@ -128,6 +136,10 @@ EncodedJSValue JSGenericArrayBufferConstructor<sharingMode>::constructImpl(JSGlo
     }
 
     ASSERT(sharingMode == buffer->sharingMode());
+
+    // The heap's entry for the buffer is reserved before the object is created.
+    if (MarkedBlockCage::isRequired() && !vm.heap.tryReserveCapacityForNewArrayBuffer()) [[unlikely]]
+        return JSValue::encode(throwOutOfMemoryError(globalObject, scope));
 
     return JSValue::encode(JSArrayBuffer::create(vm, structure, WTF::move(buffer)));
 }

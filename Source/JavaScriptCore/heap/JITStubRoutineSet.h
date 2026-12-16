@@ -26,6 +26,7 @@
 #pragma once
 
 #include "JITStubRoutine.h"
+#include <JavaScriptCore/GCConductor.h>
 #include <wtf/HashMap.h>
 #include <wtf/Range.h>
 #include <wtf/TZoneMalloc.h>
@@ -49,21 +50,22 @@ public:
     
     void add(GCAwareJITStubRoutine*);
 
-    void LEGACY_NODELETE clearMarks();
+    NODELETE void clearMarks();
     
     void mark(void* candidateAddress)
     {
-        uintptr_t address = removeCodePtrTag<uintptr_t>(candidateAddress);
+        // Bun: a routine that has called native code is found by the return address that the callee saved. Upstream: removeCodePtrTag.
+        uintptr_t address = removeReturnAddressSignature<uintptr_t>(candidateAddress);
         if (!m_range.contains(address))
             return;
         markSlow(address);
     }
 
-    void prepareForConservativeScan();
+    void prepareForConservativeScan() WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
     
-    void deleteUnmarkedJettisonedStubRoutines(VM&);
+    void deleteUnmarkedJettisonedStubRoutines(VM&) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
-    template<typename Visitor> void traceMarkedStubRoutines(Visitor&);
+    template<typename Visitor> void traceMarkedStubRoutines(Visitor&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
     
 private:
     void markSlow(uintptr_t address);
@@ -89,9 +91,9 @@ public:
     void add(GCAwareJITStubRoutine*) { }
     void clearMarks() { }
     void mark(void*) { }
-    void prepareForConservativeScan() { }
-    void deleteUnmarkedJettisonedStubRoutines(VM&) { }
-    template<typename Visitor> void traceMarkedStubRoutines(Visitor&) { }
+    void prepareForConservativeScan() WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole) { }
+    void deleteUnmarkedJettisonedStubRoutines(VM&) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole) { }
+    template<typename Visitor> void traceMarkedStubRoutines(Visitor&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole) { }
 };
 
 #endif // !ENABLE(JIT)

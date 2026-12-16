@@ -28,6 +28,7 @@
 #include "IntlLocale.h"
 
 #include "AOTRemovableFeature.h"
+#include "IntlCache.h"
 #include "IntlDateTimeFormat.h"
 #include "IntlObjectInlines.h"
 #include "JSCInlines.h"
@@ -100,7 +101,7 @@ bool LocaleIDBuilder::initialize(const String& tag)
     if (!isStructurallyValidLanguageTag(tag))
         return false;
     ASSERT(tag.containsOnlyASCII());
-    m_buffer = localeIDBufferForLanguageTagWithNullTerminator(tag.ascii());
+    m_buffer = localeIDBufferForLanguageTagWithNullTerminator(makeLossyASCIICString(tag));
     return m_buffer.size();
 }
 
@@ -346,6 +347,15 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    bool hasNoOptions = optionsValue.isUndefined();
+    if (hasNoOptions) {
+        if (auto* cached = vm.intlCache().findCachedLocaleWithoutOptions(tag)) {
+            m_localeID = cached->localeID;
+            m_nonUnicodeExtensions = cached->nonUnicodeExtensions;
+            return;
+        }
+    }
+
     JSObject* options = intlCoerceOptionsToObject(globalObject, optionsValue);
     RETURN_IF_EXCEPTION(scope, void());
 
@@ -396,7 +406,7 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
                 return;
             }
         } else {
-            UncheckedKeyHashSet<String> seenVariants;
+            HashSet<String> seenVariants;
             for (auto variant : variantList) {
                 if (!isUnicodeVariantSubtag(variant)) [[unlikely]] {
                     throwRangeError(globalObject, scope, variantsErrorMessage);
@@ -483,6 +493,9 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
         throwTypeError(globalObject, scope, "failed to initialize Locale"_s);
         return;
     }
+
+    if (hasNoOptions)
+        vm.intlCache().cacheLocaleWithoutOptions(tag, m_localeID, m_nonUnicodeExtensions);
 }
 
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.maximize
@@ -967,7 +980,7 @@ JSValue IntlLocale::timeZones(JSGlobalObject* globalObject)
         return jsUndefined();
 
     UErrorCode status = U_ZERO_ERROR;
-    auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZoneIDEnumeration(UCAL_ZONE_TYPE_CANONICAL, region.ascii().data(), nullptr, &status));
+    auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZoneIDEnumeration(UCAL_ZONE_TYPE_CANONICAL, makeLossyASCIICString(region).data(), nullptr, &status));
     if (!U_SUCCESS(status)) {
         throwTypeError(globalObject, scope, "invalid locale"_s);
         return { };

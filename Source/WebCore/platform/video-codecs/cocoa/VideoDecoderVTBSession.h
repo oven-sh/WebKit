@@ -40,12 +40,17 @@ typedef UInt32 VTDecodeInfoFlags;
 typedef struct OpaqueVTDecompressionSession*  VTDecompressionSessionRef;
 typedef const struct opaqueCMFormatDescription* CMVideoFormatDescriptionRef;
 
+OBJC_CLASS NSDictionary;
+
 namespace WebCore {
 
 class VideoDecoderVTBSession : public ThreadSafeRefCounted<VideoDecoderVTBSession> {
 public:
-    static RefPtr<VideoDecoderVTBSession> create(CMVideoFormatDescriptionRef, CFDictionaryRef);
+    enum class HardwareDecoder : bool { Enabled, Required };
+    static RefPtr<VideoDecoderVTBSession> create(CMVideoFormatDescriptionRef, CFDictionaryRef, HardwareDecoder = HardwareDecoder::Enabled);
     ~VideoDecoderVTBSession();
+
+    static NSDictionary *defaultIOSurfacePixelBufferAttributes();
 
     OSStatus flush();
 

@@ -56,7 +56,7 @@ typedef MediaSourcePrivateGStreamer::RegisteredTrack RegisteredTrack;
 class AppendPipeline;
 class MediaSourcePrivateGStreamer;
 
-class SourceBufferPrivateGStreamer final : public SourceBufferPrivate, public CanMakeWeakPtr<SourceBufferPrivateGStreamer>
+class SourceBufferPrivateGStreamer final : public SourceBufferPrivate
 {
 public:
     static bool isContentTypeSupported(const ContentType&);
@@ -87,7 +87,7 @@ public:
 
     ContentType type() const { return m_type; }
 
-    RegisteredTrack registerTrack(TrackID, StreamType);
+    std::optional<RegisteredTrack> registerTrack(TrackID, StreamType);
     void unregisterTrack(TrackID);
 
 #if !RELEASE_LOG_DISABLED

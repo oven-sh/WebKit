@@ -134,7 +134,7 @@ public:
     virtual void error(CachedResource::Status);
 
     void setResourceError(const ResourceError& error) { mutableResponseData().m_error = error; }
-    const ResourceError& LEGACY_NODELETE resourceError() const;
+    NODELETE const ResourceError& resourceError() const;
 
     virtual bool shouldIgnoreHTTPStatusCodeErrors() const { return false; }
 
@@ -142,7 +142,7 @@ public:
     const URL& url() const LIFETIME_BOUND { return m_resourceRequest.url(); }
     String cachePartition() const { return m_resourceRequest.cachePartition(); }
     PAL::SessionID sessionID() const { return m_sessionID; }
-    const CookieJar* cookieJar() const { return m_cookieJar.get(); }
+    const CookieJar* cookieJar() const LIFETIME_BOUND { return m_cookieJar.get(); }
     Type type() const { return m_type; }
     String mimeType() const { return response().mimeType(); }
     long long expectedContentLength() const { return response().expectedContentLength(); }
@@ -150,11 +150,11 @@ public:
     static bool shouldUsePingLoad(Type type) { return type == Type::Beacon || type == Type::Ping; }
 
     ResourceLoadPriority loadPriority() const { return m_loadPriority; }
-    void LEGACY_NODELETE setLoadPriority(const std::optional<ResourceLoadPriority>&, RequestPriority);
+    NODELETE void setLoadPriority(const std::optional<ResourceLoadPriority>&, RequestPriority);
 
     WEBCORE_EXPORT void addClient(CachedResourceClient&);
     WEBCORE_EXPORT void removeClient(CachedResourceClient&);
-    bool hasClients() const { return !m_clients.isEmptyIgnoringNullReferences() || !m_clientsAwaitingCallback.isEmptyIgnoringNullReferences(); }
+    bool hasClients() const { return !m_clients.computeIsEmpty() || !m_clientsAwaitingCallback.computeIsEmpty(); }
     bool hasClient(const CachedResourceClient& client) { return m_clients.contains(client) || m_clientsAwaitingCallback.contains(client); }
     enum class PreloadResult : uint8_t {
         PreloadNotReferenced,
@@ -181,8 +181,8 @@ public:
     }
 
     unsigned size() const { return encodedSize() + decodedSize() + overheadSize(); }
-    WEBCORE_EXPORT unsigned LEGACY_NODELETE encodedSize() const;
-    unsigned LEGACY_NODELETE decodedSize() const;
+    NODELETE WEBCORE_EXPORT unsigned encodedSize() const;
+    NODELETE unsigned decodedSize() const;
     unsigned overheadSize() const;
 
     bool isLoaded() const { return !m_loading; } // FIXME. Method name is inaccurate. Loading might not have started yet.
@@ -192,7 +192,7 @@ public:
     virtual bool stillNeedsLoad() const { return false; }
     void whenLoaded(CompletionHandler<void()>&&);
 
-    SubresourceLoader* loader() const { return m_loader.get(); }
+    SubresourceLoader* loader() const LIFETIME_BOUND { return m_loader.get(); }
 
     bool isImage() const { return type() == Type::ImageResource; }
     // FIXME: CachedRawResource could be a main resource, an audio/video resource, or a raw XHR/icon resource.
@@ -217,7 +217,7 @@ public:
 
     // Computes the status of an object after loading.
     // Updates the expire date on the cache entry file
-    void LEGACY_NODELETE finish();
+    NODELETE void finish();
 
     // Called by the cache if the object has been removed from the cache
     // while still being referenced. This means the object should delete itself
@@ -228,7 +228,7 @@ public:
 
     void clearLoader();
 
-    FragmentedSharedBuffer* resourceBuffer() const { return m_data.get(); }
+    FragmentedSharedBuffer* resourceBuffer() const LIFETIME_BOUND { return m_data.get(); }
 
     virtual void redirectReceived(ResourceRequest&&, const ResourceResponse&, CompletionHandler<void(ResourceRequest&&)>&&);
     virtual void responseReceived(ResourceResponse&&);
@@ -237,24 +237,24 @@ public:
     WEBCORE_EXPORT const ResourceResponse& response() const;
     Box<NetworkLoadMetrics> takeNetworkLoadMetrics() { return mutableResponse().takeNetworkLoadMetrics(); }
 
-    void LEGACY_NODELETE setCrossOrigin();
-    bool LEGACY_NODELETE isCrossOrigin() const;
-    bool LEGACY_NODELETE isCORSCrossOrigin() const;
-    bool LEGACY_NODELETE isCORSSameOrigin() const;
+    NODELETE void setCrossOrigin();
+    NODELETE bool isCrossOrigin() const;
+    NODELETE bool isCORSCrossOrigin() const;
+    NODELETE bool isCORSSameOrigin() const;
     ResourceResponse::Tainting responseTainting() const { return m_responseTainting; }
 
     void loadFrom(const CachedResource&);
 
-    const SecurityOrigin* origin() const { return m_origin.get(); }
-    SecurityOrigin* origin() { return m_origin.get(); }
+    const SecurityOrigin* origin() const LIFETIME_BOUND { return m_origin.get(); }
+    SecurityOrigin* origin() LIFETIME_BOUND { return m_origin.get(); }
     AtomString initiatorType() const { return m_initiatorType; }
 
     bool isExpired() const;
 
     void cancelLoad(LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
-    bool LEGACY_NODELETE wasCanceled() const;
+    NODELETE bool wasCanceled() const;
     bool errorOccurred() const { return m_status == LoadError || m_status == DecodeError; }
-    bool LEGACY_NODELETE loadFailedOrCanceled() const;
+    NODELETE bool loadFailedOrCanceled() const;
 
     bool shouldSendResourceLoadCallbacks() const { return m_options.sendLoadCallbacks == SendCallbackPolicy::SendCallbacks; }
     DataBufferingPolicy dataBufferingPolicy() const { return m_options.dataBufferingPolicy; }
@@ -284,7 +284,7 @@ public:
     bool varyHeaderValuesMatch(const ResourceRequest&);
 
     bool isCacheValidator() const { return !!m_resourceToRevalidate; }
-    CachedResource* resourceToRevalidate() const { return m_resourceToRevalidate.get(); }
+    CachedResource* resourceToRevalidate() const LIFETIME_BOUND { return m_resourceToRevalidate.get(); }
 
     // HTTP revalidation support methods for CachedResourceLoader.
     void setResourceToRevalidate(CachedResource*);
@@ -303,7 +303,7 @@ public:
     std::optional<ResourceLoaderIdentifier> identifierForLoadWithoutResourceLoader() const { return m_identifierForLoadWithoutResourceLoader; }
 
     void setOriginalRequest(std::unique_ptr<ResourceRequest>&& originalRequest) { m_originalRequest = WTF::move(originalRequest); }
-    const std::unique_ptr<ResourceRequest>& originalRequest() const { return m_originalRequest; }
+    const std::unique_ptr<ResourceRequest>& originalRequest() const LIFETIME_BOUND { return m_originalRequest; }
 
 #if USE(QUICK_LOOK)
     virtual void previewResponseReceived(ResourceResponse&&);

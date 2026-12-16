@@ -24,6 +24,7 @@
 #include "JSObject.h"
 #include "RuntimeType.h"
 #include "StackFrame.h"
+#include <atomic>
 
 namespace JSC {
 
@@ -103,14 +104,15 @@ public:
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)
-    const String& sourceURL() const { return m_sourceURL; }
-    void setSourceURL(String sourceURL) { m_sourceURL = sourceURL; } 
+    const String& sourceURL() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->sourceURL : nullString(); }
+    void setSourceURL(String sourceURL) { ensureRareData().sourceURL = sourceURL; }
 
-    unsigned line() const { return m_lineColumn.line; }
-    void setLine(unsigned line) { m_lineColumn.line = line; }
+    unsigned line() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->lineColumn.line : 0; }
+    void setLine(unsigned line) { ensureRareData().lineColumn.line = line; }
 
-    unsigned column() const { return m_lineColumn.column; }
-    void setColumn(unsigned column) { m_lineColumn.column = column; }
+    unsigned column() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->lineColumn.column : 0; }
+    void setColumn(unsigned column) { ensureRareData().lineColumn.column = column; }
+    JS_EXPORT_PRIVATE bool tryReplaceStackTraceByFramesBelow(VM&, JSCell* caller, unsigned limit);
     void setStackFrames(VM& vm, WTF::Vector<JSC::StackFrame>&& stackFrames);
     bool hasMaterializedErrorInfo() const { return m_errorInfoMaterialized; }
 
@@ -174,16 +176,32 @@ protected:
     bool tryRetainReturnAddresses(VM&, bool useCurrentFrame, JSCell* subclassCaller, std::unique_ptr<Vector<StackFrame>>& otherFrames);
     bool materializeCapturedStackPropertyIfSaved(VM&);
 
+    struct RareData {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RareData);
+
+        LineColumn lineColumn;
+        String sourceURL;
+        String stackString;
+        // Frames captured by Error.captureStackTrace()
+        std::unique_ptr<Vector<StackFrame>> capturedStackTrace;
+    };
+    RareData& ensureRareData()
+    {
+        if (!m_rareData)
+            m_rareData = makeUnique<RareData>();
+        return *m_rareData;
+    }
+
+    JS_EXPORT_PRIVATE static unsigned inlineCapacityOfStructures();
+
+    static constexpr unsigned maxInlineCapacity = 3;
+    EncodedJSValue m_inlineStorage[maxInlineCapacity] { };
+
     SourceAppender m_sourceAppender { nullptr };
     // Frames captured by the constructor
     std::unique_ptr<Vector<StackFrame>> m_stackTrace;
     AOT::ReturnAddressTrace* m_returnAddresses { nullptr };
-    // Frames captured by Error.captureStackTrace()
-    std::unique_ptr<Vector<StackFrame>> m_capturedStackTrace;
-
-    LineColumn m_lineColumn;
-    String m_sourceURL;
-    String m_stackString;
+    std::unique_ptr<RareData> m_rareData;
     RuntimeType m_runtimeTypeForCause { TypeNothing };
     ErrorType m_errorType { ErrorType::Error };
     bool m_stackOverflowError : 1;
@@ -200,7 +218,19 @@ protected:
     bool m_stackStringIsFramesOnly : 1;
     JSValue stackWithHeader(VM&, String&& frames);
 #endif
+
+private:
+    size_t stackTraceMemorySize() const;
+    void updateReportedStackTraceMemory();
+    void reportStackTraceMemory(VM&);
+
+    // What visitChildren() reports, for which it may not look at the frames: the JS thread changes them without the lock.
+    std::atomic<uint16_t> m_reportedStackTraceMemoryInKB { 0 };
 };
+
+#if USE(BUN_JSC_ADDITIONS) && CPU(ADDRESS64)
+static_assert(sizeof(ErrorInstance) == 80);
+#endif
 
 String appendSourceToErrorMessage(CodeBlock*, BytecodeIndex, const String&, RuntimeType, ErrorInstance::SourceAppender);
 

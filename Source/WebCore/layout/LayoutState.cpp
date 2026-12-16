@@ -26,7 +26,6 @@
 #include "config.h"
 #include "LayoutState.h"
 
-#include "BlockFormattingState.h"
 #include "Document.h"
 #include "InlineContentCache.h"
 #include "LayoutBox.h"
@@ -39,14 +38,14 @@
 #include "Settings.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LayoutState);
 
 LayoutState::LayoutState(const Document& document, const ElementBox& rootContainer, Type type, FormattingContextLayoutFunction&& formattingContextLayoutFunction, FormattingContextLogicalWidthFunction&& formattingContextLogicalWidthFunction , FormattingContextLogicalHeightFunction&& formattingContextLogicalHeightFunction, FormattingContextLayoutForBlockInInlineFunction&& formattingContextLayoutForBlockInInlineFunction)
     : m_type(type)
     , m_isTextShapingAcrossInlineBoxesEnabled(document.settings().textShapingAcrossInlineBoxes())
+    , m_isAlignmentBaselineOnInlineBoxesEnabled(document.settings().cssAlignmentBaselineOnInlineBoxesEnabled())
     , m_rootContainer(rootContainer)
     , m_securityOrigin(document.securityOrigin())
     , m_formattingContextLayoutFunction(WTF::move(formattingContextLayoutFunction))
@@ -97,18 +96,6 @@ InlineContentCache& LayoutState::inlineContentCache(const ElementBox& formatting
     return protect(downcast<RenderBlockFlow>(*formattingContextRoot.rendererForIntegration()))->ensureInlineContentCache();
 }
 
-BlockFormattingState& LayoutState::ensureBlockFormattingState(const ElementBox& formattingContextRoot)
-{
-    ASSERT(formattingContextRoot.establishesBlockFormattingContext());
-    return *m_blockFormattingStates.ensure(formattingContextRoot, [&] { return makeUnique<BlockFormattingState>(formattingContextRoot); }).iterator->value;
-}
-
-void LayoutState::destroyBlockFormattingState(const ElementBox& formattingContextRoot)
-{
-    ASSERT(formattingContextRoot.establishesBlockFormattingContext());
-    m_blockFormattingStates.remove(formattingContextRoot);
-}
-
 void LayoutState::layoutWithFormattingContextForBox(const ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight) const
 {
     const_cast<LayoutState&>(*this).m_formattingContextLayoutFunction(box, overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight, const_cast<LayoutState&>(*this));
@@ -130,5 +117,3 @@ void LayoutState::layoutWithFormattingContextForBlockInInline(const Layout::Elem
 }
 
 }
-}
-

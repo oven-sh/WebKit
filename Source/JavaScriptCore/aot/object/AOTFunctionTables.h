@@ -9,24 +9,16 @@
 
 #include "AOTClosureWord.h"
 #include "AOTImage.h"
-#include "AOTInstance.h"
 #include "AOTProgramTables.h"
 #include "AOTVector.h"
 #include "Strong.h"
 #include "Weak.h"
 #include <array>
-#include <atomic>
-#include <optional>
 #include <wtf/HashMap.h>
-#include <wtf/Lock.h>
-#include <wtf/MallocSpan.h>
-#include <wtf/SparseBitVector.h>
-#include <wtf/text/WTFString.h>
 
 namespace JSC {
 
 class JSCell;
-class JSObject;
 class JSString;
 class NativeExecutable;
 class Structure;
@@ -34,12 +26,16 @@ class VM;
 
 namespace AOT {
 
-struct State;
-
 ALWAYS_INLINE const ProgramTables& programTables()
 {
     return Image::current()->programTables();
 }
+
+JS_EXPORT_PRIVATE uint32_t closureNumberOf(FunctionID);
+JS_EXPORT_PRIVATE FunctionID closureFunctionWithNumber(uint32_t);
+inline FunctionID functionOfClosureWord(uint64_t word) { return closureFunctionWithNumber(ClosureWord::closureNumberOf(word)); }
+ALWAYS_INLINE FunctionKindData kindOfClosureNumber(uint32_t number) { return programTables().kindOfClosureNumber(number); }
+ALWAYS_INLINE CaptureCounts captureCountsOfClosureNumber(uint32_t number) { return programTables().captureCountsOfClosureNumber(number); }
 
 ALWAYS_INLINE FunctionKindData functionKindData(FunctionID function)
 {
@@ -55,7 +51,6 @@ ALWAYS_INLINE CaptureCounts captureCountsOf(FunctionID function)
 
 unsigned functionLengthOf(FunctionID);
 FunctionID sourceFunctionOf(FunctionID);
-const BoundFunctionData& boundFunctionData(FunctionID);
 
 constexpr ClosureWord::Flags closureWordFlags(FunctionKindData kind)
 {
@@ -66,11 +61,12 @@ struct FunctionTables {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(FunctionTables);
 
     static FunctionTables& of(VM&);
+    static FunctionTables& createFor(VM&);
     explicit FunctionTables(VM&);
 
-    enum class ExecutableKind : uint8_t { NotConstructible, Constructible, Class, BoundClosure };
-    static constexpr unsigned numberOfExecutables = 4;
-    static_assert(static_cast<unsigned>(ExecutableKind::BoundClosure) + 1 == numberOfExecutables);
+    enum class ExecutableKind : uint8_t { NotConstructible, Constructible, Class };
+    static constexpr unsigned numberOfExecutables = 3;
+    static_assert(static_cast<unsigned>(ExecutableKind::Class) + 1 == numberOfExecutables);
 
     static constexpr ExecutableKind executableKind(FunctionKindData kind)
     {
@@ -82,13 +78,10 @@ struct FunctionTables {
         case CallableKind::Arrow:
         case CallableKind::Method:
             return ExecutableKind::NotConstructible;
-        case CallableKind::Bound:
-            return ExecutableKind::BoundClosure;
         }
         RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
     }
     static constexpr bool canConstruct(FunctionKindData kind) { return executableKind(kind) == ExecutableKind::Constructible || executableKind(kind) == ExecutableKind::Class; }
-    // JavaScriptCore creates a built-in function written in JavaScript without a prototype property (JSFunction::mayHaveNonReifiedPrototype), and the definition of a class adds one.
     static constexpr bool hasPrototypePropertyAtCreation(FunctionKindData kind)
     {
         if (kind.isConstructor)
@@ -99,77 +92,12 @@ struct FunctionTables {
     }
     NativeExecutable* executableOf(FunctionID) const;
 
-    using NamesByFunction = UncheckedKeyHashMap<FunctionID, String>;
-    // Compiled code calls a function without its function object, so the function may run after the object is gone. What frames show is written down with each change of the property.
-    struct DisplayName {
-        // Null: the function object has no own data property `displayName` that is a string with text.
-        String text;
-        // Tells the next change by the same function object from one by another. Never followed.
-        const JSObject* functionObject { nullptr };
-        // Of the realm of the function object. The tables belong to the VM and outlive a realm, so the entry goes in the collection that finds the realm dead.
-        State* state { nullptr };
-        // A class may keep the property in a variable, which compiled code writes. Its class object is the one in the closure table of the State, and is asked when a frame is named.
-        FunctionID constructorOfClass;
-        bool isOneOfSeveral { false };
-    };
-    using DisplayNamesByFunction = UncheckedKeyHashMap<FunctionID, DisplayName>;
-    using TextsByFunction = UncheckedKeyHashMap<FunctionID, Weak<JSString>>;
+    using SourceTextMap = HashMap<FunctionID, Weak<JSString>>;
 
     const uint64_t* words;
     std::array<Strong<JSCell>, numberOfExecutables> executables;
-    // The built-in functions of a realm are created before its ClosureTable. Until the table visits the Structures of those closures, nothing else keeps them alive.
     Vector<Strong<Structure>> closureStructuresWithoutTable;
-    Lock namesLock;
-    NamesByFunction namesSetAtRunTime WTF_GUARDED_BY_LOCK(namesLock);
-    NamesByFunction namesShownUntilLookedFor WTF_GUARDED_BY_LOCK(namesLock);
-    DisplayNamesByFunction displayNames WTF_GUARDED_BY_LOCK(namesLock);
-    // By the function as it is written.
-    SparseBitVector<> namesLookedFor WTF_GUARDED_BY_LOCK(namesLock);
-    std::atomic<bool> hasNamesSetAtRunTime { false };
-    std::atomic<bool> hasNamesLookedFor { false };
-    std::atomic<bool> hasDisplayNames { false };
-    void forgetDisplayNamesOf(const State&);
-
-    // HeapWords::recordedCallees. Compiled code writes nothing into the table that stands for no table.
-    static const RecordedCallee* recordedCalleesOf(const FunctionTables*);
-    // Where compiled code finds an entry from further out. The table grows until every call that may not have returned has a place of its own.
-    void recordCallee(VM&, const void* stackPointerOfCaller, JSObject* closure);
-    bool hasRecordedCallees() const { return !recordedCalleeStorage.isEmpty(); }
-    // A function whose function objects nobody is seen to rename pays nothing for its frames. The run time marks the function object that it sees get a name, and a marked one is entered through the adapter, whose frame holds it.
-    // From the first such name on a tail call by value comes by the run time: it gives up the frame above whatever holds the callee, so the holder is told who runs there now.
-    // A frame that was entered before the name was given has no holder.
-    void recordCalleesOf(VM&, FunctionID closureFunction);
-    bool recordsCalleesOfCallsByValue() const { return !!isRenamedAtRunTime.load(std::memory_order_acquire); }
-    bool recordsCalleesOf(FunctionID function) const
-    {
-        const uint8_t* isRenamed = isRenamedAtRunTime.load(std::memory_order_acquire);
-        return isRenamed && isRenamed[sourceFunctionOf(function).index()];
-    }
-    // Otherwise every frame is named by its function.
-    bool framesMayBeNamedByCallee() const { return hasRecordedCallees() || recordsCalleesOfCallsByValue() || (programTables().flags & ProgramTables::callersKeepCallees); }
-    // Its frames are named by the function object that runs in them.
-    bool framesAreNamedByCallee(FunctionID);
-    std::span<RecordedCallee> recordedCallees() { return recordedCalleeStorage.mutableSpan().subspan(hasRecordedCallees() ? 1 : 0); }
-    // Nothing unless the last call made from there recorded a function object of the function. Null: one that lies in a frame.
-    std::optional<JSObject*> recordedCalleeOfCallFrom(const void* stackPointerOfCaller, FunctionID sourceFunction);
-    // For a call that enters the function without its function object: the caller keeps the function object, or the environment that holds it, in a word of its own frame. Returns nullopt unless a function object of the function is found there, and null for one that lives in a frame or was never created.
-    std::optional<JSObject*> calleeKeptInFrame(VM&, const void* frameRecordOfCaller, CalleeOfSite, FunctionID sourceFunction);
-    // Those of calls that may not have returned. The others leave the table.
-    template<typename Visitor> void visitRecordedCallees(VM&, Visitor&, uint64_t phaseOfCollector);
-    void finalizeRecordedCallees(VM&, uint64_t phaseOfCollector);
-
-    // Only the thread of the VM changes them: compiled code writes an entry, the run time moves the table.
-    Lock recordedCalleesLock;
-    Vector<RecordedCallee> recordedCalleeStorage;
-    // VM::entryCountFromOutside() when the entries that a collection has left in the table were last looked at.
-    unsigned entryCountAtLastCollection { 0 };
-    // The program stands still from the last phase in which a collection scans the stack to the phase that ends it. So the end goes by the places that the walk beside that scan found filled.
-    std::optional<uint64_t> phaseOfLastWalkOfRecordedCallees;
-    Vector<uint32_t> placesFilledAtLastWalk;
-    // One byte per function of the image, allocated once such a function exists. It is set for the source and for the functions that implement its closures, which is what the stubs check.
-    MallocSpan<uint8_t> functionsRenamedAtRunTime WTF_GUARDED_BY_LOCK(namesLock);
-    std::atomic<const uint8_t*> isRenamedAtRunTime { nullptr };
-    TextsByFunction sourceTexts;
+    SourceTextMap sourceTexts;
 };
 
 } } // namespace JSC::AOT

@@ -362,7 +362,25 @@ void Connection::platformOpen()
     });
 }
 
-bool Connection::hasPendingOutgoingMessage() const
+auto Connection::platformCreateOutgoingMessages(UniqueRef<Encoder>&& encoder) -> Vector<OutgoingMessage, 1>
+{
+    Vector<OutgoingMessage, 1> messages;
+    messages.append(WTF::move(encoder));
+    return messages;
+}
+
+bool Connection::platformCanSendOutgoingMessages() const
+{
+    return m_isConnected;
+}
+
+auto Connection::platformSendOutgoingMessage(OutgoingMessage& message) -> PlatformSendResult
+{
+    sendOutgoingMessage(WTF::move(message));
+    return PlatformSendResult::Done;
+}
+
+bool Connection::platformHasMessageInFlight() const
 {
     return false;
 }

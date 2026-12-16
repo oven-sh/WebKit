@@ -35,9 +35,37 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringToIntegerConversion.h>
-#include <wtf/unicode/UTF8Conversion.h>
 
 namespace WTF {
+
+RefPtr<StringImpl> tryMakeStringImplFromParts(std::span<const StringPart> parts)
+{
+    uint64_t length = 0;
+    bool is8Bit = true;
+    for (const StringPart& part : parts) {
+        length += part.length;
+        is8Bit &= part.is8Bit;
+    }
+    if (length > String::MaxLength) [[unlikely]]
+        return nullptr;
+
+    auto write = [&]<typename CharacterType>(std::span<CharacterType> destination, void (*StringPartWriters::* writer)(void*, std::span<CharacterType>)) -> RefPtr<StringImpl> {
+        RefPtr result = StringImpl::tryCreateUninitialized(static_cast<size_t>(length), destination);
+        if (!result || !destination.data())
+            return result;
+        for (const StringPart& part : parts) {
+            if (part.writers)
+                (part.writers->*writer)(part.adapter, destination);
+            else
+                part.text.getCharacters(destination);
+            destination = destination.subspan(part.length);
+        }
+        return result;
+    };
+    if (is8Bit)
+        return write(std::span<Latin1Character> { }, &StringPartWriters::writeLatin1);
+    return write(std::span<char16_t> { }, &StringPartWriters::writeUTF16);
+}
 
 // Construct a string with UTF-16 data.
 String::String(std::span<const char16_t> characters)
@@ -385,13 +413,6 @@ Vector<String> String::splitAllowingEmptyEntries(StringView separator) const
     return splitInternal<true>(separator);
 }
 
-ASCIICString String::ascii() const
-{
-    if (is8Bit())
-        return StringImpl::asciiForCharacters(span8());
-    return StringImpl::asciiForCharacters(span16());
-}
-
 Latin1CString String::latin1() const
 {
     // Basic Latin1 (ISO) encoding - Unicode characters 0..255 are
@@ -412,23 +433,6 @@ Latin1CString String::latin1() const
         characterBuffer[characterBufferIndex++] = !isLatin1(character) ? Latin1Character { '?' } : static_cast<Latin1Character>(character);
 
     return result;
-}
-
-std::expected<UTF8CString, UTF8ConversionError> String::tryGetUTF8(ConversionMode mode) const
-{
-    SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->tryGetUTF8(mode) : UTF8CString { u8""_span };
-}
-
-std::expected<UTF8CString, UTF8ConversionError> String::tryGetUTF8() const
-{
-    return tryGetUTF8(LenientConversion);
-}
-
-UTF8CString String::utf8(ConversionMode mode) const
-{
-    auto expectedString = tryGetUTF8(mode);
-    RELEASE_ASSERT(expectedString);
-    return expectedString.value();
 }
 
 String String::make8Bit(std::span<const char16_t> source)
@@ -456,25 +460,7 @@ String String::fromUTF8(std::span<const char8_t> codeUnits)
 
 String String::fromUTF8ReplacingInvalidSequences(std::span<const char8_t> string)
 {
-    if (!string.data())
-        return { };
-
-    RELEASE_ASSERT(string.size() <= String::MaxLength);
-
-    if (string.empty())
-        return emptyString();
-
-    if (charactersAreAllASCII(string))
-        return StringImpl::create(byteCast<Latin1Character>(string));
-
-    Vector<char16_t, 1024> buffer(string.size());
-
-    auto result = Unicode::convertReplacingInvalidSequences(string, buffer.mutableSpan());
-    if (result.code != Unicode::ConversionResultCode::Success)
-        return { };
-
-    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(result.buffer.size() <= string.size());
-    return StringImpl::create(result.buffer);
+    return StringImpl::createReplacingInvalidSequences(string);
 }
 
 String String::fromUTF8WithLatin1Fallback(std::span<const char8_t> string)
@@ -553,7 +539,7 @@ double charactersToFixedDouble(std::span<const char16_t> data, bool* ok)
     return toDoubleType<char16_t, TrailingJunkPolicy::Disallow, WhitespacePolicy::Preserve, ParseMode::Fixed>(data, ok, parsedLength);
 }
 
-static inline float LEGACY_NODELETE doubleToFloatCheckingOverflow(double number, bool* isValid)
+NODELETE static inline float doubleToFloatCheckingOverflow(double number, bool* isValid)
 {
     float result = static_cast<float>(number);
     if (isValid && *isValid && std::isfinite(number) && !std::isfinite(result))
@@ -628,7 +614,7 @@ Vector<char> asciiDebug(StringImpl* impl)
             buffer.append('\\', 'u', hex(ch, 4));
         }
     }
-    return { buffer.toString().ascii().spanIncludingNullTerminator() };
+    return { makeLossyASCIICString(buffer.toString()).spanIncludingNullTerminator() };
 }
 
 Vector<char> asciiDebug(String& string)

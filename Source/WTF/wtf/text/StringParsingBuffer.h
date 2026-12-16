@@ -30,7 +30,7 @@
 namespace WTF {
 
 template<typename T>
-class StringParsingBuffer final {
+class WTF_VIEW_TYPE StringParsingBuffer final {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StringParsingBuffer);
 public:
     using CharacterType = T;
@@ -53,8 +53,8 @@ public:
 
     constexpr void setPosition(std::span<const CharacterType> position)
     {
-        ASSERT(position.data() <= std::to_address(m_data.end()));
-        ASSERT(std::to_address(position.end()) <= std::to_address(m_data.end()));
+        ASSERT_WITH_SECURITY_IMPLICATION(position.data() <= std::to_address(m_data.end()));
+        ASSERT_WITH_SECURITY_IMPLICATION(std::to_address(position.end()) <= std::to_address(m_data.end()));
         m_data = position;
     }
 

@@ -63,8 +63,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Threading.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 DebugServer& DebugServer::singleton()
 {
@@ -173,7 +172,7 @@ bool DebugServer::createAndBindServerSocket()
 
 void DebugServer::startAcceptThread()
 {
-    m_acceptThread = WTF::Thread::create("WasmDebugServer", [this]() {
+    lazyInitialize(m_acceptThread, WTF::Thread::create("WasmDebugServer", [this] {
         m_executionHandler->setDebugServerThreadId(Thread::currentSingleton().uid());
 
         while (isInService()) {
@@ -188,7 +187,7 @@ void DebugServer::startAcceptThread()
                 dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Accept failed, continuing...");
         }
         dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Accept thread exiting");
-    });
+    }));
 }
 
 void DebugServer::closeSocket(SocketType& socket)
@@ -483,7 +482,6 @@ ModuleManager& DebugServer::moduleManager() const
     return *m_moduleManager;
 }
 
-}
 } // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

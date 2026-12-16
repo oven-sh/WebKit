@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <bmalloc/BPlatform.h>
 #include <wtf/ExportMacros.h>
 #include <wtf/Platform.h>
 
@@ -37,6 +38,8 @@ namespace WTF {
 
 #define DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, WTF_EXPORT_PRIVATE)
 #define DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, WTF_EXPORT_PRIVATE)
+// For buffers of plain data, and for the allocator that a container takes by default: there the type of the elements decides (MallocForElements).
+#define DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, WTF_EXPORT_PRIVATE)
 
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
 
@@ -123,16 +126,33 @@ private:
 #define DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) \
     DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type)
 
+#define DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
+    DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export)
+
 #else // ENABLE(MALLOC_HEAP_BREAKDOWN)
 
+#if BUSE(HARDENED_MALLOC)
+// Who gives an allocator a name is the engine, and allocates for itself: see StorageMalloc in FastMalloc.h.
+#define DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
+    using Type##Malloc = ::WTF::StorageMalloc
+#else
 #define DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
     using Type##Malloc = FastMalloc
+#endif
 
 #define DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) \
     struct MakeDebugHeapMallocedImplMacroSemicolonifier##Type { }
 
+#if BUSE(HARDENED_MALLOC)
+#define DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
+    using Type##Malloc = ::WTF::StorageMalloc
+#else
 #define DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
     using Type##Malloc = FastCompactMalloc
+#endif
+
+#define DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
+    using Type##Malloc = FastMalloc
 
 #define DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) \
     struct MakeDebugHeapMallocedImplMacroSemicolonifier##Type { }

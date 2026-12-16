@@ -39,7 +39,7 @@
 #include <wtf/text/StringBuilder.h>
 #endif
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 ModuleInformation::ModuleInformation()
     : m_nameSection(NameSection::create())
@@ -151,7 +151,7 @@ void ModuleInformation::setNameSection(Ref<NameSection>&& section)
 
 static std::optional<Name> encodeAsImportName(const String& string)
 {
-    auto utf8 = string.tryGetUTF8(StrictConversion);
+    auto utf8 = tryMakeUTF8CString(string, ConversionMode::Strict);
     if (!utf8)
         return std::nullopt;
     return Name(byteCast<char8_t>(utf8->span()));
@@ -197,6 +197,6 @@ void ModuleInformation::populateImportShouldBeHidden()
     }
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

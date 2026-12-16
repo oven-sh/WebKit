@@ -44,7 +44,7 @@ namespace JSC {
 #define USES USES_OR_DEFS
 #define DEFS USES_OR_DEFS
 
-void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoint checkpoint, NOESCAPE const ScopedLambda<void(VirtualRegister)>& functor)
+void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoint checkpoint, NOESCAPE const ScopedLambda<void(VirtualRegister)>& functor, NOESCAPE const ScopedLambda<const BitVector&(unsigned)>& bitVector)
 {
     OpcodeID opcodeID = instruction->opcodeID();
 
@@ -89,7 +89,6 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     case op_jmp:
     case op_new_object:
     case op_new_promise:
-    case op_new_generator:
     case op_new_async_function_generator:
     case op_enter:
     case op_argument_count:
@@ -174,7 +173,6 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     USES(OpNewGeneratorFuncExp, scope)
     USES(OpNewAsyncFuncExp, scope)
     USES(OpCreateLexicalEnvironment, scope, symbolTable, initialValue)
-    USES(OpCreateGeneratorFrameEnvironment, scope, symbolTable, initialValue)
     USES(OpResolveScope, scope)
     USES(OpResolveScopeForHoistingFuncDeclInEval, scope)
     USES(OpGetFromScope, scope)
@@ -269,6 +267,13 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
         useAtEachCheckpoint(bytecode.m_callee, bytecode.m_thisValue, bytecode.m_arguments);
         return;
     }
+    case op_call_varargs_with_spread: {
+        auto bytecode = instruction->as<OpCallVarargsWithSpread>();
+        useAtEachCheckpoint(bytecode.m_callee, bytecode.m_thisValue);
+        // The interleaved arguments live in the sequential m_argv range, like op_new_array_with_spread's.
+        handleNewArrayLike(bytecode);
+        return;
+    }
     case op_tail_call_varargs: {
         auto bytecode = instruction->as<OpTailCallVarargs>();
         useAtEachCheckpoint(bytecode.m_callee, bytecode.m_thisValue, bytecode.m_arguments);
@@ -293,6 +298,16 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     USES(OpPutInternalField, base, value)
 
     USES(OpYield, argument)
+    USES(OpRestoreGeneratorLocals, frame)
+
+    case op_save_generator_locals: {
+        auto bytecode = instruction->as<OpSaveGeneratorLocals>();
+        functor(bytecode.m_frame);
+        bitVector(bytecode.m_liveLocals).forEachSetBit([&](size_t index) {
+            functor(virtualRegisterForLocal(index));
+        });
+        return;
+    }
 
     USES(OpEnumeratorNext, mode, index, base, enumerator)
     USES(OpEnumeratorGetByVal, base, mode, propertyName, index, enumerator)
@@ -387,7 +402,7 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     }
 }
 
-void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* instruction, Checkpoint checkpoint, NOESCAPE const ScopedLambda<void(VirtualRegister)>& functor)
+void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* instruction, Checkpoint checkpoint, NOESCAPE const ScopedLambda<void(VirtualRegister)>& functor, NOESCAPE const ScopedLambda<const BitVector&(unsigned)>& bitVector)
 {
 
     auto defAt = [&] (Checkpoint target, VirtualRegister operand) {
@@ -460,6 +475,7 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     case op_log_shadow_chicken_prologue:
     case op_log_shadow_chicken_tail:
     case op_yield:
+    case op_save_generator_locals:
     case op_nop:
     case op_unreachable:
     case op_super_sampler_begin:
@@ -474,7 +490,6 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     DEFS(OpGetParentScope, dst)
     DEFS(OpPushWithScope, dst)
     DEFS(OpCreateLexicalEnvironment, dst)
-    DEFS(OpCreateGeneratorFrameEnvironment, dst)
     DEFS(OpResolveScope, dst)
     DEFS(OpResolveScopeForHoistingFuncDeclInEval, dst)
     DEFS(OpStrcat, dst)
@@ -504,6 +519,11 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     case op_call_varargs: {
         auto bytecode = instruction->as<OpCallVarargs>();
         defAt(OpCallVarargs::makeCall, bytecode.m_dst);
+        return;
+    }
+    case op_call_varargs_with_spread: {
+        auto bytecode = instruction->as<OpCallVarargsWithSpread>();
+        defAt(OpCallVarargsWithSpread::makeCall, bytecode.m_dst);
         return;
     }
     case op_tail_call_varargs: {
@@ -592,7 +612,6 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     DEFS(OpMov, dst)
     DEFS(OpNewObject, dst)
     DEFS(OpNewPromise, dst)
-    DEFS(OpNewGenerator, dst)
     DEFS(OpNewAsyncFunctionGenerator, dst)
     DEFS(OpToThis, srcDst)
     DEFS(OpGetScope, dst)
@@ -645,6 +664,14 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     case op_enter: {
         for (unsigned i = numVars; i--;)
             functor(virtualRegisterForLocal(i));
+        return;
+    }
+
+    case op_restore_generator_locals: {
+        auto bytecode = instruction->as<OpRestoreGeneratorLocals>();
+        bitVector(bytecode.m_liveLocals).forEachSetBit([&](size_t index) {
+            functor(virtualRegisterForLocal(index));
+        });
         return;
     }
 

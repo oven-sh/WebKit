@@ -77,8 +77,8 @@
 #include <pal/text/TextEncoding.h>
 #include "UserGestureIndicator.h"
 #include <JavaScriptCore/ContentSearchUtilities.h>
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/CheckedRef.h>
 #include <wtf/HashSet.h>
 #include <wtf/ListHashSet.h>
 #include <wtf/Stopwatch.h>
@@ -128,7 +128,7 @@ void InspectorPageAgent::didCreateFrontendAndBackend()
 
 void InspectorPageAgent::willDestroyFrontendAndBackend(Inspector::DisconnectReason)
 {
-    std::ignore = disable();
+    disableInternal(DisableReason::FrontendTeardown);
 }
 
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::enable()
@@ -139,9 +139,12 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::enable()
 
     agents->setEnabledPageAgent(this);
 
-    Ref stopwatch = protect(environment())->executionStopwatch();
-    stopwatch->reset();
-    stopwatch->start();
+    CheckedRef environment = this->environment();
+    if (!environment->executionStopwatchIsSharedAcrossProcesses()) {
+        Ref stopwatch = environment->executionStopwatch();
+        stopwatch->reset();
+        stopwatch->start();
+    }
 
     defaultUserPreferencesDidChange();
 
@@ -150,14 +153,21 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::enable()
 
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::disable()
 {
+    disableInternal(DisableReason::Command);
+    return { };
+}
+
+void InspectorPageAgent::disableInternal(DisableReason reason)
+{
     Ref { m_instrumentingAgents.get() }->setEnabledPageAgent(nullptr);
 
     std::ignore = setShowPaintRects(false);
-#if !PLATFORM(IOS_FAMILY)
     std::ignore = setShowRulers(false);
-#endif
     std::ignore = overrideUserAgent(nullString());
-    std::ignore = setEmulatedMedia(emptyString());
+    // Under Site Isolation a frontend teardown can be this process going away in a process swap while
+    // the override is still live in the page's other processes, so clear it here only. An explicit
+    // Page.disable clears it everywhere.
+    setEmulatedMediaInternal(emptyString(), reason == DisableReason::Command ? InspectorBackendClient::EmulatedMediaRelay::Yes : InspectorBackendClient::EmulatedMediaRelay::No);
     overridePrefersColorScheme(std::nullopt);
 
     auto& inspectedPageSettings = m_inspectedPage->settings();
@@ -186,8 +196,6 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::disable()
     m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::ITPDebugModeEnabled, std::nullopt);
     m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::MockCaptureDevicesEnabled, std::nullopt);
     m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::NeedsSiteSpecificQuirks, std::nullopt);
-
-    return { };
 }
 
 double InspectorPageAgent::timestamp()
@@ -218,92 +226,112 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::overrideUserAgent(c
     return { };
 }
 
+static std::optional<InspectorBackendClient::DeveloperPreference> developerPreferenceForSetting(Inspector::Protocol::Page::Setting setting)
+{
+    switch (setting) {
+    case Inspector::Protocol::Page::Setting::PrivateClickMeasurementDebugModeEnabled:
+        return InspectorBackendClient::DeveloperPreference::PrivateClickMeasurementDebugModeEnabled;
+    case Inspector::Protocol::Page::Setting::ITPDebugModeEnabled:
+        return InspectorBackendClient::DeveloperPreference::ITPDebugModeEnabled;
+    case Inspector::Protocol::Page::Setting::MockCaptureDevicesEnabled:
+        return InspectorBackendClient::DeveloperPreference::MockCaptureDevicesEnabled;
+    case Inspector::Protocol::Page::Setting::NeedsSiteSpecificQuirks:
+        return InspectorBackendClient::DeveloperPreference::NeedsSiteSpecificQuirks;
+    default:
+        return std::nullopt;
+    }
+}
+
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::overrideSetting(Inspector::Protocol::Page::Setting setting, std::optional<bool>&& value)
 {
-    auto& inspectedPageSettings = m_inspectedPage->settings();
+    if (auto developerPreference = developerPreferenceForSetting(setting))
+        m_client->setDeveloperPreferenceOverride(*developerPreference, value);
+
+    applySettingOverride(protect(m_inspectedPage).get(), setting, value);
+
+    return { };
+}
+
+bool InspectorPageAgent::applySettingOverride(Page& page, Inspector::Protocol::Page::Setting setting, std::optional<bool> value)
+{
+    auto& settings = page.settings();
 
     switch (setting) {
     case Inspector::Protocol::Page::Setting::PrivateClickMeasurementDebugModeEnabled:
-        m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::PrivateClickMeasurementDebugModeEnabled, value);
-        return { };
+    case Inspector::Protocol::Page::Setting::ITPDebugModeEnabled:
+        return false;
 
     case Inspector::Protocol::Page::Setting::AuthorAndUserStylesEnabled:
-        inspectedPageSettings.setAuthorAndUserStylesEnabledInspectorOverride(value);
-        return { };
+        settings.setAuthorAndUserStylesEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::FixedBackgroundsPaintRelativeToDocument:
-        inspectedPageSettings.setFixedBackgroundsPaintRelativeToDocumentInspectorOverride(value);
-        return { };
+        settings.setFixedBackgroundsPaintRelativeToDocumentInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::FullScreenEnabled:
-        inspectedPageSettings.setFullScreenEnabledInspectorOverride(value);
-        return { };
+        settings.setFullScreenEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::ICECandidateFilteringEnabled:
-        inspectedPageSettings.setICECandidateFilteringEnabledInspectorOverride(value);
-        return { };
-
-    case Inspector::Protocol::Page::Setting::ITPDebugModeEnabled:
-        m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::ITPDebugModeEnabled, value);
-        return { };
+        settings.setICECandidateFilteringEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::ImagesEnabled:
-        inspectedPageSettings.setImagesEnabledInspectorOverride(value);
-        return { };
+        settings.setImagesEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::InputTypeMonthEnabled:
-        inspectedPageSettings.setInputTypeMonthEnabledInspectorOverride(value);
-        return { };
+        settings.setInputTypeMonthEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::InputTypeWeekEnabled:
-        inspectedPageSettings.setInputTypeWeekEnabledInspectorOverride(value);
-        return { };
+        settings.setInputTypeWeekEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::MediaCaptureRequiresSecureConnection:
-        inspectedPageSettings.setMediaCaptureRequiresSecureConnectionInspectorOverride(value);
-        return { };
+        settings.setMediaCaptureRequiresSecureConnectionInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::MockCaptureDevicesEnabled:
-        inspectedPageSettings.setMockCaptureDevicesEnabledInspectorOverride(value);
-        m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::MockCaptureDevicesEnabled, value);
-        return { };
+        settings.setMockCaptureDevicesEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::NeedsSiteSpecificQuirks:
-        inspectedPageSettings.setNeedsSiteSpecificQuirksInspectorOverride(value);
-        m_client->setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference::NeedsSiteSpecificQuirks, value);
-        return { };
+        settings.setNeedsSiteSpecificQuirksInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::NotificationsEnabled:
-        inspectedPageSettings.setNotificationsEnabledInspectorOverride(value);
-        return { };
+        settings.setNotificationsEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::PointerLockEnabled:
-        inspectedPageSettings.setPointerLockEnabledInspectorOverride(value);
-        return { };
+        settings.setPointerLockEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::PushAPIEnabled:
-        inspectedPageSettings.setPushAPIEnabledInspectorOverride(value);
-        return { };
+        settings.setPushAPIEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::ScriptEnabled:
-        inspectedPageSettings.setScriptEnabledInspectorOverride(value);
-        return { };
+        settings.setScriptEnabledInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::ShowDebugBorders:
-        inspectedPageSettings.setShowDebugBordersInspectorOverride(value);
-        return { };
+        settings.setShowDebugBordersInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::ShowRepaintCounter:
-        inspectedPageSettings.setShowRepaintCounterInspectorOverride(value);
-        return { };
+        settings.setShowRepaintCounterInspectorOverride(value);
+        return true;
 
     case Inspector::Protocol::Page::Setting::WebSecurityEnabled:
-        inspectedPageSettings.setWebSecurityEnabledInspectorOverride(value);
-        return { };
+        settings.setWebSecurityEnabledInspectorOverride(value);
+        return true;
     }
 
     ASSERT_NOT_REACHED();
-    return { };
+    return false;
 }
 
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::overrideUserPreference(Inspector::Protocol::Page::UserPreferenceName preference, std::optional<Inspector::Protocol::Page::UserPreferenceValue>&& value)
@@ -367,7 +395,7 @@ void InspectorPageAgent::overridePrefersColorScheme(std::optional<Inspector::Pro
 #endif
 }
 
-static Inspector::Protocol::Page::CookieSameSitePolicy LEGACY_NODELETE cookieSameSitePolicyJSON(Cookie::SameSitePolicy policy)
+NODELETE static Inspector::Protocol::Page::CookieSameSitePolicy cookieSameSitePolicyJSON(Cookie::SameSitePolicy policy)
 {
     switch (policy) {
     case Cookie::SameSitePolicy::None:
@@ -410,38 +438,13 @@ static Ref<JSON::ArrayOf<Inspector::Protocol::Page::Cookie>> buildArrayForCookie
     return cookies;
 }
 
-static Vector<URL> allResourcesURLsForFrame(LocalFrame* frame)
-{
-    Vector<URL> result;
-
-    result.append(protect(frame->loader().documentLoader())->url());
-
-    for (RefPtr cachedResource : ResourceUtilities::cachedResourcesForFrame(frame))
-        result.append(cachedResource->url());
-
-    return result;
-}
-
 Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::Page::Cookie>>> InspectorPageAgent::getCookies()
 {
     ListHashSet<Cookie> allRawCookies;
 
     for (RefPtr frame = &m_inspectedPage->mainFrame(); frame; frame = frame->tree().traverseNext()) {
-        RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
-        if (!localFrame)
-            continue;
-        RefPtr document = localFrame->document();
-        if (!document || !document->page())
-            continue;
-
-        for (auto& url : allResourcesURLsForFrame(localFrame)) {
-            Vector<Cookie> rawCookiesForURLInDocument;
-            if (!protect(document->page()->cookieJar())->getRawCookies(*document, url, rawCookiesForURLInDocument))
-                continue;
-
-            for (auto& rawCookieForURLInDocument : rawCookiesForURLInDocument)
-                allRawCookies.add(rawCookieForURLInDocument);
-        }
+        if (RefPtr localFrame = dynamicDowncast<LocalFrame>(frame))
+            ResourceUtilities::collectRawCookiesForFrame(*localFrame, allRawCookies);
     }
 
     return buildArrayForCookies(allRawCookies);
@@ -712,14 +715,12 @@ void InspectorPageAgent::searchInResources(const String& text, std::optional<boo
     callback->sendSuccess(WTF::move(result));
 }
 
-#if !PLATFORM(IOS_FAMILY)
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setShowRulers(bool showRulers)
 {
     protect(overlay())->setShowRulers(showRulers);
 
     return { };
 }
-#endif
 
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setShowPaintRects(bool show)
 {
@@ -734,15 +735,16 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setShowPaintRects(b
     return { };
 }
 
-void InspectorPageAgent::domContentEventFired()
+void InspectorPageAgent::domContentEventFired(LocalFrame& frame)
 {
-    m_isFirstLayoutAfterOnLoad = true;
-    m_frontendDispatcher->domContentEventFired(timestamp());
+    if (frame.isMainFrame())
+        m_isFirstLayoutAfterOnLoad = true;
+    m_frontendDispatcher->domContentEventFired(timestamp(), frameId(&frame));
 }
 
-void InspectorPageAgent::loadEventFired()
+void InspectorPageAgent::loadEventFired(LocalFrame& frame)
 {
-    m_frontendDispatcher->loadEventFired(timestamp());
+    m_frontendDispatcher->loadEventFired(timestamp(), frameId(&frame));
 }
 
 void InspectorPageAgent::frameNavigated(LocalFrame& frame)
@@ -855,15 +857,14 @@ void InspectorPageAgent::didPaint(RenderObject& renderer, const LayoutRect& rect
     if (!m_showPaintRects)
         return;
 
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST LayoutRect absoluteRect = LayoutRect(renderer.localToAbsoluteQuad(FloatRect(rect)).boundingBox());
+    LayoutRect absoluteRect = LayoutRect(renderer.localToAbsoluteQuad(FloatRect(rect)).boundingBox());
     RefPtr view = protect(renderer.document())->view();
 
     LayoutRect rootRect = absoluteRect;
     Ref localFrame = view->frame();
     if (!localFrame->isMainFrame()) {
-        IntRect rootViewRect = view->contentsToRootView(snappedIntRect(absoluteRect));
-        rootRect = protect(protect(localFrame->mainFrame())->virtualView())->rootViewToContents(rootViewRect);
+        IntRect mainFrameViewRect = view->contentsToMainFrameView(snappedIntRect(absoluteRect));
+        rootRect = protect(protect(localFrame->mainFrame())->virtualView())->rootViewToContents(mainFrameViewRect);
     }
 
     if (m_client->overridesShowPaintRects()) {
@@ -981,10 +982,27 @@ Ref<Inspector::Protocol::Page::FrameResourceTree> InspectorPageAgent::buildObjec
 
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setEmulatedMedia(const String& media)
 {
-    if (media == m_emulatedMedia)
-        return { };
+    setEmulatedMediaInternal(media, InspectorBackendClient::EmulatedMediaRelay::Yes);
+    return { };
+}
 
-    m_emulatedMedia = AtomString(media);
+void InspectorPageAgent::setEmulatedMediaInternal(const String& media, InspectorBackendClient::EmulatedMediaRelay relay)
+{
+    // Under Site Isolation the client owns the override so that every process hosting a frame of this
+    // page reads the same copy; this agent keeps none and only forwards. A same-value call (including
+    // the clear from disable() when nothing is set) is not sent to other processes.
+    if (m_client->ownsEmulatedMedia()) {
+        auto currentMedia = m_client->emulatedMedia();
+        if (media.isEmpty() ? currentMedia.isEmpty() : media == currentMedia)
+            return;
+
+        m_client->setEmulatedMedia(media, relay);
+    } else {
+        if (media == m_emulatedMedia)
+            return;
+
+        m_emulatedMedia = AtomString(media);
+    }
 
     // FIXME: Schedule a rendering update instead of synchronously updating the layout.
     Ref inspectedPage = m_inspectedPage;
@@ -992,12 +1010,10 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setEmulatedMedia(co
 
     RefPtr document = inspectedPage->localTopDocument();
     if (!document)
-        return { };
+        return;
 
     document->updateLayout();
     document->evaluateMediaQueriesAndReportChanges();
-
-    return { };
 }
 
 void InspectorPageAgent::applyUserAgentOverride(String& userAgent)
@@ -1008,45 +1024,107 @@ void InspectorPageAgent::applyUserAgentOverride(String& userAgent)
 
 void InspectorPageAgent::applyEmulatedMedia(AtomString& media)
 {
+    if (m_client->ownsEmulatedMedia()) {
+        if (auto emulatedMedia = m_client->emulatedMedia(); !emulatedMedia.isEmpty())
+            media = AtomString { emulatedMedia };
+        return;
+    }
+
     if (!m_emulatedMedia.isEmpty())
         media = m_emulatedMedia;
 }
 
-Inspector::Protocol::ErrorStringOr<String> InspectorPageAgent::snapshotNode(Inspector::Protocol::DOM::NodeId nodeId)
+void InspectorPageAgent::snapshotNode(Inspector::Protocol::DOM::NodeId nodeId, const String& targetId, Ref<SnapshotNodeCallback>&& callback)
 {
+    // Only the web-page target can reach the DOM agents of other targets.
+    if (!targetId.isEmpty()) {
+        callback->sendFailure("targetId is not supported by this target"_s);
+        return;
+    }
+
     Inspector::Protocol::ErrorString errorString;
 
     CheckedPtr domAgent = Ref { m_instrumentingAgents.get() }->persistentDOMAgent();
     ASSERT(domAgent);
     RefPtr node = domAgent->assertNode(errorString, nodeId);
-    if (!node)
-        return makeUnexpected(errorString);
-    
+    if (!node) {
+        callback->sendFailure(errorString);
+        return;
+    }
+
     RefPtr localMainFrame = m_inspectedPage->localMainFrame();
-    if (!localMainFrame)
-        return makeUnexpected("Main frame isn't local"_s);
+    if (!localMainFrame) {
+        callback->sendFailure("Main frame isn't local"_s);
+        return;
+    }
 
     RefPtr snapshot = WebCore::snapshotNode(*localMainFrame, *node, { { }, PixelFormat::BGRA8, ColorSpace::SRGB() });
-    if (!snapshot)
-        return makeUnexpected("Could not capture snapshot"_s);
-    return encodeDataURL(WTF::move(snapshot), "image/png"_s);
+    if (!snapshot) {
+        callback->sendFailure("Could not capture snapshot"_s);
+        return;
+    }
+    callback->sendSuccess(encodeDataURL(WTF::move(snapshot), "image/png"_s));
 }
 
-Inspector::Protocol::ErrorStringOr<String> InspectorPageAgent::snapshotRect(int x, int y, int width, int height, Inspector::Protocol::Page::CoordinateSystem coordinateSystem)
+auto InspectorPageAgent::snapshotParameters(std::optional<double>&& scale, std::optional<Inspector::Protocol::GenericTypes::ImageFormat>&& format, std::optional<int>&& quality) -> Inspector::Protocol::ErrorStringOr<SnapshotParameters>
 {
-    SnapshotOptions options { { }, PixelFormat::BGRA8, ColorSpace::SRGB() };
+    if (scale && !(*scale > 0 && std::isfinite(*scale)))
+        return makeUnexpected("Scale must be greater than 0"_s);
+
+    if (quality && (*quality < 0 || *quality > 100))
+        return makeUnexpected("Quality must be between 0 and 100"_s);
+
+    SnapshotParameters parameters;
+    if (scale)
+        parameters.scale = *scale;
+
+    switch (format.value_or(Inspector::Protocol::GenericTypes::ImageFormat::PNG)) {
+    case Inspector::Protocol::GenericTypes::ImageFormat::PNG:
+        parameters.mimeType = "image/png"_s;
+        break;
+    case Inspector::Protocol::GenericTypes::ImageFormat::JPEG:
+        parameters.mimeType = "image/jpeg"_s;
+        parameters.quality = quality.value_or(80) / 100.0;
+        break;
+    case Inspector::Protocol::GenericTypes::ImageFormat::WebP:
+        parameters.mimeType = "image/webp"_s;
+        // The encoders make a lossless image for a quality of 1.
+        parameters.quality = quality.value_or(100) / 100.0;
+        break;
+    }
+
+    // Not all ports can encode all formats. For example, CoreGraphics has no WebP encoder.
+    if (!MIMETypeRegistry::isSupportedImageMIMETypeForEncoding(parameters.mimeType))
+        return makeUnexpected("Image format is not supported"_s);
+
+    return parameters;
+}
+
+void InspectorPageAgent::snapshotRect(int x, int y, int width, int height, Inspector::Protocol::Page::CoordinateSystem coordinateSystem, std::optional<double>&& scale, std::optional<Inspector::Protocol::GenericTypes::ImageFormat>&& format, std::optional<int>&& quality, Ref<SnapshotRectCallback>&& callback)
+{
+    auto parameters = snapshotParameters(WTF::move(scale), WTF::move(format), WTF::move(quality));
+    if (!parameters) {
+        callback->sendFailure(parameters.error());
+        return;
+    }
+
+    SnapshotOptions options { { }, PixelFormat::BGRA8, ColorSpace::SRGB(), parameters->scale };
     if (coordinateSystem == Inspector::Protocol::Page::CoordinateSystem::Viewport)
         options.flags.add(SnapshotFlags::InViewCoordinates);
 
     IntRect rectangle(x, y, width, height);
     RefPtr localMainFrame = m_inspectedPage->localMainFrame();
-    if (!localMainFrame)
-        return makeUnexpected("Main frame isn't local"_s);
+    if (!localMainFrame) {
+        callback->sendFailure("Main frame isn't local"_s);
+        return;
+    }
     RefPtr snapshot = snapshotFrameRect(*localMainFrame, rectangle, WTF::move(options));
 
-    if (!snapshot)
-        return makeUnexpected("Could not capture snapshot"_s);
-    return encodeDataURL(WTF::move(snapshot), "image/png"_s);
+    if (!snapshot) {
+        callback->sendFailure("Could not capture snapshot"_s);
+        return;
+    }
+    callback->sendSuccess(encodeDataURL(WTF::move(snapshot), parameters->mimeType, parameters->quality));
 }
 
 #if ENABLE(WEB_ARCHIVE) && USE(CF)

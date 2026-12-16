@@ -31,12 +31,13 @@
 #include "CryptoAlgorithmRegistry.h"
 #include "ExceptionOr.h"
 #include "JsonWebKey.h"
+#include <wtf/Borrow.h>
 #include <wtf/text/Base64.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-static inline bool LEGACY_NODELETE lengthIsValid(size_t length)
+NODELETE static inline bool lengthIsValid(size_t length)
 {
     return (length == CryptoKeyAES::s_length128) || (length == CryptoKeyAES::s_length192) || (length == CryptoKeyAES::s_length256);
 }
@@ -105,7 +106,7 @@ JsonWebKey CryptoKeyAES::exportJwk() const
 {
     JsonWebKey result;
     result.kty = "oct"_s;
-    result.k = base64URLEncodeToString(m_key);
+    result.k = base64URLEncodeToString(borrow(m_key)->span());
     result.key_ops = usages();
     result.usages = usagesBitmap();
     result.ext = extractable();

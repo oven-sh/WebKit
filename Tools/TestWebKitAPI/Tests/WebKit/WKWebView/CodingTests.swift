@@ -28,6 +28,9 @@ private import WebKit_Private.WKPreferencesPrivate
 
 @MainActor
 struct CodingTests {
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Tests coding of javaScriptEnabled")
+    #endif
     @Test
     func wkPreferences() throws {
         let a = WKPreferences()
@@ -47,24 +50,34 @@ struct CodingTests {
         let b = try encodeAndDecode(a)
 
         #expect(a.minimumFontSize == b.minimumFontSize)
-        #expect(a.javaScriptEnabled == b.javaScriptEnabled)
+        let aJavaScriptEnabled = a.javaScriptEnabled
+        let bJavaScriptEnabled = b.javaScriptEnabled
+        #expect(aJavaScriptEnabled == bJavaScriptEnabled)
         #expect(a.javaScriptCanOpenWindowsAutomatically == b.javaScriptCanOpenWindowsAutomatically)
         #expect(a.shouldPrintBackgrounds == b.shouldPrintBackgrounds)
         #expect(a.tabFocusesLinks == b.tabFocusesLinks)
     }
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Tests coding of process pools")
+    #endif
     @Test
     func wkProcessPoolShared() throws {
-        let a = try #require(WKProcessPool._shared())
+        let sharedPool = WKProcessPool._shared()
+        let a = try #require(sharedPool)
         let b = try encodeAndDecode(a)
 
         #expect(a === b)
     }
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Tests coding of process pools")
+    #endif
     @Test
     func wkProcessPool() throws {
         let pool = try encodeAndDecode(WKProcessPool())
-        #expect(pool !== WKProcessPool._shared())
+        let sharedPool = WKProcessPool._shared()
+        #expect(pool !== sharedPool)
     }
 
     @Test
@@ -81,6 +94,9 @@ struct CodingTests {
         #expect(!store.isPersistent)
     }
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Tests coding of deprecated iOS properties")
+    #endif
     @Test
     func wkWebViewConfiguration() throws {
         let a = WKWebViewConfiguration()
@@ -107,8 +123,12 @@ struct CodingTests {
         #if WTF_PLATFORM_IOS_FAMILY
         #expect(a.dataDetectorTypes == b.dataDetectorTypes)
         #expect(a.allowsInlineMediaPlayback == b.allowsInlineMediaPlayback)
-        #expect(a.requiresUserActionForMediaPlayback == b.requiresUserActionForMediaPlayback)
-        #expect(a.selectionGranularity == b.selectionGranularity)
+        let aRequiresUserActionForMediaPlayback = a.requiresUserActionForMediaPlayback
+        let bRequiresUserActionForMediaPlayback = b.requiresUserActionForMediaPlayback
+        let aSelectionGranularity = a.selectionGranularity
+        let bSelectionGranularity = b.selectionGranularity
+        #expect(aRequiresUserActionForMediaPlayback == bRequiresUserActionForMediaPlayback)
+        #expect(aSelectionGranularity == bSelectionGranularity)
         #expect(a.allowsPictureInPictureMediaPlayback == b.allowsPictureInPictureMediaPlayback)
         #endif // WTF_PLATFORM_IOS_FAMILY
     }
@@ -148,6 +168,9 @@ struct CodingTests {
         #endif
     }
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Tests coding of process pools")
+    #endif
     @Test
     func wkWebViewSameConfiguration() throws {
         // First, encode two WKWebViews sharing the same configuration.
@@ -161,7 +184,7 @@ struct CodingTests {
         }()
 
         // Then, decode and verify that the important configuration properties are the same.
-        let array = try #require(NSKeyedUnarchiver.unarchiveObject(with: data) as? NSArray)
+        let array = try #require(unarchivedObjectWithoutSecureCoding(from: data) as? NSArray)
 
         let aView = try #require(array[0] as? WKWebView)
         let bView = try #require(array[1] as? WKWebView)
@@ -169,7 +192,9 @@ struct CodingTests {
         let a = aView.configuration
         let b = bView.configuration
 
-        #expect(a.processPool === b.processPool)
+        let aProcessPool = a.processPool
+        let bProcessPool = b.processPool
+        #expect(aProcessPool === bProcessPool)
         #expect(a.preferences === b.preferences)
         #expect(a.userContentController === b.userContentController)
         #expect(a.websiteDataStore === b.websiteDataStore)
@@ -187,5 +212,12 @@ private func encodeAndDecode<T>(_ value: T) throws -> T where T: NSCoding, T: NS
     let data = try NSKeyedArchiver.archivedData(withRootObject: value, requiringSecureCoding: false)
     // Tautologically guaranteed.
     // swift-format-ignore: NeverForceUnwrap
-    return NSKeyedUnarchiver.unarchiveObject(with: data) as! T
+    return try unarchivedObjectWithoutSecureCoding(from: data) as! T
+}
+
+private func unarchivedObjectWithoutSecureCoding(from data: Data) throws -> Any? {
+    let unarchiver = try NSKeyedUnarchiver(forReadingFrom: data)
+    defer { unarchiver.finishDecoding() }
+    unarchiver.requiresSecureCoding = false
+    return unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey)
 }

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { leftOutOf, Problems, type MemberDeclaration, type Source, type SourcedDeclaration } from "./declarations.ts";
 import { memberPathOf } from "./paths.ts";
 import { cap } from "./support.ts";
@@ -64,9 +64,7 @@ const builtinCodeGenerator = "JSBuiltin";
 
 const beginPattern = /^@begin\s+([:\w]+)\s*\d*$/;
 const conditionPattern = /^#if\s+(!?)OS\((WINDOWS|DARWIN|LINUX)\)$/;
-// A row that only some builds of the host have. b.leftOut() lists the names that are defined.
 const definedPattern = /^#if\s+(!?)defined\((\w+)\)$/;
-// A row that an engine built without the feature leaves out. The table has it: MayBeAbsent says that a realm may lack it.
 const enabledPattern = /^#if\s+ENABLE\(\w+\)$/;
 
 const platformsByOS: Readonly<Record<string, readonly TargetPlatform[]>> = {
@@ -285,6 +283,7 @@ function memberOf(
       platforms: entry.platforms,
       ...symbolColumnsOf(entry),
       ...(entry.attributes.includes(constructableWord) ? { constructable: true } : {}),
+      canBeListed: !entry.attributes.includes("DontEnum"),
       ...(meanings.some(meaning => meaning.isAddedAtFirstRead === true)
         ? { addedAtFirstRead: true, ...(entry.attributes.includes("DontEnum") ? {} : { addedAsEnumerable: true }) }
         : {}),
@@ -311,7 +310,6 @@ function readTableFile(path: string, texts: Map<string, string | null>): string 
 
 const keyOf = ({ file, name }: FunctionRef): string => `${file}\t${name}`;
 
-/** The functions that a written declaration implements an overload with, lists in callsFunctions or leaves out. */
 function findNamedFunctions(declared: readonly SourcedDeclaration[]): Set<string> {
   const named = new Set<string>();
   for (const { declaration } of declared) {
@@ -332,7 +330,6 @@ function findNamedFunctions(declared: readonly SourcedDeclaration[]): Set<string
   return named;
 }
 
-// create_hash_table names the code of a JSBuiltin row after the table: jsBufferConstructorTable, from: jsBufferConstructorFromCodeGenerator.
 function codeOfRow(table: string, key: string, origin: Origin): FunctionRef {
   const file = cap(table.replace(/Table$/, "")).replace(/^Js(?=[A-Z])/, "JS");
   return { file: origin === "Host" ? `builtins/${file}` : file, name: key };
@@ -362,9 +359,55 @@ export function collectStaticTables(
       const member = memberOf(holder, prototypePaths.has(holder), entry, report);
       if (member === null) continue;
       const code = codeOfRow(table.table, entry.key, source.origin);
-      if (entry.value === builtinCodeGenerator && !namedFunctions.has(keyOf(code))) member.columns.callsFunctions = [code];
+      if (entry.value === builtinCodeGenerator && !namedFunctions.has(keyOf(code)))
+        member.columns.callsFunctions = [code];
       members.push({ declaration: member, source: sourceAt(entry.line) });
     }
   }
   return members;
+}
+
+const addedFunctionPattern =
+  /JSC_NATIVE_(?:INTRINSIC_)?(?:FUNCTION|GETTER)(?:_WITHOUT_TRANSITION)?\(\s*(?:"([\w$]+)"_s|(?:vm\.)?propertyNames->(?:builtinNames\(\)\.)?(\w+?)(?:Keyword|PublicName\(\))?)\s*,\s*(\w+)\s*,/g;
+
+/** ArrayPrototype.cpp adds the members of Array.prototype, JSONObject.cpp those of JSON. */
+function holdersOfFile(file: string): BuiltinPath[] {
+  const [, name, role] = /^(?:JS(?=[A-Z][a-z]))?(\w+?)(Prototype|Constructor|Object)\.cpp$/.exec(file) ?? [];
+  if (name === undefined) return [];
+  const plain = name === "TypedArrayView" ? "TypedArray" : name;
+  return [plain, `%${plain}%`].map(holder => (role === "Prototype" ? memberPathOf(holder, "prototype") : holder));
+}
+
+/** The functions that finishCreation() of an object adds without a static table. */
+export function collectFunctionsThatCodeAdds(
+  javaScriptCore: string,
+  declared: readonly SourcedDeclaration[],
+): SourcedDeclaration[] {
+  const members = new Set(
+    declared.flatMap(({ declaration }) => (declaration.declares === "Member" ? [declaration.path] : [])),
+  );
+  const directory = join(javaScriptCore, "runtime");
+  const files = existsSync(directory) ? readdirSync(directory).sort() : [];
+  return files.flatMap(file => {
+    const holders = holdersOfFile(basename(file));
+    if (holders.length === 0) return [];
+    const symbolsOfKey = new Map<string, Set<string>>();
+    for (const [, text, identifier, symbol] of readFileSync(join(directory, file), "utf8").matchAll(
+      addedFunctionPattern,
+    )) {
+      const key = text ?? identifier;
+      symbolsOfKey.set(key, (symbolsOfKey.get(key) ?? new Set()).add(symbol));
+    }
+    return Array.from(symbolsOfKey).flatMap(([key, symbols]): SourcedDeclaration[] => {
+      const path = holders.map(holder => memberPathOf(holder, key)).find(candidate => members.has(candidate));
+      // A file that adds two functions by one name adds them to two objects.
+      if (path === undefined || symbols.size !== 1) return [];
+      return [
+        {
+          declaration: { declares: "Extension", path, columns: { symbolsInPropertyTables: [...symbols] } },
+          source: { file: `runtime/${file}`, line: null, origin: "Engine", proof: "Structure" },
+        },
+      ];
+    });
+  });
 }

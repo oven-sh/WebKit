@@ -61,15 +61,15 @@ public:
     WEBCORE_EXPORT WebAudioSourceProviderCocoa();
     WEBCORE_EXPORT ~WebAudioSourceProviderCocoa();
 
-    CARingBuffer* ringBuffer() const { return m_ringBuffer.get(); }
+    CARingBuffer* ringBuffer() const LIFETIME_BOUND { return m_ringBuffer.get(); }
 
     WEBCORE_EXPORT void setPlaybackRate(double);
     double playbackRate() const { return m_playbackRate; }
 
-    WEBCORE_EXPORT void LEGACY_NODELETE setPreservesPitch(bool);
+    NODELETE WEBCORE_EXPORT void setPreservesPitch(bool);
     bool preservesPitch() const { return m_preservesPitch; }
 
-    WEBCORE_EXPORT void LEGACY_NODELETE setVolume(double);
+    NODELETE WEBCORE_EXPORT void setVolume(double);
     double volume() const { return m_volume; }
 
     WEBCORE_EXPORT void audioStorageChanged(std::unique_ptr<CARingBuffer>&&, const AudioStreamDescription&);

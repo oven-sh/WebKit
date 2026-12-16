@@ -26,8 +26,10 @@
 #include "config.h"
 #include "JSModuleRecord.h"
 
+#include "AOTModuleRecord.h"
 #include "AsyncContextSwapScope.h"
 #include "BuiltinNames.h"
+#include "CodeCache.h"
 #include "Interpreter.h"
 #include "JSAsyncFunction.h"
 #include "JSAsyncGeneratorFunction.h"
@@ -44,6 +46,7 @@
 #include "UnlinkedModuleProgramCodeBlock.h"
 #include "WeakGCMapInlines.h"
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 
 namespace JSC {
 
@@ -263,8 +266,12 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
                 return IterationStatus::Continue;
             Resolution resolution = resolveImport(globalObject, localName);
             RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
+#if ENABLE(AOT)
+            if (vm.hasCompiledCode() && resolution.type == Resolution::Type::Resolved && (resolution.moduleRecord->inherits<AOT::ModuleRecord>() || resolution.moduleRecord->isCompiledOriginal()))
+                return IterationStatus::Continue;
+#endif
             if (resolution.type == Resolution::Type::Resolved)
-                environment->importSlot(index).set(vm, environment, resolution.moduleRecord->moduleEnvironment());
+                environment->importSlot(index).set(vm, environment, resolution.moduleRecord->environmentForBinding(resolution.localName));
             return IterationStatus::Continue;
         });
         if (scope.exception()) [[unlikely]] {
@@ -311,6 +318,14 @@ void JSModuleRecord::execute(JSGlobalObject* globalObject, JSPromise* capability
     // 6. Set the VariableEnvironment of moduleContext to module.[[Environment]].
     // 7. Set the LexicalEnvironment of moduleContext to module.[[Environment]].
     // 8. Suspend the running execution context.
+#if ENABLE(AOT)
+    if (isCompiledOriginal()) [[unlikely]] {
+        ASSERT(!capability);
+        scope.release();
+        AOT::evaluateOriginal(globalObject, this);
+        return;
+    }
+#endif
     // 9. If module.[[HasTLA]] is false, then
     if (!hasTLA()) {
         // 9.a. Assert: capability is not present.
@@ -343,7 +358,7 @@ const Vector<Identifier>& JSModuleRecord::importSlotNames()
     if (!m_importSlotNames) {
         Vector<Identifier> names;
         for (const auto& entry : importEntries().values()) {
-            if (entry.type == ImportEntryType::Namespace)
+            if (entry.type == ImportEntryType::Namespace || entry.type == ImportEntryType::Source)
                 continue;
             m_importSlotIndices.add(entry.localName.impl(), names.size());
             names.append(entry.localName);
@@ -441,7 +456,8 @@ JSModuleEnvironment* JSModuleRecord::fillImportSlot(JSGlobalObject* globalObject
     Resolution resolution = resolveImport(globalObject, importSlotLocalName(index));
     RETURN_IF_EXCEPTION(scope, nullptr);
     RELEASE_ASSERT(resolution.type == Resolution::Type::Resolved);
-    JSModuleEnvironment* environment = resolution.moduleRecord->moduleEnvironment();
+    JSModuleEnvironment* environment = resolution.moduleRecord->environmentForBinding(resolution.localName);
+    ASSERT(environment);
     moduleEnvironment()->importSlot(index).set(vm, moduleEnvironment(), environment);
     return environment;
 }
@@ -478,11 +494,18 @@ std::optional<ModuleProgramExecutable::ImportedBindings> JSModuleRecord::importe
         RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
         if (resolution.type != Resolution::Type::Resolved)
             return IterationStatus::Continue;
-        if (auto* sourceTextModule = dynamicDowncast<JSModuleRecord>(resolution.moduleRecord)) {
-            bindings.append({ localName.impl(), sourceTextModule->sourceCode().provider(), resolution.localName.impl(), 0, index });
+#if USE(BUN_JSC_ADDITIONS)
+        // Live exports are looked up by name at runtime. The exporter may have no binding with this name.
+        if (resolution.isLiveExport(vm) || resolution.isNamespaceOfCompiledOriginal(vm)) [[unlikely]] {
+            bindings.append({ localName.impl(), nullptr, resolution.localName.impl(), 0, index, true });
             return IterationStatus::Continue;
         }
-        JSModuleEnvironment* environment = resolution.moduleRecord->moduleEnvironmentMayBeNull();
+#endif
+        if (auto* sourceTextModule = dynamicDowncast<JSModuleRecord>(resolution.moduleRecord)) {
+            bindings.append({ localName.impl(), sourceTextModule->sourceCode().provider(), resolution.localName.impl(), 0, index, false });
+            return IterationStatus::Continue;
+        }
+        JSModuleEnvironment* environment = resolution.moduleRecord->environmentForBinding(resolution.localName);
         if (!environment) {
             comparable = false;
             return IterationStatus::Done;
@@ -491,7 +514,7 @@ std::optional<ModuleProgramExecutable::ImportedBindings> JSModuleRecord::importe
         ConcurrentJSLocker locker(symbolTable->m_lock);
         auto iterator = symbolTable->find(locker, resolution.localName.impl());
         RELEASE_ASSERT(iterator != symbolTable->end(locker));
-        bindings.append({ localName.impl(), nullptr, resolution.localName.impl(), iterator->value.scopeOffset().offset(), index });
+        bindings.append({ localName.impl(), nullptr, resolution.localName.impl(), iterator->value.scopeOffset().offset(), index, false });
         return IterationStatus::Continue;
     });
     RETURN_IF_EXCEPTION(scope, std::nullopt);
@@ -499,6 +522,28 @@ std::optional<ModuleProgramExecutable::ImportedBindings> JSModuleRecord::importe
         return std::nullopt;
     return bindings;
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+String JSModuleRecord::liveImports(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!vm.codeCache()->hasModuleRecordWithLiveExports()) [[likely]]
+        return { };
+
+    StringBuilder builder;
+    forEachImportSlot([&](unsigned, const Identifier& localName) {
+        Resolution resolution = resolveImport(globalObject, localName);
+        RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
+        if (resolution.isLiveExport(vm) || resolution.isNamespaceOfCompiledOriginal(vm))
+            builder.append(StringView(localName.impl()), ',');
+        return IterationStatus::Continue;
+    });
+    RETURN_IF_EXCEPTION(scope, { });
+    return builder.isEmpty() ? String() : builder.toString();
+}
+#endif
 
 bool JSModuleRecord::resolvesImportsLike(JSGlobalObject* globalObject, ModuleProgramExecutable* executable)
 {
@@ -595,7 +640,17 @@ ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* glo
         }
     }
 
-    executable = ModuleProgramExecutable::tryCreate(globalObject, sourceCode(), this, moduleScopeSymbolTables);
+    // Where an executable is made for the source, as upstream has it, and so not for a record that shares one above: a
+    // direct eval that finds its executable in the cache is not profiled again (evaluateDirectEvalAt in Interpreter.cpp).
+    if (SourceProfiler::g_profilerHook) [[unlikely]]
+        SourceProfiler::profile(SourceProfiler::Type::Module, sourceCode());
+
+    String liveImports;
+#if USE(BUN_JSC_ADDITIONS)
+    liveImports = this->liveImports(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+#endif
+    executable = ModuleProgramExecutable::tryCreate(globalObject, sourceCode(), this, moduleScopeSymbolTables, liveImports);
     RETURN_IF_EXCEPTION(scope, nullptr);
     executable->willBeEvaluatedByAnotherRecord();
     m_moduleProgramExecutable.set(vm, this, executable);

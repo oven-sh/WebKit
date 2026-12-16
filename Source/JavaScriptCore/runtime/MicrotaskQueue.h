@@ -53,6 +53,17 @@ class QueuedTask;
 class TopExceptionScope;
 class VM;
 
+} // namespace JSC
+
+namespace WTF {
+// (A task is not a JSValue throughout, so the queue does not share memory with other storage of JSValues.)
+template<> struct AllocatorOfElements<JSC::QueuedTask> {
+    using Type = MicrotasksMalloc;
+};
+}
+
+namespace JSC {
+
 class MicrotaskDispatcher : public RefCounted<MicrotaskDispatcher> {
     WTF_MAKE_COMPACT_TZONE_ALLOCATED(MicrotaskDispatcher);
 public:
@@ -177,6 +188,13 @@ public:
         m_queue.append(WTF::move(task));
     }
 
+    bool canEnqueueWithoutExpanding() const { return m_queue.canAppendWithoutExpanding(); }
+
+    void enqueueWithoutExpanding(QueuedTask&& task)
+    {
+        m_queue.uncheckedAppend(WTF::move(task));
+    }
+
     bool isEmpty() const
     {
         return m_queue.isEmpty();
@@ -194,8 +212,10 @@ public:
         return true;
     }
 
-    // In their order, to the end of the other queue.
-    void moveTasksBehind(size_t count, MarkedMicrotaskDeque& other)
+    bool endsWith(InternalMicrotask job, JSValue argument) const { return !m_queue.isEmpty() && m_queue.last().job() == job && m_queue.last().m_arguments[0] == argument; }
+
+    // Keeps their order and appends them to the other queue.
+    void moveTasksAfter(size_t count, MarkedMicrotaskDeque& other)
     {
         Vector<QueuedTask, 8> moved;
         while (m_queue.size() > count)
@@ -255,6 +275,14 @@ public:
     inline void enqueue(QueuedTask&&);
     JS_EXPORT_PRIVATE void enqueueSlow(QueuedTask&&);
 
+    bool canEnqueueWithoutSlowPath() const { return m_isScheduledToRun && m_queue.canEnqueueWithoutExpanding(); }
+    void enqueueFast(QueuedTask&& task)
+    {
+        ASSERT(canEnqueueWithoutSlowPath());
+        ASSERT(!task.isJSMicrotaskDispatcher());
+        m_queue.enqueueWithoutExpanding(WTF::move(task));
+    }
+
     bool isEmpty() const
     {
         return m_queue.isEmpty();
@@ -264,10 +292,11 @@ public:
 
 #if ENABLE(AOT)
     bool allOf(NOESCAPE const Invocable<bool(const QueuedTask&)> auto& functor) const { return m_queue.allOf(functor); }
+    bool endsWith(InternalMicrotask job, JSValue argument) const { return m_queue.endsWith(job, argument); }
 
-    void moveTasksBehind(size_t count, MicrotaskQueue& other)
+    void moveTasksAfter(size_t count, MicrotaskQueue& other)
     {
-        m_queue.moveTasksBehind(count, other.m_queue);
+        m_queue.moveTasksAfter(count, other.m_queue);
         if (!other.m_isScheduledToRun && !other.isEmpty())
             other.scheduleToRunIfNeeded();
     }

@@ -30,7 +30,7 @@
 #include "AirPhaseStats.h"
 #include "B3Bank.h"
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 #define FOR_EACH_REGISTER_ALLOCATOR_STAT(macro) \
     macro(numTmpsIn)                            \
@@ -77,7 +77,9 @@ namespace JSC { namespace B3 { namespace Air {
     macro(numSplitAroundClobberRegisterMoves)   \
     macro(numSplitAroundClobberStackMoves)      \
     macro(numSplitAroundClobberStretches)       \
-    macro(numSplitAroundClobberSitesInStretches)
+    macro(numSplitAroundClobberSitesInStretches) \
+    macro(numColdUsesKeptThroughSecondSplit)    \
+    macro(numColdUsesKeptThroughSecondSplitBetweenDefs)
 
 class AirAllocateRegistersStats {
 public:
@@ -95,6 +97,6 @@ private:
     Bank m_bank;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

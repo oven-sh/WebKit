@@ -31,8 +31,7 @@
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DateMath.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 // BalanceISOYearMonth — temporal_rs: balance_iso_year_month_with_clamp — uses i64 + div_euclid/rem_euclid
 // https://tc39.es/proposal-temporal/#sec-temporal-balanceisoyearmonth
@@ -147,7 +146,7 @@ TemporalResult<ISO8601::PlainDate> isoDateAdd(const ISO8601::PlainDate& plainDat
 
 // CompareISODate — temporal_rs: IsoDate::cmp
 // https://tc39.es/proposal-temporal/#sec-temporal-compareisodate
-int32_t LEGACY_NODELETE isoDateCompare(const ISO8601::PlainDate& d1, const ISO8601::PlainDate& d2)
+NODELETE int32_t isoDateCompare(const ISO8601::PlainDate& d1, const ISO8601::PlainDate& d2)
 {
     if (d1.year() > d2.year())
         return 1;
@@ -166,7 +165,7 @@ int32_t LEGACY_NODELETE isoDateCompare(const ISO8601::PlainDate& d1, const ISO86
 
 // CompareTimeRecord — temporal_rs: IsoTime::cmp (derived Ord, src/iso.rs)
 // https://tc39.es/proposal-temporal/#sec-temporal-comparetimerecord
-int32_t LEGACY_NODELETE isoTimeCompare(const ISO8601::PlainTime& t1, const ISO8601::PlainTime& t2)
+NODELETE int32_t isoTimeCompare(const ISO8601::PlainTime& t1, const ISO8601::PlainTime& t2)
 {
     if (t1.hour() != t2.hour())
         return t1.hour() > t2.hour() ? 1 : -1;
@@ -405,5 +404,4 @@ RoundedISODateTime roundISODateTime(ISO8601::PlainDate date, ISO8601::PlainTime 
     return { date, ISO8601::PlainTime(h, mi, s, ms, us, ns) };
 }
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

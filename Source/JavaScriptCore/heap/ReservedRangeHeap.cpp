@@ -39,6 +39,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if USE(MIMALLOC)
+#include <bmalloc/MimallocDomains.h>
 #include <bmalloc/mimalloc.h>
 #endif
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -71,8 +72,10 @@ static constexpr unsigned maxReservationAttempts = 10;
 static_assert(!(sizeStep % granuleSize));
 // mimalloc divides a range into chunks of this size and refuses a range that holds none.
 static constexpr size_t mallocChunkSize = 32 * MB;
-#if OS(LINUX) && USE(MIMALLOC)
+#if (OS(LINUX) || OS(WINDOWS)) && USE(MIMALLOC)
 static constexpr size_t minSegmentSize = 2 * mallocChunkSize;
+#endif
+#if OS(LINUX) && USE(MIMALLOC)
 // malloc and the stacks of threads go on taking address space.
 static constexpr size_t addressSpaceToLeaveBesideSegment = 32 * MB;
 static constexpr unsigned maxSegmentPlacements = 8;
@@ -80,8 +83,6 @@ static constexpr unsigned maxSegmentPlacements = 8;
 static constexpr unsigned maxRandomPlacements = 16;
 // The system keeps one mapping for each stretch of granules with the same access.
 static constexpr size_t maxAccessBorders = 16384;
-static constexpr uintptr_t lowestRandomAddress = 64 * GB;
-static constexpr uintptr_t highestRandomAddress = 124 * 1024 * GB;
 #if OS(LINUX)
 static constexpr bool refusalMeansNoRoomAnywhere = true;
 #else
@@ -118,7 +119,7 @@ void ReservedRangeHeap::setCommitsOnDemand(bool commitsOnDemand)
 // If it got memory that it has to commit, it would ask the system for access once for every 64 KB that it first uses.
 static size_t sizeOfFirstSegment(size_t reservedSize, const ReservedRangeHeap::Request& request)
 {
-#if OS(LINUX) && USE(MIMALLOC)
+#if (OS(LINUX) || OS(WINDOWS)) && USE(MIMALLOC)
     if (usesMalloc() && request.initialAccess == ReservedRangeHeap::InitialAccess::None && !canGrow(request) && !s_commitsOnDemand) {
         size_t size = roundUpToMultipleOf<mallocChunkSize>(request.unusedPrefixSize + std::max(request.firstSegmentSize, minSegmentSize));
         if (size + minSegmentSize <= reservedSize)
@@ -248,6 +249,9 @@ ReservedRangeHeap* ReservedRangeHeap::tryCreate(const Request& request)
 
 void* ReservedRangeHeap::tryReserveRandomWindow(size_t size, size_t alignment, OSAllocator::Usage usage, bool isWritable)
 {
+#if BUSE(HARDENED_MALLOC)
+    RELEASE_ASSERT(bmalloc::MimallocDomains::endOfWindows() <= lowestRandomAddress);
+#endif
     uintptr_t firstWindow = (lowestRandomAddress + alignment - 1) / alignment;
     uintptr_t endWindow = highestRandomAddress / alignment;
     for (unsigned attempt = 0; attempt < maxRandomPlacements && firstWindow < endWindow; ++attempt) {
@@ -349,7 +353,6 @@ auto ReservedRangeHeap::tryCreateBacking(uintptr_t start, size_t size, const Req
     if (!mi_manage_os_memory_ex(memory, memorySize, isCommitted, false, true, -1, true, &arena))
         return std::nullopt;
     mi_heap_t* heap = mi_heap_new_in_arena(arena);
-    RELEASE_ASSERT(heap);
 #if OS(LINUX) && defined(MADV_DOFORK)
     // Undo tryReserveUncommittedAligned's MADV_DONTFORK: mimalloc stores
     // mi_arena_t and theaps inside this region and registers them in
@@ -534,7 +537,7 @@ bool ReservedRangeHeap::tryEnsureRoomForNewThreads(unsigned numberOfThreads, std
 
 void* ReservedRangeHeap::tryAllocateSlow(size_t alignment, size_t size)
 {
-#if OS(LINUX) && USE(MIMALLOC)
+#if (OS(LINUX) || OS(WINDOWS)) && USE(MIMALLOC)
     auto tryAllocateIn = [&](void* heap) {
         return alignment ? mi_heap_malloc_aligned(static_cast<mi_heap_t*>(heap), size, alignment) : mi_heap_malloc(static_cast<mi_heap_t*>(heap), size);
     };
@@ -568,7 +571,15 @@ size_t ReservedRangeHeap::addressSpaceToGrow()
 
 bool ReservedRangeHeap::tryAddSegment(size_t allocationSize)
 {
-#if OS(LINUX) && USE(MIMALLOC)
+#if (OS(LINUX) || OS(WINDOWS)) && USE(MIMALLOC)
+    if (!m_segmentHeaps.tryReserveCapacity(m_segmentHeaps.size() + 1) || !m_segmentArenas.tryReserveCapacity(m_segmentHeaps.size() + 1))
+        return false;
+    if (m_segmentHeaps.size() < m_segmentArenas.size()) {
+        mi_heap_t* heap = mi_heap_new_in_arena(static_cast<mi_arena_id_t>(m_segmentArenas.last()));
+        if (heap)
+            m_segmentHeaps.append(heap);
+        return !!heap;
+    }
     size_t minSize = std::max(minSegmentSize, roundUpToMultipleOf<mallocChunkSize>(allocationSize) + mallocChunkSize);
     if (m_isReservedWhole) {
         size_t left = m_size - m_segmentsEnd;
@@ -581,13 +592,21 @@ bool ReservedRangeHeap::tryAddSegment(size_t allocationSize)
         std::optional<Backing> backing = tryCreateBacking(m_start + m_segmentsEnd, size, Request { .name = m_name, .usage = m_usage, .initialAccess = InitialAccess::None });
         if (!backing)
             return false;
-        m_segmentHeaps.append(backing->mallocHeap);
+        if (backing->mallocHeap)
+            m_segmentHeaps.append(backing->mallocHeap);
         m_segmentArenas.append(backing->mallocArena);
         m_segmentsEnd += size;
-        return true;
+        return !!backing->mallocHeap;
     }
+#endif
+#if OS(LINUX) && USE(MIMALLOC)
     size_t size = std::max(minSize, roundUpToMultipleOf<mallocChunkSize>(reservedSize() / 2));
     size_t left = addressSpaceLeft();
+#if BUSE(HARDENED_MALLOC)
+    // malloc reserves nothing ahead, and does not map the last of what the limit leaves.
+    left = std::min(left, bmalloc::MimallocDomains::roomForSmallBlocks());
+    size = std::max(minSize, std::min(size, bmalloc::MimallocDomains::room() / 2 / mallocChunkSize * mallocChunkSize));
+#endif
     if (left < minSize + addressSpaceToLeaveBesideSegment)
         return false;
     size = std::min(size, (left - addressSpaceToLeaveBesideSegment) / mallocChunkSize * mallocChunkSize);
@@ -620,11 +639,12 @@ bool ReservedRangeHeap::tryAddSegment(size_t allocationSize)
             releaseReservation(m_start + offset, size, request);
             return false;
         }
-        m_segmentHeaps.append(backing->mallocHeap);
+        if (backing->mallocHeap)
+            m_segmentHeaps.append(backing->mallocHeap);
         m_segmentArenas.append(backing->mallocArena);
         m_segmentsEnd = offset + size;
         m_reservedSize.fetch_add(size, std::memory_order_relaxed);
-        return true;
+        return !!backing->mallocHeap;
     }
 #else
     UNUSED_PARAM(allocationSize);

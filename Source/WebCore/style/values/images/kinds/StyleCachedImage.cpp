@@ -29,6 +29,7 @@
 #include "CSSImageValue.h"
 #include "CachedImage.h"
 #include "ContainerNodeInlines.h"
+#include "DefaultSizing.h"
 #include "DeprecatedCSSOMPrimitiveValue.h"
 #include "GraphicsContext.h"
 #include "ImageBuffer.h"
@@ -50,45 +51,44 @@
 #include "StyleLinkParameters.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CachedImage);
 
-Ref<CachedImage> CachedImage::create(URL&& url, Ref<CSSImageValue>&& cssValue, float scaleFactor)
+Ref<CachedImage> CachedImage::create(URL&& url, Ref<CSSImageValue>&& cssValue, Resolution<> resolution)
 {
-    return adoptRef(*new CachedImage(WTF::move(url), WTF::move(cssValue), scaleFactor));
+    return adoptRef(*new CachedImage(WTF::move(url), WTF::move(cssValue), resolution));
 }
 
-Ref<CachedImage> CachedImage::create(const URL& url, const Ref<CSSImageValue>& cssValue, float scaleFactor)
+Ref<CachedImage> CachedImage::create(const URL& url, const Ref<CSSImageValue>& cssValue, Resolution<> resolution)
 {
-    return CachedImage::create(URL { url }, cssValue.copyRef(), scaleFactor);
+    return CachedImage::create(URL { url }, cssValue.copyRef(), resolution);
 }
 
-Ref<CachedImage> CachedImage::create(WebCore::CachedImage& cachedImage, WTF::URL&& authoredURL, OptionSet<SVGReferencingMode> referencingModes, float scaleFactor)
+Ref<CachedImage> CachedImage::create(WebCore::CachedImage& cachedImage, WTF::URL&& authoredURL, OptionSet<SVGReferencingMode> referencingModes, Resolution<> resolution)
 {
     auto url = authoredURL.isNull() ? cachedImage.url() : WTF::move(authoredURL);
-    return adoptRef(*new CachedImage(URL { .resolved = WTF::move(url), .modifiers = { } }, CSSImageValue::create(cachedImage), scaleFactor, referencingModes));
+    return adoptRef(*new CachedImage(URL { .resolved = WTF::move(url), .modifiers = { } }, CSSImageValue::create(cachedImage), resolution, referencingModes));
 }
 
-Ref<CachedImage> CachedImage::copyOverridingScaleFactor(CachedImage& other, float scaleFactor)
+Ref<CachedImage> CachedImage::copyOverridingResolution(CachedImage& other, Resolution<> resolution)
 {
-    if (other.m_scaleFactor == scaleFactor)
+    if (other.m_resolution == resolution)
         return other;
-    return adoptRef(*new CachedImage(URL { other.m_url }, other.m_cssValue.copyRef(), scaleFactor, other.m_referencingModes));
+    return adoptRef(*new CachedImage(URL { other.m_url }, other.m_cssValue.copyRef(), resolution, other.m_referencingModes));
 }
 
-CachedImage::CachedImage(URL&& url, Ref<CSSImageValue>&& cssValue, float scaleFactor)
-    : CachedImage { WTF::move(url), WTF::move(cssValue), scaleFactor, { SVGReferencingMode::AnimatedImageDocument, SVGReferencingMode::ResourceDocument } }
+CachedImage::CachedImage(URL&& url, Ref<CSSImageValue>&& cssValue, Resolution<> resolution)
+    : CachedImage { WTF::move(url), WTF::move(cssValue), resolution, { SVGReferencingMode::AnimatedImageDocument, SVGReferencingMode::ResourceDocument } }
 {
 }
 
-CachedImage::CachedImage(URL&& url, Ref<CSSImageValue>&& cssValue, float scaleFactor, OptionSet<SVGReferencingMode> referencingModes)
+CachedImage::CachedImage(URL&& url, Ref<CSSImageValue>&& cssValue, Resolution<> resolution, OptionSet<SVGReferencingMode> referencingModes)
     : Image { Type::CachedImage }
     , m_url { WTF::move(url) }
     , m_cssValue { WTF::move(cssValue) }
     , m_referencingModes { referencingModes }
-    , m_scaleFactor { scaleFactor }
+    , m_resolution { resolution }
 {
     m_cachedImage = m_cssValue->cachedImage();
     if (m_cachedImage)
@@ -102,7 +102,11 @@ Vector<CSS::ParamFunction> CachedImage::urlLinkParameters(const CSSParserContext
     return parameters;
 }
 
-CachedImage::~CachedImage() = default;
+CachedImage::~CachedImage()
+{
+    if (m_cachedImage && !clients().isEmpty())
+        protect(m_cachedImage)->removeClient(*this);
+}
 
 bool CachedImage::operator==(const Image& other) const
 {
@@ -114,7 +118,7 @@ bool CachedImage::equals(const CachedImage& other) const
 {
     if (&other == this)
         return true;
-    if (m_scaleFactor != other.m_scaleFactor)
+    if (m_resolution != other.m_resolution)
         return false;
     if (m_cssValue.ptr() == other.m_cssValue.ptr() || m_cssValue->equals(other.m_cssValue.get()))
         return true;
@@ -129,14 +133,22 @@ URL CachedImage::url() const
     return m_url;
 }
 
-LegacyRenderSVGResourceContainer* CachedImage::uncheckedRenderSVGResource(TreeScope& treeScope, const AtomString& fragment) const
+RefPtr<SVGSVGElement> CachedImage::svgImageRootElement(const RenderElement& renderer) const
+{
+    RefPtr image = dynamicDowncast<SVGImage>(protect(m_cachedImage)->image());
+    if (!image)
+        return nullptr;
+    return image->rootElement(descriptorForRenderer(renderer, ImageDrawDescriptor { DefaultSizing { }.resolve(image->naturalDimensions()) }));
+}
+
+CheckedPtr<LegacyRenderSVGResourceContainer> CachedImage::uncheckedRenderSVGResource(TreeScope& treeScope, const AtomString& fragment) const
 {
     CheckedPtr renderSVGResource = ReferencedSVGResources::referencedRenderResource(treeScope, fragment);
     m_isRenderSVGResource = !!renderSVGResource;
-    return renderSVGResource.unsafeGet();
+    return renderSVGResource;
 }
 
-LegacyRenderSVGResourceContainer* CachedImage::uncheckedRenderSVGResource(const RenderElement* renderer) const
+CheckedPtr<LegacyRenderSVGResourceContainer> CachedImage::uncheckedRenderSVGResource(const RenderElement* renderer) const
 {
     if (!renderer)
         return nullptr;
@@ -151,18 +163,14 @@ LegacyRenderSVGResourceContainer* CachedImage::uncheckedRenderSVGResource(const 
         return uncheckedRenderSVGResource(protect(renderer->treeScopeForSVGReferences()), fragmentIdentifier);
     }
 
-    RefPtr image = dynamicDowncast<SVGImage>(protect(m_cachedImage)->image());
-    if (!image)
-        return nullptr;
-
-    auto rootElement = image->rootElement();
+    RefPtr rootElement = svgImageRootElement(*renderer);
     if (!rootElement)
         return nullptr;
 
     return uncheckedRenderSVGResource(protect(rootElement->treeScopeForSVGReferences()), m_url.resolved.fragmentIdentifier().toAtomString());
 }
 
-LegacyRenderSVGResourceContainer* CachedImage::legacyRenderSVGResource(const RenderElement* renderer) const
+CheckedPtr<LegacyRenderSVGResourceContainer> CachedImage::legacyRenderSVGResource(const RenderElement* renderer) const
 {
     if (m_isRenderSVGResource && !*m_isRenderSVGResource)
         return nullptr;
@@ -188,11 +196,7 @@ RenderSVGResourceContainer* CachedImage::renderSVGResource(const RenderElement* 
         return nullptr;
     }
 
-    RefPtr image = dynamicDowncast<SVGImage>(protect(m_cachedImage)->image());
-    if (!image)
-        return nullptr;
-
-    auto rootElement = image->rootElement();
+    RefPtr rootElement = svgImageRootElement(*renderer);
     if (!rootElement)
         return nullptr;
 
@@ -213,6 +217,8 @@ void CachedImage::load(CachedResourceLoader& loader, const ResourceLoaderOptions
     ASSERT(m_isPending);
     m_isPending = false;
     m_cachedImage = m_cssValue->loadImage(loader, options);
+    if (RefPtr resource = m_cachedImage; resource && !clients().isEmpty())
+        resource->addClient(*this);
 }
 
 WebCore::CachedImage* CachedImage::cachedImage() const
@@ -270,38 +276,108 @@ NaturalDimensions CachedImage::naturalDimensions(const RenderElement& renderer, 
     if (!cachedImage)
         return NaturalDimensions::none();
 
-    return cachedImage->naturalDimensions(cachedImage->allowsOrientationOverride() ? renderer.imageOrientation() : WebCore::ImageOrientation { WebCore::ImageOrientation::Orientation::FromImage });
+    return cachedImage->naturalDimensions(usedOrientation(renderer.imageOrientation()));
 }
 
-ImageDrawingExtras CachedImage::drawingExtrasForRenderer(const RenderElement& renderer) const
+WebCore::ImageOrientation CachedImage::usedOrientation(WebCore::ImageOrientation orientation) const
 {
+    return (m_cachedImage && protect(m_cachedImage)->allowsOrientationOverride()) ? orientation : WebCore::ImageOrientation::Orientation::FromImage;
+}
+
+ImageRenditionOptions CachedImage::renditionOptionsForRenderer(const RenderElement& renderer, ImageRenditionOptions rendition) const
+{
+    rendition = ImageRenditionOptions::forDocument(protect(renderer.document()), WTF::move(rendition));
+    rendition.deviceScaleFactor = renderer.document().deviceScaleFactor();
+
     auto fragmentURL = m_url.resolved;
     auto fragmentDirective = fragmentURL.consumeFragmentDirective();
-    return { WTF::move(fragmentURL), linkParametersForResource(renderer.style().linkParameters(), urlLinkParameters(protect(renderer.document())->cssParserContext(), fragmentDirective)) };
+    rendition.fragmentURL = WTF::move(fragmentURL);
+    rendition.linkParameters = linkParametersForResource(renderer.style().linkParameters(), urlLinkParameters(protect(renderer.document())->cssParserContext(), fragmentDirective));
+    return rendition;
 }
 
-void CachedImage::addClient(RenderElement& renderer)
+void CachedImage::didAddFirstClient()
 {
-    ASSERT(!m_isPending);
-    if (!m_cachedImage)
+    if (RefPtr resource = m_cachedImage)
+        resource->addClient(*this);
+}
+
+void CachedImage::didRemoveLastClient()
+{
+    if (RefPtr resource = m_cachedImage)
+        resource->removeClient(*this);
+}
+
+void CachedImage::sendInitialNotifications(ImageClient& client, const Image& shownImage) const
+{
+    RefPtr resource = m_cachedImage;
+    if (!resource)
         return;
-    protect(m_cachedImage)->addClient(protect(renderer.cachedImageClient()));
+    if (RefPtr image = resource->hasImage() ? resource->image() : nullptr) {
+        if (image->hasSomethingToDraw())
+            client.imageChanged(shownImage);
+        image->startAnimationAsynchronously();
+    }
+    if (!resource->isLoading() && !resource->stillNeedsLoad())
+        client.imageFinishedLoading(shownImage);
 }
 
-void CachedImage::removeClient(RenderElement& renderer)
+void CachedImage::addClientWaitingForAsyncDecoding(ImageClient&)
 {
-    ASSERT(!m_isPending);
-    if (!m_cachedImage)
-        return;
-    protect(m_cachedImage)->removeClient(protect(renderer.cachedImageClient()));
+    if (m_cachedImage)
+        protect(m_cachedImage)->addClientWaitingForAsyncDecoding(*this);
 }
 
-bool CachedImage::hasClient(RenderElement& renderer) const
+bool CachedImage::isClientWaitingForAsyncDecoding(const ImageClient&) const
 {
-    ASSERT(!m_isPending);
-    if (!m_cachedImage)
-        return false;
-    return m_cachedImage->hasClient(renderer.cachedImageClient());
+    return m_cachedImage && m_cachedImage->isClientWaitingForAsyncDecoding(*this);
+}
+
+void CachedImage::removeAllClientsWaitingForAsyncDecoding()
+{
+    if (m_cachedImage)
+        protect(m_cachedImage)->removeAllClientsWaitingForAsyncDecoding();
+}
+
+void CachedImage::notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess)
+{
+    clients().imageFinishedLoading(*this);
+}
+
+void CachedImage::imageChanged(WebCore::CachedImage*, const IntRect* changedRect)
+{
+    clients().imageChanged(*this, changedRect);
+}
+
+bool CachedImage::allowsAnimation() const
+{
+    return clients().allowsImageAnimation(*this);
+}
+
+bool CachedImage::canDestroyDecodedData() const
+{
+    return !clients().isShowingImageVisibly(*this);
+}
+
+VisibleInViewportState CachedImage::imageFrameAvailable(WebCore::CachedImage&, ImageAnimatingState animatingState, const IntRect* changedRect)
+{
+    bool isVisible = clients().frameAvailable(*this, animatingState == ImageAnimatingState::Yes, changedRect);
+    return isVisible ? VisibleInViewportState::Yes : VisibleInViewportState::No;
+}
+
+VisibleInViewportState CachedImage::imageVisibleInViewport(const Document& document) const
+{
+    return clients().isShowingImageVisiblyInDocument(*this, document) ? VisibleInViewportState::Yes : VisibleInViewportState::No;
+}
+
+void CachedImage::imageContentChanged(WebCore::CachedImage&)
+{
+    clients().imageContentChanged(*this);
+}
+
+void CachedImage::scheduleRenderingUpdateForImage(WebCore::CachedImage&)
+{
+    clients().scheduleRenderingUpdateForImage(*this);
 }
 
 bool CachedImage::hasImage() const
@@ -331,34 +407,35 @@ CachedImage::ReferencedSVGResource CachedImage::referencedSVGResource(const Rend
     if (CheckedPtr resource = renderSVGResource(&renderer))
         return { resource.get(), nullptr };
 
-    return { nullptr, legacyRenderSVGResource(&renderer) };
+    CheckedPtr legacyResource = legacyRenderSVGResource(&renderer);
+    return { nullptr, legacyResource.get() };
 }
 
-ImageDrawResult CachedImage::drawSVGResource(GraphicsContext& context, const ReferencedSVGResource& referenced, const FloatRect& destination, const FloatRect& source, ImageDrawingOptions options) const
+ImageDrawResult CachedImage::drawSVGResource(GraphicsContext& context, const ReferencedSVGResource& referenced, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source) const
 {
     if (CheckedPtr masker = dynamicDowncast<RenderSVGResourceMasker>(referenced.resource.get())) {
-        if (masker->drawContentIntoContext(context, destination, source, options))
+        if (masker->drawContentIntoContext(context, destination, source, descriptor))
             return ImageDrawResult::DidDraw;
     }
 
     if (CheckedPtr masker = dynamicDowncast<LegacyRenderSVGResourceMasker>(referenced.legacyResource.get())) {
-        if (masker->drawContentIntoContext(context, destination, source, options))
+        if (masker->drawContentIntoContext(context, destination, source, descriptor))
             return ImageDrawResult::DidDraw;
     }
 
     return ImageDrawResult::DidNothing;
 }
 
-ImageDrawResult CachedImage::drawSVGResourceAsPattern(GraphicsContext& context, const ReferencedSVGResource& referenced, const FloatSize& size, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImageDrawingOptions options) const
+ImageDrawResult CachedImage::drawSVGResourceAsPattern(GraphicsContext& context, const ReferencedSVGResource& referenced, const ImageDrawDescriptor& descriptor, const FloatSize& size, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing) const
 {
     RefPtr imageBuffer = context.createImageBuffer(size);
     if (!imageBuffer)
         return ImageDrawResult::DidNothing;
 
     auto imageRect = FloatRect { { }, size };
-    auto result = drawSVGResource(imageBuffer->context(), referenced, imageRect, imageRect, options);
+    auto result = drawSVGResource(imageBuffer->context(), referenced, descriptor, imageRect, imageRect);
 
-    context.drawPattern(*imageBuffer, destination, tile, patternTransform, phase, spacing, options);
+    context.drawPattern(*imageBuffer, destination, tile, patternTransform, phase, spacing, descriptor.rasterDrawingOptions());
     return result;
 }
 
@@ -373,15 +450,15 @@ static std::optional<FloatSize> fixedContentSize(const WebCore::Image& image, We
     return FloatSize { *naturalDimensions.width, *naturalDimensions.height };
 }
 
-static ConcreteObjectSize LEGACY_NODELETE viewportSize(const RenderElement& renderer, ConcreteObjectSize concreteObjectSize)
+NODELETE static ConcreteObjectSize viewportSize(const RenderElement& renderer, ConcreteObjectSize concreteObjectSize)
 {
     auto zoom = renderer.style().usedZoom();
     return ConcreteObjectSize::fixed(concreteObjectSize.size() * concreteObjectSize.zoom() / zoom, zoom);
 }
 
-ConcreteObjectSize CachedImage::concreteSizeToDrawAt(const WebCore::Image& image, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize) const
+ConcreteObjectSize CachedImage::concreteSizeToDrawAt(const WebCore::Image& image, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, WebCore::ImageOrientation orientation) const
 {
-    if (auto size = fixedContentSize(image))
+    if (auto size = fixedContentSize(image, orientation))
         return ConcreteObjectSize::fixed(*size);
     return viewportSize(renderer, concreteObjectSize);
 }
@@ -393,68 +470,77 @@ NaturalDimensions CachedImage::tileNaturalDimensions(const WebCore::Image& image
     return image.naturalDimensions();
 }
 
-ImageDrawResult CachedImage::draw(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& destination, const FloatRect& source, ImageDrawingOptions options, bool) const
+ImageDrawResult CachedImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool) const
 {
     if (isPending())
         return ImageDrawResult::DidNothing;
 
     if (auto referenced = referencedSVGResource(renderer))
-        return drawSVGResource(context, referenced, destination, source, options);
+        return drawSVGResource(context, referenced, descriptor, destination, source);
 
     RefPtr image = resolvedImage();
     if (!image || !image->hasSomethingToDraw())
         return ImageDrawResult::DidNothing;
 
-    if (auto size = fixedContentSize(*image, options.orientation()))
-        return drawResolved(context, renderer, *image, ConcreteObjectSize::fixed(*size), destination, mapSourceToSize(source, concreteObjectSize, *size), options);
-    return drawResolved(context, renderer, *image, viewportSize(renderer, concreteObjectSize), destination, source, options);
+    ImageDrawDescriptor imageDescriptor { descriptor, usedOrientation(descriptor.orientation) };
+    auto concreteObjectSize = descriptor.concreteObjectSize;
+    if (auto size = fixedContentSize(*image, imageDescriptor.orientation))
+        return drawResolved(context, renderer, *image, ImageDrawDescriptor { imageDescriptor, ConcreteObjectSize::fixed(*size) }, destination, mapSourceToSize(source, concreteObjectSize, *size));
+    return drawResolved(context, renderer, *image, ImageDrawDescriptor { imageDescriptor, viewportSize(renderer, concreteObjectSize) }, destination, source);
 }
 
-ImageDrawResult CachedImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImageDrawingOptions options, bool) const
+ImageDrawResult CachedImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool) const
 {
     if (context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
+    auto concreteObjectSize = descriptor.concreteObjectSize;
     if (auto referenced = referencedSVGResource(renderer))
-        return drawSVGResourceAsPattern(context, referenced, concreteObjectSize.size() * concreteObjectSize.zoom(), destination, tile, patternTransform, phase, spacing, options);
+        return drawSVGResourceAsPattern(context, referenced, descriptor, concreteObjectSize.size() * concreteObjectSize.zoom(), destination, tile, patternTransform, phase, spacing);
 
     RefPtr image = resolvedImage();
     if (!image)
         return ImageDrawResult::DidNothing;
 
-    return drawResolvedAsPattern(context, renderer, *image, concreteSizeToDrawAt(*image, renderer, concreteObjectSize), destination, tile, patternTransform, phase, spacing, options);
+    ImageDrawDescriptor imageDescriptor { descriptor, usedOrientation(descriptor.orientation) };
+    imageDescriptor.concreteObjectSize = concreteSizeToDrawAt(*image, renderer, concreteObjectSize, imageDescriptor.orientation);
+    return drawResolvedAsPattern(context, renderer, *image, imageDescriptor, destination, tile, patternTransform, phase, spacing);
 }
 
-ImageDrawResult CachedImage::drawTiled(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, ImageDrawingOptions options, bool) const
+ImageDrawResult CachedImage::drawTiled(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool) const
 {
     if (context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
     if (auto referenced = referencedSVGResource(renderer)) {
         return drawTiledUsing(context, NaturalDimensions::none(), [&](GraphicsContext& context, ConcreteObjectSize, const FloatRect& destination, const FloatRect& source) {
-            return drawSVGResource(context, referenced, destination, source, options);
+            return drawSVGResource(context, referenced, descriptor, destination, source);
         }, [&](GraphicsContext& context, ConcreteObjectSize tileConcreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing) {
-            return drawSVGResourceAsPattern(context, referenced, tileConcreteObjectSize.size(), destination, tile, patternTransform, phase, spacing, options);
-        }, ConcreteObjectSize::fixed(tileSize), destination, phase, tileSize, spacing, options);
+            return drawSVGResourceAsPattern(context, referenced, descriptor, tileConcreteObjectSize.size(), destination, tile, patternTransform, phase, spacing);
+        }, ImageDrawDescriptor { descriptor, ConcreteObjectSize::fixed(tileSize) }, destination, phase, tileSize, spacing);
     }
 
     RefPtr image = resolvedImage();
     if (!image)
         return ImageDrawResult::DidNothing;
 
-    return drawResolvedTiled(context, renderer, *image, tileNaturalDimensions(*image), concreteSizeToDrawAt(*image, renderer, concreteObjectSize), destination, phase, tileSize, spacing, options);
+    ImageDrawDescriptor imageDescriptor { descriptor, usedOrientation(descriptor.orientation) };
+    imageDescriptor.concreteObjectSize = concreteSizeToDrawAt(*image, renderer, descriptor.concreteObjectSize, imageDescriptor.orientation);
+    return drawResolvedTiled(context, renderer, *image, tileNaturalDimensions(*image), imageDescriptor, destination, phase, tileSize, spacing);
 }
 
-ImageDrawResult CachedImage::drawNinePiece(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const NinePieceGeometry& geometry, ImageDrawingOptions options) const
+ImageDrawResult CachedImage::drawNinePiece(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const NinePieceGeometry& geometry) const
 {
     if (context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
+    auto concreteObjectSize = descriptor.concreteObjectSize;
     if (auto referenced = referencedSVGResource(renderer)) {
+        ImageDrawDescriptor patternDescriptor { concreteObjectSize, descriptor.compositeOperator, descriptor.rendition.interpolationQuality };
         return drawNinePieceUsing(context, [&](GraphicsContext& context, ConcreteObjectSize, const FloatRect& destination, const FloatRect& source) {
-            return drawSVGResource(context, referenced, destination, source, options);
+            return drawSVGResource(context, referenced, descriptor, destination, source);
         }, [&](GraphicsContext& context, ConcreteObjectSize pieceConcreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing) {
-            return drawSVGResourceAsPattern(context, referenced, pieceConcreteObjectSize.size(), destination, tile, patternTransform, phase, spacing, { options.compositeOperator(), options.interpolationQuality() });
+            return drawSVGResourceAsPattern(context, referenced, patternDescriptor, pieceConcreteObjectSize.size(), destination, tile, patternTransform, phase, spacing);
         }, ConcreteObjectSize::fixed(concreteObjectSize.size() * concreteObjectSize.zoom()), geometry);
     }
 
@@ -462,7 +548,9 @@ ImageDrawResult CachedImage::drawNinePiece(GraphicsContext& context, const Rende
     if (!image)
         return ImageDrawResult::DidNothing;
 
-    return drawResolvedNinePiece(context, renderer, *image, concreteSizeToDrawAt(*image, renderer, concreteObjectSize), geometry, options);
+    ImageDrawDescriptor imageDescriptor { descriptor, usedOrientation(descriptor.orientation) };
+    imageDescriptor.concreteObjectSize = concreteSizeToDrawAt(*image, renderer, concreteObjectSize, imageDescriptor.orientation);
+    return drawResolvedNinePiece(context, renderer, *image, imageDescriptor, geometry);
 }
 
 bool CachedImage::currentFrameIsComplete(const RenderElement*) const
@@ -470,9 +558,9 @@ bool CachedImage::currentFrameIsComplete(const RenderElement*) const
     return m_cachedImage && protect(m_cachedImage)->currentFrameIsComplete();
 }
 
-float CachedImage::imageScaleFactor() const
+Resolution<> CachedImage::imageResolution() const
 {
-    return m_scaleFactor;
+    return m_resolution;
 }
 
 bool CachedImage::knownToBeOpaque(const RenderElement&) const
@@ -495,13 +583,13 @@ bool CachedImage::canDrawAtSize(const RenderElement& renderer, const FloatSize& 
     return !size.isEmpty() && canDraw(renderer);
 }
 
-RefPtr<NativeImage> CachedImage::nativeImage(const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, float resolutionScale, ImageDrawingOptions options) const
+RefPtr<NativeImage> CachedImage::nativeImage(const RenderElement& renderer, const ImageDrawDescriptor& descriptor, float resolutionScale) const
 {
     if (!referencedSVGResource(renderer)) {
         if (RefPtr bitmapImage = dynamicDowncast<BitmapImage>(resolvedImage()))
             return bitmapImage->nativeImage();
     }
-    return Image::nativeImage(renderer, concreteObjectSize, resolutionScale, options);
+    return Image::nativeImage(renderer, descriptor, resolutionScale);
 }
 
 std::optional<IntPoint> CachedImage::hotSpot() const
@@ -510,10 +598,23 @@ std::optional<IntPoint> CachedImage::hotSpot() const
     return image ? image->hotSpot() : std::nullopt;
 }
 
+ColorSpace CachedImage::colorSpace(const ColorSpace& defaultColorSpace) const
+{
+    if (m_isPending)
+        return defaultColorSpace;
+    RefPtr image = resolvedImage();
+    return image ? image->colorSpace(defaultColorSpace) : defaultColorSpace;
+}
+
 bool CachedImage::drawsSVGImage() const
 {
     RefPtr image = m_cachedImage ? protect(m_cachedImage)->image() : nullptr;
     return image && image->drawsSVGImage();
+}
+
+bool CachedImage::hasHDRContent() const
+{
+    return m_cachedImage && protect(m_cachedImage)->hasHDRContent();
 }
 
 WTF::String CachedImage::accessibilityDescription() const
@@ -526,10 +627,22 @@ bool CachedImage::isAnimated() const
     return m_cachedImage ? protect(m_cachedImage)->isAnimated() : false;
 }
 
+void CachedImage::startAnimation()
+{
+    if (m_cachedImage)
+        protect(m_cachedImage)->startAnimation();
+}
+
 void CachedImage::stopAnimation()
 {
     if (m_cachedImage)
         protect(m_cachedImage)->stopAnimation();
+}
+
+void CachedImage::clearAnimationOverride()
+{
+    if (m_cachedImage)
+        protect(m_cachedImage)->clearAnimationOverride();
 }
 
 void CachedImage::resetAnimation()
@@ -564,7 +677,7 @@ FloatRect CachedImage::mapChangedRectToSource(const RenderElement& renderer, Con
     if (!image)
         return Image::mapChangedRectToSource(renderer, concreteObjectSize, changedRect);
 
-    if (auto size = fixedContentSize(*image, renderer.imageOrientation()))
+    if (auto size = fixedContentSize(*image, usedOrientation(renderer.imageOrientation())))
         return mapSizeToSource(changedRect, *size, concreteObjectSize);
     return mapSizeToSource(changedRect, viewportSize(renderer, concreteObjectSize).size(), concreteObjectSize);
 }
@@ -574,5 +687,4 @@ bool CachedImage::usesDataProtocol() const
     return m_url.resolved.protocolIsData();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

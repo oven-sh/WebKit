@@ -105,10 +105,11 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
             subtitle.className = "subtitle";
             subtitle.textContent = WI.Canvas.displayNameForContextType(this.representedObject.contextType);
 
-            if (this.representedObject.contextAttributes.colorSpace) {
+            let colorSpace = this.representedObject.contextAttributes.colorSpace;
+            if (colorSpace) {
                 let subtitle = titles.appendChild(document.createElement("span"));
                 subtitle.className = "color-space";
-                subtitle.textContent = "(" + WI.Canvas.displayNameForColorSpace(this.representedObject.contextAttributes.colorSpace) + ")";
+                subtitle.textContent = "(" + (WI.Canvas.displayNameForColorSpace(colorSpace) || colorSpace) + ")";
             }
 
             let navigationBar = new WI.NavigationBar;
@@ -288,8 +289,7 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
 
         contextMenu.appendSeparator();
 
-        if (this._canvasNodes.length === 1)
-            WI.appendContextMenuItemsForDOMNode(contextMenu, this._canvasNodes[0]);
+        WI.appendContextMenuItemsForDOMNode(contextMenu, this._canvasNodes);
     }
 
     _showGridButtonClicked()

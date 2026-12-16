@@ -109,6 +109,9 @@ async function test() {
     if (releasesUnlinkedCode)
         assert(now.moduleExecutablesWithUnlinkedCode === keptUnlinked, "linked and unlinked: " + JSON.stringify(now));
     assert($vm.codeBlockFor(c.describe) === $vm.codeBlockFor(d.describe), "shared declarations");
+    // The counts above have the executable of the first two loaders in them, and only `a` and `b` keep it: a local that
+    // nothing reads any more is not kept across an await.
+    assert(a.callCount() === 3 && b.callCount() === 2, "the first two loaders are still here");
 
     // A loader whose body throws is done with the code too: the code goes although the body never reached its end.
     const throws = "./resources/module-loaders-released-code/throws.js";

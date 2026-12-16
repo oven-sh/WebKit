@@ -53,6 +53,12 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
         this._recordStoppingSpinner.visibilityPriority = WI.NavigationItem.VisibilityPriority.High;
         this._recordStoppingSpinner.hidden = true;
 
+        this._stopWaitingButton = new WI.ButtonNavigationItem("record-stop-waiting", WI.UIString("Finish Now"));
+        this._stopWaitingButton.tooltip = WI.UIString("Finish now without waiting for the rest of the data");
+        this._stopWaitingButton.visibilityPriority = WI.NavigationItem.VisibilityPriority.High;
+        this._stopWaitingButton.addEventListener(WI.ButtonNavigationItem.Event.Clicked, this._stopWaitingButtonClicked, this);
+        this._stopWaitingButton.hidden = true;
+
         this._continueButton = new WI.ButtonNavigationItem("record-continue", WI.UIString("Continue without automatically stopping"), "Images/Resume.svg", 13, 13);
         this._continueButton.visibilityPriority = WI.NavigationItem.VisibilityPriority.High;
         this._continueButton.addEventListener(WI.ButtonNavigationItem.Event.Clicked, this._continueButtonClicked, this);
@@ -60,7 +66,8 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
 
         this.contentBrowser.navigationBar.insertNavigationItem(this._recordButton, 0);
         this.contentBrowser.navigationBar.insertNavigationItem(this._recordStoppingSpinner, 1);
-        this.contentBrowser.navigationBar.insertNavigationItem(this._continueButton, 2);
+        this.contentBrowser.navigationBar.insertNavigationItem(this._stopWaitingButton, 2);
+        this.contentBrowser.navigationBar.insertNavigationItem(this._continueButton, 3);
 
         if (WI.sharedApp.isWebDebuggable()) {
             let timelinesNavigationItem = new WI.RadioButtonNavigationItem(WI.TimelineOverview.ViewMode.Timelines, WI.UIString("Events"));
@@ -69,7 +76,7 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             let viewModeGroup = new WI.GroupNavigationItem([timelinesNavigationItem, renderingFramesNavigationItem]);
             viewModeGroup.visibilityPriority = WI.NavigationItem.VisibilityPriority.High;
 
-            this.contentBrowser.navigationBar.insertNavigationItem(viewModeGroup, 3);
+            this.contentBrowser.navigationBar.insertNavigationItem(viewModeGroup, 4);
             this.contentBrowser.navigationBar.addEventListener(WI.NavigationBar.Event.NavigationItemSelected, this._viewModeSelected, this);
         }
 
@@ -134,8 +141,10 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             return WI.UIString("Media");
         case WI.TimelineRecord.Type.Screenshots:
             return WI.UIString("Screenshots");
+        case WI.TimelineRecord.Type.UserTiming:
+            return WI.UIString("User Timing");
         default:
-            console.error("Unknown Timeline type:", timelineType);
+            console.assert(false, timelineType);
         }
 
         return null;
@@ -162,8 +171,10 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             return "media-icon";
         case WI.TimelineRecord.Type.Screenshots:
             return "screenshots-icon";
+        case WI.TimelineRecord.Type.UserTiming:
+            return "user-timing-icon";
         default:
-            console.error("Unknown Timeline type:", timelineType);
+            console.assert(false, timelineType);
         }
 
         return null;
@@ -190,8 +201,10 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             return "media";
         case WI.TimelineRecord.Type.Screenshots:
             return "screenshots";
+        case WI.TimelineRecord.Type.UserTiming:
+            return "user-timing";
         default:
-            console.error("Unknown Timeline type:", timelineType);
+            console.assert(false, timelineType);
         }
 
         return null;
@@ -217,8 +230,6 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             case WI.LayoutTimelineRecord.EventType.FirstContentfulPaint:
             case WI.LayoutTimelineRecord.EventType.LargestContentfulPaint:
                 return WI.TimelineRecordTreeElement.PerformanceEntryIconStyleClass;
-            default:
-                console.error("Unknown LayoutTimelineRecord eventType: " + timelineRecord.eventType, timelineRecord);
             }
             break;
 
@@ -247,10 +258,7 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             case WI.ScriptTimelineRecord.EventType.AnimationFrameRequested:
             case WI.ScriptTimelineRecord.EventType.AnimationFrameCanceled:
                 return "animation-frame-record";
-            default:
-                console.error("Unknown ScriptTimelineRecord eventType: " + timelineRecord.eventType, timelineRecord);
             }
-
             break;
 
         case WI.TimelineRecord.Type.RenderingFrame:
@@ -267,21 +275,25 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
                 return "css-transition-record";
             case WI.MediaTimelineRecord.EventType.MediaElement:
                 return "media-element-record";
-            default:
-                console.error("Unknown MediaTimelineRecord eventType: " + timelineRecord.eventType, timelineRecord);
             }
+            break;
 
+        case WI.TimelineRecord.Type.UserTiming:
+            switch (timelineRecord.eventType) {
+            case WI.UserTimingTimelineRecord.EventType.PerformanceMeasure:
+                return "performance-measure-record";
+            case WI.UserTimingTimelineRecord.EventType.ConsoleTime:
+                return "console-time-record";
+            }
             break;
 
         case WI.TimelineRecord.Type.CPU:
         case WI.TimelineRecord.Type.Memory:
         case WI.TimelineRecord.Type.Screenshots:
             // Not used. Fall through to error just in case.
-
-        default:
-            console.error("Unknown TimelineRecord type: " + timelineRecord.type, timelineRecord);
         }
 
+        console.assert(false, timelineRecord);
         return null;
     }
 
@@ -311,12 +323,14 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
             if (includeDetailsInMainTitle && timelineRecord.subtitle)
                 return timelineRecord.subtitle;
             return timelineRecord.displayName;
+        case WI.TimelineRecord.Type.UserTiming:
+            return timelineRecord.label;
         case WI.TimelineRecord.Type.CPU:
         case WI.TimelineRecord.Type.Memory:
         case WI.TimelineRecord.Type.Screenshots:
             // Not used. Fall through to error just in case.
         default:
-            console.error("Unknown TimelineRecord type: " + timelineRecord.type, timelineRecord);
+            console.assert(false, timelineRecord);
         }
 
         return null;
@@ -474,6 +488,7 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
     {
         this._recordButton.hidden = false;
         this._recordStoppingSpinner.hidden = true;
+        this._stopWaitingButton.hidden = true;
         this._continueButton.hidden = true;
     }
 
@@ -481,6 +496,7 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
     {
         this._recordButton.hidden = true;
         this._recordStoppingSpinner.hidden = false;
+        this._stopWaitingButton.hidden = false;
         this._continueButton.hidden = true;
     }
 
@@ -488,6 +504,7 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
     {
         this._recordButton.hidden = true;
         this._recordStoppingSpinner.hidden = true;
+        this._stopWaitingButton.hidden = true;
         this._continueButton.hidden = false;
     }
 
@@ -570,6 +587,11 @@ WI.TimelineTabContentView = class TimelineTabContentView extends WI.ContentBrows
 
         this._recordButton.toggled = !WI.timelineManager.isCapturing();
         this._toggleRecording(shouldCreateNewRecording);
+    }
+
+    _stopWaitingButtonClicked(event)
+    {
+        WI.timelineManager.stopWaitingForTargets();
     }
 
     _continueButtonClicked(event)

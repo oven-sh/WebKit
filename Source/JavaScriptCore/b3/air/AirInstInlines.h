@@ -33,7 +33,7 @@
 #include "AirStackSlot.h"
 #include "B3Value.h"
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 template<typename Thing, typename Functor>
 void Inst::forEach(NOESCAPE const Functor& functor)
@@ -428,13 +428,13 @@ inline bool isBranchAtomicStrongCAS64Valid(const Inst& inst)
 inline bool isVectorSwizzle2Valid(const Inst& inst)
 {
 #if CPU(ARM64)
-    return inst.args()[1].fpr() == inst.args()[0].fpr() + 1;
+    return ARM64Assembler::isConsecutiveVectorRegisterPair(inst.args()[0].fpr(), inst.args()[1].fpr());
 #else
     UNUSED_PARAM(inst);
     return false;
 #endif
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

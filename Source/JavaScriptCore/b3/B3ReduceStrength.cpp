@@ -74,7 +74,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -320,10 +320,12 @@ public:
             m_enteredFromReachableBlock.clearAll();
             m_enteredFromReachableBlock.ensureSize(m_proc.size());
             m_valueForConstant.clear();
+            m_proc.resetValueOwners(); // Used by Phi folding.
 
             m_dominators = &m_proc.dominators(); // Recompute if necessary.
             m_layeredCSE.clear();
             findValuesUsedForLowWord();
+            m_integersConvertedFromDoubles.clear();
             m_valueOwnersAreCurrent = false;
             if (m_proc.optLevel() >= 1 && m_proc.policy().optimization.redundancyElimination == RedundancyElimination::MemoryNumbering) {
                 m_numbering.emplace(m_proc);
@@ -506,6 +508,8 @@ private:
     void reduceValueStrength()
     {
         if (tryReduceWithRanges())
+            return;
+        if (tryCompareSelectOfConstants())
             return;
         if (tryCompareBeforeConstantReplacement())
             return;
@@ -1477,11 +1481,10 @@ private:
 
             // Turn this: BitAnd(SExt32(value), mask) where (mask & 0xffffffff00000000) == 0
             // Into this: BitAnd(ZExt32(value), mask)
-            if (m_value->child(0)->opcode() == SExt32 && m_value->child(1)->hasInt32()
-                && !(m_value->child(1)->asInt32() & 0xffffffff00000000llu)) {
+            if (m_value->child(0)->opcode() == SExt32 && m_value->child(1)->hasInt64()
+                && !(m_value->child(1)->asInt64() & 0xffffffff00000000llu)) {
                 m_value->child(0) = m_insertionSet.insert<Value>(
-                    m_index, ZExt32, m_value->origin(),
-                    m_value->child(0)->child(0), m_value->child(0)->child(1));
+                    m_index, ZExt32, m_value->origin(), m_value->child(0)->child(0));
                 m_changed = true;
                 break;
             }
@@ -2403,6 +2406,19 @@ private:
                 break;
             }
 
+            if (m_narrowsIntegers && m_integersConvertedFromDoubles.contains(m_value->child(0))) {
+                Value* wide = m_value->child(0);
+                auto isExtendedFrom32Bits = [](Value* value) {
+                    return value->opcode() == SExt32 || value->opcode() == ZExt32 || value->hasInt64();
+                };
+                if (isExtendedFrom32Bits(wide->child(0)) && isExtendedFrom32Bits(wide->child(1))) {
+                    Value* left = lowWordOf(wide->child(0));
+                    Value* right = lowWordOf(wide->child(1));
+                    replaceWithNew<Value>(wide->opcode(), m_value->origin(), left, right);
+                    break;
+                }
+            }
+
             // Turn this: Trunc(Op(value, constant))
             //     where !(constant & 0xffffffff)
             //       and Op is Add, Sub, BitOr, or BitXor
@@ -2598,11 +2614,12 @@ private:
                     int32_t offset = 0;
                     Vector<MemoryValue*, 16> loads;
 
-                    // Only 64-bit accesses are known to be single-copy atomic per word on every target.
+                    // A GC safe move only emits 128-bit and 64-bit accesses, which are single-copy
+                    // atomic per 8-byte word when 8-byte aligned. gcSafeMemcpy relies on the same.
                     if (memoryCopy->isGCSafe())
                         RELEASE_ASSERT(!(count % sizeof(uint64_t)));
 
-                    if (count >= 16 && !memoryCopy->isGCSafe() && m_proc.usesSIMD()) {
+                    if (count >= 16 && m_proc.usesSIMD()) {
                         while (count >= 16) {
                             MemoryValue* load = m_insertionSet.insert<MemoryValue>(m_index, Load, V128, m_value->origin(), m_value->child(1), offset);
                             load->setRange(memoryCopy->readRange());
@@ -2672,62 +2689,37 @@ private:
             break;
         }
 
-        case MemoryFill: {
-            if (m_value->child(1)->hasInt() && m_value->child(2)->hasInt()) {
-                auto* memoryFill = m_value->as<BulkMemoryValue>();
-                uint64_t target = static_cast<uint8_t>(m_value->child(1)->asInt());
-                uint64_t count = m_value->child(2)->asInt();
-                constexpr uint64_t threshold = 128;
-                if (count <= threshold) {
-                    int32_t offset = 0;
-                    if (count >= 16 && m_proc.usesSIMD()) {
-                        uint64_t mask64 = target << 56 | target << 48 | target << 40 | target << 32 | target << 24 | target << 16 | target << 8 | target << 0;
-                        v128_t mask { mask64, mask64 };
-                        auto* maskValue = m_insertionSet.insert<Const128Value>(m_index, m_value->origin(), mask);
-                        while (count >= 16) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 16;
-                            count -= 16;
-                        }
-                    }
+        case MemoryFill8:
+        case MemoryFill16:
+        case MemoryFill32:
+        case MemoryFill64:
+        case MemoryFill128: {
+            if (!m_value->child(2)->hasInt())
+                break;
+            auto* memoryFill = m_value->as<BulkMemoryValue>();
+            unsigned elementSize = bytesForWidth(memoryFill->fillWidth());
+            uint64_t count = m_value->child(2)->asInt();
+            constexpr uint64_t threshold = 128;
+            if (count > threshold / elementSize)
+                break;
 
-                    if (count >= 8) {
-                        uint64_t mask = target << 56 | target << 48 | target << 40 | target << 32 | target << 24 | target << 16 | target << 8 | target << 0;
-                        auto* maskValue = m_insertionSet.insert<Const64Value>(m_index, m_value->origin(), mask);
-                        while (count >= 8) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 8;
-                            count -= 8;
-                        }
-                    }
-
-                    {
-                        uint32_t mask = target << 24 | target << 16 | target << 8 | target << 0;
-                        auto* maskValue = m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), mask);
-                        while (count >= 4) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 4;
-                            count -= 4;
-                        }
-
-                        while (count >= 2) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store16, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 2;
-                            count -= 2;
-                        }
-
-                        while (count >= 1) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store8, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 1;
-                            count -= 1;
-                        }
-                    }
-
-                    m_value->replaceWithNop();
-                    m_changed = true;
-                    break;
-                }
+            int32_t byteCount = count * elementSize;
+            if (byteCount) {
+                Width storeWidth = std::min(memoryFill->widestFillStoreWidth(m_proc), widthForBytes(std::bit_floor(static_cast<unsigned>(byteCount))));
+                int32_t storeSize = bytesForWidth(storeWidth);
+                Value* pattern = memoryFill->splatFillPattern(m_proc, storeWidth, [&](Value* value) {
+                    m_insertionSet.insertValue(m_index, value);
+                });
+                Opcode store = storeOpcode(storeWidth == Width128 ? FP : GP, storeWidth);
+                int32_t offset = 0;
+                for (; offset + storeSize <= byteCount; offset += storeSize)
+                    m_insertionSet.insert<MemoryValue>(m_index, store, m_value->origin(), pattern, m_value->child(0), offset, memoryFill->writeRange());
+                if (offset < byteCount)
+                    m_insertionSet.insert<MemoryValue>(m_index, store, m_value->origin(), pattern, m_value->child(0), byteCount - storeSize, memoryFill->writeRange());
             }
+
+            m_value->replaceWithNop();
+            m_changed = true;
             break;
         }
 
@@ -3246,6 +3238,10 @@ private:
             }
             if (m_numbering && m_value->opcode() == Branch && m_block->taken().block() != m_block->notTaken().block()) {
                 TriState known = m_conditions.isNonZero(m_numbering->representativeOf(m_value->child(0)));
+                if (known == TriState::Indeterminate) {
+                    if (Value* opposite = m_numbering->representativeOfOppositeComparison(m_value->child(0)))
+                        known = invert(m_conditions.isNonZero(opposite));
+                }
                 if (known != TriState::Indeterminate)
                     replaceTerminalWithJump(known == TriState::True ? m_block->taken() : m_block->notTaken());
             }
@@ -3275,6 +3271,9 @@ private:
         case Const128:
         case ConstFloat:
         case ConstDouble: {
+            // A vector that may not be held across a patchpoint stays in the block that asks for it.
+            if (m_value->opcode() == Const128 && m_proc.policy().air.registers.patchpointsKeepOnlyLowerHalvesOfVectors)
+                break;
             ValueKey key = m_value->key();
             auto addResult = m_valueForConstant.add(key, m_value);
             if (!addResult.isNewEntry) {
@@ -3586,28 +3585,10 @@ private:
                     }
                 }
 
-                // DupElement: i64x2 and i32x4 on all platforms
-                if (auto lane = SIMDShuffle::isI64x2DupElement(pattern)) {
-                    replaceWithNew<SIMDValue>(m_value->origin(), VectorDupElement, B3::V128, SIMDLane::i64x2, SIMDSignMode::None, lane.value(), inner);
+                if (auto dup = SIMDShuffle::isDupElement(pattern)) {
+                    auto [lane, index] = *dup;
+                    replaceWithNew<SIMDValue>(m_value->origin(), VectorDupElement, B3::V128, lane, SIMDSignMode::None, index, inner);
                     break;
-                }
-
-                if (auto lane = SIMDShuffle::isI32x4DupElement(pattern)) {
-                    replaceWithNew<SIMDValue>(m_value->origin(), VectorDupElement, B3::V128, SIMDLane::i32x4, SIMDSignMode::None, lane.value(), inner);
-                    break;
-                }
-
-                // DupElement: i16x8 and i8x16 — ARM64 only
-                if constexpr (isARM64()) {
-                    if (auto lane = SIMDShuffle::isI16x8DupElement(pattern)) {
-                        replaceWithNew<SIMDValue>(m_value->origin(), VectorDupElement, B3::V128, SIMDLane::i16x8, SIMDSignMode::None, lane.value(), inner);
-                        break;
-                    }
-
-                    if (auto lane = SIMDShuffle::isI8x16DupElement(pattern)) {
-                        replaceWithNew<SIMDValue>(m_value->origin(), VectorDupElement, B3::V128, SIMDLane::i8x16, SIMDSignMode::None, lane.value(), inner);
-                        break;
-                    }
                 }
 
                 if (m_pass == ReduceStrengthPass::Final) {
@@ -3714,20 +3695,19 @@ private:
                 if (auto result = SIMDShuffle::isOnlyOneSideMask(pattern)) {
                     auto [child, newPattern] = result.value();
                     switch (child) {
-                    case 0: {
+                    case SIMDShuffleSide::Left: {
                         Value* newPatternValue = m_proc.addConstant(m_value->origin(), B3::V128, newPattern);
                         m_insertionSet.insertValue(m_index, newPatternValue);
                         replaceWithNew<SIMDValue>(m_value->origin(), VectorSwizzle, B3::V128, SIMDLane::i8x16, SIMDSignMode::None, m_value->child(0), newPatternValue);
                         break;
                     }
-                    case 1: {
+                    case SIMDShuffleSide::Right: {
                         Value* newPatternValue = m_proc.addConstant(m_value->origin(), B3::V128, newPattern);
                         m_insertionSet.insertValue(m_index, newPatternValue);
                         replaceWithNew<SIMDValue>(m_value->origin(), VectorSwizzle, B3::V128, SIMDLane::i8x16, SIMDSignMode::None, m_value->child(1), newPatternValue);
                         break;
                     }
-                    case 2: {
-                        // All OOB.
+                    case SIMDShuffleSide::AllOutOfBounds: {
                         replaceWithNewValue(m_proc.addConstant(m_value->origin(), B3::V128, vectorAllZeros()));
                         break;
                     }
@@ -3777,20 +3757,19 @@ private:
                     if (auto result = SIMDShuffle::isOnlyOneSideMask(newPattern)) {
                         auto [child, unaryPattern] = result.value();
                         switch (child) {
-                        case 0: {
+                        case SIMDShuffleSide::Left: {
                             Value* newPatternValue = m_proc.addConstant(m_value->origin(), B3::V128, unaryPattern);
                             m_insertionSet.insertValue(m_index, newPatternValue);
                             replaceWithNew<SIMDValue>(m_value->origin(), VectorSwizzle, B3::V128, SIMDLane::i8x16, SIMDSignMode::None, newChild0, newPatternValue);
                             break;
                         }
-                        case 1: {
+                        case SIMDShuffleSide::Right: {
                             Value* newPatternValue = m_proc.addConstant(m_value->origin(), B3::V128, unaryPattern);
                             m_insertionSet.insertValue(m_index, newPatternValue);
                             replaceWithNew<SIMDValue>(m_value->origin(), VectorSwizzle, B3::V128, SIMDLane::i8x16, SIMDSignMode::None, newChild1, newPatternValue);
                             break;
                         }
-                        case 2: {
-                            // All OOB.
+                        case SIMDShuffleSide::AllOutOfBounds: {
                             replaceWithNewValue(m_proc.addConstant(m_value->origin(), B3::V128, vectorAllZeros()));
                             break;
                         }
@@ -4453,6 +4432,7 @@ private:
         if (!right)
             return false;
         Value* sum = m_insertionSet.insert<Value>(m_index, m_value->opcode(), m_value->origin(), left, right);
+        m_integersConvertedFromDoubles.add(sum);
         replaceWithNew<Value>(IToD, m_value->origin(), sum);
         return true;
     }
@@ -4477,8 +4457,42 @@ private:
         case RangeReduction::Kind::Comparison:
             replaceWithNew<Value>(reduction.opcode, m_value->origin(), reduction.value, reduction.right);
             return true;
+        case RangeReduction::Kind::ComparisonWithConstant:
+            replaceWithNew<Value>(reduction.opcode, m_value->origin(), reduction.value, m_insertionSet.insertIntConstant(m_index, m_value->origin(), Int32, reduction.constant));
+            return true;
         }
         RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    // Turn this: Compare(Select(predicate, a, b), c)
+    // Into this: NotEqual(predicate, 0)
+    //     where Compare(a, c) holds and Compare(b, c) does not. Equal(predicate, 0) the other way round.
+    bool tryCompareSelectOfConstants()
+    {
+        Opcode opcode = m_value->opcode();
+        if (!m_foldsImpliedComparisons || !isIntegerComparison(opcode) || m_value->child(0)->opcode() != Select)
+            return false;
+
+        Value* select = m_value->child(0);
+        Type type = select->type();
+        std::optional<uint64_t> whenTrue = bitsOfConstant(select->child(1));
+        std::optional<uint64_t> whenFalse = bitsOfConstant(select->child(2));
+        std::optional<uint64_t> constant = bitsOfConstant(m_value->child(1));
+        if (!type.isInt() || !whenTrue || !whenFalse || !constant)
+            return false;
+
+        std::optional<bool> holdsWhenTrue = evaluateComparisonOfBits(opcode, type, *whenTrue, *constant);
+        std::optional<bool> holdsWhenFalse = evaluateComparisonOfBits(opcode, type, *whenFalse, *constant);
+        if (!holdsWhenTrue || !holdsWhenFalse)
+            return false;
+        if (*holdsWhenTrue == *holdsWhenFalse) {
+            replaceWithNewValue(m_proc.addBoolConstant(m_value->origin(), triState(*holdsWhenTrue)));
+            return true;
+        }
+        Value* predicate = select->child(0);
+        Value* zero = m_insertionSet.insertIntConstant(m_index, m_value->origin(), predicate->type(), 0);
+        replaceWithNew<Value>(*holdsWhenTrue ? NotEqual : Equal, m_value->origin(), predicate, zero);
+        return true;
     }
 
     // Turn this: Compare(Select(Equal(x, a), b, x), c)
@@ -4854,8 +4868,15 @@ private:
     Value* insertOrReusePartOfAddress(Opcode opcode, Value* left, Value* right)
     {
         Value* inserted = m_insertionSet.insert<Value>(m_index, opcode, m_value->origin(), left, right);
-        if (!m_numbering || (isX86() && inserted->type() != Int32))
+        if (!m_numbering)
             return inserted;
+        if (isX86() && inserted->type() != Int32) {
+            m_numbering->numberCopyOfPartOfAddress(inserted);
+            return inserted;
+        }
+        // The walk orders the operands of each sum that it comes to. The same sum further down, as the program's code made it, is found to be this one if this one has that order.
+        if (opcode == Add && shouldSwapBinaryOperands(inserted))
+            std::swap(inserted->child(0), inserted->child(1));
         Value* representative = inserted;
         // The first turn has the sum as the program's code made it, which may be the other way round. With two sums the shift has two users and is an instruction of its own.
         if (opcode == Add) {
@@ -4884,11 +4905,13 @@ private:
         NaturalLoops& loops = m_proc.naturalLoops();
         // A shift comes before the sums that it is part of.
         for (Opcode opcode : { Shl, Add }) {
-            UncheckedKeyHashMap<ValueKey, Vector<Value*, 8>> valuesByKey;
+            HashMap<ValueKey, Vector<Value*, 8>> valuesByKey;
             for (Value* value : newParts) {
                 if (value->opcode() != opcode || !value->owner)
                     continue;
                 value->performSubstitution();
+                if (opcode == Add && shouldSwapBinaryOperands(value))
+                    std::swap(value->child(0), value->child(1));
                 valuesByKey.add(value->key(), Vector<Value*, 8>()).iterator->value.append(value);
             }
             for (auto& values : valuesByKey.values()) {
@@ -5045,7 +5068,41 @@ private:
         if (std::optional<Value*> match = m_layeredCSE.findOrAdd(key, m_value)) {
             m_value->replaceWithIdentity(*match);
             m_changed = true;
+            return;
         }
+
+        if (m_value->opcode() == WasmArrayLength) {
+            if (Value* selected = selectAvailableWasmArrayLengths()) {
+                m_layeredCSE.overlay(key, selected);
+                replaceWithIdentity(selected);
+            }
+        }
+    }
+
+    // The length check of an array access through `(c ? a : b)`; see selectAvailableWasmGCValues.
+    // A length that dominates here, trapping or not, means its array is not null, so when both arms
+    // have one, this length cannot trap either.
+    Value* selectAvailableWasmArrayLengths()
+    {
+        Value* select = m_value->child(0);
+        if (select->opcode() != Select)
+            return nullptr;
+        auto availableLength = [&](Value* array) -> Value* {
+            Kind kind = m_value->kind();
+            if (std::optional<Value*> length = m_layeredCSE.find(ValueKey(kind, Int32, array)))
+                return *length;
+            kind.setTraps(!kind.traps());
+            if (std::optional<Value*> length = m_layeredCSE.find(ValueKey(kind, Int32, array)))
+                return *length;
+            return nullptr;
+        };
+        Value* thenLength = availableLength(select->child(1));
+        if (!thenLength)
+            return nullptr;
+        Value* elseLength = availableLength(select->child(2));
+        if (!elseLength)
+            return nullptr;
+        return m_insertionSet.insert<Value>(m_index, Select, m_value->origin(), select->child(0), thenLength, elseLength);
     }
 
     void enterBlockForNumbering(BasicBlock* block)
@@ -5164,16 +5221,53 @@ private:
     {
         WasmGCAccessKey key = wasmGCKeyFor(location);
         if (std::optional<WasmGCAvailableValue> available = m_wasmGCMap.findOrAdd(key, WasmGCAvailableValue { m_value, 0 })) {
-            Value* forwarded = available->value;
-            if (available->packedMask) {
-                // A value forwarded out of a store into a packed (i8/i16) field still needs the narrowing the
-                // load would have done; signed reads apply their own sign extension outside the load, so
-                // masking is always the right fixup.
-                Value* mask = m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), available->packedMask);
-                forwarded = m_insertionSet.insert<Value>(m_index, BitAnd, m_value->origin(), forwarded, mask);
-            }
-            replaceWithIdentity(forwarded);
+            replaceWithIdentity(materializeWasmGCAvailableValue(*available));
+            return;
         }
+        if (Value* selected = selectAvailableWasmGCValues(location)) {
+            m_wasmGCMap.overlay(key, WasmGCAvailableValue { selected, 0 });
+            replaceWithIdentity(selected);
+        }
+    }
+
+    Value* materializeWasmGCAvailableValue(const WasmGCAvailableValue& available)
+    {
+        if (!available.packedMask)
+            return available.value;
+        // A value forwarded out of a store into a packed (i8/i16) field still needs the narrowing the
+        // load would have done; signed reads apply their own sign extension outside the load, so
+        // masking is always the right fixup.
+        Value* mask = m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), available.packedMask);
+        return m_insertionSet.insert<Value>(m_index, BitAnd, m_value->origin(), available.value, mask);
+    }
+
+    // Binaryen turns `c ? a.f : b.f` into `(c ? a : b).f`, and likewise for array elements. When
+    // both arms' values are already available, selecting them avoids a load that depends on the
+    // select. An available value means a dominating access already went through that arm at this
+    // location, so neither arm can trap.
+    Value* selectAvailableWasmGCValues(const WasmGCLocation& location)
+    {
+        Value* select = location.base;
+        if (select->opcode() != Select)
+            return nullptr;
+        // A vector Select, and on x86_64 a floating-point one, lowers to a branch, which costs more
+        // than the load it would replace.
+        if (m_value->type().isVector() || (isX86() && m_value->type().isFloat()))
+            return nullptr;
+        auto availableFor = [&](Value* base) {
+            WasmGCLocation armLocation = location;
+            armLocation.base = base;
+            return m_wasmGCMap.find(wasmGCKeyFor(armLocation));
+        };
+        std::optional<WasmGCAvailableValue> thenAvailable = availableFor(select->child(1));
+        if (!thenAvailable)
+            return nullptr;
+        std::optional<WasmGCAvailableValue> elseAvailable = availableFor(select->child(2));
+        if (!elseAvailable)
+            return nullptr;
+        Value* thenValue = materializeWasmGCAvailableValue(*thenAvailable);
+        Value* elseValue = materializeWasmGCAvailableValue(*elseAvailable);
+        return m_insertionSet.insert<Value>(m_index, Select, m_value->origin(), select->child(0), thenValue, elseValue);
     }
 
     void recordWasmGCStore(const WasmGCLocation& location, Value* stored, uint32_t packedMask)
@@ -5979,7 +6073,7 @@ private:
     Procedure& m_proc;
     ReduceStrengthPass m_pass;
     InsertionSet m_insertionSet;
-    UncheckedKeyHashMap<ValueKey, Value*> m_valueForConstant;
+    HashMap<ValueKey, Value*> m_valueForConstant;
     BasicBlock* m_root { nullptr };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
@@ -5987,7 +6081,7 @@ private:
     Dominators* m_dominators { nullptr };
     bool m_valueOwnersAreCurrent { false };
     BasicBlock* m_blockOfPhisByInputs { nullptr };
-    UncheckedKeyHashMap<unsigned, Value*, IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_phisByInputs;
+    HashMap<unsigned, Value*, IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_phisByInputs;
     Vector<Value*> m_inputInBlock;
     std::optional<BitVector> m_hasUserThatKeepsSum;
     Vector<Value*, 8> m_newPartsOfAddresses;
@@ -6003,7 +6097,8 @@ private:
     const bool m_narrowsIntegers { m_proc.policy().optimization.narrowsIntegers };
     const bool m_mergesBlocksAfterForwardingJumps { m_proc.policy().optimization.mergesBlocksAfterForwardingJumps };
     BitVector m_isUsedForLowWord;
-    UncheckedKeyHashMap<Value*, Value*> m_lowWords;
+    HashMap<Value*, Value*> m_lowWords;
+    HashSet<Value*> m_integersConvertedFromDoubles;
     std::optional<MemoryNumbering> m_numbering;
     DominatingConditionStack m_conditions;
     const bool m_validatesIRAtEachPhase { shouldValidateIRAtEachPhase(m_proc) };
@@ -6036,7 +6131,7 @@ bool reduceStrength(Procedure& proc, ReduceStrengthPass pass)
     return reduceStrength.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -72,8 +72,7 @@ ScopedArguments* ScopedArguments::createUninitialized(VM& vm, Structure* structu
         NotNull,
         allocateCell<ScopedArguments>(vm))
         ScopedArguments(vm, structure, storage, totalLength, callee, table, scope);
-    result->finishCreation(vm);
-    return result;
+    return result; // The caller fills the storage, then calls finishCreation().
 }
 
 ScopedArguments* ScopedArguments::create(VM& vm, Structure* structure, JSFunction* callee, ScopedArgumentsTable* table, JSLexicalEnvironment* scope, unsigned totalLength)
@@ -84,7 +83,8 @@ ScopedArguments* ScopedArguments::create(VM& vm, Structure* structure, JSFunctio
     unsigned namedLength = table->length();
     for (unsigned i = namedLength; i < totalLength; ++i)
         result->storage()[i - namedLength].clear();
-    
+
+    result->finishCreation(vm);
     return result;
 }
 
@@ -103,8 +103,9 @@ ScopedArguments* ScopedArguments::createByCopyingFrom(VM& vm, Structure* structu
     
     unsigned namedLength = table->length();
     for (unsigned i = namedLength; i < totalLength; ++i)
-        result->storage()[i - namedLength].set(vm, result, argumentsStart[i].jsValue());
-    
+        result->storage()[i - namedLength].setWithoutWriteBarrier(argumentsStart[i].jsValue());
+
+    result->finishCreation(vm);
     return result;
 }
 

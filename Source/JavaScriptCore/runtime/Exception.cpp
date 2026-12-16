@@ -88,7 +88,7 @@ void Exception::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 size_t Exception::estimatedSize(JSCell* cell, VM& vm)
 {
     Exception* thisObject = uncheckedDowncast<Exception>(cell);
-    Locker locker { thisObject->cellLock() };
+    // No cell lock, as in ErrorInstance::estimatedSize().
     size_t size = thisObject->m_stack.sizeInBytes();
 #if ENABLE(AOT)
     if (auto* returnAddresses = thisObject->returnAddresses())
@@ -119,11 +119,11 @@ void Exception::retainReturnAddresses(VM& vm, AOT::ReturnAddressTrace* returnAdd
     vm.heap.reportExtraMemoryAllocated(this, m_stack.sizeInBytes());
 }
 
-// Two readers tell the stack of an Error that was made on the spot from the stack of the throw: an inspector lists the frames, and node:vm marks the throw in the source text of the bytecode on top.
+// The inspector and node:vm tell the stack of the Error from the stack of the throw, so they get null.
 ErrorInstance* Exception::errorToTakeStackFrom(VM& vm, JSValue thrownValue)
 {
     auto* error = dynamicDowncast<ErrorInstance>(thrownValue);
-    if (!error || !error->returnAddresses() || error->realm()->debugger())
+    if (!error || !error->returnAddresses() || error->returnAddresses()->isOfCaptureStackTrace || error->realm()->debugger())
         return nullptr;
     CallFrame* topFrame = vm.topJSCallFrame();
     if (topFrame && topFrame->codeBlock())
@@ -142,7 +142,10 @@ Exception* Exception::tryCreateWithStackOfErrorMadeHere(VM& vm, JSValue thrownVa
     ErrorInstance* error = errorToTakeStackFrom(vm, thrownValue);
     if (!error || !AOT::beginsInTopCompiledFrame(vm, *error->returnAddresses()))
         return nullptr;
-    // The end of a collection may turn the stack of the Error into text.
+    // An Error's stack stops at Error.stackTraceLimit. The report of an uncaught exception also lists the frames beyond that.
+    if (error->returnAddresses()->isFull && error->returnAddresses()->limit < Options::exceptionStackTraceLimit())
+        return nullptr;
+    // The end of a garbage collection may convert the Error's stack to a string.
     DeferGC deferGC(vm);
     Exception* result = new (NotNull, allocateCell<Exception>(vm)) Exception(vm, thrownValue);
     result->Base::finishCreation(vm);
@@ -177,7 +180,13 @@ void Exception::finishCreation(VM& vm, StackCaptureAction action)
     if (action != StackCaptureAction::DoNotCaptureStack)
         vm.interpreter.getStackTrace(this, stackTrace, 0, Options::exceptionStackTraceLimit());
 
-    m_stack = WTF::move(stackTrace);
+    if (vm.heap.mutatorShouldBeFenced()) [[unlikely]] {
+        // tryRetainReturnAddresses() may have allocated, so a marker may know this cell.
+        Locker locker { cellLock() };
+        m_stack = WTF::move(stackTrace);
+    } else
+        m_stack = WTF::move(stackTrace);
+    vm.writeBarrier(this);
     vm.heap.reportExtraMemoryAllocated(this, m_stack.sizeInBytes());
 }
 
@@ -240,7 +249,7 @@ void Exception::tryUnwrapValueForJSTag(VM& vm)
 void Exception::wrapValueForJSTag(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
-    FixedVector<uint64_t> payload { static_cast<uint64_t>(JSValue::encode(m_value.get())) };
+    JSWebAssemblyException::Payload payload { static_cast<uint64_t>(JSValue::encode(m_value.get())) };
     auto* wrapper = JSWebAssemblyException::create(vm, globalObject->webAssemblyExceptionStructure(), Wasm::Tag::jsExceptionTag(), WTF::move(payload));
     m_value.set(vm, this, wrapper);
 }

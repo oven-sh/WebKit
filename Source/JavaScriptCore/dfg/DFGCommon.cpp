@@ -33,7 +33,7 @@
 
 #if ENABLE(DFG_JIT)
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 FunctionAllowlist& ensureGlobalDFGAllowlist()
 {
@@ -64,12 +64,8 @@ static Lock crashLock;
 // Use WTF_IGNORES_THREAD_SAFETY_ANALYSIS since the function keeps holding the lock when returning.
 void startCrashing() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
+    WTF::notifyCurrentThreadIsCrashing();
     crashLock.lock();
-}
-
-bool isCrashing()
-{
-    return crashLock.isLocked();
 }
 
 bool stringLessThan(StringImpl& a, StringImpl& b)
@@ -83,7 +79,7 @@ bool stringLessThan(StringImpl& a, StringImpl& b)
     return a.length() < b.length();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

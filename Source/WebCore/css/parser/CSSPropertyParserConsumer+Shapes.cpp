@@ -44,10 +44,10 @@
 #include "CSSPropertyParsing.h"
 #include "CSSValueKeywords.h"
 #include "CSSValueList.h"
+#include <array>
 #include <wtf/SortedArrayMap.h>
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 using namespace CSS::Literals;
 
@@ -111,7 +111,7 @@ template<typename Container> static std::optional<Container> consumePair(CSSPars
     return Container { WTF::move(*p1), WTF::move(*p2) };
 }
 
-static std::optional<CSS::CoordinatePair> consumeCoordinatePair(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+std::optional<CSS::CoordinatePair> consumeCoordinatePair(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     // <coordinate-pair> = <length-percentage>{2}
     // https://drafts.csswg.org/css-shapes-2/#typedef-shape-coordinate-pair
@@ -981,6 +981,36 @@ static std::optional<CSS::Inset> consumeBasicShapeInsetFunctionParameters(CSSPar
 
 // MARK: - <basic-shape>
 
+static constexpr std::array allBasicShapeFunctions = {
+    CSSValueID::Circle,
+    CSSValueID::Ellipse,
+    CSSValueID::Inset,
+    CSSValueID::Path,
+    CSSValueID::Polygon,
+    CSSValueID::Rect,
+    CSSValueID::Shape,
+    CSSValueID::Xywh,
+};
+static_assert(std::size(allBasicShapeFunctions) == allBasicShapeFunctionsCount);
+
+Vector<CSSValueID, allBasicShapeFunctionsCount> enabledBasicShapeFunctions(const CSSParserContext&)
+{
+    return allBasicShapeFunctions;
+}
+
+static void validateBasicShapeFunction(CSSValueID functionId, const CSSParserContext& context)
+{
+    UNUSED_PARAM(functionId);
+    UNUSED_PARAM(context);
+#if ASSERT_ENABLED
+    if (std::ranges::find(allBasicShapeFunctions, functionId) == allBasicShapeFunctions.end())
+        return;
+
+    auto enabledFunctionIds = enabledBasicShapeFunctions(context);
+    RELEASE_ASSERT(std::ranges::find(enabledFunctionIds, functionId) != enabledFunctionIds.end());
+#endif
+}
+
 RefPtr<CSSValue> consumeBasicShape(CSSParserTokenRange& range, CSS::PropertyParserState& state, OptionSet<BasicShapeParsingOptions> options)
 {
     // <basic-shape> = <circle()> | <ellipse() | <inset()> | <path()> | <polygon()> | <rect()> | <shape()> | <xywh()>
@@ -1015,6 +1045,7 @@ RefPtr<CSSValue> consumeBasicShape(CSSParserTokenRange& range, CSS::PropertyPars
     if (!result || !args.atEnd())
         return { };
 
+    validateBasicShapeFunction(id, state.context);
     range = rangeCopy;
     return CSSBasicShapeValue::create(WTF::move(*result));
 }
@@ -1103,5 +1134,4 @@ RefPtr<CSSValue> consumeShapeOutside(CSSParserTokenRange& range, CSS::PropertyPa
     return CSSValueList::createSpaceSeparated(WTF::move(list));
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

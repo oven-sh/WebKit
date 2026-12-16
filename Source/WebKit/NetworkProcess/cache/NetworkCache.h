@@ -55,6 +55,7 @@ class SharedBuffer;
 class ThermalMitigationNotifier;
 class URLPattern;
 enum class AdvancedPrivacyProtections : uint16_t;
+enum class StoredCredentialsPolicy : uint8_t;
 }
 
 namespace WebKit {
@@ -167,9 +168,9 @@ const AtomString& recordTypeName(RecordType);
 class Cache : public RefCountedAndCanMakeWeakPtr<Cache> {
 public:
     ~Cache();
-    static RefPtr<Cache> open(NetworkProcess&, const String& cachePath, OptionSet<CacheOption>, PAL::SessionID);
+    static RefPtr<Cache> open(const String& cachePath, OptionSet<CacheOption>, PAL::SessionID);
 
-    size_t LEGACY_NODELETE capacity() const;
+    NODELETE size_t capacity() const;
     void updateCapacity();
 
     // Completion handler may get called back synchronously on failure.
@@ -208,9 +209,9 @@ public:
         }; }
     };
     using RetrieveCompletionHandler = Function<void(std::unique_ptr<Entry>, const RetrieveInfo&)>;
-    void retrieve(const WebCore::ResourceRequest&, std::optional<GlobalFrameID>, std::optional<NavigatingToAppBoundDomain>, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, RetrieveCompletionHandler&&);
-    std::unique_ptr<Entry> store(const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, PrivateRelayed, RefPtr<WebCore::FragmentedSharedBuffer>&&, Function<void(MappedBody&&)>&& = nullptr);
-    std::unique_ptr<Entry> storeRedirect(const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, const WebCore::ResourceRequest& redirectRequest, std::optional<Seconds> maxAgeCap);
+    void retrieve(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy, std::optional<GlobalFrameID>, std::optional<NavigatingToAppBoundDomain>, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, RetrieveCompletionHandler&&);
+    std::unique_ptr<Entry> store(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy, const WebCore::ResourceResponse&, PrivateRelayed, RefPtr<WebCore::FragmentedSharedBuffer>&&, Function<void(MappedBody&&)>&& = nullptr);
+    std::unique_ptr<Entry> storeRedirect(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy, const WebCore::ResourceResponse&, const WebCore::ResourceRequest& redirectRequest, std::optional<Seconds> maxAgeCap);
     void storeCompressionDictionary(const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, RefPtr<WebCore::FragmentedSharedBuffer>&&, CompressionDictionaryEntry::Info&&);
 
     using CompressionDictionaryHash = std::array<uint8_t, CompressionDictionaryEntry::hashSize>;
@@ -221,11 +222,12 @@ public:
     };
     std::optional<CompressionDictionaryMatch> bestCompressionDictionaryMatch(const WebCore::ResourceRequest&, WebCore::FetchOptions::Destination);
     Vector<Key> compressionDictionaryKeys(const String& partition) const;
+    Vector<Key> pendingKeys(OptionSet<RecordType>, const std::optional<String>& partition = std::nullopt) const;
     void retrieveCompressionDictionary(const Key&, const CompressionDictionaryHash&, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&&);
 
     std::unique_ptr<Entry> update(const WebCore::ResourceRequest&, const Entry&, const WebCore::ResourceResponse& validatingResponse, PrivateRelayed);
 
-    struct TraversalRecord {
+    struct WTF_VIEW_TYPE TraversalRecord {
         const Storage::Record& record;
         const Storage::RecordInfo& recordInfo;
         std::optional<RecordType> type() const;
@@ -236,26 +238,25 @@ public:
     void traverseCompressionDictionaryRecords(const String& partition, Function<void(const TraversalRecord*)>&&);
 
     void remove(const Key&);
-    void remove(const WebCore::ResourceRequest&);
+    void remove(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy);
     void remove(const Vector<Key>&, Function<void()>&&, WallTime dictionariesRegisteredNotAfter = WallTime::infinity());
 
     void clear();
     void clear(WallTime modifiedSince, Function<void()>&&);
 
-    std::unique_ptr<Entry> makeEntry(const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, PrivateRelayed, RefPtr<WebCore::FragmentedSharedBuffer>&&);
-    std::unique_ptr<Entry> makeRedirectEntry(const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, const WebCore::ResourceRequest& redirectRequest);
+    std::unique_ptr<Entry> makeEntry(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy, const WebCore::ResourceResponse&, PrivateRelayed, RefPtr<WebCore::FragmentedSharedBuffer>&&);
+    std::unique_ptr<Entry> makeRedirectEntry(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy, const WebCore::ResourceResponse&, const WebCore::ResourceRequest& redirectRequest);
 
     void dumpContentsToFile();
 
     String recordsPathIsolatedCopy() const;
 
-    SpeculativeLoadManager* speculativeLoadManager() { return m_speculativeLoadManager.get(); }
+    SpeculativeLoadManager* speculativeLoadManager() LIFETIME_BOUND { return m_speculativeLoadManager.get(); }
 
-    void startAsyncRevalidationIfNeeded(const WebCore::ResourceRequest&, const NetworkCache::Key&, std::unique_ptr<Entry>&&, const GlobalFrameID&, std::optional<NavigatingToAppBoundDomain>, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>);
+    void startAsyncRevalidationIfNeeded(const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy, const NetworkCache::Key&, std::unique_ptr<Entry>&&, const GlobalFrameID&, std::optional<NavigatingToAppBoundDomain>, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>);
 
     void browsingContextRemoved(WebPageProxyIdentifier, WebCore::PageIdentifier, WebCore::FrameIdentifier);
 
-    NetworkProcess& networkProcess() { return m_networkProcess.get(); }
     PAL::SessionID sessionID() const { return m_sessionID; }
     const String& storageDirectory() const LIFETIME_BOUND { return m_storageDirectory; }
     void fetchData(bool shouldComputeSize, CompletionHandler<void(Vector<WebsiteData::Entry>&&)>&&);
@@ -264,9 +265,9 @@ public:
     void deleteDataForRegistrableDomains(const Vector<WebCore::RegistrableDomain>&, CompletionHandler<void(HashSet<WebCore::RegistrableDomain>&&)>&&);
 
 private:
-    Cache(NetworkProcess&, const String& storageDirectory, Ref<Storage>&&, OptionSet<CacheOption>, PAL::SessionID);
+    Cache(const String& storageDirectory, Ref<Storage>&&, OptionSet<CacheOption>, PAL::SessionID);
 
-    Key makeCacheKey(RecordType, const WebCore::ResourceRequest&);
+    Key makeCacheKey(RecordType, const WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy);
 
     void traverseRecordsOfTypes(OptionSet<RecordType>, const std::optional<String>& partition, OptionSet<Storage::TraverseFlag>, Function<void(const TraversalRecord*)>&&);
 
@@ -278,7 +279,6 @@ private:
     std::optional<Seconds> maxAgeCap(Entry&, const WebCore::ResourceRequest&, PAL::SessionID);
 
     const Ref<Storage> m_storage;
-    const Ref<NetworkProcess> m_networkProcess;
 
     bool shouldUseSpeculativeLoadManager() const;
     void updateSpeculativeLoadManagerEnabledState();

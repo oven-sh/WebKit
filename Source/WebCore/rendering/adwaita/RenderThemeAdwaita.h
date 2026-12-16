@@ -48,7 +48,7 @@ public:
     String extraDefaultStyleSheet() final;
 #if ENABLE(VIDEO)
     Vector<String, 2> mediaControlsScripts() final;
-    Vector<String, 2> mediaControlsStyleSheets(const HTMLMediaElement&) final;
+    Vector<String, 4> mediaControlsStyleSheets(const HTMLMediaElement&) final;
 #endif
 
 #if ENABLE(VIDEO)
@@ -82,7 +82,7 @@ public:
     bool popsMenuBySpaceOrReturn() const final { return true; }
     void adjustMenuListStyle(Style::ComputedStyle&, const Element*) const final;
     void adjustMenuListButtonStyle(Style::ComputedStyle&, const Element*) const final;
-    Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&) const final;
+    Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&, float deviceScaleFactor) const final;
 
     Seconds animationRepeatIntervalForProgressBar(const RenderProgress&) const final;
     IntRect progressBarRectForBounds(const RenderProgress&, const IntRect&) const final;

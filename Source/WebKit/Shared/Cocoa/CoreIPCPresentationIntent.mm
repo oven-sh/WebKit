@@ -29,6 +29,7 @@
 #if PLATFORM(COCOA)
 
 #import <Foundation/Foundation.h>
+#import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -55,8 +56,7 @@ CoreIPCPresentationIntent::CoreIPCPresentationIntent(NSPresentationIntent *inten
         m_languageHint = { intent.languageHint };
         break;
     case NSPresentationIntentKindTable:
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSNumber *alignment in intent.columnAlignments)
+        for (NSNumber *alignment in intent.columnAlignments)
             m_columnAlignments.append(alignment.unsignedIntegerValue);
         m_columnCount = intent.columnCount;
         break;
@@ -98,7 +98,7 @@ RetainPtr<id> CoreIPCPresentationIntent::toID() const
         return [NSPresentationIntent thematicBreakIntentWithIdentity:m_identity nestedInsideIntent:parent.get()];
     case NSPresentationIntentKindTable: {
         auto columnAlignments = adoptNS([[NSMutableArray alloc] initWithCapacity:m_columnAlignments.size()]);
-        for (int64_t alignment : m_columnAlignments)
+        for (int64_t alignment : borrow(m_columnAlignments))
             [columnAlignments.get() addObject:@(alignment)];
         return [NSPresentationIntent tableIntentWithIdentity:m_identity columnCount:m_columnCount alignments:columnAlignments.get() nestedInsideIntent:parent.get()];
     }

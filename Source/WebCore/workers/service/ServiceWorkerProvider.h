@@ -26,6 +26,7 @@
 #pragma once
 
 #include <WebCore/ServiceWorkerIdentifier.h>
+#include <wtf/Forward.h>
 
 namespace WebCore {
 
@@ -37,11 +38,11 @@ class WEBCORE_EXPORT ServiceWorkerProvider {
 public:
     virtual ~ServiceWorkerProvider();
 
-    static ServiceWorkerProvider& LEGACY_NODELETE singleton();
-    static void LEGACY_NODELETE setSharedProvider(ServiceWorkerProvider&);
+    NODELETE static ServiceWorkerProvider& singleton();
+    NODELETE static void setSharedProvider(ServiceWorkerProvider&);
 
-    virtual SWClientConnection& serviceWorkerConnection() = 0;
-    virtual SWClientConnection* existingServiceWorkerConnection() = 0;
+    virtual Ref<SWClientConnection> serviceWorkerConnection() = 0;
+    virtual RefPtr<SWClientConnection> existingServiceWorkerConnection() = 0;
     virtual void terminateWorkerForTesting(ServiceWorkerIdentifier, CompletionHandler<void()>&&) = 0;
 
     void setMayHaveRegisteredServiceWorkers() { m_mayHaveRegisteredServiceWorkers = true; }

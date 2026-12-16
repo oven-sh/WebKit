@@ -40,11 +40,11 @@ class WebInjectedScriptManager final : public Inspector::InjectedScriptManager, 
     WTF_MAKE_TZONE_ALLOCATED(WebInjectedScriptManager);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(WebInjectedScriptManager);
 public:
-    static Ref<WebInjectedScriptManager> LEGACY_NODELETE create(Inspector::InspectorEnvironment&, Ref<Inspector::InjectedScriptHost>&&);
+    NODELETE static Ref<WebInjectedScriptManager> create(Inspector::InspectorEnvironment&, Ref<Inspector::InjectedScriptHost>&&);
 
     ~WebInjectedScriptManager() final;
 
-    CommandLineAPIHost* commandLineAPIHost() const { return m_commandLineAPIHost.get(); }
+    CommandLineAPIHost* commandLineAPIHost() const LIFETIME_BOUND { return m_commandLineAPIHost.get(); }
 
     void addClient();
     void removeClient();

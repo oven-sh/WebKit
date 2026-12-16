@@ -54,8 +54,8 @@ public:
 
     void initializeB3Code(CodeRef<JSEntryPtrTag>);
     void initializeB3Byproducts(std::unique_ptr<OpaqueByproducts>);
-    void LEGACY_NODELETE initializeAddressForCall(CodePtr<JSEntryPtrTag>);
-    void LEGACY_NODELETE initializeAddressForArityCheck(CodePtr<JSEntryPtrTag>);
+    NODELETE void initializeAddressForCall(CodePtr<JSEntryPtrTag>);
+    NODELETE void initializeAddressForArityCheck(CodePtr<JSEntryPtrTag>);
     
     void validateReferences(const TrackedReferences&) override;
 
@@ -107,7 +107,7 @@ public:
     DFG::OSRExitStubs m_osrExitStubs;
     RegisterAtOffsetList m_calleeSaveRegisters;
     SegmentedVector<OSRExitDescriptor, 8> osrExitDescriptors;
-    Vector<EncodedJSValue> osrExitConstants;
+    Vector<EncodedJSValue, 0, CrashOnOverflow, 16, ValuesMalloc> osrExitConstants;
     Vector<std::unique_ptr<LazySlowPath>> lazySlowPaths;
     
 private:

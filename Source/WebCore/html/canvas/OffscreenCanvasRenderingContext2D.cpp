@@ -46,6 +46,13 @@
 #include "TextRun.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+#include "CoordinatedPlatformLayerBuffer.h"
+#include "GraphicsLayerContentsDisplayDelegate.h"
+#include "ImageBuffer.h"
+#include "PlaceholderRenderingContextSource.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(OffscreenCanvasRenderingContext2D);
@@ -94,7 +101,7 @@ void OffscreenCanvasRenderingContext2D::setFont(const String& newFont)
     if (newFont.isEmpty())
         return;
 
-    if (newFont == state().unparsedFont && state().font.realized())
+    if (newFont == state().unparsedFont && protect(state().font)->realized())
         return;
 
     // According to http://lists.w3.org/Archives/Public/public-html/2009Jul/0947.html,
@@ -119,7 +126,7 @@ void OffscreenCanvasRenderingContext2D::setFont(const String& newFont)
 
     if (auto fontCascade = Style::resolveForUnresolvedFont(*unresolvedFont, WTF::move(fontDescription), context)) {
         ASSERT(context->cssFontSelector());
-        modifiableState().font.initialize(protect(*context->cssFontSelector()), protect(*fontCascade));
+        protect(modifiableState().font)->initialize(protect(*context->cssFontSelector()), *fontCascade);
 
         String letterSpacing;
         setLetterSpacing(std::exchange(modifiableState().letterSpacing, letterSpacing));
@@ -149,6 +156,28 @@ RefPtr<ImageBuffer> OffscreenCanvasRenderingContext2D::transferToImageBuffer()
     return result;
 }
 
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+bool OffscreenCanvasRenderingContext2D::commitToPlaceholder(PlaceholderRenderingContextSource& source, const std::optional<IntRect>& dirtyRect)
+{
+    // Only accelerated contexts have a delegate. Their copy-on-write snapshot goes to the layer of the placeholder as-is.
+    RefPtr imageBuffer = this->buffer();
+    if (!imageBuffer || !source.acceptsDisplayBuffer())
+        return false;
+
+    RefPtr delegate = imageBuffer->layerContentsDisplayDelegate();
+    if (!delegate || !delegate->threadSafeGrContext())
+        return false;
+    imageBuffer->prepareForDisplay();
+
+    auto buffer = delegate->takeDisplayBuffer();
+    if (!buffer)
+        return false;
+
+    Ref canvas = canvasBase();
+    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), canvas->size(), canvas->originClean(), isOpaque(), dirtyRect);
+}
+#endif
+
 AtomString OffscreenCanvasRenderingContext2D::inheritedLanguage() const
 {
     return canvas().inheritedLanguage();
@@ -169,9 +198,9 @@ TextDirection OffscreenCanvasRenderingContext2D::toTextDirection(Direction direc
 }
 
 auto OffscreenCanvasRenderingContext2D::fontProxy() -> const FontProxy* {
-    if (!state().font.realized())
+    if (!protect(state().font)->realized())
         setFont(state().unparsedFont);
-    return &state().font;
+    return state().font.ptr();
 }
 
 void OffscreenCanvasRenderingContext2D::fillText(const String& text, double x, double y, std::optional<double> maxWidth)

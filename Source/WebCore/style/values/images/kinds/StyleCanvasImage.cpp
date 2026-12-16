@@ -28,12 +28,12 @@
 #include "config.h"
 #include "StyleCanvasImage.h"
 
-#include "BitmapImage.h"
 #include "CSSCanvasValue.h"
 #include "DeprecatedCSSOMValue.h"
 #include "HTMLCanvasElement.h"
 #include "ImageQualityController.h"
 #include "InspectorInstrumentation.h"
+#include "NativeImage.h"
 #include "RenderBoxModelObject.h"
 #include "RenderElement.h"
 #include "RenderObjectInlines.h"
@@ -85,43 +85,43 @@ void CanvasImage::load(CachedResourceLoader&, const ResourceLoaderOptions&)
 {
 }
 
-ImageDrawResult CanvasImage::draw(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& destination, const FloatRect& source, ImageDrawingOptions options, bool) const
+ImageDrawResult CanvasImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool) const
 {
     if (isPending())
         return ImageDrawResult::DidNothing;
 
     RefPtr image = resolvedImage(renderer);
-    if (!image || !image->hasSomethingToDraw())
+    if (!image || image->size().isEmpty())
         return ImageDrawResult::DidNothing;
 
-    return drawResolved(context, renderer, *image, ConcreteObjectSize::fixed(image->size()), destination, mapSourceToSize(source, concreteObjectSize, image->size(options.orientation())), options);
+    return drawResolved(context, *image, descriptor, destination, mapSourceToSize(source, descriptor.concreteObjectSize, image->size()));
 }
 
-ImageDrawResult CanvasImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImageDrawingOptions options, bool) const
+ImageDrawResult CanvasImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool) const
 {
     RefPtr image = resolvedImage(renderer);
     if (!image || context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
-    return drawResolvedAsPattern(context, renderer, *image, ConcreteObjectSize::fixed(image->size()), destination, tile, patternTransform, phase, spacing, options);
+    return drawResolvedAsPattern(context, *image, descriptor, destination, tile, patternTransform, phase, spacing);
 }
 
-ImageDrawResult CanvasImage::drawTiled(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, ImageDrawingOptions options, bool) const
+ImageDrawResult CanvasImage::drawTiled(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool) const
 {
     RefPtr image = resolvedImage(renderer);
     if (!image || context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
-    return drawResolvedTiled(context, renderer, *image, NaturalDimensions::fixed(image->size()), ConcreteObjectSize::fixed(image->size()), destination, phase, tileSize, spacing, options);
+    return drawResolvedTiled(context, *image, descriptor, destination, phase, tileSize, spacing);
 }
 
-ImageDrawResult CanvasImage::drawNinePiece(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize, const NinePieceGeometry& geometry, ImageDrawingOptions options) const
+ImageDrawResult CanvasImage::drawNinePiece(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const NinePieceGeometry& geometry) const
 {
     RefPtr image = resolvedImage(renderer);
     if (!image || context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
-    return drawResolvedNinePiece(context, renderer, *image, ConcreteObjectSize::fixed(image->size()), geometry, options);
+    return drawResolvedNinePiece(context, *image, descriptor, geometry);
 }
 
 bool CanvasImage::knownToBeOpaque(const RenderElement&) const
@@ -133,7 +133,7 @@ bool CanvasImage::knownToBeOpaque(const RenderElement&) const
 bool CanvasImage::canDraw(const RenderElement& renderer) const
 {
     RefPtr image = resolvedImage(renderer);
-    return image && image->hasSomethingToDraw();
+    return image && !image->size().isEmpty();
 }
 
 bool CanvasImage::canDrawAtSize(const RenderElement& renderer, const FloatSize& size) const
@@ -164,15 +164,27 @@ NaturalDimensions CanvasImage::naturalDimensions(const RenderElement& renderer, 
     return NaturalDimensions::zero();
 }
 
-void CanvasImage::didAddClient(RenderElement& renderer)
+void CanvasImage::didAddClient(ImageClient& client)
 {
-    if (RefPtr element = this->element(protect(renderer.document())))
-        InspectorInstrumentation::didChangeCSSCanvasClientNodes(*element);
+    didChangeClients(client);
 }
 
-void CanvasImage::didRemoveClient(RenderElement& renderer)
+void CanvasImage::didRemoveClient(ImageClient& client)
 {
-    if (RefPtr element = this->element(protect(renderer.document())))
+    didChangeClients(client);
+}
+
+void CanvasImage::didChangeClients(ImageClient& client)
+{
+    RefPtr element = m_element;
+    if (!element) {
+        HashSet<Ref<Element>> elements;
+        client.collectElementsShowingImage(*this, elements);
+        if (elements.isEmpty())
+            return;
+        element = this->element(protect(elements.begin()->get().document()));
+    }
+    if (element)
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*element);
 }
 
@@ -182,10 +194,7 @@ void CanvasImage::canvasContentsWillChange(CanvasBase& canvasBase, const FloatRe
     ASSERT_UNUSED(canvasBase, m_element == &downcast<HTMLCanvasElement>(canvasBase));
 
     auto imageChangeRect = enclosingIntRect(changingRect);
-    for (auto entry : clients()) {
-        auto& client = entry.key;
-        client.imageChanged(static_cast<WrappedImagePtr>(this), &imageChangeRect);
-    }
+    clients().imageChanged(*this, &imageChangeRect);
 }
 
 void CanvasImage::canvasResized(CanvasBase& canvasBase)
@@ -193,10 +202,7 @@ void CanvasImage::canvasResized(CanvasBase& canvasBase)
     ASSERT_UNUSED(canvasBase, is<HTMLCanvasElement>(canvasBase));
     ASSERT_UNUSED(canvasBase, m_element == &downcast<HTMLCanvasElement>(canvasBase));
 
-    for (auto entry : clients()) {
-        auto& client = entry.key;
-        client.imageChanged(static_cast<WrappedImagePtr>(this));
-    }
+    clients().imageChanged(*this);
 }
 
 void CanvasImage::canvasDestroyed(CanvasBase& canvasBase)
@@ -215,9 +221,9 @@ HTMLCanvasElement* CanvasImage::element(Document& document) const
     return m_element.get();
 }
 
-RefPtr<BitmapImage> CanvasImage::resolvedImage(const RenderElement& renderer) const
+RefPtr<NativeImage> CanvasImage::resolvedImage(const RenderElement& renderer) const
 {
-    ASSERT(clients().contains(const_cast<RenderElement&>(renderer)));
+    ASSERT(!clients().isEmpty());
     RefPtr element = this->element(protect(renderer.document()));
     if (!element)
         return nullptr;

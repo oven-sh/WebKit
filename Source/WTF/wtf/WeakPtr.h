@@ -85,7 +85,7 @@ public:
 #endif
     {
         UNUSED_PARAM(shouldEnableAssertions);
-        ASSERT(!object || object == m_impl->template get<T>());
+        ASSERT_WITH_SECURITY_IMPLICATION(!object || object == m_impl->template get<T>());
     }
 
     template<typename U = T> requires (!IsSmartPtr<U>::value && !std::is_pointer_v<U>)
@@ -96,7 +96,7 @@ public:
 #endif
     {
         UNUSED_PARAM(shouldEnableAssertions);
-        ASSERT(&object == m_impl->template get<T>());
+        ASSERT_WITH_SECURITY_IMPLICATION(&object == m_impl->template get<T>());
     }
 
     WeakPtr(const Ref<T>& object, EnableWeakPtrThreadingAssertions shouldEnableAssertions = EnableWeakPtrThreadingAssertions::Yes) requires (!IsSmartPtr<T>::value)
@@ -155,13 +155,13 @@ public:
     bool operator!() const { return !m_impl || !*m_impl; }
     explicit operator bool() const { return m_impl && *m_impl; }
 
-    SUPPRESS_NODELETE WeakPtr& LEGACY_NODELETE operator=(const WeakPtr&) = default;
-    SUPPRESS_NODELETE WeakPtr& LEGACY_NODELETE operator=(WeakPtr&&) = default;
-    SUPPRESS_NODELETE WeakPtr& LEGACY_NODELETE operator=(std::nullptr_t) { m_impl = nullptr; return *this; }
-    template<typename U> WeakPtr& LEGACY_NODELETE operator=(const WeakPtr<U, WeakPtrImpl, PtrTraits>&);
-    template<typename U> WeakPtr& LEGACY_NODELETE operator=(WeakPtr<U, WeakPtrImpl, PtrTraits>&&);
-    template<typename U> WeakPtr& LEGACY_NODELETE operator=(const WeakRef<U, WeakPtrImpl>&);
-    template<typename U> WeakPtr& LEGACY_NODELETE operator=(WeakRef<U, WeakPtrImpl>&&);
+    NODELETE SUPPRESS_NODELETE WeakPtr& operator=(const WeakPtr&) = default;
+    NODELETE SUPPRESS_NODELETE WeakPtr& operator=(WeakPtr&&) = default;
+    NODELETE SUPPRESS_NODELETE WeakPtr& operator=(std::nullptr_t) { m_impl = nullptr; return *this; }
+    template<typename U> NODELETE WeakPtr& operator=(const WeakPtr<U, WeakPtrImpl, PtrTraits>&);
+    template<typename U> NODELETE WeakPtr& operator=(WeakPtr<U, WeakPtrImpl, PtrTraits>&&);
+    template<typename U> NODELETE WeakPtr& operator=(const WeakRef<U, WeakPtrImpl>&);
+    template<typename U> NODELETE WeakPtr& operator=(WeakRef<U, WeakPtrImpl>&&);
 
     T* operator->() const
     {
@@ -407,7 +407,7 @@ inline WeakPtr<match_constness_t<Source, Target>, WeakPtrImpl, PtrTraits> downca
 {
     static_assert(!std::same_as<Source, Target>, "Unnecessary cast to same type");
     static_assert(std::derived_from<Target, Source>, "Should be a downcast");
-    RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(!source || is<Target>(*source));
+    RELEASE_ASSERT(!source || is<Target>(*source));
     return WTF::move(source);
 }
 

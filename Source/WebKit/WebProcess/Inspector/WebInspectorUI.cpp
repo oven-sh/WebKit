@@ -84,6 +84,12 @@ void WebInspectorUI::establishConnection(WebPageProxyIdentifier inspectedPageIde
     didEstablishConnection();
 }
 
+void WebInspectorUI::disconnectFrontend()
+{
+    if (RefPtr frontendHost = m_frontendHost)
+        frontendHost->disconnectClient();
+}
+
 void WebInspectorUI::updateConnection()
 {
     RefPtr backendConnection = m_backendConnection;
@@ -294,9 +300,19 @@ void WebInspectorUI::revealFileExternally(const String& path)
     sendToParentProcess(Messages::WebInspectorUIProxy::RevealFileExternally(path));
 }
 
-void WebInspectorUI::save(Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
+void WebInspectorUI::requestDisableSiteIsolation()
 {
-    sendToParentProcess(Messages::WebInspectorUIProxy::Save(WTF::move(saveDatas), forceSaveAs));
+    sendToParentProcess(Messages::WebInspectorUIProxy::RequestDisableSiteIsolation());
+}
+
+void WebInspectorUI::setSiteIsolationDisablingAvailable(bool available)
+{
+    m_frontendAPIDispatcher->dispatchCommandWithResultAsync("setSiteIsolationDisablingAvailable"_s, { JSON::Value::create(available) });
+}
+
+void WebInspectorUI::save(SaveMode mode, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
+{
+    sendToParentProcess(Messages::WebInspectorUIProxy::Save(mode, WTF::move(saveDatas), forceSaveAs));
 }
 
 void WebInspectorUI::load(const WTF::String& path, CompletionHandler<void(const String&)>&& completionHandler)

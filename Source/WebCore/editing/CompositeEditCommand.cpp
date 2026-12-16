@@ -87,6 +87,7 @@
 #include "VisibleUnits.h"
 #include "WrapContentsInDummySpanCommand.h"
 #include "markup.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -168,7 +169,7 @@ String AccessibilityUndoReplacedText::textDeletedByReapply()
 static void postTextStateChangeNotification(AXObjectCache* cache, const VisiblePosition& position, const String& deletedText, const String& insertedText)
 {
     ASSERT(cache);
-    RefPtr node { highestEditableRoot(position.deepEquivalent(), HasEditableAXRole) };
+    RefPtr node { highestEditableRoot(position.deepEquivalent(), EditableType::AXRole) };
     if (!node)
         return;
     if (insertedText.length() && deletedText.length())
@@ -269,7 +270,7 @@ void EditCommandComposition::unapply(AddToUndoStack addToUndoStack)
 
     size_t size = m_commands.size();
     for (size_t i = size; i; --i)
-        protect(m_commands[i - 1])->doUnapply();
+        protect(borrow(m_commands)[i - 1])->doUnapply();
 
     if (addToUndoStack == AddToUndoStack::No)
         return;
@@ -645,7 +646,7 @@ void CompositeEditCommand::removeChildrenInRange(Node& node, unsigned from, unsi
     for (unsigned i = from; child && i < to; i++, child = child->nextSibling())
         children.append(*child);
 
-    for (auto& child : children)
+    for (auto& child : borrow(children))
         removeNode(child);
 }
 
@@ -676,7 +677,7 @@ void CompositeEditCommand::moveRemainingSiblingsToNewParent(Node* node, Node* pa
     for (RefPtr currentNode = node; currentNode && currentNode != pastLastNodeToMove; currentNode = currentNode->nextSibling())
         nodesToRemove.append(*currentNode);
 
-    for (auto& nodeToRemove : nodesToRemove) {
+    for (auto& nodeToRemove : borrow(nodesToRemove)) {
         removeNode(nodeToRemove);
         appendNode(WTF::move(nodeToRemove), newParent);
     }
@@ -822,9 +823,9 @@ Position CompositeEditCommand::replaceSelectedTextInNode(const String& text)
     return Position(textNode.get(), start.offsetInContainerNode() + text.length());
 }
 
-static Vector<RenderedDocumentMarker> copyMarkers(const Vector<WeakPtr<RenderedDocumentMarker>>& markerPointers)
+static Vector<DocumentMarker> copyMarkers(const Vector<WeakPtr<RenderedDocumentMarker>>& markerPointers)
 {
-    return markerPointers.map([](auto& markerPointer) {
+    return markerPointers.map([](auto& markerPointer) -> DocumentMarker {
         return *markerPointer;
     });
 }
@@ -835,7 +836,7 @@ void CompositeEditCommand::replaceTextInNodePreservingMarkers(Text& node, unsign
     auto markers = copyMarkers(protect(document().markers())->markersInRange(range, DocumentMarker::allMarkers()));
     replaceTextInNode(node, offset, count, replacementText);
     range.end.offset = range.start.offset + replacementText.length();
-    for (auto& marker : markers)
+    for (auto& marker : borrow(markers))
         addMarker(range, marker.type(), marker.data());
 }
 
@@ -875,7 +876,7 @@ void CompositeEditCommand::insertNodeAtTabSpanPosition(Ref<Node>&& node, const P
     insertNodeAt(WTF::move(node), positionOutsideTabSpan(pos));
 }
 
-static EditAction LEGACY_NODELETE deleteSelectionEditingActionForEditingAction(EditAction editingAction)
+NODELETE static EditAction deleteSelectionEditingActionForEditingAction(EditAction editingAction)
 {
     switch (editingAction) {
     case EditAction::Cut:
@@ -907,7 +908,7 @@ void CompositeEditCommand::setNodeAttribute(Element& element, const QualifiedNam
     applyCommandToComposite(SetNodeAttributeCommand::create(element, attribute, value));
 }
 
-static inline bool LEGACY_NODELETE containsOnlyDeprecatedEditingWhitespace(const String& text)
+NODELETE static inline bool containsOnlyDeprecatedEditingWhitespace(const String& text)
 {
     for (unsigned i = 0; i < text.length(); ++i) {
         if (!deprecatedIsEditingWhitespace(text[i]))
@@ -960,7 +961,7 @@ void CompositeEditCommand::rebalanceWhitespaceAt(const Position& position)
     rebalanceWhitespaceOnTextSubstring(*textNode, position.offsetInContainerNode(), position.offsetInContainerNode());
 }
 
-static bool LEGACY_NODELETE isWhitespaceForRebalance(Text& textNode, char16_t character)
+NODELETE static bool isWhitespaceForRebalance(Text& textNode, char16_t character)
 {
     return deprecatedIsEditingWhitespace(character) && (character != '\n' || !textNode.renderer() || !textNode.renderer()->style().preserveNewline());
 }
@@ -1136,7 +1137,7 @@ void CompositeEditCommand::deleteInsignificantText(const Position& start, const 
             break;
     }
 
-    for (auto& textNode : nodes) {
+    for (auto& textNode : borrow(nodes)) {
         int startOffset = textNode.ptr() == start.deprecatedNode() ? start.deprecatedEditingOffset() : 0;
         int endOffset = textNode.ptr() == end.deprecatedNode() ? end.deprecatedEditingOffset() : static_cast<int>(textNode->length());
         deleteInsignificantText(textNode, startOffset, endOffset);
@@ -1333,7 +1334,7 @@ void CompositeEditCommand::cloneParagraphUnderNewElement(const Position& start, 
         // Clone every node between start.deprecatedNode() and outerBlock.
 
         for (size_t i = ancestors.size(); i != 0; --i) {
-            auto item = std::exchange(ancestors[i - 1], nullptr);
+            auto item = std::exchange(borrow(ancestors)[i - 1], nullptr);
             auto child = item->cloneNode(isRenderedTable(item.get()) ? CloneSubtree::Yes : CloneSubtree::No);
             appendNode(child.copyRef(), downcast<Element>(*lastNode));
             lastNode = WTF::move(child);
@@ -1504,8 +1505,8 @@ void CompositeEditCommand::moveParagraphs(const VisiblePosition& startOfParagrap
         }
     }
 
-    auto beforeParagraph = startOfParagraphToMove.previous(CannotCrossEditingBoundary);
-    auto afterParagraph = endOfParagraphToMove.next(CannotCrossEditingBoundary);
+    auto beforeParagraph = startOfParagraphToMove.previous(EditingBoundaryCrossingRule::CannotCross);
+    auto afterParagraph = endOfParagraphToMove.next(EditingBoundaryCrossingRule::CannotCross);
 
     // We upstream() the end and downstream() the start so that we don't include collapsed whitespace in the move.
     // When we paste a fragment, spaces after the end and before the start are treated as though they were rendered.
@@ -1700,7 +1701,7 @@ bool CompositeEditCommand::breakOutOfEmptyMailBlockquotedParagraph()
     if (!isStartOfParagraph(caret) || !isEndOfParagraph(caret))
         return false;
 
-    VisiblePosition previous(caret.previous(CannotCrossEditingBoundary));
+    VisiblePosition previous(caret.previous(EditingBoundaryCrossingRule::CannotCross));
     // Only move forward if there's nothing before the caret, or if there's unquoted content before it.
     if (enclosingNodeOfType(previous.deepEquivalent(), &isMailBlockquote))
         return false;

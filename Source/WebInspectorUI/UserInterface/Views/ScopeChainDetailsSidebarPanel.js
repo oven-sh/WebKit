@@ -173,7 +173,7 @@ WI.ScopeChainDetailsSidebarPanel = class ScopeChainDetailsSidebarPanel extends W
             // Since ObjectTreeView populates asynchronously, we want to wait to replace the existing content
             // until after all the pending asynchronous requests are completed. This prevents severe flashing while stepping.
             InspectorBackend.runAfterPendingDispatches(delayedWork.bind(this));
-        }.bind(this)).catch(function(e) { console.error(e); });
+        }.bind(this)).catch(function(e) { WI.reportInternalError(e); });
     }
 
     _generateCallFramesSection()
@@ -260,8 +260,7 @@ WI.ScopeChainDetailsSidebarPanel = class ScopeChainDetailsSidebarPanel extends W
             for (let object of scope.objects) {
                 let scopePropertyPath = WI.PropertyPath.emptyPropertyPathForScope(object);
                 let objectTree = new WI.ObjectTreeView(object, WI.ObjectTreeView.Mode.Properties, scopePropertyPath);
-
-                objectTree.showOnlyProperties();
+                objectTree.hideThis();
 
                 if (extraPropertyDescriptor) {
                     objectTree.appendExtraPropertyDescriptor(extraPropertyDescriptor);
@@ -293,30 +292,18 @@ WI.ScopeChainDetailsSidebarPanel = class ScopeChainDetailsSidebarPanel extends W
         if (!watchExpressions.length) {
             if (this._usedWatchExpressionsObjectGroup) {
                 this._usedWatchExpressionsObjectGroup = false;
-                for (let target of WI.targets) {
-                    // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-                    if (target instanceof WI.FrameTarget)
-                        continue;
-
-                    target.RuntimeAgent.releaseObjectGroup(WI.ScopeChainDetailsSidebarPanel.WatchExpressionsObjectGroupName);
-                }
+                this._releaseWatchExpressionsObjectGroup();
             }
             return Promise.resolve(null);
         }
 
-        for (let target of WI.targets) {
-            // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-            if (target instanceof WI.FrameTarget)
-                continue;
-
-            target.RuntimeAgent.releaseObjectGroup(WI.ScopeChainDetailsSidebarPanel.WatchExpressionsObjectGroupName);
-        }
+        this._releaseWatchExpressionsObjectGroup();
         this._usedWatchExpressionsObjectGroup = true;
 
         let watchExpressionsRemoteObject = WI.RemoteObject.createFakeRemoteObject();
         let fakePropertyPath = WI.PropertyPath.emptyPropertyPathForScope(watchExpressionsRemoteObject);
         let objectTree = new WI.ObjectTreeView(watchExpressionsRemoteObject, WI.ObjectTreeView.Mode.Properties, fakePropertyPath);
-        objectTree.showOnlyProperties();
+        objectTree.hideThis();
 
         let treeOutline = objectTree.treeOutline;
         const watchExpressionSectionIdentifier = "watch-expressions";
@@ -344,6 +331,15 @@ WI.ScopeChainDetailsSidebarPanel = class ScopeChainDetailsSidebarPanel extends W
         return Promise.all(promises).then(function() {
             return Promise.resolve(new WI.ObjectPropertiesDetailSectionRow(objectTree));
         });
+    }
+
+    _releaseWatchExpressionsObjectGroup()
+    {
+        for (let target of WI.targets) {
+            // COMPATIBILITY (macOS 26.4, iOS 26.4): Frame targets did not support the Runtime domain yet.
+            if (target.hasDomain("Runtime"))
+                target.RuntimeAgent.releaseObjectGroup(WI.ScopeChainDetailsSidebarPanel.WatchExpressionsObjectGroupName);
+        }
     }
 
     _addWatchExpression(expression)

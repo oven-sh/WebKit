@@ -47,8 +47,8 @@ public:
     ContentRuleList(Ref<WebKit::WebCompiledContentRuleList>&&, WebKit::NetworkCache::Data&&);
     virtual ~ContentRuleList();
 
-    const WTF::String& LEGACY_NODELETE name() const LIFETIME_BOUND;
-    const WebKit::WebCompiledContentRuleList& compiledRuleList() const { return m_compiledRuleList.get(); }
+    NODELETE const WTF::String& name() const LIFETIME_BOUND;
+    const WebKit::WebCompiledContentRuleList& compiledRuleList() const LIFETIME_BOUND { return m_compiledRuleList.get(); }
     
     static bool supportsRegularExpression(const WTF::String&);
     static std::error_code parseRuleList(const WTF::String&, WebCore::ContentExtensions::CSSSelectorsAllowed);

@@ -30,6 +30,7 @@
 #include "LocalizedStrings.h"
 #include "Page.h"
 #include "PluginInfoProvider.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -57,7 +58,7 @@ void PluginData::initPlugins()
     Ref page = m_page.get();
     m_plugins = protect(page->pluginInfoProvider())->pluginInfo(page.get(), m_supportedPluginIdentifiers);
 
-    for (auto& plugin : m_plugins) {
+    for (auto& plugin : borrow(m_plugins)) {
         if (isBuiltInPDFPlugIn(plugin)) {
             m_builtInPDFPluginInfo = plugin;
             break;
@@ -89,7 +90,7 @@ Vector<MimeClassInfo> PluginData::webVisibleMimeTypes() const
     return result;
 }
 
-static bool LEGACY_NODELETE supportsMimeTypeForPlugins(const String& mimeType, const PluginData::AllowedPluginTypes allowedPluginTypes, const Vector<PluginInfo>& plugins)
+NODELETE static bool supportsMimeTypeForPlugins(const String& mimeType, const PluginData::AllowedPluginTypes allowedPluginTypes, const Vector<PluginInfo>& plugins)
 {
     for (auto& plugin : plugins) {
         for (auto& type : plugin.mimes) {

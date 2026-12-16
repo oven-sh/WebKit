@@ -37,7 +37,7 @@
 #include "LLIntThunks.h"
 #include "PropertyInlineCache.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 void handleExitCounts(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 {
@@ -136,6 +136,10 @@ void handleExitCounts(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 #endif
         break;
     }
+    // Restarting the count on every exit would keep a function that exits on most calls from
+    // ever running long enough in Baseline to reoptimize.
+    if (jit.codeBlock()->jitType() == JITType::DFGJIT)
+        doneAdjusting.append(jit.branch32(AssemblyHelpers::Equal, AssemblyHelpers::Address(GPRInfo::regT5, BaselineJITData::offsetOfJITExecutionActiveThreshold()), AssemblyHelpers::TrustedImm32(activeThreshold)));
     jit.store32(AssemblyHelpers::TrustedImm32(-clippedValue), AssemblyHelpers::Address(GPRInfo::regT5, BaselineJITData::offsetOfJITExecuteCounter()));
     jit.store32(AssemblyHelpers::TrustedImm32(activeThreshold), AssemblyHelpers::Address(GPRInfo::regT5, BaselineJITData::offsetOfJITExecutionActiveThreshold()));
     jit.store32(AssemblyHelpers::TrustedImm32(formattedTotalExecutionCount(clippedValue)), AssemblyHelpers::Address(GPRInfo::regT5, BaselineJITData::offsetOfJITExecutionTotalCount()));
@@ -186,7 +190,11 @@ static CodePtr<JSEntryPtrTag> callerReturnPC(CodeBlock* baselineCodeBlockForCall
                 jumpTarget = LLINT_RETURN_LOCATION(op_super_construct);
             break;
         case InlineCallFrame::CallVarargs:
-            jumpTarget = LLINT_RETURN_LOCATION(op_call_varargs);
+            // op_call_varargs and op_call_varargs_with_spread both map to InlineCallFrame::CallVarargs.
+            if (callInstruction.opcodeID() == op_call_varargs_with_spread)
+                jumpTarget = LLINT_RETURN_LOCATION(op_call_varargs_with_spread);
+            else
+                jumpTarget = LLINT_RETURN_LOCATION(op_call_varargs);
             break;
         case InlineCallFrame::ConstructVarargs:
             if (callInstruction.opcodeID() == op_construct_varargs)
@@ -295,7 +303,7 @@ void reifyInlinedCallFrames(CCallHelpers& jit, const OSRExitBase& exit)
     jit.storePtr(AssemblyHelpers::TrustedImmPtr(jit.baselineCodeBlock()), AssemblyHelpers::addressFor(CallFrameSlot::codeBlock));
 
     GPRReg returnPCReg = GPRInfo::regT5;
-#if CPU(ARM64E)
+#if CPU(ARM64E) || ENABLE(RETURN_ADDRESS_SIGNING)
     GPRReg signingTagReg = GPRInfo::regT2;
     if (!Options::allowNonSPTagging()) {
         returnPCReg = ARM64Registers::lr;
@@ -317,7 +325,7 @@ void reifyInlinedCallFrames(CCallHelpers& jit, const OSRExitBase& exit)
         if (!trueCaller) {
             ASSERT(inlineCallFrame->isTail());
             jit.loadPtr(AssemblyHelpers::Address(GPRInfo::callFrameRegister, CallFrame::returnPCOffset()), returnPCReg);
-#if CPU(ARM64E)
+#if CPU(ARM64E) || ENABLE(RETURN_ADDRESS_SIGNING)
             if (!Options::allowNonSPTagging()) {
                 JIT_COMMENT(jit, "lldb dynamic execution / posix signals could trash your stack"); // We don't have to worry about signals because they shouldn't fire in WebContent process in this window.
                 jit.move(MacroAssembler::stackPointerRegister, GPRInfo::regT4);
@@ -350,7 +358,7 @@ void reifyInlinedCallFrames(CCallHelpers& jit, const OSRExitBase& exit)
                 callerFrameGPR = GPRInfo::regT3;
             }
 
-#if CPU(ARM64E)
+#if CPU(ARM64E) || ENABLE(RETURN_ADDRESS_SIGNING)
             if (!Options::allowNonSPTagging()) {
                 JIT_COMMENT(jit, "lldb dynamic execution / posix signals could trash your stack"); // We don't have to worry about signals because they shouldn't fire in WebContent process in this window.
                 jit.move(MacroAssembler::stackPointerRegister, GPRInfo::regT4);
@@ -508,7 +516,7 @@ void adjustAndJumpToTarget(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
     jit.farJump(GPRInfo::regT2, OSRExitPtrTag);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

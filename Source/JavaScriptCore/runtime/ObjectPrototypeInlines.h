@@ -28,6 +28,7 @@
 #include "ArrayPrototypeInlines.h"
 #include "IntegrityInlines.h"
 #include "ObjectPrototype.h"
+#include "VMEntryScopeInlines.h"
 
 namespace JSC {
 
@@ -95,6 +96,7 @@ ALWAYS_INLINE JSString* objectPrototypeToStringSlow(JSGlobalObject* globalObject
     JSString* jsTag = nullptr;
 
     PropertySlot slot(thisObject, PropertySlot::InternalMethodType::Get);
+    VMEntryObserver entryObserver(vm);
     bool hasProperty = thisObject->getPropertySlot(globalObject, vm.propertyNames->toStringTagSymbol, slot);
     EXCEPTION_ASSERT(!scope.exception() || !hasProperty);
     if (hasProperty) {
@@ -117,7 +119,8 @@ ALWAYS_INLINE JSString* objectPrototypeToStringSlow(JSGlobalObject* globalObject
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
 
-    thisObject->structure()->cacheSpecialProperty(globalObject, vm, jsResult, CachedSpecialPropertyKey::ToStringTag, slot);
+    if (!entryObserver.didEnter())
+        thisObject->structure()->cacheSpecialProperty(globalObject, vm, jsResult, CachedSpecialPropertyKey::ToStringTag, slot);
     return jsResult;
 }
 

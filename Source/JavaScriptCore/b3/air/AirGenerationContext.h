@@ -38,7 +38,7 @@
 #include <wtf/SharedTask.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 struct GenerationContext {
     WTF_MAKE_NONCOPYABLE(GenerationContext);
@@ -69,7 +69,7 @@ public:
 
     Vector<std::tuple<Origin, Ref<LatePath>>> latePaths;
     BitVector latePathsWithoutFrame;
-    UncheckedKeyHashMap<const void*, Vector<SharedLatePath, 1>> sharedLatePathsByGenerator;
+    HashMap<const void*, Vector<SharedLatePath, 1>> sharedLatePathsByGenerator;
     IndexMap<BasicBlock*, Box<MacroAssembler::Label>> blockLabels;
     BasicBlock* currentBlock { nullptr };
     unsigned indexInBlock { UINT_MAX };
@@ -80,6 +80,6 @@ public:
     JS_EXPORT_PRIVATE void setFrameIsSetUp(CCallHelpers&, bool);
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

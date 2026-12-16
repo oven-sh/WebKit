@@ -75,7 +75,7 @@ static void removeContextMessageReceivers(WebProcessPool& processPool, WebExtens
 #endif
 }
 
-static HashMap<WebExtensionControllerIdentifier, WeakPtr<WebExtensionController>>& LEGACY_NODELETE webExtensionControllers()
+NODELETE static HashMap<WebExtensionControllerIdentifier, WeakPtr<WebExtensionController>>& webExtensionControllers()
 {
     static MainRunLoopNeverDestroyed<HashMap<WebExtensionControllerIdentifier, WeakPtr<WebExtensionController>>> controllers;
     return controllers;
@@ -154,7 +154,7 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensio
     }
 
     if (!m_extensionContextBaseURLMap.add(extensionContext.baseURL().protocolHostAndPort(), extensionContext)) {
-        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded with same base URL: %" PRIVATE_LOG_STRING, extensionContext.baseURL().string().utf8());
+        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded with same base URL: %" PRIVATE_LOG_STRING, makeUTF8CString(extensionContext.baseURL().string()));
         m_extensionContexts.remove(extensionContext);
         return makeUnexpected(extensionContext.createError(WebExtensionContext::Error::BaseURLAlreadyInUse));
     }
@@ -174,9 +174,9 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensio
 
     auto extensionDirectory = storageDirectory(extensionContext);
     if (!!extensionDirectory && !FileSystem::makeAllDirectories(extensionDirectory))
-        RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %" PRIVATE_LOG_STRING, extensionDirectory.utf8());
+        RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %" PRIVATE_LOG_STRING, makeUTF8CString(extensionDirectory));
 
-    auto loadResult = extensionContext.load(*this, extensionDirectory);
+    auto loadResult = extensionContext.load(*this, WTF::move(extensionDirectory));
     if (!loadResult) {
         m_extensionContexts.remove(extensionContext);
         m_extensionContextBaseURLMap.remove(extensionContext.baseURL().protocolHostAndPort());
@@ -376,7 +376,7 @@ void WebExtensionController::removeWebsiteDataStore(WebsiteDataStore& dataStore)
     if (RefPtr observer = m_cookieStoreObserver)
         protect(dataStore.cookieStore())->unregisterObserver(*observer);
 
-    if (m_websiteDataStores.isEmptyIgnoringNullReferences())
+    if (m_websiteDataStores.computeIsEmpty())
         m_cookieStoreObserver = nullptr;
 }
 

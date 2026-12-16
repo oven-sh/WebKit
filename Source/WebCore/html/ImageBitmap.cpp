@@ -128,7 +128,7 @@ size_t DetachedImageBitmap::memoryCost() const
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ImageBitmap);
 
-static inline RenderingMode LEGACY_NODELETE bufferRenderingMode(ScriptExecutionContext& scriptExecutionContext)
+NODELETE static inline RenderingMode bufferRenderingMode(ScriptExecutionContext& scriptExecutionContext)
 {
 #if USE(CA) || USE(SKIA)
     static RenderingMode defaultRenderingMode = RenderingMode::Accelerated;
@@ -209,7 +209,7 @@ static PixelFormat imageBufferPixelFormat(const ColorSpace& colorSpace)
     return PixelFormat::BGRA8;
 }
 
-static AllowExtendedColorSpace LEGACY_NODELETE allowExtendedColorSpace(const ImageData& imageData)
+NODELETE static AllowExtendedColorSpace allowExtendedColorSpace(const ImageData& imageData)
 {
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
     if (imageData.pixelFormat() == ImageDataPixelFormat::RgbaFloat16)
@@ -358,7 +358,7 @@ static IntSize outputSizeForSourceRectangle(IntRect sourceRectangle, ImageBitmap
     return { outputWidth, outputHeight };
 }
 
-static InterpolationQuality LEGACY_NODELETE interpolationQualityForResizeQuality(ImageBitmapOptions::ResizeQuality resizeQuality)
+NODELETE static InterpolationQuality interpolationQualityForResizeQuality(ImageBitmapOptions::ResizeQuality resizeQuality)
 {
     switch (resizeQuality) {
     case ImageBitmapOptions::ResizeQuality::Pixelated:
@@ -374,7 +374,7 @@ static InterpolationQuality LEGACY_NODELETE interpolationQualityForResizeQuality
     return InterpolationQuality::Low;
 }
 
-static AlphaPremultiplication LEGACY_NODELETE alphaPremultiplicationForPremultiplyAlpha(ImageBitmapOptions::PremultiplyAlpha premultiplyAlpha)
+NODELETE static AlphaPremultiplication alphaPremultiplicationForPremultiplyAlpha(ImageBitmapOptions::PremultiplyAlpha premultiplyAlpha)
 {
     // The default is to premultiply - this is the least surprising behavior.
     if (premultiplyAlpha == ImageBitmapOptions::PremultiplyAlpha::None)
@@ -709,11 +709,17 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
         }
         auto concreteSize = ConcreteObjectSize::fixed(imageSize);
         FloatRect destRect(FloatPoint(), outputSize);
-        ImageDrawingOptions drawingOptions { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(orientation), drawsHDRContent, scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No };
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-        drawingOptions = { drawingOptions, InvertContent::No };
+        ImageDrawDescriptor descriptor {
+            concreteSize,
+            interpolationQualityForResizeQuality(options.resizeQuality),
+            options.resolvedImageOrientation(orientation),
+            drawsHDRContent,
+            scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
+#if ENABLE(ADAPTIVE_DARK_MODE)
+            InvertContent::No,
 #endif
-        sourceImage->draw(bitmapData->context(), concreteSize, destRect, sourceRect, drawingOptions);
+        };
+        sourceImage->draw(bitmapData->context(), descriptor, destRect, sourceRect);
     }
 
     auto imageBitmap = create(bitmapData.releaseNonNull(), originClean, premultiplyAlpha, false, bufferAlphaFormat);
@@ -976,29 +982,29 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
 
 class ImageBitmapImageObserver final : public ImageObserver {
 public:
-    static Ref<ImageBitmapImageObserver> create(String mimeType, long long expectedContentLength, const URL& sourceUrl)
+    static Ref<ImageBitmapImageObserver> create(String&& mimeType, long long expectedContentLength, const URL& sourceURL)
     {
-        return adoptRef(*new ImageBitmapImageObserver(mimeType, expectedContentLength, sourceUrl));
+        return adoptRef(*new ImageBitmapImageObserver(WTF::move(mimeType), expectedContentLength, sourceURL));
     }
 
-    URL LEGACY_NODELETE sourceUrl() const override { return m_sourceUrl; }
-    String LEGACY_NODELETE mimeType() const override { return m_mimeType; }
-    long long LEGACY_NODELETE expectedContentLength() const override { return m_expectedContentLength; }
+    NODELETE URL sourceUrl() const override { return m_sourceUrl; }
+    NODELETE String mimeType() const override { return m_mimeType; }
+    NODELETE long long expectedContentLength() const override { return m_expectedContentLength; }
 
-    void LEGACY_NODELETE decodedSizeChanged(const Image&, long long) override { }
+    NODELETE void decodedSizeChanged(const Image&, long long) override { }
 
-    void LEGACY_NODELETE didDraw(const Image&) override { }
+    NODELETE void didDraw(const Image&) override { }
 
-    void LEGACY_NODELETE imageFrameAvailable(const Image&, ImageAnimatingState, const IntRect* = nullptr, DecodingStatus = DecodingStatus::Invalid) override { }
-    void LEGACY_NODELETE changedInRect(const Image&, const IntRect* = nullptr) override { }
-    void LEGACY_NODELETE imageContentChanged(const Image&) override { }
-    void LEGACY_NODELETE scheduleRenderingUpdate(const Image&) override { }
+    NODELETE void imageFrameAvailable(const Image&, ImageAnimatingState, const IntRect* = nullptr, DecodingStatus = DecodingStatus::Invalid) override { }
+    NODELETE void changedInRect(const Image&, const IntRect* = nullptr) override { }
+    NODELETE void imageContentChanged(const Image&) override { }
+    NODELETE void scheduleRenderingUpdate(const Image&) override { }
 
 private:
-    ImageBitmapImageObserver(String mimeType, long long expectedContentLength, const URL& sourceUrl)
-        : m_mimeType(mimeType)
+    ImageBitmapImageObserver(String&& mimeType, long long expectedContentLength, const URL& sourceURL)
+        : m_mimeType(WTF::move(mimeType))
         , m_expectedContentLength(expectedContentLength)
-        , m_sourceUrl(sourceUrl)
+        , m_sourceUrl(sourceURL)
     { }
 
     String m_mimeType;
@@ -1009,7 +1015,7 @@ private:
 class PendingImageBitmap final : public RefCounted<PendingImageBitmap>, public ActiveDOMObject, public FileReaderLoaderClient {
     WTF_MAKE_TZONE_ALLOCATED(PendingImageBitmap);
 public:
-    void LEGACY_NODELETE ref() const final { RefCounted::ref(); }
+    NODELETE void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(FileReaderLoaderClient);
 
@@ -1051,8 +1057,8 @@ private:
     void stop() final { m_pendingActivity = nullptr; }
 
     // FileReaderLoaderClient
-    void LEGACY_NODELETE didStartLoading() final { }
-    void LEGACY_NODELETE didReceiveData() final { }
+    NODELETE void didStartLoading() final { }
+    NODELETE void didReceiveData() final { }
     void didFinishLoading() final
     {
         createImageBitmapAndCallCompletionHandlerSoon(m_blobLoader->arrayBufferResult());
@@ -1080,7 +1086,7 @@ private:
             return;
         }
 
-        ImageBitmap::createFromBuffer(protect(*scriptExecutionContext()), m_arrayBufferToProcess.releaseNonNull(), m_blob->type(), m_blob->size(), m_blobLoader->url(), WTF::move(m_options), WTF::move(m_rect), WTF::move(m_completionHandler));
+        ImageBitmap::createFromBuffer(protect(*scriptExecutionContext()), m_arrayBufferToProcess.releaseNonNull(), String { m_blob->type() }, m_blob->size(), m_blobLoader->url(), WTF::move(m_options), WTF::move(m_rect), WTF::move(m_completionHandler));
     }
 
     const Ref<FileReaderLoader> m_blobLoader;
@@ -1094,7 +1100,7 @@ private:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PendingImageBitmap);
 
-void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContext, Ref<ArrayBuffer>&& arrayBuffer, String mimeType, long long expectedContentLength, const URL& sourceURL, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContext, Ref<ArrayBuffer>&& arrayBuffer, String&& mimeType, long long expectedContentLength, const URL& sourceURL, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
     if (!arrayBuffer->byteLength()) {
         completionHandler(Exception { ExceptionCode::InvalidStateError, "Cannot create an ImageBitmap from an empty buffer"_s });
@@ -1102,7 +1108,7 @@ void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContex
     }
 
     auto sharedBuffer = SharedBuffer::create(arrayBuffer->span());
-    auto observer = ImageBitmapImageObserver::create(mimeType, expectedContentLength, sourceURL);
+    auto observer = ImageBitmapImageObserver::create(WTF::move(mimeType), expectedContentLength, sourceURL);
     auto image = BitmapImage::create(observer.ptr());
     auto result = image->setData(sharedBuffer.copyRef(), true);
     if (result != EncodedDataStatus::Complete || !image->hasSomethingToDraw()) {
@@ -1136,7 +1142,14 @@ void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContex
             return;
         }
         FloatRect destRect(FloatPoint(), outputSize);
-        image->draw(bitmapData->context(), destRect, sourceRect, { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(orientation), drawsHDRContent, scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No });
+        ImageDrawDescriptor descriptor {
+            ConcreteObjectSize::fixed(image->size()),
+            interpolationQualityForResizeQuality(options.resizeQuality),
+            options.resolvedImageOrientation(orientation),
+            drawsHDRContent,
+            scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No
+        };
+        image->draw(bitmapData->context(), descriptor, destRect, sourceRect);
     }
 
     auto imageBitmap = create(bitmapData.releaseNonNull(), originClean, premultiplyAlpha, false, bufferAlphaFormat);

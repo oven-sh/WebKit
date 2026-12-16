@@ -97,16 +97,16 @@ public:
     }
     
     template<typename... Args>
-    T* add(Args&&... args)
+    T* add(Args&&... args) LIFETIME_BOUND
     {
-        Node* newNode = static_cast<Node*>(Malloc::malloc(sizeof(Node)));
+        Node* newNode = static_cast<Node*>(WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(Node, Malloc, sizeof(Node)));
         new (NotNull, newNode) Node(std::forward<Args>(args)...);
         newNode->m_next = unwrappedHead();
         m_head = newNode;
         return &newNode->m_item;
     }
     
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
         WTF_MAKE_CONFIGURABLE_ALLOCATED(Malloc);
     public:
         iterator()

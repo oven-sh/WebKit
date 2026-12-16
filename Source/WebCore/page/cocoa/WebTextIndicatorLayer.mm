@@ -34,6 +34,7 @@
 #import "WebActionDisablingCALayerDelegate.h"
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
+#import <wtf/Borrow.h>
 
 #if PLATFORM(MAC)
 #import <pal/spi/mac/NSColorSPI.h>
@@ -75,7 +76,7 @@ static bool indicatorWantsContentCrossfade(const WebCore::TextIndicator& indicat
     return false;
 }
 
-static bool LEGACY_NODELETE indicatorWantsFadeIn(const WebCore::TextIndicator& indicator)
+NODELETE static bool indicatorWantsFadeIn(const WebCore::TextIndicator& indicator)
 {
     switch (indicator.presentationTransition()) {
     case WebCore::TextIndicatorPresentationTransition::FadeIn:
@@ -128,7 +129,7 @@ static bool LEGACY_NODELETE indicatorWantsFadeIn(const WebCore::TextIndicator& i
 
     auto paths = WebCore::PathUtilities::pathsWithShrinkWrappedRects(textRectsInBoundingRectCoordinates, cornerRadius);
 
-    for (const auto& path : paths) {
+    for (const auto& path : borrow(paths)) {
         WebCore::FloatRect pathBoundingRect = path.boundingRect();
 
         WebCore::Path translatedPath;

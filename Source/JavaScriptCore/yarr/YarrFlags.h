@@ -34,7 +34,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/Latin1Character.h>
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 // Flags must be ordered in alphabet ordering.
 #define JSC_REGEXP_FLAGS(macro) \
@@ -63,10 +63,10 @@ enum class Flags : uint16_t {
     DeletedValue = 1 << numberOfFlags,
 };
 
-JS_EXPORT_PRIVATE std::optional<OptionSet<Flags>> LEGACY_NODELETE parseFlags(StringView);
+NODELETE JS_EXPORT_PRIVATE std::optional<OptionSet<Flags>> parseFlags(StringView);
 
 class FlagsString;
-JS_EXPORT_PRIVATE FlagsString LEGACY_NODELETE flagsString(OptionSet<Flags>);
+NODELETE JS_EXPORT_PRIVATE FlagsString flagsString(OptionSet<Flags>);
 
 class FlagsString {
 public:
@@ -82,7 +82,7 @@ private:
     uint8_t m_length { 0 };
 };
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 namespace WTF {
 

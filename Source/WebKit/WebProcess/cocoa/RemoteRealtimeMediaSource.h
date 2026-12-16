@@ -46,7 +46,7 @@ public:
     ~RemoteRealtimeMediaSource();
 
     WebCore::RealtimeMediaSourceIdentifier identifier() const { return m_proxy.identifier(); }
-    IPC::Connection& connection() { return m_proxy.connection(); }
+    IPC::Connection& connection() LIFETIME_BOUND { return m_proxy.connection(); }
 
     void setSettings(WebCore::RealtimeMediaSourceSettings&&);
 
@@ -91,7 +91,6 @@ private:
     void whenReady(CompletionHandler<void(WebCore::CaptureSourceError&&)>&& callback) final { m_proxy.whenReady(WTF::move(callback)); }
     WebCore::CaptureDevice::DeviceType deviceType() const final { return m_proxy.deviceType(); }
     bool interrupted() const final { return m_proxy.interrupted(); }
-    bool isPowerEfficient() const final { return m_proxy.isPowerEfficient(); }
 
 #if ENABLE(GPU_PROCESS)
     // GPUProcessConnection::Client

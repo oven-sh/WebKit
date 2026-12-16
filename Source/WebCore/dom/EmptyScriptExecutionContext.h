@@ -38,9 +38,12 @@
 
 namespace WebCore {
 
-class EmptyScriptExecutionContext final : public RefCounted<EmptyScriptExecutionContext>, public ScriptExecutionContext {
+class EmptyScriptExecutionContext final : public RefCounted<EmptyScriptExecutionContext>, public ScriptExecutionContext, public CanMakeCheckedPtr<EmptyScriptExecutionContext> {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(EmptyScriptExecutionContext);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(EmptyScriptExecutionContext);
 public:
+    OVERRIDE_ABSTRACT_CAN_MAKE_CHECKEDPTR(CanMakeCheckedPtr);
+
     static Ref<EmptyScriptExecutionContext> create(JSC::VM& vm)
     {
         return adoptRef(*new EmptyScriptExecutionContext(vm));
@@ -48,6 +51,8 @@ public:
 
     ~EmptyScriptExecutionContext()
     {
+        // RejectedPromiseTracker holds a CheckedRef to us, so it must be destroyed while the CheckedPtr counter is still alive.
+        removeRejectedPromiseTracker();
         m_eventLoop->removeAssociatedContext(*this);
     }
 
@@ -75,7 +80,7 @@ public:
     void addConsoleMessage(std::unique_ptr<Inspector::ConsoleMessage>&&) final { }
     void addConsoleMessage(MessageSource, MessageLevel, const String&, unsigned long) final { }
 
-    SecurityOrigin& topOrigin() const final { return m_origin.get(); }
+    SecurityOrigin& topOrigin() const LIFETIME_BOUND final { return m_origin.get(); }
 
     OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections() const final { return { }; }
     std::optional<uint64_t> noiseInjectionHashSalt() const { return std::nullopt; }
@@ -87,8 +92,8 @@ public:
     std::optional<Vector<uint8_t>> serializeAndWrapCryptoKey(CryptoKeyData&&) final { return std::nullopt; }
     std::optional<Vector<uint8_t>> unwrapCryptoKey(const Vector<uint8_t>&) final { return std::nullopt; }
 
-    JSC::VM& vm() final { return m_vm; }
-    JSC::VM* vmIfExists() const final { return m_vm.ptr(); }
+    JSC::VM& vm() LIFETIME_BOUND final { return m_vm; }
+    JSC::VM* vmIfExists() const LIFETIME_BOUND final { return m_vm.ptr(); }
 
     using RefCounted::ref;
     using RefCounted::deref;
@@ -107,7 +112,7 @@ private:
     void addMessage(MessageSource, MessageLevel, const String&, const String&, unsigned, unsigned, RefPtr<Inspector::ScriptCallStack>&&, JSC::JSGlobalObject* = nullptr, unsigned long = 0) final { }
     void logExceptionToConsole(const String&, const String&, int, int, RefPtr<Inspector::ScriptCallStack>&&) final { }
 
-    const SettingsValues& LEGACY_NODELETE settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }
+    NODELETE const SettingsValues& settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }
     const NetworkLoadPolicy& networkLoadPolicy() const final { return NetworkLoadPolicy::unrestricted(); }
 
 #if ENABLE(NOTIFICATIONS)
@@ -121,7 +126,7 @@ private:
             return adoptRef(*new EmptyEventLoop(vm));
         }
 
-        MicrotaskQueue& microtaskQueue() final { return m_queue.get(); }
+        MicrotaskQueue& microtaskQueue() LIFETIME_BOUND final { return m_queue.get(); }
 
     private:
         explicit EmptyEventLoop(JSC::VM& vm)

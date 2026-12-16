@@ -54,7 +54,7 @@ class LLIntOffsetsExtractor;
 
 namespace WTF {
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Vector, WTF_EXPORT_PRIVATE);
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(VectorBuffer, WTF_EXPORT_PRIVATE);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(VectorBuffer, WTF_EXPORT_PRIVATE);
 
 #if USE(BUN_JSC_ADDITIONS)
 WTF_EXPORT_PRIVATE NEVER_INLINE NO_RETURN_DUE_TO_CRASH void crashDueToBorrowedVector();
@@ -220,6 +220,7 @@ template<typename Collection> struct CopyOrMoveToVectorResult;
 template<typename T, typename Malloc>
 class VectorBufferBase {
     WTF_MAKE_NONCOPYABLE(VectorBufferBase);
+    using ElementsMalloc = WTF::MallocForElements<T, Malloc>; // (qualified: JavaScriptCore/aot derives a vector of its own from this text)
 public:
     template<FailureAction action>
     bool allocateBuffer(size_t newCapacity)
@@ -237,9 +238,9 @@ public:
         size_t sizeToAllocate = newCapacity * sizeof(T);
         T* newBuffer = nullptr;
         if constexpr (action == FailureAction::Crash)
-            newBuffer = static_cast<T*>(Malloc::malloc(sizeToAllocate));
+            newBuffer = static_cast<T*>(ElementsMalloc::malloc(sizeToAllocate));
         else {
-            newBuffer = static_cast<T*>(Malloc::tryMalloc(sizeToAllocate));
+            newBuffer = static_cast<T*>(ElementsMalloc::tryMalloc(sizeToAllocate));
             if (!newBuffer) [[unlikely]]
                 return false;
         }
@@ -263,7 +264,7 @@ public:
             CRASH();
         size_t sizeToAllocate = newCapacity * sizeof(T);
         m_capacity = sizeToAllocate / sizeof(T);
-        m_buffer = static_cast<T*>(Malloc::realloc(m_buffer, sizeToAllocate));
+        m_buffer = static_cast<T*>(ElementsMalloc::realloc(m_buffer, sizeToAllocate));
     }
 
     void deallocateBuffer(T* bufferToDeallocate)
@@ -566,9 +567,11 @@ protected:
         : Base(inlineBuffer(), inlineCapacity, 0)
     {
         other.crashIfBorrowed();
-        if (other.buffer() == other.inlineBuffer())
+        if (other.buffer() == other.inlineBuffer()) {
+            RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(other.m_size <= inlineCapacity);
+            ASSERT(other.m_capacity == inlineCapacity);
             VectorTypeOperations<T>::move(other.inlineBuffer(), other.inlineBuffer() + other.m_size, inlineBuffer());
-        else {
+        } else {
             m_buffer = std::exchange(other.m_buffer, other.inlineBuffer());
             m_capacity = other.exchangeCapacity(inlineCapacity);
         }
@@ -584,8 +587,10 @@ protected:
             m_buffer = inlineBuffer();
         }
         if (other.buffer() == other.inlineBuffer()) {
+            RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(other.m_size <= inlineCapacity);
+            ASSERT(other.m_capacity == inlineCapacity);
             VectorTypeOperations<T>::move(other.inlineBuffer(), other.inlineBuffer() + other.m_size, inlineBuffer());
-            m_capacity = other.m_capacity;
+            m_capacity = inlineCapacity;
         } else {
             m_buffer = std::exchange(other.m_buffer, other.inlineBuffer());
             m_capacity = other.exchangeCapacity(inlineCapacity);
@@ -661,6 +666,12 @@ public:
     typedef std::reverse_iterator<const_iterator> const_reverse_iterator;
 
     Vector()
+    {
+    }
+
+    // Constructs an empty Vector with room for at least `capacity` elements.
+    Vector(ReserveCapacityTag, size_t capacity)
+        : Base(capacity, 0)
     {
     }
 
@@ -752,10 +763,8 @@ public:
     template<typename... Items>
     static Vector from(Items&&... items)
     {
-        Vector result;
         auto size = sizeof...(items);
-
-        result.reserveInitialCapacity(size);
+        Vector result(ReserveCapacityTag { }, size);
         result.asanSetInitialBufferSizeTo(size);
         result.m_size = size;
 
@@ -766,8 +775,7 @@ public:
     template<typename SizedRange, typename MapFunction>
     static Vector map(SizedRange&& range, NOESCAPE const MapFunction& mapFunction)
     {
-        Vector result;
-        result.reserveInitialCapacity(std::size(range));
+        Vector result(ReserveCapacityTag { }, std::size(range));
         for (auto&& item : range)
             result.unsafeAppendWithoutCapacityCheck(mapFunction(std::forward<decltype(item)>(item)));
         return result;
@@ -1906,8 +1914,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 template<typename ResultVector>
 inline ResultVector Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::map(NOESCAPE const std::invocable<const T&> auto& mapFunction) const
 {
-    ResultVector result;
-    result.reserveInitialCapacity(size());
+    ResultVector result(ReserveCapacityTag { }, size());
     for (size_t i = 0; i < size(); ++i)
         result.unsafeAppendWithoutCapacityCheck(mapFunction(at(i)));
     return result;
@@ -2119,8 +2126,7 @@ Vector<typename CompactMapTraits<typename std::invoke_result<const MapFunction&,
     using DestinationItemType = typename CompactMapTraits<ResultItemType>::ItemType;
     using DestinationVectorType = Vector<DestinationItemType, inlineCapacity, OverflowHandler, minCapacity>;
 
-    DestinationVectorType result;
-    result.reserveInitialCapacity(containerSize(source));
+    DestinationVectorType result(ReserveCapacityTag { }, containerSize(source));
     CompactMapper<MapFunction, DestinationVectorType, SourceType>::compactMap(result, std::forward<SourceType>(source), mapFunction);
     return result;
 }
@@ -2133,8 +2139,7 @@ Vector<typename CompactMapTraits<typename std::invoke_result<const MapFunction&,
     using DestinationItemType = typename CompactMapTraits<ResultItemType>::ItemType;
     using DestinationVectorType = Vector<DestinationItemType, inlineCapacity, OverflowHandler, minCapacity>;
 
-    DestinationVectorType result;
-    result.reserveInitialCapacity(containerSize(source));
+    DestinationVectorType result(ReserveCapacityTag { }, containerSize(source));
     CompactMapper<MapFunction, DestinationVectorType, SourceType&>::compactMap(result, source, mapFunction);
     return result;
 }
@@ -2179,8 +2184,7 @@ Vector<typename FlatMapper<MapFunction, SourceType>::DestinationItemType> flatMa
 template<typename DestinationVector, typename Collection>
 inline auto copyToVectorSpecialization(const Collection& collection) -> DestinationVector
 {
-    DestinationVector result;
-    result.reserveInitialCapacity(std::size(collection));
+    DestinationVector result(ReserveCapacityTag { }, std::size(collection));
     for (auto&& item : collection)
         result.unsafeAppendWithoutCapacityCheck(item);
     return result;

@@ -55,14 +55,14 @@ public:
 
     bool connected() const { return m_connected; }
     double timestamp() const { return m_timestamp.secondsSinceEpoch().seconds(); }
-    const Vector<double>& LEGACY_NODELETE axes() const;
-    const Vector<Ref<GamepadButton>>& LEGACY_NODELETE buttons() const;
+    NODELETE const Vector<double>& axes() const;
+    NODELETE const Vector<Ref<GamepadButton>>& buttons() const;
     const GamepadHapticEffectTypeSet& supportedEffectTypes() const LIFETIME_BOUND { return m_supportedEffectTypes; }
 
     void updateFromPlatformGamepad(const PlatformGamepad&);
     void setConnected(bool connected) { m_connected = connected; }
 
-    GamepadHapticActuator* vibrationActuator() { return m_vibrationActuator.get(); }
+    GamepadHapticActuator* vibrationActuator() LIFETIME_BOUND { return m_vibrationActuator.get(); }
 
 private:
     Gamepad(Document*, const PlatformGamepad&);

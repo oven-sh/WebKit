@@ -37,6 +37,7 @@
 #include "XSLTProcessor.h"
 #include <libxml/uri.h>
 #include <libxslt/xsltutils.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/HexNumber.h>
 #include <wtf/text/MakeString.h>
@@ -88,7 +89,7 @@ WebCoreOpaqueRoot XSLStyleSheet::opaqueRootForGCThread()
 
 bool XSLStyleSheet::isLoading() const
 {
-    for (auto& import : m_children) {
+    for (auto& import : borrow(m_children)) {
         if (import->isLoading())
             return true;
     }
@@ -116,7 +117,7 @@ void XSLStyleSheet::clearDocuments()
 {
     clearXSLStylesheetDocument();
 
-    for (auto& import : m_children) {
+    for (auto& import : borrow(m_children)) {
         if (RefPtr styleSheet = import->styleSheet())
             styleSheet->clearDocuments();
     }
@@ -180,7 +181,7 @@ bool XSLStyleSheet::parseString(const String& string)
     }
 
     m_stylesheetDoc = xmlCtxtReadMemory(ctxt, buffer, size,
-        finalURL().string().utf8().legacyCStringPointer(),
+        makeUTF8CString(finalURL().string()).legacyCStringPointer(),
         BOMHighByte == 0xFF ? "UTF-16LE" : "UTF-16BE",
         XML_PARSE_NOENT | XML_PARSE_DTDATTR | XML_PARSE_NOWARNING | XML_PARSE_NOCDATA);
     xmlFreeParserCtxt(ctxt);
@@ -204,7 +205,7 @@ void XSLStyleSheet::loadChildSheets()
     if (m_embedded) {
         // We have to locate (by ID) the appropriate embedded stylesheet element, so that we can walk the
         // import/include list.
-        xmlAttrPtr idNode = xmlGetID(document(), (const xmlChar*)(finalURL().string().utf8().legacyCStringPointer()));
+        xmlAttrPtr idNode = xmlGetID(document(), (const xmlChar*)(makeUTF8CString(finalURL().string()).legacyCStringPointer()));
         if (!idNode)
             return;
         stylesheetRoot = idNode->parent;
@@ -290,7 +291,7 @@ Document* XSLStyleSheet::ownerDocument()
 xmlDocPtr XSLStyleSheet::locateStylesheetSubResource(xmlDocPtr parentDoc, const xmlChar* uri)
 {
     bool matchedParent = (parentDoc == document());
-    for (auto& import : m_children) {
+    for (auto& import : borrow(m_children)) {
         RefPtr child = import->styleSheet();
         if (!child)
             continue;
@@ -302,7 +303,7 @@ xmlDocPtr XSLStyleSheet::locateStylesheetSubResource(xmlDocPtr parentDoc, const 
             // In order to ensure that libxml canonicalized both URLs, we get the original href
             // string from the import rule and canonicalize it using libxml before comparing it
             // with the URI argument.
-            auto importHref = import->href().utf8();
+            auto importHref = makeUTF8CString(import->href());
             xmlChar* base = xmlNodeGetBase(parentDoc, (xmlNodePtr)parentDoc);
             xmlChar* childURI = xmlBuildURI((const xmlChar*)importHref.legacyCStringPointer(), base);
             bool equalURIs = xmlStrEqual(uri, childURI);

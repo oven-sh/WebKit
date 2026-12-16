@@ -57,7 +57,7 @@ public:
     RefPtr<JSC::ArrayBuffer> data() const;
     ExceptionOr<void> setData(JSC::ArrayBuffer*);
 
-    const SerializedPlatformDataCue* platformValue() const { return m_platformValue.get(); }
+    const SerializedPlatformDataCue* platformValue() const LIFETIME_BOUND { return m_platformValue.get(); }
 
     JSC::JSValue value(JSC::JSGlobalObject&) const;
     void setValue(JSC::JSGlobalObject&, JSC::JSValue);
@@ -71,7 +71,7 @@ private:
     DataCue(Document&, const MediaTime& start, const MediaTime& end, Ref<SerializedPlatformDataCue>&&, const String&);
     DataCue(Document&, const MediaTime& start, const MediaTime& end, JSC::JSValue, const String&);
 
-    JSC::JSValue LEGACY_NODELETE valueOrNull() const;
+    NODELETE JSC::JSValue valueOrNull() const;
     CueType cueType() const final { return Data; }
     bool cueContentsMatch(const TextTrackCue&) const final;
     void toJSON(JSON::Object&) const final;

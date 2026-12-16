@@ -227,7 +227,7 @@ VideoPresentationManager::ModelInterfaceTuple VideoPresentationManager::createMo
     return std::make_tuple(WTF::move(model), WTF::move(interface));
 }
 
-const VideoPresentationManager::ModelInterfaceTuple& VideoPresentationManager::ensureModelAndInterface(WebCore::MediaPlayerClientIdentifier contextId, bool createlayerHostingContext)
+const VideoPresentationManager::ModelInterfaceTuple& VideoPresentationManager::ensureModelAndInterface(WebCore::MediaPlayerClientIdentifier contextId, bool createlayerHostingContext) LIFETIME_BOUND
 {
     auto addResult = m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId, createlayerHostingContext);
@@ -919,7 +919,7 @@ void VideoPresentationManager::fullscreenMayReturnToInline(WebCore::MediaPlayerC
     RefPtr { m_page.get() }->send(Messages::VideoPresentationManagerProxy::PreparedToReturnToInline(contextId, true, inlineVideoFrame(*videoElement)));
 }
 
-void VideoPresentationManager::requestRouteSharingPolicyAndContextUID(WebCore::MediaPlayerClientIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&& reply)
+void VideoPresentationManager::requestRouteSharingPolicyAndContextUID(WebCore::MediaPlayerClientIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&& reply)
 {
     ensureModel(contextId)->requestRouteSharingPolicyAndContextUID(WTF::move(reply));
 }
@@ -949,7 +949,7 @@ void VideoPresentationManager::setCurrentVideoFullscreenMode(VideoPresentationIn
     m_currentVideoFullscreenMode = mode;
 }
 
-void VideoPresentationManager::setVideoLayerFrameFenced(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatRect bounds, WTF::MachSendRightAnnotated&& sendRightAnnotated)
+void VideoPresentationManager::setVideoLayerFrameFenced(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatRect bounds, bool captionsLayerIsLaidOutExternally, WTF::MachSendRightAnnotated&& sendRightAnnotated)
 {
     RELEASE_LOG_FORWARDABLE(Media, VideoPresentationManagerSetVideoLayerFrameFenced, contextId.toUInt64(), sendRightAnnotated.sendRight.sendRight(), static_cast<uint64_t>(sendRightAnnotated.data.size()));
 
@@ -967,7 +967,8 @@ void VideoPresentationManager::setVideoLayerFrameFenced(WebCore::MediaPlayerClie
     } else
         model->setVideoSizeFenced(bounds.size(), WTF::move(sendRightAnnotated));
 
-    model->setTextTrackRepresentationBounds(enclosingIntRect(bounds));
+    if (!captionsLayerIsLaidOutExternally)
+        model->setTextTrackRepresentationBounds(enclosingIntRect(bounds));
 }
 
 void VideoPresentationManager::setVideoFullscreenFrame(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatRect frame)

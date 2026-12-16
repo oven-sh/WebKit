@@ -32,37 +32,64 @@
 #include "Document.h"
 #include "PlatformRenderTheme.h"
 #include "RenderTheme.h"
+#include "StyleAccentColor.h"
 #include "StyleBuilderState.h"
 #include "StyleColor.h"
 #include "StyleColorResolutionState.h"
 #include "StyleComputedStyle.h"
+#include "StyleComputedStyle+GettersInlines.h"
 #include "StyleContrastColor.h"
-#include "StyleCurrentAccentColor.h"
 #include "StyleCurrentColor.h"
 #include "StyleResolvedColors.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(KeywordColor);
+
+static Color resolveAccentColorKeyword(const ColorResolutionState& state)
+{
+    if (state.resolvingProperty == CSSPropertyID::AccentColor && state.parentStyle) {
+        // accent-color: AccentColor should resolve to the _computed_ value of the parent's accent-color.
+        auto renderingColor = state.parentStyle->accentColorResolvingCurrentColorApplyingColorFilter();
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+        auto computedStyleColor = state.parentStyle->accentColorResolvingCurrentColor();
+        if (computedStyleColor != renderingColor)
+            return KeywordColor { WTF::move(computedStyleColor), WTF::move(renderingColor) };
+#endif
+
+        return ResolvedColor { WTF::move(renderingColor) };
+    }
+
+    return state.style->accentColor().colorOrDefaultColor();
+}
 
 Color toStyleColor(const CSS::KeywordColor& unresolved, ColorResolutionState& state)
 {
     switch (unresolved.valueID) {
-    case CSSValueID::InternalDocumentTextColor:
-        return { state.document->textColor() };
     case CSSValueID::Currentcolor:
         return { CurrentColor() };
     case CSSValueID::Accentcolor:
-        return { CurrentAccentColor() };
+        return resolveAccentColorKeyword(state);
     case CSSValueID::Accentcolortext:
-        return { ContrastColor { CurrentAccentColor() } };
+        return { ContrastColor { resolveAccentColorKeyword(state) } };
     default:
         break;
     }
 
     auto resolveColor = [&](StyleColorOptionsPurpose purpose) {
         switch (unresolved.valueID) {
+        case CSSValueID::InternalDocumentTextColor: {
+            switch (purpose) {
+            case StyleColorOptionsPurpose::ComputedStyle:
+                return state.bodyTextColor;
+            case StyleColorOptionsPurpose::Rendering:
+                return state.bodyTextRenderingColor;
+            }
+
+            ASSERT_NOT_REACHED();
+            return state.bodyTextColor;
+        }
         case CSSValueID::WebkitLink:
             return state.forVisitedLink == ForVisitedLink::Yes ? state.document->visitedLinkColor(state.style, purpose) : state.document->linkColor(state.style, purpose);
         case CSSValueID::WebkitActivelink:
@@ -74,7 +101,7 @@ Color toStyleColor(const CSS::KeywordColor& unresolved, ColorResolutionState& st
         }
     };
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (state.document->isAXCustomColorModeActive()) {
         auto computedStyleColor = resolveColor(StyleColorOptionsPurpose::ComputedStyle);
         auto renderColor = resolveColor(StyleColorOptionsPurpose::Rendering);
@@ -119,5 +146,4 @@ WTF::TextStream& operator<<(WTF::TextStream& ts, const KeywordColor& keywordColo
     return ts << "keywordColor(style color: "_s << keywordColor.computedStyleColor.debugDescription() << ", render color: " << keywordColor.renderColor.debugDescription() << ')';
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

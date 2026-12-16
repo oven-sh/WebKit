@@ -32,11 +32,11 @@
 
 namespace WTF {
 
-    DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(SegmentedVector);
+    DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(SegmentedVector);
 
     // An iterator for SegmentedVector. It supports only the pre ++ operator
     template <typename T, size_t SegmentSize, size_t InlineCapacity, SegmentedVectorGrowthPolicy GrowthPolicy, typename Malloc> class SegmentedVector;
-    template <typename T, size_t SegmentSize = 8, size_t InlineCapacity = 0, SegmentedVectorGrowthPolicy GrowthPolicy = SegmentedVectorGrowthPolicy::Constant, typename Malloc = SegmentedVectorMalloc> class SegmentedVectorIterator {
+    template <typename T, size_t SegmentSize = 8, size_t InlineCapacity = 0, SegmentedVectorGrowthPolicy GrowthPolicy = SegmentedVectorGrowthPolicy::Constant, typename Malloc = SegmentedVectorMalloc> class WTF_VIEW_TYPE SegmentedVectorIterator {
         WTF_MAKE_CONFIGURABLE_ALLOCATED(FastMalloc);
     private:
         friend class SegmentedVector<T, SegmentSize, InlineCapacity, GrowthPolicy, Malloc>;
@@ -180,7 +180,7 @@ namespace WTF {
         }
 
         template<typename... Args>
-        ALWAYS_INLINE T& alloc(Args&&... args)
+        ALWAYS_INLINE T& alloc(Args&&... args) LIFETIME_BOUND
         {
             size_t newIndex = m_size++;
             if constexpr (hasInlineStorage) {
@@ -394,7 +394,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
             IGNORE_WARNINGS_END
 #endif
             size_t segSize = sizeOfSegment(m_segments.size());
-            auto* ptr = Malloc::malloc(sizeof(T) * segSize);
+            auto* ptr = MallocForElements<T, Malloc>::malloc(sizeof(T) * segSize);
             m_segments.append(SegmentPtr(static_cast<Segment*>(ptr), { }));
         }
 

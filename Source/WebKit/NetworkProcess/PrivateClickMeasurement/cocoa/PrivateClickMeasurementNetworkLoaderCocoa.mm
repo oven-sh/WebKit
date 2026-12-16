@@ -36,7 +36,7 @@
 #import <wtf/NeverDestroyed.h>
 #import <wtf/cocoa/SpanCocoa.h>
 
-static RetainPtr<SecTrustRef>& LEGACY_NODELETE allowedLocalTestServerTrust()
+NODELETE static RetainPtr<SecTrustRef>& allowedLocalTestServerTrust()
 {
     static NeverDestroyed<RetainPtr<SecTrustRef>> serverTrust;
     return serverTrust.get();
@@ -82,7 +82,7 @@ namespace WebKit::PCM {
 
 enum class LoadTaskIdentifierType { };
 using LoadTaskIdentifier = ObjectIdentifier<LoadTaskIdentifierType>;
-static HashMap<LoadTaskIdentifier, RetainPtr<NSURLSessionDataTask>>& LEGACY_NODELETE taskMap()
+NODELETE static HashMap<LoadTaskIdentifier, RetainPtr<NSURLSessionDataTask>>& taskMap()
 {
     static NeverDestroyed<HashMap<LoadTaskIdentifier, RetainPtr<NSURLSessionDataTask>>> map;
     return map.get();
@@ -90,7 +90,7 @@ static HashMap<LoadTaskIdentifier, RetainPtr<NSURLSessionDataTask>>& LEGACY_NODE
 
 static NSURLSession *statelessSessionWithoutRedirectsSingleton(const ApplicationBundleIdentifiersOrAuditToken& applicationBundleIdentifier)
 {
-    static NeverDestroyed<RetainPtr<WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON>> delegate = adoptNS([WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON new]);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT static NeverDestroyed<RetainPtr<WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON>> delegate = adoptNS([WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON new]);
     static NeverDestroyed<RetainPtr<NSURLSession>> session = [&] {
         RetainPtr configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];
 
@@ -138,7 +138,7 @@ void NetworkLoader::start(URL&& url, RefPtr<JSON::Object>&& jsonPayload, WebCore
     if (jsonPayload) {
         request.get().HTTPMethod = @"POST";
         [request setValue:WebCore::HTTPHeaderValues::applicationJSONContentType().createNSString().get() forHTTPHeaderField:@"Content-Type"];
-        auto body = jsonPayload->toJSONString().utf8();
+        auto body = makeUTF8CString(jsonPayload->toJSONString());
         request.get().HTTPBody = toNSData(byteCast<uint8_t>(body.span())).get();
     }
 

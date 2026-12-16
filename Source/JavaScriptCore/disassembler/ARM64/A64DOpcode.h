@@ -30,7 +30,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace ARM64Disassembler {
+namespace JSC::ARM64Disassembler {
 
 class A64DOpcode {
 public:
@@ -51,10 +51,10 @@ private:
     void bufferPrintf(const char* format, ...) WTF_ATTRIBUTE_PRINTF(2, 3);
 
     // Append PC-relative target address with JSC-specific metadata
-    void appendPCRelativeOffset(uint32_t* pc, int32_t immediate);
+    void appendPCRelativeTarget(uint8_t* targetPC);
 
     // MoveWide constant tracking across instruction sequences
-    void LEGACY_NODELETE trackMoveWideConstant(int category, int64_t immediate, uint8_t shiftAmount, uint8_t destRegister, uint8_t is64Bit);
+    NODELETE void trackMoveWideConstant(int category, int64_t immediate, uint8_t shiftAmount, uint8_t destRegister, uint8_t is64Bit);
     void maybeAnnotateBuiltConstant();
 
     // JSC pointer analysis
@@ -74,7 +74,7 @@ private:
     uint8_t m_moveWideDestReg;
 };
 
-} } // namespace JSC::ARM64Disassembler
+} // namespace JSC::ARM64Disassembler
 
 using JSC::ARM64Disassembler::A64DOpcode;
 

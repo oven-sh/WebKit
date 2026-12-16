@@ -33,6 +33,7 @@
 #include <WebCore/ScrollTimelineOptions.h>
 #include <WebCore/StyleScrollFunction.h>
 #include <WebCore/Styleable.h>
+#include <wtf/CheckedPtr.h>
 #include <wtf/Ref.h>
 #include <wtf/WeakHashSet.h>
 #include <wtf/WeakPtr.h>
@@ -42,7 +43,10 @@ namespace WebCore {
 class AnimationTimelinesController;
 class Document;
 class Element;
+class RenderBox;
+class RenderElement;
 class ScrollableArea;
+class WritingMode;
 struct ResolvableTimelineRange;
 
 namespace Style {
@@ -53,12 +57,13 @@ class ScrollTimeline : public AnimationTimeline {
 public:
     static Ref<ScrollTimeline> create(Document&, ScrollTimelineOptions&& = { });
     static Ref<ScrollTimeline> create(const Style::ScopedName&, ScrollAxis);
-    static Ref<ScrollTimeline> LEGACY_NODELETE create(Scroller, ScrollAxis);
+    NODELETE static Ref<ScrollTimeline> create(Scroller, ScrollAxis);
     static Ref<ScrollTimeline> createInactiveStyleOriginatedTimeline(const AtomString& name);
 
     const WeakStyleable& sourceStyleable() const LIFETIME_BOUND { return m_source; }
     virtual RefPtr<Element> bindingsSource() const;
     virtual RefPtr<Element> source() const;
+    virtual const RenderElement* sourceRenderer() const;
     void setSource(Element*);
     void setSource(const Styleable&);
 
@@ -70,7 +75,7 @@ public:
 
     bool isInactiveStyleOriginatedTimeline() const { return m_isInactiveStyleOriginatedTimeline; }
 
-    bool LEGACY_NODELETE matchesAnonymousScrollFunctionForSource(const Style::ScrollFunction&, const Styleable&) const;
+    NODELETE bool matchesAnonymousScrollFunctionForSource(const Style::ScrollFunction&, const Styleable&) const;
 
     AnimationTimeline::ShouldUpdateAnimationsAndSendEvents documentWillUpdateAnimationsAndSendEvents() override;
     void updateCurrentTimeIfStale();
@@ -79,9 +84,9 @@ public:
 
     std::optional<WebAnimationTime> currentTime(UseCachedCurrentTime = UseCachedCurrentTime::Yes) override;
     Style::SingleAnimationRange defaultRange() const override;
-    Element* LEGACY_NODELETE timelineScopeDeclaredElement() const { return m_timelineScopeElement.get(); }
-    void LEGACY_NODELETE setTimelineScopeElement(const Element&);
-    void clearTimelineScopeDeclaredElement() { m_timelineScopeElement = nullptr; }
+    NODELETE Element* scopeElement() const { return m_scopeElement.get(); }
+    NODELETE void setScopeElement(const Element&);
+    void clearScopeElement() { m_scopeElement = nullptr; }
 
     virtual std::pair<WebAnimationTime, WebAnimationTime> intervalForAttachmentRange(const ResolvableTimelineRange&) const;
 
@@ -98,6 +103,8 @@ public:
     bool canBeAccelerated() const final;
 #endif
 
+    ScrollableArea* sourceScrollableArea() const;
+
 protected:
     explicit ScrollTimeline(const Style::ScopedName&, ScrollAxis);
 
@@ -110,6 +117,16 @@ protected:
 
     static ScrollableArea* scrollableAreaForSourceRenderer(const RenderElement*, Document&);
     ResolvedScrollDirection resolvedScrollDirection() const;
+    struct NearestScrollContainer {
+        CheckedPtr<const RenderBox> renderer;
+        // The timeline's axis resolved to a physical one.
+        bool isVertical { false };
+    };
+    // The nearest scroll container of the given renderer that scrolls in this timeline's axis.
+    std::optional<NearestScrollContainer> nearestScrollContainer(const RenderElement&) const;
+    // For a scroll(nearest) timeline or a view timeline, the source scroll container: the nearest scroll container of
+    // the element the timeline belongs to, or of the subject. Null if the source is given directly.
+    virtual std::optional<NearestScrollContainer> sourceFromNearestScrollContainer() const;
     void sourceMetricsDidChange();
     bool isStyleOriginated() const { return m_isStyleOriginated; }
 
@@ -138,12 +155,13 @@ private:
 #endif
     CurrentTimeData computeCurrentTimeData() const;
     void cacheCurrentTime();
+    bool isVerticalAxis(WritingMode) const;
 
     WeakStyleable m_source;
     ScrollAxis m_axis { ScrollAxis::Block };
     Style::ScopedName m_name;
     Scroller m_scroller { Scroller::Self };
-    WeakPtr<Element, WeakPtrImplWithEventTargetData> m_timelineScopeElement;
+    WeakPtr<Element, WeakPtrImplWithEventTargetData> m_scopeElement;
     CurrentTimeData m_cachedCurrentTimeData { };
     bool m_isInactiveStyleOriginatedTimeline { false };
     bool m_isStyleOriginated { false };

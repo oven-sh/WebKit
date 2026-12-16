@@ -78,6 +78,27 @@ public:
         return tryCreate(vm, vm.cellButterflyStructure(indexingType), length);
     }
 
+    ALWAYS_INLINE static JSCellButterfly* tryCreateFilled(VM& vm, Structure* structure, unsigned length, JSValue value)
+    {
+        ASSERT(hasContiguous(structure->indexingType()));
+        if (length > IndexingHeader::maximumLength) [[unlikely]]
+            return nullptr;
+
+        // Because of the above maximumLength requirement, allocationSize can never overflow.
+        void* buffer = tryAllocateCell<JSCellButterfly>(vm, allocationSize(length));
+        if (!buffer) [[unlikely]]
+            return nullptr;
+        JSCellButterfly* result = new (NotNull, buffer) JSCellButterfly(vm, structure, length, value);
+        result->finishCreation(vm);
+        ensureStillAliveHere(value);
+        return result;
+    }
+
+    ALWAYS_INLINE static JSCellButterfly* tryCreateFilled(VM& vm, IndexingType indexingType, unsigned length, JSValue value)
+    {
+        return tryCreateFilled(vm, vm.cellButterflyStructure(indexingType), length, value);
+    }
+
     static JSCellButterfly* create(VM& vm, IndexingType indexingType, unsigned length)
     {
 #if USE(BUN_JSC_ADDITIONS)
@@ -95,12 +116,13 @@ public:
     {
         auto throwScope = DECLARE_THROW_SCOPE(vm);
 
-        IndexingType indexingType = array->indexingType() & IndexingShapeMask;
+        IndexingType indexingType = array->indexingType();
         unsigned length = array->length();
 
         // FIXME: JSCellButterfly::createFromArray should support re-using non contiguous indexing types as well.
-        if (isCopyOnWrite(indexingType)) {
-            if (hasContiguous(indexingType))
+        if (isCopyOnWrite(array->indexingMode())) {
+            // Bun: copy-on-write storage outside the heap has no cell in front of it and may have holes. It is copied below.
+            if (hasContiguous(indexingType) && !isOutsideHeap(array->butterfly()))
                 return JSCellButterfly::fromButterfly(array->butterfly());
         }
 
@@ -113,22 +135,16 @@ public:
         if (!length)
             return result;
 
-        if (indexingType == ContiguousShape || indexingType == Int32Shape) {
-            for (unsigned i = 0; i < length; i++) {
-                JSValue value = array->butterfly()->contiguous().at(array, i).get();
-                value = !!value ? value : jsUndefined();
-                result->setIndex(vm, i, value);
-            }
+        if (indexingType == ArrayWithContiguous || indexingType == ArrayWithInt32 || indexingType == ArrayWithUndecided) {
+            copyArrayElements<ArrayFillMode::Undefined, NeedsGCSafeOps::No>(result->toButterfly()->contiguous().data(), 0, array->butterfly()->contiguous().data(), 0, length, indexingType);
+            if (indexingType == ArrayWithContiguous)
+                vm.writeBarrier(result);
             return result;
         }
 
-        if (indexingType == DoubleShape) {
+        if (indexingType == ArrayWithDouble) {
             ASSERT(Options::allowDoubleShape());
-            for (unsigned i = 0; i < length; i++) {
-                double d = array->butterfly()->contiguousDouble().at(array, i);
-                JSValue value = std::isnan(d) ? jsUndefined() : JSValue(JSValue::EncodeAsDouble, d);
-                result->setIndex(vm, i, value);
-            }
+            copyArrayElements<ArrayFillMode::Undefined, NeedsGCSafeOps::No>(result->toButterfly()->contiguous().data(), 0, array->butterfly()->contiguousDouble().data(), 0, length, indexingType);
             return result;
         }
 
@@ -203,7 +219,7 @@ public:
         visitor.appendValuesHidden(butterfly->contiguous().data(), butterfly->publicLength());
     }
 
-    void LEGACY_NODELETE copyToArguments(JSGlobalObject*, JSValue* firstElementDest, unsigned offset, unsigned length);
+    NODELETE void copyToArguments(JSGlobalObject*, JSValue* firstElementDest, unsigned offset, unsigned length);
 
     template<typename, SubspaceAccess>
     static CompleteSubspace* subspaceFor(VM& vm)
@@ -250,6 +266,23 @@ private:
         if (hasContiguous(indexingType())) {
             for (unsigned index = 0; index < length; ++index)
                 toButterfly()->contiguous().at(this, index).setStartingValue(JSValue());
+        }
+    }
+
+    JSCellButterfly(VM& vm, Structure* structure, unsigned length, JSValue value)
+        : Base(vm, structure)
+    {
+        m_header.setVectorLength(length);
+        m_header.setPublicLength(length);
+        ASSERT(hasContiguous(indexingType()));
+        if (length) {
+#if OS(DARWIN)
+            EncodedJSValue encoded = JSValue::encode(value);
+            memset_pattern8(static_cast<void*>(toButterfly()->contiguous().data()), &encoded, sizeof(EncodedJSValue) * length);
+#else
+            for (unsigned index = 0; index < length; ++index)
+                toButterfly()->contiguous().at(this, index).setStartingValue(value);
+#endif
         }
     }
 

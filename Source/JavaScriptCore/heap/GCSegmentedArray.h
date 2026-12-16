@@ -27,8 +27,8 @@
 
 #include "JSExportMacros.h"
 #include <wtf/Compiler.h>
-#include <wtf/DebugHeap.h>
 #include <wtf/DoublyLinkedList.h>
+#include <wtf/FastMalloc.h>
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Forward.h>
 #include <wtf/Noncopyable.h>

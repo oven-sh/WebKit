@@ -59,13 +59,13 @@ public:
         return adoptRef(*new GPUQueue(WTF::move(backing), WTF::move(gpu), device));
     }
 
-    String LEGACY_NODELETE label() const;
+    NODELETE String label() const;
     void setLabel(String&&);
 
     void submit(Vector<Ref<GPUCommandBuffer>>&&);
 
     using OnSubmittedWorkDonePromise = DOMPromiseDeferred<void>;
-    void onSubmittedWorkDone(OnSubmittedWorkDonePromise&&);
+    void onSubmittedWorkDone(ScriptExecutionContext&, OnSubmittedWorkDonePromise&&);
 
     ExceptionOr<void> writeBuffer(
         GPUBuffer&,
@@ -90,10 +90,10 @@ public:
         const GPUDrawElementImageSource&,
         const GPUDrawElementImageDestination&);
 
-    ::WebGPU::Queue& backing() { return m_backing; }
-    const ::WebGPU::Queue& backing() const { return m_backing; }
+    ::WebGPU::Queue& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::Queue& backing() const LIFETIME_BOUND { return m_backing; }
 
-    GPUDevice* LEGACY_NODELETE device() const;
+    NODELETE GPUDevice* device() const;
 
     bool hasActiveInspectorCanvasCallTracer() const;
 

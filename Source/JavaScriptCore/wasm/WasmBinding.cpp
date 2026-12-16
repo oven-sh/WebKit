@@ -37,18 +37,43 @@
 #include "LinkBuffer.h"
 #include "WasmCallingConvention.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 using JIT = CCallHelpers;
+
+bool isForImage(const CCallHelpers& jit)
+{
+    return jit.policy().recordsProcessAddresses;
+}
+
+void loadImagePointer(CCallHelpers& jit, GPRReg instance, uint32_t slot, GPRReg dest)
+{
+    jit.loadPtr(CCallHelpers::Address(instance, JSWebAssemblyInstance::offsetOfImageCodePointers()), dest);
+    jit.loadPtr(CCallHelpers::Address(dest, safeCast<int32_t>(slot * sizeof(void*))), dest);
+}
+
+void callOperation(CCallHelpers& jit, CodePtr<OperationPtrTag> operation)
+{
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+    if (isForImage(jit)) {
+        if (std::optional<uint32_t> slot = ImagePointerTable::slotOfOperation(operation.taggedPtr())) {
+            GPRReg scratch = jit.scratchRegister();
+            jit.loadPtr(CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfImageCodePointers()), scratch);
+            jit.call(CCallHelpers::Address(scratch, safeCast<int32_t>(*slot * sizeof(void*))), OperationPtrTag);
+            return;
+        }
+    }
+#endif
+    jit.callOperation<OperationPtrTag>(operation);
+}
 
 void emitPrepareToCageMemoryBase(CCallHelpers& jit, GPRReg instance, GPRReg scratch)
 {
 #if GIGACAGE_ENABLED
-    if (!jit.policy().recordsProcessAddresses)
+    if (!isForImage(jit))
         return;
     auto loadPointer = [&](uint32_t slot) {
-        jit.loadPtr(CCallHelpers::Address(instance, JSWebAssemblyInstance::offsetOfImageCodePointers()), scratch);
-        jit.loadPtr(CCallHelpers::Address(scratch, safeCast<int32_t>(slot * sizeof(void*))), scratch);
+        loadImagePointer(jit, instance, slot, scratch);
     };
     loadPointer(ImagePointerTable::primitiveGigacageDisableRequest);
     auto isDisabled = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(scratch));
@@ -84,7 +109,7 @@ void emitWasmToWasm(CCallHelpers& jit, const Wasm::ModuleInformation& info, unsi
     GPRReg scratch = wasmCallingConvention().prologueScratchGPRs[0];
     ASSERT(scratch != GPRReg::InvalidGPRReg);
     ASSERT(noOverlap(scratch, GPRInfo::wasmContextInstancePointer));
-    static_assert(WasmCallableFunction::offsetOfEntrypointLoadLocation() == WasmCallableFunction::offsetOfTargetInstance() + sizeof(void*));
+    static_assert(WasmCallableFunction::offsetOfEntrypoint() == WasmCallableFunction::offsetOfTargetInstance() + sizeof(void*));
 
     JIT_COMMENT(jit, "Store Callee's wasm callee for import function ", importIndex);
     jit.loadPtr(JIT::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfBoxedCallee(info, importIndex)), scratch);
@@ -104,7 +129,6 @@ void emitWasmToWasm(CCallHelpers& jit, const Wasm::ModuleInformation& info, unsi
     }
 
     // Tail call into the callee WebAssembly function.
-    jit.loadPtr(JIT::Address(scratch), scratch);
     jit.farJump(scratch, WasmEntryPtrTag);
 }
 
@@ -122,6 +146,6 @@ std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> wasmToWasm
     return FINALIZE_WASM_CODE(patchBuffer, WasmEntryPtrTag, nullptr, "WebAssembly->WebAssembly import[%i]", importIndex);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

@@ -77,9 +77,27 @@ void* OSAllocator::tryReserveUncommittedAligned(size_t bytes, size_t alignment, 
     return aligned;
 }
 
+static void* tryVirtualAllocWithRetry(void* address, size_t bytes, DWORD allocationType, DWORD protection)
+{
+    // A commit that hits the commit limit is retried the way libpas does it, with the same numbers
+    // (virtual_alloc_with_retry in pas_page_malloc.c).
+    constexpr unsigned maxRetries = 10;
+    constexpr DWORD retryDelayMS = 50;
+    for (unsigned retry = 0; ; ++retry) {
+        if (void* result = VirtualAlloc(address, bytes, allocationType, protection))
+            return result;
+        DWORD error = GetLastError();
+        if (error != ERROR_COMMITMENT_LIMIT && error != ERROR_NOT_ENOUGH_MEMORY)
+            return nullptr;
+        if (retry == maxRetries)
+            return nullptr;
+        Sleep(retryDelayMS);
+    }
+}
+
 void* OSAllocator::tryReserveAndCommit(size_t bytes, Usage, void* address, bool writable, bool executable, bool, unsigned)
 {
-    return VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT, protection(writable, executable));
+    return tryVirtualAllocWithRetry(address, bytes, MEM_RESERVE | MEM_COMMIT, protection(writable, executable));
 }
 
 void* OSAllocator::reserveAndCommit(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd)
@@ -91,8 +109,7 @@ void* OSAllocator::reserveAndCommit(size_t bytes, Usage usage, void* address, bo
 
 void OSAllocator::commit(void* address, size_t bytes, bool writable, bool executable)
 {
-    void* result = VirtualAlloc(address, bytes, MEM_COMMIT, protection(writable, executable));
-    if (!result)
+    if (!tryVirtualAllocWithRetry(address, bytes, MEM_COMMIT, protection(writable, executable)))
         CRASH();
 }
 
@@ -129,24 +146,6 @@ void OSAllocator::releaseDecommitted(void* address, size_t bytes, unsigned)
 
 void OSAllocator::hintMemoryNotNeededSoon(void*, size_t)
 {
-}
-
-static bool tryCommitWithRetry(void* address, size_t bytes, DWORD protection)
-{
-    // A commit that hits the commit limit is retried the way libpas does it, with the same numbers
-    // (virtual_alloc_with_retry in pas_page_malloc.c).
-    constexpr unsigned maxRetries = 10;
-    constexpr DWORD retryDelayMS = 50;
-    for (unsigned retry = 0; ; ++retry) {
-        if (VirtualAlloc(address, bytes, MEM_COMMIT, protection))
-            return true;
-        DWORD error = GetLastError();
-        if (error != ERROR_COMMITMENT_LIMIT && error != ERROR_NOT_ENOUGH_MEMORY)
-            return false;
-        if (retry == maxRetries)
-            return false;
-        Sleep(retryDelayMS);
-    }
 }
 
 bool OSAllocator::tryProtect(void* address, size_t bytes, bool readable, bool writable)
@@ -198,7 +197,7 @@ bool OSAllocator::tryProtect(void* address, size_t bytes, bool readable, bool wr
         ASSERT(memInfo.RegionSize > 0);
         ASSERT(static_cast<char*>(memInfo.BaseAddress) == currentPtr);
         size_t chunkSize = std::min(static_cast<size_t>(memInfo.RegionSize), bytes - totalSeen);
-        if (!tryCommitWithRetry(currentPtr, chunkSize, protection))
+        if (!tryVirtualAllocWithRetry(currentPtr, chunkSize, MEM_COMMIT, protection))
             return false;
         currentPtr += chunkSize;
         totalSeen += chunkSize;

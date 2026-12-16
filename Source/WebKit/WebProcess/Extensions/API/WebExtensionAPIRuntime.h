@@ -41,8 +41,10 @@ class WebExtensionAPIRuntime;
 
 class WebExtensionAPIRuntimeBase : public JSWebExtensionWrappable {
 public:
-    JSValueRef reportError(String errorMessage, JSGlobalContextRef, NOESCAPE const Function<void()>& = nullptr);
+    JSValueRef reportError(const String& errorMessage, JSGlobalContextRef, NOESCAPE const Function<void()>& = nullptr);
     JSValueRef reportError(const String& errorMessage, WebExtensionCallbackHandler&);
+
+    JSValueRef messageSerialization(JSContextRef);
 
 private:
     friend class WebExtensionAPIRuntime;
@@ -68,32 +70,37 @@ public:
     double getFrameId(JSContextRef, JSValueRef);
     String getDocumentId(JSContextRef, JSValueRef, String& outExceptionString);
 
-    void setUninstallURL(URL, Ref<WebExtensionCallbackHandler>&&);
+    void setUninstallURL(const URL&, Ref<WebExtensionCallbackHandler>&&);
 
     void openOptionsPage(Ref<WebExtensionCallbackHandler>&&);
     void reload();
 
-    String LEGACY_NODELETE runtimeIdentifier();
+    NODELETE String runtimeIdentifier();
 
-    JSValueRef LEGACY_NODELETE lastError();
+    NODELETE JSValueRef lastError();
 
-    void sendMessage(WebPageProxyIdentifier, WebFrame&, const String& extensionID, const String& messageJSON, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    JSValueRef onInstalledReason(JSContextRef);
+    JSValueRef platformArch(JSContextRef);
+    JSValueRef platformOS(JSContextRef);
+
+    void sendMessage(WebPageProxyIdentifier, WebFrame&, JSContextRef, const String& extensionID, JSValueRef message, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
     RefPtr<WebExtensionAPIPort> connect(WebPageProxyIdentifier, WebFrame&, JSContextRef, const String& extensionID, RefPtr<JSON::Value> options, String& outExceptionString);
 
     void sendNativeMessage(WebFrame&, const String& applicationID, const String& messageJSON, Ref<WebExtensionCallbackHandler>&&);
     RefPtr<WebExtensionAPIPort> connectNative(WebPageProxyIdentifier, JSContextRef, const String& applicationID);
 
-    WebExtensionAPIEvent& onConnect();
-    WebExtensionAPIEvent& onInstalled();
-    WebExtensionAPIEvent& onMessage();
-    WebExtensionAPIEvent& onStartup();
-    WebExtensionAPIEvent& onConnectExternal();
-    WebExtensionAPIEvent& onMessageExternal();
+    WebExtensionAPIEvent& onConnect() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onInstalled() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onMessage() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onStartup() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onConnectExternal() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onMessageExternal() LIFETIME_BOUND;
 
 private:
     friend class WebExtensionAPIWebPageRuntime;
 
-    static bool parseConnectOptions(RefPtr<JSON::Value>, std::optional<String>& name, const String& sourceKey, String& outExceptionString);
+    static bool parseConnectOptions(RefPtr<JSON::Value>, std::optional<String>& name, bool& usesStructuredClone, const String& sourceKey, String& outExceptionString);
+    static bool parseMessageSerialization(RefPtr<JSON::Value>, bool& usesStructuredClone, const String& sourceKey, String& outExceptionString);
 
     const RefPtr<WebExtensionAPIEvent> m_onConnect;
     const RefPtr<WebExtensionAPIEvent> m_onInstalled;
@@ -109,11 +116,14 @@ class WebExtensionAPIWebPageRuntime : public WebExtensionAPIObject, public WebEx
 public:
     WebExtensionAPIWebPageRuntime& runtime() final { return *this; }
 
-    void sendMessage(WebPage&, WebFrame&, const String& extensionID, const String& messageJSON, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void sendMessage(WebPage&, WebFrame&, JSContextRef, const String& extensionID, JSValueRef message, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
     RefPtr<WebExtensionAPIPort> connect(WebPage&, WebFrame&, JSContextRef, const String& extensionID, RefPtr<JSON::Value> options, String& outExceptionString);
 };
 
 JSValueRef toWebAPI(JSContextRef, const WebExtensionMessageSenderParameters&);
+
+// Whether a runtime message or connect event from the sender should not be delivered to listeners in this frame.
+bool shouldSkipFrameForRuntimeEvent(const WebExtensionMessageSenderParameters&, const WebFrame&);
 
 } // namespace WebKit
 

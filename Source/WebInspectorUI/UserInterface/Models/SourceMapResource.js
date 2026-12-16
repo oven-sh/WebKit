@@ -130,7 +130,7 @@ WI.SourceMapResource = class SourceMapResource extends WI.Resource
 
         function sourceMapResourceLoadError(error)
         {
-            console.error(error || "There was an unknown error calling Network.loadResource.");
+            WI.reportInternalError(error || "There was an unknown error calling Network.loadResource.");
             this.markAsFailed();
             return Promise.resolve({error: WI.UIString("An error occurred trying to load the resource.")});
         }
@@ -157,14 +157,7 @@ WI.SourceMapResource = class SourceMapResource extends WI.Resource
             });
         }
 
-        // Under Site Isolation, ProxyingNetworkAgent implements Network.loadResource on the backend
-        // (web-page) target, fanning the load out to the frame's owning process. Route there when
-        // Network is enabled on the backend target; otherwise this resource's target handles it.
-        // Mirrors Resource.requestContentFromBackend.
-        let target = this._target;
-        if (WI.networkManager.networkEnabledOnBackendTarget && WI.backendTarget && WI.backendTarget !== target && WI.backendTarget.hasCommand("Network.loadResource"))
-            target = WI.backendTarget;
-
+        let target = WI.networkManager.networkTargetForCommand(this._target, "Network.loadResource");
         if (!target.hasCommand("Network.loadResource"))
             return sourceMapResourceLoadError.call(this);
 
@@ -181,7 +174,7 @@ WI.SourceMapResource = class SourceMapResource extends WI.Resource
     createSourceCodeLocation(lineNumber, columnNumber)
     {
         // SourceCodeLocations are always constructed with raw resources and raw locations. Lookup the raw location.
-        let [generatedLine, generatedColumn] = this._sourceMap.findGeneratedPosition(this.url, lineNumber);
+        let [generatedLine, generatedColumn] = this._sourceMap.findGeneratedPosition(this.url, lineNumber, columnNumber);
 
         // Keep in sync with `WI.SourceCodeLocation.prototype.resolveMappedLocation`.
         var originalSourceCode = this._sourceMap.originalSourceCode;

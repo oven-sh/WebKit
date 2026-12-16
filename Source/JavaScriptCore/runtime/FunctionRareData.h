@@ -74,7 +74,7 @@ public:
     static constexpr ptrdiff_t offsetOfInternalFunctionAllocationProfile() { return OBJECT_OFFSETOF(FunctionRareData, m_internalFunctionAllocationProfile); }
     static constexpr ptrdiff_t offsetOfExecutable() { return OBJECT_OFFSETOF(FunctionRareData, m_executable); }
 #if ENABLE(AOT)
-    // What AOT::ClassTable::createThis() allocated with this function as new.target, and a number that stands for the compiled function it was constructing.
+    // The Structure that AOT::ClassTable::createThis() last used with this new.target, and the constructed function.
     static constexpr uint32_t maxCompiledAllocationConstructor = (1u << 24) - 1;
     Structure* compiledAllocationStructure() const { return m_compiledAllocationStructureID.get(); }
     uint32_t compiledAllocationConstructor() const { return static_cast<uint32_t>(m_compiledAllocationConstructorHighBits) << 16 | m_compiledAllocationConstructorLowBits; }
@@ -129,6 +129,13 @@ public:
 
     ExecutableBase* executable() const LIFETIME_BOUND { return m_executable.get(); }
 
+    JSFunction* generatorBodyFunction() const LIFETIME_BOUND { return m_generatorBodyFunction.get(); }
+    void setGeneratorBodyFunction(VM& vm, JSFunction* function)
+    {
+        WTF::storeStoreFence();
+        m_generatorBodyFunction.set(vm, this, function);
+    }
+
     bool hasReifiedLength() const { return m_hasReifiedLength; }
     void setHasReifiedLength() { m_hasReifiedLength = true; }
     bool hasReifiedName() const { return m_hasReifiedName; }
@@ -173,6 +180,7 @@ private:
     InternalFunctionAllocationProfile m_internalFunctionAllocationProfile;
     WriteBarrierStructureID m_boundFunctionStructureID;
     WriteBarrier<ExecutableBase> m_executable;
+    WriteBarrier<JSFunction> m_generatorBodyFunction;
     std::unique_ptr<AllocationProfileClearingWatchpoint> m_allocationProfileClearingWatchpoint;
     bool m_hasReifiedLength : 1;
     bool m_hasReifiedName : 1;
@@ -186,7 +194,7 @@ private:
 };
 
 #if ENABLE(AOT)
-static_assert(sizeof(FunctionRareData) == 72, "What the compiler keeps here fills the padding at the end of the cell");
+static_assert(sizeof(FunctionRareData) == 80, "What the compiler keeps here fills the padding at the end of the cell");
 #endif
 
 class FunctionRareData::AllocationProfileClearingWatchpoint final : public Watchpoint {

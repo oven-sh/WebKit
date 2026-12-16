@@ -71,10 +71,10 @@ public:
     void abort(AbortPromise&&);
     void canMakePayment(Document&, CanMakePaymentPromise&&);
 
-    const String& LEGACY_NODELETE id() const;
-    PaymentAddress* shippingAddress() const { return m_shippingAddress.get(); }
+    NODELETE const String& id() const;
+    PaymentAddress* shippingAddress() const LIFETIME_BOUND { return m_shippingAddress.get(); }
     const String& shippingOption() const LIFETIME_BOUND { return m_shippingOption; }
-    std::optional<PaymentShippingType> LEGACY_NODELETE shippingType() const;
+    NODELETE std::optional<PaymentShippingType> shippingType() const;
 
     enum class State {
         Created,
@@ -126,7 +126,7 @@ private:
     void settleDetailsPromise(UpdateReason);
     void whenDetailsSettled(std::function<void()>&&);
     void abortWithException(Exception&&);
-    PaymentHandler* activePaymentHandler() { return m_activePaymentHandler ? m_activePaymentHandler->paymentHandler.ptr() : nullptr; }
+    PaymentHandler* activePaymentHandler() LIFETIME_BOUND { return m_activePaymentHandler ? m_activePaymentHandler->paymentHandler.ptr() : nullptr; }
     void settleShowPromise(ExceptionOr<PaymentResponse&>&&);
     void closeActivePaymentHandler();
 
@@ -136,7 +136,7 @@ private:
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::PaymentRequest; }
-    ScriptExecutionContext* LEGACY_NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
     bool isPaymentRequest() const final { return true; }
     void refEventTarget() final { ref(); }
     void derefEventTarget() final { deref(); }

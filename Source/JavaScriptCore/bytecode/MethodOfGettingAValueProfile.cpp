@@ -29,11 +29,44 @@
 #if ENABLE(DFG_JIT)
 
 #include "ArithProfile.h"
+#include "BytecodeStructs.h"
 #include "CCallHelpers.h"
 #include "CodeBlock.h"
+#include "InlineCallFrame.h"
+#include "JITOperations.h"
 #include "JSCJSValueInlines.h"
 
 namespace JSC {
+
+void MethodOfGettingAValueProfile::emitReportGeneratorLocals(CCallHelpers& jit, VM& vm, const CodeOrigin& exitOrigin) const
+{
+    if (m_kind != Kind::GeneratorLocalValueProfiles)
+        return;
+
+    InlineCallFrame* inlineCallFrame = m_codeOrigin.inlineCallFrame();
+    const CodeOrigin* codeOrigin = &exitOrigin;
+    while (codeOrigin->inlineCallFrame() != inlineCallFrame) {
+        if (!codeOrigin->inlineCallFrame())
+            return;
+        codeOrigin = codeOrigin->inlineCallFrame()->getCallerSkippingTailCalls();
+        if (!codeOrigin)
+            return;
+    }
+
+    CodeBlock* profiledBlock = jit.baselineCodeBlockFor(m_codeOrigin);
+    // From op_save_generator_locals on, the scope has the locals of another yield. op_ret follows it.
+    auto exitInstruction = profiledBlock->instructions().at(codeOrigin->bytecodeIndex());
+    if (exitInstruction->is<OpSaveGeneratorLocals>() || exitInstruction->is<OpRet>())
+        return;
+
+    auto instruction = profiledBlock->instructions().at(m_codeOrigin.bytecodeIndex());
+    VirtualRegister frame = remapOperand(inlineCallFrame, instruction->as<OpRestoreGeneratorLocals>().m_frame).virtualRegister();
+    jit.loadPtr(CCallHelpers::addressFor(frame), GPRInfo::argumentGPR2);
+    jit.setupArguments<decltype(operationOSRExitReportGeneratorLocals)>(CCallHelpers::TrustedImmPtr(profiledBlock), CCallHelpers::TrustedImmPtr(instruction.ptr()), GPRInfo::argumentGPR2);
+    jit.prepareCallOperation(vm);
+    jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(operationOSRExitReportGeneratorLocals)), GPRInfo::nonArgGPR0);
+    jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
+}
 
 void MethodOfGettingAValueProfile::emitReportValue(CCallHelpers& jit, CodeBlock* optimizedCodeBlock, GPRReg valueGPR, GPRReg tempGPR, TagRegistersMode mode) const
 {
@@ -46,7 +79,10 @@ void MethodOfGettingAValueProfile::emitReportValue(CCallHelpers& jit, CodeBlock*
     case Kind::None:
         RELEASE_ASSERT_NOT_REACHED();
         return;
-        
+
+    case Kind::GeneratorLocalValueProfiles:
+        return;
+
     case Kind::LazyOperandValueProfile: {
         LazyOperandValueProfileKey key(m_codeOrigin.bytecodeIndex(), Operand::fromBits(m_rawOperand));
         

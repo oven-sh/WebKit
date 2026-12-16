@@ -550,6 +550,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<32>(dest, src, dataTempRegister);
     }
@@ -563,6 +564,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<32, S>(dest, src, dataTempRegister);
     }
@@ -601,6 +603,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<64>(dest, src, dataTempRegister);
     }
@@ -624,6 +627,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<64>(dest, src, dataTempRegister);
     }
@@ -1385,8 +1389,8 @@ public:
 
     void or32(TrustedImm32 imm, Address address)
     {
-        load32(address, getCachedDataTempRegisterIDAndInvalidate());
-        or32(imm, dataTempRegister, dataTempRegister);
+        load32(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        or32(imm, memoryTempRegister, getCachedDataTempRegisterIDAndInvalidate());
         store32(dataTempRegister, address);
     }
 
@@ -1459,6 +1463,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.orr<64>(dest, src, dataTempRegister);
     }
@@ -1782,6 +1787,7 @@ public:
                 return;
             }
 
+            ASSERT(src != dataTempRegister);
             move(imm, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.eor<32>(dest, src, dataTempRegister);
         }
@@ -1824,6 +1830,7 @@ public:
                 return;
             }
 
+            ASSERT(src != dataTempRegister);
             move(imm, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.eor<64>(dest, src, dataTempRegister);
         }
@@ -1848,6 +1855,7 @@ public:
                 return;
             }
 
+            ASSERT(src != dataTempRegister);
             signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.eor<64>(dest, src, dataTempRegister);
         }
@@ -1898,6 +1906,9 @@ public:
         if (tryLoadWithOffset<64>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<64>(address.base, address.offset))
+            return load64(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldr<64>(dest, address.base, memoryTempRegister);
     }
@@ -1909,6 +1920,11 @@ public:
                 m_assembler.ldr<64>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<64>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load64(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -1978,11 +1994,13 @@ public:
 
     void loadPair32(PreIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<32>(dest1, dest2, src.base, PairPreIndex(src.index));
     }
 
     void loadPair32(PostIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<32>(dest1, dest2, src.base, PairPostIndex(src.index));
     }
 
@@ -1999,7 +2017,7 @@ public:
             return;
         }
         loadFloat(Address(src, offset.m_value), dest1);
-        loadFloat(Address(src, offset.m_value + 8), dest2);
+        loadFloat(Address(src, offset.m_value + 4), dest2);
     }
 
     void loadPairFloat(Address src, FPRegisterID dest1, FPRegisterID dest2)
@@ -2030,11 +2048,13 @@ public:
 
     void loadPair64(PreIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<64>(dest1, dest2, src.base, PairPreIndex(src.index));
     }
 
     void loadPair64(PostIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<64>(dest1, dest2, src.base, PairPostIndex(src.index));
     }
 
@@ -2117,6 +2137,9 @@ public:
         if (tryLoadWithOffset<32>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<32>(address.base, address.offset))
+            return load32(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldr<32>(dest, address.base, memoryTempRegister);
     }
@@ -2128,6 +2151,11 @@ public:
                 m_assembler.ldr<32>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<32>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load32(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2160,6 +2188,9 @@ public:
         if (tryLoadWithOffset<16>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<16>(address.base, address.offset))
+            return load16(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrh(dest, address.base, memoryTempRegister);
     }
@@ -2171,6 +2202,11 @@ public:
                 m_assembler.ldrh(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<16>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load16(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2206,6 +2242,9 @@ public:
         if (tryLoadSignedWithOffset<32, 16>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<16>(address.base, address.offset))
+            return load16SignedExtendTo32(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrsh<32>(dest, address.base, memoryTempRegister);
     }
@@ -2217,6 +2256,11 @@ public:
                 m_assembler.ldrsh<32>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<16>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load16SignedExtendTo32(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2237,6 +2281,9 @@ public:
         if (tryLoadSignedWithOffset<64, 16>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<16>(address.base, address.offset))
+            return load16SignedExtendTo64(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrsh<64>(dest, address.base, memoryTempRegister);
     }
@@ -2248,6 +2295,11 @@ public:
                 m_assembler.ldrsh<64>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<16>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load16SignedExtendTo64(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2268,6 +2320,9 @@ public:
         if (tryLoadSignedWithOffset<64, 32>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<32>(address.base, address.offset))
+            return load32SignedExtendTo64(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrsw<64>(dest, address.base, memoryTempRegister);
     }
@@ -2279,6 +2334,11 @@ public:
                 m_assembler.ldrsw<64>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<32>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load32SignedExtendTo64(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2319,6 +2379,9 @@ public:
         if (tryLoadWithOffset<8>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<8>(address.base, address.offset))
+            return load8(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrb(dest, address.base, memoryTempRegister);
     }
@@ -2330,6 +2393,11 @@ public:
                 m_assembler.ldrb(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<8>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load8(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2355,6 +2423,9 @@ public:
         if (tryLoadSignedWithOffset<32, 8>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<8>(address.base, address.offset))
+            return load8SignedExtendTo32(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrsb<32>(dest, address.base, memoryTempRegister);
     }
@@ -2366,6 +2437,11 @@ public:
                 m_assembler.ldrsb<32>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<8>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load8SignedExtendTo32(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2386,6 +2462,9 @@ public:
         if (tryLoadSignedWithOffset<64, 8>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<8>(address.base, address.offset))
+            return load8SignedExtendTo64(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldrsb<64>(dest, address.base, memoryTempRegister);
     }
@@ -2397,6 +2476,11 @@ public:
                 m_assembler.ldrsb<64>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<8>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return load8SignedExtendTo64(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2437,6 +2521,9 @@ public:
         if (tryStoreWithOffset<64>(src, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<64>(address.base, address.offset))
+            return store64(src, Address(memoryTempRegister, *rest));
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.str<64>(src, address.base, memoryTempRegister);
     }
@@ -2448,6 +2535,11 @@ public:
                 m_assembler.str<64>(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<64>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return store64(src, Address(memoryTempRegister, address.offset));
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2649,7 +2741,7 @@ public:
             return;
         }
         storeFloat(src1, Address(dest, offset.m_value));
-        storeFloat(src2, Address(dest, offset.m_value + 8));
+        storeFloat(src2, Address(dest, offset.m_value + 4));
     }
 
     void storePairFloat(FPRegisterID src1, FPRegisterID src2, Address dest)
@@ -2732,6 +2824,9 @@ public:
         if (tryStoreWithOffset<32>(src, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<32>(address.base, address.offset))
+            return store32(src, Address(memoryTempRegister, *rest));
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.str<32>(src, address.base, memoryTempRegister);
     }
@@ -2743,6 +2838,11 @@ public:
                 m_assembler.str<32>(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<32>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return store32(src, Address(memoryTempRegister, address.offset));
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2803,6 +2903,9 @@ public:
         if (tryStoreWithOffset<16>(src, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<16>(address.base, address.offset))
+            return store16(src, Address(memoryTempRegister, *rest));
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.strh(src, address.base, memoryTempRegister);
     }
@@ -2814,6 +2917,11 @@ public:
                 m_assembler.strh(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<16>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return store16(src, Address(memoryTempRegister, address.offset));
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -2870,6 +2978,11 @@ public:
             }
         }
 
+        if (isOffsetEncodable<8>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return store8(src, Address(memoryTempRegister, address.offset));
+        }
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.add<64>(memoryTempRegister, memoryTempRegister, address.index, indexExtendType(address), address.scale);
         m_assembler.strb(src, address.base, memoryTempRegister);
@@ -2885,6 +2998,9 @@ public:
     {
         if (tryStoreWithOffset<8>(src, address.base, address.offset))
             return;
+
+        if (auto rest = tryMoveToPageOfOffset<8>(address.base, address.offset))
+            return store8(src, Address(memoryTempRegister, *rest));
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.strb(src, address.base, memoryTempRegister);
@@ -2933,7 +3049,10 @@ public:
 
     void getEffectiveAddress(BaseIndex address, RegisterID dest)
     {
-        m_assembler.add<64>(dest, address.base, address.index, Assembler::LSL, address.scale);
+        if (address.extend == Extend::None)
+            m_assembler.add<64>(dest, address.base, address.index, Assembler::LSL, address.scale);
+        else
+            m_assembler.add<64>(dest, address.base, address.index, indexExtendType(address), address.scale);
         if (address.offset)
             add64(TrustedImm32(address.offset), dest);
     }
@@ -3277,17 +3396,26 @@ public:
         if (tryLoadWithOffset<128>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<128>(address.base, address.offset))
+            return loadVector(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldr<128>(dest, address.base, memoryTempRegister);
     }
 
     void loadVector(BaseIndex address, FPRegisterID dest)
     {
-        if (address.scale == TimesOne || address.scale == TimesEight) {
+        // The register offset of a 128-bit access is scaled by 1 or 16.
+        if (address.scale == TimesOne) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.ldr<128>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<128>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return loadVector(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -3306,6 +3434,9 @@ public:
         if (tryLoadWithOffset<64>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<64>(address.base, address.offset))
+            return loadDouble(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldr<64>(dest, address.base, memoryTempRegister);
     }
@@ -3317,6 +3448,11 @@ public:
                 m_assembler.ldr<64>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<64>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return loadDouble(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -3335,6 +3471,9 @@ public:
         if (tryLoadWithOffset<32>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<32>(address.base, address.offset))
+            return loadFloat(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldr<32>(dest, address.base, memoryTempRegister);
     }
@@ -3346,6 +3485,11 @@ public:
                 m_assembler.ldr<32>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<32>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return loadFloat(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -3364,17 +3508,25 @@ public:
         if (tryLoadWithOffset<16>(dest, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<16>(address.base, address.offset))
+            return loadFloat16(Address(memoryTempRegister, *rest), dest);
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.ldr<16>(dest, address.base, memoryTempRegister);
     }
 
     void loadFloat16(BaseIndex address, FPRegisterID dest)
     {
-        if (address.scale == TimesOne || address.scale == TimesFour) {
+        if (address.scale == TimesOne || address.scale == TimesTwo) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.ldr<16>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<16>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return loadFloat16(Address(memoryTempRegister, address.offset), dest);
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -4144,6 +4296,9 @@ public:
         if (tryStoreWithOffset<64>(src, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<64>(address.base, address.offset))
+            return storeDouble(src, Address(memoryTempRegister, *rest));
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.str<64>(src, address.base, memoryTempRegister);
     }
@@ -4163,6 +4318,11 @@ public:
             }
         }
 
+        if (isOffsetEncodable<64>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return storeDouble(src, Address(memoryTempRegister, address.offset));
+        }
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.add<64>(memoryTempRegister, memoryTempRegister, address.index, indexExtendType(address), address.scale);
         m_assembler.str<64>(src, address.base, memoryTempRegister);
@@ -4172,6 +4332,9 @@ public:
     {
         if (tryStoreWithOffset<32>(src, address.base, address.offset))
             return;
+
+        if (auto rest = tryMoveToPageOfOffset<32>(address.base, address.offset))
+            return storeFloat(src, Address(memoryTempRegister, *rest));
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.str<32>(src, address.base, memoryTempRegister);
@@ -4186,6 +4349,11 @@ public:
             }
         }
 
+        if (isOffsetEncodable<32>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return storeFloat(src, Address(memoryTempRegister, address.offset));
+        }
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.add<64>(memoryTempRegister, memoryTempRegister, address.index, indexExtendType(address), address.scale);
         m_assembler.str<32>(src, address.base, memoryTempRegister);
@@ -4196,6 +4364,9 @@ public:
     {
         if (tryStoreWithOffset<128>(src, address.base, address.offset))
             return;
+
+        if (auto rest = tryMoveToPageOfOffset<128>(address.base, address.offset))
+            return storeVector(src, Address(memoryTempRegister, *rest));
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.str<128>(src, address.base, memoryTempRegister);
@@ -4209,11 +4380,16 @@ public:
 
     void storeVector(FPRegisterID src, BaseIndex address)
     {
-        if (address.scale == TimesOne || address.scale == TimesEight) {
+        if (address.scale == TimesOne) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.str<128>(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<128>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return storeVector(src, Address(memoryTempRegister, address.offset));
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -4226,17 +4402,25 @@ public:
         if (tryStoreWithOffset<16>(src, address.base, address.offset))
             return;
 
+        if (auto rest = tryMoveToPageOfOffset<16>(address.base, address.offset))
+            return storeFloat16(src, Address(memoryTempRegister, *rest));
+
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
         m_assembler.str<16>(src, address.base, memoryTempRegister);
     }
 
     void storeFloat16(FPRegisterID src, BaseIndex address)
     {
-        if (address.scale == TimesOne || address.scale == TimesFour) {
+        if (address.scale == TimesOne || address.scale == TimesTwo) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.str<16>(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
             }
+        }
+
+        if (isOffsetEncodable<16>(address.offset)) {
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), address.base, address.index, indexExtendType(address), address.scale);
+            return storeFloat16(src, Address(memoryTempRegister, address.offset));
         }
 
         signExtend32ToPtr(TrustedImm32(address.offset), getCachedMemoryTempRegisterIDAndInvalidate());
@@ -4351,6 +4535,7 @@ public:
 
     void popPair(RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<64>(dest1, dest2, ARM64Registers::sp, PairPostIndex(16));
     }
 
@@ -4384,7 +4569,7 @@ public:
 
     void pushToSave(Address address)
     {
-        load32(address, getCachedDataTempRegisterIDAndInvalidate());
+        load64(address, getCachedDataTempRegisterIDAndInvalidate());
         pushToSave(dataTempRegister);
     }
 
@@ -4632,7 +4817,7 @@ public:
             else
                 m_assembler.cmn<64>(left, u12, shift);
         } else {
-            moveSignExtendedToCachedReg(right, dataMemoryTempRegister());
+            moveToCachedReg(TrustedImm64(right.m_value), dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
         m_assembler.csel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
@@ -4764,7 +4949,7 @@ public:
             else
                 m_assembler.cmn<64>(left, u12, shift);
         } else {
-            moveSignExtendedToCachedReg(right, dataMemoryTempRegister());
+            moveToCachedReg(TrustedImm64(right.m_value), dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
         m_assembler.fcsel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
@@ -4825,7 +5010,9 @@ public:
                 m_assembler.cmp<32>(left, u12, shift);
             else
                 m_assembler.cmn<32>(left, u12, shift);
-        } else {
+        } else if (auto result = tryBranchOnNeighbor<32>(cond, left, immediate))
+            return result.value();
+        else {
             moveToCachedReg(right, dataMemoryTempRegister());
             m_assembler.cmp<32>(left, dataTempRegister);
         }
@@ -4845,6 +5032,12 @@ public:
     }
 
     Jump branch32(RelationalCondition cond, Address left, TrustedImm32 right)
+    {
+        load32(left, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branch32(cond, memoryTempRegister, right);
+    }
+
+    Jump branch32(RelationalCondition cond, BaseIndex left, RegisterID right)
     {
         load32(left, getCachedMemoryTempRegisterIDAndInvalidate());
         return branch32(cond, memoryTempRegister, right);
@@ -4884,6 +5077,15 @@ public:
         return Jump(makeBranch(cond));
     }
 
+    // Compares left against (right << amount).
+    Jump branch64LeftShift(RelationalCondition cond, RegisterID left, RegisterID right, TrustedImm32 amount)
+    {
+        ASSERT(left != ARM64Registers::sp);
+        ASSERT(right != ARM64Registers::sp);
+        m_assembler.cmp<64>(left, right, Assembler::LSL, amount.m_value);
+        return Jump(makeBranch(cond));
+    }
+
     Jump branch64(RelationalCondition cond, RegisterID left, TrustedImm32 right)
     {
         auto immediate = right.m_value;
@@ -4897,8 +5099,10 @@ public:
                 m_assembler.cmp<64>(left, u12, shift);
             else
                 m_assembler.cmn<64>(left, u12, shift);
-        } else {
-            moveSignExtendedToCachedReg(right, dataMemoryTempRegister());
+        } else if (auto result = tryBranchOnNeighbor<64>(cond, left, static_cast<int64_t>(immediate)))
+            return result.value();
+        else {
+            moveToCachedReg(TrustedImm64(right.m_value), dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
         return Jump(makeBranch(cond));
@@ -4918,7 +5122,9 @@ public:
                 m_assembler.cmp<64>(left, u12, shift);
             else
                 m_assembler.cmn<64>(left, u12, shift);
-        } else {
+        } else if (auto result = tryBranchOnNeighbor<64>(cond, left, immediate))
+            return result.value();
+        else {
             moveToCachedReg(right, dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
@@ -4938,8 +5144,8 @@ public:
 
     Jump branch64(RelationalCondition cond, AbsoluteAddress left, RegisterID right)
     {
-        load64(left.m_ptr, getCachedDataTempRegisterIDAndInvalidate());
-        return branch64(cond, dataTempRegister, right);
+        load64(left.m_ptr, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branch64(cond, memoryTempRegister, right);
     }
 
     Jump branch64(RelationalCondition cond, Address left, RegisterID right)
@@ -5030,6 +5236,8 @@ public:
     {
         if (reg == mask && (cond == Zero || cond == NonZero))
             return Jump(makeCompareAndBranch<32>(static_cast<ZeroCondition>(cond), reg));
+        if (reg == mask && (cond == Signed || cond == PositiveOrZero))
+            return makeTestBitAndBranch(reg, 31, cond == Signed ? IsNonZero : IsZero);
         m_assembler.tst<32>(reg, mask);
         return Jump(makeBranch(cond));
     }
@@ -5044,10 +5252,16 @@ public:
             if (logicalImm.isValid())
                 m_assembler.tst<32>(reg, logicalImm);
             else {
+                ASSERT(reg != dataTempRegister);
                 move(mask, getCachedDataTempRegisterIDAndInvalidate());
                 m_assembler.tst<32>(reg, dataTempRegister);
             }
         }
+    }
+
+    void test32(ResultCondition, RegisterID reg, TrustedImm32 mask = TrustedImm32(-1))
+    {
+        test32(reg, mask);
     }
 
     Jump branch(ResultCondition cond)
@@ -5060,6 +5274,8 @@ public:
         if (mask.m_value == -1) {
             if ((cond == Zero) || (cond == NonZero))
                 return Jump(makeCompareAndBranch<32>(static_cast<ZeroCondition>(cond), reg));
+            if (cond == Signed || cond == PositiveOrZero)
+                return makeTestBitAndBranch(reg, 31, cond == Signed ? IsNonZero : IsZero);
             m_assembler.tst<32>(reg, reg);
         } else if (hasOneBitSet(mask.m_value) && ((cond == Zero) || (cond == NonZero)))
             return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(cond)));
@@ -5110,7 +5326,7 @@ public:
             if ((cond == Zero) || (cond == NonZero))
                 return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(cond), reg));
             m_assembler.tst<64>(reg, reg);
-        } else if (hasOneBitSet(mask.m_value) && ((cond == Zero) || (cond == NonZero)))
+        } else if (hasOneBitSet(static_cast<int64_t>(mask.m_value)) && ((cond == Zero) || (cond == NonZero)))
             return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(cond)));
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create64(mask.m_value);
@@ -5160,20 +5376,20 @@ public:
 
     Jump branchTest64(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        load64(address, getCachedDataTempRegisterIDAndInvalidate());
-        return branchTest64(cond, dataTempRegister, mask);
+        load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branchTest64(cond, memoryTempRegister, mask);
     }
 
     Jump branchTest64(ResultCondition cond, BaseIndex address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        load64(address, getCachedDataTempRegisterIDAndInvalidate());
-        return branchTest64(cond, dataTempRegister, mask);
+        load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branchTest64(cond, memoryTempRegister, mask);
     }
 
     Jump branchTest64(ResultCondition cond, AbsoluteAddress address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        load64(address.m_ptr, getCachedDataTempRegisterIDAndInvalidate());
-        return branchTest64(cond, dataTempRegister, mask);
+        load64(address.m_ptr, memoryTempRegister);
+        return branchTest64(cond, memoryTempRegister, mask);
     }
 
     Jump branchTest8(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
@@ -5230,9 +5446,9 @@ public:
         move(TrustedImmPtr(reinterpret_cast<void*>(address.offset)), getCachedMemoryTempRegisterIDAndInvalidate());
 
         if (MacroAssemblerHelpers::isUnsigned<MacroAssemblerARM64>(cond))
-            m_assembler.ldrh(memoryTempRegister, memoryTempRegister, address.base);
+            m_assembler.ldrh(memoryTempRegister, memoryTempRegister, address.base, Assembler::UXTX, 1);
         else
-            m_assembler.ldrsh<32>(memoryTempRegister, memoryTempRegister, address.base);
+            m_assembler.ldrsh<32>(memoryTempRegister, memoryTempRegister, address.base, Assembler::UXTX, 1);
 
         return branchTest32(cond, memoryTempRegister, mask16);
     }
@@ -5364,8 +5580,7 @@ public:
             return Jump(makeBranch(cond));
         }
 
-        RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
-        imm.m_value < 0 ? signExtend32ToPtr(imm, scratch) : move(imm, scratch);
+        signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
         return branchAdd64(cond, op1, dataTempRegister, dest);
     }
 
@@ -5446,25 +5661,25 @@ public:
     Jump branchNeg32(ResultCondition cond, RegisterID dest)
     {
         m_assembler.neg<32, S>(dest, dest);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchNeg64(ResultCondition cond, RegisterID srcDest)
     {
         m_assembler.neg<64, S>(srcDest, srcDest);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub32(ResultCondition cond, RegisterID dest)
     {
         m_assembler.neg<32, S>(dest, dest);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub32(ResultCondition cond, RegisterID op1, RegisterID op2, RegisterID dest)
     {
         m_assembler.sub<32, S>(dest, op1, op2);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub32(ResultCondition cond, RegisterID op1, TrustedImm32 imm, RegisterID dest)
@@ -5476,7 +5691,7 @@ public:
                 m_assembler.sub<32, S>(dest, op1, u12, shift);
             else
                 m_assembler.add<32, S>(dest, op1, u12, shift);
-            return Jump(makeBranch(cond));
+            return Jump(makeBranchAfterSubtract(cond));
         }
 
         signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
@@ -5496,7 +5711,7 @@ public:
     Jump branchSub64(ResultCondition cond, RegisterID op1, RegisterID op2, RegisterID dest)
     {
         m_assembler.sub<64, S>(dest, op1, op2);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub64(ResultCondition cond, RegisterID op1, TrustedImm32 imm, RegisterID dest)
@@ -5508,11 +5723,10 @@ public:
                 m_assembler.sub<64, S>(dest, op1, u12, shift);
             else
                 m_assembler.add<64, S>(dest, op1, u12, shift);
-            return Jump(makeBranch(cond));
+            return Jump(makeBranchAfterSubtract(cond));
         }
 
-        RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
-        imm.m_value < 0 ? signExtend32ToPtr(imm, scratch) : move(imm, scratch);
+        signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
         return branchSub64(cond, op1, dataTempRegister, dest);
     }
 
@@ -5590,8 +5804,25 @@ public:
         return Jump(label, m_makeJumpPatchable ? Assembler::JumpNoConditionFixedSize : Assembler::JumpNoCondition);
     }
 
-    void farJump(RegisterID target, PtrTag)
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    void emitIndirectCallTarget() { m_assembler.btiIfNeeded(Assembler::BTI::Call); }
+    void emitIndirectJumpTarget() { m_assembler.btiIfNeeded(Assembler::BTI::Jump); }
+    void emitIndirectCallOrJumpTarget() { m_assembler.btiIfNeeded(Assembler::BTI::JumpCall); }
+
+    static constexpr bool isIndirectJumpTargetTag(PtrTag tag) { return tag == JSSwitchPtrTag || tag == ExceptionHandlerPtrTag; }
+#endif
+
+    void farJump(RegisterID target, PtrTag tag)
     {
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+        if (m_assembler.emitsBTI() && !isIndirectJumpTargetTag(tag) && target != dataTempRegister && target != memoryTempRegister && target != linkRegister) {
+            m_dataMemoryTempRegister.invalidate();
+            move(target, dataTempRegister);
+            target = dataTempRegister;
+        }
+#else
+        UNUSED_PARAM(tag);
+#endif
         m_assembler.br(target);
     }
 
@@ -5654,8 +5885,86 @@ public:
         return Call(label, Call::LinkableNearTail);
     }
 
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+    // What MacroAssemblerARM64E does to a return address, in hints. A tag other than NoPtrTag is for the pointers that only
+    // CPU(ARM64E) signs.
+    ALWAYS_INLINE void tagReturnAddress()
+    {
+        m_assembler.hint(27); // PACIBSP
+    }
+
+    ALWAYS_INLINE void untagReturnAddress(RegisterID = InvalidGPRReg)
+    {
+        m_assembler.hint(31); // AUTIBSP
+        validateUntaggedPtr(ARM64Registers::lr);
+    }
+
+    ALWAYS_INLINE void tagPtr(PtrTag tag, RegisterID target)
+    {
+        if (tag)
+            return;
+        RELEASE_ASSERT(target == ARM64Registers::lr);
+        m_assembler.hint(26); // PACIBZ
+    }
+
+    ALWAYS_INLINE void untagPtr(PtrTag tag, RegisterID target)
+    {
+        if (tag)
+            return;
+        RELEASE_ASSERT(target == ARM64Registers::lr);
+        m_assembler.hint(30); // AUTIBZ
+    }
+
+    ALWAYS_INLINE void tagPtr(RegisterID tag, RegisterID target)
+    {
+        signOrAuthenticateWithRegisters(tag, target, 10); // PACIB1716
+    }
+
+    ALWAYS_INLINE void untagPtr(RegisterID tag, RegisterID target)
+    {
+        signOrAuthenticateWithRegisters(tag, target, 14); // AUTIB1716
+    }
+
+    // The only hints that take a modifier other than sp or zero have the pointer in x17 and the modifier in x16.
+    void signOrAuthenticateWithRegisters(RegisterID modifier, RegisterID pointer, int hint)
+    {
+        static_assert(dataTempRegister == ARM64Registers::x16 && memoryTempRegister == ARM64Registers::x17);
+        RELEASE_ASSERT(modifier != memoryTempRegister && pointer != dataTempRegister);
+        if (m_assembler.signsLinkRegister())
+            return;
+        move(modifier, getCachedDataTempRegisterIDAndInvalidate());
+        move(pointer, getCachedMemoryTempRegisterIDAndInvalidate());
+        m_assembler.hint(hint);
+        move(memoryTempRegister, pointer);
+    }
+
+    ALWAYS_INLINE void removePtrTag(RegisterID target)
+    {
+        // XPACLRI has its operand in the link register.
+        RELEASE_ASSERT(target != memoryTempRegister && target != ARM64Registers::lr);
+        if (m_assembler.signsLinkRegister())
+            return;
+        RegisterID savedLinkRegister = getCachedMemoryTempRegisterIDAndInvalidate();
+        move(ARM64Registers::lr, savedLinkRegister);
+        move(target, ARM64Registers::lr);
+        m_assembler.hint(7);
+        move(ARM64Registers::lr, target);
+        move(savedLinkRegister, ARM64Registers::lr);
+    }
+
+    // Not every processor faults where it fails to authenticate. The others leave an address that nothing is mapped at, and
+    // whoever signs that again gives away most of the signature of the address it was made from. So it is read from first.
+    ALWAYS_INLINE void validateUntaggedPtr(RegisterID target, RegisterID = InvalidGPRReg)
+    {
+        m_assembler.ldrb(ARM64Registers::zr, target, 0);
+    }
+#endif
+
     ALWAYS_INLINE void ret()
     {
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+        m_assembler.hint(31); // AUTIBSP
+#endif
         m_assembler.ret();
     }
 
@@ -5957,6 +6266,7 @@ public:
         if (mask.m_value == -1)
             m_assembler.tst<64>(src, src);
         else {
+            ASSERT(src != dataTempRegister);
             signExtend32ToPtr(mask, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.tst<64>(src, dataTempRegister);
         }
@@ -6129,6 +6439,24 @@ public:
         return start;
     }
 
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+    // Into memoryTempRegister, with the modifier in dataTempRegister.
+    Label moveSignedPCRelativeAddress(PCRelativeReach reach)
+    {
+        (void)getCachedMemoryTempRegisterIDAndInvalidate();
+        Label start = label();
+        switch (reach) {
+        case PCRelativeReach::Near:
+            m_assembler.signNearPCRelativeAddressInX17();
+            break;
+        case PCRelativeReach::Far:
+            m_assembler.signFarPCRelativeAddressInX17();
+            break;
+        }
+        return start;
+    }
+#endif
+
     Label loadPCRelative64(RegisterID dest)
     {
         RELEASE_ASSERT(dest != ARM64Registers::sp && dest != ARM64Registers::zr);
@@ -6137,15 +6465,97 @@ public:
         return start;
     }
 
-    Label moveInstanceAddress(RegisterID instance, RegisterID dest)
+    // Numbers and words of the instance, known once the code is linked:
+
+    Label moveNumber32WithPatch(RegisterID dest)
     {
-        RELEASE_ASSERT(dest != instance && dest != ARM64Registers::sp && dest != ARM64Registers::zr);
+        RELEASE_ASSERT(dest != ARM64Registers::sp && dest != ARM64Registers::zr);
         Label start = label();
         m_assembler.movz<64>(dest, 0);
         m_assembler.movk<64>(dest, 0, 16);
-        m_assembler.add<64>(dest, instance, dest);
         return start;
     }
+
+    Label moveInstanceAddress(RegisterID instance, RegisterID dest)
+    {
+        Label start = moveInstancePageAddress(instance, dest);
+        m_assembler.add<64>(dest, dest, UInt12(0));
+        return start;
+    }
+
+    Label loadInstanceWord8(RegisterID instance, RegisterID dest)
+    {
+        Label start = moveInstancePageAddress(instance, dest);
+        m_assembler.ldrb(dest, dest, 0u);
+        return start;
+    }
+
+    Label loadInstanceWord16(RegisterID instance, RegisterID dest)
+    {
+        Label start = moveInstancePageAddress(instance, dest);
+        m_assembler.ldrh(dest, dest, 0u);
+        return start;
+    }
+
+    Label loadInstanceWord32(RegisterID instance, RegisterID dest)
+    {
+        Label start = moveInstancePageAddress(instance, dest);
+        m_assembler.ldr<32>(dest, dest, 0u);
+        return start;
+    }
+
+    Label loadInstanceWord64(RegisterID instance, RegisterID dest)
+    {
+        Label start = moveInstancePageAddress(instance, dest);
+        m_assembler.ldr<64>(dest, dest, 0u);
+        return start;
+    }
+
+    Label loadInstanceDouble(RegisterID instance, FPRegisterID dest)
+    {
+        Label start = moveInstancePageAddress(instance, getCachedMemoryTempRegisterIDAndInvalidate());
+        m_assembler.ldr<64>(dest, memoryTempRegister, 0u);
+        return start;
+    }
+
+    Label storeInstanceWord8(RegisterID source, RegisterID instance)
+    {
+        Label start = moveInstancePageAddressForStoreOf(source, instance);
+        m_assembler.strb(source, memoryTempRegister, 0u);
+        return start;
+    }
+
+    Label storeInstanceWord16(RegisterID source, RegisterID instance)
+    {
+        Label start = moveInstancePageAddressForStoreOf(source, instance);
+        m_assembler.strh(source, memoryTempRegister, 0u);
+        return start;
+    }
+
+    Label storeInstanceWord32(RegisterID source, RegisterID instance)
+    {
+        Label start = moveInstancePageAddressForStoreOf(source, instance);
+        m_assembler.str<32>(source, memoryTempRegister, 0u);
+        return start;
+    }
+
+    Label storeInstanceWord64(RegisterID source, RegisterID instance)
+    {
+        Label start = moveInstancePageAddressForStoreOf(source, instance);
+        m_assembler.str<64>(source, memoryTempRegister, 0u);
+        return start;
+    }
+
+    Label storeInstanceDouble(FPRegisterID source, RegisterID instance)
+    {
+        Label start = moveInstancePageAddress(instance, getCachedMemoryTempRegisterIDAndInvalidate());
+        m_assembler.str<64>(source, memoryTempRegister, 0u);
+        return start;
+    }
+
+    static constexpr int64_t number32Reach = 4 * GB;
+    // What the immediates hold, and so what applyRelocation() reaches. readInstanceWordDistance() and makeInstanceWordDistanceInDetour() reach every distance of 32 bits.
+    static constexpr int64_t instanceWordReach = 16 * MB;
 
     static constexpr unsigned relocationSize(RelocationKind kind)
     {
@@ -6157,12 +6567,15 @@ public:
         case RelocationKind::AddressNear:
         case RelocationKind::Load64:
         case RelocationKind::Distance32:
+        case RelocationKind::NumberWord:
             return INSTRUCTION_SIZE;
         case RelocationKind::ConditionalJumpThenNop:
         case RelocationKind::TestBitJumpThenNop:
         case RelocationKind::InvertedJumpThenJump:
         case RelocationKind::AddressFar:
         case RelocationKind::InstanceOffset:
+        case RelocationKind::Number32:
+        case RelocationKind::InstanceAccess:
             return 2 * INSTRUCTION_SIZE;
         case RelocationKind::ShortJump:
         case RelocationKind::ShortConditionalJump:
@@ -6187,12 +6600,17 @@ public:
         case RelocationKind::AddressNear:
             return nearAddressReach;
         case RelocationKind::AddressFar:
-        case RelocationKind::InstanceOffset:
             return farAddressReach;
         case RelocationKind::Load64:
             return loadLiteralReach;
         case RelocationKind::Distance32:
             return distance32Reach;
+        case RelocationKind::InstanceOffset:
+        case RelocationKind::InstanceAccess:
+            return instanceWordReach;
+        case RelocationKind::Number32:
+        case RelocationKind::NumberWord:
+            return number32Reach;
         case RelocationKind::ShortJump:
         case RelocationKind::ShortConditionalJump:
             return 0;
@@ -6229,23 +6647,77 @@ public:
         case RelocationKind::ShortJump:
         case RelocationKind::ShortConditionalJump:
         case RelocationKind::InstanceOffset:
+        case RelocationKind::Number32:
+        case RelocationKind::InstanceAccess:
+        case RelocationKind::NumberWord:
+            break;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    [[nodiscard]] static bool setRelocationNumber(RelocationKind kind, std::span<uint8_t> instructions, uint32_t number)
+    {
+        RELEASE_ASSERT(instructions.size() == relocationSize(kind));
+        switch (kind) {
+        case RelocationKind::Number32:
+            return Assembler::setMoveWideImmediates(instructions, number);
+        case RelocationKind::NumberWord:
+            WTF::unalignedStore<uint32_t>(instructions.data(), number);
+            return true;
+        case RelocationKind::InstanceOffset:
+        case RelocationKind::InstanceAccess:
+            return setInstanceWordDistance(kind, instructions, static_cast<int32_t>(number));
+        case RelocationKind::Call:
+        case RelocationKind::Jump:
+        case RelocationKind::ShortJump:
+        case RelocationKind::ConditionalJump:
+        case RelocationKind::ShortConditionalJump:
+        case RelocationKind::ConditionalJumpThenNop:
+        case RelocationKind::TestBitJump:
+        case RelocationKind::TestBitJumpThenNop:
+        case RelocationKind::InvertedJumpThenJump:
+        case RelocationKind::AddressNear:
+        case RelocationKind::AddressFar:
+        case RelocationKind::Load64:
+        case RelocationKind::Distance32:
             break;
         }
         RELEASE_ASSERT_NOT_REACHED();
     }
 
     // code must be loaded at a multiple of 4 KB: AddressFar is page relative here, but not in setRelocationDistance.
+    // For InstanceOffset, Number32, InstanceAccess and NumberWord the target is no place in the code: it is the 32 bits of the number, zero-extended.
     [[nodiscard]] static bool applyRelocation(RelocationKind kind, std::span<uint8_t> code, size_t site, size_t target)
     {
         size_t size = relocationSize(kind);
         RELEASE_ASSERT(size && size <= code.size() && site <= code.size() - size);
         std::span<uint8_t> instructions = code.subspan(site, size);
-        if (kind == RelocationKind::InstanceOffset)
-            return isRepresentableAs<uint32_t>(target) && Assembler::setMoveWideImmediates(instructions, static_cast<uint32_t>(target));
-        RELEASE_ASSERT(target <= code.size());
-        if (kind == RelocationKind::AddressFar)
+        switch (kind) {
+        case RelocationKind::InstanceOffset:
+        case RelocationKind::Number32:
+        case RelocationKind::InstanceAccess:
+        case RelocationKind::NumberWord:
+            return isRepresentableAs<uint32_t>(target) && setRelocationNumber(kind, instructions, static_cast<uint32_t>(target));
+        case RelocationKind::AddressFar:
+            RELEASE_ASSERT(target <= code.size());
             return Assembler::setAdrpThenAddTarget(instructions, site, target);
-        return setRelocationDistance(kind, instructions, static_cast<int64_t>(target) - static_cast<int64_t>(site));
+        case RelocationKind::Call:
+        case RelocationKind::Jump:
+        case RelocationKind::ConditionalJump:
+        case RelocationKind::ConditionalJumpThenNop:
+        case RelocationKind::TestBitJump:
+        case RelocationKind::TestBitJumpThenNop:
+        case RelocationKind::InvertedJumpThenJump:
+        case RelocationKind::AddressNear:
+        case RelocationKind::Load64:
+        case RelocationKind::Distance32:
+            RELEASE_ASSERT(target <= code.size());
+            return setRelocationDistance(kind, instructions, static_cast<int64_t>(target) - static_cast<int64_t>(site));
+        case RelocationKind::ShortJump:
+        case RelocationKind::ShortConditionalJump:
+            break;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
     }
 
     static void clearRelocation(RelocationKind kind, std::span<uint8_t> instructions)
@@ -6254,7 +6726,10 @@ public:
         case RelocationKind::Distance32:
             return;
         case RelocationKind::InstanceOffset:
-            RELEASE_ASSERT(Assembler::setMoveWideImmediates(instructions, 0));
+        case RelocationKind::Number32:
+        case RelocationKind::InstanceAccess:
+        case RelocationKind::NumberWord:
+            RELEASE_ASSERT(setRelocationNumber(kind, instructions, 0));
             return;
         case RelocationKind::InvertedJumpThenJump:
             RELEASE_ASSERT(setRelocationDistance(kind, instructions, INSTRUCTION_SIZE));
@@ -6277,10 +6752,157 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
+    // A word that lies further from the instance register than the immediates of InstanceOffset and InstanceAccess hold gets the same two instructions in another form:
+    // the first leaves the distance, 32 bits, in the register to which it would have added the pages, and the second adds that register, sign-extended, to the instance register.
+    static bool holdsInstanceWordDistanceInImmediates(int32_t distance) { return isUInt12(std::abs(distance >> 12)); }
+
+    static constexpr int64_t instanceWordDistanceReadReach = loadLiteralReach;
+    static constexpr unsigned instanceWordDetourSize = 3 * INSTRUCTION_SIZE;
+
+    // The first instruction reads the distance from the four bytes at `literal`, which the caller fills. False, with nothing written, where the load does not reach them.
+    [[nodiscard]] static bool readInstanceWordDistance(RelocationKind kind, std::span<uint8_t> code, size_t site, size_t literal)
+    {
+        constexpr uint32_t loadLiteral32 = 0x18000000;
+        constexpr uint32_t immediateMask = 0x7ffff;
+        std::span<uint8_t> twoWords = instructionsOfInstanceWord(kind, code, site);
+        RELEASE_ASSERT(sizeof(int32_t) <= code.size() && literal <= code.size() - sizeof(int32_t));
+        int64_t distanceToLiteral = static_cast<int64_t>(literal) - static_cast<int64_t>(site);
+        if ((distanceToLiteral & 3) || distanceToLiteral < -instanceWordDistanceReadReach || distanceToLiteral >= instanceWordDistanceReadReach)
+            return false;
+
+        uint32_t distanceRegister = addInstanceWordDistanceInRegister(kind, twoWords);
+        WTF::unalignedStore<uint32_t>(twoWords.data(), loadLiteral32 | ((static_cast<uint32_t>(distanceToLiteral >> 2) & immediateMask) << 5) | distanceRegister);
+        return true;
+    }
+
+    // The first instruction jumps to `detour`, instanceWordDetourSize bytes that are written here: they make the distance from immediates and jump back to the second instruction.
+    // False, with nothing written, where a jump does not reach that far.
+    [[nodiscard]] static bool makeInstanceWordDistanceInDetour(RelocationKind kind, std::span<uint8_t> code, size_t site, size_t detour, int32_t distance)
+    {
+        constexpr uint32_t jumpWithoutDistance = 0x14000000;
+        constexpr uint32_t jumpImmediateMask = 0x3ffffff;
+        constexpr uint32_t moveLowerHalf32 = 0x52800000;
+        constexpr uint32_t moveUpperHalf32KeepingLower = 0x72a00000;
+        std::span<uint8_t> twoWords = instructionsOfInstanceWord(kind, code, site);
+        RELEASE_ASSERT(instanceWordDetourSize <= code.size() && detour <= code.size() - instanceWordDetourSize);
+        int64_t distanceToDetour = static_cast<int64_t>(detour) - static_cast<int64_t>(site);
+        if ((distanceToDetour & 3) || std::abs(distanceToDetour) + static_cast<int64_t>(instanceWordDetourSize) >= static_cast<int64_t>(nearJumpRange))
+            return false;
+
+        auto jumpBy = [&](int64_t bytes) {
+            return jumpWithoutDistance | (static_cast<uint32_t>(bytes >> 2) & jumpImmediateMask);
+        };
+        uint32_t distanceRegister = addInstanceWordDistanceInRegister(kind, twoWords);
+        uint32_t bits = static_cast<uint32_t>(distance);
+        std::span<uint8_t> threeWords = code.subspan(detour, instanceWordDetourSize);
+        WTF::unalignedStore<uint32_t>(twoWords.data(), jumpBy(distanceToDetour));
+        WTF::unalignedStore<uint32_t>(threeWords.data(), moveLowerHalf32 | ((bits & 0xffff) << 5) | distanceRegister);
+        WTF::unalignedStore<uint32_t>(threeWords.subspan(INSTRUCTION_SIZE).data(), moveUpperHalf32KeepingLower | ((bits >> 16) << 5) | distanceRegister);
+        WTF::unalignedStore<uint32_t>(threeWords.subspan(2 * INSTRUCTION_SIZE).data(), jumpBy(-distanceToDetour - static_cast<int64_t>(INSTRUCTION_SIZE)));
+        return true;
+    }
+
+private:
+    static std::span<uint8_t> instructionsOfInstanceWord(RelocationKind kind, std::span<uint8_t> code, size_t site)
+    {
+        RELEASE_ASSERT(kind == RelocationKind::InstanceOffset || kind == RelocationKind::InstanceAccess);
+        size_t size = relocationSize(kind);
+        RELEASE_ASSERT(size <= code.size() && site <= code.size() - size);
+        return code.subspan(site, size);
+    }
+
+    // Writes the second instruction anew and returns the register that has to hold the distance in front of it. The first instruction is as the assembler left it.
+    static uint32_t addInstanceWordDistanceInRegister(RelocationKind kind, std::span<uint8_t> twoWords)
+    {
+        constexpr uint32_t registerMask = 0x1f;
+        constexpr uint32_t signExtendsWord = 6u << 13;
+        constexpr uint32_t sizeAndKindOfAccessAndRegister = 0xc4c0001f;
+        constexpr uint32_t accessWithRegisterOffset = 0x38200800;
+        constexpr uint32_t addExtendedRegister64 = 0x8b200000;
+        RELEASE_ASSERT(twoWords.size() == 2 * INSTRUCTION_SIZE);
+        uint32_t upper = WTF::unalignedLoad<uint32_t>(twoWords.data());
+        uint32_t lower = WTF::unalignedLoad<uint32_t>(twoWords.subspan(INSTRUCTION_SIZE).data());
+        RELEASE_ASSERT((upper & 0xbfc00000) == 0x91400000);
+        uint32_t distanceRegister = upper & registerMask;
+        uint32_t instance = (upper >> 5) & registerMask;
+        RELEASE_ASSERT(((lower >> 5) & registerMask) == distanceRegister && instance != distanceRegister && instance != registerMask && distanceRegister != registerMask);
+
+        uint32_t instancePlusDistance = (distanceRegister << 16) | signExtendsWord | (instance << 5);
+        if (kind == RelocationKind::InstanceAccess) {
+            shiftOfAccessWidth(lower);
+            lower = (lower & sizeAndKindOfAccessAndRegister) | accessWithRegisterOffset | instancePlusDistance;
+        } else {
+            RELEASE_ASSERT(kind == RelocationKind::InstanceOffset);
+            RELEASE_ASSERT((lower & 0xffc00000) == 0x91000000 && (lower & registerMask) == distanceRegister);
+            lower = addExtendedRegister64 | instancePlusDistance | distanceRegister;
+        }
+        WTF::unalignedStore<uint32_t>(twoWords.subspan(INSTRUCTION_SIZE).data(), lower);
+        return distanceRegister;
+    }
+
+    Label moveInstancePageAddress(RegisterID instance, RegisterID dest)
+    {
+        RELEASE_ASSERT(instance != ARM64Registers::zr && dest != instance && dest != ARM64Registers::sp && dest != ARM64Registers::zr);
+        Label start = label();
+        m_assembler.add<64>(dest, instance, UInt12(0), 12);
+        return start;
+    }
+
+    Label moveInstancePageAddressForStoreOf(RegisterID source, RegisterID instance)
+    {
+        RELEASE_ASSERT(source != memoryTempRegister && source != ARM64Registers::sp);
+        return moveInstancePageAddress(instance, getCachedMemoryTempRegisterIDAndInvalidate());
+    }
+
+    static unsigned shiftOfAccessWidth(uint32_t loadOrStore)
+    {
+        constexpr uint32_t accessOf128Bits = (1u << 26) | (1u << 23);
+        RELEASE_ASSERT((loadOrStore & 0x3b000000) == 0x39000000);
+        RELEASE_ASSERT((loadOrStore & accessOf128Bits) != accessOf128Bits);
+        return loadOrStore >> 30;
+    }
+
+    // The first instruction adds or subtracts at most 4095 pages of 4 KB. The second holds the rest, which is never negative, in units of the width of the access.
+    [[nodiscard]] static bool setInstanceWordDistance(RelocationKind kind, std::span<uint8_t> twoWords, int32_t distance)
+    {
+        constexpr uint32_t immediateMask = 0xfffu << 10;
+        constexpr uint32_t subtracts = 1u << 30;
+        constexpr uint32_t registerMask = 0x1f;
+        RELEASE_ASSERT(twoWords.size() == 2 * INSTRUCTION_SIZE);
+        uint32_t upper = WTF::unalignedLoad<uint32_t>(twoWords.data());
+        uint32_t lower = WTF::unalignedLoad<uint32_t>(twoWords.subspan(INSTRUCTION_SIZE).data());
+        RELEASE_ASSERT((upper & 0xbfc00000) == 0x91400000);
+        RELEASE_ASSERT(((lower >> 5) & registerMask) == (upper & registerMask));
+
+        unsigned widthShift = 0;
+        if (kind == RelocationKind::InstanceAccess)
+            widthShift = shiftOfAccessWidth(lower);
+        else {
+            RELEASE_ASSERT(kind == RelocationKind::InstanceOffset);
+            RELEASE_ASSERT((lower & 0xffc00000) == 0x91000000 && (lower & registerMask) == (upper & registerMask));
+        }
+
+        int32_t pages = distance >> 12;
+        uint32_t rest = static_cast<uint32_t>(distance) & 0xfff;
+        if (!isUInt12(std::abs(pages)) || (rest & ((1u << widthShift) - 1)))
+            return false;
+
+        upper = (upper & ~(subtracts | immediateMask)) | (pages < 0 ? subtracts : 0) | (static_cast<uint32_t>(std::abs(pages)) << 10);
+        lower = (lower & ~immediateMask) | ((rest >> widthShift) << 10);
+        WTF::unalignedStore<uint32_t>(twoWords.data(), upper);
+        WTF::unalignedStore<uint32_t>(twoWords.subspan(INSTRUCTION_SIZE).data(), lower);
+        return true;
+    }
+
+public:
     // Miscellaneous operations:
 
     void breakpoint(uint16_t imm = WTF_FATAL_CRASH_CODE)
     {
+        if (policy().trapsWithIllegalInstruction) {
+            m_assembler.illegalInstruction();
+            return;
+        }
         m_assembler.brk(imm);
     }
 
@@ -7039,7 +7661,7 @@ public:
     void vectorRelaxedMin(SIMDInfo simdInfo, FPRegisterID left, FPRegisterID right, FPRegisterID dest)
     {
         // Relaxed min allows implementation-defined NaN behavior
-        // ARM64 fmin returns the non-NaN operand if one is NaN, or NaN if both are NaN
+        // ARM64 fmin propagates NaN (FMINNM, not FMIN, returns the non-NaN operand)
         ASSERT(scalarTypeIsFloatingPoint(simdInfo.lane));
         m_assembler.vectorFmin(dest, left, right, simdInfo.lane);
     }
@@ -7047,7 +7669,7 @@ public:
     void vectorRelaxedMax(SIMDInfo simdInfo, FPRegisterID left, FPRegisterID right, FPRegisterID dest)
     {
         // Relaxed max allows implementation-defined NaN behavior
-        // ARM64 fmax returns the non-NaN operand if one is NaN, or NaN if both are NaN
+        // ARM64 fmax propagates NaN (FMAXNM, not FMAX, returns the non-NaN operand)
         ASSERT(scalarTypeIsFloatingPoint(simdInfo.lane));
         m_assembler.vectorFmax(dest, left, right, simdInfo.lane);
     }
@@ -7079,14 +7701,10 @@ public:
             // SDOT Vd.4S, Vn.16B, Vm.16B: for each i32 lane, accumulate sum of 4 signed 8-bit products.
             // SDOT accumulates into Vd, so we need addend in dest before the instruction.
             // Handle cases where dest overlaps with a or b to avoid clobbering inputs.
-            if (dest == a) {
-                moveVector(a, scratch1);
+            if (dest == a || dest == b) {
+                moveVector(dest, scratch1);
                 moveVector(addend, dest);
-                m_assembler.sdotv(dest, scratch1, b);
-            } else if (dest == b) {
-                moveVector(b, scratch1);
-                moveVector(addend, dest);
-                m_assembler.sdotv(dest, a, scratch1);
+                m_assembler.sdotv(dest, dest == a ? scratch1 : a, dest == b ? scratch1 : b);
             } else {
                 moveVector(addend, dest);
                 m_assembler.sdotv(dest, a, b);
@@ -7122,6 +7740,8 @@ public:
             m_assembler.vectorFmax(dest, left, right, simdInfo.lane);
         else {
             ASSERT(simdInfo.signMode != SIMDSignMode::None);
+            // SMAX and UMAX have no 64-bit element form.
+            ASSERT(simdInfo.lane != SIMDLane::i64x2);
             if (simdInfo.signMode == SIMDSignMode::Signed)
                 m_assembler.smax(dest, left, right, simdInfo.lane);
             else
@@ -7135,6 +7755,8 @@ public:
             m_assembler.vectorFmin(dest, left, right, simdInfo.lane);
         else {
             ASSERT(simdInfo.signMode != SIMDSignMode::None);
+            // SMIN and UMIN have no 64-bit element form.
+            ASSERT(simdInfo.lane != SIMDLane::i64x2);
             if (simdInfo.signMode == SIMDSignMode::Signed)
                 m_assembler.smin(dest, left, right, simdInfo.lane);
             else
@@ -7152,7 +7774,7 @@ public:
 
         // each bit in lane is 1 if left > right
         m_assembler.fcmgt(scratch, left, right, simdInfo.lane);
-        // 1 means use left
+        // 1 means use right
         m_assembler.bsl(scratch, right, left);
         moveVector(scratch, dest);
 
@@ -7163,8 +7785,10 @@ public:
         ASSERT(scalarTypeIsFloatingPoint(simdInfo.lane));
         ASSERT(left != scratch);
         ASSERT(right != scratch);
-        // right > left, dest = left
+        // right > left, dest = right
+        // each bit in lane is 1 if right > left
         m_assembler.fcmgt(scratch, right, left, simdInfo.lane);
+        // 1 means use right
         m_assembler.bsl(scratch, right, left);
         moveVector(scratch, dest);
     }
@@ -7436,6 +8060,9 @@ public:
     void vectorReverse(SIMDInfo simdInfo, TrustedImm32 groupSize, FPRegisterID input, FPRegisterID dest)
     {
         ASSERT(scalarTypeIsIntegral(simdInfo.lane));
+        // REV16 requires 8-bit elements, and REV32 and REV64 have no 64-bit element form,
+        // so the element must be smaller than the group being reversed.
+        ASSERT(elementByteSize(simdInfo.lane) < static_cast<unsigned>(groupSize.m_value));
         switch (groupSize.m_value) {
         case 2:
             m_assembler.rev16(dest, input, simdInfo.lane);
@@ -7596,7 +8223,13 @@ public:
         m_assembler.addpv(dst, a, b, simdInfo.lane);
     }
 
-    void vectorAvgRound(SIMDInfo simdInfo, FPRegisterID a, FPRegisterID b, FPRegisterID dest) { m_assembler.urhadd(dest, a, b, simdInfo.lane); }
+    void vectorAvgRound(SIMDInfo simdInfo, FPRegisterID a, FPRegisterID b, FPRegisterID dest)
+    {
+        ASSERT(scalarTypeIsIntegral(simdInfo.lane));
+        // URHADD has no 64-bit element form.
+        ASSERT(simdInfo.lane != SIMDLane::i64x2);
+        m_assembler.urhadd(dest, a, b, simdInfo.lane);
+    }
     
     void vectorMulSat(FPRegisterID a, FPRegisterID b, FPRegisterID dest)
     {
@@ -7620,7 +8253,6 @@ public:
     void vectorSwizzle(FPRegisterID a, FPRegisterID control, FPRegisterID dest) { m_assembler.tbl(dest, a, control); }
     void vectorSwizzle2(FPRegisterID a, FPRegisterID b, FPRegisterID control, FPRegisterID dest)
     {
-        RELEASE_ASSERT(b == a + 1);
         m_assembler.tbl2(dest, a, b, control);
     }
 
@@ -7783,6 +8415,22 @@ public:
         Assembler::replaceWithJump(instructionStart.dataLocation(), destination.dataLocation());
     }
 
+    template<PtrTag startTag, PtrTag destTag>
+    static void replaceWithCall(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
+    {
+        Assembler::replaceWithCall(instructionStart.dataLocation(), destination.dataLocation());
+    }
+
+    static constexpr ptrdiff_t callReplacementSize()
+    {
+        return Assembler::callReplacementSize();
+    }
+
+    static constexpr ptrdiff_t jumpReplacementSize()
+    {
+        return Assembler::jumpReplacementSize();
+    }
+
     template<PtrTag startTag>
     static void replaceWithNops(CodeLocationLabel<startTag> instructionStart, size_t memoryToFillWithNopsInBytes)
     {
@@ -7874,6 +8522,14 @@ protected:
     ALWAYS_INLINE Jump makeBranch(RelationalCondition cond) { return makeBranch(ARM64Condition(cond)); }
     ALWAYS_INLINE Jump makeBranch(ResultCondition cond) { return makeBranch(ARM64Condition(cond)); }
     ALWAYS_INLINE Jump makeBranch(DoubleCondition cond) { return makeBranch(ARM64Condition(cond)); }
+
+    // AArch64 subtraction sets C when there is no borrow, whereas Carry means borrow on x86.
+    ALWAYS_INLINE Jump makeBranchAfterSubtract(ResultCondition cond)
+    {
+        if (cond == Carry)
+            return makeBranch(Assembler::ConditionCC);
+        return makeBranch(cond);
+    }
 
     template <int dataSize>
     ALWAYS_INLINE Jump makeCompareAndBranch(ZeroCondition cond, RegisterID reg)
@@ -8115,7 +8771,8 @@ protected:
 
             if ((addressAsInt & (~maskHalfWord0)) == (currentRegisterContents & (~maskHalfWord0))) {
                 m_assembler.movk<64>(memoryTempRegister, addressAsInt & maskHalfWord0, 0);
-                cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
+                if (dest != memoryTempRegister)
+                    cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
                 if constexpr (datasize == 16)
                     m_assembler.ldrh(dest, memoryTempRegister, ARM64Registers::zr);
                 else
@@ -8222,14 +8879,6 @@ protected:
     }
 
     // The 32-bit immediate of a 64-bit operation stands for its sign extension, as on x86-64. A 32-bit move clears the high half.
-    void moveSignExtendedToCachedReg(TrustedImm32 imm, CachedTempRegister& dest)
-    {
-        if (imm.m_value < 0)
-            signExtend32ToPtr(imm, dest.registerIDInvalidate());
-        else
-            moveToCachedReg(imm, dest);
-    }
-
     void moveToCachedReg(TrustedImmPtr imm, CachedTempRegister& dest)
     {
         recordImmediate(imm);
@@ -8248,6 +8897,74 @@ protected:
 
         moveInternal<TrustedImm64, int64_t>(imm, dest.registerIDNoInvalidate());
         dest.setValue(imm.m_value);
+    }
+
+    template<int datasize>
+    static bool isOffsetEncodable(int32_t offset)
+    {
+        return Assembler::canEncodeSImmOffset(offset) || Assembler::canEncodePImmOffset<datasize>(offset);
+    }
+
+    template<int datasize>
+    std::optional<int32_t> tryMoveToPageOfOffset(RegisterID base, int32_t offset)
+    {
+        constexpr unsigned logBytesPerPage = 12;
+        int32_t pages = offset >> logBytesPerPage;
+        int32_t rest = offset & ((1 << logBytesPerPage) - 1);
+        if (!isUInt12(std::abs(pages)) || !isOffsetEncodable<datasize>(rest))
+            return std::nullopt;
+        if (pages < 0)
+            m_assembler.sub<64>(getCachedMemoryTempRegisterIDAndInvalidate(), base, UInt12(-pages), logBytesPerPage);
+        else
+            m_assembler.add<64>(getCachedMemoryTempRegisterIDAndInvalidate(), base, UInt12(pages), logBytesPerPage);
+        return rest;
+    }
+
+    template<typename Immediate>
+    static std::optional<std::pair<RelationalCondition, Immediate>> comparisonWithNeighbor(RelationalCondition cond, Immediate immediate)
+    {
+        using Unsigned = std::make_unsigned_t<Immediate>;
+        Immediate above = static_cast<Immediate>(static_cast<Unsigned>(immediate) + 1);
+        Immediate below = static_cast<Immediate>(static_cast<Unsigned>(immediate) - 1);
+        switch (cond) {
+        case Above:
+            return above ? std::optional(std::pair(AboveOrEqual, above)) : std::nullopt;
+        case BelowOrEqual:
+            return above ? std::optional(std::pair(Below, above)) : std::nullopt;
+        case AboveOrEqual:
+            return immediate ? std::optional(std::pair(Above, below)) : std::nullopt;
+        case Below:
+            return immediate ? std::optional(std::pair(BelowOrEqual, below)) : std::nullopt;
+        case GreaterThan:
+            return immediate != std::numeric_limits<Immediate>::max() ? std::optional(std::pair(GreaterThanOrEqual, above)) : std::nullopt;
+        case LessThanOrEqual:
+            return immediate != std::numeric_limits<Immediate>::max() ? std::optional(std::pair(LessThan, above)) : std::nullopt;
+        case GreaterThanOrEqual:
+            return immediate != std::numeric_limits<Immediate>::min() ? std::optional(std::pair(GreaterThan, below)) : std::nullopt;
+        case LessThan:
+            return immediate != std::numeric_limits<Immediate>::min() ? std::optional(std::pair(LessThanOrEqual, below)) : std::nullopt;
+        case Equal:
+        case NotEqual:
+            return std::nullopt;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    template<int datasize, typename Immediate>
+    std::optional<Jump> tryBranchOnNeighbor(RelationalCondition cond, RegisterID left, Immediate immediate)
+    {
+        auto neighbor = comparisonWithNeighbor(cond, immediate);
+        if (!neighbor)
+            return std::nullopt;
+        auto shifted = tryExtractShiftedImm(neighbor->second);
+        if (!shifted)
+            return std::nullopt;
+        auto [u12, shift, inverted] = shifted.value();
+        if (!inverted)
+            m_assembler.cmp<datasize>(left, u12, shift);
+        else
+            m_assembler.cmn<datasize>(left, u12, shift);
+        return Jump(makeBranch(neighbor->first));
     }
 
     template<int datasize>
@@ -8376,7 +9093,7 @@ protected:
     template<int datasize>
     void storeCond(RegisterID src, RegisterID dest, RegisterID result)
     {
-        m_assembler.stxr<datasize>(src, dest, result);
+        m_assembler.stxr<datasize>(result, src, dest);
     }
     
     template<int datasize>
@@ -8420,9 +9137,9 @@ protected:
         Jump done = jump();
         
         failure.link(this);
-        move(tmp, expectedAndResult);
         storeCondRel<datasize>(tmp, simpleAddress, result);
         branchTest32(NonZero, result).linkTo(reloop, this);
+        move(tmp, expectedAndResult);
         move(TrustedImm32(cond == Failure), result);
         
         done.link(this);
@@ -8543,8 +9260,11 @@ protected:
     RegisterID extractSimpleAddress(BaseIndex address)
     {
         RegisterID result = getCachedMemoryTempRegisterIDAndInvalidate();
-        lshift64(address.index, TrustedImm32(address.scale), result);
-        add64(address.base, result);
+        if (address.extend == Extend::None) {
+            lshift64(address.index, TrustedImm32(address.scale), result);
+            add64(address.base, result);
+        } else
+            m_assembler.add<64>(result, address.base, address.index, indexExtendType(address), address.scale);
         add64(TrustedImm32(address.offset), result);
         return result;
     }

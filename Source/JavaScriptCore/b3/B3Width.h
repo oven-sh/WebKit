@@ -36,7 +36,7 @@
 IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 #endif
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 inline Width widthForType(Type type)
 {
@@ -58,9 +58,9 @@ inline Width widthForType(Type type)
     return Width8;
 }
 
-Type LEGACY_NODELETE bestType(Bank bank, Width width);
+NODELETE Type bestType(Bank bank, Width width);
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #if !ASSERT_ENABLED
 IGNORE_RETURN_TYPE_WARNINGS_END

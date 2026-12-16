@@ -203,7 +203,7 @@ Vector<String> IntlDateTimeFormat::localeData(const String& locale, RelevantExte
     switch (key) {
     case RelevantExtensionKey::Ca: {
         UErrorCode status = U_ZERO_ERROR;
-        auto calendars = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_getKeywordValuesForLocale("calendar", locale.ascii().data(), false, &status));
+        auto calendars = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_getKeywordValuesForLocale("calendar", makeLossyASCIICString(locale).data(), false, &status));
         ASSERT(U_SUCCESS(status));
 
         int32_t nameLength;
@@ -248,7 +248,7 @@ Vector<String> IntlDateTimeFormat::localeData(const String& locale, RelevantExte
 }
 
 template<typename Container>
-static inline unsigned LEGACY_NODELETE skipLiteralText(const Container& container, unsigned start, unsigned length)
+NODELETE static inline unsigned skipLiteralText(const Container& container, unsigned start, unsigned length)
 {
     // Skip literal text. We do not recognize '' single quote specially.
     // `'ICU''s change'` is `ICU's change` literal text, but even if we split this text into two literal texts,
@@ -853,7 +853,7 @@ void IntlDateTimeFormat::initializeDateTimeFormat(JSGlobalObject* globalObject, 
         if (!impl->m_numberingSystem.isNull())
             localeBuilder.append("-nu-"_s, impl->m_numberingSystem);
     }
-    impl->m_dataLocaleWithExtensions = localeBuilder.toString().ascii();
+    impl->m_dataLocaleWithExtensions = makeLossyASCIICString(localeBuilder.toString());
     const ASCIICString& dataLocaleWithExtensions = impl->m_dataLocaleWithExtensions;
 
     JSValue tzValue = jsUndefined();
@@ -1392,7 +1392,7 @@ JSObject* IntlDateTimeFormat::resolvedOptions(JSGlobalObject* globalObject) cons
 // [3]: https://hg.mozilla.org/mozilla-central/rev/40e2c54d5618
 // [4]: https://chromium.googlesource.com/v8/v8/+/bab790f9165f65a44845b4383c8df7c6c32cf4b3
 template<typename Container>
-static void LEGACY_NODELETE replaceNarrowNoBreakSpaceOrThinSpaceWithNormalSpace(Container& vector)
+NODELETE static void replaceNarrowNoBreakSpaceOrThinSpaceWithNormalSpace(Container& vector)
 {
     // The key of this replacement is that we are not changing size of string.
     // This allows us not to adjust offsets reported from formatToParts / formatRangeToParts
@@ -1759,7 +1759,7 @@ UDateIntervalFormat* IntlDateTimeFormat::createDateIntervalFormatIfNecessary(JSG
         if (m_impl->m_hourCycle != HourCycle::None)
             localeBuilder.append("-hc-"_s, hourCycleString(m_impl->m_hourCycle));
     }
-    auto dataLocaleWithExtensions = localeBuilder.toString().ascii();
+    auto dataLocaleWithExtensions = makeLossyASCIICString(localeBuilder.toString());
 
     UErrorCode status = U_ZERO_ERROR;
     String timeZoneForICU = m_impl->m_timeZone.toICUString();
@@ -2644,7 +2644,7 @@ IntlDateTimeFormat::createTemporalIntervalFormat(UDateFormat* tempFormat, Tempor
     localeBuilder.append(m_impl->m_dataLocale, "-u-ca-"_s, ensureCalendar(), "-nu-"_s, ensureNumberingSystem());
     if (m_impl->m_hourCycle != HourCycle::None)
         localeBuilder.append("-hc-"_s, hourCycleString(m_impl->m_hourCycle));
-    auto localeWithExt = localeBuilder.toString().ascii();
+    auto localeWithExt = makeLossyASCIICString(localeBuilder.toString());
 
     return std::unique_ptr<UDateIntervalFormat, UDateIntervalFormatDeleter>(
         udtitvfmt_open(localeWithExt.data(), tempSkeleton.span().data(), tempSkeleton.size(),

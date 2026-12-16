@@ -59,15 +59,17 @@ public:
     uint32_t depth() const { return m_depth; }
     unsigned callProfileIndex() const { return m_callProfileIndex; }
     double relativeCallCount() const { return m_relativeCallCount; }
+    NODELETE bool isColdCallSite(unsigned callProfileIndex) const;
     size_t wasmSize() const { return m_wasmSize; }
-    double LEGACY_NODELETE score() const;
+    NODELETE double score() const;
 
-    InliningNode* LEGACY_NODELETE callTarget(FunctionSpaceIndex functionIndexSpace, unsigned callProfileIndex);
+    NODELETE InliningNode* callTarget(FunctionSpaceIndex functionIndexSpace, unsigned callProfileIndex);
 
 private:
     SUPPRESS_UNCOUNTED_MEMBER const IPIntCallee& m_callee;
     InliningNode* m_caller;
     Vector<CallSite> m_callSites;
+    const MergedProfile* m_profile { nullptr };
     bool m_isInlined { false };
     bool m_isUnused { true };
     uint8_t m_caseIndex { 0 };
@@ -91,14 +93,18 @@ public:
 
     InliningNode* root() LIFETIME_BOUND { return &m_root; }
 
+    // True if the root or any function chosen for inlining uses SIMD. Valid after expand().
+    bool usesSIMD() const { return m_usesSIMD; }
+
 private:
     bool canInline(InliningNode*, size_t initialWasmSize, size_t inlinedWasmSize);
 
     SUPPRESS_UNCOUNTED_MEMBER Module& m_module;
     SegmentedVector<InliningNode, 16> m_arena;
-    UncheckedKeyHashMap<const IPIntCallee*, std::unique_ptr<MergedProfile>> m_profiles;
+    HashMap<const IPIntCallee*, std::unique_ptr<MergedProfile>> m_profiles;
     InliningNode& m_root;
     uint32_t m_inlinedCount { 0 };
+    bool m_usesSIMD { false };
     double m_maxGrowthFactor { 0 };
     size_t m_budgetCap { 0 };
 };

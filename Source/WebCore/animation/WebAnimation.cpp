@@ -29,6 +29,7 @@
 #include "AnimationEffect.h"
 #include "AnimationPlaybackEvent.h"
 #include "AnimationTimeline.h"
+#include "AnimationTrigger.h"
 #include "CSSAnimationEvent.h"
 #include "CSSSerializationContext.h"
 #include "CSSStyleProperties.h"
@@ -707,7 +708,7 @@ void WebAnimation::updatePlaybackRate(double newPlaybackRate)
             return;
         
         auto newStartTime = protect(m_timeline)->currentTime().value();
-        if (m_pendingPlaybackRate)
+        if (*m_pendingPlaybackRate)
             newStartTime -= (unconstrainedCurrentTime.value() / m_pendingPlaybackRate.value());
         m_startTime = newStartTime;
         // 3. Apply any pending playback rate on animation.
@@ -1339,7 +1340,7 @@ void WebAnimation::runPendingPlayTask()
         // 2. Apply any pending playback rate on animation.
         applyPendingPlaybackRate();
         // 3. If animation's playback rate is zero, let animation's hold time be current time to match.
-        if (m_playbackRate)
+        if (!m_playbackRate)
             m_holdTime = currentTimeToMatch;
         // 4. Let new start time be the result of evaluating ready time - current time to match / playback rate for animation.
         // If the playback rate is zero, let new start time be simply ready time.
@@ -1988,7 +1989,7 @@ bool WebAnimation::isSkippedContentAnimation() const
         return false;
     if (auto animation = dynamicDowncast<StyleOriginatedAnimation>(this)) {
         if (auto element = animation->owningElement()) {
-            CheckedPtr renderer = element->element.renderer();
+            CheckedPtr renderer = element->element->renderer();
             return renderer && renderer->isSkippedContent();
         }
     }
@@ -2078,6 +2079,11 @@ void WebAnimation::progressBasedTimelineSourceDidChangeMetrics()
     ASSERT(m_timeline && m_timeline->isProgressBased());
     if (RefPtr effect = m_effect)
         effect->animationProgressBasedTimelineSourceDidChangeMetrics(range());
+}
+
+void WebAnimation::setTrigger(RefPtr<AnimationTrigger>&& trigger)
+{
+    m_trigger = WTF::move(trigger);
 }
 
 } // namespace WebCore

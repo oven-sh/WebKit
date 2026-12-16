@@ -178,8 +178,9 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             } else if (selectedTreeElement instanceof WI.ResourceTreeElement || selectedTreeElement instanceof WI.ScriptTreeElement) {
                 let breakpoints = this._breakpointsBeneathTreeElement(selectedTreeElement);
                 this._removeAllBreakpoints(breakpoints);
-            } else if (selectedTreeElement.representedObject === SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject) {
-                let eventBreakpointsOnWindow = WI.domManager.eventListenerBreakpoints.filter((eventBreakpoint) => eventBreakpoint.eventListener.onWindow);
+            } else if (SourcesNavigationSidebarPanel._isWindowEventTargetRepresentedObject(selectedTreeElement.representedObject)) {
+                let windowTarget = selectedTreeElement.representedObject.target;
+                let eventBreakpointsOnWindow = WI.domManager.eventListenerBreakpoints.filter((eventBreakpoint) => eventBreakpoint.eventListener.onWindow && eventBreakpoint.eventListener.owningTarget === windowTarget);
                 for (let eventBreakpoint of eventBreakpointsOnWindow)
                     WI.domManager.removeBreakpointForEventListener(eventBreakpoint.eventListener);
             }
@@ -414,8 +415,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         this._handleResourceGroupingModeChanged();
 
         if (WI.NetworkManager.supportsBootstrapScript()) {
-            let bootstrapScript = WI.networkManager.bootstrapScript;
-            if (bootstrapScript)
+            for (let bootstrapScript of WI.networkManager.bootstrapScripts)
                 this._addLocalOverride(bootstrapScript);
         }
 
@@ -476,6 +476,27 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         return WI.sharedApp.debuggableType === WI.DebuggableType.ITML
             || WI.sharedApp.debuggableType === WI.DebuggableType.JavaScript
             || WI.sharedApp.debuggableType === WI.DebuggableType.ServiceWorker;
+    }
+
+    static _windowEventTargetRepresentedObject(target)
+    {
+        if (!target) {
+            SourcesNavigationSidebarPanel.__pageWindowEventTargetRepresentedObject ??= {__window: true, target: null};
+            return SourcesNavigationSidebarPanel.__pageWindowEventTargetRepresentedObject;
+        }
+
+        SourcesNavigationSidebarPanel.__frameWindowEventTargetRepresentedObjects ??= new WeakMap;
+        let representedObject = SourcesNavigationSidebarPanel.__frameWindowEventTargetRepresentedObjects.get(target);
+        if (!representedObject) {
+            representedObject = {__window: true, target};
+            SourcesNavigationSidebarPanel.__frameWindowEventTargetRepresentedObjects.set(target, representedObject);
+        }
+        return representedObject;
+    }
+
+    static _isWindowEventTargetRepresentedObject(representedObject)
+    {
+        return !!representedObject?.__window;
     }
 
     // Public
@@ -584,7 +605,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             return this._localOverridesTreeOutline.findTreeElement(localResourceOverride);
         }
 
-        if (representedObject instanceof WI.Script && representedObject === WI.networkManager.bootstrapScript)
+        if (representedObject instanceof WI.BootstrapScript)
             return this._localOverridesTreeOutline.findTreeElement(representedObject);
 
         if (representedObject instanceof WI.ConsoleSnippet)
@@ -657,7 +678,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         if (representedObject instanceof WI.Script) {
             // If the Script has a URL we should have found it earlier.
             if (representedObject.url) {
-                console.assert(false, "Didn't find a ScriptTreeElement for a Script with a URL.", representedObject);
+                console.assert(false, representedObject);
                 return null;
             }
 
@@ -686,7 +707,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         if (representedObject instanceof WI.CSSStyleSheet) {
             // If the CSSStyleSheet has a URL we should have found it earlier.
             if (representedObject.url) {
-                console.assert(false, "Didn't find a CSSStyleSheetTreeElement for a CSSStyleSheet with a URL.", representedObject);
+                console.assert(false, representedObject);
                 return null;
             }
 
@@ -706,7 +727,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
            return cssStyleSheetTreeElement;
         }
 
-        console.assert(false, "Didn't find a TreeElement for representedObject", representedObject);
+        console.assert(false, representedObject);
         return null;
     }
 
@@ -874,7 +895,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             if (treeElement instanceof WI.CSSStyleSheetTreeElement)
                 return selectedScopeBarItem[WI.SourcesNavigationSidebarPanel.ResourceTypeSymbol] === WI.Resource.Type.StyleSheet;
 
-            console.assert(treeElement instanceof WI.ResourceTreeElement, "Unknown treeElement", treeElement);
+            console.assert(treeElement instanceof WI.ResourceTreeElement, treeElement);
             if (!(treeElement instanceof WI.ResourceTreeElement))
                 return false;
 
@@ -893,6 +914,11 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
     {
         if (popover instanceof WI.LocalResourceOverridePopover) {
             this._willDismissLocalOverridePopover(popover);
+            return;
+        }
+
+        if (popover instanceof WI.BootstrapScriptPopover) {
+            this._willDismissBootstrapScriptPopover(popover);
             return;
         }
 
@@ -916,7 +942,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             return;
         }
 
-        console.assert(false, "not reached", popover);
+        console.assert(false, popover);
     }
 
     // Private
@@ -958,6 +984,28 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         let localResourceOverride = WI.LocalResourceOverride.create(serializedData.url, serializedData.type, serializedData);
         WI.networkManager.addLocalResourceOverride(localResourceOverride);
         WI.showLocalResourceOverride(localResourceOverride);
+    }
+
+    _willDismissBootstrapScriptPopover(popover)
+    {
+        let serializedData = popover.serializedData;
+        if (!serializedData) {
+            if (!this._localOverridesTreeOutline.children.length)
+                this._localOverridesContainer.hidden = true;
+
+            InspectorFrontendHost.beep();
+            return;
+        }
+
+        if (WI.networkManager.bootstrapScripts.some((existing) => existing.equals(serializedData))) {
+            InspectorFrontendHost.beep();
+            return;
+        }
+
+        const source = null;
+        let bootstrapScript = WI.BootstrapScript.create(serializedData.name, source, serializedData);
+        WI.networkManager.addBootstrapScript(bootstrapScript);
+        WI.showRepresentedObject(bootstrapScript);
     }
 
     _willDismissConsoleSnippetPopover(popover)
@@ -1043,7 +1091,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
     _compareTreeElements(a, b)
     {
         const rankFunctions = [
-            (treeElement) => treeElement instanceof WI.ScriptTreeElement && treeElement.representedObject === WI.networkManager.bootstrapScript,
+            (treeElement) => treeElement instanceof WI.BootstrapScriptTreeElement,
             (treeElement) => treeElement instanceof WI.LocalResourceOverrideTreeElement,
             (treeElement) => treeElement instanceof WI.ScriptTreeElement && treeElement.representedObject instanceof WI.ConsoleSnippet,
             (treeElement) => treeElement instanceof WI.CSSStyleSheetTreeElement && treeElement.representedObject.isInspectorStyleSheet(),
@@ -1140,6 +1188,19 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
     _addTarget(target)
     {
+        if (!WI.targetManager.isDebuggerThreadTarget(target))
+            return;
+
+        // The page target's row is added before the first frame target reveals site isolation.
+        if (target instanceof WI.FrameTarget && WI.pageTarget) {
+            let pageTargetTreeElement = this._findCallStackTargetTreeElement(WI.pageTarget);
+            if (pageTargetTreeElement) {
+                this._callStackTreeOutline.removeChild(pageTargetTreeElement);
+                if (this._mainTargetTreeElement === pageTargetTreeElement)
+                    this._mainTargetTreeElement = null;
+            }
+        }
+
         let treeElement = new WI.ThreadTreeElement(target);
         this._callStackTreeOutline.appendChild(treeElement);
 
@@ -1379,6 +1440,36 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         }
     }
 
+    _removeScriptsOfTarget(target)
+    {
+        const suppressOnDeselect = true;
+        const suppressSelectSibling = true;
+        let belongsToTarget = (treeElement) => treeElement instanceof WI.ScriptTreeElement && treeElement.representedObject.target === target;
+
+        for (let i = this._breakpointsTreeOutline.children.length - 1; i >= 0; --i) {
+            let treeElement = this._breakpointsTreeOutline.children[i];
+            if (belongsToTarget(treeElement))
+                this._breakpointsTreeOutline.removeChild(treeElement, suppressOnDeselect, suppressSelectSibling);
+        }
+
+        for (let folderTreeElement of [this._extensionScriptsFolderTreeElement, this._extraScriptsFolderTreeElement, this._anonymousScriptsFolderTreeElement]) {
+            if (!folderTreeElement)
+                continue;
+
+            for (let i = folderTreeElement.children.length - 1; i >= 0; --i) {
+                let treeElement = folderTreeElement.children[i];
+                if (!belongsToTarget(treeElement))
+                    continue;
+
+                folderTreeElement.representedObject.remove(treeElement.representedObject);
+                folderTreeElement.removeChild(treeElement, suppressOnDeselect, suppressSelectSibling);
+            }
+
+            if (!folderTreeElement.children.length && folderTreeElement.parent)
+                folderTreeElement.parent.removeChild(folderTreeElement, suppressOnDeselect, suppressSelectSibling);
+        }
+    }
+
     _addWorkerTargetWithMainResource(target)
     {
         console.assert(target.type === WI.TargetType.Worker);
@@ -1406,7 +1497,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         }
 
         if (!treeElement) {
-            console.error("Unknown sourceCode instance", sourceCode);
+            console.assert(false, sourceCode);
             return null;
         }
 
@@ -1437,7 +1528,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
                 (treeElement) => treeElement.representedObject === WI.domDebuggerManager.allListenersBreakpoint,
                 (treeElement) => treeElement instanceof WI.EventBreakpointTreeElement,
                 (treeElement) => treeElement instanceof WI.DOMNodeTreeElement,
-                (treeElement) => treeElement.representedObject === SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject,
+                (treeElement) => SourcesNavigationSidebarPanel._isWindowEventTargetRepresentedObject(treeElement.representedObject),
                 (treeElement) => treeElement instanceof WI.DOMBreakpointTreeElement,
                 (treeElement) => treeElement.representedObject === WI.domDebuggerManager.allRequestsBreakpoint,
                 (treeElement) => treeElement instanceof WI.URLBreakpointTreeElement,
@@ -1515,13 +1606,13 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             if (breakpoint.eventListener) {
                 let eventTargetTreeElement = null;
                 if (breakpoint.eventListener.onWindow) {
-                    if (!SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject)
-                        SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject = {__window: true};
+                    let windowTarget = breakpoint.eventListener.owningTarget;
+                    let windowRepresentedObject = SourcesNavigationSidebarPanel._windowEventTargetRepresentedObject(windowTarget);
 
-                    eventTargetTreeElement = this._breakpointsTreeOutline.findTreeElement(SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject);
+                    eventTargetTreeElement = this._breakpointsTreeOutline.findTreeElement(windowRepresentedObject);
                     if (!eventTargetTreeElement) {
-                        const subtitle = null;
-                        eventTargetTreeElement = new WI.GeneralTreeElement(["event-target-window"], WI.unlocalizedString("window"), subtitle, SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject);
+                        let subtitle = windowTarget?.displayName || null;
+                        eventTargetTreeElement = new WI.GeneralTreeElement(["event-target-window"], WI.unlocalizedString("window"), subtitle, windowRepresentedObject);
                         this._insertDebuggerTreeElement(eventTargetTreeElement, this._breakpointsTreeOutline);
                     }
                 } else if (breakpoint.eventListener.node)
@@ -1658,7 +1749,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         let parentTreeElement = this._localOverridesTreeOutline;
 
         let localOverrideTreeElement = null;
-        if (localOverride === WI.networkManager.bootstrapScript)
+        if (localOverride instanceof WI.BootstrapScript)
             localOverrideTreeElement = new WI.BootstrapScriptTreeElement(localOverride);
         else if (localOverride instanceof WI.LocalResourceOverride)
             localOverrideTreeElement = new WI.LocalResourceOverrideTreeElement(localOverride);
@@ -1797,18 +1888,18 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         switch (pauseReason) {
         case WI.DebuggerManager.PauseReason.AnimationFrame:
             if (!this._updatePauseReasonForBreakpoint(WI.domDebuggerManager.allAnimationFramesBreakpoint, WI.UIString("requestAnimationFrame Fired"))) {
-                console.assert(false, "not reached");
+                console.assert(false, WI.domDebuggerManager.allAnimationFramesBreakpoint);
                 break;
             }
             return true;
 
         case WI.DebuggerManager.PauseReason.Assertion: {
             // FIXME: We should include the assertion condition string.
-            console.assert(pauseData, "Expected data with an assertion, but found none.");
+            console.assert(pauseData, pauseReason);
 
             let title = pauseData?.message ? this._createBreakpointPauseReasonTitleWithTooltip(WI.UIString("Assertion Failed: %s"), pauseData.message) : WI.UIString("Assertion Failed");
             if (!this._updatePauseReasonForBreakpoint(WI.debuggerManager.assertionFailuresBreakpoint, title)) {
-                console.assert(false, "not reached");
+                console.assert(false, WI.debuggerManager.assertionFailuresBreakpoint);
                 break;
             }
             return true;
@@ -1829,7 +1920,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         }
 
         case WI.DebuggerManager.PauseReason.Breakpoint: {
-            console.assert(pauseData, "Expected breakpoint identifier, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData || !pauseData.breakpointId)
                 break;
 
@@ -1839,21 +1930,21 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
                 break;
 
             if (!this._updatePauseReasonForBreakpoint(breakpoint, WI.UIString("Triggered Breakpoint"))) {
-                console.assert(false, "not reached");
+                console.assert(false, breakpoint);
                 break;
             }
             return true;
         }
 
         case WI.DebuggerManager.PauseReason.CSPViolation: {
-            console.assert(pauseData, "Expected data with a CSP Violation, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData)
                 break;
 
             let breakpoint = WI.debuggerManager.allExceptionsBreakpoint || WI.debuggerManager.uncaughtExceptionsBreakpoint;
             let titleElement = this._createBreakpointPauseReasonTitleWithTooltip(WI.UIString("Content Security Policy violation of directive: %s"), pauseData.directive);
             if (!this._updatePauseReasonForBreakpoint(breakpoint, titleElement)) {
-                console.assert(false, "not reached");
+                console.assert(false, breakpoint);
                 break;
             }
             return true;
@@ -1867,33 +1958,26 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             }
 
             if (!this._updatePauseReasonForBreakpoint(WI.debuggerManager.debuggerStatementsBreakpoint, WI.UIString("Debugger Statement"))) {
-                console.assert(false, "not reached");
+                console.assert(false, WI.debuggerManager.debuggerStatementsBreakpoint);
                 break;
             }
             return true;
 
         case WI.DebuggerManager.PauseReason.DOM: {
             console.assert(WI.domDebuggerManager.supported);
-            console.assert(pauseData, "Expected DOM breakpoint data, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData || !pauseData.nodeId)
                 break;
 
-            let domNode = WI.domManager.nodeForId(pauseData.nodeId);
-            let domBreakpoints = WI.domDebuggerManager.domBreakpointsForNode(domNode);
-            let domBreakpoint;
-            for (let breakpoint of domBreakpoints) {
-                if (breakpoint.type === pauseData.type) {
-                    domBreakpoint = breakpoint;
-                    break;
-                }
-            }
-
-            console.assert(domBreakpoint, "Missing DOM breakpoint of type for node", pauseData.type, domNode);
+            let domBreakpoint = WI.domDebuggerManager.domBreakpointForPauseData(pauseData, target);
+            console.assert(domBreakpoint, pauseData.type, pauseData.nodeId);
             if (!domBreakpoint)
                 break;
 
+            let domNode = domBreakpoint.domNode;
+
             if (!this._updatePauseReasonForBreakpoint(domBreakpoint, WI.DOMBreakpoint.displayNameForType(domBreakpoint.type))) {
-                console.assert(false, "not reached");
+                console.assert(false, domBreakpoint);
                 break;
             }
 
@@ -1904,8 +1988,9 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
                 if (!nodeId)
                     return;
 
-                let node = WI.domManager.nodeForId(nodeId);
-                console.assert(node, "Missing node for id.", nodeId);
+                // The target node id is in the same id space as the breakpoint node's.
+                let node = domNode.owningTarget ? WI.domManager.nodeForIdInFrameTarget(nodeId, domNode.owningTarget) : WI.domManager.nodeForId(nodeId);
+                console.assert(node, nodeId);
                 if (!node)
                     return;
 
@@ -1931,7 +2016,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
             if (pauseData.targetNodeId) {
                 console.assert(domBreakpoint.type === WI.DOMBreakpoint.Type.SubtreeModified || domBreakpoint.type === WI.DOMBreakpoint.Type.NodeRemoved);
-                console.assert(pauseData.targetNodeId !== domBreakpoint.domNode.id, pauseData.targetNodeId, domBreakpoint);
+                console.assert(pauseData.targetNodeId !== domNode.backendNodeId, pauseData.targetNodeId, domBreakpoint);
                 updateTargetDescription(pauseData.targetNodeId);
             } else if (pauseData.targetNode) { // COMPATIBILITY (iOS 13): `targetNode` was renamed to `targetNodeId` and was changed from a `Runtime.RemoteObject` to a `DOM.NodeId`.
                 console.assert(domBreakpoint.type === WI.DOMBreakpoint.Type.SubtreeModified);
@@ -1944,23 +2029,23 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
         case WI.DebuggerManager.PauseReason.Listener:
         case WI.DebuggerManager.PauseReason.EventListener: {
-            console.assert(pauseData, "Expected data with an event listener, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData)
                 break;
 
             let eventBreakpoint = null;
             if (pauseData.eventListenerId)
-                eventBreakpoint = WI.domManager.breakpointForEventListenerId(pauseData.eventListenerId);
+                eventBreakpoint = WI.domManager.breakpointForEventListenerId(pauseData.eventListenerId, pauseData.frameTarget ? target : null);
             if (!eventBreakpoint)
                 eventBreakpoint = WI.domDebuggerManager.listenerBreakpointsForEventName(pauseData.eventName)[0];
 
-            console.assert(eventBreakpoint, "Expected Event Listener breakpoint for event name.", pauseData.eventName);
+            console.assert(eventBreakpoint, pauseData.eventName);
             if (!eventBreakpoint)
                 break;
 
             let titleElement = this._createBreakpointPauseReasonTitleWithTooltip(WI.UIString("\u201C%s\u201D Event Fired"), pauseData.eventName);
             if (!this._updatePauseReasonForBreakpoint(eventBreakpoint, titleElement)) {
-                console.assert(false, "not reached");
+                console.assert(false, eventBreakpoint);
                 break;
             }
 
@@ -1981,7 +2066,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         }
 
         case WI.DebuggerManager.PauseReason.Exception: {
-            console.assert(pauseData, "Expected data with an exception, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData)
                 break;
 
@@ -1991,26 +2076,26 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             let breakpoint = WI.debuggerManager.allExceptionsBreakpoint || WI.debuggerManager.uncaughtExceptionsBreakpoint;
             let titleElement = this._createBreakpointPauseReasonTitleWithTooltip(WI.UIString("Exception with thrown value: %s"), data.description);
             if (!this._updatePauseReasonForBreakpoint(breakpoint, titleElement)) {
-                console.assert(false, "not reached");
+                console.assert(false, breakpoint);
                 break;
             }
             return true;
         }
 
         case WI.DebuggerManager.PauseReason.FunctionCall: {
-            console.assert(pauseData, "Expected data with an event listener, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData)
                 break;
 
             let symbolicBreakpoint = WI.debuggerManager.symbolicBreakpointsForSymbol(pauseData.name)[0];
-            console.assert(symbolicBreakpoint, "Expected Symbolic breakpoint for function name.", pauseData.name);
+            console.assert(symbolicBreakpoint, pauseData.name);
             if (!symbolicBreakpoint)
                 break;
 
             const format = WI.UIString("Calling Function \u201C%s\u201D", "Calling Function \u201C%s\u201D @ Sources Navigation Sidebar Panel", "Label shown when JavaScript execution is paused due to a symbolic breakpoint.");
             let titleElement = this._createBreakpointPauseReasonTitleWithTooltip(format, pauseData.name);
             if (!this._updatePauseReasonForBreakpoint(symbolicBreakpoint, titleElement)) {
-                console.assert(false, "not reached");
+                console.assert(false, symbolicBreakpoint);
                 break;
             }
             return true;
@@ -2018,14 +2103,14 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
         case WI.DebuggerManager.PauseReason.Interval:
             if (!this._updatePauseReasonForBreakpoint(WI.debuggerManager.allIntervalsBreakpoint, WI.UIString("setInterval Fired"))) {
-                console.assert(false, "not reached");
+                console.assert(false, WI.debuggerManager.allIntervalsBreakpoint);
                 break;
             }
             return true;
 
         case WI.DebuggerManager.PauseReason.Microtask:
             if (!this._updatePauseReasonForBreakpoint(WI.debuggerManager.allMicrotasksBreakpoint, WI.UIString("Microtask Fired"))) {
-                console.assert(false, "not reached");
+                console.assert(false, WI.debuggerManager.allMicrotasksBreakpoint);
                 break;
             }
             return true;
@@ -2036,7 +2121,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             return true;
 
         case WI.DebuggerManager.PauseReason.Timer: {
-            console.assert(pauseData, "Expected data with a timer, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData)
                 break;
 
@@ -2052,7 +2137,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
                 return true;
             }
 
-            console.assert(false, "not reached");
+            console.assert(false, pauseData);
             break;
         }
 
@@ -2062,7 +2147,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
         case WI.DebuggerManager.PauseReason.URL: {
             console.assert(WI.domDebuggerManager.supported);
-            console.assert(pauseData, "Expected URL breakpoint data, but found none.");
+            console.assert(pauseData, pauseReason);
             if (!pauseData)
                 break;
 
@@ -2070,7 +2155,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             if (pauseData.breakpointURL)
                 urlBreakpoint = WI.domDebuggerManager.urlBreakpointForURL(pauseData.breakpointURL);
             else {
-                console.assert(pauseData.breakpointURL === "", "Should be the All Requests breakpoint which has an empty URL");
+                console.assert(pauseData.breakpointURL === "", pauseData);
                 urlBreakpoint = WI.domDebuggerManager.allRequestsBreakpoint;
             }
             console.assert(urlBreakpoint, pauseData.breakpointURL);
@@ -2079,14 +2164,14 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
             let titleElement = this._createBreakpointPauseReasonTitleWithTooltip(WI.UIString("Requesting \u201C%s\u201D"), pauseData.url);
             if (!this._updatePauseReasonForBreakpoint(urlBreakpoint, titleElement)) {
-                console.assert(false, "not reached");
+                console.assert(false, urlBreakpoint);
                 break;
             }
             return true;
         }
 
         case WI.DebuggerManager.PauseReason.Other:
-            console.error("Paused for unknown reason. We should always have a reason.");
+            console.assert(false, pauseReason);
             break;
         }
 
@@ -2106,7 +2191,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             Constructor = WI.URLBreakpointTreeElement;
         else if (breakpoint instanceof WI.SymbolicBreakpoint)
             Constructor = WI.SymbolicBreakpointTreeElement;
-        console.assert(Constructor);
+        console.assert(Constructor, breakpoint);
         if (!Constructor)
             return false;
 
@@ -2163,7 +2248,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
             || treeElement instanceof WI.SymbolicBreakpointTreeElement)
             return;
 
-        if (treeElement.representedObject === SourcesNavigationSidebarPanel.__windowEventTargetRepresentedObject)
+        if (SourcesNavigationSidebarPanel._isWindowEventTargetRepresentedObject(treeElement.representedObject))
             return;
 
         if (treeElement instanceof WI.LocalResourceOverrideTreeElement) {
@@ -2233,7 +2318,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         if (treeElement instanceof WI.BlackboxedGroupTreeElement)
             return;
 
-        console.error("Unknown tree element", treeElement);
+        console.assert(false, treeElement);
     }
 
     _handleBreakpointTreeOutlineElementRemoved(event)
@@ -2334,10 +2419,10 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         }
 
         if (WI.NetworkManager.supportsBootstrapScript()) {
-            contextMenu.appendItem(WI.UIString("Inspector Bootstrap Script"), async () => {
-                await WI.networkManager.createBootstrapScript();
-                WI.networkManager.bootstrapScriptEnabled = true;
-                WI.showRepresentedObject(WI.networkManager.bootstrapScript);
+            contextMenu.appendItem(WI.UIString("Inspector Bootstrap Script\u2026"), () => {
+                let popover = new WI.BootstrapScriptPopover(this);
+                const bootstrapScript = null;
+                popover.show(bootstrapScript, this._createLocalOverrideButton.element, [WI.RectEdge.MAX_Y, WI.RectEdge.MIN_Y, WI.RectEdge.MAX_X]);
             });
         }
     }
@@ -2348,7 +2433,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         popover.show(this._createConsoleSnippetButton.element, [WI.RectEdge.MAX_Y, WI.RectEdge.MIN_Y, WI.RectEdge.MAX_X]);
     }
 
-    _populateCreateResourceContextMenu(contextMenu)
+    _populateCreateResourceContextMenu(contextMenu, event)
     {
         if (WI.NetworkManager.supportsOverridingResponses()) {
             contextMenu.appendItem(WI.UIString("Local Override\u2026"), () => {
@@ -2379,10 +2464,18 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
         });
 
         if (WI.NetworkManager.supportsBootstrapScript()) {
-            contextMenu.appendItem(WI.UIString("Inspector Bootstrap Script"), async () => {
-                await WI.networkManager.createBootstrapScript();
-                WI.networkManager.bootstrapScriptEnabled = true;
-                WI.showRepresentedObject(WI.networkManager.bootstrapScript);
+            contextMenu.appendItem(WI.UIString("Inspector Bootstrap Script\u2026"), () => {
+                if (!this._localOverridesTreeOutline.children.length)
+                    this._localOverridesRow.showEmptyMessage();
+
+                this._localOverridesContainer.hidden = false;
+
+                this._createLocalOverrideButton.element.scrollIntoViewIfNeeded(false);
+                requestAnimationFrame(() => {
+                    let popover = new WI.BootstrapScriptPopover(this);
+                    const bootstrapScript = null;
+                    popover.show(bootstrapScript, this._createLocalOverrideButton.element, [WI.RectEdge.MAX_Y, WI.RectEdge.MIN_Y, WI.RectEdge.MAX_X]);
+                });
             });
         }
 
@@ -2519,6 +2612,7 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
 
     _handleFrameWasRemoved(event)
     {
+        // FIXME: <https://webkit.org/b/328686> Web Inspector: Sources tab in Path grouping mode rebuilds its whole tree for every removed frame
         if (WI.settings.resourceGroupingMode.value === WI.Resource.GroupingMode.Path)
             this._handleResourceGroupingModeChanged();
     }
@@ -2574,6 +2668,15 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
     {
         const suppressOnDeselect = true;
         const suppressSelectSibling = true;
+
+        // With Site Isolation, each frame target clears only its own scripts, so keep the rows of the other targets. Skipping
+        // the rest of the reset is fine: each worker's own TargetRemoved removes its row, and MainResourceDidChange adds the
+        // main frame's resources back.
+        let {target} = event.data;
+        if (target instanceof WI.FrameTarget && WI.settings.resourceGroupingMode.value !== WI.Resource.GroupingMode.Path) {
+            this._removeScriptsOfTarget(target);
+            return;
+        }
 
         for (let i = this._breakpointsTreeOutline.children.length - 1; i >= 0; --i) {
             let treeElement = this._breakpointsTreeOutline.children[i];
@@ -2905,12 +3008,33 @@ WI.SourcesNavigationSidebarPanel = class SourcesNavigationSidebarPanel extends W
     {
         let {target} = event.data;
 
+        if (this.contentBrowser) {
+            let contentViewContainer = this.contentBrowser.contentViewContainer;
+            let contentViews = new Set(contentViewContainer.backForwardList.map((entry) => entry.contentView));
+            for (let contentView of contentViews) {
+                if (!this._closeContentViewsFilter(contentView))
+                    continue;
+
+                let sourceCode = contentView.representedObject;
+                if (sourceCode instanceof WI.SourceMapResource)
+                    sourceCode = sourceCode.sourceMap.originalSourceCode;
+
+                if (((sourceCode instanceof WI.Script || sourceCode instanceof WI.Resource) && sourceCode.target === target) || (sourceCode instanceof WI.CSSStyleSheet && sourceCode.owningTarget === target))
+                    contentViewContainer.closeContentView(contentView);
+            }
+        }
+
         let workerTreeElement = this._workerTargetTreeElementMap.take(target);
         if (workerTreeElement)
             workerTreeElement.parent.removeChild(workerTreeElement);
 
-        if (target instanceof WI.FrameTarget)
-            this._handleResourceGroupingModeChanged();
+        if (target instanceof WI.FrameTarget) {
+            // FIXME: <https://webkit.org/b/328686> Web Inspector: Sources tab in Path grouping mode rebuilds its whole tree for every removed frame
+            if (WI.settings.resourceGroupingMode.value === WI.Resource.GroupingMode.Path)
+                this._handleResourceGroupingModeChanged();
+            else
+                this._removeScriptsOfTarget(target);
+        }
 
         let callStackTreeElement = this._findCallStackTargetTreeElement(target);
         console.assert(callStackTreeElement);

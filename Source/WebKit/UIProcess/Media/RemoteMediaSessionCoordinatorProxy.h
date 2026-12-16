@@ -90,10 +90,10 @@ private:
 
 
 #if !RELEASE_LOG_DISABLED
-    const WTF::Logger& logger() const { return m_logger; }
+    const WTF::Logger& logger() const LIFETIME_BOUND { return m_logger; }
     uint64_t logIdentifier() const { return m_logIdentifier; }
     ASCIILiteral logClassName() const { return "RemoteMediaSessionCoordinatorProxy"_s; }
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
     WeakRef<WebPageProxy> m_webPageProxy;

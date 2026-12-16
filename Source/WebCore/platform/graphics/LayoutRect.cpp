@@ -190,9 +190,24 @@ void LayoutRect::expandToInfiniteX()
     setWidth(infRect.width());
 }
 
-LayoutRect unionRect(const Vector<LayoutRect>& rects)
+void LayoutRect::makeRenderable()
 {
-    if (rects.isEmpty())
+    auto infiniteRect = LayoutRect::infiniteRect();
+    auto renderableInfiniteRect = LayoutRect::renderableInfiniteRect();
+    if (width() == infiniteRect.width()) {
+        setX(renderableInfiniteRect.x());
+        setWidth(renderableInfiniteRect.width());
+    }
+
+    if (height() == infiniteRect.height()) {
+        setY(renderableInfiniteRect.y());
+        setHeight(renderableInfiniteRect.height());
+    }
+}
+
+LayoutRect unionRect(std::span<const LayoutRect> rects)
+{
+    if (rects.empty())
         return { };
 
     LayoutRect result = rects[0];
@@ -233,8 +248,7 @@ TextStream& operator<<(TextStream& ts, const LayoutRect& r)
     if (ts.hasFormattingFlag(TextStream::Formatting::LayoutUnitsAsIntegers))
         return ts << snappedIntRect(r);
     
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST return ts << FloatRect(r);
+    return ts << FloatRect(r);
 }
 
 } // namespace WebCore

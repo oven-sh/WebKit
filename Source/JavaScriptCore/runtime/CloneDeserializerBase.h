@@ -413,7 +413,7 @@ protected:
         appendObjectPoolTag(tag);
     }
 
-    bool LEGACY_NODELETE readArrayBufferViewSubtag(ArrayBufferViewSubtag& tag)
+    NODELETE bool readArrayBufferViewSubtag(ArrayBufferViewSubtag& tag)
     {
         if (m_data.empty())
             return false;
@@ -453,7 +453,7 @@ protected:
             return false;
         if (m_data.size() < byteLength)
             return false;
-        arrayBuffer = ArrayBuffer::tryCreate(byteLength, 1, maxByteLength);
+        arrayBuffer = ArrayBuffer::tryCreate(byteLength, 1, maxByteLength, ArrayBufferContents::InitializationPolicy::ZeroInitialize, &m_lexicalGlobalObject->vm());
         if (!arrayBuffer)
             return false;
         ASSERT(arrayBuffer->isResizableNonShared());

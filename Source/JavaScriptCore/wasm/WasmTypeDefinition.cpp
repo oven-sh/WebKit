@@ -28,6 +28,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "AOTRemovableFeature.h"
 #include "JSCJSValueInlines.h"
 #include "JSWebAssemblyArray.h"
 #include "JSWebAssemblyException.h"
@@ -48,7 +49,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(TypeInformation);
 
@@ -274,7 +275,7 @@ TypeInformation::TypeInformation()
     // (whose RTT is m_Void_Externref) matches a wasm module's imported
     // `(tag (param externref))` whose RTT comes from the canonical recgroup
     // table.
-    m_Void_Externref = canonicalizeStandaloneRTTImpl(typeDefinitionForFunction({ }, { externrefType() }));
+    lazyInitialize(m_Void_Externref, canonicalizeStandaloneRTTImpl(typeDefinitionForFunction({ }, { externrefType() })));
 }
 
 // Returns a Ref to an external (already-canonical) RTT referenced by this Type,
@@ -875,6 +876,7 @@ void TypeInformation::cleanupIfRequested()
 
 void TypeInformation::tryCleanup()
 {
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(WebAssembly, ReturnDefault, void)
     auto& info = singleton();
     Locker locker { info.m_lock };
 
@@ -1021,6 +1023,7 @@ void TypeInformation::tryCleanup()
             " reclaimed=", singletonsBeforeSweep - singletonsAfter,
             " live=", singletonsAfter);
     }
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 
 size_t TypeInformation::canonicalTypeCount()
@@ -1030,7 +1033,7 @@ size_t TypeInformation::canonicalTypeCount()
     return info.m_canonicalRecursionGroups.size() + info.m_canonicalSingletonGroups.size();
 }
 
-bool LEGACY_NODELETE Type::definitelyIsCellOrNull() const
+NODELETE bool Type::definitelyIsCellOrNull() const
 {
     if (!isRefType(*this))
         return false;
@@ -1379,7 +1382,7 @@ void RTT::ensureTailCallBytecode() const
     });
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

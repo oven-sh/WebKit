@@ -31,7 +31,7 @@
 
 #include "FTLAbbreviatedTypes.h"
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 class ValueRange {
 public:
@@ -50,13 +50,13 @@ public:
     LValue begin() const { return m_begin; }
     LValue end() const { return m_end; }
     
-    void LEGACY_NODELETE decorateInstruction(LValue loadInstruction, unsigned rangeKind) const;
+    NODELETE void decorateInstruction(LValue loadInstruction, unsigned rangeKind) const;
     
 private:
     LValue m_begin;
     LValue m_end;
 };
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(B3_JIT)

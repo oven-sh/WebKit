@@ -34,22 +34,28 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._frameIdentifierMap = new Map;
         this._mainFrame = null;
         this._resourceRequestIdentifierMap = new Map;
+        this._lastFailedResource = null;
         this._orphanedResources = new Map;
-        this._webSocketIdentifierToURL = new Map;
+        this._webSocketCreationInfo = new Map;
 
         this._waitingForMainFrameResourceTreePayload = true;
         this._transitioningPageTarget = false;
         this._needsAggregatedResourceTreeMerge = false;
+        this._networkEventsDuringPageTargetTransition = new Multimap;
 
         this._sourceMapURLMap = new Map;
         this._downloadingSourceMaps = new Set;
         this._failedSourceMapURLs = new Set;
 
         this._localResourceOverrides = [];
-        this._harImportLocalResourceMap = new Set;
-
         this._pendingLocalResourceOverrideSaves = null;
         this._saveLocalResourceOverridesDebouncer = null;
+
+        this._bootstrapScripts = [];
+        this._pendingBootstrapScriptSaves = null;
+        this._saveBootstrapScriptsDebouncer = null;
+
+        this._harImportLocalResourceMap = new Set;
 
         // FIXME: Provide dedicated UI to toggle Network Interception globally?
         this._interceptionEnabled = true;
@@ -124,14 +130,36 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             })());
         }
 
-        this._bootstrapScript = null;
         if (NetworkManager.supportsBootstrapScript()) {
-            this._bootstrapScriptEnabledSetting = new WI.Setting("bootstrap-script-enabled", true);
+            WI.BootstrapScript.addEventListener(WI.SourceCode.Event.ContentDidChange, this._handleBootstrapScriptContentDidChange, this);
+            WI.BootstrapScript.addEventListener(WI.BootstrapScript.Event.DisabledChanged, this._handleBootstrapScriptDisabledChanged, this);
 
             WI.Target.registerInitializationPromise((async () => {
-                let bootstrapScriptSource = await WI.objectStores.general.get(NetworkManager.bootstrapScriptSourceObjectStoreKey);
-                if (bootstrapScriptSource !== undefined)
-                    this.createBootstrapScript(bootstrapScriptSource);
+                let serializedBootstrapScripts = await WI.objectStores.bootstrapScripts.getAll();
+                if (serializedBootstrapScripts.length) {
+                    for (let serializedBootstrapScript of serializedBootstrapScripts) {
+                        let bootstrapScript = WI.BootstrapScript.fromJSON(serializedBootstrapScript);
+
+                        const key = null;
+                        WI.objectStores.bootstrapScripts.associateObject(bootstrapScript, key, serializedBootstrapScript);
+
+                        this._bootstrapScripts.push(bootstrapScript);
+                    }
+                    return;
+                }
+
+                const legacySourceKey = "bootstrap-script-source";
+                let legacySource = await WI.objectStores.general.get(legacySourceKey);
+                if (legacySource === undefined)
+                    return;
+
+                let bootstrapScript = new WI.BootstrapScript(WI.UIString("Inspector Bootstrap Script"), legacySource, {
+                    disabled: !(WI.Setting.migrateValue("bootstrap-script-enabled") ?? true),
+                    targetTypes: [WI.TargetType.Page],
+                });
+                this._bootstrapScripts.push(bootstrapScript);
+                WI.objectStores.bootstrapScripts.putObject(bootstrapScript);
+                WI.objectStores.general.delete(legacySourceKey);
             })());
         }
     }
@@ -173,21 +201,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         return InspectorBackend.hasCommand("Page.setBootstrapScript");
     }
 
-    static get bootstrapScriptURL()
-    {
-        return "web-inspector://bootstrap.js";
-    }
-
-    static get bootstrapScriptSourceObjectStoreKey()
-    {
-        return "bootstrap-script-source";
-    }
-
     static synthesizeImportError(message)
     {
         message = WI.UIString("HAR Import Error: %s").format(message);
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.error(message);
             return;
         }
@@ -215,11 +234,9 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
             if (!target.isProvisional)
                 target.PageAgent.getResourceTree(this._processMainFrameResourceTreePayload.bind(this));
-
-            // COMPATIBILITY (iOS 13.0): Page.setBootstrapScript did not exist yet.
-            if (target.hasCommand("Page.setBootstrapScript") && this._bootstrapScript && this._bootstrapScriptEnabledSetting.value)
-                target.PageAgent.setBootstrapScript(this._bootstrapScript.content);
         }
+
+        this._setBootstrapScript([target]);
 
         if (target.hasDomain("ServiceWorker"))
             target.ServiceWorkerAgent.getInitializationInfo(this._processServiceWorkerConfiguration.bind(this));
@@ -267,8 +284,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             // ProxyingPageAgent is live.
             this._requestAggregatedResourceTree();
 
-            if (this._bootstrapScript && this._bootstrapScriptEnabledSetting.value && WI.backendTarget?.hasCommand("Page.setBootstrapScript"))
-                WI.backendTarget.PageAgent.setBootstrapScript(this._bootstrapScript.content);
+            // Replay the Page setting overrides to the ProxyingPageAgent, which fans them out to every process.
+            WI.layerTreeManager?.initializeBackendTargetForSiteIsolation(WI.backendTarget);
+            WI.deviceSettingsManager?.initializeBackendTargetForSiteIsolation(WI.backendTarget);
+            WI.cssManager?.initializeBackendTargetForSiteIsolation(WI.backendTarget);
         }
     }
 
@@ -276,6 +295,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     {
         this._transitioningPageTarget = true;
         this._waitingForMainFrameResourceTreePayload = true;
+        this._networkEventsDuringPageTargetTransition = new Multimap;
 
         let pageTarget = WI.pageTarget;
         console.assert(pageTarget && !pageTarget.isProvisional, pageTarget);
@@ -287,9 +307,19 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     get mainFrame() { return this._mainFrame; }
     get localResourceOverrides() { return this._localResourceOverrides; }
-    get bootstrapScript() { return this._bootstrapScript; }
-    get enabledNetworkForSiteIsolation() { return this._enabledNetworkForSiteIsolation; }
+    get bootstrapScripts() { return this._bootstrapScripts; }
     get enabledPageForSiteIsolation() { return this._enabledPageForSiteIsolation; }
+
+    get pageAgentTargets()
+    {
+        let targets = WI.targets;
+
+        // `WI.targets` excludes the WebPage target, whose ProxyingPageAgent forwards Page commands to cross-origin frames' processes under Site Isolation.
+        if (this._enabledPageForSiteIsolation && WI.backendTarget && !targets.includes(WI.backendTarget))
+            targets = [...targets, WI.backendTarget];
+
+        return targets;
+    }
 
     get frames()
     {
@@ -316,7 +346,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
         this._interceptionEnabled = enabled;
 
-        for (let target of WI.targets) {
+        for (let target of this._interceptionTargets()) {
             // COMPATIBILITY (iOS 13.0): Network.setInterceptionEnabled did not exist.
             if (target.hasCommand("Network.setInterceptionEnabled"))
                 target.NetworkAgent.setInterceptionEnabled(this._interceptionEnabled);
@@ -358,6 +388,34 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     resourceForRequestIdentifier(requestIdentifier)
     {
         return this._resourceRequestIdentifierMap.get(requestIdentifier) || null;
+    }
+
+    resourceForConsoleMessage(requestIdentifier)
+    {
+        // The console message of a failed request comes after the request failed.
+        if (this._lastFailedResource?.requestIdentifier === requestIdentifier)
+            return this._lastFailedResource;
+
+        return this.resourceForRequestIdentifier(requestIdentifier);
+    }
+
+    shouldDispatchMessageOfDestroyedProvisionalTarget(messageObject)
+    {
+        // A redirect can move a navigation to a provisional target, and that target can go away before it commits:
+        // another redirect moves the navigation again, or the load fails. The request started in another target.
+        if (messageObject.method !== "Network.requestWillBeSent" && messageObject.method !== "Network.loadingFailed")
+            return false;
+
+        return this._resourceRequestIdentifierMap.has(messageObject.params?.requestId);
+    }
+
+    networkTargetForCommand(target, command)
+    {
+        // Under Site Isolation, ProxyingNetworkAgent on the backend target routes the command to the owning process.
+        // hasCommand() alone can't tell: the protocol declares these commands on the backend target either way.
+        if (this._enabledNetworkForSiteIsolation && WI.backendTarget?.hasCommand(command))
+            return WI.backendTarget;
+        return target;
     }
 
     downloadSourceMap(sourceMapURL, baseURL, originalSourceCode)
@@ -407,82 +465,6 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         return this._sourceMapURLMap.has(url) || this._downloadingSourceMaps.has(url) || this._failedSourceMapURLs.has(url);
     }
 
-    get bootstrapScriptEnabled()
-    {
-        console.assert(NetworkManager.supportsBootstrapScript());
-        console.assert(this._bootstrapScript);
-
-        return this._bootstrapScriptEnabledSetting.value;
-    }
-
-    set bootstrapScriptEnabled(enabled)
-    {
-        console.assert(NetworkManager.supportsBootstrapScript());
-        console.assert(this._bootstrapScript);
-
-        this._bootstrapScriptEnabledSetting.value = !!enabled;
-
-        let source = this._bootstrapScriptEnabledSetting.value ? this._bootstrapScript.content : undefined;
-        this._setBootstrapScriptSource(source);
-
-        this.dispatchEventToListeners(NetworkManager.Event.BootstrapScriptEnabledChanged, {bootstrapScript: this._bootstrapScript});
-    }
-
-    async createBootstrapScript(source)
-    {
-        console.assert(NetworkManager.supportsBootstrapScript());
-
-        if (this._bootstrapScript)
-            return;
-
-        if (!arguments.length)
-            source = await WI.objectStores.general.get(NetworkManager.bootstrapScriptSourceObjectStoreKey);
-
-        if (!source) {
-            source = `
-/*
- * ${WI.UIString("The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, as well as any sub-frames.")}
- * ${WI.UIString("It is evaluated immediately after the global object is created, before any other content has loaded.")}
- * 
- * ${WI.UIString("Modifications made here will take effect on the next load of any page or sub-frame.")}
- * ${WI.UIString("The contents and enabled state will be preserved across Web Inspector sessions.")}
- * 
- * ${WI.UIString("Some examples of ways to use this script include (but are not limited to):")}
- *  - ${WI.UIString("overriding built-in functions to log call traces or add %s statements").format(WI.unlocalizedString("`debugger`"))}
- *  - ${WI.UIString("ensuring that common debugging functions are available on every page via the Console")}
- * 
- * ${WI.UIString("More information is available at <https://webkit.org/web-inspector/inspector-bootstrap-script/>.")}
- */
-`.trimStart();
-        }
-
-        const target = null;
-        const url = null;
-        const sourceURL = NetworkManager.bootstrapScriptURL;
-        this._bootstrapScript = new WI.LocalScript(target, url, sourceURL, WI.Script.SourceType.Program, source, {injected: true, editable: true});
-        this._bootstrapScript.addEventListener(WI.SourceCode.Event.ContentDidChange, this._handleBootstrapScriptContentDidChange, this);
-        this._handleBootstrapScriptContentDidChange();
-
-        this.dispatchEventToListeners(NetworkManager.Event.BootstrapScriptCreated, {bootstrapScript: this._bootstrapScript});
-    }
-
-    destroyBootstrapScript()
-    {
-        console.assert(NetworkManager.supportsBootstrapScript());
-
-        if (!this._bootstrapScript)
-            return;
-
-        let bootstrapScript = this._bootstrapScript;
-
-        this._bootstrapScript = null;
-        WI.objectStores.general.delete(NetworkManager.bootstrapScriptSourceObjectStoreKey);
-
-        this._setBootstrapScriptSource(undefined);
-
-        this.dispatchEventToListeners(NetworkManager.Event.BootstrapScriptDestroyed, {bootstrapScript});
-    }
-
     addLocalResourceOverride(localResourceOverride)
     {
         console.assert(localResourceOverride instanceof WI.LocalResourceOverride);
@@ -501,10 +483,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     removeLocalResourceOverride(localResourceOverride)
     {
-        console.assert(localResourceOverride instanceof WI.LocalResourceOverride);
+        console.assert(localResourceOverride instanceof WI.LocalResourceOverride, localResourceOverride);
 
         if (!this._localResourceOverrides.remove(localResourceOverride)) {
-            console.assert(false, "Attempted to remove a local resource override that was not known.");
+            console.assert(false, localResourceOverride);
             return;
         }
 
@@ -574,11 +556,42 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             return false;
         case WI.Resource.Type.WebSocket:
             // Non-HTTP traffic.
-            console.assert(false, "Scheme check above should have been sufficient.");
+            console.assert(false, resource);
             return false;
         }
 
         return true;
+    }
+
+    addBootstrapScript(bootstrapScript)
+    {
+        console.assert(NetworkManager.supportsBootstrapScript());
+        console.assert(!this._bootstrapScripts.includes(bootstrapScript), this, bootstrapScript);
+
+        this._bootstrapScripts.push(bootstrapScript);
+
+        WI.objectStores.bootstrapScripts.putObject(bootstrapScript);
+
+        if (!bootstrapScript.disabled)
+            this._setBootstrapScript();
+
+        this.dispatchEventToListeners(WI.NetworkManager.Event.BootstrapScriptCreated, {bootstrapScript});
+    }
+
+    removeBootstrapScript(bootstrapScript)
+    {
+        console.assert(NetworkManager.supportsBootstrapScript());
+        console.assert(this._bootstrapScripts.includes(bootstrapScript), this, bootstrapScript);
+
+        this._bootstrapScripts.remove(bootstrapScript);
+
+        this._pendingBootstrapScriptSaves?.delete(bootstrapScript);
+        WI.objectStores.bootstrapScripts.delete(bootstrapScript.displayName);
+
+        if (!bootstrapScript.disabled)
+            this._setBootstrapScript();
+
+        this.dispatchEventToListeners(WI.NetworkManager.Event.BootstrapScriptDestroyed, {bootstrapScript});
     }
 
     resourcesForURL(url)
@@ -724,6 +737,8 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (!frame)
             return;
 
+        frame.releaseDisplayName();
+
         if (frame.parentFrame)
             frame.parentFrame.removeChildFrame(frame);
 
@@ -747,14 +762,20 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     resourceRequestWillBeSent(requestIdentifier, frameIdentifier, loaderIdentifier, request, type, redirectResponse, timestamp, walltime, initiator, targetId)
     {
         // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload)
+        if (this._waitingForMainFrameResourceTreePayload) {
+            const isFirst = true;
+            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
+                this.resourceRequestWillBeSent(args.requestIdentifier, args.frameIdentifier, args.loaderIdentifier, args.request, args.type, args.redirectResponse, args.timestamp, args.walltime, args.initiator, args.targetId);
+            }, {frameIdentifier, loaderIdentifier, request, type, redirectResponse, timestamp, walltime, initiator, targetId});
             return;
+        }
 
         var elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
         let resource = this._resourceRequestIdentifierMap.get(requestIdentifier);
         if (resource) {
             // This is an existing request which is being redirected, update the resource.
-            console.assert(resource.parentFrame?.id === frameIdentifier || resource.target?.identifier === targetId);
+            // The main frame has another identifier in each process, and a redirect can move its navigation to another process.
+            console.assert(resource.parentFrame?.id === frameIdentifier || resource.target?.identifier === targetId || (resource.parentFrame?.isMainFrame() && resource === resource.parentFrame.provisionalMainResource));
             console.assert(resource.loaderIdentifier === loaderIdentifier);
             resource.updateForRedirectResponse(request, redirectResponse, elapsedTime, walltime);
             return;
@@ -773,7 +794,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             requestSentWalltime: walltime,
             referrerPolicy: request.referrerPolicy,
             integrity: request.integrity,
-            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator),
+            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator, frameIdentifier),
             initiatorSourceCodeLocation: this._initiatorSourceCodeLocationFromPayload(initiator),
             initiatorNode: this._initiatorNodeFromPayload(initiator),
         });
@@ -782,22 +803,36 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._resourceRequestIdentifierMap.set(requestIdentifier, resource);
     }
 
-    webSocketCreated(requestId, url)
+    webSocketCreated(requestId, url, frameId, loaderId)
     {
-        this._webSocketIdentifierToURL.set(requestId, url);
+        // COMPATIBILITY (macOS X.Y, iOS X.Y): Network.webSocketCreated did not have "frameId" or "loaderId" parameters.
+        this._webSocketCreationInfo.set(requestId, {url, frameId: frameId || null, loaderId: loaderId || null});
     }
 
     webSocketWillSendHandshakeRequest(requestId, timestamp, walltime, request)
     {
-        let url = this._webSocketIdentifierToURL.get(requestId);
-        console.assert(url);
-        if (!url)
+        let creationInfo = this._webSocketCreationInfo.get(requestId);
+        console.assert(creationInfo);
+        if (!creationInfo)
             return;
 
-        // FIXME: <webkit.org/b/168475> Web Inspector: Correctly display iframe's and worker's WebSockets
+        // Under Site Isolation the backend reports the frame whose document opened the socket, which may be a
+        // cross-origin frame hosted in another process. Without it, fall back to the main frame.
+        // FIXME: <webkit.org/b/168475> Web Inspector: Correctly display worker's WebSockets
+        let frame = null;
+        if (creationInfo.frameId) {
+            frame = this.frameForIdentifier(creationInfo.frameId);
+            if (!frame && creationInfo.frameId.startsWith("frame-"))
+                frame = this._createPlaceholderFrame(creationInfo.frameId, creationInfo.loaderId);
+        }
+        if (!frame)
+            frame = this._mainFrame;
+        console.assert(frame);
+        if (!frame)
+            return;
 
-        let resource = new WI.WebSocketResource(url, {
-            loaderIdentifier: WI.networkManager.mainFrame.id,
+        let resource = new WI.WebSocketResource(creationInfo.url, {
+            loaderIdentifier: creationInfo.loaderId || frame.id,
             requestIdentifier: requestId,
             requestHeaders: request.headers,
             timestamp,
@@ -805,7 +840,6 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             requestSentTimestamp: WI.timelineManager.computeElapsedTime(timestamp),
         });
 
-        let frame = this.frameForIdentifier(WI.networkManager.mainFrame.id);
         frame.addResource(resource);
 
         this._resourceRequestIdentifierMap.set(requestId, resource);
@@ -852,7 +886,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         let elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
         resource.markAsFinished(elapsedTime);
 
-        this._webSocketIdentifierToURL.delete(requestId);
+        this._webSocketCreationInfo.delete(requestId);
         this._resourceRequestIdentifierMap.delete(requestId);
     }
 
@@ -890,7 +924,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             requestIdentifier,
             requestMethod: WI.HTTPUtilities.RequestMethod.GET,
             requestSentTimestamp: elapsedTime,
-            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator),
+            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator, frameIdentifier),
             initiatorSourceCodeLocation: this._initiatorSourceCodeLocationFromPayload(initiator),
             initiatorNode: this._initiatorNodeFromPayload(initiator),
         });
@@ -912,8 +946,13 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     resourceRequestDidReceiveResponse(requestIdentifier, frameIdentifier, loaderIdentifier, type, response, timestamp)
     {
         // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload)
+        if (this._waitingForMainFrameResourceTreePayload) {
+            const isFirst = false;
+            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
+                this.resourceRequestDidReceiveResponse(args.requestIdentifier, args.frameIdentifier, args.loaderIdentifier, args.type, args.response, args.timestamp);
+            }, {frameIdentifier, loaderIdentifier, type, response, timestamp});
             return;
+        }
 
         var elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
         let resource = this._resourceRequestIdentifierMap.get(requestIdentifier);
@@ -956,8 +995,13 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     resourceRequestDidReceiveData(requestIdentifier, dataLength, encodedDataLength, timestamp)
     {
         // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload)
+        if (this._waitingForMainFrameResourceTreePayload) {
+            const isFirst = false;
+            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
+                this.resourceRequestDidReceiveData(args.requestIdentifier, args.dataLength, args.encodedDataLength, args.timestamp);
+            }, {dataLength, encodedDataLength, timestamp});
             return;
+        }
 
         let resource = this._resourceRequestIdentifierMap.get(requestIdentifier);
         var elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
@@ -977,8 +1021,13 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     resourceRequestDidFinishLoading(requestIdentifier, timestamp, sourceMapURL, metrics)
     {
         // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload)
+        if (this._waitingForMainFrameResourceTreePayload) {
+            const isFirst = false;
+            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
+                this.resourceRequestDidFinishLoading(args.requestIdentifier, args.timestamp, args.sourceMapURL, args.metrics);
+            }, {timestamp, sourceMapURL, metrics});
             return;
+        }
 
         // By now we should always have the Resource. Either it was fetched when the inspector first opened with
         // Page.getResourceTree, or it was a currently loading resource that we learned about in resourceRequestDidReceiveResponse.
@@ -1002,8 +1051,13 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     resourceRequestDidFailLoading(requestIdentifier, canceled, timestamp, errorText)
     {
         // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload)
+        if (this._waitingForMainFrameResourceTreePayload) {
+            const isFirst = false;
+            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
+                this.resourceRequestDidFailLoading(args.requestIdentifier, args.canceled, args.timestamp, args.errorText);
+            }, {canceled, timestamp, errorText});
             return;
+        }
 
         // By now we should always have the Resource. Either it was fetched when the inspector first opened with
         // Page.getResourceTree, or it was a currently loading resource that we learned about in resourceRequestDidReceiveResponse.
@@ -1019,6 +1073,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             resource.parentFrame.clearProvisionalLoad();
 
         this._resourceRequestIdentifierMap.delete(requestIdentifier);
+        this._lastFailedResource = resource;
     }
 
     async requestIntercepted(target, requestId, request)
@@ -1260,6 +1315,19 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             frame.addExecutionContext(context);
     }
 
+    _createPlaceholderFrame(frameIdentifier, loaderIdentifier, frameOptions = {})
+    {
+        let mainResource = new WI.Resource("about:blank");
+        let frame = new WI.Frame(frameIdentifier, frameOptions.name, frameOptions.securityOrigin, loaderIdentifier, mainResource);
+        this._frameIdentifierMap.set(frame.id, frame);
+        this._associateTargetExecutionContextsWithFrame(frame);
+        mainResource.markAsFinished();
+        if (this._mainFrame)
+            this._mainFrame.addChildFrame(frame);
+        this._dispatchFrameWasAddedEvent(frame);
+        return frame;
+    }
+
     _addNewResourceToFrameOrTarget(url, frameIdentifier, resourceOptions = {}, frameOptions = {})
     {
         console.assert(!this._waitingForMainFrameResourceTreePayload);
@@ -1286,16 +1354,8 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         // rather than being treated as the main resource of a brand-new frame (firing FrameWasAdded).
         // A document request is the frame's own load, so it takes the new-frame path below instead.
         let isDocument = resourceOptions.type === InspectorBackend.Enum.Page.ResourceType.Document;
-        if (!frame && !isDocument && frameIdentifier.startsWith("frame-")) {
-            let mainResource = new WI.Resource("about:blank");
-            frame = new WI.Frame(frameIdentifier, frameOptions.name, frameOptions.securityOrigin, null, mainResource);
-            this._frameIdentifierMap.set(frame.id, frame);
-            this._associateTargetExecutionContextsWithFrame(frame);
-            mainResource.markAsFinished();
-            if (this._mainFrame)
-                this._mainFrame.addChildFrame(frame);
-            this._dispatchFrameWasAddedEvent(frame);
-        }
+        if (!frame && !isDocument && frameIdentifier.startsWith("frame-"))
+            frame = this._createPlaceholderFrame(frameIdentifier, resourceOptions.loaderIdentifier, frameOptions);
 
         if (frame) {
             if (isDocument && frame.provisionalMainResource && frame.provisionalMainResource.url === url && frame.provisionalLoaderIdentifier === resourceOptions.loaderIdentifier)
@@ -1371,7 +1431,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         target.addResource(resource);
     }
 
-    _initiatorStackTraceFromPayload(initiatorPayload)
+    _initiatorStackTraceFromPayload(initiatorPayload, frameIdentifier)
     {
         if (!initiatorPayload)
             return null;
@@ -1384,7 +1444,9 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (Array.isArray(stackTrace))
             stackTrace = {callFrames: stackTrace};
 
-        return WI.StackTrace.fromPayload(WI.assumingMainTarget(), stackTrace);
+        // FIXME: <https://webkit.org/b/333935> Some frames still resolve against the wrong target.
+        let target = this.frameForIdentifier(frameIdentifier)?.pageExecutionContext?.target || WI.assumingMainTarget();
+        return WI.StackTrace.fromPayload(target, stackTrace);
     }
 
     _initiatorSourceCodeLocationFromPayload(initiatorPayload)
@@ -1443,7 +1505,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._waitingForMainFrameResourceTreePayload = false;
 
         if (error) {
-            console.error(JSON.stringify(error));
+            WI.reportInternalError(error);
             return;
         }
 
@@ -1472,8 +1534,11 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         console.assert(this._waitingForMainFrameResourceTreePayload);
         this._waitingForMainFrameResourceTreePayload = false;
 
+        let networkEvents = this._networkEventsDuringPageTargetTransition;
+        this._networkEventsDuringPageTargetTransition = new Multimap;
+
         if (error) {
-            console.error(JSON.stringify(error));
+            WI.reportInternalError(error);
             return;
         }
 
@@ -1481,11 +1546,13 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         console.assert(mainFramePayload.frame);
 
         this._resourceRequestIdentifierMap = new Map;
+        this._lastFailedResource = null;
         this._frameIdentifierMap = new Map;
 
         var oldMainFrame = this._mainFrame;
 
-        this._mainFrame = this._addFrameTreeFromFrameResourceTreePayload(mainFramePayload, true);
+        let mainResource = this._mainResourceFromNetworkEventsDuringPageTargetTransition(networkEvents, mainFramePayload.frame, oldMainFrame?.provisionalMainResource);
+        this._mainFrame = this._addFrameTreeFromFrameResourceTreePayload(mainFramePayload, true, mainResource);
 
         if (this._mainFrame !== oldMainFrame)
             this._mainFrameDidChange(oldMainFrame);
@@ -1513,11 +1580,91 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         WI.backendTarget.PageAgent.getResourceTree(this._mergeAggregatedResourceTreePayload.bind(this));
     }
 
-    _createFrame(payload)
+    _deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, callback, args)
+    {
+        if (!this._transitioningPageTarget)
+            return;
+
+        // Only the request of the new main document is used.
+        let isDocumentRequest = isFirst && args.type === InspectorBackend.Enum.Page.ResourceType.Document;
+        if (isDocumentRequest || this._networkEventsDuringPageTargetTransition.has(requestIdentifier))
+            this._networkEventsDuringPageTargetTransition.add(requestIdentifier, {isFirst, callback, args});
+    }
+
+    // The new process sent the events of the navigation request before its target committed. Make the main
+    // resource of the new main frame from them, so that it has the request, its redirects and its response.
+    _mainResourceFromNetworkEventsDuringPageTargetTransition(networkEvents, framePayload, previousResource)
+    {
+        for (let [requestIdentifier, events] of networkEvents.sets()) {
+            let [firstRequest, ...redirectedRequests] = Array.from(events).filter((event) => event.isFirst).map((event) => event.args);
+
+            let {frameIdentifier, loaderIdentifier, request, type, redirectResponse, timestamp, walltime} = firstRequest;
+            if (frameIdentifier !== framePayload.id || loaderIdentifier !== framePayload.loaderId)
+                continue;
+
+            let lastRequest = redirectedRequests.lastValue?.request ?? request;
+            if (removeURLFragment(lastRequest.url) !== removeURLFragment(framePayload.url))
+                continue;
+
+            // A redirect made the navigation continue in the new process. The previous process sent the first requests.
+            let previousResourceWasRedirected = redirectResponse
+                && previousResource
+                && previousResource.requestIdentifier === requestIdentifier
+                && removeURLFragment(previousResource.url) === removeURLFragment(redirectResponse.url)
+                && !previousResource.finished
+                && !previousResource.failed;
+
+            let resource;
+            if (previousResourceWasRedirected) {
+                resource = new WI.Resource(previousResource.url, {
+                    type,
+                    loaderIdentifier,
+                    requestIdentifier,
+                    requestMethod: previousResource.requestMethod,
+                    requestHeaders: previousResource.requestHeaders,
+                    requestData: previousResource.requestData,
+                    requestSentTimestamp: previousResource.requestSentTimestamp,
+                    requestSentWalltime: previousResource.requestSentWalltime,
+                    referrerPolicy: previousResource.referrerPolicy,
+                    integrity: previousResource.integrity,
+                    redirects: previousResource.redirects,
+                });
+                redirectedRequests.unshift(firstRequest);
+            } else {
+                resource = new WI.Resource(request.url, {
+                    type,
+                    loaderIdentifier,
+                    requestIdentifier,
+                    requestMethod: request.method,
+                    requestHeaders: request.headers,
+                    requestData: request.postData,
+                    requestSentTimestamp: WI.timelineManager.computeElapsedTime(timestamp),
+                    requestSentWalltime: walltime,
+                    referrerPolicy: request.referrerPolicy,
+                    integrity: request.integrity,
+                });
+            }
+
+            for (let {request, redirectResponse, timestamp, walltime} of redirectedRequests)
+                resource.updateForRedirectResponse(request, redirectResponse, WI.timelineManager.computeElapsedTime(timestamp), walltime);
+
+            this._resourceRequestIdentifierMap.set(requestIdentifier, resource);
+            for (let {isFirst, callback, args} of events) {
+                if (!isFirst)
+                    callback({requestIdentifier, ...args});
+            }
+
+            return resource;
+        }
+
+        return null;
+    }
+
+    _createFrame(payload, mainResourceFromNetworkEvents)
     {
         // If payload.url is missing or empty then this page is likely the special empty page. In that case
         // we will just say it is "about:blank" so we have a URL, which is required for resources.
-        let mainResource = new WI.Resource(payload.url || "about:blank", {
+        let mainResource = mainResourceFromNetworkEvents || new WI.Resource(payload.url || "about:blank", {
             mimeType: payload.mimeType,
             loaderIdentifier: payload.loaderId,
         });
@@ -1527,7 +1674,8 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
         this._associateTargetExecutionContextsWithFrame(frame);
 
-        mainResource.markAsFinished();
+        if (!mainResourceFromNetworkEvents)
+            mainResource.markAsFinished();
 
         return frame;
     }
@@ -1547,9 +1695,9 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         return resource;
     }
 
-    _addFrameTreeFromFrameResourceTreePayload(payload, isMainFrame)
+    _addFrameTreeFromFrameResourceTreePayload(payload, isMainFrame, mainResourceFromNetworkEvents)
     {
-        var frame = this._createFrame(payload.frame);
+        var frame = this._createFrame(payload.frame, mainResourceFromNetworkEvents);
         if (isMainFrame)
             frame.markAsMainFrame();
 
@@ -1593,7 +1741,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     _mergeAggregatedResourceTreePayload(error, mainFramePayload)
     {
         if (error) {
-            console.error(JSON.stringify(error));
+            WI.reportInternalError(error);
             return;
         }
 
@@ -1713,12 +1861,23 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         };
     }
 
+    _interceptionTargets()
+    {
+        // Under Site Isolation, the Network domain (and with it interception) lives on the
+        // multiplexing backend target, which WI.targets leaves out. Frame targets have no Network
+        // domain; the backend target intercepts the loads of every frame of the page.
+        let targets = WI.targets;
+        if (this._enabledNetworkForSiteIsolation && WI.backendTarget && !targets.includes(WI.backendTarget))
+            targets = [WI.backendTarget, ...targets];
+        return targets;
+    }
+
     _addInterception(localResourceOverride, specificTarget)
     {
         console.assert(localResourceOverride instanceof WI.LocalResourceOverride, localResourceOverride);
         console.assert(!localResourceOverride.disabled, localResourceOverride);
 
-        let targets = specificTarget ? [specificTarget] : WI.targets;
+        let targets = specificTarget ? [specificTarget] : this._interceptionTargets();
         for (let target of targets) {
             // COMPATIBILITY (iOS 13.0): Network.addInterception did not exist yet.
             if (!target.hasCommand("Network.addInterception"))
@@ -1732,7 +1891,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     {
         console.assert(localResourceOverride instanceof WI.LocalResourceOverride, localResourceOverride);
 
-        let targets = specificTarget ? [specificTarget] : WI.targets;
+        let targets = specificTarget ? [specificTarget] : this._interceptionTargets();
         for (let target of targets) {
             // COMPATIBILITY (iOS 13.0): Network.removeInterception did not exist yet.
             if (!target.hasCommand("Network.removeInterception"))
@@ -1742,12 +1901,53 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         }
     }
 
+    _setBootstrapScript(targets)
+    {
+        const delimiter = "\n;\n";
+        let pageSource = "";
+        let workerSource = "";
+
+        for (let bootstrapScript of this._bootstrapScripts) {
+            if (bootstrapScript.disabled)
+                continue;
+
+            let source = bootstrapScript.content.trim();
+            if (!source)
+                continue;
+
+            for (let targetType of bootstrapScript.targetTypes) {
+                switch (targetType) {
+                case WI.TargetType.Page:
+                    if (pageSource)
+                        pageSource += delimiter;
+                    pageSource += source;
+                    break;
+                case WI.TargetType.Worker:
+                    if (workerSource)
+                        workerSource += delimiter;
+                    workerSource += source;
+                    break;
+                }
+            }
+        }
+
+        for (let target of targets || this.pageAgentTargets) {
+            // COMPATIBILITY (iOS 13.0): Page.setBootstrapScript did not exist yet.
+            if (target.hasCommand("Page.setBootstrapScript"))
+                target.PageAgent.setBootstrapScript(pageSource);
+
+            // COMPATIBILITY (macOS X.Y, iOS X.Y): Worker.setBootstrapScript did not exist yet.
+            if (target.hasCommand("Worker.setBootstrapScript"))
+                target.WorkerAgent.setBootstrapScript(workerSource);
+        }
+    }
+
     _applyEmulatedCondition(target)
     {
         if (!WI.settings.experimentalEnableNetworkEmulatedCondition.value)
             return;
 
-        // COMPATIBILITY (macOS X.Y, iOS X.Y): Network.setEmulatedConditions did not exist.
+        // COMPATIBILITY (macOS 27.0, iOS 27.0): The latency paratemeter of Network.setEmulatedConditions did not exist.
         if (!target.hasCommand("Network.setEmulatedConditions"))
             return;
 
@@ -1761,8 +1961,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     _mainFrameDidChange(oldMainFrame)
     {
-        if (oldMainFrame)
+        if (oldMainFrame) {
+            oldMainFrame.releaseDisplayName();
             oldMainFrame.unmarkAsMainFrame();
+        }
         if (this._mainFrame)
             this._mainFrame.markAsMainFrame();
 
@@ -1806,15 +2008,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             return;
         }
 
-        let target = WI.assumingMainTarget();
-
-        // Under Site Isolation, ProxyingNetworkAgent implements Network.loadResource on the backend
-        // (web-page) target, fanning the load out to the frame's owning process. Route there when
-        // Network is enabled on the backend target; otherwise the main target handles it. Mirrors
-        // Resource.requestContentFromBackend.
-        if (this._networkEnabledOnBackendTarget && WI.backendTarget && WI.backendTarget !== target && WI.backendTarget.hasCommand("Network.loadResource"))
-            target = WI.backendTarget;
-
+        let target = this.networkTargetForCommand(WI.assumingMainTarget(), "Network.loadResource");
         if (!target.hasCommand("Network.loadResource")) {
             this._sourceMapLoadFailed(sourceMapURL);
             return;
@@ -1849,6 +2043,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this.dispatchEventToListeners(WI.NetworkManager.Event.SourceMapParseFailed, {sourceMapURL});
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.warn(message);
             return;
         }
@@ -1924,29 +2119,28 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     _handleBootstrapScriptContentDidChange(event)
     {
-        let source = this._bootstrapScript.content || "";
+        let bootstrapScript = event.target;
 
-        WI.objectStores.general.put(source, NetworkManager.bootstrapScriptSourceObjectStoreKey);
+        this._pendingBootstrapScriptSaves ||= new Set;
+        this._saveBootstrapScriptsDebouncer ||= new Debouncer(() => {
+            for (let bootstrapScript of this._pendingBootstrapScriptSaves)
+                WI.objectStores.bootstrapScripts.putObject(bootstrapScript);
+            this._pendingBootstrapScriptSaves.clear();
+        });
 
-        if (!this._bootstrapScriptEnabledSetting.value)
-            return;
+        this._pendingBootstrapScriptSaves.add(bootstrapScript);
+        this._saveBootstrapScriptsDebouncer.delayForTime(500);
 
-        this._setBootstrapScriptSource(source);
+        this._setBootstrapScript();
     }
 
-    _setBootstrapScriptSource(source)
+    _handleBootstrapScriptDisabledChanged(event)
     {
-        let targets = WI.targets;
+        let bootstrapScript = event.target;
 
-        // `WI.targets` excludes the WebPage target, whose ProxyingPageAgent forwards the script to cross-origin frames' processes under Site Isolation.
-        if (this._enabledPageForSiteIsolation && WI.backendTarget && !targets.includes(WI.backendTarget))
-            targets = [...targets, WI.backendTarget];
+        WI.objectStores.bootstrapScripts.putObject(bootstrapScript);
 
-        for (let target of targets) {
-            // COMPATIBILITY (iOS 13.0): Page.setBootstrapScript did not exist yet.
-            if (target.hasCommand("Page.setBootstrapScript"))
-                target.PageAgent.setBootstrapScript(source);
-        }
+        this._setBootstrapScript();
     }
 
     _extraDomainsActivated(event)
@@ -2046,7 +2240,6 @@ WI.NetworkManager.Event = {
     FrameWasRemoved: "network-manager-frame-was-removed",
     MainFrameDidChange: "network-manager-main-frame-did-change",
     BootstrapScriptCreated: "network-manager-bootstrap-script-created",
-    BootstrapScriptEnabledChanged: "network-manager-bootstrap-script-enabled-changed",
     BootstrapScriptDestroyed: "network-manager-bootstrap-script-destroyed",
     LocalResourceOverrideAdded: "network-manager-local-resource-override-added",
     LocalResourceOverrideRemoved: "network-manager-local-resource-override-removed",

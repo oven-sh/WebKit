@@ -33,7 +33,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -64,7 +64,7 @@ public:
             functor(node);
             return;
         }
-        UncheckedKeyHashSet<Node*> seen;
+        HashSet<Node*> seen;
         Vector<Node*> worklist;
         seen.add(node);
         worklist.append(node);
@@ -83,9 +83,9 @@ public:
     }
     
 private:
-    UncheckedKeyHashMap<Node*, List> m_children;
+    HashMap<Node*, List> m_children;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

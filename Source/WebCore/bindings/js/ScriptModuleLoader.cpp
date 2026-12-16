@@ -89,7 +89,7 @@ ScriptModuleLoader::~ScriptModuleLoader()
         loader->clearClient();
 }
 
-static bool LEGACY_NODELETE isRootModule(JSC::JSValue importerModuleKey)
+NODELETE static bool isRootModule(JSC::JSValue importerModuleKey)
 {
     return importerModuleKey.isSymbol() || importerModuleKey.isUndefined();
 }
@@ -319,7 +319,7 @@ JSC::JSValue ScriptModuleLoader::evaluate(JSC::JSGlobalObject* jsGlobalObject, J
     return JSC::jsUndefined();
 }
 
-static JSC::JSPromise* rejectPromise(ScriptExecutionContext& context, JSDOMGlobalObject& globalObject, ExceptionCode ec, String message)
+static JSC::JSPromise* rejectPromise(ScriptExecutionContext& context, JSDOMGlobalObject& globalObject, ExceptionCode ec, String&& message)
 {
     auto* jsPromise = JSC::JSPromise::create(globalObject.vm(), globalObject.promiseStructure());
     RELEASE_ASSERT(jsPromise);
@@ -327,7 +327,7 @@ static JSC::JSPromise* rejectPromise(ScriptExecutionContext& context, JSDOMGloba
     return jsPromise;
 }
 
-JSC::JSPromise* ScriptModuleLoader::importModule(JSC::JSGlobalObject* jsGlobalObject, JSC::JSModuleLoader*, JSC::JSString* moduleName, RefPtr<JSC::ScriptFetchParameters> fetchParameters, const JSC::SourceOrigin& sourceOrigin, bool deferred)
+JSC::JSPromise* ScriptModuleLoader::importModule(JSC::JSGlobalObject* jsGlobalObject, JSC::JSModuleLoader*, JSC::JSString* moduleName, RefPtr<JSC::ScriptFetchParameters> fetchParameters, const JSC::SourceOrigin& sourceOrigin, JSC::ModulePhase phase)
 {
     JSC::VM& vm = jsGlobalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -424,7 +424,7 @@ JSC::JSPromise* ScriptModuleLoader::importModule(JSC::JSGlobalObject* jsGlobalOb
     ASSERT(parameters);
 
     RETURN_IF_EXCEPTION(scope, reject(scope));
-    RELEASE_AND_RETURN(scope, JSC::importModule(jsGlobalObject, JSC::Identifier::fromString(vm, specifier), JSC::Identifier::fromString(vm, baseURL.string()), WTF::move(parameters), WTF::move(scriptFetcher), deferred));
+    RELEASE_AND_RETURN(scope, JSC::importModule(jsGlobalObject, JSC::Identifier::fromString(vm, specifier), JSC::Identifier::fromString(vm, baseURL.string()), WTF::move(parameters), WTF::move(scriptFetcher), phase));
 }
 
 JSC::JSObject* ScriptModuleLoader::createImportMetaProperties(JSC::JSGlobalObject* jsGlobalObject, JSC::JSModuleLoader*, JSC::JSValue moduleKeyValue, JSC::JSModuleRecord*, RefPtr<JSC::ScriptFetcher>)
@@ -539,7 +539,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
         return;
     moduleScriptLoader.clearClient();
 
-    auto canonicalizeAndRegisterResponseURL = [&] (URL responseURL, bool hasRedirections, ResourceResponse::Source source) {
+    auto canonicalizeAndRegisterResponseURL = [&](URL&& responseURL, bool hasRedirections, ResourceResponse::Source source) {
         // If we do not have redirection, we must reserve the source URL's fragment explicitly here since ResourceResponse::url() is the one when we first cache it to MemoryCache.
         // FIXME: We should track fragments through redirections.
         // https://bugs.webkit.org/show_bug.cgi?id=158420
@@ -548,13 +548,18 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
             if (sourceURL.hasFragmentIdentifier())
                 responseURL.setFragmentIdentifier(sourceURL.fragmentIdentifier());
         }
-        return responseURL;
+        return WTF::move(responseURL);
     };
 
     Variant<JSC::SourceCode, CSSSourceCode> sourceCode;
     if (m_ownerType == OwnerType::Document) {
         auto& loader = downcast<CachedModuleScriptLoader>(moduleScriptLoader);
         Ref cachedResource = *loader.cachedResource();
+
+        if (isIntegrityMismatchError(cachedResource->resourceError())) {
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, "Cannot load script due to integrity mismatch"_s);
+            return;
+        }
 
         if (cachedResource->resourceError().isAccessControl()) {
             rejectToPropagateNetworkError(m_context, WTF::move(promise), ModuleFetchFailureKind::WasPropagatedError, "Cross-origin script load denied by Cross-Origin Resource Sharing policy."_s);
@@ -574,26 +579,47 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
         ModuleType type = ModuleType::Invalid;
         auto mimeType = cachedResource->response().mimeType();
         auto requestedType = loader.parameters() ? loader.parameters()->type() : JSC::ScriptFetchParameters::Type::None;
-        // A text module accepts any MIME type, and its content must never be parsed as JavaScript,
-        // so it has to be decided before the JavaScript MIME type is considered.
-        if (requestedType == JSC::ScriptFetchParameters::Type::Text)
+
+        switch (requestedType) {
+        case JSC::ScriptFetchParameters::Type::Text:
+            // Text modules accept any MIME types, so no MIME check required.
             type = ModuleType::Text;
-        else if (requestedType == JSC::ScriptFetchParameters::Type::CSS) {
-            if (MIMETypeRegistry::isSupportedStyleSheetMIMEType(mimeType))
-                type = ModuleType::CSS;
-            else {
-                rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, sourceURL.string(), "'."_s));
-                return;
+            break;
+
+        case JSC::ScriptFetchParameters::Type::JSON:
+            if (MIMETypeRegistry::isSupportedJSONMIMEType(mimeType)) {
+                type = ModuleType::JSON;
+                break;
             }
-        } else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
-            type = ModuleType::JavaScript;
+
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid JSON MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            return;
+
+        case JSC::ScriptFetchParameters::Type::CSS:
+            if (MIMETypeRegistry::isSupportedStyleSheetMIMEType(mimeType)) {
+                type = ModuleType::CSS;
+                break;
+            }
+
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            return;
+
+        // FIXME: figure out if we need to harden checks for these types too.
+        case JSC::ScriptFetchParameters::Type::JavaScript:
+        case JSC::ScriptFetchParameters::Type::WebAssembly:
+        case JSC::ScriptFetchParameters::Type::None:
 #if ENABLE(WEBASSEMBLY)
-        else if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType))
-            type = ModuleType::WebAssembly;
+            if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType)) {
+                type = ModuleType::WebAssembly;
+                break;
+            }
 #endif
-        else if (requestedType == JSC::ScriptFetchParameters::Type::JSON && MIMETypeRegistry::isSupportedJSONMIMEType(mimeType))
-            type = ModuleType::JSON;
-        else {
+
+            if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType)) {
+                type = ModuleType::JavaScript;
+                break;
+            }
+
             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
             // The result of extracting a MIME type from response's header list (ignoring parameters) is not a JavaScript MIME type.
             // For historical reasons, fetching a classic script does not include MIME type checking. In contrast, module scripts will fail to load if they are not of a correct MIME type.
@@ -607,15 +633,10 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
         if (auto* parameters = loader.parameters())
             integrity = parameters->integrity();
 
-        if (!integrity.isEmpty()) {
-            if (!matchIntegrityMetadata(cachedResource, integrity)) {
-                m_context->addConsoleMessage(MessageSource::Security, MessageLevel::Error, makeString("Cannot load script "_s, integrityMismatchDescription(cachedResource, integrity)));
-                rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, "Cannot load script due to integrity mismatch"_s);
-                return;
-            }
-        }
+        if (!integrity.isEmpty())
+            reportHashesIfNeeded(cachedResource);
 
-        URL responseURL = canonicalizeAndRegisterResponseURL(cachedResource->response().url(), cachedResource->hasRedirections(), cachedResource->response().source());
+        URL responseURL = canonicalizeAndRegisterResponseURL(URL { cachedResource->response().url() }, cachedResource->hasRedirections(), cachedResource->response().source());
         m_requestURLToResponseURLMap.add(sourceURL.string(), WTF::move(responseURL));
         switch (type) {
         case ModuleType::JavaScript: {
@@ -648,7 +669,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
             auto cssSourceCode = cachedStyleSheet->sheetText(CachedCSSStyleSheet::MIMETypeCheckHint::Strict, CachedCSSStyleSheet::ForceUTF8Encoding::Yes);
             // We already checked MIME above, so it must not be an error.
 
-            sourceCode = CSSSourceCode { WTF::move(*cssSourceCode), sourceURL };
+            sourceCode = CSSSourceCode { WTF::move(*cssSourceCode), cachedStyleSheet->response().url() };
             break;
         }
         case ModuleType::Invalid:
@@ -678,22 +699,41 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
         ModuleType type = ModuleType::Invalid;
         auto mimeType = loader.responseMIMEType();
         auto requestedType = loader.parameters() ? loader.parameters()->type() : JSC::ScriptFetchParameters::Type::None;
-        // A text module accepts any MIME type, and its content must never be parsed as JavaScript,
-        // so it has to be decided before the JavaScript MIME type is considered.
-        if (requestedType == JSC::ScriptFetchParameters::Type::Text)
+
+        switch (requestedType) {
+        case JSC::ScriptFetchParameters::Type::Text:
+            // Text modules accept any MIME types, so no MIME check required.
             type = ModuleType::Text;
-        else if (requestedType == JSC::ScriptFetchParameters::Type::CSS) {
+            break;
+
+        case JSC::ScriptFetchParameters::Type::JSON:
+            if (MIMETypeRegistry::isSupportedJSONMIMEType(mimeType)) {
+                type = ModuleType::JSON;
+                break;
+            }
+
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', loader.responseMIMEType(), "' is not a valid JSON MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            return;
+
+        case JSC::ScriptFetchParameters::Type::CSS:
             // Workers aren't allowed to fetch CSS Module Scripts, so we shouldn't reach this point
             RELEASE_ASSERT_NOT_REACHED();
-        } else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
-            type = ModuleType::JavaScript;
+
+        case JSC::ScriptFetchParameters::Type::JavaScript:
+        case JSC::ScriptFetchParameters::Type::WebAssembly:
+        case JSC::ScriptFetchParameters::Type::None:
 #if ENABLE(WEBASSEMBLY)
-        else if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType))
-            type = ModuleType::WebAssembly;
+            if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType)) {
+                type = ModuleType::WebAssembly;
+                break;
+            }
 #endif
-        else if (requestedType == JSC::ScriptFetchParameters::Type::JSON && MIMETypeRegistry::isSupportedJSONMIMEType(mimeType))
-            type = ModuleType::JSON;
-        else {
+
+            if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType)) {
+                type = ModuleType::JavaScript;
+                break;
+            }
+
             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
             // The result of extracting a MIME type from response's header list (ignoring parameters) is not a JavaScript MIME type.
             // For historical reasons, fetching a classic script does not include MIME type checking. In contrast, module scripts will fail to load if they are not of a correct MIME type.
@@ -709,7 +749,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
                 if (parameters->isTopLevelModule())
                     downcast<WorkerScriptFetcher>(loader.scriptFetcher()).setReferrerPolicy(loader.referrerPolicy());
             }
-            responseURL = canonicalizeAndRegisterResponseURL(responseURL, workerScriptLoader.isRedirected(), workerScriptLoader.responseSource());
+            responseURL = canonicalizeAndRegisterResponseURL(WTF::move(responseURL), workerScriptLoader.isRedirected(), workerScriptLoader.responseSource());
             if (auto* globalScope = dynamicDowncast<ServiceWorkerGlobalScope>(m_context))
                 globalScope->setScriptResource(sourceURL, ServiceWorkerContextData::ImportedScript { loader.script(), responseURL, loader.responseMIMEType() });
         }

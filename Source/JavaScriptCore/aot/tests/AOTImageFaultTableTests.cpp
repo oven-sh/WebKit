@@ -7,6 +7,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTCodeSites.h"
 #include "AOTImageSiteTestBodies.h"
 #include "AOTOperationData.h"
 #include "AOTStubsExceptions.h"
@@ -47,14 +48,12 @@ static void appendFault(CodeSketch& sketch, Vector<ExpectedFault>& faults, uint3
     SiteDescription& sites = sketch.code().sites;
     if (words.isEmpty()) {
         uint32_t offset = sketch.pinned(word, wordsInLoopPoll);
-        sites.pollSites.append(PollSite { offset, !hasFrame });
+        sites.rareLists.ensure().pollSites.append(PollSite { offset, !hasFrame });
         faults.append(ExpectedFault { offset, FaultSiteKind::LoopPoll, hasFrame, { } });
         return;
     }
     uint32_t offset = sketch.pinned(word);
-    FaultingAccess access { offset, { }, { } };
-    access.throwSite.appendVector(words);
-    sites.faultingAccesses.append(WTF::move(access));
+    sites.faultingAccesses.append(FaultingAccess { offset, { }, ThrowSiteWords(words.span()) });
     faults.append(ExpectedFault { offset, FaultSiteKind::NullCheck, hasFrame, WTF::move(words) });
 }
 
@@ -209,6 +208,41 @@ static void testFaultSitesCallSitesShareWords()
     checkFaults(built.image, 1, body.faults);
 }
 
+static void testFaultSitesWideNamesKeepRegister()
+{
+    constexpr unsigned numberOfRegisters = 15;
+    constexpr uint32_t firstWideName = ThrowSiteWord::narrowNone + 1;
+    auto nameAt = [](unsigned i) { return firstWideName + (numberOfRegisters + 1) * firstWideName / 2 * (i % 3) + i; };
+    auto wordAt = [](unsigned i) {
+        ThrowSiteWord word { };
+        word.kind = static_cast<uint32_t>(ThrowKind::UninitializedBinding);
+        word.representation = static_cast<uint32_t>(i % 2 ? Typed::Representation::JSValue : Typed::Representation::Cell32);
+        word.registerNumber = i % numberOfRegisters;
+        word.hasWideA = true;
+        return word;
+    };
+    constexpr unsigned count = 300;
+    FaultBody body = bodyWithFaults(1, true, count, [&](unsigned i) -> FaultWords {
+        uint32_t first = std::bit_cast<uint32_t>(wordAt(i));
+        if (std::optional<uint32_t> narrow = ThrowSiteWord::withNarrowA(first, nameAt(i)))
+            return { *narrow };
+        return { first, nameAt(i) };
+    });
+    BodiesImage built(2, bodies(WTF::move(body.code)));
+    checkFaults(built.image, 1, body.faults);
+
+    const uint8_t* code = built.image.address(1, 0);
+    for (unsigned i = 0; i < count; ++i) {
+        std::optional<FaultSite> site = built.table().faultSiteAt(code + body.faults[i].offset);
+        AOT_TEST_CHECK(site);
+        ThrowSiteWord word = std::bit_cast<ThrowSiteWord>(site->throwSite[0]);
+        AOT_TEST_CHECK((word.hasWideA ? site->throwSite[1] : word.narrowA()) == nameAt(i));
+        AOT_TEST_CHECK(word.holdsNameInRegisterNumber() == !word.faultSiteChecksRegister());
+        if (word.faultSiteChecksRegister())
+            AOT_TEST_CHECK(word.hasWideA && word.registerNumber == wordAt(i).registerNumber);
+    }
+}
+
 static void testFaultSitesSecondWords()
 {
     checkFramedBodyFaults(13, [](unsigned i) -> FaultWords {
@@ -225,6 +259,18 @@ static void testFaultSitesSecondWords()
             return { i };
         return { i, 5 };
     });
+    for (uint32_t distinct : { 1u, 60u, 61u, 62u, 64u }) {
+        checkFramedBodyFaults(300, [&](unsigned i) -> FaultWords {
+            return { i, i % 64 < 2 ? 5u : 1000 + i % distinct };
+        });
+    }
+    for (uint32_t first : { 0x80u, 0xff00u, 0xbfff80u, 0xffff00u, 0xfffffe00u }) {
+        checkFramedBodyFaults(300, [&](unsigned i) -> FaultWords {
+            if (i % 5 == 4)
+                return { i };
+            return { i, i % 7 ? first + i : 5u };
+        });
+    }
 }
 
 static void testFaultSitesThirdWords()
@@ -309,12 +355,11 @@ static void testHandlersMerging()
 
 static void testHandlersSizes()
 {
-    constexpr std::array<std::array<uint32_t, 3>, 6> cases { { { 1, 15, 3 }, { 254, 255, 5 }, { 255, 1, 4 }, { 1, 256, 4 }, { 65535, 1, 5 }, { 1, 65536, 5 } } };
+    constexpr std::array<std::array<uint32_t, 3>, 7> cases { { { 1, 15, 3 }, { 1, 16, 4 }, { 254, 255, 5 }, { 255, 1, 4 }, { 1, 256, 4 }, { 65535, 1, 5 }, { 1, 65536, 5 } } };
     for (auto [site, target, size] : cases)
         AOT_TEST_CHECK(checkEncodedHandlers(handlersAt({ { site, target } })).size() == size);
 }
 
-// In a large body the sites lie side by side and few landing pads take turns, however far into the body they are.
 static void testHandlersOfLargeBody()
 {
     constexpr uint32_t count = 1000;
@@ -346,11 +391,11 @@ static void testHandlersMany()
 
 static void testHandlersTypes()
 {
-    constexpr std::array<HandlerType, 3> types { HandlerType::Catch, HandlerType::Finally, HandlerType::SynthesizedCatch };
-    Vector<SiteHandler> three;
+    constexpr std::array<HandlerType, 4> types { HandlerType::Catch, HandlerType::Finally, HandlerType::SynthesizedCatch, HandlerType::SynthesizedFinally };
+    Vector<SiteHandler> oneOfEach;
     for (uint32_t i = 0; i < types.size(); ++i)
-        three.append(SiteHandler { 2 * i + 1, 40, types[i] });
-    checkEncodedHandlers(three);
+        oneOfEach.append(SiteHandler { 2 * i + 1, 40, types[i] });
+    checkEncodedHandlers(oneOfEach);
 
     Vector<SiteHandler> cycle;
     for (uint32_t k = 0; k < 40; ++k)
@@ -360,7 +405,7 @@ static void testHandlersTypes()
 
 static std::optional<HandlerRecord> handlerAt(const Image& image, uint32_t function, CallSiteIndex site)
 {
-    return findHandler(SideTableParts::read(image.function(function), image.section<uint8_t>(ImageSection::SideTables).data()).handlers, site);
+    return image.handlerAt(function, site);
 }
 
 static void testHandlersThroughImage()
@@ -371,7 +416,7 @@ static void testHandlersThroughImage()
     for (unsigned i = 0; i < 3; ++i)
         appendCall(sketch, sites, i);
     uint32_t landingPad = sketch.end();
-    sketch.code().sites.handlers.append(SiteHandler { 2, landingPad, HandlerType::Catch });
+    sketch.code().sites.rareLists.ensure().handlers.append(SiteHandler { 2, landingPad, HandlerType::Catch });
 
     BodiesImage built(3, bodies(sketch.take(), bodyWithCalls(2, 3).code));
     const Image& table = built.table();
@@ -392,6 +437,7 @@ std::span<const NativeTest> faultTableTests()
         { "image/fault-sites/several-bodies"_s, [] { checkFramedBodiesFaults(20, 7, [](uint32_t function, unsigned i) -> FaultWords { return { 7 * function + i }; }); } },
         { "image/fault-sites/wide-word-numbers"_s, [] { checkFramedBodiesFaults(70, 1000, [](uint32_t function, unsigned i) -> FaultWords { return { ThrowSiteWord::numberOfRegistersPerBank * (1000 * (function - 1) + i) }; }); } },
         { "image/fault-sites/call-sites-share-words"_s, testFaultSitesCallSitesShareWords },
+        { "image/fault-sites/wide-names-keep-register"_s, testFaultSitesWideNamesKeepRegister },
         { "image/fault-sites/second-words"_s, testFaultSitesSecondWords },
         { "image/fault-sites/third-words"_s, testFaultSitesThirdWords },
         { "image/fault-sites/outside"_s, testFaultSitesOutside },

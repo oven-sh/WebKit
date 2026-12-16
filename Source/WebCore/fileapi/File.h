@@ -75,6 +75,8 @@ public:
 
     static Ref<File> createWithRelativePath(ScriptExecutionContext*, const String& path, const String& relativePath);
 
+    static bool wasPathRegisteredByThisProcess(const String& path);
+
     const String& path() const LIFETIME_BOUND { return m_path; }
     const String& relativePath() const LIFETIME_BOUND { return m_relativePath; }
     void setRelativePath(const String& relativePath) { m_relativePath = relativePath; }
@@ -89,7 +91,7 @@ public:
     static bool shouldReplaceFile(const String& path);
 #endif
 
-    bool isDirectory() const;
+    WEBCORE_EXPORT bool isDirectory() const;
 
 private:
     WEBCORE_EXPORT File(ScriptExecutionContext*, const String& path);

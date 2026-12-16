@@ -9,19 +9,18 @@
 #if ENABLE(AOT)
 
 #include "AOTAssignmentPlans.h"
+#include "AOTClosure.h"
+#include "AOTFieldMoves.h"
+#include "AOTInliningAcrossFiles.h"
 #include "AOTKeyOrderTable.h"
 #include "AOTMappedCopyInlines.h"
 #include "AOTObjectInternal.h"
 #include "AOTObjectModel.h"
 #include "AOTObjectModelCaches.h"
+#include "AOTPropertyCachesAnswers.h"
 #include "AOTPropertyWalk.h"
-#include "AOTProgramStrings.h"
-#include "AOTRuntimeValidation.h"
-#include "AOTSort.h"
 #include "AOTState.h"
-#include "AOTThreshold.h"
-#include "AOTVector.h"
-#include "DeferGC.h"
+#include "DeferGCInlines.h"
 #include "GCMemoryOperations.h"
 #include "JSCInlines.h"
 #include "ObjectConstructorInlines.h"
@@ -34,10 +33,11 @@ static Extension* createCopyOf(VM& vm, Extension* extension)
 {
     if (!extension)
         return nullptr;
-    Extension* copy = Extension::create(vm, extension->granuleBits());
-    size_t count = std::popcount(extension->granuleBits());
-    memcpySpan(std::span { copy->granules(), count }, std::span { extension->granules(), count });
-    return copy;
+    size_t size = extensionCellSizeFor(std::popcount(extension->granuleBits()));
+    void* copy = vm.heap.cagedAuxiliarySpace<SubspaceAccess::OnMainThread>()->allocate(vm, size, nullptr, AllocationFailureMode::Assert);
+    memcpy(copy, extension, size);
+    vm.mutatorFence();
+    return static_cast<Extension*>(copy);
 }
 
 static size_t sizeOfFieldWords(const LayoutData& layout)
@@ -49,19 +49,22 @@ static size_t sizeOfFieldWords(const LayoutData& layout)
 void Object::copyFieldsOfSameLayout(VM& vm, const Object& source)
 {
     const LayoutData& layout = this->layout();
-    ASSERT(&layout == &source.layout() && !source.hasOutOfLineKeyOrder());
+    ASSERT(&layout == &source.layout() && !source.hasKeyOrderOfItsOwn());
     Extension* extension = createCopyOf(vm, source.extension());
     gcSafeMemcpy(&at<uint64_t>(offsetOfFirstField), &source.at<uint64_t>(offsetOfFirstField), sizeOfFieldWords(layout));
+    if (source.bearsMark())
+        setBearsMark(true);
+    else
+        setIsInBirth(false);
     if (layout.hasExtension())
         setExtension(vm, extension);
     setOrderAndCount(source.orderWord() & orderAndCountMask);
     vm.writeBarrier(this);
 }
 
-enum class CopyOfWords : bool { FillsObject, MakesObject };
-static bool tryMakeClosuresForCopyOfWords(VM& vm, Object& source, CopyOfWords copy)
+static bool tryMakeClosuresForCopyOfWords(VM& vm, Object& source)
 {
-    const uint16_t flagsOfOtherFields = fieldIsPrivate | fieldIsBrand | fieldAttributeFlags | (copy == CopyOfWords::FillsObject ? fieldIsStoredOnce : 0);
+    constexpr uint16_t flagsOfOtherFields = fieldIsPrivate | fieldIsBrand | fieldAttributeFlags;
     for (const FieldData& field : source.layout().fields()) {
         if (field.flags & flagsOfOtherFields)
             return false;
@@ -69,6 +72,26 @@ static bool tryMakeClosuresForCopyOfWords(VM& vm, Object& source, CopyOfWords co
             source.materializeDeferredClosure(vm, field);
     }
     return true;
+}
+
+ALWAYS_INLINE_INTO_OTHER_FILES Object* Object::createCopyOfWords(VM& vm, const Object& source, Structure* structure)
+{
+    const LayoutData& layout = source.layout();
+    Object* copy = new (NotNull, allocateCell<Object>(vm, layout.size)) Object(vm, structure);
+    if (!layout.hasExtension()) {
+        copy->at<uint32_t>(offsetOfOrderWord) = source.orderWord() & orderAndCountMask;
+        copy->at<uint32_t>(offsetOfShapeWord) = source.shapeWordWithMark();
+        gcSafeMemcpy(&copy->at<uint64_t>(offsetOfFirstField), &source.at<uint64_t>(offsetOfFirstField), sizeOfFieldWords(layout));
+        copy->JSCell::finishCreation(vm);
+        vm.writeBarrier(copy);
+        return copy;
+    }
+    zeroSpan(std::span { reinterpret_cast<uint8_t*>(copy) + sizeof(JSCell), layout.size - sizeof(JSCell) });
+    copy->at<uint32_t>(offsetOfOrderWord) = unorderedOrderWord;
+    copy->at<uint32_t>(offsetOfShapeWord) = source.shapeWordWithMark();
+    copy->JSCell::finishCreation(vm);
+    copy->copyFieldsOfSameLayout(vm, source);
+    return copy;
 }
 
 static bool hasPrivateNames(VM& vm, Structure* structure)
@@ -91,43 +114,111 @@ static Structure* structureBeforeIntegrityLevel(Structure* structure)
     return structure;
 }
 
-static JSObject* tryCopyPlainExtraProperties(VM& vm, JSObject* extra)
+static bool isCopiedAsDictionary(Structure* structure)
 {
-    Structure* structure = structureBeforeIntegrityLevel(extra->structure());
-    if (!structure || !checkStructureForClone(structure, false) || extra->hasNonReifiedStaticProperties() || !structure->canPerformFastPropertyEnumerationCommon() || hasPrivateNames(vm, structure))
+    if (structure->typeInfo().type() != FinalObjectType || !structure->isDictionary() || structure->inlineSize() + structure->outOfLineSize() <= static_cast<unsigned>(Structure::s_maxTransitionLength))
+        return false;
+    if (!structure->canPerformFastPropertyEnumeration() || structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto() || structure->hasNonEnumerableProperties() || structure->hasNonConfigurableProperties())
+        return false;
+    if (structure->variant() != Structure::StructureVariant::Normal)
+        return false;
+    return !structure->mayHaveImmutableProperties() && !structure->mayBePrototype() && !structure->didPreventExtensions() && !structure->hasPolyProto();
+}
+
+NEVER_INLINE bool flattenOnceUnlessCopiedAsDictionary(VM& vm, JSObject* source)
+{
+    return !isCopiedAsDictionary(source->structure()) && flattenOnce(vm, source);
+}
+
+static NEVER_INLINE Structure* tryCopyStructureOfDictionary(VM& vm, Structure* structure)
+{
+    return isCopiedAsDictionary(structure) ? Structure::toCacheableDictionaryTransition(vm, structure) : nullptr;
+}
+
+JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
+{
+    Structure* structure = source->structure();
+    IndexingType indexingType = structure->indexingType();
+    bool hasVector = hasInt32(indexingType) || hasDouble(indexingType) || hasContiguous(indexingType);
+    if (source->type() != FinalObjectType || !(hasVector || (indexingType & IndexingShapeMask) == ArrayStorageShape) || isCopyOnWrite(structure->indexingMode()))
         return nullptr;
-    Butterfly* butterfly = structure->outOfLineCapacity() ? Butterfly::create(vm, nullptr, 0, structure->outOfLineCapacity(), false, IndexingHeader(), 0) : nullptr;
-    JSFinalObject* copy = JSFinalObject::createWithButterfly(vm, structure, butterfly);
-    PropertyOffset maxOffset = structure->maxOffset();
-    PropertyOffset endOfInlineOffsets = std::min<PropertyOffset>(maxOffset + 1, structure->inlineCapacity());
-    for (PropertyOffset offset = 0; offset < endOfInlineOffsets; ++offset)
-        copy->locationForOffset(offset)->setWithoutWriteBarrier(extra->getDirect(offset));
-    for (PropertyOffset offset = firstOutOfLineOffset; offset <= maxOffset; ++offset)
-        copy->locationForOffset(offset)->setWithoutWriteBarrier(extra->getDirect(offset));
+    if (structure->isDictionary() || structure->isCompiledStructure() || !structure->canPerformFastPropertyEnumerationCommon() || !structure->isQuickPropertyAccessAllowedForEnumeration() || source->hasNonReifiedStaticProperties())
+        return nullptr;
+    if (structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto() || structure->mayHaveImmutableProperties())
+        return nullptr;
+    if (structure->variant() != Structure::StructureVariant::Normal || structure->mayBePrototype() || structure->didPreventExtensions() || structure->hasBeenFlattenedBefore() || structure->hasPolyProto())
+        return nullptr;
+    if (structure->hasNonEnumerableProperties() || structure->hasNonConfigurableProperties()) {
+        bool isPlain = !hasVector;
+        structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+            isPlain = isPlain && !entry.attributes();
+            return isPlain;
+        });
+        if (!isPlain)
+            return nullptr;
+    }
+
+    Butterfly* elements = source->butterfly();
+    SparseArrayValueMap* sparse = hasVector ? nullptr : elements->arrayStorage()->m_sparseMap.get();
+    if (sparse) {
+        if (sparse->sparseMode() || sparse->lengthIsReadOnly() || sparse->hasAnyKindOfGetterSetterProperties())
+            return nullptr;
+        for (const SparseArrayEntry& entry : *sparse) {
+            if (entry.attributes())
+                return nullptr;
+        }
+    }
+    DeferGC deferGC(vm);
+    size_t capacity = structure->outOfLineCapacity();
+    size_t bytesOfElements = hasVector ? static_cast<size_t>(elements->vectorLength()) * sizeof(EncodedJSValue) : ArrayStorage::sizeFor(elements->arrayStorage()->vectorLength());
+    Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, capacity, true, bytesOfElements);
+    if (!butterfly)
+        return nullptr;
+    memcpy(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity * sizeof(EncodedJSValue) + sizeof(IndexingHeader) + bytesOfElements);
+    if (!hasVector) {
+        butterfly->arrayStorage()->m_indexBias = 0;
+        butterfly->arrayStorage()->m_sparseMap.clear();
+    }
+    JSFinalObject* copy = JSFinalObject::createWithButterflyCopyingInlineStorage(vm, structure, butterfly, source->inlineStorage());
+    if (sparse) {
+        SparseArrayValueMap* map = SparseArrayValueMap::create(vm);
+        for (const SparseArrayEntry& entry : *sparse)
+            map->add(copy, entry.index()).iterator->forceSet(vm, map, entry.get(), 0);
+        vm.mutatorFence();
+        butterfly->arrayStorage()->m_sparseMap.set(vm, copy, map);
+    }
     return copy;
 }
 
-ALWAYS_INLINE Object* Object::createCopyOfWords(VM& vm, const Object& source, Structure* structure)
+static JSFinalObject* tryCopyPlainExtraProperties(VM& vm, JSObject* extra)
 {
-    const LayoutData& layout = source.layout();
-    Object* copy = new (NotNull, allocateCell<Object>(vm, layout.size)) Object(vm, structure);
-    if (!layout.hasExtension()) {
-        // Nothing is allocated before the last word is written, so nobody visits the cell while it holds what the cell before it held.
-        copy->setPerCellBit(source.perCellBit());
-        copy->at<uint32_t>(offsetOfOrderWord) = source.orderWord() & orderAndCountMask;
-        copy->at<uint32_t>(offsetOfShapeWord) = shapeWordOf(layout.shape);
-        gcSafeMemcpy(&copy->at<uint64_t>(offsetOfFirstField), &source.at<uint64_t>(offsetOfFirstField), sizeOfFieldWords(layout));
-        copy->JSCell::finishCreation(vm);
-        vm.writeBarrier(copy);
-        return copy;
+    if (hasIndexedProperties(extra->indexingType())) [[unlikely]]
+        return tryCopyWithElements(vm, extra);
+    Structure* structure = structureBeforeIntegrityLevel(extra->structure());
+    if (!structure || !checkStructureForClone(structure, false)) {
+        structure = structure ? tryCopyStructureOfDictionary(vm, structure) : nullptr;
+        if (!structure)
+            return nullptr;
     }
-    zeroSpan(std::span { reinterpret_cast<uint8_t*>(copy) + sizeof(JSCell), layout.size - sizeof(JSCell) });
-    copy->setPerCellBit(source.perCellBit());
-    copy->at<uint32_t>(offsetOfOrderWord) = unorderedOrderWord;
-    copy->at<uint32_t>(offsetOfShapeWord) = shapeWordOf(layout.shape);
-    copy->JSCell::finishCreation(vm);
-    copy->copyFieldsOfSameLayout(vm, source);
-    return copy;
+    if (extra->hasNonReifiedStaticProperties() || !structure->canPerformFastPropertyEnumerationCommon() || hasPrivateNames(vm, structure))
+        return nullptr;
+    // Every value is in place before the copy's fence, so a concurrent marker never sees an empty slot.
+    Butterfly* butterfly = structure->outOfLineCapacity() ? Butterfly::create(vm, nullptr, 0, structure->outOfLineCapacity(), false, IndexingHeader(), 0) : nullptr;
+    PropertyOffset maxOffset = structure->maxOffset();
+    for (PropertyOffset offset = firstOutOfLineOffset; offset <= maxOffset; ++offset)
+        butterfly->propertyStorage()[offsetInOutOfLineStorage(offset)].setWithoutWriteBarrier(extra->getDirect(offset));
+    return JSFinalObject::createWithButterflyCopyingInlineStorage(vm, structure, butterfly, extra->inlineStorage());
+}
+
+JSFinalObject* tryCopyDictionary(VM& vm, JSObject* source)
+{
+    return tryCopyPlainExtraProperties(vm, source);
+}
+
+static ALWAYS_INLINE Structure* structureToName(JSObject* extraProperties)
+{
+    Structure* structure = extraProperties->structure();
+    return structure->isDictionary() || hasIndexedProperties(structure->indexingType()) ? nullptr : structure;
 }
 
 NEVER_INLINE Object* Object::tryCreateCopyOfFieldsAndExtraProperties(VM& vm, const Object& source)
@@ -137,10 +228,10 @@ NEVER_INLINE Object* Object::tryCreateCopyOfFieldsAndExtraProperties(VM& vm, con
     if (source.orderWord() & orderWordHasFieldOutsideSlot || structure.hasOtherPrototype())
         return nullptr;
     bool hasExtraProperties = source.hasExtraProperties();
-    if (hasExtraProperties ? !layout.extraPropertiesSlot() : !structure.flags().contains(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype))
+    if (hasExtraProperties ? !layout.extraPropertiesSlot() || source.hasOutOfLineKeyOrder() : !structure.flags().contains(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype))
         return nullptr;
     DeferGC deferGC(vm);
-    if (!structure.isCopiedByWords() && !tryMakeClosuresForCopyOfWords(vm, const_cast<Object&>(source), CopyOfWords::MakesObject))
+    if (!structure.isCopiedByWords() && !tryMakeClosuresForCopyOfWords(vm, const_cast<Object&>(source)))
         return nullptr;
     if (!hasExtraProperties)
         return createCopyOfWords(vm, source, source.structure());
@@ -149,7 +240,10 @@ NEVER_INLINE Object* Object::tryCreateCopyOfFieldsAndExtraProperties(VM& vm, con
         return nullptr;
     StructureTable& structures = source.state().objects->structures;
     Object* copy = createCopyOfWords(vm, source, structures.objectStructure(vm, layout.shape));
-    copy->setExtraProperties(vm, extraProperties, structures.withExtraProperties(vm, copy->compiledStructure(), extraProperties->structure()));
+    CompiledStructure* named = structures.withExtraProperties(vm, copy->compiledStructure(), structureToName(extraProperties));
+    copy->setExtraProperties(vm, extraProperties, named);
+    if (!structure.extraPropertiesStructureID() && named->extraPropertiesStructureID() == source.extraProperties()->structureID())
+        const_cast<Object&>(source).setVariantOfStructure(vm, named);
     return copy;
 }
 
@@ -157,45 +251,60 @@ Object* Object::tryCreateCopyOfFields(VM& vm, const Object& source)
 {
     const CompiledStructure& structure = source.compiledStructure();
     const LayoutData& layout = source.layout();
-    if (layout.kind() != LayoutKind::Record || layout.keysAreNeverEnumerated || source.hasOutOfLineKeyOrder() || structure.mayBePrototype())
+    if (layout.kind() != LayoutKind::Record || source.hasKeyOrderOfItsOwn() || structure.mayBePrototype())
         return nullptr;
     if (source.hasFlagsInOrderWord() || !structure.flags().contains(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype)) [[unlikely]]
         return tryCreateCopyOfFieldsAndExtraProperties(vm, source);
     DeferGC deferGC(vm);
-    if (!structure.isCopiedByWords() && !tryMakeClosuresForCopyOfWords(vm, const_cast<Object&>(source), CopyOfWords::MakesObject))
+    if (!structure.isCopiedByWords() && !tryMakeClosuresForCopyOfWords(vm, const_cast<Object&>(source)))
         return nullptr;
     return createCopyOfWords(vm, source, source.structure());
 }
 
-static void validateCopyOfExtraProperties(VM& vm, const Object& target, JSObject* extraProperties)
+static ALWAYS_INLINE bool holdsKeyOrderFor(const CompiledStructure& ordered, const CompiledStructure& unordered)
 {
-    if (!checksClaimsAboutObjects(vm))
-        return;
-    RuntimeLayoutTable& layouts = target.state().objects->layouts;
-    bool addsName = false;
-    extraProperties->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
-        addsName |= !layouts.field(vm, target.layout(), entry.key());
-        return true;
-    });
-    if (addsName)
-        validateMutation(vm, target, ObjectMutation::AddProperty);
+    return ordered.hasOutOfLineKeyOrder() && !ordered.hasKeyOrderOfOneObject() && !ordered.hasExtraProperties() && !ordered.mayBePrototype()
+        && ordered.hasOtherPrototype() == unordered.hasOtherPrototype() && ordered.storedPrototype() == unordered.storedPrototype() && ordered.realm() == unordered.realm();
 }
 
-ALWAYS_INLINE bool Object::tryCopyWordsOfSameStructure(VM& vm, const Object& source)
+ALWAYS_INLINE_INTO_OTHER_FILES bool Object::tryCopyWordsOfSameLayout(VM& vm, const Object& source)
 {
-    if (structureID() != source.structureID() || shapeWord() != source.shapeWord() || this == &source || orderWord() != unorderedOrderWord)
+    if (shapeWord() != source.shapeWord() || this == &source || orderWord() != unorderedOrderWord)
         return false;
     uint32_t orderWordOfSource = source.orderWord();
-    if (orderWordOfSource & ~(orderAndCountMask | orderWordIntegrityBits) || isOrderStoredOutOfLine(orderWordOfSource))
+    if (orderWordOfSource & ~(orderAndCountMask | orderWordIntegrityBits))
         return false;
     const CompiledStructure& structure = compiledStructure();
     constexpr OptionSet<CompiledStructure::Flag> flagsOfOtherStorage { CompiledStructure::Flag::HasExtraProperties, CompiledStructure::Flag::HasOutOfLineKeyOrder };
     if (!structure.hasOnlyPlainSlots() || structure.flags().containsAny(flagsOfOtherStorage) || structure.mayBePrototype())
         return false;
     const LayoutData& layout = structure.layout();
-    if (layout.kind() != LayoutKind::Record || layout.keysAreNeverEnumerated || layout.hasExtension())
+    if (layout.kind() != LayoutKind::Record)
         return false;
+    bool takesStructure = structureID() != source.structureID();
+    if (takesStructure && !holdsKeyOrderFor(source.compiledStructure(), structure))
+        return false;
+    ASSERT(takesStructure == isOrderStoredOutOfLine(orderWordOfSource));
+    std::optional<SlotData> extensionSlot = structure.extensionSlot();
+    Extension* extension = extensionSlot ? createCopyOf(vm, reinterpret_cast<Extension*>(const_cast<uint8_t*>(extensionStorageOrNull(&source, *extensionSlot)))) : nullptr;
     gcSafeMemcpy(&at<uint64_t>(offsetOfFirstField), &source.at<uint64_t>(offsetOfFirstField), sizeOfFieldWords(layout));
+    if (source.bearsMark())
+        setBearsMark(true);
+    else
+        setIsInBirth(false);
+    if (extension) {
+        if (extensionSlot->representation() == SlotRepresentation::Cell)
+            at<Extension*>(extensionSlot->offset) = extension;
+        else
+            at<uint32_t>(extensionSlot->offset) = MarkedBlockCage::encode(cageBaseOf(this), reinterpret_cast<uint8_t*>(extension) - offsetOfEmptyExtensionInCage);
+    }
+    if (takesStructure) {
+        ASSERT(source.structure()->typeInfoBlob() == structure.typeInfoBlob());
+        setStructureIDDirectly(source.structureID());
+        State& state = this->state();
+        if (const MappedCopy*& place = state.instance.copiesWithoutFrame()[AllocationWords::placeOfCopyWithoutFrame(orderAndShapeWordsWithMark(), source.orderAndShapeWordsWithMark(), 0)]; !place)
+            place = &state.objects->caches->assignmentPlans.copyOfNoSource();
+    }
     at<uint32_t>(offsetOfOrderWord) = orderWordOfSource & orderAndCountMask;
     vm.writeBarrier(this);
     return true;
@@ -205,40 +314,27 @@ static RepeatedCopy tryRepeatAssignmentBetweenLayouts(VM&, State&, Object& to, c
 
 bool Object::tryCopyFieldsOf(VM& vm, const Object& source)
 {
-    if (tryCopyWordsOfSameStructure(vm, source)) [[likely]]
+    if (tryCopyWordsOfSameLayout(vm, source)) [[likely]]
         return true;
     if (this == &source || &source.state() != &state() || layout().kind() != LayoutKind::Record || hasFlagsInOrderWord())
         return false;
-    if (hasOutOfLineKeyOrder() || source.hasOutOfLineKeyOrder() || source.layout().keysAreNeverEnumerated)
+    if (hasOutOfLineKeyOrder() || source.hasOutOfLineKeyOrder())
+        return false;
+    bool mayCopyWords = shapeWord() == source.shapeWord() && !countOf(orderWord());
+    bool copiesExtraProperties = source.hasExtraProperties();
+    if (copiesExtraProperties && (!mayCopyWords || !layout().extraPropertiesSlot() || source.orderWord() & orderWordHasFieldOutsideSlot || source.compiledStructure().hasOtherPrototype() || compiledStructure().mayBePrototype()))
         return false;
     DeferGC deferGC(vm);
-    bool mayCopyWords = shapeWord() == source.shapeWord() && !countOf(orderWord());
-    JSObject* extraProperties = nullptr;
-    if (source.hasExtraProperties()) [[unlikely]] {
-        if (!mayCopyWords || source.orderWord() & orderWordIntegrityBits || !layout().extraPropertiesSlot() || isInFrame())
-            return false;
-        extraProperties = tryCopyPlainExtraProperties(vm, source.extraProperties());
-        if (!extraProperties)
-            return false;
-    }
     if (mayCopyWords && !compiledStructure().hasOnlyPlainSlots()) [[unlikely]]
-        mayCopyWords = tryMakeClosuresForCopyOfWords(vm, const_cast<Object&>(source), CopyOfWords::FillsObject);
-    if (extraProperties && !mayCopyWords)
+        mayCopyWords = tryMakeClosuresForCopyOfWords(vm, const_cast<Object&>(source));
+    JSObject* extraProperties = mayCopyWords && copiesExtraProperties ? tryCopyPlainExtraProperties(vm, source.extraProperties()) : nullptr;
+    if (copiesExtraProperties && !extraProperties)
         return false;
     if (mayCopyWords) {
-        CompiledStructure* structureWithExtraProperties = nullptr;
-        if (extraProperties) {
-            validateCopyOfExtraProperties(vm, *this, extraProperties);
-            structureWithExtraProperties = state().objects->structures.withExtraProperties(vm, compiledStructure(), extraProperties->structure());
-        }
         copyFieldsOfSameLayout(vm, source);
-        if (extraProperties) {
-            setExtraProperties(vm, extraProperties, structureWithExtraProperties);
-            at<uint32_t>(offsetOfOrderWord) |= source.orderWord() & orderWordHasFieldOutsideSlot;
-            if (source.perCellBit())
-                setPerCellBit(true);
-        }
-        if (countOf(orderWord()) || extraProperties)
+        if (extraProperties)
+            setExtraProperties(vm, extraProperties, state().objects->structures.withExtraProperties(vm, compiledStructure(), structureToName(extraProperties)));
+        if (countOf(orderWord()))
             didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Add, nullptr);
         return true;
     }
@@ -247,64 +343,79 @@ bool Object::tryCopyFieldsOf(VM& vm, const Object& source)
     return tryRepeatAssignmentBetweenLayouts(vm, state(), *this, source, 0) != RepeatedCopy::IsNotDone;
 }
 
-bool Object::tryDefineFields(VM& vm, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values)
+bool Object::tryDefineFields(VM& vm, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values, std::span<const unsigned> attributes)
 {
-    ASSERT(names.size() == values.size());
+    ASSERT(names.size() == values.size() && (attributes.empty() || attributes.size() == names.size()));
     const LayoutData& layout = this->layout();
     if (hasFlagsInOrderWord() || hasOutOfLineKeyOrder())
         return false;
     State& state = this->state();
     RuntimeLayoutTable& layouts = state.objects->layouts;
     Vector<const FieldData*, 16> fields;
-    Vector<AcceptedValue, 16> acceptedValues;
+    Vector<std::optional<AcceptedValue>, 16, CrashOnOverflow, 16, ValuesMalloc> acceptedValues;
+    bool someLeaveSlots = false;
+    uint64_t granuleBits = 0;
     for (size_t i = 0; i < names.size(); ++i) {
         const FieldData* field = layouts.field(vm, layout, names[i]);
-        if (!field || field->flags & (fieldIsStoredOnce | fieldAttributeFlags) || field->slot.representation() == SlotRepresentation::DeferredClosure)
+        if (!field || isPreparedBeforeLookups(vm, names[i]) || field->flags & fieldAttributeFlags || field->slot.representation() == SlotRepresentation::DeferredClosure)
             return false;
+        fields.append(field);
+        if (!attributes.empty() && attributes[i]) {
+            if (field->isPrivate() || !field->canLeaveSlot() || isInSlot(*field) || attributes[i] & PropertyAttribute::CustomAccessorOrValue)
+                return false;
+            someLeaveSlots = true;
+            acceptedValues.append(std::nullopt);
+            continue;
+        }
         std::optional<AcceptedValue> accepted = acceptInSlot(*this, *field, JSValue::decode(values[i]));
         if (!accepted)
             return false;
-        fields.append(field);
-        acceptedValues.append(*accepted);
-    }
-
-    uint64_t granuleBits = 0;
-    for (const FieldData* field : fields) {
+        acceptedValues.append(accepted);
         if (field->isOutOfLine())
             granuleBits |= granuleBitOf(field->slot.offset);
     }
+
+    Vector<uint16_t, 32> keys;
+    BitVector isListed(layout.numberOfFields);
+    keys.append(keyOrder(state));
+    for (uint16_t key : keys)
+        isListed.set(key);
+    if (someLeaveSlots) {
+        for (size_t i = 0; i < fields.size(); ++i) {
+            if (!acceptedValues[i] && isListed.get(layout.indexOf(*fields[i])))
+                return false;
+        }
+    }
+
     if (granuleBits)
         ensureExtensionGranules(vm, granuleBits);
 
-    if (layout.keysAreNeverEnumerated) {
-        bool didCreateFields = false;
-        for (size_t i = 0; i < fields.size(); ++i) {
-            didCreateFields |= !isInKeyOrder(state, *fields[i]);
-            bool didStore = store(vm, *fields[i], acceptedValues[i]);
+    size_t numberOfKeysBefore = keys.size();
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (acceptedValues[i]) {
+            bool didStore = store(vm, *fields[i], *acceptedValues[i]);
             RELEASE_ASSERT(didStore);
         }
-        if (didCreateFields)
-            didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Add, nullptr);
-        return true;
-    }
-
-    KeyOrderStorage storage;
-    Vector<uint16_t, 32> keys(keyOrder(state, storage));
-    size_t numberOfKeysBefore = keys.size();
-    BitVector isListed;
-    for (uint16_t key : keys)
-        isListed.set(key);
-    for (size_t i = 0; i < fields.size(); ++i) {
-        bool didStore = store(vm, *fields[i], acceptedValues[i]);
-        RELEASE_ASSERT(didStore);
         uint16_t index = layout.indexOf(*fields[i]);
-        if (!isListed.set(index))
-            keys.append(index);
+        if (isListed.set(index))
+            continue;
+        keys.append(index);
+        if (acceptedValues[i] && layout.isClass())
+            state.objects->classes.didShadowMember(layout, *fields[i]);
     }
     if (keys.size() == numberOfKeysBefore)
         return true;
     setKeyOrder(vm, state, keys.span());
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Add, nullptr);
+    if (!someLeaveSlots)
+        return true;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (acceptedValues[i])
+            continue;
+        if (layout.isClass())
+            state.objects->classes.didShadowMember(layout, *fields[i]);
+        moveFieldToExtraProperties(vm, *fields[i], { JSValue::decode(values[i]), attributes[i] }, SlotExitReason::Redefinition);
+    }
     return true;
 }
 
@@ -352,16 +463,9 @@ static bool isDecidedByStructure(const RuntimeCellTest& test, JSObject* object)
         return true;
     case CellTestKind::IsCallable:
         return !(object->inlineTypeFlags() & OverridesGetCallData);
-    case CellTestKind::IsPristine:
-    case CellTestKind::IsBuiltinCell:
-    case CellTestKind::IsClosureOf:
-    case CellTestKind::IsSymbol:
-    case CellTestKind::SharingModeIs:
-    case CellTestKind::IsNamespaceOf:
-    case CellTestKind::CarriesBrandOfClass:
+    default:
         return false;
     }
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 bool FieldStoreRun::acceptsObject(AssignmentPlan::FieldStore& store, JSObject* object)
@@ -369,7 +473,8 @@ bool FieldStoreRun::acceptsObject(AssignmentPlan::FieldStore& store, JSObject* o
     const RuntimeLayoutTable& layouts = m_state.objects->layouts;
     if (!layouts.fieldAccepts(*store.to, object))
         return false;
-    bool acceptsEveryObjectOfStructure = std::ranges::any_of(layouts.typeOf(*store.to).cellTests(), [&](const RuntimeCellTest& test) {
+    const RuntimeType& type = layouts.typeOf(*store.to);
+    bool acceptsEveryObjectOfStructure = !type.contents() && std::ranges::any_of(type.testsOfMoreThanOneFunction(), [&](const RuntimeCellTest& test) {
         return isDecidedByStructure(test, object) && layouts.cellPassesTest(test, object);
     });
     if (acceptsEveryObjectOfStructure) {
@@ -401,18 +506,56 @@ static NEVER_INLINE bool hasEveryExtraPropertyOfPlan(const AssignmentPlan& plan,
     });
 }
 
-static bool storeExtraProperties(VM& vm, Object& target, const AssignmentPlan& plan, JSObject* extra, const AssignmentSource& source)
+enum class StoreToEveryName : bool { No, Yes };
+static ALWAYS_INLINE JSObject* createEmptyExtraProperties(VM& vm, Structure* after, StoreToEveryName storeToEveryName)
+{
+    size_t capacity = after->outOfLineCapacity();
+    Butterfly* butterfly = capacity ? Butterfly::createUninitialized(vm, nullptr, 0, capacity, false, 0) : nullptr;
+    for (size_t index = storeToEveryName == StoreToEveryName::Yes ? after->outOfLineSize() : 0; index < capacity; ++index) {
+        butterfly->propertyStorage()[-static_cast<ptrdiff_t>(index) - 1].clear();
+        WTF::compilerFence();
+    }
+    std::array<WriteBarrierBase<Unknown>, extraPropertiesInlineCapacity> emptyInlineStorage;
+    for (auto& slot : emptyInlineStorage)
+        slot.clear();
+    RELEASE_ASSERT(after->inlineCapacity() == extraPropertiesInlineCapacity);
+    return JSFinalObject::createWithButterflyCopyingInlineStorage(vm, after, butterfly, emptyInlineStorage.data());
+}
+
+static bool storeNewExtraPropertiesFromOrdinaryObject(VM& vm, Object& target, const AssignmentPlan& plan, const JSObject* from)
 {
     if (plan.addsExtraProperties)
         validateMutation(vm, target, ObjectMutation::AddProperty);
+    JSObject* extra = createEmptyExtraProperties(vm, plan.extraPropertiesAfter, StoreToEveryName::Yes);
+    std::array<const uint8_t*, 2> sourceStorages { reinterpret_cast<const uint8_t*>(from->inlineStorageUnsafe()), reinterpret_cast<const uint8_t*>(from->butterfly() ? from->outOfLineStorage() : nullptr) };
+    std::array<uint8_t*, 2> targetStorages { reinterpret_cast<uint8_t*>(extra->inlineStorageUnsafe()), reinterpret_cast<uint8_t*>(extra->butterfly() ? extra->outOfLineStorage() : nullptr) };
+    for (auto& store : plan.extraPropertyStores) {
+        EncodedJSValue value = *reinterpret_cast<const EncodedJSValue*>(sourceStorages[store.isOutsideInSource] + store.bytesInSource);
+        // The object goes unused, but the collector may find it on the stack and visit every name.
+        if (!value) [[unlikely]] {
+            for (size_t index = 0; index < extra->structure()->outOfLineCapacity(); ++index)
+                extra->butterfly()->propertyStorage()[-static_cast<ptrdiff_t>(index) - 1].clear();
+            return false;
+        }
+        *reinterpret_cast<EncodedJSValue*>(targetStorages[store.isOutsideInTarget] + store.bytesInTarget) = value;
+    }
+    target.setExtraProperties(vm, extra, plan.targetAfter);
+    return true;
+}
+
+static bool storeExtraProperties(VM& vm, Object& target, const AssignmentPlan& plan, JSObject* extra, const AssignmentSource& source)
+{
     if (target.structureID() != plan.target)
         return false;
+    if (!extra && !source.compiledObject)
+        return storeNewExtraPropertiesFromOrdinaryObject(vm, target, plan, source.object);
+    if (plan.addsExtraProperties)
+        validateMutation(vm, target, ObjectMutation::AddProperty);
     Structure* after = plan.extraPropertiesAfter;
     Structure* before = extra ? extra->structure() : nullptr;
-    if (!extra) {
-        Butterfly* butterfly = after->outOfLineCapacity() ? Butterfly::create(vm, nullptr, 0, after->outOfLineCapacity(), false, IndexingHeader(), 0) : nullptr;
-        extra = JSFinalObject::createWithButterfly(vm, after, butterfly);
-    } else if (before->outOfLineCapacity() != after->outOfLineCapacity()) {
+    if (!extra)
+        extra = createEmptyExtraProperties(vm, after, StoreToEveryName::No);
+    else if (before->outOfLineCapacity() != after->outOfLineCapacity()) {
         if (source.compiledObject && !hasEveryExtraPropertyOfPlan(plan, source))
             return false;
         extra->nukeStructureAndSetButterfly(vm, before->id(), extra->allocateMoreOutOfLineStorage(vm, before->outOfLineCapacity(), after->outOfLineCapacity()));
@@ -431,7 +574,7 @@ static bool storeExtraProperties(VM& vm, Object& target, const AssignmentPlan& p
     if (before != after)
         extra->setStructure(vm, after);
     if (target.structure() != plan.targetAfter)
-        target.JSCell::setStructure(vm, plan.targetAfter);
+        target.setVariantOfStructure(vm, plan.targetAfter);
     return true;
 }
 
@@ -450,25 +593,6 @@ static ALWAYS_INLINE uint64_t loadSlotBits(unsigned width, const void* slot)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static ALWAYS_INLINE void storeSlotBits(unsigned width, void* slot, uint64_t bits)
-{
-    switch (width) {
-    case 1:
-        *static_cast<uint8_t*>(slot) = static_cast<uint8_t>(bits);
-        return;
-    case 2:
-        *static_cast<uint16_t*>(slot) = static_cast<uint16_t>(bits);
-        return;
-    case 4:
-        *static_cast<uint32_t*>(slot) = static_cast<uint32_t>(bits);
-        return;
-    case 8:
-        *static_cast<uint64_t*>(slot) = bits;
-        return;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
 static ALWAYS_INLINE void* slotIn(const Object& object, Extension* extensionOrNull, const FieldData& field)
 {
     if (!field.isOutOfLine()) [[likely]]
@@ -476,11 +600,9 @@ static ALWAYS_INLINE void* slotIn(const Object& object, Extension* extensionOrNu
     return extensionOrNull ? extensionOrNull->slotOrNull(field.slot.offset) : nullptr;
 }
 
-// Every field's value is read and put into the form of its slot before anything of the target changes. False where a value is missing or does not go to its slot.
 template<FieldStoreRun::CountEmptySlots countEmptySlots>
 ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& source)
 {
-    // Extra properties that the run creates are seen by nobody before they are complete.
     if (m_extra) {
         for (auto& store : m_plan.extraPropertyStores) {
             if (!source.read(store))
@@ -497,6 +619,7 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
     }
     uint64_t* bits = bitsOfRun;
     Extension* sourceExtension = m_plan.readsOutOfLineFields ? source.compiledObject->extension() : nullptr;
+    using MovesFrom = AssignmentPlan::FieldStore::MovesFrom;
     for (AssignmentPlan::FieldStore& store : m_plan.fieldStores) {
         if (store.copiesBitsUntested) {
             const void* from = slotIn(*source.compiledObject, sourceExtension, *store.from);
@@ -509,6 +632,26 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
             m_didStoreCell |= store.holdsCell;
             continue;
         }
+        if (store.movesFrom != MovesFrom::Nowhere) {
+            const uint8_t* place;
+            if (store.movesFrom == MovesFrom::Cell)
+                place = reinterpret_cast<const uint8_t*>(source.object);
+            else if (store.movesFrom == MovesFrom::InlineProperties)
+                place = reinterpret_cast<const uint8_t*>(source.propertyStorage->inlineStorageUnsafe());
+            else
+                place = reinterpret_cast<const uint8_t*>(source.propertyStorage->outOfLineStorage());
+            place += store.bytesInSource;
+            bool didMove = (store.movesFrom == MovesFrom::Cell || *reinterpret_cast<const uint64_t*>(place)) && tryMove(m_state.instance.cellCageBase, store.move, place, [&](uint64_t moved) ALWAYS_INLINE_LAMBDA {
+                *bits = moved;
+            }, [] {
+                return false;
+            });
+            if (didMove) [[likely]] {
+                ++bits;
+                m_didStoreCell |= store.holdsCell;
+                continue;
+            }
+        }
         JSValue value = source.read(store);
         if (store.writesInt32AsItIs && value.isInt32() && value.asInt32() >= store.leastInt32 && value.asInt32() <= store.greatestInt32) {
             *bits++ = static_cast<uint64_t>(static_cast<int64_t>(value.asInt32()));
@@ -517,12 +660,11 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
         if (store.leavesUndefinedAndNullToOtherWay && value && value.isUndefinedOrNull())
             return false;
         if (value && !isAccepted(store, value)) {
-            // A kind of which the field takes some values: numbers in a range, the strings of a list.
             std::optional<AcceptedValue> accepted = m_state.objects->layouts.accept(*store.to, value);
             value = accepted ? accepted->value() : JSValue();
         }
         *bits = 0;
-        if (!value || !tryWriteSlot(*m_state.strings, store.to->slot.representation(), bits++, value))
+        if (!value || !tryWriteSlot(m_state.instance, store.to->slot.representation(), bits++, value))
             return false;
         m_didStoreCell |= store.holdsCell && value.isCell();
     }
@@ -539,7 +681,7 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
         RELEASE_ASSERT(to);
         if constexpr (countEmptySlots == CountEmptySlots::Yes)
             m_emptySlotsFilled += !store.hasAbsent || loadSlotBits(store.width, to) == store.absentBits;
-        storeSlotBits(store.width, to, *bits++);
+        storeBitsOfWidth(store.width, static_cast<uint8_t*>(to), *bits++);
     }
     return true;
 }
@@ -555,6 +697,20 @@ bool FieldStoreRun::tryRunAsBefore(const AssignmentSource& source)
     return true;
 }
 
+static uint32_t countExtraKeysOf(VM& vm, State& state, const Object& object)
+{
+    if (std::optional<uint32_t> number = object.numberOfExtraKeysByStructure())
+        return *number;
+    uint32_t number = 0;
+    if (JSObject* extra = object.extraProperties()) {
+        extra->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+            number += isExtraKey(state, object, entry.key());
+            return true;
+        });
+    }
+    return number;
+}
+
 bool FieldStoreRun::tryRunListingOnce(const AssignmentSource& source)
 {
     const LayoutData& layout = m_target.layout();
@@ -563,10 +719,8 @@ bool FieldStoreRun::tryRunListingOnce(const AssignmentSource& source)
         return false;
     if (!std::ranges::all_of(m_plan.fieldStores, &AssignmentPlan::FieldStore::isDirect))
         return false;
-    Object::KeyOrderStorage storage;
     Vector<uint16_t, 32> keys;
-    if (!layout.keysAreNeverEnumerated)
-        keys.append(m_target.keyOrder(m_state, storage));
+    keys.append(m_target.keyOrder(m_state));
     size_t numberOfKeysBefore = keys.size();
     ExtraKeyCounter positioned(layout.numberOfFields);
     BitVector isListed;
@@ -578,7 +732,7 @@ bool FieldStoreRun::tryRunListingOnce(const AssignmentSource& source)
     }
     std::optional<uint32_t> numberOfExtraKeysBefore;
     uint32_t numberOfExtraKeysAdded = 0;
-    for (uint16_t number : layout.keysAreNeverEnumerated ? std::span<const uint16_t>() : m_plan.storesInSourceOrder.span()) {
+    for (uint16_t number : m_plan.storesInSourceOrder) {
         size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
         if (number & AssignmentPlan::isExtraPropertyStore) {
             const AssignmentPlan::ExtraPropertyStore& store = m_plan.extraPropertyStores[index];
@@ -588,11 +742,8 @@ bool FieldStoreRun::tryRunListingOnce(const AssignmentSource& source)
         uint16_t key = layout.indexOf(*m_plan.fieldStores[index].to);
         if (isListed.set(key))
             continue;
-        if (!numberOfExtraKeysBefore) {
-            numberOfExtraKeysBefore = m_target.numberOfExtraKeysByStructure();
-            if (!numberOfExtraKeysBefore)
-                numberOfExtraKeysBefore = m_target.extraKeyNames().size();
-        }
+        if (!numberOfExtraKeysBefore)
+            numberOfExtraKeysBefore = countExtraKeysOf(m_vm, m_state, m_target);
         positioned.appendEntriesCountingTo(*numberOfExtraKeysBefore + numberOfExtraKeysAdded, keys);
         keys.append(key);
     }
@@ -605,10 +756,9 @@ bool FieldStoreRun::tryRunListingOnce(const AssignmentSource& source)
     return true;
 }
 
-// Fast path: every target slot is still empty, so copy each field and set the order word that the first run produced.
 static bool tryFillEmptySlotsAsBefore(VM& vm, Object& target, State& state, const AssignmentPlan& plan, const Object& source)
 {
-    ASSERT(plan.storesOnlyFieldsThatFit && plan.orderWordBeforeFillingAll == target.orderWord() && plan.readsFrom(source.structureID(), source.orderWord(), source.extraProperties()));
+    ASSERT(plan.storesOnlyFieldsThatFit && plan.orderWordBeforeFillingAll == target.orderWord() && plan.readsFrom(source.structureID(), source.orderWord(), plan.leavesElementsOut ? nullptr : source.extraProperties()));
     Extension* targetExtension = nullptr;
     if (plan.granuleBitsFilled) {
         target.ensureExtensionGranules(vm, plan.granuleBitsFilled);
@@ -628,10 +778,10 @@ static bool tryFillEmptySlotsAsBefore(VM& vm, Object& target, State& state, cons
             uint64_t bits = loadSlotBits(store.width, from);
             if (store.hasAbsent && bits == store.absentBits)
                 break;
-            storeSlotBits(store.width, to, bits);
+            storeBitsOfWidth(store.width, static_cast<uint8_t*>(to), bits);
         } else {
             JSValue value = source.readInline(*store.from);
-            if (!value || !tryWriteSlot(*state.strings, store.to->slot.representation(), to, value))
+            if (!value || !tryWriteSlot(state.instance, store.to->slot.representation(), to, value))
                 break;
         }
         ++numberStored;
@@ -657,14 +807,14 @@ static std::optional<AssignmentSource> assignmentSourceFor(JSObject* source, std
         return AssignmentSource { source, nullptr, source, 0, excludedNames, defines };
     }
     auto* compiledSource = uncheckedDowncast<Object>(source);
+    compiledSource->finishFillingExtraProperties(compiledSource->vm());
     uint32_t orderWord = compiledSource->orderWord();
-    // A copy only reads its source, so a frozen or sealed source can have a plan too. The order word is part of the plan's key.
-    if (isOrderStoredOutOfLine(orderWord) || compiledSource->layout().keysAreNeverEnumerated)
+    if (isOrderStoredOutOfLine(orderWord))
         return std::nullopt;
-    return AssignmentSource { source, compiledSource, compiledSource->extraProperties(), orderWord, excludedNames, defines, compiledSource->extension(), compiledSource->state().strings.get() };
+    return AssignmentSource { source, compiledSource, compiledSource->extraProperties(), orderWord, excludedNames, defines, compiledSource->extension(), &compiledSource->instance() };
 }
 
-static void assignByPlan(VM&, Object& target, State&, AssignmentPlan&, JSObject* extra, const AssignmentSource&);
+static ALWAYS_INLINE void assignByPlan(VM&, Object& target, State&, AssignmentPlan&, JSObject* extra, const AssignmentSource&);
 
 static ALWAYS_INLINE uint64_t granuleBitsOf(const Extension* extensionOrNull) { return extensionOrNull ? extensionOrNull->granuleBits() : 0; }
 
@@ -674,7 +824,6 @@ static uint32_t offsetInExtensionWith(uint64_t granuleBits, uint32_t offset)
     return offsetOfFirstExtensionSlot + std::popcount(granuleBits & (granuleBitOf(offset) - 1)) * extensionGranuleSize + offsetInGranule(offset);
 }
 
-// An integer keeps its value from one form to another. Each of these kinds takes the other way for a marker.
 static MappedCopy::MoveKind moveKindBetweenFormsOfIntegers(SlotRepresentation from, SlotRepresentation to)
 {
     using Kind = MappedCopy::MoveKind;
@@ -747,35 +896,15 @@ MappedCopy::MoveKind moveKindFor(SlotRepresentation from, SlotRepresentation to,
             return Kind::Int32AsInt64;
         return moveKindBetweenFormsOfIntegers(from, to);
     }
-    switch (from) {
-    case SlotRepresentation::OptionalInt32:
+    if (from == SlotRepresentation::OptionalInt32)
         return Kind::OptionalInt32;
-    case SlotRepresentation::OptionalInt64:
+    if (from == SlotRepresentation::OptionalInt64)
         return Kind::OptionalInt64;
-    case SlotRepresentation::OptionalDouble:
+    if (from == SlotRepresentation::OptionalDouble)
         return Kind::OptionalDouble;
-    case SlotRepresentation::JSValue:
-    case SlotRepresentation::Cell:
-    case SlotRepresentation::Cell32:
-    case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::Int32:
-    case SlotRepresentation::Uint32:
-    case SlotRepresentation::Int64:
-    case SlotRepresentation::Double:
-    case SlotRepresentation::Float:
-    case SlotRepresentation::Boolean:
-    case SlotRepresentation::OptionalBoolean:
-    case SlotRepresentation::Uint8:
-    case SlotRepresentation::Int8:
-    case SlotRepresentation::Uint16:
-    case SlotRepresentation::Int16:
-    case SlotRepresentation::LiteralString:
-    case SlotRepresentation::LiteralString32:
-    case SlotRepresentation::DeferredClosure:
-        break;
-    }
     const SlotTraits traits = traitsOf(from);
-    RELEASE_ASSERT(!traits.absentBits);
+    if (traits.absentBits)
+        return Kind::OtherForm;
     switch (traits.width) {
     case 8:
         return traits.hasAbsent ? Kind::WordUnlessZero : Kind::Word;
@@ -834,7 +963,6 @@ static bool tryDescribeForStub(MappedCopy::Move& move)
         return isMadeIn(Run::Bytes, 0, 0);
     case Kind::ByteUnlessZero:
         return isMadeIn(Run::Bytes, 0, 1);
-    // All but the two booleans: the stub counts in 32 bits.
     case Kind::OptionalBooleanUnlessMarker:
         return isMadeIn(Run::Bytes, JSValue::ValueTrue + 1, UINT32_MAX - 1);
     case Kind::OptionalInt32AsDouble:
@@ -853,6 +981,11 @@ static bool tryDescribeForStub(MappedCopy::Move& move)
     case Kind::BoxedOptionalInt64:
     case Kind::OptionalInt64AsOptionalInt32:
     case Kind::OptionalInt64AsDouble:
+    case Kind::BoxedAsInt32:
+    case Kind::BoxedAsInt64:
+    case Kind::BoxedAsDouble:
+    case Kind::BoxedAsNarrowString:
+    case Kind::BoxedAsJSValue:
     case Kind::OtherForm:
     case Kind::Tested:
         return false;
@@ -868,7 +1001,15 @@ void describeMovesForStub(MappedCopy& copy)
         if (!tryDescribeForStub(move))
             return;
     }
-    AOT::stableSort(copy.moves.mutableSpan(), { }, &MappedCopy::Move::runOfStub);
+    Vector<MappedCopy::Move> movesByRun;
+    movesByRun.reserveInitialCapacity(copy.moves.size());
+    for (unsigned run = 0; run < MappedCopy::numberOfRunsOfStub; ++run) {
+        for (const MappedCopy::Move& move : copy.moves) {
+            if (static_cast<unsigned>(move.runOfStub) == run)
+                movesByRun.append(move);
+        }
+    }
+    copy.moves = WTF::move(movesByRun);
     for (const MappedCopy::Move& move : copy.moves) {
         MappedCopy::Run& run = copy.runsOfStub[static_cast<size_t>(move.runOfStub)];
         run.end = &move + 1;
@@ -882,10 +1023,21 @@ void describeMovesForStub(MappedCopy& copy)
     copy.structureOfSourceForStub = copy.structureOfSource;
 }
 
-static bool takesNoFrame(VM& vm, State& state, MappedCopy& copy, const Object& target, const Object& source)
+static bool tryDescribeNewExtension(VM& vm, MappedCopy& copy, const Object& target)
 {
-    if (state.objects->caches->assignmentPlans.countsCopies() || validatesRuntime(vm))
+    SlotData word = *target.compiledStructure().extensionSlot();
+    copy.offsetOfExtensionWordInTarget = word.offset;
+    copy.extensionWordOfTargetIsWide = word.representation() == SlotRepresentation::Cell;
+    Allocator allocator = vm.heap.cagedAuxiliarySpace<SubspaceAccess::OnMainThread>()->allocatorFor(extensionCellSizeFor(std::popcount(copy.granuleBitsFilled)), AllocatorForMode::EnsureAllocator);
+    if (!allocator)
         return false;
+    copy.allocatorOfNewExtension = allocator.localAllocator();
+    copy.sizeOfNewExtension = copy.allocatorOfNewExtension->cellSize();
+    return true;
+}
+
+static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const Object& source)
+{
     for (const MappedCopy::Move& move : copy.moves) {
         if (move.kind == MappedCopy::MoveKind::OtherForm || move.kind == MappedCopy::MoveKind::Tested)
             return false;
@@ -895,16 +1047,8 @@ static bool takesNoFrame(VM& vm, State& state, MappedCopy& copy, const Object& t
         copy.offsetOfExtensionWordInSource = word.offset;
         copy.extensionWordOfSourceIsWide = word.representation() == SlotRepresentation::Cell;
     }
-    if (copy.granuleBitsFilled) {
-        SlotData word = *target.compiledStructure().extensionSlot();
-        copy.offsetOfExtensionWordInTarget = word.offset;
-        copy.extensionWordOfTargetIsWide = word.representation() == SlotRepresentation::Cell;
-        Allocator allocator = vm.heap.cagedAuxiliarySpace<SubspaceAccess::OnMainThread>()->allocatorFor(extensionCellSizeFor(std::popcount(copy.granuleBitsFilled)), AllocatorForMode::EnsureAllocator);
-        if (!allocator)
-            return false;
-        copy.allocatorOfNewExtension = allocator.localAllocator();
-        copy.sizeOfNewExtension = copy.allocatorOfNewExtension->cellSize();
-    }
+    if (copy.granuleBitsFilled && !tryDescribeNewExtension(vm, copy, target))
+        return false;
     copy.structureOfTarget = target.structureID();
     copy.structureOfSource = source.structureID();
     describeMovesForStub(copy);
@@ -915,7 +1059,7 @@ static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, MappedCopy&
 {
     if (copy.mayTakeNoFrame) {
         copy.mayTakeNoFrame = false;
-        copy.takesNoFrame = takesNoFrame(vm, state, copy, target, source);
+        copy.takesNoFrame = takesNoFrame(vm, copy, target, source);
     }
     if (copy.takesNoFrame)
         placeOfCopyWithoutFrame(state, copy) = &copy;
@@ -923,6 +1067,8 @@ static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, MappedCopy&
 
 bool clearFieldsMovedInVain(const MappedCopy& copy, const MappedCopy::Move* end, JSCell* target)
 {
+    if (copy.numberOfCopiesInVain < UINT8_MAX)
+        ++copy.numberOfCopiesInVain;
     for (const MappedCopy::Move* move = copy.moves.begin(); move != end; ++move) {
         if (!move->writesExtension && !move->overwritesField)
             clearSlot(move->representationOfTarget, reinterpret_cast<uint8_t*>(target) + move->to);
@@ -941,20 +1087,13 @@ static NEVER_INLINE bool tryDescribeMappedCopy(VM& vm, State& state, MappedCopy&
     if (const MappedCopy*& place = placeOfCopyWithoutFrame(state, copy); place == &copy)
         place = nullptr;
     copy = { };
-    copy.targetWords = target.orderAndShapeWords();
-    copy.sourceWords = source.orderAndShapeWords();
+    copy.targetWords = target.orderAndShapeWordsWithMark();
+    copy.sourceWords = source.orderAndShapeWordsWithMark();
     copy.excludedRunNumberPlusOne = excludedRunNumberPlusOne;
     copy.state = MappedCopy::State::IsNotServed;
-    if (sourceLayout.keysAreNeverEnumerated)
-        return false;
     uint32_t orderWordOfSource = source.orderWord();
-    std::span<const uint16_t> entries = state.objects->keyOrders.entriesInOrder(sourceLayout, orderOf(orderWordOfSource)).first(countOf(orderWordOfSource));
-    bool listsKeys = !targetLayout.keysAreNeverEnumerated;
-    Vector<uint16_t, 32> keysAfter;
-    if (listsKeys) {
-        Object::KeyOrderStorage storage;
-        keysAfter.append(target.keyOrder(state, storage));
-    }
+    std::span<const uint16_t> entries = state.objects->keyOrders.entriesListedBy(sourceLayout, orderWordOfSource);
+    Vector<uint16_t, 32> keysAfter(target.keyOrder(state));
     BitVector isListed;
     for (uint16_t key : keysAfter) {
         if (key >= targetLayout.numberOfFields)
@@ -963,8 +1102,6 @@ static NEVER_INLINE bool tryDescribeMappedCopy(VM& vm, State& state, MappedCopy&
     }
     copy.granuleBitsOfSource = sourceLayout.hasExtension() ? granuleBitsOf(source.extension()) : 0;
     copy.granuleBitsOfTargetBefore = targetLayout.hasExtension() ? granuleBitsOf(target.extension()) : 0;
-    // Where nobody lists the keys, the order word says nothing of what the target holds.
-    bool mayHoldFieldsUnknownHere = !listsKeys && target.orderWord() != unorderedOrderWord;
     Vector<MappedCopy::Move> moves;
     moves.reserveInitialCapacity(entries.size());
     for (uint16_t index : entries) {
@@ -987,8 +1124,8 @@ static NEVER_INLINE bool tryDescribeMappedCopy(VM& vm, State& state, MappedCopy&
         copy.mayStoreCells |= traitsOf(to.slot.representation()).holdsCell;
         if (to.isOutOfLine())
             copy.granuleBitsFilled |= granuleBitOf(to.slot.offset);
-        moves.last().overwritesField = listsKeys && isListed.set(key);
-        if (listsKeys && !moves.last().overwritesField)
+        moves.last().overwritesField = isListed.set(key);
+        if (!moves.last().overwritesField)
             keysAfter.append(key);
     }
     for (MappedCopy::Move& move : moves) {
@@ -998,7 +1135,7 @@ static NEVER_INLINE bool tryDescribeMappedCopy(VM& vm, State& state, MappedCopy&
             move.to = offsetInExtensionWith(copy.granuleBitsOfTargetBefore | copy.granuleBitsFilled, move.to);
     }
     copy.orderWordAfter = target.orderWord();
-    if (listsKeys && keysAfter.size() != countOf(copy.orderWordAfter)) {
+    if (keysAfter.size() != countOf(copy.orderWordAfter)) {
         std::optional<uint32_t> numbered = state.objects->keyOrders.orderStartingWith(targetLayout, keysAfter.span());
         if (!numbered)
             return false;
@@ -1006,13 +1143,13 @@ static NEVER_INLINE bool tryDescribeMappedCopy(VM& vm, State& state, MappedCopy&
     }
     copy.moves = WTF::move(moves);
     copy.state = MappedCopy::State::IsServed;
-    copy.mayTakeNoFrame = !mayHoldFieldsUnknownHere && !copy.granuleBitsOfTargetBefore;
+    copy.mayTakeNoFrame = !copy.granuleBitsOfTargetBefore;
     return true;
 }
 
 static NEVER_INLINE bool tryReadInOtherWay(State& state, const MappedCopy::Move& move, std::span<const FieldData> fieldsOfTarget, const uint8_t* slot, uint64_t& bits)
 {
-    JSValue value = readSlot(move.representationOfSource, slot, *state.strings);
+    JSValue value = readSlot(move.representationOfSource, slot, state.instance);
     if (!value)
         return false;
     bool isTested = move.kind == MappedCopy::MoveKind::Tested ? !OptionSet<ValueKind>::fromRaw(move.acceptedKinds).containsAny(valueKindOf(value)) : move.testsUndefinedAndNull && value.isUndefinedOrNull();
@@ -1023,7 +1160,7 @@ static NEVER_INLINE bool tryReadInOtherWay(State& state, const MappedCopy::Move&
         value = accepted->value();
     }
     bits = 0;
-    return tryWriteSlot(*state.strings, move.representationOfTarget, &bits, value);
+    return tryWriteSlot(state.instance, move.representationOfTarget, &bits, value);
 }
 
 static ALWAYS_INLINE RepeatedCopy tryCopyByFieldMap(VM& vm, State& state, Object& target, const Object& source, uint32_t excludedRunNumberPlusOne)
@@ -1032,12 +1169,11 @@ static ALWAYS_INLINE RepeatedCopy tryCopyByFieldMap(VM& vm, State& state, Object
     uint32_t orderWordOfSource = source.orderWord();
     if ((orderWordOfTarget | orderWordOfSource) & ~orderAndCountMask || isOrderStoredOutOfLine(orderWordOfTarget) || isOrderStoredOutOfLine(orderWordOfSource))
         return RepeatedCopy::IsNotDone;
-    // The numbers of orders are those of one realm.
     JSGlobalObject* realm = state.instance.globalObject;
     if (target.structure()->realm() != realm || source.structure()->realm() != realm)
         return RepeatedCopy::IsNotDone;
-    uint64_t targetWords = target.orderAndShapeWords();
-    uint64_t sourceWords = source.orderAndShapeWords();
+    uint64_t targetWords = target.orderAndShapeWordsWithMark();
+    uint64_t sourceWords = source.orderAndShapeWordsWithMark();
     MappedCopy& copy = state.objects->caches->assignmentPlans.mappedCopyAt(targetWords, sourceWords, excludedRunNumberPlusOne);
     bool isFirstCopy = !copy.isFor(targetWords, sourceWords, excludedRunNumberPlusOne);
     if (isFirstCopy && !tryDescribeMappedCopy(vm, state, copy, target, source, excludedRunNumberPlusOne))
@@ -1052,7 +1188,6 @@ static ALWAYS_INLINE RepeatedCopy tryCopyByFieldMap(VM& vm, State& state, Object
     if (granuleBitsOf(extensionOfTargetBefore) != copy.granuleBitsOfTargetBefore)
         return RepeatedCopy::IsNotDone;
 
-    // What is read is held by nothing but the source until it is stored.
     DeferGC deferGC(vm);
     constexpr size_t numberOfValuesOnTheStack = 64;
     std::array<uint64_t, numberOfValuesOnTheStack> valuesOnTheStack;
@@ -1077,7 +1212,6 @@ static ALWAYS_INLINE RepeatedCopy tryCopyByFieldMap(VM& vm, State& state, Object
             return RepeatedCopy::IsNotDone;
     }
 
-    // An Extension that the copy makes is whole before the target has it.
     Extension* newExtension = copy.granuleBitsFilled && !extensionOfTargetBefore ? Extension::create(vm, copy.granuleBitsFilled) : nullptr;
     Extension* extensionOfTarget = newExtension;
     if (copy.granuleBitsFilled && !newExtension) {
@@ -1107,17 +1241,51 @@ static ALWAYS_INLINE RepeatedCopy tryRunPlanAsBefore(VM& vm, State& state, Objec
     FieldStoreRun run(vm, to, state, plan, nullptr);
     if (!run.tryRunAsBefore(source))
         return RepeatedCopy::IsNotDone;
+    if (to.structure()->mayBePrototype()) [[unlikely]]
+        didChangeOwnProperties(vm, to, VM::StructureChainIntegrityEvent::Add, nullptr);
+    return RepeatedCopy::AsThePlanDidBefore;
+}
+
+static RepeatedCopy runPlanAsBeforeAndOfferCopy(VM&, State&, Object& to, AssignmentPlan&, const AssignmentSource&, uint32_t excludedRunNumberPlusOne);
+
+static NEVER_INLINE RepeatedCopy tryRunPlanMadeBefore(VM& vm, State& state, Object& to, const AssignmentSource& source)
+{
+    if (to.orderWord() & orderWordIntegrityBits)
+        return RepeatedCopy::IsNotDone;
+    AssignmentPlanCache& plans = state.objects->caches->assignmentPlans;
+    JSObject* extra = to.extraProperties();
+    AssignmentPlan* plan = plans.planMadeFor(to.structureID(), extra ? extra->structureID() : StructureID(), source);
+    if (!plan || !plan->isUsable || plan->orderWordBeforeRun != to.orderWord())
+        return RepeatedCopy::IsNotDone;
+    DeferGC deferGC(vm);
+    FieldStoreRun run(vm, to, state, *plan, extra);
+    if (!run.tryRunAsBefore(source))
+        return RepeatedCopy::IsNotDone;
+    plans.didRunAsBefore(*plan);
     didChangeOwnProperties(vm, to, VM::StructureChainIntegrityEvent::Add, nullptr);
     return RepeatedCopy::AsThePlanDidBefore;
 }
 
+static ALWAYS_INLINE RepeatedCopy tryRunRecentPlanOrPlanMadeBefore(VM& vm, State& state, Object& to, AssignmentPlan* recentOrNull, const AssignmentSource& source, uint32_t excludedRunNumberPlusOne)
+{
+    if (recentOrNull) [[likely]] {
+        RepeatedCopy way = recentOrNull->mayCopyWithoutFrame ? runPlanAsBeforeAndOfferCopy(vm, state, to, *recentOrNull, source, excludedRunNumberPlusOne) : tryRunPlanAsBefore(vm, state, to, *recentOrNull, source, excludedRunNumberPlusOne);
+        if (way != RepeatedCopy::IsNotDone || recentOrNull->runsAsBeforeOn(to, source, excludedRunNumberPlusOne)) [[likely]]
+            return way;
+    }
+    return excludedRunNumberPlusOne ? RepeatedCopy::IsNotDone : tryRunPlanMadeBefore(vm, state, to, source);
+}
+
 static NEVER_INLINE RepeatedCopy tryRepeatAssignmentByRecentPlan(VM& vm, State& state, Object& to, const Object& from, uint32_t excludedRunNumberPlusOne)
 {
-    AssignmentPlan* plan = state.objects->caches->assignmentPlans.recentPlan(to.structureID(), from.structureID(), from.orderWord(), excludedRunNumberPlusOne);
-    if (!plan || &to == &from)
+    if (&to == &from)
         return RepeatedCopy::IsNotDone;
-    if (!plan->fillsEmptySlotsOf(to, from, excludedRunNumberPlusOne))
-        return tryRunPlanAsBefore(vm, state, to, *plan, { const_cast<Object*>(&from), &from, from.extraProperties(), from.orderWord(), { }, true, from.extension(), state.strings.get() }, excludedRunNumberPlusOne);
+    JSObject* extraPropertiesOfSource = from.extraProperties();
+    AssignmentPlan* plan = state.objects->caches->assignmentPlans.recentPlan(to.structureID(), from.structureID(), extraPropertiesOfSource ? extraPropertiesOfSource->structureID() : StructureID(), from.orderWord(), excludedRunNumberPlusOne);
+    if (!plan || !plan->fillsEmptySlotsOf(to, from, excludedRunNumberPlusOne)) {
+        AssignmentSource source { const_cast<Object*>(&from), &from, extraPropertiesOfSource, from.orderWord(), { }, true, from.extension(), &from.instance() };
+        return tryRunRecentPlanOrPlanMadeBefore(vm, state, to, plan, source, excludedRunNumberPlusOne);
+    }
     DeferGC deferGC(vm);
     if (!tryFillEmptySlotsAsBefore(vm, to, state, *plan, from))
         return RepeatedCopy::IsNotDone;
@@ -1125,7 +1293,6 @@ static NEVER_INLINE RepeatedCopy tryRepeatAssignmentByRecentPlan(VM& vm, State& 
     return RepeatedCopy::AsThePlanDidBefore;
 }
 
-// Each half is a function of its own, so that the copy by a map saves no registers for the plan's.
 static NEVER_INLINE RepeatedCopy tryRepeatAssignmentBetweenLayouts(VM& vm, State& state, Object& to, const Object& from, uint32_t excludedRunNumberPlusOne)
 {
     if (&to != &from) {
@@ -1135,6 +1302,370 @@ static NEVER_INLINE RepeatedCopy tryRepeatAssignmentBetweenLayouts(VM& vm, State
     return tryRepeatAssignmentByRecentPlan(vm, state, to, from, excludedRunNumberPlusOne);
 }
 
+std::optional<MappedCopy::MoveKind> moveKindOutOfOrdinaryObject(const RuntimeLayoutTable& layouts, const AssignmentPlan::FieldStore& store)
+{
+    using Kind = MappedCopy::MoveKind;
+    const FieldData& to = *store.to;
+    if (store.from || !store.isDirect || to.holdsRawValueFromBirth || to.flags & fieldAttributeFlags)
+        return std::nullopt;
+    switch (to.slot.representation()) {
+    case SlotRepresentation::Int32:
+    case SlotRepresentation::OptionalInt32:
+        return store.writesInt32AsItIs ? std::optional(Kind::BoxedAsInt32) : std::nullopt;
+    case SlotRepresentation::Int64:
+    case SlotRepresentation::OptionalInt64:
+        return store.writesInt32AsItIs ? std::optional(Kind::BoxedAsInt64) : std::nullopt;
+    case SlotRepresentation::Double:
+    case SlotRepresentation::OptionalDouble:
+        return Kind::BoxedAsDouble;
+    case SlotRepresentation::Cell32:
+    case SlotRepresentation::OptionalCell32:
+        return store.acceptedKinds.contains(ValueKind::String) ? std::optional(Kind::BoxedAsNarrowString) : std::nullopt;
+    case SlotRepresentation::JSValue:
+        return acceptsEveryValue(layouts.typeOf(to)) && !store.leavesUndefinedAndNullToOtherWay ? Kind::JSValueUnlessMarker : Kind::BoxedAsJSValue;
+    default:
+        return std::nullopt;
+    }
+}
+
+static bool tryDescribeCopyOutOfOrdinaryObject(VM& vm, State& state, const AssignmentPlan& plan, MappedCopy& copy, const Object& target, uint32_t excludedRunNumberPlusOne)
+{
+    if (plan.orderWordBeforeRun != unorderedOrderWord || !plan.extraPropertyStores.isEmpty() || plan.orderWordAfterRun & ~orderAndCountMask || isOrderStoredOutOfLine(plan.orderWordAfterRun))
+        return false;
+    copy.moves.reserveInitialCapacity(plan.fieldStores.size());
+    for (const AssignmentPlan::FieldStore& store : plan.fieldStores) {
+        std::optional<MappedCopy::MoveKind> kind = moveKindOutOfOrdinaryObject(state.objects->layouts, store);
+        if (!kind || !isInlineOffset(store.sourceOffset))
+            return false;
+        const FieldData& to = *store.to;
+        SlotRepresentation representation = to.slot.representation();
+        uint32_t offsetInTarget = to.isOutOfLine() ? offsetInExtensionWith(plan.granuleBitsFilled, to.slot.offset) : to.slot.offset;
+        MappedCopy::Move move { static_cast<uint32_t>(JSObject::offsetOfInlineStorage() + store.sourceOffset * sizeof(EncodedJSValue)), offsetInTarget, *kind, static_cast<uint8_t>(widthOf(representation)),
+            false, to.isOutOfLine(), SlotRepresentation::JSValue, representation, store.acceptedKinds.toRaw(), target.layout().indexOf(to) };
+        move.leastInt32 = store.leastInt32;
+        move.greatestInt32 = store.greatestInt32;
+        copy.moves.append(move);
+        copy.mayStoreCells |= traitsOf(representation).holdsCell;
+    }
+    copy.granuleBitsFilled = plan.granuleBitsFilled;
+    if (copy.granuleBitsFilled && !tryDescribeNewExtension(vm, copy, target))
+        return false;
+    copy.targetWords = static_cast<uint64_t>(target.shapeWordWithMark()) << 32 | unorderedOrderWord;
+    copy.sourceWords = 0;
+    copy.readsOrdinaryObject = true;
+    copy.granuleBitsOfSource = UINT64_MAX;
+    copy.excludedRunNumberPlusOne = excludedRunNumberPlusOne;
+    copy.orderWordAfter = plan.orderWordAfterRun;
+    copy.structureOfTarget = plan.target;
+    copy.structureOfSource = plan.source;
+    copy.takesNoFrame = true;
+    copy.placeOfOwnedCopy = &placeOfCopyWithoutFrame(state, copy);
+    return true;
+}
+
+static bool tryDescribeCopyFollowingPlan(VM& vm, State& state, const AssignmentPlan& plan, MappedCopy& copy, const Object& target, const AssignmentSource& source, uint32_t excludedRunNumberPlusOne)
+{
+    using Place = MappedCopy::Place;
+    using MovesFrom = AssignmentPlan::FieldStore::MovesFrom;
+    copy.followedPlan = makeUnique<MappedCopy::FollowedPlan>();
+    MappedCopy::FollowedPlan& followed = *copy.followedPlan;
+    if (source.compiledObject && &source.compiledObject->state() != &state)
+        return false;
+    std::optional<uint32_t> orderWordOfTarget = plan.orderWordBeforeRun ? plan.orderWordBeforeRun : plan.orderWordBeforeFillingAll;
+    uint32_t orderWordAfter = plan.orderWordBeforeRun ? plan.orderWordAfterRun : plan.orderWordAfterFillingAll;
+    uint32_t flagsAfter = orderWordAfter & ~orderAndCountMask;
+    bool makesSecondObject = !plan.extraPropertyStores.isEmpty();
+    if (!orderWordOfTarget || *orderWordOfTarget & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWordOfTarget))
+        return false;
+    if (plan.granuleBitsFilled || plan.readsOutOfLineFields || isOrderStoredOutOfLine(orderWordAfter) || flagsAfter != (makesSecondObject ? orderWordHasExtraProperties : 0))
+        return false;
+    uint32_t orderWordBefore = *orderWordOfTarget;
+    BitVector isInTargetBefore;
+    if (orderWordBefore != unorderedOrderWord) {
+        for (uint16_t key : state.objects->keyOrders.entriesListedBy(target.layout(), orderWordBefore)) {
+            if (key >= target.layout().numberOfFields)
+                return false;
+            isInTargetBefore.set(key);
+        }
+    }
+    static_assert(static_cast<unsigned>(MovesFrom::Cell) == static_cast<unsigned>(Place::Cell) + 1 && static_cast<unsigned>(MovesFrom::InlineProperties) == static_cast<unsigned>(Place::InlineProperties) + 1
+        && static_cast<unsigned>(MovesFrom::OutsideProperties) == static_cast<unsigned>(Place::OutsideProperties) + 1);
+    for (AssignmentPlan::FieldStore store : plan.fieldStores) {
+        if (store.copiesBitsUntested)
+            state.objects->caches->assignmentPlans.describeMove(vm, store, target.layout(), true);
+        if (store.movesFrom == MovesFrom::Nowhere || store.to->isOutOfLine())
+            return false;
+        MappedCopy::Move move = store.move;
+        move.from = static_cast<uint32_t>(store.bytesInSource);
+        move.to = store.to->slot.offset;
+        move.placeInSource = static_cast<Place>(static_cast<unsigned>(store.movesFrom) - 1);
+        move.overwritesField = isInTargetBefore.get(target.layout().indexOf(*store.to));
+        copy.moves.append(move);
+    }
+    auto bytesOf = [](PropertyOffset offset) {
+        return static_cast<int32_t>((isInlineOffset(offset) ? offset : offsetInOutOfLineStorage(offset)) * sizeof(EncodedJSValue));
+    };
+    auto placeOf = [](PropertyOffset offset) {
+        return isInlineOffset(offset) ? Place::InlineProperties : Place::OutsideProperties;
+    };
+    for (const AssignmentPlan::ExtraPropertyStore& store : plan.extraPropertyStores) {
+        if (!store.from) {
+            followed.wordMoves.append({ bytesOf(store.sourceOffset), bytesOf(store.offset), placeOf(store.sourceOffset), placeOf(store.offset) });
+            continue;
+        }
+        if (store.from->isOutOfLine())
+            return false;
+        SlotRepresentation representation = store.from->slot.representation();
+        MappedCopy::Move move { store.from->slot.offset, static_cast<uint32_t>(bytesOf(store.offset)), moveKindFor(representation, SlotRepresentation::JSValue, SlotFit::Always), sizeof(EncodedJSValue), false, true, representation, SlotRepresentation::JSValue, 0, 0 };
+        if (move.kind == MappedCopy::MoveKind::OtherForm || move.kind == MappedCopy::MoveKind::Tested)
+            return false;
+        move.placeInTarget = placeOf(store.offset);
+        copy.moves.append(move);
+    }
+    copy.moves.shrinkToFit();
+    followed.wordMoves.shrinkToFit();
+    if (source.compiledObject && source.propertyStorage) {
+        std::optional<SlotData> word = source.compiledObject->compiledStructure().extraPropertiesSlot();
+        if (!word)
+            return false;
+        followed.readsSecondObjectOfSource = true;
+        followed.offsetOfSecondObjectWordInSource = word->offset;
+        followed.secondObjectWordOfSourceIsWide = word->representation() == SlotRepresentation::Cell;
+        followed.structureOfSecondObjectOfSource = plan.sourcePropertyStorage;
+    }
+    if (makesSecondObject) {
+        std::optional<SlotData> word = target.compiledStructure().extraPropertiesSlot();
+        Structure* after = plan.extraPropertiesAfter;
+        if (!word || !plan.targetAfter || after->inlineCapacity() != extraPropertiesInlineCapacity || after->isDictionary() || plan.extraPropertyStores.size() != static_cast<size_t>(after->inlineSize() + after->outOfLineSize()))
+            return false;
+        if (cellHeaderFor(plan.targetAfter) >> 32 != cellHeaderFor(plan.target.decode()) >> 32)
+            return false;
+        followed.offsetOfSecondObjectWordInTarget = word->offset;
+        followed.secondObjectWordOfTargetIsWide = word->representation() == SlotRepresentation::Cell;
+        followed.structureOfTargetAfter = plan.targetAfter->id();
+        followed.headerOfNewSecondObject = cellHeaderFor(after);
+        Allocator allocator = subspaceFor<JSFinalObject>(vm)->allocatorFor(JSFinalObject::allocationSize(extraPropertiesInlineCapacity), AllocatorForMode::EnsureAllocator);
+        if (!allocator)
+            return false;
+        followed.allocatorOfNewSecondObject = allocator.localAllocator();
+        followed.sizeOfNewSecondObject = followed.allocatorOfNewSecondObject->cellSize();
+        if (size_t capacity = after->outOfLineCapacity()) {
+            followed.bytesOfNewStorage = static_cast<uint32_t>(capacity * sizeof(EncodedJSValue));
+            followed.bytesOfNewStorageLeftEmpty = static_cast<uint32_t>((capacity - after->outOfLineSize()) * sizeof(EncodedJSValue));
+            Allocator allocatorOfStorage = vm.auxiliarySpace().allocatorFor(followed.bytesOfNewStorage, AllocatorForMode::EnsureAllocator);
+            if (!allocatorOfStorage)
+                return false;
+            followed.allocatorOfNewStorage = allocatorOfStorage.localAllocator();
+            followed.sizeOfNewStorage = followed.allocatorOfNewStorage->cellSize();
+        }
+    }
+    copy.readsOrdinaryObject = !source.compiledObject;
+    copy.excludedRunNumberPlusOne = excludedRunNumberPlusOne;
+    copy.orderWordAfter = orderWordAfter;
+    copy.structureOfTarget = plan.target;
+    copy.structureOfSource = plan.source;
+    followed.targetWords = static_cast<uint64_t>(target.shapeWordWithMark()) << 32 | orderWordBefore;
+    if (source.compiledObject) {
+        copy.sourceWords = source.compiledObject->orderAndShapeWordsWithMark();
+        copy.targetWords = followed.targetWords;
+        copy.placeOfOwnedCopy = &placeOfCopyWithoutFrame(state, copy);
+        copy.takesNoFrame = true;
+    }
+    copy.targetWords = UINT64_MAX;
+    return true;
+}
+
+static ALWAYS_INLINE bool tryCopyFollowingPlan(Instance& instance, const MappedCopy& copy, JSCell* target, const JSCell* source)
+{
+    using Place = MappedCopy::Place;
+    constexpr unsigned placeMask = MappedCopy::numberOfPlaces - 1;
+    static_assert(hasOneBitSet(MappedCopy::numberOfPlaces));
+    constexpr unsigned inlineProperties = static_cast<unsigned>(Place::InlineProperties);
+    constexpr unsigned outsideProperties = static_cast<unsigned>(Place::OutsideProperties);
+    if (static_cast<uint8_t>(target->cellState()) <= instance.barrierThreshold || target->structure()->mayBePrototype())
+        return false;
+    uint8_t* cellOfTarget = reinterpret_cast<uint8_t*>(target);
+    const uint8_t* cellOfSource = reinterpret_cast<const uint8_t*>(source);
+    const uint8_t* placesOfSource[MappedCopy::numberOfPlaces] { cellOfSource, nullptr, nullptr, nullptr };
+    const JSObject* properties = copy.readsOrdinaryObject ? static_cast<const JSObject*>(source) : nullptr;
+    const MappedCopy::FollowedPlan* plan = copy.followedPlan.get();
+    if (plan && plan->readsSecondObjectOfSource) {
+        const MappedCopy::FollowedPlan& followed = *plan;
+        const uint8_t* word = cellOfSource + followed.offsetOfSecondObjectWordInSource;
+        properties = followed.secondObjectWordOfSourceIsWide ? *reinterpret_cast<const JSObject* const*>(word) : static_cast<const JSObject*>(MarkedBlockCage::decode(instance.cellCageBase, *reinterpret_cast<const uint32_t*>(word)));
+        if (properties->structureID() != followed.structureOfSecondObjectOfSource)
+            return false;
+    }
+    if (properties) {
+        placesOfSource[inlineProperties] = reinterpret_cast<const uint8_t*>(properties->inlineStorageUnsafe());
+        placesOfSource[outsideProperties] = reinterpret_cast<const uint8_t*>(properties->butterfly()) - sizeof(IndexingHeader);
+    }
+    uint8_t* placesOfTarget[MappedCopy::numberOfPlaces] { cellOfTarget, nullptr, nullptr, nullptr };
+    uint8_t* secondObject = nullptr;
+    uint8_t* storage = nullptr;
+    if (plan && plan->structureOfTargetAfter) {
+        const MappedCopy::FollowedPlan& followed = *plan;
+        auto allocate = [](LocalAllocator* allocator, uint32_t size) ALWAYS_INLINE_LAMBDA {
+            FreeList& freeList = *reinterpret_cast<FreeList*>(reinterpret_cast<uint8_t*>(allocator) + LocalAllocator::offsetOfFreeList());
+            return reinterpret_cast<uint8_t*>(freeList.allocateWithCellSize([]() -> HeapCell* {
+                return nullptr;
+            }, size));
+        };
+        if (followed.allocatorOfNewStorage) {
+            storage = allocate(followed.allocatorOfNewStorage, followed.sizeOfNewStorage);
+            if (!storage)
+                return false;
+        }
+        secondObject = allocate(followed.allocatorOfNewSecondObject, followed.sizeOfNewSecondObject);
+        if (!secondObject)
+            return false;
+        for (uint32_t offset = 0; offset < followed.bytesOfNewStorageLeftEmpty; offset += sizeof(EncodedJSValue)) {
+            *reinterpret_cast<uint64_t*>(storage + offset) = 0;
+            WTF::compilerFence();
+        }
+        static_assert(extraPropertiesInlineCapacity == 2 && JSObject::offsetOfInlineStorage() == 2 * sizeof(uint64_t) && JSObject::butterflyOffset() == sizeof(uint64_t));
+        uint64_t* words = reinterpret_cast<uint64_t*>(secondObject);
+        words[0] = followed.headerOfNewSecondObject;
+        words[1] = storage ? std::bit_cast<uint64_t>(storage + followed.bytesOfNewStorage + sizeof(IndexingHeader)) : 0;
+        words[2] = 0;
+        words[3] = 0;
+        placesOfTarget[inlineProperties] = secondObject + JSObject::offsetOfInlineStorage();
+        placesOfTarget[outsideProperties] = storage + followed.bytesOfNewStorage;
+    }
+    // The collector may find the new cell on the stack.
+    auto fail = [&](const MappedCopy::Move* end) ALWAYS_INLINE_LAMBDA {
+        if (storage)
+            zeroSpan(std::span { storage, plan->bytesOfNewStorage });
+        return clearFieldsMovedInVain(copy, end, target);
+    };
+    uintptr_t cellCageBase = instance.cellCageBase;
+    for (const MappedCopy::Move& move : copy.moves) {
+        uint8_t* slotOfTarget = placesOfTarget[static_cast<unsigned>(move.placeInTarget) & placeMask] + static_cast<int32_t>(move.to);
+        const uint8_t* slotOfSource = placesOfSource[static_cast<unsigned>(move.placeInSource) & placeMask] + static_cast<int32_t>(move.from);
+        bool didMove = (move.placeInSource == Place::Cell || *reinterpret_cast<const uint64_t*>(slotOfSource)) && tryMove(cellCageBase, move, slotOfSource, [&]<typename T>(T bits) ALWAYS_INLINE_LAMBDA {
+            *reinterpret_cast<T*>(slotOfTarget) = bits;
+        }, [] {
+            return false;
+        });
+        if (!didMove) [[unlikely]]
+            return fail(&move);
+    }
+    if (!secondObject) {
+        *reinterpret_cast<uint32_t*>(cellOfTarget + offsetOfOrderWord) = copy.orderWordAfter;
+        return true;
+    }
+    const MappedCopy::FollowedPlan& followed = *plan;
+    for (const MappedCopy::WordMove& move : followed.wordMoves) {
+        uint64_t word = *reinterpret_cast<const uint64_t*>(placesOfSource[static_cast<unsigned>(move.placeInSource) & placeMask] + move.from);
+        if (!word) [[unlikely]]
+            return fail(copy.moves.end());
+        *reinterpret_cast<uint64_t*>(placesOfTarget[static_cast<unsigned>(move.placeInTarget) & placeMask] + move.to) = word;
+    }
+    uint8_t* word = cellOfTarget + followed.offsetOfSecondObjectWordInTarget;
+    if (followed.secondObjectWordOfTargetIsWide) [[unlikely]]
+        *reinterpret_cast<uint8_t**>(word) = secondObject;
+    else {
+        RELEASE_ASSERT(std::bit_cast<uintptr_t>(secondObject) - cellCageBase < MarkedBlockCage::maxSize);
+        *reinterpret_cast<uint32_t*>(word) = static_cast<uint32_t>(std::bit_cast<uintptr_t>(secondObject) >> MarkedBlockCage::shift);
+    }
+    *reinterpret_cast<uint32_t*>(cellOfTarget + offsetOfOrderWord) = copy.orderWordAfter;
+    *reinterpret_cast<StructureID*>(cellOfTarget + JSCell::structureIDOffset()) = followed.structureOfTargetAfter;
+    return true;
+}
+
+enum class CopiedBy : bool { Definitions, Assignments };
+
+template<CopiedBy copiedBy>
+static ALWAYS_INLINE bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue encodedSource, uint32_t excludedRunNumberPlusOne)
+{
+    JSValue sourceValue = JSValue::decode(encodedSource);
+    if (!sourceValue.isCell())
+        return false;
+    const JSCell* source = sourceValue.asCell();
+    uint64_t targetWords = *reinterpret_cast<const uint64_t*>(reinterpret_cast<const uint8_t*>(target) + offsetOfOrderWord);
+    uint64_t sourceWords = *reinterpret_cast<const uint64_t*>(reinterpret_cast<const uint8_t*>(source) + offsetOfOrderWord);
+    const MappedCopy* copy = instance.copiesWithoutFrame()[AllocationWords::placeOfCopyWithoutFrame(targetWords, sourceWords, excludedRunNumberPlusOne)];
+    if (!copy || !copy->followedPlan || copy->followedPlan->targetWords != targetWords || copy->sourceWords != sourceWords || copy->excludedRunNumberPlusOne != excludedRunNumberPlusOne)
+        return false;
+    if (copy->structureOfTarget != target->structureID() || copy->structureOfSource != source->structureID())
+        return false;
+    if (copiedBy == CopiedBy::Assignments && !copy->servesAssignments)
+        return false;
+    return tryCopyFollowingPlan(instance, *copy, target, source);
+}
+
+bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue source, uint32_t excludedRunNumberPlusOne)
+{
+    return tryCopyFollowingPlanWithoutFrame<CopiedBy::Definitions>(instance, target, source, excludedRunNumberPlusOne);
+}
+
+bool tryAssignFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue source)
+{
+    return tryCopyFollowingPlanWithoutFrame<CopiedBy::Assignments>(instance, target, source, 0);
+}
+
+static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentPlan& plan, const Object& target, const AssignmentSource& source, uint32_t excludedRunNumberPlusOne)
+{
+    static constexpr uint8_t maxNumberOfCopiesInVain = 8;
+    if (!plan.copyWithoutFrame) {
+        auto copy = makeUnique<MappedCopy>();
+        plan.mayCopyWithoutFrame = !source.compiledObject && !source.object->butterfly() && tryDescribeCopyOutOfOrdinaryObject(vm, state, plan, *copy, target, excludedRunNumberPlusOne);
+        if (!plan.mayCopyWithoutFrame) {
+            *copy = { };
+            plan.mayCopyWithoutFrame = tryDescribeCopyFollowingPlan(vm, state, plan, *copy, target, source, excludedRunNumberPlusOne);
+        }
+        if (!plan.mayCopyWithoutFrame)
+            return;
+        copy->state = MappedCopy::State::IsServed;
+        copy->servesAssignments = !plan.servesDefinitionsOnly && !plan.storesNameAfterSymbol;
+        plan.copyWithoutFrame = WTF::move(copy);
+    }
+    MappedCopy& copy = *plan.copyWithoutFrame;
+    if (!copy.placeOfOwnedCopy) {
+        if (copy.numberOfCopiesInVain > maxNumberOfCopiesInVain) {
+            plan.mayCopyWithoutFrame = false;
+            plan.copyWithoutFrame = nullptr;
+        }
+        return;
+    }
+    const MappedCopy*& place = *copy.placeOfOwnedCopy;
+    if (!place) {
+        copy.numberOfCopiesInVain = 0;
+        copy.numberOfTurnsLost = 0;
+    } else if (place != &copy)
+        ++copy.numberOfTurnsLost;
+    if (copy.numberOfCopiesInVain > maxNumberOfCopiesInVain || copy.numberOfTurnsLost > maxNumberOfCopiesInVain) {
+        if (copy.numberOfCopiesInVain <= maxNumberOfCopiesInVain && !copy.granuleBitsFilled) {
+            copy.placeOfOwnedCopy = nullptr;
+            return;
+        }
+        plan.mayCopyWithoutFrame = false;
+        plan.copyWithoutFrame = nullptr;
+        return;
+    }
+    place = &copy;
+}
+
+static NEVER_INLINE RepeatedCopy runPlanAsBeforeAndOfferCopy(VM& vm, State& state, Object& to, AssignmentPlan& plan, const AssignmentSource& source, uint32_t excludedRunNumberPlusOne)
+{
+    auto isForTarget = [&](const MappedCopy& copy) {
+        return (copy.followedPlan ? copy.followedPlan->targetWords : copy.targetWords) == to.orderAndShapeWordsWithMark();
+    };
+    if (const MappedCopy* copy = plan.copyWithoutFrame.get(); copy && !copy->granuleBitsFilled && isForTarget(*copy) && plan.runsAsBeforeOn(to, source, excludedRunNumberPlusOne) && tryCopyFollowingPlan(state.instance, *copy, &to, source.object)) {
+        if (copy->placeOfOwnedCopy && *copy->placeOfOwnedCopy != copy) [[unlikely]]
+            offerCopyWithoutFrame(vm, state, plan, to, source, excludedRunNumberPlusOne);
+        return RepeatedCopy::AsThePlanDidBefore;
+    }
+    static constexpr uint8_t maxNumberOfTimesAskedInVain = 4;
+    RepeatedCopy way = tryRunPlanAsBefore(vm, state, to, plan, source, excludedRunNumberPlusOne);
+    if (way != RepeatedCopy::IsNotDone) {
+        plan.numberOfTimesAskedInVain = 0;
+        offerCopyWithoutFrame(vm, state, plan, to, source, excludedRunNumberPlusOne);
+    } else if (!plan.copyWithoutFrame && ++plan.numberOfTimesAskedInVain > maxNumberOfTimesAskedInVain)
+        plan.mayCopyWithoutFrame = false;
+    return way;
+}
+
 static NEVER_INLINE RepeatedCopy tryRepeatAssignmentFromOrdinaryObject(VM& vm, State& state, Object& to, JSValue source, uint32_t excludedRunNumberPlusOne)
 {
     if (!source.isCell() || source.asCell()->type() != FinalObjectType)
@@ -1142,27 +1673,26 @@ static NEVER_INLINE RepeatedCopy tryRepeatAssignmentFromOrdinaryObject(VM& vm, S
     JSObject* from = asObject(source.asCell());
     if (from->canHaveExistingOwnIndexedProperties())
         return RepeatedCopy::IsNotDone;
-    AssignmentPlan* plan = state.objects->caches->assignmentPlans.recentPlan(to.structureID(), from->structureID(), 0, excludedRunNumberPlusOne);
-    if (!plan)
-        return RepeatedCopy::IsNotDone;
-    return tryRunPlanAsBefore(vm, state, to, *plan, { from, nullptr, from, 0, { }, true }, excludedRunNumberPlusOne);
+    AssignmentPlan* plan = state.objects->caches->assignmentPlans.recentPlan(to.structureID(), from->structureID(), from->structureID(), 0, excludedRunNumberPlusOne);
+    return tryRunRecentPlanOrPlanMadeBefore(vm, state, to, plan, { from, nullptr, from, 0, { }, true }, excludedRunNumberPlusOne);
 }
 
 RepeatedCopy tryRepeatAssignment(VM& vm, State& state, JSObject* target, JSValue source, uint32_t excludedRunNumberPlusOne)
 {
     ASSERT(isCompiledObject(target));
     Object* to = uncheckedDowncast<Object>(target);
+    if (&to->state() != &state) [[unlikely]]
+        return RepeatedCopy::IsNotDone;
     Object* from = compiledObjectOrNull(source);
     if (!from)
         return tryRepeatAssignmentFromOrdinaryObject(vm, state, *to, source, excludedRunNumberPlusOne);
-    // An object of the target's own layout is copied word by word. Either answer is handed on as it comes, so nothing is saved here for afterwards.
     static_assert(!static_cast<uint8_t>(RepeatedCopy::IsNotDone) && static_cast<uint8_t>(RepeatedCopy::ByWordsOrMoves) == 1);
     if (!excludedRunNumberPlusOne && to->shapeWord() == from->shapeWord())
         return static_cast<RepeatedCopy>(to->tryCopyFieldsOf(vm, *from));
     return tryRepeatAssignmentBetweenLayouts(vm, state, *to, *from, excludedRunNumberPlusOne);
 }
 
-AOT_THRESHOLD(size_t, minNumberOfNamesPutTogether, 3);
+static constexpr size_t minNumberOfNamesPutTogether = 3;
 
 static bool isPutAmongExtraProperties(VM& vm, State& state, Object& target, UniquedStringImpl* name)
 {
@@ -1231,12 +1761,12 @@ static bool tryAssignOrDefinePropertiesOf(VM& vm, Object& target, JSObject* sour
     JSObject* extra = target.extraProperties();
     State& state = target.state();
     AssignmentPlanCache& plans = state.objects->caches->assignmentPlans;
-    AssignmentPlan* plan = plans.planFor(vm, &target, extra, *assignmentSource);
-    if (!defines && plan->isUsable && plan->storesNameBehindSymbol) {
-        // Stores that go one by one through the objects above take the names first, then the symbols.
+    AssignmentPlan* plan = extra || !excludedNames.empty() ? nullptr : plans.recentPlan(target.structureID(), source->structureID(), assignmentSource->propertyStorageStructureID(), assignmentSource->orderWord, 0);
+    if (!plan || !plan->isFor(target.structureID(), StructureID(), *assignmentSource))
+        plan = plans.planFor(vm, &target, extra, *assignmentSource);
+    if (!defines && plan->isUsable && plan->storesNameAfterSymbol) {
         if (!PropertyWalk::wouldPerformFastPut(vm, &target))
             return false;
-        // The question may have changed an object above, and with it the plan.
         plan = plans.planFor(vm, &target, extra, *assignmentSource);
     }
     if (!plan->isUsable)
@@ -1245,25 +1775,113 @@ static bool tryAssignOrDefinePropertiesOf(VM& vm, Object& target, JSObject* sour
     return true;
 }
 
-bool Object::tryAssignPropertiesOf(VM& vm, JSObject* source, std::span<UniquedStringImpl* const> excludedNames)
+bool tryAssignOrdinaryObjectAsBefore(VM& vm, State& state, Object& target, JSObject* source)
 {
-    return tryAssignOrDefinePropertiesOf(vm, *this, source, excludedNames, false);
-}
-
-bool tryDefinePropertiesOnOrdinaryObject(VM& vm, State& state, JSObject* target, JSObject* source, std::span<UniquedStringImpl* const> excludedNames)
-{
-    ASSERT(target->type() == FinalObjectType && !target->structure()->isCompiledStructure());
-    if (source == target || hasIndexedProperties(target->indexingType()))
+    if (source->type() != FinalObjectType || source->canHaveExistingOwnIndexedProperties())
         return false;
-    std::optional<AssignmentSource> assignmentSource = assignmentSourceFor(source, excludedNames, true);
-    if (!assignmentSource || (assignmentSource->compiledObject && &assignmentSource->compiledObject->state() != &state))
+    AssignmentPlan* plan = state.objects->caches->assignmentPlans.recentPlan(target.structureID(), source->structureID(), source->structureID(), 0, 0);
+    if (!plan)
+        return false;
+    StructureID ofSource = source->structureID();
+    bool isThePlan = plan->target == target.structureID() && plan->source == ofSource && !plan->sourceOrderWord && plan->sourcePropertyStorage == ofSource && !plan->extraPropertiesBefore
+        && plan->isUsable && !plan->servesDefinitionsOnly && !plan->storesNameAfterSymbol && !plan->excludedList && plan->excludedNames.isEmpty() && plan->orderWordBeforeRun == target.orderWord();
+    if (!isThePlan)
         return false;
     DeferGC deferGC(vm);
-    AssignmentPlan* plan = state.objects->caches->assignmentPlans.planFor(vm, target, nullptr, *assignmentSource);
-    if (!plan->isUsable)
+    if (plan->hasDescribedMoves && plan->mayCopyWithoutFrame && runPlanAsBeforeAndOfferCopy(vm, state, target, *plan, { source, nullptr, source, 0, { }, false }, 0) != RepeatedCopy::IsNotDone)
+        return true;
+    if (plan->fieldStores.isEmpty() && !plan->extraPropertyStores.isEmpty()) {
+        if (!storeNewExtraPropertiesFromOrdinaryObject(vm, target, *plan, source))
+            return false;
+        target.at<uint32_t>(offsetOfOrderWord) = plan->orderWordAfterRun;
+    } else {
+        AssignmentSource assignmentSource { source, nullptr, source, 0, { }, false };
+        FieldStoreRun run(vm, target, state, *plan, nullptr);
+        if (!run.tryRunAsBefore(assignmentSource))
+            return false;
+    }
+    if (target.structure()->mayBePrototype()) [[unlikely]]
+        didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
+    return true;
+}
+
+template<bool defines>
+static ALWAYS_INLINE bool tryCopyFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
+{
+    uint32_t orderWord = source.orderWord();
+    if (target.orderWord() & orderWordIntegrityBits || &source == &target || isOrderStoredOutOfLine(orderWord) || &source.state() != &target.state())
         return false;
-    // Nothing of the target changes before every value is there. No collection runs, so the values need no roots.
-    Vector<EncodedJSValue, 16> values;
+    AssignmentSource assignmentSource { &source, &source, nullptr, orderWord, { }, defines, source.extension(), &source.instance() };
+    DeferGC deferGC(vm);
+    State& state = target.state();
+    JSObject* extra = target.extraProperties();
+    AssignmentPlan* plan = state.objects->caches->assignmentPlans.planFor(vm, &target, extra, assignmentSource);
+    if (!plan->isUsable || (!defines && plan->storesNameAfterSymbol))
+        return false;
+    plan->leavesElementsOut = true;
+    assignByPlan(vm, target, state, *plan, extra, assignmentSource);
+    return true;
+}
+
+bool tryDefineFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
+{
+    return tryCopyFieldsLeavingElementsOut<true>(vm, target, source);
+}
+
+bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
+{
+    return tryCopyFieldsLeavingElementsOut<false>(vm, target, source);
+}
+
+bool tryAssignPropertiesOf(VM& vm, Object& target, JSObject* source)
+{
+    return tryAssignOrDefinePropertiesOf(vm, target, source, { }, false);
+}
+
+bool tryDefinePropertiesOf(VM& vm, Object& target, JSObject* source, std::span<UniquedStringImpl* const> excludedNames)
+{
+    return tryAssignOrDefinePropertiesOf(vm, target, source, excludedNames, true);
+}
+
+static bool hasPlainPropertyStorage(Structure* target)
+{
+    return !target->isCompiledStructure()
+        && !target->mayHaveImmutableProperties()
+        && !target->mayBePrototype()
+        && !target->isWatchingReplacement()
+        && !target->isDictionary()
+        && target->isStructureExtensible()
+        && !target->hasPolyProto();
+}
+
+bool takesPlainPropertiesDirectly(Structure* target)
+{
+    return target->typeInfo().type() == FinalObjectType && hasPlainPropertyStorage(target);
+}
+
+static bool takesPlainPropertiesDirectly(const Closure& closure)
+{
+    FunctionKindData kind = closure.kind();
+    Structure* structure = closure.structure();
+    return !kind.isConstructor && !kind.isInRuntimeModule && !kind.closuresGetOnlyListedNames
+        && hasPlainPropertyStorage(structure) && !structure->hasFrozenElementsInPlace() && !structure->hasNonReifiedStaticProperties();
+}
+
+static bool tryCopyByPlan(VM& vm, State& state, JSObject* target, JSObject* source, std::span<UniquedStringImpl* const> excludedNames, bool defines)
+{
+    ASSERT(!isCompiledObject(target));
+    if (source == target || hasIndexedProperties(target->indexingType()))
+        return false;
+    std::optional<AssignmentSource> assignmentSource = assignmentSourceFor(source, excludedNames, defines);
+    if (!assignmentSource)
+        return false;
+    if (assignmentSource->compiledObject && &assignmentSource->compiledObject->state() != &state)
+        return false;
+    DeferGC deferGC(vm);
+    AssignmentPlan* plan = state.objects->caches->assignmentPlans.planFromSecondCopyOn(vm, target, nullptr, *assignmentSource);
+    if (!plan || !plan->isUsable || (!defines && plan->storesNameAfterSymbol))
+        return false;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     for (auto& store : plan->extraPropertyStores) {
         JSValue value = assignmentSource->read(store);
         if (!value)
@@ -1282,19 +1900,30 @@ bool tryDefinePropertiesOnOrdinaryObject(VM& vm, State& state, JSObject* target,
     return true;
 }
 
+bool tryDefinePropertiesOnOrdinaryObject(VM& vm, State& state, JSObject* target, JSObject* source, std::span<UniquedStringImpl* const> excludedNames)
+{
+    ASSERT(target->type() == FinalObjectType);
+    return tryCopyByPlan(vm, state, target, source, excludedNames, true);
+}
+
+bool tryAssignToOrdinaryObject(VM& vm, State& state, JSObject* target, JSObject* source)
+{
+    bool takesProperties = target->type() == CompiledClosureType ? takesPlainPropertiesDirectly(*uncheckedDowncast<Closure>(target)) : takesPlainPropertiesDirectly(target->structure());
+    return takesProperties && tryCopyByPlan(vm, state, target, source, { }, false);
+}
+
 JSFinalObject* tryCopyTwoObjects(VM& vm, State& state, JSGlobalObject* realm, JSValue first, JSValue second)
 {
     if (compiledObjectOrNull(first))
         return nullptr;
-    std::array<std::optional<AssignmentSource>, 2> sources;
     std::array<JSValue, 2> values { first, second };
+    auto sourceOf = [](JSValue value) {
+        return value.isObject() ? assignmentSourceFor(asObject(value), { }, true) : std::nullopt;
+    };
+    std::array<std::optional<AssignmentSource>, 2> sources { sourceOf(first), sourceOf(second) };
     for (size_t index = 0; index < values.size(); ++index) {
-        JSValue value = values[index];
-        if (!value.isCell())
+        if (!values[index].isCell())
             continue;
-        if (!value.isObject())
-            return nullptr;
-        sources[index] = assignmentSourceFor(asObject(value), { }, true);
         if (!sources[index] || (sources[index]->compiledObject && &sources[index]->compiledObject->state() != &state))
             return nullptr;
     }
@@ -1318,30 +1947,25 @@ JSFinalObject* tryCopyTwoObjects(VM& vm, State& state, JSGlobalObject* realm, JS
     return copy;
 }
 
-bool tryDefinePropertiesOf(VM& vm, Object& target, JSObject* source, std::span<UniquedStringImpl* const> excludedNames)
-{
-    return tryAssignOrDefinePropertiesOf(vm, target, source, excludedNames, true);
-}
-
-// Where a value does not go to its slot, or a slot is not where a run looks for it: one property behind the other, in the order of the source. False where a value has left its slot.
-// Everything is read before the first definition by name and the first value that leaves its slot, which can drop the plan. The caller defers collections, so the values need no roots.
 static NEVER_INLINE bool storePropertiesOfPlanOneByOne(VM& vm, Object& target, State& state, const AssignmentPlan& plan, const AssignmentSource& source)
 {
     struct Property {
         const FieldData* field;
         UniquedStringImpl* name;
-        JSValue value;
     };
+    // Their values are in an array of their own, which comes from another allocator.
     Vector<Property, 16> properties;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     for (uint16_t number : plan.storesInSourceOrder) {
         size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
         if (number & AssignmentPlan::isExtraPropertyStore)
-            properties.append({ nullptr, plan.extraPropertyStores[index].name, source.read(plan.extraPropertyStores[index]) });
+            properties.append({ nullptr, plan.extraPropertyStores[index].name });
         else
-            properties.append({ plan.fieldStores[index].to, nullptr, source.read(plan.fieldStores[index]) });
+            properties.append({ plan.fieldStores[index].to, nullptr });
+        values.append(JSValue::encode(number & AssignmentPlan::isExtraPropertyStore ? source.read(plan.extraPropertyStores[index]) : source.read(plan.fieldStores[index])));
     }
     Vector<UniquedStringImpl*, 16> namesToDefine;
-    Vector<EncodedJSValue, 16> valuesToDefine;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> valuesToDefine;
     auto defineWhatWaits = [&] {
         if (namesToDefine.isEmpty())
             return;
@@ -1350,41 +1974,47 @@ static NEVER_INLINE bool storePropertiesOfPlanOneByOne(VM& vm, Object& target, S
         namesToDefine.shrink(0);
         valuesToDefine.shrink(0);
     };
-    Vector<const Property*, 4> valuesThatLeaveTheirSlots;
-    for (const Property& property : properties) {
-        if (!property.value)
+    Vector<size_t, 4> valuesThatLeaveTheirSlots;
+    for (size_t i = 0; i < properties.size(); ++i) {
+        const Property& property = properties[i];
+        JSValue value = JSValue::decode(values[i]);
+        if (!value)
             continue;
         if (!property.field) {
             namesToDefine.append(property.name);
-            valuesToDefine.append(JSValue::encode(property.value));
+            valuesToDefine.append(values[i]);
             continue;
         }
         defineWhatWaits();
         const FieldData& field = *property.field;
-        if (target.readInline(field) ? target.tryStore(vm, field, property.value) : tryCreateField(vm, state, target, field, property.value))
+        if (target.readInline(field) ? target.tryStore(vm, field, value) : tryCreateField(vm, state, target, field, value))
             continue;
-        // The place of a field among the keys is in the order word wherever its value lies.
         if (!target.isInKeyOrder(state, field))
             target.didCreateField(state, field, false);
-        valuesThatLeaveTheirSlots.append(&property);
+        valuesThatLeaveTheirSlots.append(i);
     }
     defineWhatWaits();
-    for (const Property* property : valuesThatLeaveTheirSlots)
-        target.moveFieldToExtraProperties(vm, *property->field, { property->value, 0 }, SlotExitReason::StoreOfOtherType);
+    for (size_t i : valuesThatLeaveTheirSlots)
+        target.moveFieldToExtraProperties(vm, *properties[i].field, { JSValue::decode(values[i]), 0 }, SlotExitReason::StoreOfOtherType);
     return valuesThatLeaveTheirSlots.isEmpty();
 }
 
-static void assignByPlan(VM& vm, Object& target, State& state, AssignmentPlan& plan, JSObject* extra, const AssignmentSource& source)
+static ALWAYS_INLINE void assignByPlan(VM& vm, Object& target, State& state, AssignmentPlan& plan, JSObject* extra, const AssignmentSource& source)
 {
     AssignmentPlanCache& plans = state.objects->caches->assignmentPlans;
     uint32_t orderWordBefore = target.orderWord();
+    bool mayCopyWithoutFrame = !extra && plan.hasDescribedMoves && plan.mayCopyWithoutFrame && !plan.leavesElementsOut && plan.leavesOutRun(0);
     if (plan.orderWordBeforeFillingAll == orderWordBefore && tryFillEmptySlotsAsBefore(vm, target, state, plan, *source.compiledObject)) {
+        if (mayCopyWithoutFrame)
+            offerCopyWithoutFrame(vm, state, plan, target, source, 0);
         plans.didRunAsBefore(plan);
         didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
         return;
     }
     FieldStoreRun run(vm, target, state, plan, extra);
     if (plan.orderWordBeforeRun == orderWordBefore) {
+        if (mayCopyWithoutFrame && runPlanAsBeforeAndOfferCopy(vm, state, target, plan, source, 0) != RepeatedCopy::IsNotDone)
+            return;
         if (run.tryRunAsBefore(source)) [[likely]] {
             plans.didRunAsBefore(plan);
             didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
@@ -1392,10 +2022,8 @@ static void assignByPlan(VM& vm, Object& target, State& state, AssignmentPlan& p
         }
         plan.orderWordBeforeRun = std::nullopt;
     }
-    // A source that holds a value which its field does not take mostly does so the next time too.
-    AOT_THRESHOLD(uint8_t, maxNumberOfRunsInVain, 2);
+    static constexpr uint8_t maxNumberOfRunsInVain = 2;
     if (plan.numberOfRunsInVain > maxNumberOfRunsInVain || !run.tryRunListingOnce(source)) {
-        plans.notePlanWithoutUse("a run went one property behind the other"_s);
         uint8_t numberOfRunsInVain = plan.numberOfRunsInVain;
         bool everyValueKeptItsSlot = storePropertiesOfPlanOneByOne(vm, target, state, plan, source);
         plan.numberOfRunsInVain = everyValueKeptItsSlot ? 0 : static_cast<uint8_t>(std::min(numberOfRunsInVain, maxNumberOfRunsInVain) + 1);

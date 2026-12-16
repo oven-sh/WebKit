@@ -73,8 +73,8 @@ public:
     void invalidate();
 
     DDHighlightRef highlight() const LIFETIME_BOUND { return m_highlight.get(); }
-    const SimpleRange& LEGACY_NODELETE range() const LIFETIME_BOUND;
-    GraphicsLayer& layer() const { return m_graphicsLayer.get(); }
+    NODELETE const SimpleRange& range() const LIFETIME_BOUND;
+    GraphicsLayer& layer() const LIFETIME_BOUND { return m_graphicsLayer.get(); }
 
     enum class Type : uint8_t {
         None = 0,

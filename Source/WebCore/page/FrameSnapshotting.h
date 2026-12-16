@@ -67,6 +67,7 @@ struct SnapshotOptions {
     OptionSet<SnapshotFlags> flags;
     PixelFormat pixelFormat;
     ColorSpace colorSpace;
+    std::optional<float> scaleFactor { };
 };
 
 WEBCORE_EXPORT RefPtr<ImageBuffer> snapshotFrameRect(LocalFrame&, const IntRect&, SnapshotOptions&&, Node* nodeToDraw = nullptr);
@@ -74,6 +75,6 @@ RefPtr<ImageBuffer> snapshotFrameRectWithClip(LocalFrame&, const IntRect&, const
 WEBCORE_EXPORT RefPtr<ImageBuffer> snapshotNode(LocalFrame&, Node&, SnapshotOptions&&, IntRect* outPaintingRect = nullptr, IntRect* outElementRect = nullptr);
 WEBCORE_EXPORT RefPtr<ImageBuffer> snapshotSelection(LocalFrame&, SnapshotOptions&&);
 
-Color estimatedBackgroundColorForRange(const SimpleRange&, const LocalFrame&);
+WEBCORE_EXPORT Color estimatedBackgroundColorForRange(const SimpleRange&, const LocalFrame&);
 
 } // namespace WebCore

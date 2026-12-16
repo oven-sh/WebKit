@@ -33,17 +33,16 @@
 #import <WebCore/HTMLTextFormControlElement.h>
 #import <WebCore/IntRect.h>
 #import <WebCore/NativeImage.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/AlignedStorage.h>
 
 @implementation WKWebProcessPlugInNodeHandle {
     AlignedStorage<WebKit::InjectedBundleNodeHandle> _nodeHandle;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKWebProcessPlugInNodeHandle);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKWebProcessPlugInNodeHandle.class, self))
-        return;
     SUPPRESS_UNCOUNTED_ARG _nodeHandle->~InjectedBundleNodeHandle();
     [super dealloc];
 }
@@ -119,67 +118,6 @@
 - (void)setHTMLInputElementIsAutoFilledAndObscured:(BOOL)isAutoFilledAndObscured
 {
     protect(*_nodeHandle)->setHTMLInputElementAutoFilledAndObscured(isAutoFilledAndObscured);
-}
-
-- (BOOL)isHTMLInputElementAutoFillButtonEnabled
-{
-    return protect(*_nodeHandle)->isHTMLInputElementAutoFillButtonEnabled();
-}
-
-static WebCore::AutoFillButtonType LEGACY_NODELETE toAutoFillButtonType(_WKAutoFillButtonType autoFillButtonType)
-{
-    switch (autoFillButtonType) {
-    case _WKAutoFillButtonTypeNone:
-        return WebCore::AutoFillButtonType::None;
-    case _WKAutoFillButtonTypeContacts:
-        return WebCore::AutoFillButtonType::Contacts;
-    case _WKAutoFillButtonTypeCredentials:
-        return WebCore::AutoFillButtonType::Credentials;
-    case _WKAutoFillButtonTypeStrongPassword:
-        return WebCore::AutoFillButtonType::StrongPassword;
-    case _WKAutoFillButtonTypeCreditCard:
-        return WebCore::AutoFillButtonType::CreditCard;
-    case _WKAutoFillButtonTypeLoading:
-        return WebCore::AutoFillButtonType::Loading;
-    }
-    ASSERT_NOT_REACHED();
-    return WebCore::AutoFillButtonType::None;
-}
-
-static _WKAutoFillButtonType LEGACY_NODELETE toWKAutoFillButtonType(WebCore::AutoFillButtonType autoFillButtonType)
-{
-    switch (autoFillButtonType) {
-    case WebCore::AutoFillButtonType::None:
-        return _WKAutoFillButtonTypeNone;
-    case WebCore::AutoFillButtonType::Contacts:
-        return _WKAutoFillButtonTypeContacts;
-    case WebCore::AutoFillButtonType::Credentials:
-        return _WKAutoFillButtonTypeCredentials;
-    case WebCore::AutoFillButtonType::StrongPassword:
-        return _WKAutoFillButtonTypeStrongPassword;
-    case WebCore::AutoFillButtonType::CreditCard:
-        return _WKAutoFillButtonTypeCreditCard;
-    case WebCore::AutoFillButtonType::Loading:
-        return _WKAutoFillButtonTypeLoading;
-    }
-    ASSERT_NOT_REACHED();
-    return _WKAutoFillButtonTypeNone;
-
-}
-
-- (void)setHTMLInputElementAutoFillButtonEnabledWithButtonType:(_WKAutoFillButtonType)autoFillButtonType
-{
-    protect(*_nodeHandle)->setHTMLInputElementAutoFillButtonEnabled(toAutoFillButtonType(autoFillButtonType));
-}
-
-- (_WKAutoFillButtonType)htmlInputElementAutoFillButtonType
-{
-    return toWKAutoFillButtonType(protect(*_nodeHandle)->htmlInputElementAutoFillButtonType());
-}
-
-- (_WKAutoFillButtonType)htmlInputElementLastAutoFillButtonType
-{
-    return toWKAutoFillButtonType(protect(*_nodeHandle)->htmlInputElementLastAutoFillButtonType());
 }
 
 - (BOOL)HTMLInputElementIsUserEdited

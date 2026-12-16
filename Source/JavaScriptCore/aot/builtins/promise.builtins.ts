@@ -53,8 +53,10 @@ const pristineCatch = (onRejected: b.TableType, contents: Contents) =>
 
 const resolveImplementation = b.inline("PromiseResolve", { otherwise: b.hostCall });
 
-const elementProtocols = b.runsTransitively("Iterate", "Thenable");
-// The promise settles as the first element that settles does: with what a promise among the elements holds, not with the promise.
+const elementProtocols = [
+  b.runsTransitively("Iterate", "Thenable", b.named("constructor")),
+  b.contentsOfContentsOnlyStored,
+];
 const adoptedElement = b.settled("iterable");
 const settlementRecord = b.union(
   b.ordinaryObjectOf("PromiseFulfilledResult"),
@@ -67,7 +69,7 @@ const combinator = (feature: string, contents: Contents, ...iterableUses: readon
       ...operandCodeEffects,
       args: { iterable: b.any },
       returns: newPromiseHolding(contents),
-      uses: { this: b.inspected, iterable: [elementProtocols, ...iterableUses] },
+      uses: { this: b.inspected, iterable: [...elementProtocols, ...iterableUses] },
       requiresHolderAsThis: true,
       usesFeature: feature,
       implementation: b.hostCall,
@@ -75,11 +77,28 @@ const combinator = (feature: string, contents: Contents, ...iterableUses: readon
     otherReceiver,
   ] satisfies readonly b.FunctionField[];
 
+// A keyed combinator reads the own enumerable properties of its operand, and takes each value as the others take an element.
+const keyedCombinator = [
+  {
+    ...operandCodeEffects,
+    args: { promises: b.any },
+    returns: newPromiseHolding({ value: b.object }),
+    uses: { this: b.inspected, promises: [b.everything] },
+    requiresHolderAsThis: true,
+    implementation: b.hostCall,
+  },
+  otherReceiver,
+] satisfies readonly b.FunctionField[];
+
 const disposalOf = (...disposed: readonly b.TableType[]) => [
   b.retained,
   b.called({ afterwards: "TouchesOnlyWhatRowNames", times: "Later", this: b.undefined, args: disposed, result: "Escapes" }),
 ];
 const stackFunction = (name: string) => b.compiled("AsyncDisposableStackPrototype", name);
+const fieldsOfNewStack = {
+  state: b.state("InternalFields", b.int(0, 1)),
+  capability: b.state("InternalFields", b.instance("Array").holding({ element: b.never }).fresh),
+};
 
 export default b.declarations(
   b.layout("PromiseCapability", {
@@ -94,9 +113,8 @@ export default b.declarations(
     jsType: "JSPromiseType",
     constructorCallee: "Function",
     constructorOnlyReadsPrototypeOfNewTarget: true,
-    slots: { value: b.contents("Value", promiseState), reason: b.state(promiseState) },
-    lockedObjects: ["prototype"],
-    lockedMembers: ["constructor"],
+    slots: { value: b.contents("Value", promiseState), reason: b.thrownValue(b.internalField(1, promiseState)) },
+    lockedMembers: ["constructor", "prototype"],
     types: [b.viewType("Promise", "value"), b.viewType("PromiseLike", "value")],
     constructorTable: b.staticTable("runtime/JSPromiseConstructor.cpp", "promiseConstructorTable"),
     prototypeTable: b.staticTable("runtime/JSPromisePrototype.cpp", "promisePrototypeTable"),
@@ -118,11 +136,13 @@ export default b.declarations(
         implementation: b.hostCall,
       },
       all: combinator("PromiseAll", { value: newArrayOf(b.settled("iterable")) }),
+      allKeyed: keyedCombinator,
       allSettled: combinator(
         "PromiseAllSettled",
         { value: newArrayOf(settlementRecord) },
         b.settledValuesStoredIn(b.nativeMemory),
       ),
+      allSettledKeyed: keyedCombinator,
       any: combinator("PromiseAny", { value: adoptedElement }),
       race: combinator("PromiseRace", { value: adoptedElement }),
       reject: [
@@ -130,7 +150,6 @@ export default b.declarations(
           args: { reason: b.any.optional },
           returns: newPromiseHolding({ value: b.never }),
           capability: "heap",
-          // The host hands the reason of a promise that nobody handles to the listeners for unhandled rejections, and Promise.any puts it among the errors of what it rejects with.
           uses: { this: b.inspected, reason: [b.storedIn(b.resultSlot("reason")), b.retained] },
           writes: [promiseState],
           requiresHolderAsThis: true,
@@ -149,6 +168,7 @@ export default b.declarations(
           writes: [promiseState],
           requiresHolderAsThis: true,
           privateAlias: true,
+          boxedCallStub: "PromiseResolve",
           implementation: resolveImplementation,
         },
         {
@@ -163,7 +183,6 @@ export default b.declarations(
           writes: [promiseState],
           implementation: resolveImplementation,
         },
-        // No primitive is a thenable, so nothing rejects the promise.
         {
           args: { value: b.primitiveValue.optional },
           returns: newPromiseHolding({ value: b.operand("value"), reason: b.never }),
@@ -213,8 +232,14 @@ export default b.declarations(
     },
     proto: {
       then: [
-        { ...pristineThen(b.callable, b.callable, { value: eitherHandlerResult }), privateAlias: true },
-        pristineThen(b.callable, b.any.optional, { value: b.callbackResult("onFulfilled"), reason: settledReason }),
+        {
+          ...pristineThen(b.callable, b.callable, { value: eitherHandlerResult }),
+          privateAlias: true,
+          length: 2,
+          boxedCallStub: "PromiseThen",
+          nativeSymbols: ["promiseProtoFuncThen"],
+        },
+        pristineThen(b.callable, b.any.optional, { value: b.callbackResult("onFulfilled") }),
         pristineThen(b.any, b.callable, { value: valueOrHandlerResult }),
         pristineThen(b.any.optional, b.any.optional, { value: settledValue, reason: settledReason }),
         {
@@ -230,7 +255,12 @@ export default b.declarations(
         },
       ],
       catch: [
-        pristineCatch(b.callable, { value: valueOrHandlerResult }),
+        {
+          ...pristineCatch(b.callable, { value: valueOrHandlerResult }),
+          length: 1,
+          boxedCallStub: "PromiseCatch",
+          nativeSymbols: ["promiseProtoFuncCatch"],
+        },
         pristineCatch(b.any.optional, { value: settledValue, reason: settledReason }),
         {
           ...operandCodeEffects,
@@ -246,9 +276,9 @@ export default b.declarations(
           ...operandCodeEffects,
           this: pristinePromise,
           args: { onFinally: b.any.optional },
-          returns: newPromiseHolding({ value: settledValue, reason: settledReason }),
+          returns: newPromiseHolding({ value: settledValue }),
           uses: {
-            this: contentsUpdate,
+            this: [...contentsUpdate, b.createdIn(b.any, b.resultSlot("reason"))],
             onFinally: [b.called({ afterwards: "TouchesOnlyWhatRowNames", times: "Later", this: b.undefined, args: [], result: "Stored", resultTo: b.resultSlot("value") })],
           },
           implementation: b.hostCall,
@@ -270,6 +300,7 @@ export default b.declarations(
 
   b.class("AsyncDisposableStack", {
     jsType: "AsyncDisposableStackType",
+    slots: fieldsOfNewStack,
     stateHeap: "InternalFields",
     types: [b.exactType("AsyncDisposableStack")],
     call: requiresNew,
@@ -321,7 +352,7 @@ export default b.declarations(
         implementation: b.hostCall,
       },
       move: {
-        returns: b.instance("AsyncDisposableStack").fresh,
+        returns: b.instance("AsyncDisposableStack").holding({ capability: b.slot("this", "capability") }).fresh,
         capability: "heap",
         throws: true,
         uses: { this: contentsUpdate },
@@ -341,6 +372,9 @@ export default b.declarations(
   }),
   b.same("AsyncDisposableStack.prototype.@@asyncDispose", "AsyncDisposableStack.prototype.disposeAsync"),
 
-  // `import "core-js"` replaces it without a test, from 3.22 to 3.37.
-  b.replacedByPackages("Promise.try"),
+  // JSPromiseConstructor::finishCreation makes the two under useAwaitDictionary.
+  ["Promise.allKeyed", "Promise.allSettledKeyed"].flatMap(path =>
+    b.extend(path, { marks: ["IsAddedByOption", "MayBeAbsent"] }),
+  ),
+  b.replacedByPackages("Promise.allKeyed", "Promise.allSettledKeyed", "Promise.try"),
 );

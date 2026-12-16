@@ -216,6 +216,7 @@ void WebExtensionTab::clearChangedProperties()
 {
     m_changedProperties = { };
     m_pendingChangedParameters = { };
+    ++m_changedPropertiesBatch;
 }
 
 WebExtensionTabParameters WebExtensionTab::changedParameters(ValueSource valueSource) const
@@ -556,6 +557,11 @@ void WebExtensionTab::setReaderModeActive(bool showReaderMode, CompletionHandler
         return;
     }
 
+    if (showReaderMode && !isReaderModeActive() && !isReaderModeAvailable()) {
+        completionHandler(toWebExtensionError(apiName, nullString(), @"the specified tab cannot be placed into reader mode"));
+        return;
+    }
+
     [m_delegate setReaderModeActive:showReaderMode forWebExtensionContext:m_extensionContext->wrapper() completionHandler:makeBlockPtr([protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)](NSError *error) mutable {
         if (error) {
             RELEASE_LOG_ERROR(Extensions, "Error for toggleReaderMode: %{public}@", privacyPreservingDescription(error));
@@ -746,7 +752,7 @@ void WebExtensionTab::captureVisibleWebpage(CompletionHandler<void(std::expected
     [m_delegate takeSnapshotUsingConfiguration:snapshotConfiguration forWebExtensionContext:m_extensionContext->wrapper() completionHandler:internalCompletionHandler.get()];
 }
 
-void WebExtensionTab::loadURL(URL url, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionTab::loadURL(const URL& url, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
 {
     static NSString * const apiName = @"tabs.update()";
 

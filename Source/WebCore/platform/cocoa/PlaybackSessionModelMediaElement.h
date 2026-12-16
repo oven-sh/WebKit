@@ -74,7 +74,7 @@ public:
     void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
     WEBCORE_EXPORT void setMediaElement(HTMLMediaElement*);
-    HTMLMediaElement* mediaElement() const { return m_mediaElement.get(); }
+    HTMLMediaElement* mediaElement() const LIFETIME_BOUND { return m_mediaElement.get(); }
 
     WEBCORE_EXPORT void mediaEngineChanged();
 
@@ -169,7 +169,7 @@ private:
     uint64_t logIdentifier() const final;
     const Logger* loggerPtr() const final;
     ASCIILiteral logClassName() const { return "PlaybackSessionModelMediaElement"_s; }
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
     RefPtr<HTMLMediaElement> m_mediaElement;

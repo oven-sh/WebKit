@@ -49,8 +49,9 @@ enum class ModuleLoadFlag : uint8_t {
     Evaluate = 1 << 0,
     Dynamic = 1 << 1,
     UseImportMap = 1 << 2,
-    Deferred = 1 << 3,
 };
+
+enum class ModuleVisit : uint8_t;
 
 class JSModuleLoader final : public JSCell {
 public:
@@ -102,16 +103,16 @@ public:
     // APIs to control the module loader.
     void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, SourceCode&&);
     void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSValue);
-    JSPromise* loadModule(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, int64_t referrerAsyncOrder = -1, const String& referrer = { }, AbstractModuleRecord* recordInPlaceOfFetch = nullptr);
+    JSPromise* loadModule(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, int64_t referrerAsyncOrder = -1, const String& referrer = { }, AbstractModuleRecord* providedRecord = nullptr, ModulePhase = ModulePhase::Evaluation);
     JSPromise* linkAndEvaluateModule(JSGlobalObject*, const Identifier& moduleKey, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
-    JSPromise* requestImportModule(JSGlobalObject*, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, bool deferred = false, int64_t referrerAsyncOrder = -1);
-    JS_EXPORT_PRIVATE JSPromise* requestImportModuleForKey(JSGlobalObject*, const Identifier& resolvedKey, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, bool deferred = false, int64_t referrerAsyncOrder = -1, AbstractModuleRecord* recordInPlaceOfFetch = nullptr);
+    JSPromise* requestImportModule(JSGlobalObject*, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, ModulePhase = ModulePhase::Evaluation, int64_t referrerAsyncOrder = -1);
+    JS_EXPORT_PRIVATE JSPromise* requestImportModuleForKey(JSGlobalObject*, const Identifier& resolvedKey, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, ModulePhase = ModulePhase::Evaluation, int64_t referrerAsyncOrder = -1, AbstractModuleRecord* providedRecord = nullptr, JSPromise* resultPromise = nullptr);
 #if USE(BUN_JSC_ADDITIONS)
     JS_EXPORT_PRIVATE int64_t asyncEvaluationOrderForKey(const Identifier& key);
 #endif
 
     // Platform dependent hooked APIs.
-    JSPromise* importModule(JSGlobalObject*, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, bool deferred = false);
+    JSPromise* importModule(JSGlobalObject*, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, ModulePhase = ModulePhase::Evaluation);
     static std::expected<RefPtr<ScriptFetchParameters>, JSPromise*> fetchParametersFromImportOptions(JSGlobalObject*, JSValue options);
     Identifier resolve(JSGlobalObject*, JSValue name, JSValue referrer, RefPtr<ScriptFetcher>, bool useImportMap);
     Identifier resolve(JSGlobalObject*, const Identifier& name, const Identifier& referrer, RefPtr<ScriptFetcher>, bool useImportMap);
@@ -167,14 +168,15 @@ public:
     using ModuleCompletion = Variant<AbstractModuleRecord*, Exception*>;
 
     void innerModuleLoading(JSGlobalObject*, ModuleGraphLoadingState*, AbstractModuleRecord*);
+    ModuleVisit visitModule(JSGlobalObject*, ModuleGraphLoadingState*, AbstractModuleRecord*);
     // payload is opaque to callers and is either a ModuleGraphLoadingState* (graph load) or a ModuleLoaderPayload* (top-level dynamic import).
     void finishLoadingImportedModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, ModuleCompletion result, RefPtr<ScriptFetcher>);
 
     JSPromise* hostLoadImportedModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, bool useImportMap, JSPromise* deferredPromise = nullptr);
     JSPromise* loadModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>);
-    void continueModuleLoading(JSGlobalObject*, ModuleGraphLoadingState*, ModuleCompletion result);
-    void continueDynamicImport(JSGlobalObject*, ModuleLoaderPayload*, ModuleCompletion, RefPtr<ScriptFetcher>);
-    JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>);
+    void continueModuleLoading(JSGlobalObject*, ModuleGraphLoadingState*, ModulePhase, ModuleCompletion result);
+    void continueDynamicImport(JSGlobalObject*, ModuleLoaderPayload*, ModulePhase, ModuleCompletion, RefPtr<ScriptFetcher>);
+    JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>, ModuleGraphLoadingState* parentState = nullptr);
 
     // If moduleData is a JSSourceCode, then it's a JavaScript/WebAssembly/JSON/text source code,
     // and JSC is responsible for turning it into a usable module. Otherwise, the host has already
@@ -182,6 +184,9 @@ public:
     // An AbstractModuleRecord is the module itself.
     JSPromise* makeModule(JSGlobalObject*, const Identifier& moduleKey, JSValue moduleData);
 #if USE(BUN_JSC_ADDITIONS)
+    // Called before makeModule(). If only source phase imports ask for the module and the host has no module source for
+    // it, the load fails with the error of the host as a fetch fails, and no record is made. Returns true if it failed.
+    bool failLoadWithoutModuleSource(JSGlobalObject*, ModuleRegistryEntry*, JSValue moduleData, JSPromise* modulePromise);
     void fetchSynchronously(JSGlobalObject*, JSPromise* fetchPromise, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&);
 #endif
 
@@ -205,6 +210,12 @@ public:
         auto* impl = key.impl();
         if (auto entry = m_moduleMap.get({ impl, ScriptFetchParameters::Type::JavaScript }))
             return entry.get();
+#if ENABLE(AOT)
+        if (m_realmWithLoadsWithoutCells) [[unlikely]] {
+            if (auto* entry = addEntryIfLoadedWithoutCells(key))
+                return entry;
+        }
+#endif
         if (!m_nonJavaScriptEntryCount) [[likely]]
             return nullptr; // a miss is common (require(esm), "is it registered yet?")
         using Type = ScriptFetchParameters::Type;
@@ -244,7 +255,10 @@ public:
     }
     JS_EXPORT_PRIVATE JSPromise* loadModuleSync(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&);
 #if ENABLE(AOT)
-    bool isMakingRecordInline(const Identifier& key) const { return m_moduleWhoseRecordIsMadeInline && m_moduleWhoseRecordIsMadeInline == key.impl(); }
+    bool isMakingModuleInline(const Identifier& key) const { return m_moduleBeingMadeInline && m_moduleBeingMadeInline == key.impl(); }
+    bool hasResolutionFailure(const ResolutionMapKey& key) const { return m_resolutionFailures.contains(key); }
+    void setRealmWithLoadsWithoutCells(JSGlobalObject* realm) { m_realmWithLoadsWithoutCells = realm; }
+    JS_EXPORT_PRIVATE ModuleRegistryEntry* addEntryIfLoadedWithoutCells(const Identifier& key);
 #endif
     JS_EXPORT_PRIVATE static void drainSynchronousModuleQueue(JSGlobalObject*);
 
@@ -274,7 +288,7 @@ public:
     // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script step 13.1.2.
     void removeFailedFetchEntry(ModuleRegistryEntry*);
 #if ENABLE(AOT)
-    void removeEntryOfRecord(AbstractModuleRecord*);
+    void removeEntriesForRecord(AbstractModuleRecord*);
 #endif
 
     ModuleRegistryEntry* getRegisteredMayBeNull(const Identifier& key, ScriptFetchParameters::Type);
@@ -314,10 +328,14 @@ private:
 
     // Corresponds to RealmRecord.[[LoadedModules]].
     ModuleMap<AbstractModuleRecord::LoadedModuleRequest> m_loadedModules;
+#if USE(BUN_JSC_ADDITIONS)
+    UniquedStringImpl* m_rootBeingReloaded { nullptr };
+    unsigned m_modulesBeingMade { 0 };
+#endif
 #if ENABLE(AOT)
-    bool m_realmLoadedModuleUnderAnotherKey { false };
-    UniquedStringImpl* m_rootThatTakesOwnLoadSteps { nullptr };
-    UniquedStringImpl* m_moduleWhoseRecordIsMadeInline { nullptr };
+    bool m_hasAliasedLoadedModules { false };
+    JSGlobalObject* m_realmWithLoadsWithoutCells { nullptr };
+    UniquedStringImpl* m_moduleBeingMadeInline { nullptr };
 #endif
 
     WriteBarrier<JSScope> m_moduleScope;
@@ -326,7 +344,12 @@ private:
 #endif
     ModuleMap<WriteBarrier<ModuleRegistryEntry>> m_moduleMap;
 
-    ResolutionMap<WriteBarrier<Unknown>> m_resolutionFailures;
+    struct ResolutionFailure {
+        WriteBarrier<Unknown> error;
+        RefPtr<UniquedStringImpl> referrer;
+        RefPtr<UniquedStringImpl> specifier;
+    };
+    ResolutionMap<ResolutionFailure> m_resolutionFailures;
 };
 
 // Validates the host-defined payload threaded through HostLoadImportedModule / FinishLoadingImportedModule.

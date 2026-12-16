@@ -37,7 +37,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 enum class CreateDisjunctionPurpose : uint8_t { NotForNextAlternative, ForNextAlternative };
 
@@ -103,7 +103,7 @@ public:
      */
     ErrorCode parse()
     {
-        if (m_size > maxPatternSize)
+        if (m_size > maxPatternSize && (m_size > maxPatternSizeWithCharacterClasses || sizeWithoutPlainCharacterClasses() > maxPatternSize))
             return ErrorCode::PatternTooLarge;
 
         parseTokens();
@@ -136,7 +136,7 @@ private:
     };
 
     class NamedCaptureGroups {
-        typedef UncheckedKeyHashSet<String> GroupNameHashSet;
+        typedef HashSet<String> GroupNameHashSet;
 
     public:
         NamedCaptureGroups()
@@ -547,6 +547,8 @@ private:
             m_state = ClassSetConstructionState::AfterSetOperand;
         }
 
+        bool isAfterCharacterClass() const { return m_state == ClassSetConstructionState::AfterCharacterClass; }
+
         bool canTakeSetOperand()
         {
             bool unionOpActive = m_setOp == CharacterClassSetOp::Default || m_setOp == CharacterClassSetOp::Union;
@@ -815,12 +817,12 @@ private:
         void atomPatternCharacter(char32_t ch, bool)
         {
             m_stringInProgress.append(ch);
-            if (m_stringInProgress.size() > 1)
-                m_mayContainStrings = true;
         }
 
         void newAlternative()
         {
+            if (m_stringInProgress.size() != 1)
+                m_mayContainStrings = true;
             m_strings.append(m_stringInProgress);
             m_stringInProgress.clear();
         }
@@ -1384,6 +1386,7 @@ private:
                 return;
 
             classSetConstructor.atomPatternCharacter(static_cast<char32_t>(ch), /* hyphenIsRange */ true);
+            classSetConstructor.computeMayContainStrings(false);
         };
 
         while (!atEndOfPattern()) {
@@ -1409,10 +1412,12 @@ private:
 
                 TokenType tokenType = parseClassSetEscape(classSetConstructor);
 
-                classSetConstructor.computeMayContainStrings(tokenType == TokenType::SetDisjunctionMayContainStrings);
-
                 if (tokenType == TokenType::SetDisjunction || tokenType == TokenType::SetDisjunctionMayContainStrings)
                     classSetConstructor.afterSetOperand();
+
+                // A built-in class has already accounted for its strings.
+                if (!classSetConstructor.isAfterCharacterClass())
+                    classSetConstructor.computeMayContainStrings(tokenType == TokenType::SetDisjunctionMayContainStrings);
 
                 break;
             }
@@ -2222,6 +2227,72 @@ private:
             m_errorCode = ErrorCode::TooManyCaptures;
     }
 
+    // Returns the pattern's length with each plain character class counted as one character. A plain class contains only characters
+    // and ranges, so it compiles to one sorted list no matter how long its source is.
+    // Other classes can cost much more than their length suggests: \p{L} adds about 650 ranges, and [\S--a] visits every code point.
+    // Those are counted at their full length.
+    unsigned sizeWithoutPlainCharacterClasses() const
+    {
+        auto isSetOfCharacters = [](char32_t escaped) {
+            switch (escaped) {
+            case 'd':
+            case 'D':
+            case 's':
+            case 'S':
+            case 'w':
+            case 'W':
+            case 'p':
+            case 'P':
+            case 'q':
+                return true;
+            default:
+                return false;
+            }
+        };
+
+        unsigned size = 0;
+        unsigned classDepth = 0;
+        unsigned classStart = 0;
+        bool isPlain = true;
+        for (unsigned index = 0; index < m_size; ++index) {
+            char32_t ch = m_data[index];
+            if (!classDepth)
+                ++size;
+            if (ch == '\\') {
+                if (++index == m_size)
+                    break;
+                if (!classDepth)
+                    ++size;
+                else if (isSetOfCharacters(m_data[index]))
+                    isPlain = false;
+                continue;
+            }
+            if (!classDepth) {
+                if (ch == '[') {
+                    classDepth = 1;
+                    classStart = index;
+                    isPlain = true;
+                }
+                continue;
+            }
+            if (ch == ']') {
+                if (!--classDepth && !isPlain)
+                    size += index - classStart;
+                continue;
+            }
+            if (!isUnicodeSetsCompilation())
+                continue;
+            if (ch == '[') {
+                ++classDepth;
+                isPlain = false;
+            } else if (index + 1 < m_size && ((ch == '-' && m_data[index + 1] == '-') || (ch == '&' && m_data[index + 1] == '&')))
+                isPlain = false;
+        }
+        if (classDepth && !isPlain)
+            size += m_size - 1 - classStart;
+        return size;
+    }
+
     bool isLegacyCompilation() const { return m_compileMode == CompileMode::Legacy; }
     bool isUnicodeCompilation() const { return m_compileMode == CompileMode::Unicode; }
     bool isUnicodeSetsCompilation() const { return m_compileMode == CompileMode::UnicodeSets; }
@@ -2251,9 +2322,10 @@ private:
     bool m_kIdentityEscapeSeen { false };
     Vector<ParenthesesType, 16> m_parenthesesStack;
     NamedCaptureGroups m_namedCaptureGroups;
-    UncheckedKeyHashSet<String> m_forwardReferenceNames;
+    HashSet<String> m_forwardReferenceNames;
 
     static constexpr unsigned maxPatternSize = 1024 * 1024; // Derived by empirical testing of compile time in PCRE and WREC.
+    static constexpr unsigned maxPatternSizeWithCharacterClasses = 4 * maxPatternSize;
     static constexpr unsigned maxCapturesCount = (1 << 16) / 2; // Derived from V8's configuration.
 };
 
@@ -2316,6 +2388,6 @@ ErrorCode parse(Delegate& delegate, const StringView pattern, CompileMode compil
     return Parser<Delegate, char16_t>(delegate, pattern.span16(), compileMode, backReferenceLimit, isNamedForwardReferenceAllowed).parse();
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

@@ -43,17 +43,17 @@ class Image;
 
 class CSSImageValue final : public CSSValue {
 public:
-    static Ref<CSSImageValue> LEGACY_NODELETE create();
-    static Ref<CSSImageValue> create(CSS::URL, AtomString initiatorType = { });
-    static Ref<CSSImageValue> create(WTF::URL, AtomString initiatorType = { });
+    NODELETE static Ref<CSSImageValue> create();
+    static Ref<CSSImageValue> create(CSS::URL&&, AtomString&& initiatorType = { });
+    static Ref<CSSImageValue> create(WTF::URL&&, AtomString&& initiatorType = { });
     static Ref<CSSImageValue> create(CachedImage&);
     ~CSSImageValue();
 
     Ref<CSSImageValue> copyForComputedStyle(const CSS::URL& resolvedURL) const;
 
-    bool LEGACY_NODELETE isPending() const;
+    NODELETE bool isPending() const;
     CachedImage* loadImage(CachedResourceLoader&, const ResourceLoaderOptions&);
-    CachedImage* cachedImage() const { return m_cachedImage ? m_cachedImage.value().get() : nullptr; }
+    CachedImage* cachedImage() const LIFETIME_BOUND { return m_cachedImage ? m_cachedImage.value().get() : nullptr; }
 
     // Take care when using this, and read https://drafts.csswg.org/css-values/#relative-urls
     const CSS::URL& url() const LIFETIME_BOUND { return m_location; }
@@ -69,8 +69,6 @@ public:
 
     RefPtr<Style::Image> createStyleImage(const Style::BuilderState&) const;
 
-    bool LEGACY_NODELETE isLoadedFromOpaqueSource() const;
-
     IterationStatus customVisitChildren(NOESCAPE const Function<IterationStatus(CSSValue&)>& func) const
     {
         if (m_unresolvedValue) {
@@ -81,7 +79,7 @@ public:
     }
 
 private:
-    CSSImageValue();
+    NODELETE CSSImageValue();
     CSSImageValue(CSS::URL&&, AtomString&&);
     explicit CSSImageValue(CachedImage&);
 

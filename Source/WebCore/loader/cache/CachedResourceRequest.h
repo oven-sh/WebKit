@@ -62,10 +62,10 @@ public:
     const ResourceLoaderOptions& options() const LIFETIME_BOUND { return m_options; }
     void setOptions(const ResourceLoaderOptions& options) { m_options = options; }
 
-    const std::optional<ResourceLoadPriority>& priority() const LIFETIME_BOUND { return m_priority; }
-    void setPriority(std::optional<ResourceLoadPriority>&& priority) { m_priority = WTF::move(priority); }
+    const std::optional<ResourceLoadPriority>& internalPriority() const LIFETIME_BOUND { return m_internalPriority; }
+    void setInternalPriority(std::optional<ResourceLoadPriority>&& priority) { m_internalPriority = WTF::move(priority); }
 
-    RequestPriority fetchPriority() const { return m_options.fetchPriority; }
+    RequestPriority priority() const { return m_options.priority; }
 
     void setInitiator(Element&);
     void setInitiatorType(const AtomString&);
@@ -78,20 +78,20 @@ public:
     bool ignoreForRequestCount() const { return m_ignoreForRequestCount; }
     void setIgnoreForRequestCount(bool ignoreForRequestCount) { m_ignoreForRequestCount = ignoreForRequestCount; }
 
-    void LEGACY_NODELETE setDestinationIfNotSet(FetchOptions::Destination);
+    NODELETE void setDestinationIfNotSet(FetchOptions::Destination);
 
     void updateForAccessControl(Document&);
 
-    void LEGACY_NODELETE updateReferrerPolicy(ReferrerPolicy);
+    NODELETE void updateReferrerPolicy(ReferrerPolicy);
     void updateReferrerAndOriginHeaders(FrameLoader&);
     void updateUserAgentHeader(FrameLoader&);
     void upgradeInsecureRequestIfNeeded(Document&, ContentSecurityPolicy::AlwaysUpgradeRequest = ContentSecurityPolicy::AlwaysUpgradeRequest::No);
     void setAcceptHeaderIfNone(CachedResource::Type);
     void updateAccordingCacheMode();
     void updateAcceptEncodingHeader();
-    void LEGACY_NODELETE updateCacheModeIfNeeded(CachePolicy);
+    NODELETE void updateCacheModeIfNeeded(CachePolicy);
 
-    void LEGACY_NODELETE disableCachingIfNeeded();
+    NODELETE void disableCachingIfNeeded();
 
     void removeFragmentIdentifierIfNeeded();
 #if ENABLE(CONTENT_EXTENSIONS)
@@ -102,25 +102,26 @@ public:
 
     void setOrigin(Ref<SecurityOrigin>&& origin) { m_origin = WTF::move(origin); }
     RefPtr<SecurityOrigin> releaseOrigin() { return WTF::move(m_origin); }
-    const SecurityOrigin* origin() const { return m_origin.get(); }
-    SecurityOrigin* origin() { return m_origin.get(); }
+    const SecurityOrigin* origin() const LIFETIME_BOUND { return m_origin.get(); }
+    SecurityOrigin* origin() LIFETIME_BOUND { return m_origin.get(); }
 
     bool hasFragmentIdentifier() const { return !m_fragmentIdentifier.isEmpty(); }
+    const String& fragmentIdentifier() const LIFETIME_BOUND { return m_fragmentIdentifier; }
     String&& releaseFragmentIdentifier() { return WTF::move(m_fragmentIdentifier); }
     void clearFragmentIdentifier() { m_fragmentIdentifier = { }; }
 
     static String splitFragmentIdentifierFromRequestURL(ResourceRequest&);
     static String acceptHeaderValueFromType(CachedResource::Type, bool usingSecureProtocol);
 
-    void LEGACY_NODELETE setClientIdentifierIfNeeded(ScriptExecutionContextIdentifier);
-    void LEGACY_NODELETE setSelectedServiceWorkerRegistrationIdentifierIfNeeded(ServiceWorkerRegistrationIdentifier);
-    void LEGACY_NODELETE setNavigationServiceWorkerRegistrationData(const std::optional<ServiceWorkerRegistrationData>&);
+    NODELETE void setClientIdentifierIfNeeded(ScriptExecutionContextIdentifier);
+    NODELETE void setSelectedServiceWorkerRegistrationIdentifierIfNeeded(ServiceWorkerRegistrationIdentifier);
+    NODELETE void setNavigationServiceWorkerRegistrationData(const std::optional<ServiceWorkerRegistrationData>&);
 
 private:
     ResourceRequest m_resourceRequest;
     String m_charset;
     ResourceLoaderOptions m_options;
-    std::optional<ResourceLoadPriority> m_priority;
+    std::optional<ResourceLoadPriority> m_internalPriority;
     RefPtr<Element> m_initiatorElement;
     AtomString m_initiatorType;
     RefPtr<SecurityOrigin> m_origin;

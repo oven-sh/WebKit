@@ -204,8 +204,9 @@ void ScrollingTreeFrameScrollingNodeMac::repositionScrollingLayers()
     // We use scroll position here because the root content layer is offset to account for scrollOrigin (see LocalFrameView::positionForRootContentLayer).
     // A layer's own transform doesn't affect its position, so when the UI process puts the page scale on this
     // layer we have to scale both the scroll position and the content root's offset. No-ops at scale 1.
-    auto rootContentsLayerPosition = LocalFrameView::positionForRootContentLayer(currentScrollPosition(), scrollOrigin(), obscuredContentInsets(), headerHeight());
-    [layer setPosition:LocalFrameView::scrolledContentsLayerPositionForDelegatedPageScale(currentScrollPosition(), delegatedPageScaleFactor(), rootContentsLayerPosition)];
+    auto scale = delegatedPageScaleFactor();
+    auto rootContentsLayerPosition = LocalFrameView::positionForRootContentLayer(currentScrollPosition(), scrollOrigin(), obscuredContentInsets(), headerHeight(), scale);
+    [layer setPosition:LocalFrameView::scrolledContentsLayerPositionForDelegatedPageScale(currentScrollPosition(), scale, rootContentsLayerPosition)];
     END_BLOCK_OBJC_EXCEPTIONS
 }
 
@@ -214,6 +215,7 @@ void ScrollingTreeFrameScrollingNodeMac::repositionRelatedLayers()
     BEGIN_BLOCK_OBJC_EXCEPTIONS
     auto scrollPosition = currentScrollPosition();
     auto layoutViewport = this->layoutViewport();
+    auto scale = delegatedPageScaleFactor();
 
     FloatRect visibleContentRect(scrollPosition, scrollableAreaSize());
 
@@ -222,7 +224,7 @@ void ScrollingTreeFrameScrollingNodeMac::repositionRelatedLayers()
 
     auto obscuredContentInsets = this->obscuredContentInsets();
     if (m_insetClipLayer && m_rootContentsLayer) {
-        auto insetClipLayerRect = LocalFrameView::insetClipLayerRect(scrollPosition, totalContentsSize(), obscuredContentInsets, sizeForVisibleContent());
+        auto insetClipLayerRect = LocalFrameView::insetClipLayerRect(scrollPosition, totalContentsSize(), obscuredContentInsets, sizeForVisibleContent(), scale, headerHeight() + footerHeight());
         [m_insetClipLayer setPosition:[&] {
             auto position = insetClipLayerRect.location();
             if (!obscuredContentInsets.left())
@@ -234,7 +236,7 @@ void ScrollingTreeFrameScrollingNodeMac::repositionRelatedLayers()
         adjustedBounds.size = insetClipLayerRect.size();
         [m_insetClipLayer setBounds:adjustedBounds];
 
-        [m_rootContentsLayer setPosition:LocalFrameView::positionForRootContentLayer(scrollPosition, scrollOrigin(), obscuredContentInsets, headerHeight())];
+        [m_rootContentsLayer setPosition:LocalFrameView::positionForRootContentLayer(scrollPosition, scrollOrigin(), obscuredContentInsets, headerHeight(), scale)];
         if (m_contentShadowLayer)
             m_contentShadowLayer.get().position = m_rootContentsLayer.get().position;
     }
@@ -296,12 +298,10 @@ unsigned ScrollingTreeFrameScrollingNodeMac::exposedUnfilledArea() const
 
         // If this layer is the parent of a tile, it is the parent of all of the tiles and nothing else.
         if ([[retainPtr([sublayers objectAtIndex:0]) valueForKey:@"isTile"] boolValue]) {
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL CALayer* sublayer in sublayers.get())
+            for (CALayer* sublayer in sublayers.get())
                 tiles.append(sublayer);
         } else {
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL CALayer* sublayer in sublayers.get())
+            for (CALayer* sublayer in sublayers.get())
                 layerQueue.append(sublayer);
         }
     }

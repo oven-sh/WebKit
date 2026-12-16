@@ -56,10 +56,10 @@ public:
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
-    void LEGACY_NODELETE invalidate();
+    NODELETE void invalidate();
 
     RemoteLegacyCDMFactoryProxy* factory() const { return m_factory.get(); }
-    WebCore::LegacyCDMSession* session() const { return m_session.get(); }
+    WebCore::LegacyCDMSession* session() const LIFETIME_BOUND { return m_session.get(); }
 
     RefPtr<ArrayBuffer> getCachedKeyForKeyId(const String&);
     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess() const;
@@ -73,15 +73,15 @@ private:
     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&) final;
 
     // LegacyCDMSessionClient
-    void sendMessage(Uint8Array*, String destinationURL) final;
+    void sendMessage(Uint8Array*, const String& destinationURL) final;
     void sendError(MediaKeyErrorCode, uint32_t systemCode) final;
     String mediaKeysStorageDirectory() const final;
     String mediaKeysHashSalt() const final { return m_mediaKeysHashSalt; }
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return m_logger; }
+    const Logger& logger() const LIFETIME_BOUND final { return m_logger; }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const { return "RemoteLegacyCDMSessionProxy"_s; }
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
     // Messages
@@ -91,7 +91,7 @@ private:
     using UpdateCallback = CompletionHandler<void(bool, RefPtr<WebCore::SharedBuffer>&&, unsigned short, uint32_t)>;
     void update(RefPtr<WebCore::SharedBuffer>&& update, UpdateCallback&&);
     using CachedKeyForKeyIDCallback = CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>;
-    void cachedKeyForKeyID(String keyId, CachedKeyForKeyIDCallback&&);
+    void cachedKeyForKeyID(const String& keyId, CachedKeyForKeyIDCallback&&);
 
     WeakPtr<RemoteLegacyCDMFactoryProxy> m_factory;
 

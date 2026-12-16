@@ -263,13 +263,13 @@ void CSSCounterStyleDescriptors::setExplicitlySetDescriptors(const StyleProperti
         m_explicitlySetDescriptors.add(ExplicitlySetDescriptors::SpeakAs);
 }
 
-CSSCounterStyleDescriptors CSSCounterStyleDescriptors::create(AtomString name, const StyleProperties& properties)
+CSSCounterStyleDescriptors CSSCounterStyleDescriptors::create(AtomString&& name, const StyleProperties& properties)
 {
     auto systemValue = properties.getPropertyCSSValue(CSSPropertyID::System);
     auto system = toCounterStyleSystemEnum(systemValue.get());
     auto systemData = extractSystemDataFromStyleProperties(properties, system);
     CSSCounterStyleDescriptors descriptors {
-        .m_name = name,
+        .m_name = WTF::move(name),
         .m_system = system,
         .m_negativeSymbols = negativeSymbolsFromStyleProperties(properties),
         .m_prefix = prefixFromStyleProperties(properties),
@@ -437,11 +437,6 @@ String CSSCounterStyleDescriptors::Symbol::cssText() const
     else
         serializeString(builder, text);
     return builder.toString();
-}
-
-String CSSCounterStyleDescriptors::nameCSSText() const
-{
-    return m_name;
 }
 
 String CSSCounterStyleDescriptors::systemCSSText() const

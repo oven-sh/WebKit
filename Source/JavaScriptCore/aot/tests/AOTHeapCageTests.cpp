@@ -12,6 +12,8 @@
 #include "AOTRuntimeTable.h"
 #include "AOTState.h"
 #include "AOTVector.h"
+#include "ArgList.h"
+#include "BlockDirectoryInlines.h"
 #include "CagedAlignedMemoryAllocator.h"
 #include "Completion.h"
 #include "DeferGCInlines.h"
@@ -37,6 +39,7 @@
 #include "VM.h"
 #include "VMTrapsInlines.h"
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <wtf/DataLog.h>
@@ -343,7 +346,6 @@ static void testRangeReservedWholeHasAccessInItsSegmentsOnly()
     AOT_TEST_CHECK(range && range->size() == size && range->reservedSize() == size && range->initialSegmentSize() == size);
     AOT_TEST_CHECK(!canRead(range->start()) && canRead(range->start() + blockSize) && !canRead(range->start() + size / 2) && !canRead(range->start() + size - blockSize));
 
-    // Larger than the first segment.
     void* large = range->tryAllocate(200 * MB);
     AOT_TEST_CHECK(large && isInside(*range, large, 200 * MB));
     fill(large, 64, 7);
@@ -361,7 +363,6 @@ static void testRangeReservedWholeHasAccessInItsSegmentsOnly()
     for (size_t index = 0; index < blocks.size(); ++index)
         AOT_TEST_CHECK(isFilled(blocks[index], 64, static_cast<uint8_t>(index)));
 
-    // The last segment ends where the range ends.
     while (range->tryAllocateAligned(blockSize, blockSize)) { }
     AOT_TEST_CHECK(canRead(range->start() + size - blockSize));
 }
@@ -382,7 +383,6 @@ static void testRangeThatCommitsOnDemandHasAccessToWhatIsUsed()
         .initialAccess = ReservedRangeHeap::InitialAccess::None,
     });
     AOT_TEST_CHECK(range && range->size() == size && range->reservedSize() == size);
-    // Well inside what would be the first segment.
     AOT_TEST_CHECK(!canRead(range->start() + 32 * MB) && !canRead(range->start() + size - blockSize));
 
     void* block = range->tryAllocateAligned(blockSize, blockSize);
@@ -390,7 +390,6 @@ static void testRangeThatCommitsOnDemandHasAccessToWhatIsUsed()
     fill(block, blockSize, 7);
     AOT_TEST_CHECK(isFilled(block, blockSize, 7) && !canRead(range->start() + 32 * MB));
 
-    // One piece of memory for malloc: larger than any segment but the last would be.
     void* large = range->tryAllocate(600 * MB);
     AOT_TEST_CHECK(large && isInside(*range, large, 600 * MB));
     range->free(large);
@@ -398,7 +397,6 @@ static void testRangeThatCommitsOnDemandHasAccessToWhatIsUsed()
     ReservedRangeHeap::setCommitsOnDemand(false);
 }
 
-// A range returns its free memory at malloc's pace and touches nothing that another range has freed, so threads that end together do not wait for one another.
 static void testReleasingFreeMemoryPurgesNoOtherRange()
 {
     if (!bmalloc::api::isEnabled())
@@ -416,7 +414,6 @@ static void testReleasingFreeMemoryPurgesNoOtherRange()
     void* memory = first.tryAllocate(4 * MB);
     AOT_TEST_CHECK(memory);
     fill(memory, 4 * MB, 3);
-    // malloc may start a large block anywhere in a page.
     void* page = std::bit_cast<void*>(roundDownToMultipleOf(pageSize(), std::bit_cast<uintptr_t>(memory) + 2 * MB));
     AOT_TEST_CHECK(isResident(page));
     first.free(memory);
@@ -471,7 +468,6 @@ static void testPiecesOfOneMappingGoTogether()
     AOT_TEST_CHECK(!isMapped(first) && !isMapped(second) && !isMapped(first + MB - pageSize()));
 }
 
-// Something else may be mapped where a piece was released, so nothing there is touched again.
 static void testEarlyReleasedPieceLeavesNeighbors()
 {
     constexpr size_t pieceSize = 64 * KB;
@@ -590,41 +586,89 @@ static void runInProcessWithCage()
     }
 }
 
-#if OS(LINUX) && !ASAN_ENABLED
+#if OS(LINUX) && !ASAN_ENABLED && USE(MIMALLOC)
 static constexpr ASCIILiteral markStackTest = "heap-cage/cage/mark-stack-that-cannot-grow-says-why"_s;
+static constexpr ASCIILiteral lastWordsOnStructuresTest = "heap-cage/cage/last-words-on-structures-take-no-memory"_s;
 
-// A collection at the end of what a limit on address space leaves finds no memory for its mark stack. It cannot go on, and the process says what it ran out of and exits.
-static void testMarkStackThatCannotGrowSaysWhy()
+enum class TakesFromTypedHeaps : bool { No, Yes };
+
+// From the heaps that WebKit sorts what it allocates into (bmalloc/MimallocDomains.h), but not from what malloc itself uses. With No
+// only from ordinary heaps, where what is given back has room for blocks of any size. A typed heap never gives a page to another size.
+// One heap after the other, because each request that fails takes long. The blocks become a list that begins at `taken`.
+static void takeAllOfSize(size_t size, TakesFromTypedHeaps takesFromTypedHeaps, void*& taken)
+{
+    auto takeAll = [&](const Invocable<void*()> auto& tryTake) {
+        while (void* block = tryTake()) {
+            *static_cast<void**>(block) = taken;
+            taken = block;
+        }
+    };
+
+    takeAll([&] {
+        void* block;
+        return tryFastMalloc(size).getValue(block) ? block : nullptr;
+    });
+#if BUSE(HARDENED_MALLOC)
+    for (MallocDomain domain : { MallocDomain::Storage, MallocDomain::Buffers, MallocDomain::PrimitiveBytes })
+        takeAll([&] { return tryDomainMalloc(domain, size); });
+    if (takesFromTypedHeaps == TakesFromTypedHeaps::No)
+        return;
+    for (unsigned which = 0; which < bmalloc::MimallocDomains::numberOfHeaps; ++which)
+        takeAll([&] { return bmalloc::MimallocDomains::tryMalloc(static_cast<bmalloc::MimallocHeap>(which), size); });
+#else
+    UNUSED_PARAM(takesFromTypedHeaps);
+#endif
+}
+
+static void saysLastWordsUnderLimitOnAddressSpace(ASCIILiteral test, ASCIILiteral lastWords, const Invocable<void()> auto& body)
 {
     if (MarkedBlockCage::isEnabled()) {
         AOT_TEST_CHECK(MarkedBlockCage::require().has_value() && MarkedBlockCage::isRequired());
-        void* taken = nullptr;
-        for (size_t size : { 64 * MB, MB, 64 * KB, 4 * KB, KB, static_cast<size_t>(256), static_cast<size_t>(64), static_cast<size_t>(16) }) {
-            void* block;
-            while (tryFastMalloc(size).getValue(block)) {
-                *static_cast<void**>(block) = taken;
-                taken = block;
-            }
-        }
-        MarkStackArray stack;
+        body();
         return;
     }
 
     ChildProcessLauncher launcher("/bin/sh"_s, { });
-    Vector<String> arguments { "-c"_s, "ulimit -c 0 && ulimit -v 2097152 && exec \"$0\" \"$@\""_s, String(programPath()), String(nativeSubcommandName), String(singleProcessFlag), String(markStackTest), "--useAOT=true"_s };
+    Vector<String> arguments { "-c"_s, "ulimit -c 0 && ulimit -v 2097152 && exec \"$0\" \"$@\""_s, String(programPath()), String(nativeSubcommandName), String(singleProcessFlag), String(test), "--useAOT=true"_s };
     ChildProcessResult result = launcher.run(arguments.span());
-    if (!result.exitedWith(EXIT_FAILURE) || !result.output.contains("FATAL: out of memory. The limit on address space (ulimit -v) leaves no room for more JavaScript objects. Raise the limit."_s)) {
+    if (!result.exitedWith(EXIT_FAILURE) || !result.output.contains(lastWords)) {
         dataLogLn(result.output);
         dataLogLn("The process under a limit on address space ", result.description());
-        failNativeTest(__FILE__, __LINE__, markStackTest.characters());
+        failNativeTest(__FILE__, __LINE__, test.characters());
     }
+}
+
+static void saysLastWordsWithNothingLeft(ASCIILiteral test, ASCIILiteral lastWords, const Invocable<void()> auto& findNoMemory)
+{
+    saysLastWordsUnderLimitOnAddressSpace(test, lastWords, [&] {
+        void* taken = nullptr;
+        for (size_t size : { 64 * MB, MB, 64 * KB, 4 * KB })
+            takeAllOfSize(size, TakesFromTypedHeaps::Yes, taken);
+        for (size_t size = KB; size; size -= 16)
+            takeAllOfSize(size, TakesFromTypedHeaps::Yes, taken);
+        findNoMemory();
+    });
+}
+
+static void testMarkStackThatCannotGrowSaysWhy()
+{
+    saysLastWordsWithNothingLeft(markStackTest, "FATAL: out of memory. The limit on address space (ulimit -v) leaves no room for more JavaScript objects. Raise the limit."_s, [] {
+        MarkStackArray stack;
+    });
+}
+
+static void testLastWordsOnStructuresTakeNoMemory()
+{
+    saysLastWordsWithNothingLeft(lastWordsOnStructuresTest, "FATAL: out of memory. The limit on address space (ulimit -v) leaves this executable "_s, [] {
+        MarkedBlockCage::logExhaustion(MarkedBlockCage::ExhaustedHeap::Structures);
+        _exit(EXIT_FAILURE);
+    });
 }
 #endif
 
-#if OS(LINUX) && !ASAN_ENABLED
+#if OS(LINUX) && !ASAN_ENABLED && USE(MIMALLOC)
 static constexpr ASCIILiteral frameLinePrefix = "frame 0x"_s;
 
-// Addresses alone: there may be no memory to name them with.
 static void printFramesAndEnd(int signalNumber, siginfo_t* info, void* context)
 {
     auto print = [](ASCIILiteral prefix, uintptr_t value) {
@@ -664,7 +708,6 @@ static void printFramesAtSignals()
         AOT_TEST_CHECK(!sigaction(signalNumber, &action, nullptr));
 }
 
-// The process ran this executable, so its addresses are named by the symbols of this one.
 static String withNamedFrames(const String& output)
 {
     int file = open("/proc/self/exe", O_RDONLY);
@@ -708,7 +751,6 @@ static String withNamedFrames(const String& output)
     return result.toString();
 }
 
-// Within a limit on address space every cage of the process takes from one range.
 template<void (*body)()>
 static void runInProcessWithSharedRange()
 {
@@ -759,7 +801,6 @@ static Vector<void*, 128> takeBlocksOfSharedReserve(MarkedBlockCage& cage)
     return blocks;
 }
 
-// A cage takes every block of the reserve that the cages of a range share, an out-of-memory error is thrown, and the cage goes away. A cage that was there all along finds as many.
 static void checkSharedReserveIsWholeAgainBehindCageThatThrew()
 {
     MarkedBlockCage first;
@@ -780,13 +821,11 @@ static void checkSharedReserveIsWholeAgainBehindCageThatThrew()
     AOT_TEST_CHECK(takeBlocksOfSharedReserve(waiting).size() == whole);
 }
 
-// The same where the cage stays: it gives a block back for each block that it takes from the range.
 static void checkSharedReserveIsWholeAgainBehindCageThatStays()
 {
     MarkedBlockCage first;
     MarkedBlockCage waiting;
     MarkedBlockCage cage;
-    // Room for what the cage keeps for itself.
     std::array<void*, 8> spare;
     for (void*& block : spare)
         block = first.tryAllocateAligned(blockSize, blockSize);
@@ -805,7 +844,6 @@ static void checkSharedReserveIsWholeAgainBehindCageThatStays()
     AOT_TEST_CHECK(takeBlocksOfSharedReserve(waiting).size() == whole);
 }
 
-// Four cages at once get a cell that is larger than a block, and what they free is there for the next.
 static void checkSharedReserveHoldsLargeCellsOfSeveralCages()
 {
     MarkedBlockCage first;
@@ -817,7 +855,6 @@ static void checkSharedReserveHoldsLargeCellsOfSeveralCages()
     }
     takeAllRoom(first);
 
-    // What a cage kept for itself goes back to the range. Whether that is room for such a cell is up to the range, so another cage takes it.
     for (MarkedBlockCage& cage : cages) {
         AOT_TEST_CHECK(!cage.tryAllocate(sizeOfCellLargerThanBlock) && cage.releaseLastReserve());
         takeAllRoom(first);
@@ -867,10 +904,9 @@ struct MallocFailingOnRequest : FastMalloc {
     static inline bool s_refuses { false };
 };
 
-// A table that reserved room for one more key does not grow when the key is added. If the allocation fails, it reports that and keeps its contents.
 static void checkTableIsUnchangedWhenGrowthFails()
 {
-    using Map = HashMap<unsigned, unsigned, DefaultHash<unsigned>, HashTraits<unsigned>, HashTraits<unsigned>, WTF::HashTableTraits, WTF::ShouldValidateKey::Yes, MallocFailingOnRequest>;
+    using Map = HashMap<unsigned, unsigned, DefaultHash<unsigned>, HashTraits<unsigned>, HashTraits<unsigned>, WTF::HashTableTraits, MallocFailingOnRequest>;
     Map map;
     auto holdsKeysUpTo = [&](unsigned last) {
         if (map.size() != last)
@@ -903,7 +939,6 @@ static void checkTableIsUnchangedWhenGrowthFails()
     AOT_TEST_CHECK(map.capacity() == capacity);
     AOT_TEST_CHECK(holdsKeysUpTo(key));
 
-    // Removed keys leave deleted buckets, which a rehash at the same size drops. That also needs memory.
     for (unsigned removed = key; removed > key - 100; --removed)
         map.remove(removed);
     key -= 100;
@@ -930,7 +965,317 @@ static void checkTableIsUnchangedWhenGrowthFails()
     AOT_TEST_CHECK(empty.capacity() == capacity);
 }
 
+class LargePiecesOfMalloc {
+    WTF_MAKE_NONCOPYABLE(LargePiecesOfMalloc);
+public:
+    LargePiecesOfMalloc()
+    {
+        // The lists and tables that must not grow are Storage, and what is made beside them needs its typed heaps.
+        takeAllOfSize(64 * MB, TakesFromTypedHeaps::No, m_taken);
+        for (size_t size = MB; size >= 64 * KB; size -= 8 * KB)
+            takeAllOfSize(size, TakesFromTypedHeaps::No, m_taken);
+    }
+
+    ~LargePiecesOfMalloc() { giveBack(); }
+
+    void giveBack()
+    {
+        while (m_taken)
+            fastFree(std::exchange(m_taken, *static_cast<void**>(m_taken)));
+    }
+
+private:
+    void* m_taken { nullptr };
+};
+
+static BlockDirectory& directoryOf(const JSCell* cell)
+{
+    AOT_TEST_CHECK(cell && !cell->isPreciseAllocation());
+    return *cell->markedBlock().handle().directory();
+}
+
+static unsigned numberOfBlocks(BlockDirectory& directory)
+{
+    unsigned count = 0;
+    directory.forEachBlock([&](MarkedBlock::Handle*) {
+        ++count;
+    });
+    return count;
+}
+
+class BlocksOfNoHeap {
+    WTF_MAKE_NONCOPYABLE(BlocksOfNoHeap);
+public:
+    BlocksOfNoHeap(VM& vm, JSGlobalObject* realm)
+        : m_vm(vm)
+        , m_blocks(vm.heap.objectSpace().blocks())
+        , m_directory(directoryOf(constructEmptyObject(realm)))
+    {
+    }
+
+    ~BlocksOfNoHeap()
+    {
+        while (m_count)
+            m_blocks.remove(block(--m_count));
+    }
+
+    bool tryAdd()
+    {
+        if (!m_vm.heap.cage().willAddBlock(m_vm, m_directory))
+            return false;
+        unsigned capacity = m_blocks.set().capacity();
+        m_blocks.add(block(m_count++));
+        AOT_TEST_CHECK(m_blocks.set().capacity() == capacity);
+        return true;
+    }
+
+    void addUntilCapacityIs(unsigned capacity)
+    {
+        while (m_blocks.set().capacity() < capacity)
+            AOT_TEST_CHECK(tryAdd());
+        AOT_TEST_CHECK(m_blocks.set().capacity() == capacity);
+    }
+
+    void addUntilSetHasNoRoom()
+    {
+        unsigned capacity = m_blocks.set().capacity();
+        while (tryAdd()) { }
+        AOT_TEST_CHECK(m_blocks.set().capacity() == capacity);
+    }
+
+private:
+    static MarkedBlock* block(unsigned index) { return std::bit_cast<MarkedBlock*>(static_cast<uintptr_t>(index + 1) * blockSize); }
+
+    VM& m_vm;
+    MarkedBlockSet& m_blocks;
+    BlockDirectory& m_directory;
+    unsigned m_count { 0 };
+};
+
+static constexpr ASCIILiteral noRoomForObjectsUnderLimit = "FATAL: out of memory. The limit on address space (ulimit -v) leaves no room for more JavaScript objects. Raise the limit."_s;
+
+static constexpr unsigned capacityOfSetWithLargeTable = 16384;
+
+static void checkSetOfBlocksWithoutMemoryToGrowTakesWhatItHasRoomFor()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    const auto& set = vm.heap.objectSpace().blocks().set();
+    DeferGC deferGC(vm);
+    BlocksOfNoHeap blocks(vm, realm);
+
+    blocks.addUntilCapacityIs(capacityOfSetWithLargeTable);
+
+    LargePiecesOfMalloc pieces;
+    blocks.addUntilSetHasNoRoom();
+    AOT_TEST_CHECK(set.size() > capacityOfSetWithLargeTable / 2 - capacityOfSetWithLargeTable / 16);
+    AOT_TEST_CHECK(!blocks.tryAdd() && set.capacity() == capacityOfSetWithLargeTable);
+    AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError());
+
+    pieces.giveBack();
+    AOT_TEST_CHECK(blocks.tryAdd() && set.capacity() == 2 * capacityOfSetWithLargeTable);
+}
+
+static constexpr ASCIILiteral setOfBlocksWithoutRoomTest = "heap-cage/cage/set-of-blocks-without-room-for-a-block-says-why"_s;
+
+static void testSetOfBlocksWithoutRoomForBlockSaysWhy()
+{
+    saysLastWordsUnderLimitOnAddressSpace(setOfBlocksWithoutRoomTest, noRoomForObjectsUnderLimit, [] {
+        TestVM test;
+        JSGlobalObject* realm = test.createRealm();
+        VM& vm = test.vm();
+        DeferGC deferGC(vm);
+        BlocksOfNoHeap blocks(vm, realm);
+        blocks.addUntilCapacityIs(capacityOfSetWithLargeTable);
+        LargePiecesOfMalloc pieces;
+        blocks.addUntilSetHasNoRoom();
+        for (unsigned count = 0; count < 100000; ++count)
+            constructEmptyObject(realm);
+    });
+}
+
+static constexpr ASCIILiteral structureBlockWithoutRoomTest = "heap-cage/cage/structure-block-that-the-set-has-no-room-for-names-the-limit-on-address-space"_s;
+
+static void testStructureBlockThatSetHasNoRoomForNamesLimitOnAddressSpace()
+{
+    saysLastWordsUnderLimitOnAddressSpace(structureBlockWithoutRoomTest, noRoomForObjectsUnderLimit, [] {
+        TestVM test;
+        JSGlobalObject* realm = test.createRealm();
+        VM& vm = test.vm();
+        DeferGC deferGC(vm);
+        BlocksOfNoHeap blocks(vm, realm);
+        blocks.addUntilCapacityIs(capacityOfSetWithLargeTable);
+        LargePiecesOfMalloc pieces;
+        blocks.addUntilSetHasNoRoom();
+        for (unsigned count = 0; count < 100000; ++count)
+            JSFinalObject::createStructure(vm, realm, jsNull(), 0);
+    });
+}
+
+static void checkStorageGetsNoBlockThatSetHasNoRoomFor()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    DeferGC deferGC(vm);
+    BlocksOfNoHeap blocks(vm, realm);
+    blocks.addUntilCapacityIs(capacityOfSetWithLargeTable);
+    LargePiecesOfMalloc pieces;
+    blocks.addUntilSetHasNoRoom();
+
+    constexpr size_t size = 64;
+    constexpr unsigned most = 100000;
+    auto tryAllocate = [&] {
+        return vm.auxiliarySpace().allocate(vm, size, nullptr, AllocationFailureMode::ReturnNull);
+    };
+    unsigned made = 0;
+    while (made < most && tryAllocate())
+        ++made;
+    AOT_TEST_CHECK(made < most);
+    AOT_TEST_CHECK(!tryAllocate());
+
+    pieces.giveBack();
+    AOT_TEST_CHECK(tryAllocate());
+}
+
+static constexpr unsigned capacityOfListBeforeLargeList = 2053;
+static constexpr unsigned capacityOfLargeListOfBlocks = 3079;
+
+static constexpr ASCIILiteral listOfBlocksWithoutRoomTest = "heap-cage/cage/list-of-blocks-without-room-for-a-block-says-why"_s;
+
+static void testListOfBlocksWithoutRoomForBlockSaysWhy()
+{
+    saysLastWordsUnderLimitOnAddressSpace(listOfBlocksWithoutRoomTest, noRoomForObjectsUnderLimit, [] {
+        TestVM test;
+        JSGlobalObject* realm = test.createRealm();
+        VM& vm = test.vm();
+        DeferGC deferGC(vm);
+        BlocksOfNoHeap blocks(vm, realm);
+        blocks.addUntilCapacityIs(capacityOfSetWithLargeTable);
+
+        BlockDirectory& directory = directoryOf(constructEmptyObject(realm));
+        auto addObjects = [&] {
+            for (unsigned count = 0; count < 100; ++count)
+                constructEmptyObject(realm);
+        };
+        while (numberOfBlocks(directory) <= capacityOfListBeforeLargeList)
+            addObjects();
+        AOT_TEST_CHECK(numberOfBlocks(directory) < capacityOfLargeListOfBlocks);
+
+        LargePiecesOfMalloc pieces;
+        for (unsigned count = 0; count < 16 * capacityOfLargeListOfBlocks; ++count)
+            addObjects();
+    });
+}
+
+static void checkDirectoryTakesNoBlockThatItsListHasNoRoomFor()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+    constexpr unsigned lengthOfKept = 200;
+    constexpr unsigned lengthOfDropped = 300;
+    auto create = [&](unsigned length) {
+        JSBigInt* cell = JSBigInt::tryCreateWithLength(vm, length);
+        AOT_TEST_CHECK(cell);
+        return cell;
+    };
+
+    MarkedArgumentBuffer kept;
+    BlockDirectory* directory;
+    BlockDirectory* directoryOfDropped;
+    {
+        DeferGCForAWhile deferGC(vm);
+        auto createKept = [&] {
+            JSBigInt* cell = create(lengthOfKept);
+            kept.append(cell);
+            return &cell->markedBlock();
+        };
+        for (unsigned count = 0; count < 300; ++count)
+            createKept();
+        MarkedBlock* block = createKept();
+        MarkedBlock* next;
+        while ((next = createKept()) == block) { }
+        block = next;
+        unsigned cellsPerBlock = 1;
+        while ((next = createKept()) == block)
+            ++cellsPerBlock;
+        directory = &directoryOf(kept.last().asCell());
+        unsigned cellsInLastBlock = 1;
+        while (numberOfBlocks(*directory) < capacityOfLargeListOfBlocks || cellsInLastBlock < cellsPerBlock) {
+            block = next;
+            next = createKept();
+            cellsInLastBlock = next == block ? cellsInLastBlock + 1 : 1;
+        }
+        AOT_TEST_CHECK(numberOfBlocks(*directory) == capacityOfLargeListOfBlocks);
+
+        for (unsigned count = 0; count < 200; ++count)
+            create(lengthOfDropped);
+        directoryOfDropped = &directoryOf(create(lengthOfDropped));
+    }
+    vm.heap.collectSync(CollectionScope::Full);
+    AOT_TEST_CHECK(numberOfBlocks(*directory) == capacityOfLargeListOfBlocks);
+    unsigned blocksOfDropped = numberOfBlocks(*directoryOfDropped);
+    AOT_TEST_CHECK(blocksOfDropped);
+    AOT_TEST_CHECK(vm.heap.objectSpace().blocks().set().size() < 4000);
+
+    DeferGCForAWhile deferGC(vm);
+    LargePiecesOfMalloc pieces;
+    AOT_TEST_CHECK(!JSBigInt::tryCreateWithLength(vm, lengthOfKept));
+    AOT_TEST_CHECK(numberOfBlocks(*directory) == capacityOfLargeListOfBlocks && numberOfBlocks(*directoryOfDropped) == blocksOfDropped);
+
+    pieces.giveBack();
+    AOT_TEST_CHECK(JSBigInt::tryCreateWithLength(vm, lengthOfKept));
+    AOT_TEST_CHECK(numberOfBlocks(*directory) == capacityOfLargeListOfBlocks + 1);
+}
+
 #endif
+
+static void checkBitsGrowForListOfBlocksThatGrewBeforeItsBlock()
+{
+    TestVM test;
+    VM& vm = test.vm();
+    DeferGCForAWhile deferGC(vm);
+    constexpr unsigned length = 100;
+    auto create = [&] {
+        JSBigInt* cell = JSBigInt::tryCreateWithLength(vm, length);
+        AOT_TEST_CHECK(cell && !cell->isPreciseAllocation());
+        return cell;
+    };
+    JSBigInt* cell = create();
+    for (unsigned count = 0; count < 300; ++count)
+        cell = create();
+    BlockDirectory& directory = *cell->markedBlock().handle().directory();
+    directory.assertMayAccessBitsUnlocked();
+    unsigned blocksBefore = 0;
+    directory.forEachBlock([&](MarkedBlock::Handle*) {
+        ++blocksBefore;
+    });
+
+    constexpr unsigned blocksToAdd = 100;
+    unsigned blocksAdded = 0;
+    Vector<MarkedBlock::Handle*> added;
+    while (blocksAdded < blocksToAdd) {
+        AOT_TEST_CHECK(directory.tryMakeRoomForBlock());
+        MarkedBlock* block = &cell->markedBlock();
+        cell = create();
+        if (&cell->markedBlock() != block) {
+            AOT_TEST_CHECK(cell->markedBlock().handle().directory() == &directory);
+            added.append(&cell->markedBlock().handle());
+            ++blocksAdded;
+        }
+    }
+
+    unsigned blocksAfter = 0;
+    directory.forEachBlock([&](MarkedBlock::Handle* handle) {
+        ++blocksAfter;
+        AOT_TEST_CHECK(handle->directory() == &directory);
+    });
+    AOT_TEST_CHECK(blocksAfter == blocksBefore + blocksToAdd);
+    for (MarkedBlock::Handle* handle : added)
+        AOT_TEST_CHECK(directory.isLive(handle));
+}
 
 static bool covers(MarkedBlockCage::Indices indices, uintptr_t base, const void* pointer, size_t size)
 {
@@ -1044,7 +1389,6 @@ static void checkSecondHeapGetsItsOwnBase()
     AOT_TEST_CHECK(second.cage().contains(cellOfSecond) && !second.cage().contains(cellOfFirst));
 }
 
-// What is held back so that a full cage can end in an error: nothing until the cage is half full, then a block for each block that the heap takes.
 static void checkReserveIsKeptOnceHalfFull()
 {
     TestVM test;
@@ -1067,7 +1411,6 @@ static void checkReserveIsKeptOnceHalfFull()
         cage.keepReserveOnceHalfFull();
     AOT_TEST_CHECK(cage.reserveSize() == whole);
 
-    // A quarter stays behind for a thread that finds no place to throw the error and has to be ended.
     AOT_TEST_CHECK(cage.releaseReserve() && cage.reserveSize() == whole / 4 && !cage.releaseReserve());
     cage.keepReserveOnceHalfFull();
     AOT_TEST_CHECK(cage.reserveSize() == whole / 4);
@@ -1081,7 +1424,6 @@ static void checkReserveIsKeptOnceHalfFull()
         cage.free(block);
 }
 
-// In the scope, a fallible allocation in a full cage uses the reserve instead of returning null.
 static void checkInfallibleScopeUsesReserve()
 {
     TestVM test;
@@ -1110,6 +1452,13 @@ static void checkInfallibleScopeUsesReserve()
         AOT_TEST_CHECK(!cage.allocationsAreInfallible() && cage.reserveSize() < whole && traps.needsOutOfMemoryError() && cage.owesCollection());
         AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryError(vm) && traps.needsOutOfMemoryError());
     }
+#if BUSE(HARDENED_MALLOC)
+    // The collection makes room for cells of the same kinds alone. The reserve would be for any kind.
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryError(vm) && traps.needsOutOfMemoryError());
+    AOT_TEST_CHECK(JSBigInt::tryCreateWithLength(vm, shortLength));
+    vm.heap.objectSpace().releaseRetiredMemory();
+    cage.didFindNoRoomWithoutCollecting();
+#endif
     AOT_TEST_CHECK(cage.tryTakeBackOutOfMemoryError(vm));
     AOT_TEST_CHECK(!traps.needsOutOfMemoryError() && !cage.owesCollection() && cage.reserveSize());
 }
@@ -1132,7 +1481,6 @@ static void checkConstantsAreCompiledInFullCage()
     AOT_TEST_CHECK(!exception && result.isInt32() && result.asInt32() == 5);
 }
 
-// An error that waits for the next function entry holds the limit that entries test, not the polls of loops, and an ordinary stop that comes and goes leaves it waiting.
 static void checkErrorWaitsAtFunctionEntriesAlone()
 {
     TestVM test;
@@ -1167,7 +1515,6 @@ static void checkErrorWaitsAtFunctionEntriesAlone()
     traps.unregisterMirror(mirror);
 }
 
-// A heap that stays almost full of live objects finds no room again and again, with little allocated in between. The fourth time in a row the error is owed.
 static void checkErrorIsOwedOnceCollectionsBuyNextToNothing()
 {
     TestVM test;
@@ -1192,18 +1539,15 @@ static void checkErrorIsOwedOnceCollectionsBuyNextToNothing()
     AOT_TEST_CHECK(much() > 1);
 
     AOT_TEST_CHECK(!isOwedWhenNoRoomIsFoundAfterAllocating(much()) && !isOwedAfterThreeTimesLittle());
-    // One request tries again after its collection.
     AOT_TEST_CHECK(!isOwedWhenNoRoomIsFoundAfterAllocating(0) && !isOwedWhenNoRoomIsFoundAfterAllocating(0));
     AOT_TEST_CHECK(isOwedWhenNoRoomIsFoundAfterAllocating(1));
     traps.setNeedsOutOfMemoryError(false);
 
-    // A collection that bought much starts the count anew.
     AOT_TEST_CHECK(!isOwedWhenNoRoomIsFoundAfterAllocating(much()) && !isOwedAfterThreeTimesLittle());
     AOT_TEST_CHECK(!isOwedWhenNoRoomIsFoundAfterAllocating(much()) && !isOwedAfterThreeTimesLittle());
     AOT_TEST_CHECK(isOwedWhenNoRoomIsFoundAfterAllocating(much() - 1));
     traps.setNeedsOutOfMemoryError(false);
 
-    // So does an error that the program is given in another way.
     AOT_TEST_CHECK(!isOwedWhenNoRoomIsFoundAfterAllocating(much()) && !isOwedAfterThreeTimesLittle());
     AOT_TEST_CHECK(createOutOfMemoryError(realm));
     AOT_TEST_CHECK(!isOwedAfterThreeTimesLittle());
@@ -1211,7 +1555,6 @@ static void checkErrorIsOwedOnceCollectionsBuyNextToNothing()
     traps.setNeedsOutOfMemoryError(false);
 }
 
-// A request for storage that fails gives the program an error of its own. Cells in a range of a fixed size have nothing to do with it. Cells in a range that grows lack the same room.
 template<bool isSettled>
 static void checkErrorOfAnotherRequestAndErrorOwedForCells()
 {
@@ -1222,7 +1565,6 @@ static void checkErrorOfAnotherRequestAndErrorOwedForCells()
         vm.heap.didAllocate(bytes);
         test.cage().didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Cells);
     };
-    // Much has been allocated since the last time, which starts the count anew.
     findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
     for (unsigned times = 0; times < 4; ++times)
         findNoRoomAfterAllocating(1);
@@ -1232,7 +1574,6 @@ static void checkErrorOfAnotherRequestAndErrorOwedForCells()
     vm.traps().setNeedsOutOfMemoryError(false);
 }
 
-// The error that barren collections owe is offered to a poll first: one more full collection runs there. If little can be allocated behind that one too, the error is owed again and is anybody's to throw.
 static void checkErrorOwedByBarrenCollectionsIsOfferedToPollOnce()
 {
     TestVM test;
@@ -1258,7 +1599,6 @@ static void checkErrorOwedByBarrenCollectionsIsOfferedToPollOnce()
     AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && traps.needsOutOfMemoryError());
     traps.setNeedsOutOfMemoryError(false);
 
-    // No poll came by before the next barren collection.
     findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
     for (unsigned times = 0; times < 4; ++times)
         findNoRoomAfterAllocating(1);
@@ -1270,7 +1610,6 @@ static void checkErrorOwedByBarrenCollectionsIsOfferedToPollOnce()
 
 static void runOutOfStructures(VM& vm)
 {
-    // A whole reserve, as the allocator keeps once a quarter of its heap is in use.
     StructureAlignedMemoryAllocator::releaseReserve();
     AOT_TEST_CHECK(StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
 
@@ -1291,20 +1630,188 @@ static bool throwErrorIfOwed(VM& vm, JSGlobalObject* realm)
     return hasThrown;
 }
 
-// The allocator of Structures has given out its reserve, and keeps one again once it hears that the error was thrown.
-static void checkErrorOwedForStructuresIsHeardOfByTheirAllocator()
+// The process ends in the handler, and its exit status is the test's result.
+static void checkProcessEndsIn(const Invocable<void()> auto& settle)
+{
+    MarkedBlockCage::setExhaustionHandler([] {
+        std::_Exit(EXIT_SUCCESS);
+    });
+    settle();
+    failNativeTest(__FILE__, __LINE__, "the process ends");
+}
+
+static void checkErrorOwedForStructuresEndsProcess()
 {
     TestVM test;
     JSGlobalObject* realm = test.createRealm();
     VM& vm = test.vm();
 
     runOutOfStructures(vm);
-    AOT_TEST_CHECK(vm.traps().needsOutOfMemoryError() && test.cage().describeExhaustedLimit().contains("Structures"_s));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
 
-    AOT_TEST_CHECK(throwErrorIfOwed(vm, realm));
-    AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !test.cage().describeExhaustedLimit().contains("Structures"_s));
-    // Only an allocator that still waits for the error takes back what it gave out.
-    AOT_TEST_CHECK(!StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
+static void checkErrorOfAnotherRequestThatSettlesStructuresAndTablesEndsProcess()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+
+    runOutOfStructures(vm);
+    test.cage().addExhaustedHeap(MarkedBlockCage::ExhaustedHeap::Tables);
+    checkProcessEndsIn([&] { createOutOfMemoryError(realm); });
+}
+
+static void checkErrorThatBarrenCollectionsOweForStructuresEndsProcess()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+    auto findNoRoomAfterAllocating = [&](size_t bytes) {
+        vm.heap.didAllocate(bytes);
+        cage.didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Structures);
+    };
+    findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
+    for (unsigned times = 0; times < 5; ++times)
+        findNoRoomAfterAllocating(1);
+
+    runOutOfStructures(vm);
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && cage.describeExhaustedLimit().contains("Structures"_s));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
+
+static void checkEndForStructuresWaitsForTheCollectionThatIsOwed()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+
+    {
+        DeferGCForAWhile deferGC(vm);
+        cage.didFindNoRoomWithoutCollecting();
+        runOutOfStructures(vm);
+        AOT_TEST_CHECK(cage.errorWaitsForPoll() && !throwErrorIfOwed(vm, realm));
+        AOT_TEST_CHECK(cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && vm.traps().needsOutOfMemoryError());
+    }
+    AOT_TEST_CHECK(cage.tryTakeBackOutOfMemoryErrorAtPoll(vm));
+    AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !cage.errorWaitsForPoll());
+
+    vm.traps().setNeedsOutOfMemoryError(true);
+    AOT_TEST_CHECK(throwErrorIfOwed(vm, realm) && !vm.traps().needsOutOfMemoryError());
+}
+
+static void checkErrorForCellsThatWaitsForPollLeavesProcessRunning()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+    auto findNoRoomAfterAllocating = [&](size_t bytes) {
+        vm.heap.didAllocate(bytes);
+        cage.didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Cells);
+    };
+    findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
+    for (unsigned times = 0; times < 4; ++times)
+        findNoRoomAfterAllocating(1);
+    AOT_TEST_CHECK(cage.errorWaitsForPoll());
+
+    didThrowOwedOutOfMemoryError(vm);
+    AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !cage.errorWaitsForPoll());
+}
+
+static void checkPollTakesBackOnceWhatBarrenCollectionsOweForStructures()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+    auto findNoRoomAfterAllocating = [&](size_t bytes) {
+        vm.heap.didAllocate(bytes);
+        cage.didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Structures);
+    };
+    findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
+    for (unsigned times = 0; times < 4; ++times)
+        findNoRoomAfterAllocating(1);
+    AOT_TEST_CHECK(cage.errorWaitsForPoll() && cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && !vm.traps().needsOutOfMemoryError());
+
+    findNoRoomAfterAllocating(1);
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
+
+static void checkReserveOfStructuresThatAnotherVMRestoredTakesErrorBack()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+
+    runOutOfStructures(vm);
+    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
+    AOT_TEST_CHECK(test.cage().tryTakeBackOutOfMemoryErrorAtPoll(vm) && !vm.traps().needsOutOfMemoryError());
+}
+
+static void checkReserveOfStructuresIsWholeAgainBehindVMThatWasOwedError()
+{
+    {
+        TestVM test;
+        runOutOfStructures(test.vm());
+    }
+    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::releaseReserve());
+}
+
+static void checkTerminationGoesBeforeEndForStructures()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    vm.ensureTerminationException();
+
+    runOutOfStructures(vm);
+    {
+        auto topScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        vm.notifyNeedTermination();
+        bool hasThrown = [&] {
+            auto scope = DECLARE_THROW_SCOPE(vm);
+            return throwOutOfMemoryErrorIfOwed(vm, realm, scope);
+        }();
+        AOT_TEST_CHECK(hasThrown && topScope.exception() && vm.hasPendingTerminationException());
+        AOT_TEST_CHECK(vm.cancelTermination() && vm.traps().needsOutOfMemoryError());
+    }
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
+
+static void checkBarrenCollectionsForStructuresEndNoThreadAlone()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage::setLastReserveHandler([](VM&) {
+        failNativeTest(__FILE__, __LINE__, "the thread is not asked to end alone");
+    });
+    checkProcessEndsIn([&] {
+        for (unsigned times = 0; times <= 16; ++times) {
+            vm.heap.didAllocate(1);
+            test.cage().didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Structures);
+        }
+    });
+}
+
+static void checkErrorStaysOwedForStructuresBehindLastReserveOfCells()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+
+    uintptr_t middle = cage.start() + cage.size() / 2;
+    while (std::bit_cast<uintptr_t>(cage.tryAllocateAligned(blockSize, blockSize)) - cage.start() < middle - cage.start()) { }
+    cage.keepReserveOnceHalfFull();
+    AOT_TEST_CHECK(cage.reserveSize() && cage.releaseLastReserve());
+
+    runOutOfStructures(vm);
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
 }
 
 static void checkRangeIsReused()
@@ -1320,7 +1827,6 @@ static void checkRangeIsReused()
     AOT_TEST_CHECK(baseOfFirst && second.cage().base() == baseOfFirst);
 }
 
-// Far more blocks than the helper thread keeps, with pauses in which it fills its supply: some come from the supply and some straight from the cage.
 static void checkBlocksToFillAreFreshBlocksOfTheCage()
 {
     uintptr_t base;
@@ -1347,7 +1853,6 @@ static void checkBlocksToFillAreFreshBlocksOfTheCage()
         for (void* block : blocks)
             allocator.freeAlignedMemory(block);
     }
-    // The helper has ended and has given back what it held, so the range serves the next heap.
     CagedAlignedMemoryAllocator next;
     AOT_TEST_CHECK(next.cage().base() == base);
     void* block = next.tryAllocateBlockToFill();
@@ -1356,7 +1861,6 @@ static void checkBlocksToFillAreFreshBlocksOfTheCage()
 }
 
 #if !ENABLE(MALLOC_HEAP_BREAKDOWN)
-// The blocks of array storage come from the other allocator, which waits for as many requests of its own. The cage's count starts its supply too.
 static void checkOtherAllocatorWarmsUpWithTheCage()
 {
     auto takeBlockOutsideTheCage = [] {
@@ -1391,16 +1895,18 @@ static void checkOtherAllocatorWarmsUpWithTheCage()
 namespace {
 
 enum class CellKind : bool { InBlock, Precise };
-enum class WordForm : uint8_t { IndexInLowHalf, IndexInHighHalf, Offset, OffsetIntoCell, OtherIndex };
+enum class WordForm : uint8_t { Pointer, IndexInLowHalf, IndexInHighHalf, Offset, OffsetIntoCell };
 
 constexpr unsigned numberOfCandidates = 32;
 using Words = std::array<uint64_t, numberOfCandidates>;
 
 } // anonymous namespace
 
-static uint64_t wordFor(uint32_t index, WordForm form)
+static uint64_t wordFor(uintptr_t base, uint32_t index, WordForm form)
 {
     switch (form) {
+    case WordForm::Pointer:
+        return std::bit_cast<uintptr_t>(MarkedBlockCage::decode(base, index));
     case WordForm::IndexInLowHalf:
         return index;
     case WordForm::IndexInHighHalf:
@@ -1409,8 +1915,6 @@ static uint64_t wordFor(uint32_t index, WordForm form)
         return static_cast<uint64_t>(index) << MarkedBlockCage::shift;
     case WordForm::OffsetIntoCell:
         return (static_cast<uint64_t>(index) << MarkedBlockCage::shift) + 8;
-    case WordForm::OtherIndex:
-        return index ^ 1;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -1422,12 +1926,11 @@ static uint32_t indexIn(uint64_t word, WordForm form)
         return static_cast<uint32_t>(word);
     case WordForm::IndexInHighHalf:
         return static_cast<uint32_t>(word >> 32);
+    case WordForm::Pointer:
     case WordForm::Offset:
         return static_cast<uint32_t>(word >> MarkedBlockCage::shift);
     case WordForm::OffsetIntoCell:
         return static_cast<uint32_t>((word - 8) >> MarkedBlockCage::shift);
-    case WordForm::OtherIndex:
-        return static_cast<uint32_t>(word) ^ 1;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -1437,7 +1940,7 @@ static NEVER_INLINE void createUnreferencedCells(TestVM& test, JSGlobalObject* r
     for (uint64_t& word : words) {
         JSCell* cell = kind == CellKind::Precise ? static_cast<JSCell*>(JSBigInt::tryCreateWithLength(test.vm(), 200 * KB / sizeof(JSBigInt::Digit))) : constructEmptyObject(realm);
         AOT_TEST_CHECK(cell && cell->isPreciseAllocation() == (kind == CellKind::Precise));
-        word = wordFor(MarkedBlockCage::encode(test.cage().base(), cell), form);
+        word = wordFor(test.cage().base(), MarkedBlockCage::encode(test.cage().base(), cell), form);
     }
 }
 
@@ -1461,16 +1964,16 @@ static NEVER_INLINE unsigned countCellsMarkedThroughWords(CellKind kind, WordFor
     return numberOfMarkedCells;
 }
 
-template<CellKind kind, WordForm form>
-static void checkWordKeepsCellsAlive()
+template<CellKind kind>
+static void checkPointerKeepsCellsAlive()
 {
-    AOT_TEST_CHECK(countCellsMarkedThroughWords(kind, form) == numberOfCandidates);
+    AOT_TEST_CHECK(countCellsMarkedThroughWords(kind, WordForm::Pointer) == numberOfCandidates);
 }
 
-template<CellKind kind>
-static void checkOtherIndexKeepsNothingAlive()
+template<CellKind kind, WordForm form>
+static void checkWordKeepsNothingAlive()
 {
-    AOT_TEST_CHECK(countCellsMarkedThroughWords(kind, WordForm::OtherIndex) < numberOfCandidates / 2);
+    AOT_TEST_CHECK(countCellsMarkedThroughWords(kind, form) < numberOfCandidates / 2);
 }
 
 template<void (*body)()>
@@ -1501,17 +2004,22 @@ std::span<const NativeTest> heapCageTests()
         { "heap-cage/cage/encode-decode-round-trip"_s, testEncodeDecodeRoundTrip },
         { "heap-cage/cage/base-of-any-cell"_s, testBaseOfAnyCell },
         { "heap-cage/cage/off-without-compiled-code"_s, testCageIsOffWithoutCompiledCode },
-#if OS(LINUX) && !ASAN_ENABLED
+#if OS(LINUX) && !ASAN_ENABLED && USE(MIMALLOC)
         { markStackTest, testMarkStackThatCannotGrowSaysWhy },
+        { lastWordsOnStructuresTest, testLastWordsOnStructuresTakeNoMemory },
         { "heap-cage/cage/shared-reserve-is-whole-again-behind-a-cage-that-threw"_s, runInProcessWithSharedRange<checkSharedReserveIsWholeAgainBehindCageThatThrew> },
         { "heap-cage/cage/shared-reserve-is-whole-again-behind-a-cage-that-stays"_s, runInProcessWithSharedRange<checkSharedReserveIsWholeAgainBehindCageThatStays> },
         { "heap-cage/cage/shared-reserve-holds-large-cells-of-several-cages"_s, runInProcessWithSharedRange<checkSharedReserveHoldsLargeCellsOfSeveralCages> },
         { "heap-cage/cage/cell-in-a-full-range-grows-into-the-shared-reserve"_s, runInProcessWithSharedRange<checkCellInFullRangeGrowsIntoSharedReserve> },
         { "heap-cage/cage/no-address-in-the-image-names-a-cell-under-a-limit-on-address-space"_s, runInProcessWithSharedRange<checkNoAddressInImageNamesCell> },
         { "heap-cage/cage/error-of-another-request-settles-cells-under-a-limit-on-address-space"_s, runInProcessWithSharedRange<checkErrorOfAnotherRequestAndErrorOwedForCells<true>> },
-#if USE(MIMALLOC)
         { "heap-cage/tables/a-table-that-finds-no-memory-to-grow-stays-as-it-was"_s, checkTableIsUnchangedWhenGrowthFails },
-#endif
+        { "heap-cage/cage/set-of-blocks-without-memory-to-grow-takes-what-it-has-room-for"_s, runInProcessWithSharedRange<checkSetOfBlocksWithoutMemoryToGrowTakesWhatItHasRoomFor> },
+        { setOfBlocksWithoutRoomTest, testSetOfBlocksWithoutRoomForBlockSaysWhy },
+        { structureBlockWithoutRoomTest, testStructureBlockThatSetHasNoRoomForNamesLimitOnAddressSpace },
+        { "heap-cage/cage/storage-gets-no-block-that-the-set-has-no-room-for"_s, runInProcessWithSharedRange<checkStorageGetsNoBlockThatSetHasNoRoomFor> },
+        { listOfBlocksWithoutRoomTest, testListOfBlocksWithoutRoomForBlockSaysWhy },
+        { "heap-cage/cage/directory-takes-no-block-that-its-list-has-no-room-for"_s, runInProcessWithSharedRange<checkDirectoryTakesNoBlockThatItsListHasNoRoomFor> },
 #endif
         { "heap-cage/cage/used-indices-cover-allocations"_s, withCage<checkUsedIndicesCoverAllocations> },
         { "heap-cage/cage/every-cell-is-inside"_s, withCage<checkEveryCellIsInside> },
@@ -1524,26 +2032,37 @@ std::span<const NativeTest> heapCageTests()
         { "heap-cage/cage/second-heap-gets-its-own-base"_s, withCage<checkSecondHeapGetsItsOwnBase> },
         { "heap-cage/cage/range-is-reused"_s, withCage<checkRangeIsReused> },
         { "heap-cage/cage/reserve-is-kept-once-half-full"_s, withCage<checkReserveIsKeptOnceHalfFull> },
+        { "heap-cage/cage/bits-grow-for-a-list-of-blocks-that-grew-before-its-block"_s, withCage<checkBitsGrowForListOfBlocksThatGrewBeforeItsBlock> },
         { "heap-cage/cage/infallible-scope-uses-reserve"_s, withCage<checkInfallibleScopeUsesReserve> },
         { "heap-cage/cage/constants-are-compiled-in-full-cage"_s, withCage<checkConstantsAreCompiledInFullCage> },
         { "heap-cage/cage/error-waits-at-function-entries-alone"_s, withCage<checkErrorWaitsAtFunctionEntriesAlone> },
         { "heap-cage/cage/error-is-owed-once-collections-buy-next-to-nothing"_s, withCage<checkErrorIsOwedOnceCollectionsBuyNextToNothing> },
         { "heap-cage/cage/error-owed-by-barren-collections-is-offered-to-a-poll-once"_s, withCage<checkErrorOwedByBarrenCollectionsIsOfferedToPollOnce> },
-        { "heap-cage/cage/error-owed-for-structures-is-heard-of-by-their-allocator"_s, withCage<checkErrorOwedForStructuresIsHeardOfByTheirAllocator> },
+        { "heap-cage/cage/error-owed-for-structures-ends-the-process"_s, withCage<checkErrorOwedForStructuresEndsProcess> },
+        { "heap-cage/cage/error-of-another-request-that-settles-structures-and-tables-ends-the-process"_s, withCage<checkErrorOfAnotherRequestThatSettlesStructuresAndTablesEndsProcess> },
+        { "heap-cage/cage/error-that-barren-collections-owe-for-structures-ends-the-process"_s, withCage<checkErrorThatBarrenCollectionsOweForStructuresEndsProcess> },
+        { "heap-cage/cage/end-for-structures-waits-for-the-collection-that-is-owed"_s, withCage<checkEndForStructuresWaitsForTheCollectionThatIsOwed> },
+        { "heap-cage/cage/error-for-cells-that-waits-for-a-poll-leaves-the-process-running"_s, withCage<checkErrorForCellsThatWaitsForPollLeavesProcessRunning> },
+        { "heap-cage/cage/poll-takes-back-once-what-barren-collections-owe-for-structures"_s, withCage<checkPollTakesBackOnceWhatBarrenCollectionsOweForStructures> },
+        { "heap-cage/cage/reserve-of-structures-that-another-vm-restored-takes-the-error-back"_s, withCage<checkReserveOfStructuresThatAnotherVMRestoredTakesErrorBack> },
+        { "heap-cage/cage/reserve-of-structures-is-whole-again-behind-a-vm-that-was-owed-the-error"_s, withCage<checkReserveOfStructuresIsWholeAgainBehindVMThatWasOwedError> },
+        { "heap-cage/cage/termination-goes-before-the-end-for-structures"_s, withCage<checkTerminationGoesBeforeEndForStructures> },
+        { "heap-cage/cage/barren-collections-for-structures-end-no-thread-alone"_s, withCage<checkBarrenCollectionsForStructuresEndNoThreadAlone> },
+        { "heap-cage/cage/error-stays-owed-for-structures-behind-the-last-reserve-of-cells"_s, withCage<checkErrorStaysOwedForStructuresBehindLastReserveOfCells> },
         { "heap-cage/cage/error-of-another-request-leaves-what-is-owed-for-cells"_s, withCage<checkErrorOfAnotherRequestAndErrorOwedForCells<false>> },
         { "heap-cage/cage/blocks-to-fill-are-fresh-blocks-of-the-cage"_s, withCage<checkBlocksToFillAreFreshBlocksOfTheCage> },
 #if !ENABLE(MALLOC_HEAP_BREAKDOWN)
         { "heap-cage/cage/other-allocator-warms-up-with-the-cage"_s, withCage<checkOtherAllocatorWarmsUpWithTheCage> },
 #endif
-        { "heap-cage/scan/index-in-low-half"_s, withCage<checkWordKeepsCellsAlive<CellKind::InBlock, WordForm::IndexInLowHalf>> },
-        { "heap-cage/scan/index-in-high-half"_s, withCage<checkWordKeepsCellsAlive<CellKind::InBlock, WordForm::IndexInHighHalf>> },
-        { "heap-cage/scan/offset-from-base"_s, withCage<checkWordKeepsCellsAlive<CellKind::InBlock, WordForm::Offset>> },
-        { "heap-cage/scan/offset-into-cell"_s, withCage<checkWordKeepsCellsAlive<CellKind::InBlock, WordForm::OffsetIntoCell>> },
-        { "heap-cage/scan/other-index-keeps-nothing-alive"_s, withCage<checkOtherIndexKeepsNothingAlive<CellKind::InBlock>> },
-        { "heap-cage/scan/precise-cell-index-in-low-half"_s, withCage<checkWordKeepsCellsAlive<CellKind::Precise, WordForm::IndexInLowHalf>> },
-        { "heap-cage/scan/precise-cell-index-in-high-half"_s, withCage<checkWordKeepsCellsAlive<CellKind::Precise, WordForm::IndexInHighHalf>> },
-        { "heap-cage/scan/precise-cell-offset-from-base"_s, withCage<checkWordKeepsCellsAlive<CellKind::Precise, WordForm::Offset>> },
-        { "heap-cage/scan/precise-cell-other-index-keeps-nothing-alive"_s, withCage<checkOtherIndexKeepsNothingAlive<CellKind::Precise>> },
+        { "heap-cage/scan/pointer-keeps-the-cell-alive"_s, withCage<checkPointerKeepsCellsAlive<CellKind::InBlock>> },
+        { "heap-cage/scan/index-in-low-half-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::InBlock, WordForm::IndexInLowHalf>> },
+        { "heap-cage/scan/index-in-high-half-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::InBlock, WordForm::IndexInHighHalf>> },
+        { "heap-cage/scan/offset-from-base-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::InBlock, WordForm::Offset>> },
+        { "heap-cage/scan/offset-into-cell-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::InBlock, WordForm::OffsetIntoCell>> },
+        { "heap-cage/scan/pointer-keeps-the-precise-cell-alive"_s, withCage<checkPointerKeepsCellsAlive<CellKind::Precise>> },
+        { "heap-cage/scan/precise-cell-index-in-low-half-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::Precise, WordForm::IndexInLowHalf>> },
+        { "heap-cage/scan/precise-cell-index-in-high-half-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::Precise, WordForm::IndexInHighHalf>> },
+        { "heap-cage/scan/precise-cell-offset-from-base-keeps-nothing-alive"_s, withCage<checkWordKeepsNothingAlive<CellKind::Precise, WordForm::Offset>> },
     };
     return tests;
 }

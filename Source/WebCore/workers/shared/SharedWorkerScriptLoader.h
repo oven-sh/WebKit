@@ -46,7 +46,7 @@ struct WorkerInitializationData;
 class SharedWorkerScriptLoader final : public RefCounted<SharedWorkerScriptLoader>, private WorkerScriptLoaderClient {
     WTF_MAKE_TZONE_ALLOCATED(SharedWorkerScriptLoader);
 public:
-    static Ref<SharedWorkerScriptLoader> LEGACY_NODELETE create(URL&&, SharedWorker&, WorkerOptions&&);
+    NODELETE static Ref<SharedWorkerScriptLoader> create(URL&&, SharedWorker&, WorkerOptions&&);
 
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
@@ -54,7 +54,7 @@ public:
     void load(CompletionHandler<void(WorkerFetchResult&&, WorkerInitializationData&&)>&&);
 
     const URL& url() const LIFETIME_BOUND { return m_url; }
-    SharedWorker& worker() { return m_worker.get(); }
+    SharedWorker& worker() LIFETIME_BOUND { return m_worker.get(); }
     const WorkerOptions& options() const LIFETIME_BOUND { return m_options; }
 
 private:

@@ -96,6 +96,9 @@ void Device::createComputePipeline(const WebGPU::ComputePipelineDescriptor& desc
 
     if (!shaderModule->isValid() || &shaderModule->device() != this || !pipelineLayout)
         return callback(returnInvalidComputePipeline(*this, isAsync));
+    auto ast = shaderModule->ast();
+    if (!ast)
+        return callback(returnInvalidComputePipeline(*this, isAsync));
 
     if (!isValidToUseWithDevice(*pipelineLayout, *this))
         return callback(returnInvalidComputePipeline(*this, isAsync, @"GPUDevice.createComputePipeline: Pipeline layout is invalid"));
@@ -119,7 +122,7 @@ void Device::createComputePipeline(const WebGPU::ComputePipelineDescriptor& desc
     if (entryPointInformation.specializationConstants.size() != wgslConstantValues.size())
         return callback(returnInvalidComputePipeline(*this, isAsync));
 
-    auto evaluatedSize = metalSize(*shaderModule->ast(), computeInformation.workgroupSize, wgslConstantValues);
+    auto evaluatedSize = metalSize(*ast, computeInformation.workgroupSize, wgslConstantValues);
     if (!evaluatedSize)
         return callback(returnInvalidComputePipeline(*this, isAsync, @"Failed to evaluate overrides"));
     auto size = *evaluatedSize;
@@ -128,6 +131,14 @@ void Device::createComputePipeline(const WebGPU::ComputePipelineDescriptor& desc
 
     if (!size.width || size.width > deviceLimits.maxComputeWorkgroupSizeX || !size.height || size.height > deviceLimits.maxComputeWorkgroupSizeY || !size.depth || size.depth > deviceLimits.maxComputeWorkgroupSizeZ || size.width * size.height * size.depth > deviceLimits.maxComputeInvocationsPerWorkgroup)
         return callback(returnInvalidComputePipeline(*this, isAsync));
+
+    uint64_t maxLinearIndexingWorkgroups = std::numeric_limits<uint64_t>::max();
+    if (entryPointInformation.usesWorkgroupIndex)
+        maxLinearIndexingWorkgroups = std::min<uint64_t>(maxLinearIndexingWorkgroups, std::numeric_limits<uint32_t>::max());
+    if (entryPointInformation.usesGlobalInvocationIndex) {
+        uint64_t invocationsPerWorkgroup = static_cast<uint64_t>(size.width) * size.height * size.depth;
+        maxLinearIndexingWorkgroups = std::min<uint64_t>(maxLinearIndexingWorkgroups, std::numeric_limits<uint32_t>::max() / invocationsPerWorkgroup);
+    }
 
     if (m_pipelineId == Device::maxPipelines) {
         loseTheDevice(WebGPU::DeviceLostReason::Unknown);
@@ -152,7 +163,7 @@ void Device::createComputePipeline(const WebGPU::ComputePipelineDescriptor& desc
     auto compileRequest = libraryCompileRequest(*preparedLibrary);
 
     // Nothing below this point reads `descriptor`, so it may run after the MSL compile finishes.
-    CompletionHandler<void(id<MTLLibrary>, NSError *)> finishCreation = [protectedThis = protect(*this), isAsync, suppressErrors = m_supressAllErrors, libraryCompilation, label = WTF::move(label), pipelineLayout = WTF::move(finalPipelineLayout), libraryInfo = WTF::move(*preparedLibrary), minimumBufferSizes = WTF::move(minimumBufferSizes), size, pipelineId, callback = WTF::move(callback)](id<MTLLibrary> library, NSError *libraryError) mutable {
+    CompletionHandler<void(id<MTLLibrary>, NSError *)> finishCreation = [protectedThis = protect(*this), isAsync, suppressErrors = m_supressAllErrors, libraryCompilation, label = WTF::move(label), pipelineLayout = WTF::move(finalPipelineLayout), libraryInfo = WTF::move(*preparedLibrary), minimumBufferSizes = WTF::move(minimumBufferSizes), size, pipelineId, maxLinearIndexingWorkgroups, callback = WTF::move(callback)](id<MTLLibrary> library, NSError *libraryError) mutable {
         auto errorReporting = scopedErrorReporting(protectedThis, suppressErrors);
 
         if (!library)
@@ -165,7 +176,7 @@ void Device::createComputePipeline(const WebGPU::ComputePipelineDescriptor& desc
         // The pipeline state is the second half of the compile, and it is what a dispatch actually needs,
         // so the pipeline isn't handed back until Metal is done with it.
         auto computePipelineDescriptor = createComputePipelineDescriptor(function, pipelineLayout, label.get(), protectedThis->shaderValidationState());
-        protectedThis->createComputePipelineState(computePipelineDescriptor, WTF::move(libraryInfo.msl), libraryCompilation, [protectedThis, isAsync, suppressErrors, pipelineLayout = WTF::move(pipelineLayout), minimumBufferSizes = WTF::move(minimumBufferSizes), size, pipelineId, callback = WTF::move(callback)](id<MTLComputePipelineState> computePipelineState) mutable {
+        protectedThis->createComputePipelineState(computePipelineDescriptor, WTF::move(libraryInfo.msl), libraryCompilation, [protectedThis, isAsync, suppressErrors, pipelineLayout = WTF::move(pipelineLayout), minimumBufferSizes = WTF::move(minimumBufferSizes), size, pipelineId, maxLinearIndexingWorkgroups, callback = WTF::move(callback)](id<MTLComputePipelineState> computePipelineState) mutable {
             auto errorReporting = scopedErrorReporting(protectedThis, suppressErrors);
 
             if (!computePipelineState) {
@@ -173,7 +184,7 @@ void Device::createComputePipeline(const WebGPU::ComputePipelineDescriptor& desc
                 return callback(returnInvalidComputePipeline(protectedThis, isAsync, @"GPUCompuePipeline could not compile"));
             }
 
-            callback(std::make_pair(ComputePipeline::create(computePipelineState, WTF::move(pipelineLayout), size, WTF::move(minimumBufferSizes), pipelineId, protectedThis), nil));
+            callback(std::make_pair(ComputePipeline::create(computePipelineState, WTF::move(pipelineLayout), size, WTF::move(minimumBufferSizes), pipelineId, maxLinearIndexingWorkgroups, protectedThis), nil));
         });
     };
 
@@ -191,7 +202,7 @@ static CompletionHandler<void(std::pair<Ref<ComputePipeline>, NSString*>&&)> asy
         };
 
         // Resolve on a later turn of the WebGPU thread, never re-entrantly from the caller.
-        if (RefPtr protectedInstance = protectedDevice->instance()) {
+        if (RefPtr protectedInstance = protectedDevice->weakInstance()) {
             protectedInstance->scheduleWork(WTF::move(reportResult));
             return;
         }
@@ -213,13 +224,14 @@ void Device::createComputePipelineWithPipelineLayoutFromPipelineAsync(const WebG
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ComputePipeline);
 
-ComputePipeline::ComputePipeline(id<MTLComputePipelineState> computePipelineState, Ref<PipelineLayout>&& pipelineLayout, MTLSize threadsPerThreadgroup, BufferBindingSizesForPipeline&& minimumBufferSizes, uint64_t uniqueId, Device& device)
+ComputePipeline::ComputePipeline(id<MTLComputePipelineState> computePipelineState, Ref<PipelineLayout>&& pipelineLayout, MTLSize threadsPerThreadgroup, BufferBindingSizesForPipeline&& minimumBufferSizes, uint64_t uniqueId, uint64_t maxLinearIndexingWorkgroups, Device& device)
     : m_computePipelineState(computePipelineState)
     , m_device(device)
     , m_threadsPerThreadgroup(threadsPerThreadgroup)
     , m_pipelineLayout(WTF::move(pipelineLayout))
     , m_minimumBufferSizes(WTF::move(minimumBufferSizes))
     , m_uniqueId(uniqueId)
+    , m_maxLinearIndexingWorkgroups(maxLinearIndexingWorkgroups)
 {
 }
 
@@ -267,27 +279,3 @@ const BufferBindingSizesForBindGroup* ComputePipeline::minimumBufferSizes(uint32
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-void LEGACY_NODELETE wgpuComputePipelineAddRef(WGPUComputePipeline computePipeline)
-{
-    WebGPU::Metal::fromAPI(computePipeline).ref();
-}
-
-void wgpuComputePipelineRelease(WGPUComputePipeline computePipeline)
-{
-    WebGPU::Metal::fromAPI(computePipeline).deref();
-}
-
-WGPUBindGroupLayout wgpuComputePipelineGetBindGroupLayout(WGPUComputePipeline computePipeline, uint32_t groupIndex)
-{
-    // Every WebGPU::BindGroupLayout that a WebGPU::Metal::ComputePipeline returns is a WebGPU::Metal::BindGroupLayout.
-    Ref bindGroupLayout = downcast<WebGPU::Metal::BindGroupLayout>(protect(WebGPU::Metal::fromAPI(computePipeline))->getBindGroupLayout(groupIndex).get());
-    return WebGPU::Metal::releaseToAPI(WTF::move(bindGroupLayout));
-}
-
-void wgpuComputePipelineSetLabel(WGPUComputePipeline computePipeline, WGPUStringView label)
-{
-    WebGPU::Metal::fromAPI(computePipeline).setLabel(WebGPU::Metal::fromAPI(label));
-}

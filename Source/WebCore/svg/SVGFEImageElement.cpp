@@ -115,7 +115,7 @@ String SVGFEImageElement::imageSourceURL() const
     return href();
 }
 
-RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     if (document().settings().layerBasedSVGEngineEnabled())
         return createRenderer<RenderSVGResourceFEImage>(*this, WTF::move(style));
@@ -125,10 +125,10 @@ RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(Style::Compute
 
 RenderImageResource* SVGFEImageElement::imageResource() const
 {
-    if (CheckedPtr renderer = dynamicDowncast<RenderSVGResourceFEImage>(this->renderer()))
-        return &renderer->imageResource();
-    if (CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFEImage>(this->renderer()))
-        return &renderer->imageResource();
+    if (is<RenderSVGResourceFEImage>(renderer()))
+        return &downcast<RenderSVGResourceFEImage>(*renderer()).imageResource();
+    if (is<LegacyRenderSVGResourceFEImage>(renderer()))
+        return &downcast<LegacyRenderSVGResourceFEImage>(*renderer()).imageResource();
     return nullptr;
 }
 
@@ -267,7 +267,7 @@ std::tuple<RefPtr<ImageBuffer>, FloatRect> SVGFEImageElement::imageBufferForEffe
     if (layerRenderer) {
         // Ancestor transforms -- the viewBox transform of the outermost <svg> above all -- live on
         // RenderLayers, where calculateTransformationToOutermostCoordinateSystem() cannot see them.
-        scale = SVGTransformComputation(*layerRenderer).calculateAccumulatedSVGAncestorTransformScale();
+        scale = SVGTransformComputation(*layerRenderer).computeAccumulatedSVGAncestorTransformScale();
         scale.scale(protect(document())->deviceScaleFactor());
         if (scale.isEmpty())
             return { };
@@ -344,8 +344,8 @@ RefPtr<FilterEffect> SVGFEImageElement::imageEffect(const GraphicsContext& desti
     context.translate(-toFloatSize(visiblePixels.location()));
     context.scale(placement.filterScale);
 
-    auto options = calculateSVGImageDrawingOptions(*styleImage, *renderer, context, imageRenderingSize, imagePlacement.destination.size(), { });
-    styleImage->draw(context, *renderer, ConcreteObjectSize::fixed(imageRenderingSize), imagePlacement.destination, imagePlacement.source, options);
+    auto descriptor = calculateSVGImageDrawDescriptor(*styleImage, *renderer, context, imageRenderingSize, imagePlacement.destination.size(), { });
+    styleImage->draw(context, *renderer, descriptor, imagePlacement.destination, imagePlacement.source);
 
     RefPtr nativeImage = ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
     if (!nativeImage)

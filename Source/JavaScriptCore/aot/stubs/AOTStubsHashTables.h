@@ -22,18 +22,19 @@ struct HashTableRegisterPlan {
     StubRegister keys;
     StubRegister entry;
     StubRegister candidate;
-    std::optional<StubRegister> copyOfOwner;
+    std::optional<StubRegister> owner;
 };
 
 inline constexpr HashTableRegisterPlan hashTableRegisterPlan =
 #if CPU(X86_64)
-    { StubRegister::R0, StubRegister::A2, StubRegister::A3, StubRegister::T13, StubRegister::T11, StubRegister::T9, StubRegister::T10 };
+    { StubRegister::R0, StubRegister::T9, StubRegister::A3, StubRegister::T13, StubRegister::T11, StubRegister::A2, StubRegister::T10 };
 #else
     { StubRegister::T13, StubRegister::T11, StubRegister::T12, StubRegister::T15, StubRegister::T14, StubRegister::T9, std::nullopt };
 #endif
 
+inline constexpr GPRReg ownerOfHashTableGPR = hashTableRegisterPlan.owner ? gprOf(*hashTableRegisterPlan.owner) : thisGPR;
+
 struct HashTableRegisters {
-    // The emitters preserve owner and key.
     GPRReg owner;
     GPRReg key;
     GPRReg hash;
@@ -43,46 +44,46 @@ struct HashTableRegisters {
     GPRReg entry;
     GPRReg candidate;
 
-    // Operand 0 is the owner, operand 1 the key.
     static HashTableRegisters take(StubAssembler&);
 };
 
 struct HashTableLookup {
     KeyComparison comparison;
-    bool searchesTablesInImage;
     bool findsInsertionPoint { false };
+    bool keepsSlot { false };
+    bool searchesTablesInImage { false };
+    bool asksForPresenceAlone { false };
+    bool findsHashedSubstrings { false };
+    bool keyIsSubstring { false };
 };
 
-// Where the index of a heap table takes a key that the table lacks. table and keys are as at foundInCompactTable.
 struct InsertionPointExits {
-    // hash: the hash of the key.
     JumpList amongTags;
-    // cursor: address of the free slot. hash: the tag of the key, at its position in a slot.
-    JumpList atShortSlot;
-    JumpList atLongSlot;
+    JumpList atSlot;
 };
 
-// owner and key are intact at every exit.
 struct HashTableExits {
-    // table: the CompactTable, a heap table. keys: address of its first key. entry: the entry's number.
     JumpList foundInCompactTable;
-    // The same, where the search has found out that the keys are narrow.
     JumpList foundAmongNarrowKeys;
-    // Empty when findsInsertionPoint.
+    JumpList foundAmongWideKeys;
+    JumpList foundInImage;
     JumpList absent;
-    // The next two are empty unless findsInsertionPoint. hash: the hash of the key.
     JumpList hasNoStorage;
     InsertionPointExits insertionPoints;
     JumpList unknown;
+    const ScopedLambda<void()>* emitFoundAmongNarrowKeys { nullptr };
+    const ScopedLambda<void()>* emitAbsent { nullptr };
 };
 
 ptrdiff_t offsetOfHashTableStorage();
-// Never falls through.
 void emitFindInHashTable(StubAssembler&, const HashTableRegisters&, HashTableLookup, HashTableExits&);
-// hash = rapidHashMix64(key). On x86-64 hash is rax and scratch is rdx.
+void emitFindLatin1CharactersInHashTable(StubAssembler&, const HashTableRegisters&, GPRReg length, HashTableExits&);
+void emitLoadTagOfSlot(StubAssembler&, GPRReg hash);
+void emitMarkThatKeyLeftHomeSlot(StubAssembler&, BaseIndex tagAtHome);
 void emitHashOfBits(StubAssembler&, GPRReg key, GPRReg hash, GPRReg scratch, GPRReg scratch2);
-// Only at a found exit of a compact table or a table in the image. values may be keys. Overwrites cursor. Whoever knows that the keys are narrow comes in behind the test.
-void emitLoadValuesOfCompactTable(StubAssembler&, const HashTableRegisters&, GPRReg values, JumpList* keysAreNarrow = nullptr);
+void emitHashOfKeyBits(StubAssembler&, GPRReg key, GPRReg hash, GPRReg scratch);
+void emitLoadKeysOfCompactTable(StubAssembler&, const HashTableRegisters&);
+void emitLoadValuesOfCompactTable(StubAssembler&, const HashTableRegisters&, GPRReg values, JumpList* keysAreNarrow = nullptr, JumpList* keysAreWide = nullptr, bool everyoneKnowsTheWidth = false);
 
 } } // namespace JSC::AOT
 

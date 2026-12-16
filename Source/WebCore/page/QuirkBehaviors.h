@@ -27,8 +27,10 @@
 
 #include <WebCore/QuirkBehaviorID.h>
 #include <WebCore/QuirkMatchPattern.h>
+#include <wtf/Borrow.h>
 #include <wtf/OptionSet.h>
 #include <wtf/Vector.h>
+#include <wtf/text/TextStream.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
@@ -38,13 +40,25 @@ enum class QuirkParametersNeeded : uint8_t {
     NeedsUserAgent = 1 << 1,
     NeedsChromeCompatibilityVersion = 1 << 2,
     NeedsCookieNames = 1 << 3,
+    NeedsStyleSheet = 1 << 4,
+    NeedsStyleOverride = 1 << 5,
 };
 
 enum class QuirkConditionsSupported : uint8_t {
     ElementSelector = 1 << 0,
     SecondaryURL = 1 << 1,
     DocumentSelector = 1 << 2,
+    ComputedStyle = 1 << 3,
 };
+
+struct QuirkStyleDeclaration {
+    String longhandProperty;
+    String value;
+
+    friend bool operator==(const QuirkStyleDeclaration&, const QuirkStyleDeclaration&) = default;
+};
+
+WEBCORE_EXPORT TextStream& operator<<(TextStream&, const QuirkStyleDeclaration&);
 
 struct QuirkBehaviorDeclaration {
     QuirkBehaviorID id;
@@ -57,7 +71,7 @@ struct QuirkBehaviorDeclaration {
 struct QuirkBehavior {
     bool secondaryURLConditionMatches(const URLMatchContext& context) const
     {
-        return secondaryURL.isEmpty() || anyPatternMatches(secondaryURL, context);
+        return secondaryURL.isEmpty() || anyPatternMatches(borrow(secondaryURL)->span(), context);
     }
 
     friend bool operator==(const QuirkBehavior&, const QuirkBehavior&) = default;
@@ -68,10 +82,15 @@ struct QuirkBehavior {
     String userAgent { };
     String chromeCompatibilityVersion { };
     Vector<String> cookieNames { };
+    String styleSheet { };
+    Vector<QuirkStyleDeclaration> styleOverride { };
 
     String elementSelector { };
     String documentSelector { };
+    Vector<QuirkStyleDeclaration> computedStyle { };
     Vector<QuirkMatchPattern> secondaryURL { };
 };
+
+WEBCORE_EXPORT TextStream& operator<<(TextStream&, const QuirkBehavior&);
 
 } // namespace WebCore

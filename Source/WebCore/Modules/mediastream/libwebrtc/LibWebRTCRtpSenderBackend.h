@@ -49,7 +49,7 @@ class LibWebRTCRtpSenderBackend final : public RTCRtpSenderBackend, public RefCo
 public:
     using Source = Variant<std::nullptr_t, Ref<RealtimeOutgoingAudioSource>, Ref<RealtimeOutgoingVideoSource>>;
     static Ref<LibWebRTCRtpSenderBackend> create(LibWebRTCPeerConnectionBackend&, RefPtr<webrtc::RtpSenderInterface>&&, Source&&);
-    static Ref<LibWebRTCRtpSenderBackend> LEGACY_NODELETE create(LibWebRTCPeerConnectionBackend&, RefPtr<webrtc::RtpSenderInterface>&&);
+    NODELETE static Ref<LibWebRTCRtpSenderBackend> create(LibWebRTCPeerConnectionBackend&, RefPtr<webrtc::RtpSenderInterface>&&);
     ~LibWebRTCRtpSenderBackend();
 
     // RTCRtpSenderBackend.
@@ -57,7 +57,7 @@ public:
     void deref() const final { RefCountedAndCanMakeWeakPtr::deref(); }
 
     void setRTCSender(RefPtr<webrtc::RtpSenderInterface>&& rtcSender) { m_rtcSender = WTF::move(rtcSender); }
-    webrtc::RtpSenderInterface* rtcSender() { return m_rtcSender.get(); }
+    webrtc::RtpSenderInterface* rtcSender() LIFETIME_BOUND { return m_rtcSender.get(); }
 
     RealtimeOutgoingVideoSource* videoSource();
     void clearSource() { setSource(nullptr); }

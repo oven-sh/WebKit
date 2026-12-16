@@ -9,7 +9,10 @@
 #if ENABLE(AOT)
 
 #include "AOTAllocationCounts.h"
+#include "AOTClosure.h"
 #include "AOTCompiledCallee.h"
+#include "AOTErrorMessages.h"
+#include "AOTGenerator.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
 #include "AOTModuleNamespace.h"
@@ -17,21 +20,27 @@
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
 #include "AOTObjectModel.h"
+#include "AOTOperationArguments.h"
 #include "AOTPendingStars.h"
 #include "AOTProgramIdentifiers.h"
 #include "AOTPropertyCaches.h"
+#include "AOTBuiltinOperationSupport.h"
 #include "AOTPropertyCachesKeys.h"
-#include "AOTRuntimeCounters.h"
-#include "AOTRuntimeValidation.h"
+#include "AOTPropertyCachesStringKeys.h"
+#include "AOTRopeCharacters.h"
+#include "AOTRuntimeReporter.h"
 #include "AOTState.h"
 #include "ArrayStorage.h"
 #include "DeferGCInlines.h"
 #include "DeferTermination.h"
 #include "FunctionPrototype.h"
+#include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "JSGlobalProxy.h"
 #include "SparseArrayValueMap.h"
 #include <algorithm>
+#include <cmath>
+#include <wtf/Atomics.h>
 
 namespace JSC { namespace AOT {
 
@@ -45,20 +54,6 @@ static ALWAYS_INLINE LeafPresence presenceIn(JSObject* holder, JSObject* receive
     return holder == receiver ? LeafPresence::Own : LeafPresence::Inherited;
 }
 
-static NEVER_INLINE void validateLookupResult(VM& vm, JSObject* object, UniquedStringImpl* uid, bool isPresent, JSValue value)
-{
-    DeferGCForAWhile deferGC(vm);
-    DeferTerminationForAWhile deferTermination(vm);
-    JSGlobalObject* globalObject = object->realm();
-    PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
-    auto* proxy = dynamicDowncast<JSGlobalProxy>(object);
-    JSObject* first = proxy ? proxy->target() : object;
-    bool has = first->getPropertySlot(globalObject, uid, slot);
-    if (has == isPresent && (!has || !value || (slot.isValue() && slot.getValue(globalObject, uid) == value)))
-        return;
-    crashOnValidationFailure(vm, { ValidationFailureKind::FastPathResultDiffers, { }, { }, object });
-}
-
 static ALWAYS_INLINE StructuralRead lookUpGeneric(JSObject* object, UniquedStringImpl* uid)
 {
     if (object->type() == GlobalProxyType && uid->isSymbol() && object->classInfo() == JSGlobalProxy::info())
@@ -69,7 +64,7 @@ static ALWAYS_INLINE StructuralRead lookUpGeneric(JSObject* object, UniquedStrin
         bool hasSymbolsOnlyInStructure = uid->isSymbol() && object->type() == GlobalObjectType && object->methodTable()->getOwnPropertySlot == JSGlobalObject::getOwnPropertySlot;
         if (!hasSymbolsOnlyInStructure && (info.overridesGetOwnPropertySlot() || TypeInfo::hasStaticPropertyTable(object->inlineTypeFlags())))
             return { };
-        if (info.overridesGetPrototype() || structure->isCompiledStructure())
+        if (hidesObjectsAbove(structure) || structure->isCompiledStructure())
             return { };
         unsigned attributes;
         auto offset = structure->getWithoutMaterializing(uid, attributes);
@@ -84,12 +79,28 @@ static ALWAYS_INLINE StructuralRead lookUpGeneric(JSObject* object, UniquedStrin
     }
 }
 
-static StructuralRead readGeneric(VM& vm, JSObject* base, UniquedStringImpl* uid)
+static StructuralRead readGeneric(JSObject* base, UniquedStringImpl* uid)
 {
-    StructuralRead read = lookUpGeneric(base, uid);
-    if (read.presence != LeafPresence::TakeSlowPath && validatesRuntime(vm)) [[unlikely]]
-        validateLookupResult(vm, base, uid, read.presence != LeafPresence::Absent, read.value);
-    return read;
+    return lookUpGeneric(base, uid);
+}
+
+static ALWAYS_INLINE void adoptSharedStructureIfFilled(Instance* instance, JSObject* object)
+{
+    VM& vm = *instance->vm;
+    if (!vm.aotState().hasObjectsBeingFilled || !object->structure()->isDictionary()) [[likely]]
+        return;
+    if (FirstAdditions* additions = instance->state->firstAdditions.get())
+        additions->adoptSharedStructure(vm, object);
+}
+
+static JSValue readAboveByChainWalk(Instance* instance, JSObject* object, UniquedStringImpl* uid)
+{
+    ChainWalk walk = walkChain({ instance->globalObject, object->structure(), object, ChainWalkMode::AllocatesNothing, ChainWalkUse::UsedAtOnce }, uid);
+    if (walk.result == ChainWalkResult::Absent)
+        return jsUndefined();
+    if (walk.result == ChainWalkResult::Unknown || walk.attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue || !isValidOffset(walk.offset))
+        return { };
+    return valueAtOffset(walk.holder, walk.offset);
 }
 
 static JSValue readFieldGeneric(Instance* instance, Object* object, UniquedStringImpl* uid)
@@ -102,12 +113,7 @@ static JSValue readFieldGeneric(Instance* instance, Object* object, UniquedStrin
         return value;
     if (object->hasExtraProperties() && livesInExtraProperties(vm, *object, *field))
         return { };
-    ChainWalk walk = walkChain({ instance->globalObject, object->structure(), object, ChainWalkMode::AllocatesNothing, ChainWalkUse::UsedAtOnce }, uid);
-    if (walk.result == ChainWalkResult::Absent)
-        return jsUndefined();
-    if (walk.result == ChainWalkResult::Unknown || walk.attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue || !isValidOffset(walk.offset))
-        return { };
-    return valueAtOffset(walk.holder, walk.offset);
+    return readAboveByChainWalk(instance, object, uid);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetGeneric, EncodedJSValue, (Instance* instance, JSCell* base, UniquedStringImpl* uid))
@@ -115,7 +121,73 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetGeneric, EncodedJSValue, (Insta
     LeafOperationScope leaf(*instance->vm);
     if (Object* object = compiledObjectOrNull(base))
         return JSValue::encode(readFieldGeneric(instance, object, uid));
-    return JSValue::encode(readGeneric(*instance->vm, asObject(base), uid).value);
+    return JSValue::encode(readGeneric(asObject(base), uid).value);
+}
+
+static StructuralRead readAboveCompiledObject(Instance*, Object&, UniquedStringImpl*);
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
+{
+    if (Structure* structure = base->structure(); structure->isDictionary() && !instance->state->propertyCaches->mayReadDictionary(structure))
+        return JSValue::encode(JSValue());
+    return operationAOTReadRunningNoCode(instance, base, key);
+}
+
+template<bool isSetter> static ALWAYS_INLINE EncodedJSValue accessorHalfBeforeLoop(Instance* instance, JSCell* base, uint32_t key)
+{
+    EncodedJSValue isNoGetter = JSValue::encode(jsUndefined());
+    if (!base->isObject())
+        return isNoGetter;
+    VM& vm = *instance->vm;
+    LeafOperationScope leaf(vm);
+    UniquedStringImpl* uid = instance->state->propertyCaches->nameOf(key).uid;
+    auto getterOf = [&](JSValue held) {
+        auto* accessor = held && held.isCell() ? dynamicDowncast<GetterSetter>(held.asCell()) : nullptr;
+        if constexpr (isSetter)
+            return accessor && !accessor->isSetterNull() ? JSValue::encode(accessor->setter()) : isNoGetter;
+        return accessor && !accessor->isGetterNull() ? JSValue::encode(accessor->getter()) : isNoGetter;
+    };
+    JSObject* object = asObject(base);
+    Structure* structure = object->structure();
+    if (isSetter && structure->typeInfo().overridesPut() && !compiledObjectOrNull(base))
+        return isNoGetter;
+    if (Object* compiled = compiledObjectOrNull(base)) {
+        if (const FieldData* field = compiled->fieldNamed(compiled->state(), uid)) {
+            if (field->isPrivate() || (!field->isAccessor() && compiled->isInSlot(*field)))
+                return isNoGetter;
+            if (field->flags & fieldMayExistWithoutStorage && compiled->isInKeyOrder(compiled->state(), *field))
+                return isNoGetter;
+            if (field->isAccessor())
+                return getterOf(compiled->readInline(*field));
+        }
+        if (hasPendingStars(*compiled))
+            return isNoGetter;
+        object = compiled->extraProperties();
+        structure = object ? object->structure() : nullptr;
+    } else if (structure->typeInfo().overridesGetOwnPropertySlot() || TypeInfo::hasStaticPropertyTable(object->inlineTypeFlags()))
+        return isNoGetter;
+    if (structure) {
+        unsigned attributes;
+        auto offset = structure->getWithoutMaterializing(uid, attributes);
+        if (!offset)
+            return isNoGetter;
+        if (isValidOffset(*offset))
+            return attributes & PropertyAttribute::Accessor ? getterOf(object->getDirect(*offset)) : isNoGetter;
+    }
+    ChainWalk walk = walkChain({ instance->globalObject, asObject(base)->structure(), asObject(base), ChainWalkMode::AllocatesNothing, ChainWalkUse::UsedAtOnce }, uid);
+    if (walk.result != ChainWalkResult::Found || !(walk.attributes & PropertyAttribute::Accessor) || !isValidOffset(walk.offset))
+        return isNoGetter;
+    return getterOf(valueAtOffset(walk.holder, walk.offset));
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetterBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
+{
+    return accessorHalfBeforeLoop<false>(instance, base, key);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSetterBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
+{
+    return accessorHalfBeforeLoop<true>(instance, base, key);
 }
 
 static StructuralRead readByFiledSlot(const JSObject* receiver, const Slot& slot)
@@ -126,7 +198,6 @@ static StructuralRead readByFiledSlot(const JSObject* receiver, const Slot& slot
         return { };
     if (slot.has(Slot::isOwn))
         return { valueAtOffset(receiver, slot.offsetInStorage()), LeafPresence::Own };
-    // The own properties of a global proxy are those of its target, which a slot names as their holder.
     return { valueAtOffset(asObject(slot.holder), slot.offsetInStorage()), receiver->type() == GlobalProxyType ? LeafPresence::TakeSlowPath : LeafPresence::Inherited };
 }
 
@@ -138,20 +209,20 @@ static StructuralRead readEmptyFieldByFiledSlot(const Object& object, UniquedStr
     if (slot.has(Slot::absentIsUndefined))
         return { jsUndefined(), LeafPresence::Absent };
     if (slot.has(Slot::emptySlotMayBeUndefined))
-        return { jsUndefined(), LeafPresence::TakeSlowPath };
+        return { jsUndefined(), object.isInKeyOrder(object.state(), *field) ? LeafPresence::Own : LeafPresence::Absent };
     return { };
 }
 
 static JSValue readModuleNamespaceExport(Instance* instance, ModuleNamespace* namespaceObject, UniquedStringImpl* uid)
 {
-    if (Instance::of(namespaceObject->structure()->realm()) != instance)
+    if (Instance::owning(namespaceObject) != instance || namespaceObject->isAnsweredByMock() || namespaceObject->needsModuleInstance())
         return { };
     const Modules& modules = *instance->state->modules;
     ModuleID module = namespaceObject->module();
     if (modules.status(module) != ModuleStatus::Evaluated)
         return { };
     auto index = namespaceObject->find(uid);
-    return index ? modules.readExportIfInitialized(module, *index) : JSValue();
+    return index ? modules.readExportIfInitialized(module, *index, namespaceObject->bindModuleInstance()) : JSValue();
 }
 
 static JSValue getDataProperty(JSObject* holder, PropertyOffset offset, unsigned attributes, PropertySlot& slot)
@@ -164,15 +235,15 @@ static JSValue getDataProperty(JSObject* holder, PropertyOffset offset, unsigned
     return value;
 }
 
-static JSValue getFromPrototypeChain(Instance* instance, JSObject* base, UniquedStringImpl* uid, PropertySlot& slot)
+static JSValue getFromPrototypeChain(Instance* instance, JSObject* base, UniquedStringImpl* uid, PropertySlot& slot, ChainWalkUse use = ChainWalkUse::KeptForReads)
 {
-    ChainWalk walk = walkChain({ instance->globalObject, base->structure(), base, ChainWalkMode::AllocatesNothing }, uid);
+    ChainWalk walk = walkChain({ instance->globalObject, base->structure(), base, ChainWalkMode::AllocatesNothing, use }, uid);
     if (walk.result == ChainWalkResult::Absent)
         return jsUndefined();
     return walk.result == ChainWalkResult::Found ? getDataProperty(walk.holder, walk.offset, walk.attributes, slot) : JSValue();
 }
 
-static JSValue getFromCompiledObject(Instance* instance, Object* object, UniquedStringImpl* uid, PropertySlot& slot, bool& shouldCache)
+static JSValue getFromCompiledObject(Instance* instance, Object* object, UniquedStringImpl* uid, PropertySlot& slot, bool& shouldCache, ChainWalkUse useOfUncachedAnswer = ChainWalkUse::KeptForReads)
 {
     JSValue value;
     if (const FieldData* field = object->fieldNamed(object->state(), uid)) {
@@ -192,7 +263,7 @@ static JSValue getFromCompiledObject(Instance* instance, Object* object, Uniqued
             if (!extraPropertiesStructure->isDictionary())
                 return { };
             shouldCache = false;
-            return getFromPrototypeChain(instance, object, uid, slot);
+            return getFromPrototypeChain(instance, object, uid, slot, useOfUncachedAnswer);
         }
         shouldCache &= !extraPropertiesStructure->isUncacheableDictionary();
         if (!(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
@@ -215,6 +286,88 @@ static JSValue getFromOrdinaryObject(Instance* instance, JSObject* base, Uniqued
     return isValidOffset(*offset) ? getDataProperty(base, *offset, attributes, slot) : getFromPrototypeChain(instance, base, uid, slot);
 }
 
+static bool hasCompiledStructureAtHand(VM&);
+
+static void nameExtraPropertiesStructure(VM& vm, Object& object)
+{
+    const CompiledStructure& structure = object.compiledStructure();
+    if (!structure.hasExtraProperties() || structure.extraPropertiesStructureID() || !structure.extraPropertiesSlot()) [[likely]]
+        return;
+    Structure& extraPropertiesStructure = *WTF::opaque(object.extraProperties()->structure());
+    if (!extraPropertiesStructure.isDictionary() && (hasCompiledStructureAtHand(vm) || object.state().objects->structures.existingWithExtraProperties(structure, extraPropertiesStructure)))
+        object.ensureStructureForExtraProperties(vm);
+}
+
+static bool isFunctionThatListsNames(Instance* instance, JSObject* object, UniquedStringImpl* uid)
+{
+    bool listsNames = object->type() == SlimClosureWithPropertiesType || (object->type() == CompiledClosureType && !uncheckedDowncast<Closure>(object)->classData());
+    if (!listsNames || object->structure()->realm() != instance->globalObject)
+        return false;
+    const CommonIdentifiers& names = *instance->vm->propertyNames;
+    return uid != names.length && uid != names.name && uid != names.prototype && uid != names.underscoreProto;
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadRunningNoCode, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
+{
+    if (!base->isObject())
+        return JSValue::encode(JSValue());
+    VM& vm = *instance->vm;
+    LeafOperationScope leaf(vm);
+    UniquedStringImpl* uid = instance->state->propertyCaches->nameOf(key).uid;
+    if (Object* object = compiledObjectOrNull(base)) {
+        nameExtraPropertiesStructure(vm, *object);
+        JSValue value = readFieldGeneric(instance, object, uid);
+        if (value || object->fieldNamed(object->state(), uid))
+            return JSValue::encode(value);
+        if (!object->hasExtraProperties()) {
+            StructuralRead above = readAboveCompiledObject(instance, *object, uid);
+            return JSValue::encode(above.presence == LeafPresence::Inherited ? above.value : JSValue());
+        }
+        PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
+        bool shouldCache = false;
+        return JSValue::encode(getFromCompiledObject(instance, object, uid, slot, shouldCache));
+    }
+    JSObject* object = asObject(base);
+    adoptSharedStructureIfFilled(instance, object);
+    if (isFunctionThatListsNames(instance, object, uid)) {
+        unsigned attributes;
+        auto offset = object->structure()->getWithoutMaterializing(uid, attributes);
+        if (!offset)
+            return JSValue::encode(JSValue());
+        if (!isValidOffset(*offset))
+            return JSValue::encode(readAboveByChainWalk(instance, object, uid));
+        return JSValue::encode(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue ? JSValue() : object->getDirect(*offset));
+    }
+    StructuralRead read = readGeneric(object, uid);
+    PropertyCaches& caches = *instance->state->propertyCaches;
+    if (read.value && read.presence == LeafPresence::Own && object->type() == FinalObjectType && caches.shouldFile(object->structureID(), uid, SlotAccess::Read)) {
+        if (Structure* structure = object->structure(); structure->isDictionary() && !structure->isUncacheableDictionary())
+            flattenOnce(vm, object);
+        caches.fileOwnPlainValueUnlessFiled(object, key);
+    }
+    return JSValue::encode(read.value);
+}
+
+static StructuralRead readAboveCompiledObject(Instance* instance, Object& object, UniquedStringImpl* uid)
+{
+    VM& vm = *instance->vm;
+    if (isNeverCachedName(vm, uid) || isPreparedBeforeLookups(vm, uid) || hasPendingStars(object) || object.fieldNamed(object.state(), uid))
+        return { };
+    if (JSObject* extra = object.extraProperties()) {
+        unsigned attributes;
+        auto offset = extra->structure()->getWithoutMaterializing(uid, attributes);
+        if (!offset || isValidOffset(*offset))
+            return { };
+    }
+    ChainWalk walk = walkChain({ instance->globalObject, object.structure(), &object, ChainWalkMode::AllocatesNothing, ChainWalkUse::UsedAtOnce }, uid);
+    if (walk.result == ChainWalkResult::Absent)
+        return { jsUndefined(), LeafPresence::Absent };
+    if (walk.result == ChainWalkResult::Unknown || walk.attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue || !isValidOffset(walk.offset))
+        return { };
+    JSValue value = valueAtOffset(walk.holder, walk.offset);
+    return { value, value ? LeafPresence::Inherited : LeafPresence::TakeSlowPath };
+}
+
 static bool isHeldByCacheableDictionary(Structure* structure, UniquedStringImpl* uid)
 {
     unsigned attributes;
@@ -234,11 +387,9 @@ static StructuralRead readAndCache(Instance* instance, JSObject* base, UniquedSt
     }
     bool shouldCache = !filedSlot && caches.shouldFile(structure->id(), uid, SlotAccess::Read);
     isDueForFiling = shouldCache;
-    // Nothing of a cacheable dictionary moves when it is made flat, and no cell is allocated.
     if (shouldCache && structure->isDictionary() && !structure->isUncacheableDictionary())
         flattenOnce(vm, base);
     bool canFile = !structure->isDictionary() || isHeldByCacheableDictionary(structure, uid);
-    // What a dictionary lacks is filed once it is no dictionary any more, and the caching operation makes it so once.
     if (shouldCache && !canFile && !structure->hasBeenFlattenedBefore() && base->type() == FinalObjectType)
         return { };
     shouldCache = shouldCache && canFile;
@@ -246,16 +397,18 @@ static StructuralRead readAndCache(Instance* instance, JSObject* base, UniquedSt
     bool isNamespace = base->type() == ObjectType && isModuleNamespace(base);
     bool isOrdinary = !object && !isNamespace;
     if (isOrdinary && !shouldCache)
-        return readGeneric(vm, base, uid);
+        return readGeneric(base, uid);
 
     PropertySlot slot(base, PropertySlot::InternalMethodType::VMInquiry, &vm);
     JSValue value;
     if (isOrdinary)
         value = getFromOrdinaryObject(instance, base, uid, slot);
     else if (object) {
-        value = getFromCompiledObject(instance, object, uid, slot, shouldCache);
+        value = getFromCompiledObject(instance, object, uid, slot, shouldCache, ChainWalkUse::UsedAtOnce);
         if (!value && filedSlot)
             return readEmptyFieldByFiledSlot(*object, uid, *filedSlot);
+        if (!value && !isDueForFiling)
+            return readAboveCompiledObject(instance, *object, uid);
     } else {
         value = readModuleNamespaceExport(instance, uncheckedDowncast<ModuleNamespace>(base), uid);
         if (value)
@@ -271,13 +424,52 @@ static StructuralRead readAndCache(Instance* instance, JSObject* base, UniquedSt
         else if (!structure->isDictionary())
             return { };
     }
-    StructuralRead read { value, slot.isUnset() ? LeafPresence::Absent : presenceIn(slot.slotBase(), base) };
-    if (isOrdinary && validatesRuntime(vm)) [[unlikely]]
-        validateLookupResult(vm, base, uid, read.presence != LeafPresence::Absent, value);
-    return read;
+    return { value, slot.isUnset() ? LeafPresence::Absent : presenceIn(slot.slotBase(), base) };
 }
 
-// A frozen array that has a name of its own, as the strings of a tagged template have, keeps its elements in a map.
+static GetterSetter* findAndFileAccessorAboveCompiledObject(Instance* instance, Object& object, const CachedName& name)
+{
+    UniquedStringImpl* uid = name.uid;
+    if (object.fieldNamed(object.state(), uid) || object.hasExtraProperties())
+        return nullptr;
+    Structure* structure = object.structure();
+    ChainWalk walk = walkChain({ instance->globalObject, structure, &object, ChainWalkMode::AllocatesNothing }, uid);
+    if (walk.result != ChainWalkResult::Found || !isValidOffset(walk.offset) || !(walk.attributes & PropertyAttribute::Accessor))
+        return nullptr;
+    auto* accessor = uncheckedDowncast<GetterSetter>(valueAtOffset(walk.holder, walk.offset).asCell());
+
+    VM& vm = *instance->vm;
+    PropertyCaches& caches = *instance->state->propertyCaches;
+    if (!isNeverCachedName(vm, uid) && !isPreparedBeforeLookups(vm, uid) && caches.shouldFile(structure->id(), uid, SlotAccess::Read)) {
+        PropertySlot slot(&object, PropertySlot::InternalMethodType::VMInquiry, &vm);
+        slot.setCacheableGetterSlot(walk.holder, walk.attributes, accessor, walk.offset);
+        ReadQuery query { instance->globalObject, &object, structure, uid, slot, ChainWalkMode::AllocatesNothing };
+        PropertyAnswer answer = classifyRead(query);
+        answerByGetterField(&object, structure, uid, answer);
+        if (answer.isCacheable())
+            caches.cache({ structure, name, SlotAccess::Read }, answer);
+    }
+    return accessor;
+}
+
+static GetterSetter* findAccessorByInquiry(Instance* instance, JSObject* base, UniquedStringImpl* uid)
+{
+    VM& vm = *instance->vm;
+    DeferGCForAWhile deferGC(vm);
+    DeferTerminationForAWhile deferTermination(vm);
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    PropertySlot slot(base, PropertySlot::InternalMethodType::VMInquiry, &vm);
+    bool isFound = base->getPropertySlot(instance->globalObject, uid, slot);
+    scope.assertNoException();
+    return isFound && slot.isAccessor() ? slot.getterSetter() : nullptr;
+}
+
+static JSObject* holderOfElements(JSObject* object)
+{
+    Object* compiled = compiledObjectOrNull(object);
+    return compiled ? extraPropertiesIfCreated(*compiled) : object;
+}
+
 static JSValue readSparseElement(JSObject* object, uint32_t index)
 {
     if (!hasAnyArrayStorage(object->indexingType()) || (object->type() != ArrayType && object->type() != FinalObjectType))
@@ -291,18 +483,76 @@ static JSValue readSparseElement(JSObject* object, uint32_t index)
     return entry->get();
 }
 
+static bool isPlainObjectWithoutElement(JSGlobalObject* globalObject, JSObject* object, JSObject* holder, uint32_t index)
+{
+    if (holder) {
+        if (holder->type() != FinalObjectType || holder->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero() || holder->canGetIndexQuickly(index))
+            return false;
+        if (hasAnyArrayStorage(holder->indexingType())) {
+            SparseArrayValueMap* map = holder->butterfly()->arrayStorage()->m_sparseMap.get();
+            if (map && map->contains(index))
+                return false;
+        }
+    }
+    JSValue prototype = object->getPrototypeDirect();
+    if (prototype.isNull())
+        return true;
+    ObjectPrototype* objectPrototype = globalObject->objectPrototype();
+    return prototype == objectPrototype && globalObject->objectPrototypeChainIsSane() && objectPrototype->structure()->materializedPropertyTable();
+}
+
+template<typename CharacterType>
+static NEVER_INLINE UniquedStringImpl* findNameEqualToLongRope(Instance* instance, const JSRopeString* rope)
+{
+    VMPropertyCaches& tables = instance->state->propertyCaches->tables();
+    const unsigned length = rope->length();
+    std::array<CharacterType, NameOfLongText::maxLength> buffer;
+    const CharacterType* characters = nullptr;
+    if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
+        unsigned lengthInPlace;
+        characters = latin1CharactersInPlace(rope, lengthInPlace);
+    }
+    if (!characters) {
+        if (!tryWriteRope(rope, buffer.data(), std::to_address(buffer.end())))
+            return nullptr;
+        characters = buffer.data();
+    }
+    UniquedStringImpl* name = tables.findNameOfLongText<CharacterType>(unsafeMakeSpan(characters, length));
+    if (name)
+        rope->resolveBySharing(*name);
+    return name;
+}
+
+static ALWAYS_INLINE UniquedStringImpl* findNameOfLongKey(Instance* instance, const JSCell* key)
+{
+    if (!key->isString() || !uncheckedDowncast<JSString>(key)->isRope())
+        return nullptr;
+    auto* rope = uncheckedDowncast<JSRopeString>(key);
+    const bool isWide = !rope->is8Bit();
+    if (!NameOfLongText::isLength(rope->length(), isWide))
+        return nullptr;
+    VMPropertyCaches& tables = instance->state->propertyCaches->tables();
+    if (isWide)
+        return tables.shouldLookForNameOfLongText<char16_t>() ? findNameEqualToLongRope<char16_t>(instance, rope) : nullptr;
+    return tables.shouldLookForNameOfLongText<Latin1Character>() ? findNameEqualToLongRope<Latin1Character>(instance, rope) : nullptr;
+}
+
 static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)
 {
     bool wasAtom = atomOfKey(key);
     StringImpl* textBefore = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
+    bool isWide = !wasAtom && key->isString() && !asString(key)->is8Bit();
     KeyName name = nameOfKeyWithoutAllocating(instance->globalObject, key, atomization);
-    // A text that became the name itself is the first of its characters. The stubs look for the name of a text that comes again.
-    if (!wasAtom && key->isString() && name.kind == KeyNameKind::Name && name.uid != textBefore)
-        instance->state->propertyCaches->tables().rememberNameOfText(name.uid);
+    if (!wasAtom && key->isString() && name.kind == KeyNameKind::Name && name.uid != textBefore) {
+        VMPropertyCaches& tables = instance->state->propertyCaches->tables();
+        if (isWide)
+            tables.rememberNameOfWideText(name.uid);
+        else
+            tables.rememberNameOfText(name.uid);
+    }
     return name;
 }
 
-// An accessor has no value to read here, and neither has a field that holds nothing while the objects above have the name or lack it.
 static LeafPresence findPresenceWithoutValue(Instance* instance, JSObject* base, UniquedStringImpl* uid)
 {
     VM& vm = *instance->vm;
@@ -341,37 +591,66 @@ static LeafPresence findPresenceWithoutValue(Instance* instance, JSObject* base,
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-enum class LeafQuestion : bool { Value, Presence };
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
+{
+    if (!base->isObject())
+        return JSValue::encode(JSValue());
+    LeafOperationScope leaf(*instance->vm);
+    UniquedStringImpl* uid = instance->state->propertyCaches->nameOf(key).uid;
+    JSObject* object = asObject(base);
+    LeafPresence presence = compiledObjectOrNull(base) ? LeafPresence::TakeSlowPath : readGeneric(object, uid).presence;
+    if (presence == LeafPresence::TakeSlowPath)
+        presence = findPresenceWithoutValue(instance, object, uid);
+    return JSValue::encode(presence == LeafPresence::TakeSlowPath ? JSValue() : jsBoolean(presence != LeafPresence::Absent));
+}
+
+enum class LeafQuestion : uint8_t { Value, NamedValue, Presence };
+
+static ALWAYS_INLINE bool isExpensiveToAtomize(const JSString& key)
+{
+    if (const StringImpl* text = key.tryGetValueImpl())
+        return !text->is8Bit() && !text->isAtom();
+    return !key.is8Bit() || !static_cast<const JSRopeString&>(key).isSubstring();
+}
 
 static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, LeafQuestion question)
 {
-    if (!base->isObject())
+    if (!base->isObject() || (question == LeafQuestion::NamedValue && key->isObject()))
         return { };
     JSObject* object = asObject(base);
-    KeyName name = nameOfKeyForLeaf(instance, key, KeyAtomization::OnlyExisting);
+    if (key->isString() && !object->structure()->isDictionary() && isExpensiveToAtomize(*asString(key)) && !instance->state->propertyCaches->tables().mayHaveNameEqualTo(instance->globalObject, object, *asString(key)))
+        return { jsUndefined(), LeafPresence::Absent };
+    UniquedStringImpl* longName = findNameOfLongKey(instance, key);
+    const JSCell*& lastKeyWithoutAtom = instance->state->propertyCaches->tables().lastKeyWithoutAtomLike(key);
+    KeyName name = longName ? KeyName { KeyNameKind::Name, longName } : nameOfKeyForLeaf(instance, key, lastKeyWithoutAtom == key ? KeyAtomization::Atomize : KeyAtomization::OnlyExisting);
     switch (name.kind) {
     case KeyNameKind::NotAName:
         return { };
     case KeyNameKind::HasNoAtom:
+        lastKeyWithoutAtom = key;
         return hasOnlyOrdinaryLookupsOnChain(object) ? StructuralRead { jsUndefined(), LeafPresence::Absent } : StructuralRead { };
     case KeyNameKind::Index: {
-        JSValue value = object->tryGetIndexQuickly(name.index);
-        if (!value)
-            value = readSparseElement(object, name.index);
-        // Nothing above a pristine array has elements.
+        if (question == LeafQuestion::NamedValue)
+            return { };
+        JSObject* holder = holderOfElements(object);
+        JSValue value = holder ? holder->tryGetIndexQuickly(name.index) : JSValue();
+        if (!value && holder)
+            value = readSparseElement(holder, name.index);
+        const StringImpl* text = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
+        const bool slowPathAtomizesKey = text && !text->isAtom();
+        if (!value && !slowPathAtomizesKey && isPlainObjectWithoutElement(instance->globalObject, object, holder, name.index))
+            return { jsUndefined(), LeafPresence::Absent };
         if (!value && object->type() == ArrayType && !hasAnyArrayStorage(object->indexingType()) && object->structure()->hasPristineElements())
             return { jsUndefined(), LeafPresence::Absent };
         return { value, value ? LeafPresence::Own : LeafPresence::TakeSlowPath };
     }
     case KeyNameKind::Name: {
-        // Nothing is cached for a function used as a key: the objects themselves are consulted.
         if (key->isObject()) {
-            if (StructuralRead read = readGeneric(*instance->vm, object, name.uid); read.presence != LeafPresence::TakeSlowPath)
+            if (StructuralRead read = readGeneric(object, name.uid); read.presence != LeafPresence::TakeSlowPath)
                 return read;
         }
         bool isDueForFiling = false;
         StructuralRead read = readAndCache(instance, object, name.uid, isDueForFiling);
-        // What is due is filed by the operation that the stub calls next, and from then on the stub answers.
         if (question == LeafQuestion::Presence && read.presence == LeafPresence::TakeSlowPath && !isDueForFiling)
             read.presence = findPresenceWithoutValue(instance, object, name.uid);
         return read;
@@ -386,10 +665,47 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetByValGeneric, EncodedJSValue, (
     return JSValue::encode(readByKey(instance, base, key, LeafQuestion::Value).value);
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetNamedByValGeneric, EncodedJSValue, (Instance* instance, JSCell* base, JSCell* key))
+{
+    LeafOperationScope leaf(*instance->vm);
+    return JSValue::encode(readByKey(instance, base, key, LeafQuestion::NamedValue).value);
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTInByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key))
 {
     LeafOperationScope leaf(*instance->vm);
     return static_cast<size_t>(readByKey(instance, base, key, LeafQuestion::Presence).presence);
+}
+
+static bool hasCompiledStructureAtHand(VM& vm)
+{
+    Allocator allocator = vm.compiledStructureSpace<SubspaceAccess::OnMainThread>()->allocatorFor(sizeof(CompiledStructure), AllocatorForMode::AllocatorIfExists);
+    return allocator && !std::bit_cast<FreeList*>(std::bit_cast<char*>(allocator.localAllocator()) + LocalAllocator::offsetOfFreeList())->allocationWillFail();
+}
+
+static LeafAnswer createFieldOfCompiledObject(Instance* instance, Object& object, const FieldData& field, UniquedStringImpl* uid, JSValue value)
+{
+    VM& vm = *instance->vm;
+    const CompiledStructure& structure = object.compiledStructure();
+    if (uid->isSymbol() || structure.mayBePrototype() || !structure.flags().contains(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype))
+        return LeafAnswer::TakeSlowPath;
+    PropertyCaches& caches = *instance->state->propertyCaches;
+    if (!hasCompiledStructureAtHand(vm) || !canCreateFieldInSlot(vm, object, field) || !caches.tables().addFilterAndCheckStoreCreatesOwnField(instance->globalObject, object, field.name))
+        return LeafAnswer::TakeSlowPath;
+    if (caches.shouldFile(structure.id(), uid, SlotAccess::Store))
+        return LeafAnswer::TakeSlowPath;
+    return tryCreateField(vm, object.state(), object, field, value) ? LeafAnswer::Yes : LeafAnswer::TakeSlowPath;
+}
+
+static bool beginsDictionaryOfExtraProperties(Instance* instance, JSObject* extra, UniquedStringImpl* uid)
+{
+    VM& vm = *instance->vm;
+    Structure* structure = extra ? extra->structure() : instance->realm.emptyExtraPropertiesStructure;
+    unsigned attributes;
+    auto offset = structure->getWithoutMaterializing(uid, attributes);
+    if (uid->isSymbol() || !offset || isValidOffset(*offset) || repeatsPropertyAddition(structure, uid))
+        return false;
+    return hasStructureAtHand(vm) && hasCompiledStructureAtHand(vm) && !firstAdditionsOf(*instance->state).recordAddition(structure, uid);
 }
 
 static LeafAnswer putToCompiledObject(Instance* instance, Object* object, UniquedStringImpl* uid, JSValue value)
@@ -397,8 +713,7 @@ static LeafAnswer putToCompiledObject(Instance* instance, Object* object, Unique
     VM& vm = *instance->vm;
     PropertyCaches& caches = *instance->state->propertyCaches;
     Structure* structure = object->structure();
-    // Every field has a name that the program spells.
-    bool isSpelledByProgram = vm.aotState().identifiers->numberOf(uid).has_value();
+    bool isSpelledByProgram = identifiersOf(*instance).numberOf(uid).has_value();
     const FieldData* field = isSpelledByProgram ? object->fieldNamed(object->state(), uid) : nullptr;
     if (!field) {
         using Flag = Object::ExtraPropertyStoreFlag;
@@ -411,18 +726,25 @@ static LeafAnswer putToCompiledObject(Instance* instance, Object* object, Unique
             canHaveSlot = offset && isValidOffset(*offset);
             isKnownToBeAbsent = offset && !isValidOffset(*offset);
         }
-        if (canHaveSlot && !caches.findByKey(structure, uid, SlotAccess::Store))
-            return LeafAnswer::TakeSlowPath;
         OptionSet<Flag> flags { Flag::IsKnownNotToBeField };
+        if (canHaveSlot && !caches.findByKey(structure, uid, SlotAccess::Store)) {
+            if (isSpelledByProgram || !beginsDictionaryOfExtraProperties(instance, extra, uid))
+                return LeafAnswer::TakeSlowPath;
+            countEvent(vm, RuntimeCounterID::ExtraPropertyDictionaries);
+            flags.add({ Flag::BeginsDictionary, Flag::IsKnownToBeAbsent });
+        }
         if (isKnownToBeAbsent)
             flags.add(Flag::IsKnownToBeAbsent);
-        // The caller has told indexes and "__proto__" from names, and takes no private name.
         if (!isSpelledByProgram)
             flags.add(Flag::IsMadeAtRunTime);
         auto stored = object->tryStoreExtraProperty(vm, uid, value, flags);
         return stored.kind == Object::ExtraPropertyStore::NotHandled ? LeafAnswer::TakeSlowPath : LeafAnswer::Yes;
     }
-    if (field->flags & (fieldIsReadOnly | fieldIsAccessor) || field->slot.representation() == SlotRepresentation::DeferredClosure || value.isObject() || object->hasFlagsInOrderWord() || !object->readInline(*field) || !object->tryStore(vm, *field, value))
+    if (field->flags & (fieldIsReadOnly | fieldIsAccessor) || field->slot.representation() == SlotRepresentation::DeferredClosure || value.isObject() || object->hasFlagsInOrderWord())
+        return LeafAnswer::TakeSlowPath;
+    if (!object->readInline(*field))
+        return createFieldOfCompiledObject(instance, *object, *field, uid, value);
+    if (!object->tryStore(vm, *field, value))
         return LeafAnswer::TakeSlowPath;
     if (!caches.findByKey(structure, uid, SlotAccess::Store) && caches.shouldFile(structure->id(), uid, SlotAccess::Store)) {
         PutPropertySlot slot(object, true);
@@ -452,11 +774,10 @@ static LeafAnswer putToFinalObject(Instance* instance, JSObject* object, Uniqued
 {
     VM& vm = *instance->vm;
     Structure* structure = object->structure();
-    if (structure->mayHaveImmutableProperties() || !object->canPerformFastPutInlineExcludingProto())
+    if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || !object->canPerformFastPutInlineExcludingProto())
         return LeafAnswer::TakeSlowPath;
     PutPropertySlot slot(object, true);
-    bool canOnlyReplace = structure->mayBePrototype();
-    if (Structure* next = canOnlyReplace ? nullptr : structure->trySingleTransition(); next && next->transitionPropertyName() == uid && next->transitionKind() == TransitionKind::PropertyAddition && !next->transitionPropertyAttributes() && next->outOfLineCapacity() == structure->outOfLineCapacity()) {
+    if (Structure* next = structure->trySingleTransition(); next && next->transitionPropertyName() == uid && next->transitionKind() == TransitionKind::PropertyAddition && !next->transitionPropertyAttributes() && next->outOfLineCapacity() == structure->outOfLineCapacity()) {
         object->putDirectOffset(vm, next->transitionOffset(), value);
         object->setStructure(vm, next);
         slot.setNewProperty(object, next->transitionOffset());
@@ -476,12 +797,11 @@ static LeafAnswer putToFinalObject(Instance* instance, JSObject* object, Uniqued
             cacheStore(instance, object, structure, uid, slot);
         return LeafAnswer::Yes;
     }
-    if (canOnlyReplace || !structure->isStructureExtensible())
+    if (!structure->isStructureExtensible())
         return LeafAnswer::TakeSlowPath;
     bool repeatsAddition = repeatsPropertyAddition(structure, uid);
     if (!repeatsAddition && !hasStructureAtHand(vm))
         return LeafAnswer::TakeSlowPath;
-    // An object that has many names, or was filled again and again, and is given more names by key grows into a dictionary.
     if (!repeatsAddition) {
         FirstAdditions& additions = firstAdditionsOf(*instance->state);
         if ((structure->hasBeenDictionary() || !hasFewEnoughNamesToBeFilled(structure) || !additions.mayBeginToFill(object)) && !additions.shouldMakeStructure(structure, uid))
@@ -493,23 +813,73 @@ static LeafAnswer putToFinalObject(Instance* instance, JSObject* object, Uniqued
     return LeafAnswer::Yes;
 }
 
+static LeafAnswer putToGlobalObjectThroughItsProxy(Instance* instance, JSObject* proxy, JSCell* key, UniquedStringImpl* uid, JSValue value)
+{
+    JSGlobalObject* target = instance->globalObject;
+    if (proxy != target->globalThis())
+        return LeafAnswer::TakeSlowPath;
+    Structure* structure = target->structure();
+    const Slot* filed = instance->state->propertyCaches->findByKey(structure, uid, SlotAccess::Store);
+    if (!filed || !filed->has(Slot::isOwn) || (filed->kind != Slot::Kind::Value && filed->kind != Slot::Kind::FarValue))
+        return LeafAnswer::TakeSlowPath;
+    PropertyOffset offset = filed->offsetInStorage();
+    target->putDirectOffset(*instance->vm, offset, value);
+    if (!key->isObject() && proxy->classInfo() == JSGlobalProxy::info() && uncheckedDowncast<JSGlobalProxy>(proxy)->target() == target) {
+        auto placesForStores = instance->keyedValuePlaces().last<KeyedValuePlace::numberOfPlacesPerAccess>();
+        placesForStores[KeyedValuePlace::offsetFor(key, proxy->structureID()) >> KeyedValuePlace::sizeShift] = { key, structure->id().bits() + KeyedValuePlace::globalObjectBit, { Slot::wordIndexFor(offset) } };
+    }
+    return LeafAnswer::Yes;
+}
+
+static bool tryReplaceSparseElement(VM& vm, SparseArrayValueMap* map, uint32_t index, JSValue value)
+{
+    if (!map)
+        return false;
+    auto found = map->find(index);
+    if (found == map->notFound() || found->attributes())
+        return false;
+    SparseArrayValueMap::entryFor(found).asValue().set(vm, map, value);
+    return true;
+}
+
+static bool tryReplaceElement(VM& vm, JSObject* object, uint32_t index, JSValue value)
+{
+    Object* compiled = compiledObjectOrNull(object);
+    if (!compiled)
+        return object->trySetIndexQuickly(vm, index, value);
+    if (compiled->isNotExtensible() || compiled->structure()->mayBePrototype())
+        return false;
+    JSObject* holder = extraPropertiesIfCreated(*compiled);
+    if (!holder || !is<JSFinalObject>(holder) || holder->inSparseIndexingMode() || isCopyOnWrite(holder->indexingMode()) || holder->structure()->hasImmutableIndexedProperties())
+        return false;
+    const IndexingType shape = holder->indexingType();
+    if (!holder->canGetIndexQuickly(index))
+        return hasAnyArrayStorage(shape) && tryReplaceSparseElement(vm, holder->butterfly()->arrayStorage()->m_sparseMap.get(), index, value);
+    const bool needsConversion = (hasInt32(shape) && !value.isInt32()) || (hasDouble(shape) && (!value.isNumber() || std::isnan(value.asNumber())));
+    return !needsConversion && holder->trySetIndexQuickly(vm, index, value);
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPutByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key, EncodedJSValue encodedValue))
 {
     LeafOperationScope leaf(*instance->vm);
     JSValue value = JSValue::decode(encodedValue);
     LeafAnswer answer = LeafAnswer::TakeSlowPath;
-    KeyName name = base->isObject() ? nameOfKeyForLeaf(instance, key, KeyAtomization::Atomize) : KeyName { };
-    if (name.kind == KeyNameKind::Index && asObject(base)->trySetIndexQuickly(*instance->vm, name.index, value))
+    KeyName name;
+    if (base->isObject()) {
+        UniquedStringImpl* longName = findNameOfLongKey(instance, key);
+        name = longName ? KeyName { KeyNameKind::Name, longName } : nameOfKeyForLeaf(instance, key, KeyAtomization::Atomize);
+    }
+    if (name.kind == KeyNameKind::Index && tryReplaceElement(*instance->vm, asObject(base), name.index, value))
         answer = LeafAnswer::Yes;
     else if (name.kind == KeyNameKind::Name && base->type() == FinalObjectType)
         answer = putToFinalObject(instance, asObject(base), name.uid, value);
+    else if (name.kind == KeyNameKind::Name && base->type() == GlobalProxyType)
+        answer = putToGlobalObjectThroughItsProxy(instance, asObject(base), key, name.uid, value);
     else if (Object* object = name.kind == KeyNameKind::Name ? compiledObjectOrNull(base) : nullptr)
         answer = putToCompiledObject(instance, object, name.uid, value);
     return static_cast<size_t>(answer);
 }
 
-// A program function used as a key converts to its source text: it has no own properties, nothing on its prototype chain has Symbol.toPrimitive, and the toString it finds is the built-in one.
-// The Structure caches both from the first conversion for as long as they hold, and the string exists from then on.
 static JSString* functionSourceForKey(VM& vm, JSCell* key)
 {
     if (key->type() != SlimClosureType)
@@ -522,12 +892,31 @@ static JSString* functionSourceForKey(VM& vm, JSCell* key)
     auto* function = dynamicDowncast<JSFunction>(toString);
     if (!function || !function->isHostFunction() || function->nativeFunction() != toTagged(NativeFunction(functionProtoFuncToString)))
         return nullptr;
-    return CompiledCallee::sourceStringIfCreated(vm, asObject(key));
+    return CompiledCallee::functionStringIfCreated(vm, asObject(key));
 }
 
-// Only a string that starts with a digit can be an index.
+static constexpr unsigned maxIndexLength = 10;
+
+static NEVER_INLINE std::optional<uint32_t> indexOfShortRope(const JSString& rope)
+{
+    ASSERT(rope.isRope() && rope.length() <= maxIndexLength && rope.is8Bit());
+    std::array<Latin1Character, 2 * sizeof(uint64_t) + maxIndexLength> buffer;
+    unsigned length;
+    const Latin1Character* characters = latin1CharactersInPlace(&rope, length);
+    if (!characters) {
+        if (!tryWriteRope(&rope, buffer.data(), std::to_address(buffer.end())))
+            return std::nullopt;
+        characters = buffer.data();
+    }
+    return parseIndex(unsafeMakeSpan(characters, rope.length()));
+}
+
 static bool mayBeginWithDigit(const JSString* string)
 {
+    if (string->isSubstring()) {
+        auto* part = static_cast<const JSRopeString*>(string);
+        return isASCIIDigit(part->substringBase()->tryGetValueImpl()->at(part->substringOffset()));
+    }
     JSRopeString::LeafIterator pieces(string);
     while (!pieces.isAtEnd()) {
         StringView piece = pieces.next();
@@ -537,29 +926,49 @@ static bool mayBeginWithDigit(const JSString* string)
     return true;
 }
 
+static std::optional<StringImpl*> tryFindAtomOfShortWidePart(const JSString& string)
+{
+    if (!string.isSubstring())
+        return std::nullopt;
+    auto& part = static_cast<const JSRopeString&>(string);
+    std::array<Latin1Character, SharedPart::maxLength> buffer;
+    std::optional characters = latin1CharactersOf(StringView { *part.substringBase()->tryGetValueImpl() }.substring(part.substringOffset(), part.length()), buffer);
+    if (!characters)
+        return std::nullopt;
+    RefPtr<AtomStringImpl> atom = AtomStringImpl::lookUp(*characters);
+    if (atom)
+        part.resolveBySharing(*atom);
+    return atom.get();
+}
+
 KeyName nameOfKeyWithoutAllocating(JSGlobalObject* globalObject, JSCell* key, KeyAtomization atomization)
 {
     if (key->isSymbol()) {
         SymbolImpl& uid = asSymbol(key)->uid();
-        return uid.isPrivate() || isPreparedBeforeLookups(globalObject->vm(), &uid) ? KeyName { } : KeyName { KeyNameKind::Name, &uid };
+        return uid.isPrivate() || key->perCellBit() ? KeyName { } : KeyName { KeyNameKind::Name, &uid };
     }
     if (!key->isString()) {
         key = functionSourceForKey(globalObject->vm(), key);
-        // The first conversion atomized the string.
         if (!key || !atomOfKey(key))
             return { };
     }
-    constexpr unsigned maxIndexLength = 10;
     JSString* string = asString(key);
     StringImpl* text = string->tryGetValueImpl();
     bool isRope = !text;
+    if (isRope && string->length() <= maxIndexLength && string->is8Bit()) {
+        if (std::optional<uint32_t> index = indexOfShortRope(*string))
+            return { KeyNameKind::Index, nullptr, *index };
+    }
     if (isRope || !text->isAtom()) {
         if (string->length() > JSString::maxLengthForOnStackResolve)
             return { };
         bool isIndex = text && parseIndex(*text);
         if (!isIndex) {
             bool atomizes = atomization == KeyAtomization::Atomize || (text && Image::isBackedByStaticData(*text));
-            text = atomizes ? string->toAtomString(globalObject).data : string->toExistingAtomString(globalObject).data;
+            if (std::optional<StringImpl*> atom = atomizes || !isRope || string->is8Bit() ? std::nullopt : tryFindAtomOfShortWidePart(*string))
+                text = *atom;
+            else
+                text = atomizes ? string->toAtomString(globalObject).data : string->toExistingAtomString(globalObject).data;
         }
         if (!text)
             return { isRope && string->length() <= maxIndexLength && mayBeginWithDigit(string) ? KeyNameKind::NotAName : KeyNameKind::HasNoAtom };
@@ -582,7 +991,7 @@ std::optional<uint32_t> indexOfKey(JSValue key)
 std::optional<Identifier> nameForKeyedCache(JSGlobalObject* globalObject, JSValue key)
 {
     if (key.isSymbol()) {
-        if (isPreparedBeforeLookups(globalObject->vm(), &asSymbol(key)->uid()))
+        if (key.asCell()->perCellBit())
             return std::nullopt;
         return Identifier::fromUid(asSymbol(key)->privateName());
     }
@@ -592,6 +1001,70 @@ std::optional<Identifier> nameForKeyedCache(JSGlobalObject* globalObject, JSValu
     if (!existingAtomString || parseIndex(*existingAtomString.data))
         return std::nullopt;
     return Identifier::fromUid(globalObject->vm(), existingAtomString.data);
+}
+
+std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
+{
+    if (!key.isCell() || key.asCell()->type() != ArrayType)
+        return std::nullopt;
+    JSArray* array = uncheckedDowncast<JSArray>(key.asCell());
+    unsigned length = array->length();
+    if (!hasInt32(array->indexingType()) || length < 2 || length > ShortArrayName::mostElements || !array->isToPrimitiveFastAndNonObservable())
+        return std::nullopt;
+    static constexpr unsigned bitsOfElement = 16;
+    static_assert(ShortArrayName::mostElements * bitsOfElement == 64);
+    std::span<const WriteBarrier<Unknown>> elements { array->butterfly()->contiguousInt32().data(), length };
+    uint64_t packed = 0;
+    for (const WriteBarrier<Unknown>& element : elements) {
+        uint64_t number = JSValue::encode(element.get()) - JSValue::NumberTag;
+        if (number >= (1u << bitsOfElement) - 1)
+            return std::nullopt;
+        packed = packed << bitsOfElement | (number + 1);
+    }
+    ShortArrayName& place = instance->state->propertyCaches->placeOfShortArray(packed);
+    if (place.elements != packed) {
+        StringBuilder string;
+        for (const WriteBarrier<Unknown>& element : elements)
+            string.append(string.isEmpty() ? ""_s : ","_s, element.get().asInt32());
+        place.name = string.toAtomString().impl();
+        place.elements = packed;
+    }
+    return Identifier::fromUid(*instance->vm, place.name.get());
+}
+
+Identifier toPropertyKey(Instance* instance, JSValue key)
+{
+    if (std::optional<Identifier> name = nameOfShortArray(instance, key))
+        return WTF::move(*name);
+    auto scope = DECLARE_THROW_SCOPE(*instance->vm);
+    if (compiledObjectOrNull(key)) [[unlikely]] {
+        key = primitiveKeyIfKnown(instance, key);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    RELEASE_AND_RETURN(scope, key.toPropertyKey(instance->globalObject));
+}
+
+void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* function, JSValue name)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const Image* image = vm.aotState().image;
+    if (!image || !image->takesNamesFromTables() || !function->isCallable())
+        return;
+    if (name.isString()) {
+        auto text = asString(name)->value(globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (text->startsWith("function "_s) && text->contains("[native code]"_s))
+            return;
+    }
+    JSObject* prototype = globalObject->objectPrototype();
+    bool isMember = false;
+    prototype->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+        isMember = prototype->getDirect(entry.offset()) == JSValue(function);
+        return !isMember;
+    });
+    if (isMember)
+        throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage());
 }
 
 UniquedStringImpl* atomOfKey(JSValue key)
@@ -605,57 +1078,41 @@ UniquedStringImpl* uidOfKey(JSCell* key)
     return key->isSymbol() ? &asSymbol(key)->uid() : atomOfKey(key);
 }
 
-struct StringComparison {
-    StringView name;
-    uint64_t remainingPieces;
-    bool isEqual { true };
-};
-
-template<typename Character>
-static void compareStringPiece(jsstring_iterator* iterator, const void* characters, uint32_t length, uint32_t offset)
+static std::optional<RefPtr<AtomStringImpl>> findAtomEqualTo(JSGlobalObject* globalObject, JSString* string)
 {
-    auto& comparison = *static_cast<StringComparison*>(iterator->data);
-    auto isEqualToName = [&] {
-        std::span piece { static_cast<const Character*>(characters), length };
-        if constexpr (std::is_same_v<Character, Latin1Character>) {
-            if (comparison.name.is8Bit() && offset <= comparison.name.length() && length <= comparison.name.length() - offset)
-                return equalSpans(comparison.name.span8().subspan(offset, length), piece);
-        }
-        return comparison.name.substring(offset, length) == StringView(piece);
+    if (string->tryGetValueImpl())
+        return RefPtr<AtomStringImpl>(string->toExistingAtomString(globalObject).data);
+    auto lookUp = [&]<typename Character>(Vector<Character>&& characters) -> std::optional<RefPtr<AtomStringImpl>> {
+        if (!characters.tryGrow(string->length()))
+            return std::nullopt;
+        string->resolveToBuffer(characters.mutableSpan());
+        return AtomStringImpl::lookUp(characters.span());
     };
-    if (comparison.remainingPieces && isEqualToName()) {
-        comparison.remainingPieces--;
-        return;
+    return string->is8Bit() ? lookUp(Vector<Latin1Character>()) : lookUp(Vector<char16_t>());
+}
+
+static bool areLongTextsEqual(StringView first, StringView second)
+{
+    if (first.is8Bit() != second.is8Bit())
+        return first == second;
+    return first.is8Bit() ? equalSpans(first.span8(), second.span8()) : equalSpans(first.span16(), second.span16());
+}
+
+static bool isEqualToName(JSString* string, const UniquedStringImpl& name)
+{
+    StringView rest { name };
+    for (JSRopeString::LeafIterator pieces(string); !pieces.isAtEnd();) {
+        StringView piece = pieces.next();
+        if (!areLongTextsEqual(piece, rest.left(piece.length())))
+            return false;
+        rest = rest.substring(piece.length());
     }
-    comparison.isEqual = false;
-    iterator->stop = 1;
-}
-
-template<typename Character>
-static void compareWholeString(jsstring_iterator* iterator, const void* characters, uint32_t length)
-{
-    compareStringPiece<Character>(iterator, characters, length, 0);
-}
-
-static bool stringEqualsName(JSString* string, StringView name, uint64_t maxPieces, bool& hasTooManyPieces)
-{
-    StringComparison comparison { name, maxPieces };
-    jsstring_iterator iterator { };
-    iterator.data = &comparison;
-    iterator.append8 = compareWholeString<Latin1Character>;
-    iterator.append16 = compareWholeString<char16_t>;
-    iterator.write8 = compareStringPiece<Latin1Character>;
-    iterator.write16 = compareStringPiece<char16_t>;
-    string->value(&iterator);
-    hasTooManyPieces |= !comparison.remainingPieces;
-    return comparison.isEqual;
+    return true;
 }
 
 static bool mayHaveFieldWithNameOfLength(const Object& object, unsigned length)
 {
-    if (!object.state().tables.removedFields().empty())
-        return true;
-    const ImageText& text = Image::current()->text();
+    const ImageText& text = object.instance().program->text();
     return std::ranges::any_of(object.layout().fields(), [&](const FieldData& field) {
         StringID name = text.identifier(field.name).text();
         return name && text.view(name).length() == length;
@@ -674,13 +1131,15 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
         return std::nullopt;
     JSString* string = asString(key);
     VM& vm = string->vm();
+    JSGlobalObject* globalObject = asObject(base)->globalObject();
     unsigned length = string->length();
-    uint64_t maxPieces = length / std::max<uint64_t>(runtimeLimitValue(vm, LimitID::MinLongKeyUnitsPerPiece), 1) + runtimeLimitValue(vm, LimitID::LongKeyExtraPieces);
-    uint64_t remainingNames = std::max<uint64_t>(length / 4, runtimeLimitValue(vm, LimitID::MaxNamesComparedWithLongKey));
+    uint64_t remainingNames = length / 16;
+    UniquedStringImpl* nameWithSameLength = nullptr;
+    std::optional<RefPtr<AtomStringImpl>> atom;
     for (JSObject* object = asObject(base); object; object = checksPrototypes ? object->getPrototypeDirect().getObject() : nullptr) {
         JSObject* holder = object;
         if (Object* compiled = compiledObjectOrNull(object)) {
-            if (mayHaveFieldWithNameOfLength(*compiled, length))
+            if (mayHaveFieldWithNameOfLength(*compiled, length) || hasPendingStars(*compiled))
                 return std::nullopt;
             holder = compiled->extraProperties();
             if (!holder)
@@ -689,31 +1148,53 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
         if (!hasOrdinaryLookups(holder))
             return std::nullopt;
         Structure* structure = holder->structure();
-        unsigned numberOfNames = structure->isDictionary() ? structure->dictionaryPropertyCount() : numberOfSlotsForMaxOffset(structure->maxOffset(), structure->inlineCapacity());
-        if (numberOfNames > remainingNames) {
-            countLimitHit(vm, LimitID::MaxNamesComparedWithLongKey);
-            return std::nullopt;
+        if (!atom) {
+            unsigned numberOfNames = structure->isDictionary() ? structure->dictionaryPropertyCount() : numberOfSlotsForMaxOffset(structure->maxOffset(), structure->inlineCapacity());
+            bool needsHash = numberOfNames > remainingNames;
+            if (!needsHash) {
+                remainingNames -= numberOfNames;
+                structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
+                    UniquedStringImpl* name = entry.key();
+                    if (name->length() != length || name->isSymbol() || name == nameWithSameLength)
+                        return true;
+                    needsHash = !!nameWithSameLength;
+                    if (!needsHash)
+                        nameWithSameLength = name;
+                    return !needsHash;
+                });
+            }
+            if (!needsHash)
+                continue;
+            atom = findAtomEqualTo(globalObject, string);
+            if (!atom)
+                return std::nullopt;
+            if (*atom && atom->get() == nameWithSameLength)
+                return nameWithSameLength;
         }
-        remainingNames -= numberOfNames;
-        UniquedStringImpl* equalName = nullptr;
-        bool hasTooManyPieces = false;
-        structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
-            UniquedStringImpl* name = entry.key();
-            if (name->length() == length && !name->isSymbol() && stringEqualsName(string, name, maxPieces, hasTooManyPieces))
-                equalName = name;
-            return !equalName && !hasTooManyPieces;
-        });
-        if (hasTooManyPieces) {
-            countLimitHit(vm, LimitID::MinLongKeyUnitsPerPiece);
-            return std::nullopt;
-        }
-        if (equalName)
-            return equalName;
+        if (*atom && isValidOffset(structure->get(vm, PropertyName(atom->get()))))
+            return atom->get();
     }
-    return nullptr;
+    if (atom || !nameWithSameLength)
+        return nullptr;
+    countEvent(vm, RuntimeCounterID::LongKeysComparedWithNames);
+    if (!isEqualToName(string, *nameWithSameLength))
+        return nullptr;
+    if (string->isRope()) {
+        if (string->is8Bit() == nameWithSameLength->is8Bit())
+            static_cast<const JSRopeString*>(string)->resolveBySharing(*nameWithSameLength);
+        return nameWithSameLength;
+    }
+    VMState::KeysComparedLastWithLongNames& comparedLast = vm.aotState().keysComparedLastWithLongNames;
+    if (uint64_t version = vm.heap.mutatorExecutionVersion(); std::exchange(comparedLast.versionOfHeap, version) != version)
+        comparedLast.byName.clear();
+    auto added = comparedLast.byName.add(nameWithSameLength, string);
+    if (!added.isNewEntry && std::exchange(added.iterator->value, string) == string) {
+        comparedLast.byName.remove(added.iterator);
+        string->toExistingAtomString(globalObject);
+    }
+    return nameWithSameLength;
 }
 
-// A compiled object's fields have names that appear in the program, which are atoms wherever they are looked up, and its extra properties are in an ordinary object.
 static bool findsOnlyAtomNames(JSObject* object)
 {
     if (Object* compiled = compiledObjectOrNull(object))

@@ -66,6 +66,7 @@
 #import <WebCore/WAKWindow.h>
 #import <WebCore/WebCoreThreadMessage.h>
 #import <wtf/HashMap.h>
+#import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RefPtr.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -161,7 +162,7 @@ void WebChromeClientIOS::runOpenPanel(LocalFrame&, FileChooser& chooser)
     };
 
     if (WebThreadIsCurrent()) {
-        RunLoop::mainSingleton().dispatch([weakWebView = WeakObjCPtr<WebView>(webView()), listener = WTF::move(listener), configuration = WTF::move(configuration)] {
+        RunLoop::mainSingleton().dispatch([weakWebView = WeakObjCPtr<WebView>(protect(webView())), listener = WTF::move(listener), configuration = WTF::move(configuration)] {
             RetainPtr webView = weakWebView.get();
             [[webView _UIKitDelegateForwarder] webView:webView runOpenPanelForFileButtonWithResultListener:listener.get() configuration:configuration.get()];
         });
@@ -185,10 +186,10 @@ void WebChromeClientIOS::didPreventDefaultForEvent()
 
 #endif
 
-void WebChromeClientIOS::didReceiveMobileDocType(bool isMobileDoctype)
+void WebChromeClientIOS::updateViewportDefaultConfiguration(bool hasMobileDoctype)
 {
     RetainPtr webView = this->webView();
-    if (isMobileDoctype)
+    if (hasMobileDoctype)
         [[webView _UIKitDelegateForwarder] webViewDidReceiveMobileDocType:webView];
 }
 
@@ -358,7 +359,7 @@ void WebChromeClientIOS::addOrUpdateScrollingLayer(Node* node, PlatformLayer* sc
     RetainPtr domNode = kit(node);
 
     RetainPtr webView = this->webView();
-    [[[webView _UIKitDelegateForwarder] asyncForwarder] webView:webView didCreateOrUpdateScrollingLayer:scrollingLayer withContentsLayer:contentsLayer scrollSize:[NSValue valueWithSize:scrollSize] forNode:domNode
+    [[[webView _UIKitDelegateForwarder] asyncForwarder] webView:webView didCreateOrUpdateScrollingLayer:scrollingLayer withContentsLayer:contentsLayer scrollSize:protect(makeNSValue<CGSize>(scrollSize)) forNode:domNode
         allowHorizontalScrollbar:allowHorizontalScrollbar allowVerticalScrollbar:allowVerticalScrollbar];
 }
 

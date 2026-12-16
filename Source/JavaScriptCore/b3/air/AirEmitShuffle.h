@@ -32,7 +32,7 @@
 #include "AirOpcode.h"
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Value;
 
@@ -76,7 +76,7 @@ public:
     // For GP, it picks between Move32 and Move. For FP, it picks between MoveFloat and MoveDouble.
     Width width() const { return m_width; }
     
-    Bank LEGACY_NODELETE bank() const;
+    NODELETE Bank bank() const;
 
     // Creates an instruction sequence for the move represented by this shuffle pair.
     // You need to pass Code because we may need to create a tmp.
@@ -134,6 +134,7 @@ Vector<Inst> emitShuffle(
     const std::array<Arg, 2>& gpScratch, const std::array<Arg, 2>& fpScratch,
     Value* origin);
 
-} } } // namespace JSC::B3::Air
+} // namespace Air
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

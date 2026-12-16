@@ -67,13 +67,34 @@ public:
 
     void appendVisited(VM&, CyclicModuleRecord*);
 #if ENABLE(AOT)
-    // Of the module that was appended last.
-    void forgetVisited(CyclicModuleRecord* cyclic)
+    // Removes the most recent entry for this module.
+    void removeVisited(CyclicModuleRecord* cyclic)
     {
+        if (m_rootState)
+            m_rootState->removeVisited(cyclic);
         Locker locker { cellLock() };
-        ASSERT(m_visited.last().get() == cyclic);
-        m_visited.removeLast();
+        bool wasVisited = m_visited.removeLastMatching([&](const auto& visited) { return visited.get() == cyclic; });
+        ASSERT_UNUSED(wasVisited, wasVisited);
         m_visitedSet.remove(cyclic);
+    }
+
+    // moduleLoadStep() gives each module its own state, and each state visits every record that is still New. On a cycle that is the whole cycle.
+    // When a graph load requests a compiled record, the record's state points to the load's root state, so each compiled record is visited once per load, by the first state that reaches it.
+    // Every record such a state visits, compiled or not, is also added to the root state's [[Visited]] list.
+    void setRootState(VM& vm, ModuleGraphLoadingState* parentState) { m_rootState.set(vm, this, parentState->m_rootState ? parentState->m_rootState.get() : parentState); }
+    bool hasRootState() const { return !!m_rootState; }
+    ModuleGraphLoadingState* rootState() const { return m_rootState.get(); }
+    // A request that the loader answers for a load of AOT::LoadsWithoutCells.
+    bool isForLoadWithoutCells() const { return !!m_loadWithoutCells; }
+    uint64_t loadWithoutCells() const { return *m_loadWithoutCells; }
+    void setLoadWithoutCells(uint64_t number) { m_loadWithoutCells = number; }
+    // Returns true if no other state of this load has visited the record yet, and marks it visited.
+    bool markVisitedInRootState(VM& vm, CyclicModuleRecord* cyclic)
+    {
+        if (m_rootState->containsVisited(cyclic))
+            return false;
+        m_rootState->appendVisited(vm, cyclic);
+        return true;
     }
 #endif
     bool containsVisited(const AbstractModuleRecord* record) const { return m_visitedSet.contains(record); }
@@ -91,6 +112,7 @@ public:
     AbstractModuleRecord* takeInnerLoad() { return m_innerLoadQueue.isEmpty() ? nullptr : m_innerLoadQueue.takeLast(); }
     bool drainingInnerLoad() const { return m_drainingInnerLoad; }
     void setDrainingInnerLoad(bool draining) { m_drainingInnerLoad = draining; }
+    unsigned takePendingModule() { return --m_pendingModulesCount; }
 
     // Combined-promise AND-join state used by top-level loadModule (mirrors ModuleLoaderPayload's same-named fields).
     bool decrementRemaining()
@@ -114,8 +136,12 @@ private:
     // Contains the same contents as m_visited, so no write barriers needed. Typed
     // as AbstractModuleRecord* so the hot containsVisited() check can run before
     // dynamicDowncast on the per-edge fast path.
-    UncheckedKeyHashSet<const AbstractModuleRecord*> m_visitedSet;
+    HashSet<const AbstractModuleRecord*> m_visitedSet;
     Vector<AbstractModuleRecord*, 8> m_innerLoadQueue;
+#if ENABLE(AOT)
+    WriteBarrier<ModuleGraphLoadingState> m_rootState;
+    std::optional<uint64_t> m_loadWithoutCells;
+#endif
     // Slot used only at top-level loadModule to AND-join loadPromise and statePromise into combinedPromise.
     WriteBarrier<Unknown> m_fulfillment;
     // [[PendingModulesCount]]

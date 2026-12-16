@@ -26,9 +26,9 @@
 #import "config.h"
 
 #import "Helpers/cocoa/CGImagePixelReader.h"
-#import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
+#import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import <WebCore/Color.h>
@@ -111,7 +111,7 @@ TEST(WKWebView, SnapshotImageError)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(snapshotImage);
         EXPECT_WK_STREQ(@"WKErrorDomain", error.domain);
@@ -137,7 +137,7 @@ TEST(WKWebView, SnapshotImageEmptyRect)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, 0, 0)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_EQ(0, snapshotImage.size.width);
@@ -165,7 +165,7 @@ TEST(WKWebView, SnapshotImageZeroWidth)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(0.0)]; // Will fall back to the view width.
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_EQ(viewWidth, snapshotImage.size.width);
@@ -191,7 +191,7 @@ TEST(WKWebView, SnapshotImageZeroSizeView)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(100)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_EQ(0, snapshotImage.size.width);
@@ -215,7 +215,7 @@ TEST(WKWebView, SnapshotImageZeroSizeViewNoConfiguration)
 
     auto pid = [webView _webProcessIdentifier];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:nil completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_EQ(0, snapshotImage.size.width);
@@ -243,7 +243,7 @@ TEST(WKWebView, SnapshotImageEmptyWithOutOfScopeCompletionHandler)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, 0, 0)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
 
     RetainPtr snapshotWrapper = adoptNS([[TestSnapshotWrapper alloc] init]);
     [snapshotWrapper takeSnapshotWithWebView:webView.get() configuration:snapshotConfiguration.get() completionHandler:^{
@@ -254,9 +254,9 @@ TEST(WKWebView, SnapshotImageEmptyWithOutOfScopeCompletionHandler)
 
     EXPECT_NULL([snapshotWrapper error]);
 
-    auto image = [snapshotWrapper image].unsafeGet();
-    EXPECT_EQ(0UL, CGImageGetWidth(image));
-    EXPECT_EQ(0UL, CGImageGetHeight(image));
+    RetainPtr image = [snapshotWrapper image];
+    EXPECT_EQ(0UL, CGImageGetWidth(image.get()));
+    EXPECT_EQ(0UL, CGImageGetHeight(image.get()));
 
     EXPECT_EQ(pid, [webView _webProcessIdentifier]); // Make sure the WebProcess did not crash.
 }
@@ -287,7 +287,7 @@ TEST(WKWebView, SnapshotImageBaseCase)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 
@@ -341,7 +341,7 @@ TEST(WKWebView, SnapshotImageScale)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth * scaleFactor)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_NOT_NULL(snapshotImage);
@@ -363,7 +363,7 @@ TEST(WKWebView, SnapshotImageNilConfiguration)
     [webView loadHTMLString:@"<body style='background-color: red;'></body>" baseURL:nil];
     [webView _test_waitForDidFinishNavigation];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:nil completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_NOT_NULL(snapshotImage);
@@ -386,7 +386,7 @@ TEST(WKWebView, SnapshotImageUninitializedConfiguration)
 
     RetainPtr<WKSnapshotConfiguration> snapshotConfiguration = adoptNS([[WKSnapshotConfiguration alloc] init]);
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_NOT_NULL(snapshotImage);
@@ -410,7 +410,7 @@ TEST(WKWebView, SnapshotImageUninitializedSnapshotWidth)
     RetainPtr<WKSnapshotConfiguration> snapshotConfiguration = adoptNS([[WKSnapshotConfiguration alloc] init]);
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         EXPECT_NOT_NULL(snapshotImage);
@@ -437,7 +437,7 @@ TEST(WKWebView, SnapshotImageLargeAsyncDecoding)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 
@@ -509,7 +509,7 @@ TEST(WKWebView, SnapshotAfterScreenUpdates)
 
     [webView evaluateJavaScript:@"var div = document.getElementById('change-me');div.style.backgroundColor = 'blue';" completionHandler:nil];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         
@@ -572,7 +572,7 @@ TEST(WKWebView, SnapshotWithoutAfterScreenUpdates)
     
     [webView evaluateJavaScript:@"var div = document.getElementById('change-me');div.style.backgroundColor = 'blue';" completionHandler:nil];
     
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
         
@@ -630,7 +630,7 @@ TEST(WKWebView, SnapshotWebGL)
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
     [snapshotConfiguration setAfterScreenUpdates:YES];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 
@@ -679,7 +679,7 @@ TEST(WKWebView, SnapshotWithoutSelectionHighlighting)
     RetainPtr<WKSnapshotConfiguration> snapshotConfiguration = adoptNS([[WKSnapshotConfiguration alloc] init]);
     [snapshotConfiguration _setIncludesSelectionHighlighting:NO];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 
@@ -725,7 +725,7 @@ TEST(WKWebView, SnapshotWithContentsRect)
     RetainPtr snapshotConfiguration = adoptNS([[WKSnapshotConfiguration alloc] init]);
     [snapshotConfiguration _setUsesContentsRect:YES];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 
@@ -892,6 +892,42 @@ TEST(WKWebView, SnapshotNodeIncludingOffscreen)
     }
 }
 
+TEST(WKWebView, SnapshotNodeWithPendingStylesheet)
+{
+    HTTPServer server { {
+        { "/"_s, { { { "Content-Type"_s, "text/html"_s } }, "<link rel='stylesheet' href='/stalled.css'><div id='box' style='width: 50px; height: 50px; background-color: rgb(255, 0, 0)'></div>"_s } },
+        { "/stalled.css"_s, { HTTPResponse::Behavior::NeverSendResponse } },
+    } };
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400)]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    __block bool didCommit = false;
+    [navigationDelegate setDidCommitNavigation:^(WKWebView *, WKNavigation *) {
+        didCommit = true;
+    }];
+
+    [webView loadRequest:server.request()];
+    Util::run(&didCommit);
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView stringByEvaluatingJavaScript:@"document.getElementById('box') ? 'found' : 'missing'"] isEqualToString:@"found"];
+    }));
+
+    RetainPtr worldConfiguration = adoptNS([_WKContentWorldConfiguration new]);
+    [worldConfiguration setAllowJSHandleCreation:YES];
+
+    RetainPtr world = [WKContentWorld _worldWithConfiguration:worldConfiguration.get()];
+    RetainPtr handle = [webView querySelector:@"#box" frame:nil world:world.get()];
+
+    auto [image, error] = [webView takeSnapshotOfNode:handle.get()];
+    EXPECT_NULL(error);
+    ASSERT_NOT_NULL(image.get());
+    EXPECT_EQ(50, image.get().size.width);
+    EXPECT_EQ(50, image.get().size.height);
+}
+
 TEST(WKWebView, SnapshotNodeWithTransform)
 {
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400)]);
@@ -968,7 +1004,7 @@ TEST(WKWebView, RemoteSnapshotWithTransform)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 
@@ -1023,7 +1059,7 @@ TEST(WKWebView, RemoteSnapshotWithContentsRect)
     RetainPtr snapshotConfiguration = adoptNS([[WKSnapshotConfiguration alloc] init]);
     [snapshotConfiguration _setUsesContentsRect:YES];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         // Before the fix the GPU process crashed here, so the reply never arrived.
         EXPECT_NULL(error);
@@ -1055,7 +1091,7 @@ TEST(WKWebView, RemoteSnapshotSVGImageClipping)
     [snapshotConfiguration setRect:NSMakeRect(0, 0, viewWidth, viewHeight)];
     [snapshotConfiguration setSnapshotWidth:@(viewWidth)];
 
-    isDone = false;
+    __block bool isDone = false;
     [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(Util::PlatformImage *snapshotImage, NSError *error) {
         EXPECT_NULL(error);
 

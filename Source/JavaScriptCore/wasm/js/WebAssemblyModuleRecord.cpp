@@ -32,12 +32,14 @@
 #include "Error.h"
 #include "JSGlobalObjectInlines.h"
 #include "JSModuleEnvironment.h"
+#include "JSModuleNamespaceObject.h"
 #include "JSObjectInlines.h"
 #include "JSWebAssemblyGlobal.h"
 #include "JSWebAssemblyHelpers.h"
 #include "JSWebAssemblyInstance.h"
 #include "JSWebAssemblyLinkError.h"
 #include "JSWebAssemblyModule.h"
+#include "JSWebAssemblySuspendingWrapper.h"
 #include "JSWebAssemblyTag.h"
 #include "ObjectConstructor.h"
 #if USE(BUN_JSC_ADDITIONS)
@@ -48,6 +50,7 @@
 #include "WasmTypeDefinitionInlines.h"
 #include "WebAssemblyBuiltin.h"
 #include "WebAssemblyFunction.h"
+#include "WebAssemblySuspending.h"
 #include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -73,8 +76,9 @@ WebAssemblyModuleRecord::WebAssemblyModuleRecord(VM& vm, Structure* structure, J
 {
 }
 
-void WebAssemblyModuleRecord::destroy(JSCell* cell)
+NEVER_INLINE void WebAssemblyModuleRecord::destroy(JSCell* cell)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, &WebAssemblyModuleRecord::destroy);
     WebAssemblyModuleRecord* thisObject = static_cast<WebAssemblyModuleRecord*>(cell);
     thisObject->WebAssemblyModuleRecord::~WebAssemblyModuleRecord();
 }
@@ -92,6 +96,7 @@ void WebAssemblyModuleRecord::finishCreation(JSGlobalObject* globalObject, VM& v
 template<typename Visitor>
 void WebAssemblyModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, static_cast<void (*)(JSCell*, Visitor&)>(&WebAssemblyModuleRecord::visitChildren));
     WebAssemblyModuleRecord* thisObject = uncheckedDowncast<WebAssemblyModuleRecord>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
@@ -106,6 +111,15 @@ void WebAssemblyModuleRecord::prepareLink(VM& vm, JSWebAssemblyInstance* instanc
 {
     RELEASE_ASSERT(!m_instance);
     m_instance.set(vm, this, instance);
+}
+
+JSObject* WebAssemblyModuleRecord::moduleSource() const
+{
+    // FIXME: We should not need an instance to get the module source object. The module loader creates the instance as soon
+    // as the module is compiled, which allocates the memories of the module. So a source phase import can fail with an out
+    // of memory error although nothing is instantiated. The module loader should create the instance when the module is linked.
+    RELEASE_ASSERT(m_instance);
+    return m_instance->jsModule();
 }
 
 NEVER_INLINE Synchronousness WebAssemblyModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher>)
@@ -147,7 +161,7 @@ static void initializeBuiltinImport(VM& vm, WriteBarrier<JSWebAssemblyInstance>&
     info->boxedCallee = builtin->callee(); // boxed by operator=
     instance->setBuiltinCalleeBits(builtin->id(), info->boxedCallee);
     info->importFunctionStub = builtin->callee()->entrypointImpl();
-    info->entrypointLoadLocation = &info->importFunctionStub;
+    info->entrypoint = info->importFunctionStub;
     info->targetInstance.set(vm, instance.get(), instance.get());
     info->rtt = &instance->moduleInformation().rtt(instance->moduleInformation().importFunctionTypeSignatureIndices[import.kindIndex]);
 }
@@ -180,20 +194,15 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
         const auto& import = moduleInformation.imports[importIndex];
         const Identifier& moduleName = importNames[importIndex].module;
 
-        // Imports related to builtins or importedStringConstants are special and bypass
-        // the normal procedure of looking up a value in importObject.
         if (moduleInformation.importedStringConstantsEquals(import.module)) {
             defineImportedStringConstant(vm, m_instance, import);
             continue;
         }
-        const WebAssemblyBuiltinSet* builtinSet = findEnabledBuiltinSet(import, moduleInformation);
-        if (builtinSet) {
-            String fieldName = makeString(import.field);
-            auto* builtin = builtinSet->findBuiltin(fieldName);
-            if (!builtin)
-                return exception(createTypeError(globalObject, importFailMessage(import, "import"_s, "is not a valid builtin reference"_s)));
-            initializeBuiltinImport(vm, m_instance, import, builtin);
-            continue;
+        if (const auto* builtinSet = findEnabledBuiltinSet(import, moduleInformation)) {
+            if (const auto* builtin = builtinSet->findBuiltin(makeString(import.field))) {
+                initializeBuiltinImport(vm, m_instance, import, builtin);
+                continue;
+            }
         }
 
         const Identifier& fieldName = importNames[importIndex].field;
@@ -234,11 +243,21 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
 
             AbstractModuleRecord* importedRecord = resolution.moduleRecord;
 #if USE(BUN_JSC_ADDITIONS)
-            // The snapshot below reads the binding's slot directly, so a lazy export has to be filled in first.
-            SyntheticModuleRecord::materializeLazyExport(globalObject, importedRecord, resolution.localName);
+            bool isLiveExport = resolution.isLiveExport(vm);
+            if (isLiveExport) [[unlikely]] {
+                // As in JSModuleEnvironment::getOwnPropertySlot().
+                value = importedModule == importedRecord ? importedRecord->getLiveExport(globalObject, resolution.localName) : importedRecord->getReexportedLiveExport(globalObject, resolution.localName);
+            } else if (resolution.isNamespaceOfCompiledOriginal(vm)) [[unlikely]]
+                value = importedRecord->getModuleNamespace(globalObject);
+            else {
+                // The snapshot below reads the binding's slot directly, so a lazy export has to be filled in first.
+                SyntheticModuleRecord::materializeLazyExport(globalObject, importedRecord, resolution.localName);
+            }
             RETURN_IF_EXCEPTION(scope, void());
+            JSModuleEnvironment* importedEnvironment = isLiveExport ? nullptr : importedRecord->environmentForBinding(resolution.localName);
+#else
+            JSModuleEnvironment* importedEnvironment = importedRecord->environmentForBinding(resolution.localName);
 #endif
-            JSModuleEnvironment* importedEnvironment = importedRecord->moduleEnvironmentMayBeNull();
             // It means that target module is not linked yet. In wasm loading, we allow this since we do not solve cyclic resolution as if JS's bindings.
             // At that time, error occurs since |value| is an empty, and later |value| becomes an undefined.
             // https://github.com/WebAssembly/esm-integration/tree/master/proposals/esm-integration#js---wasm-cycle-where-js-is-higher-in-the-module-graph
@@ -270,13 +289,20 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
 
         switch (import.kind) {
         case Wasm::ExternalKind::Function: {
+            // If this is a WebAssembly.Suspending wrapper object, substitute an actual function.
+            // The function is created per import binding and can't be cached because it
+            // captures the creation realm, which is tied to the binding.
+            if (auto* wrapper = dynamicDowncast<JSWebAssemblySuspendingWrapper>(value)) {
+                value = createWebAssemblySuspendingFunction(vm, globalObject, wrapper->wrappedFunction());
+                RETURN_IF_EXCEPTION(scope, void());
+            }
             // 4. If i is a function import:
             // i. If IsCallable(v) is false, throw a WebAssembly.LinkError.
             if (!value.isCallable())
                 return exception(createJSWebAssemblyLinkError(globalObject, vm, importFailMessage(import, "import function"_s, "must be callable"_s)));
 
             JSWebAssemblyInstance* calleeInstance = m_instance.get();
-            WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation = nullptr;
+            CodePtr<WasmEntryPtrTag> entrypoint;
             CalleeBits boxedCallee { &Wasm::WasmToJSCallee::singleton() };
             JSObject* function = uncheckedDowncast<JSObject>(value);
 
@@ -289,7 +315,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
                 if (wasmFunction) {
                     importedRTT = wasmFunction->rtt();
                     calleeInstance = wasmFunction->instance();
-                    entrypointLoadLocation = wasmFunction->entrypointLoadLocation();
+                    entrypoint = wasmFunction->entrypoint();
                     boxedCallee = wasmFunction->boxedCallee();
                 } else {
                     importedRTT = wasmWrapperFunction->rtt();
@@ -310,7 +336,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
             auto* info = m_instance->importFunctionInfo(import.kindIndex);
             info->boxedCallee = boxedCallee;
             info->targetInstance.set(vm, m_instance.get(), calleeInstance);
-            info->entrypointLoadLocation = entrypointLoadLocation;
+            info->entrypoint = entrypoint;
             info->rtt = &moduleInformation.rtt(moduleInformation.importFunctionTypeSignatureIndices[import.kindIndex]);
             m_instance->importFunction(import.kindIndex).set(vm, m_instance.get(), function);
             break;
@@ -841,8 +867,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeExports(JSGlobalObject* glo
         } else {
             auto wasmCallee = calleeGroup->wasmCalleeFromFunctionIndexSpace(startFunctionIndexSpace);
             ASSERT(wasmCallee);
-            Wasm::WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation = calleeGroup->entrypointLoadLocationFromFunctionIndexSpace(startFunctionIndexSpace);
-            WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), "start"_s, m_instance.get(), *wasmCallee, entrypointLoadLocation, WTF::move(rtt));
+            WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), "start"_s, m_instance.get(), *wasmCallee, calleeGroup->entrypointFromFunctionIndexSpace(startFunctionIndexSpace), WTF::move(rtt));
             m_startFunction.set(vm, this, function);
         }
     }
@@ -875,8 +900,8 @@ NEVER_INLINE JSValue WebAssemblyModuleRecord::evaluate(JSGlobalObject* globalObj
 
     Wasm::Module& module = m_instance->module(); const Wasm::ModuleInformation& moduleInformation = module.moduleInformation();
 
-    const Vector<std::unique_ptr<Wasm::Segment>>& data = moduleInformation.data;
-    
+    const Wasm::Segments& data = moduleInformation.data;
+
     std::optional<JSValue> exception;
 
     auto forEachActiveElement = [&] (auto fn) {
@@ -922,29 +947,30 @@ NEVER_INLINE JSValue WebAssemblyModuleRecord::evaluate(JSGlobalObject* globalObj
     };
 
     auto forEachActiveDataSegment = [&] (auto fn) {
-        for (const auto& segment : data) {
-            if (!segment->isActive())
+        for (size_t place = 0; place < data.sizeInBytes();) {
+            Wasm::Segment segment = data.readAt(place);
+            if (!segment.isActive())
                 continue;
 
-            auto& wasmMemory = m_instance->memory(segment->memoryIndex())->memory();
+            auto& wasmMemory = m_instance->memory(segment.memoryIndex)->memory();
             uint8_t* memory = static_cast<uint8_t*>(wasmMemory.basePointer());
             uint64_t sizeInBytes = wasmMemory.size();
 
-            const bool isMemory64 = moduleInformation.memory(segment->memoryIndex()).isMemory64();
+            const bool isMemory64 = moduleInformation.memory(segment.memoryIndex).isMemory64();
             uint64_t offset = 0;
-            if (segment->offsetIfActive()->isGlobalImport()) {
+            if (segment.offsetIfActive->isGlobalImport()) {
                 if (isMemory64)
-                    offset = static_cast<uint64_t>(m_instance->loadI64Global(segment->offsetIfActive()->globalImportIndex()));
+                    offset = static_cast<uint64_t>(m_instance->loadI64Global(segment.offsetIfActive->globalImportIndex()));
                 else
-                    offset = static_cast<uint32_t>(m_instance->loadI32Global(segment->offsetIfActive()->globalImportIndex()));
-            } else if (segment->offsetIfActive()->isConst()) {
+                    offset = static_cast<uint32_t>(m_instance->loadI32Global(segment.offsetIfActive->globalImportIndex()));
+            } else if (segment.offsetIfActive->isConst()) {
                 if (isMemory64)
-                    offset = segment->offsetIfActive()->constValue();
+                    offset = segment.offsetIfActive->constValue();
                 else
-                    offset = static_cast<uint32_t>(segment->offsetIfActive()->constValue());
+                    offset = static_cast<uint32_t>(segment.offsetIfActive->constValue());
             } else {
                 uint64_t result;
-                evaluateConstantExpression(globalObject, segment->offsetIfActive()->constantExpressionIndex(), result);
+                evaluateConstantExpression(globalObject, segment.offsetIfActive->constantExpressionIndex(), result);
                 RETURN_IF_EXCEPTION(scope, void());
                 offset = isMemory64 ? result : static_cast<uint32_t>(result);
             }
@@ -974,20 +1000,20 @@ NEVER_INLINE JSValue WebAssemblyModuleRecord::evaluate(JSGlobalObject* globalObj
         return exception.value();
 
     // Validation of all segment ranges comes before all Table and Memory initialization.
-    forEachActiveDataSegment([&](uint8_t* memory, uint64_t sizeInBytes, const std::unique_ptr<Wasm::Segment>& segment, uint64_t offset) {
-        if (sizeInBytes < segment->sizeInBytes()) [[unlikely]] {
-            exception = dataSegmentFail(globalObject, vm, scope, sizeInBytes, static_cast<uint64_t>(segment->sizeInBytes()), offset, ", segment is too big"_s);
+    forEachActiveDataSegment([&](uint8_t* memory, uint64_t sizeInBytes, const Wasm::Segment& segment, uint64_t offset) {
+        if (sizeInBytes < segment.bytes.size()) [[unlikely]] {
+            exception = dataSegmentFail(globalObject, vm, scope, sizeInBytes, static_cast<uint64_t>(segment.bytes.size()), offset, ", segment is too big"_s);
             return IterationStatus::Done;
         }
-        if (offset > sizeInBytes - segment->sizeInBytes()) [[unlikely]] {
-            exception = dataSegmentFail(globalObject, vm, scope, sizeInBytes, static_cast<uint64_t>(segment->sizeInBytes()), offset, ", segment writes outside of memory"_s);
+        if (offset > sizeInBytes - segment.bytes.size()) [[unlikely]] {
+            exception = dataSegmentFail(globalObject, vm, scope, sizeInBytes, static_cast<uint64_t>(segment.bytes.size()), offset, ", segment writes outside of memory"_s);
             return IterationStatus::Done;
         }
 
         // Empty segments are valid, but only if memory isn't present, which would be undefined behavior in memcpy.
-        if (segment->sizeInBytes()) {
+        if (!segment.bytes.empty()) {
             RELEASE_ASSERT(memory);
-            memcpy(memory + offset, segment->span().data(), segment->sizeInBytes());
+            memcpy(memory + offset, segment.bytes.data(), segment.bytes.size());
         }
         return IterationStatus::Continue;
     });

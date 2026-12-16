@@ -71,8 +71,7 @@ struct Nudged {
 
 } // namespace JSC
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 JS_EXPORT_PRIVATE int durationSign(const ISO8601::Duration&);
 
@@ -80,7 +79,7 @@ JS_EXPORT_PRIVATE ISO8601::Duration negateDuration(const ISO8601::Duration&);
 
 JS_EXPORT_PRIVATE ISO8601::Duration absDuration(const ISO8601::Duration&);
 
-JS_EXPORT_PRIVATE TemporalUnit LEGACY_NODELETE largestSubduration(const ISO8601::Duration&);
+NODELETE JS_EXPORT_PRIVATE TemporalUnit largestSubduration(const ISO8601::Duration&);
 
 JS_EXPORT_PRIVATE Int128 timeDurationFromComponents(double hours, double minutes, double seconds, double milliseconds, double microseconds, double nanoseconds);
 
@@ -130,5 +129,4 @@ JS_EXPORT_PRIVATE TemporalResult<void> roundRelativeDuration(ISO8601::InternalDu
     TemporalUnit largestUnit, double increment, TemporalUnit smallestUnit,
     RoundingMode, const TimeZone*, CalendarID);
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

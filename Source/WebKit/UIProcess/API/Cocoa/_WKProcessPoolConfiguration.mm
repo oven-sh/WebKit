@@ -27,7 +27,7 @@
 #import "_WKProcessPoolConfigurationInternal.h"
 
 #import "LegacyGlobalSettings.h"
-#import <WebCore/WebCoreObjCExtras.h>
+#import "WKObject.h"
 #import <objc/runtime.h>
 #import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
@@ -48,11 +48,10 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return self;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKProcessPoolConfiguration);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKProcessPoolConfiguration.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _processPoolConfiguration->~ProcessPoolConfiguration();
 
     [super dealloc];
@@ -146,16 +145,14 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         return @[ ];
 
     return createNSArray(paths, [] (auto& path) {
-        return [NSURL fileURLWithFileSystemRepresentation:path.utf8().legacyCStringPointer() isDirectory:NO relativeToURL:nil];
+        return [NSURL fileURLWithFileSystemRepresentation:makeUTF8CString(path).legacyCStringPointer() isDirectory:NO relativeToURL:nil];
     }).autorelease();
 }
 
 - (void)setAdditionalReadAccessAllowedURLs:(NSArray<NSURL *> *)additionalReadAccessAllowedURLs
 {
-    Vector<String> paths;
-    paths.reserveInitialCapacity(additionalReadAccessAllowedURLs.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSURL *url in additionalReadAccessAllowedURLs) {
+    Vector<String> paths(ReserveCapacityTag { }, additionalReadAccessAllowedURLs.count);
+    for (NSURL *url in additionalReadAccessAllowedURLs) {
         if (!url.isFileURL)
             [NSException raise:NSInvalidArgumentException format:@"%@ is not a file URL", url];
 
@@ -350,7 +347,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [wrapper(protect(*_processPoolConfiguration)->copy()) retain];
+    return wrapper(protect(*_processPoolConfiguration)->copy()).leakRef();
 }
 
 - (NSString *)customWebContentServiceBundleIdentifier
@@ -415,8 +412,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 {
     Vector<uint64_t> sizes;
     sizes.reserveCapacity(thresholds.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSNumber *threshold in thresholds)
+    for (NSNumber *threshold in thresholds)
         sizes.append(static_cast<uint64_t>(threshold.unsignedLongLongValue));
     protect(*_processPoolConfiguration)->setMemoryFootprintNotificationThresholds(WTF::move(sizes));
 }

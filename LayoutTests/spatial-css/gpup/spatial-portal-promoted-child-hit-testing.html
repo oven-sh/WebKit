@@ -1,0 +1,36 @@
+<!DOCTYPE html> <!-- webkit-test-runner [ SpatialPortalEnabled=true ModelElementEnabled=true ] -->
+<html>
+<link rel="stylesheet" href="../resources/spatial-portal-promoted-child-hit-testing.css">
+<script src="../../resources/testharness.js"></script>
+<script src="../../resources/testharnessreport.js"></script>
+<script src="../resources/spatial-portal-utils.js"></script>
+<body>
+<script>
+// The GPU process draws the portal scene from a camera 0.5 m in front of the portal.
+const viewerDistance = 0.5 * 96 / 2.54 * 100;
+</script>
+<script src="../resources/spatial-portal-promoted-child-hit-testing.js"></script>
+<script>
+'use strict';
+
+promise_test(async test => {
+    const portal = createPortal(test, { portalTransform: "auto rotate3d(0, 1, 0, 40deg)" });
+    portal.innerHTML = `<div class="content"><button style="left: 320px; top: 220px"></button></div>`;
+    const button = portal.querySelector("button");
+    await waitForHostedPromotedChildren(portal, 1);
+
+    let clicked = false;
+    button.addEventListener("click", () => clicked = true);
+
+    const perspective = new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1 / viewerDistance, 0, 0, 0, 1]);
+    const projection = new DOMMatrix().translate(portalCenter.x, portalCenter.y).multiply(perspective).rotateAxisAngle(0, 1, 0, 40).translate(-portalCenter.x, -portalCenter.y);
+    const drawnCenter = projection.transformPoint(new DOMPoint(340, 240));
+    eventSender.mouseMoveTo(Math.round(drawnCenter.x / drawnCenter.w), Math.round(drawnCenter.y / drawnCenter.w));
+    eventSender.mouseDown();
+    eventSender.mouseUp();
+
+    assert_true(clicked, "the button is clicked where the scene draws it");
+}, "Clicking where the scene draws a hosted child activates it");
+</script>
+</body>
+</html>

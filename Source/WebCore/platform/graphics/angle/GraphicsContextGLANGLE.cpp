@@ -51,9 +51,6 @@
 #include <wtf/text/CString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/UTF8CStringView.h>
-#if ENABLE(VIDEO) && USE(AVFOUNDATION)
-#include "GraphicsContextGLCVCocoa.h"
-#endif
 
 // This one definition short-circuits the need for gl2ext.h, which
 // would need more work to be included from WebCore.
@@ -64,7 +61,7 @@ namespace WebCore {
 // List of displays ever instantiated from EGL. When terminating all EGL resources, we need to
 // terminate all displays. However, we cannot ask EGL all the displays it has created.
 // We must know all the displays via this set.
-static HashSet<GCGLDisplay>& LEGACY_NODELETE usedDisplays()
+NODELETE static HashSet<GCGLDisplay>& usedDisplays()
 {
     static NeverDestroyed<HashSet<GCGLDisplay>> s_usedDisplays;
     return s_usedDisplays;
@@ -151,7 +148,7 @@ static constexpr SortedArrayMap extensionsMapping { WTF::toArray<std::pair<Compa
     { "GL_QCOM_render_shared_exponent"_s, GCGLExtension::QCOM_render_shared_exponent },
 }) };
 
-static ASCIILiteral LEGACY_NODELETE extensionName(GCGLExtension extension)
+NODELETE static ASCIILiteral extensionName(GCGLExtension extension)
 {
     size_t index = static_cast<size_t>(extension);
     std::span mapping { extensionsMapping.array() };
@@ -177,8 +174,92 @@ static std::optional<GCGLExtension> extensionEnum(const UTF8CString& extension)
 
 GraphicsContextGLANGLE::GraphicsContextGLANGLE(GraphicsContextGLAttributes attributes)
     : GraphicsContextGL(attributes)
+    , m_isForWebGL2(attributes.isWebGL2)
 {
 }
+
+// The subclass destructors destroy the context and release the display.
+GraphicsContextGLANGLE::~GraphicsContextGLANGLE()
+{
+    ASSERT(!m_texture);
+    ASSERT(!m_fbo);
+    ASSERT(m_eglImages.isEmpty());
+    ASSERT(m_eglSyncs.isEmpty());
+    ASSERT(!m_contextObj);
+    ASSERT(!m_angleSharingContextObj);
+#if USE(TEXTURE_MAPPER) || USE(COORDINATED_GRAPHICS)
+    ASSERT(!m_surfaceObj);
+#endif
+    ASSERT(!m_displayObj);
+}
+
+#if PLATFORM(COCOA)
+void GraphicsContextGLANGLE::platformDidLoseDisplay()
+{
+}
+
+GCGLint GraphicsContextGLANGLE::initializeConfigAndContext(std::span<const GCGLint> platformContextAttributes)
+{
+    EGLint configAttributes[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 0,
+        EGL_STENCIL_SIZE, 0,
+        EGL_NONE
+    };
+    EGLint numberConfigsReturned = 0;
+    EGL_ChooseConfig(m_displayObj, configAttributes, &m_configObj, 1, &numberConfigsReturned);
+    if (numberConfigsReturned != 1) {
+        LOG(WebGL, "EGLConfig Initialization failed.");
+        return EGL_BAD_CONFIG;
+    }
+    LOG(WebGL, "Got EGLConfig");
+
+    EGL_BindAPI(EGL_OPENGL_ES_API);
+    if (EGLint error = EGL_GetError(); error != EGL_SUCCESS) {
+        LOG(WebGL, "Unable to bind to OPENGL_ES_API");
+        return error;
+    }
+
+    Vector<EGLint> eglContextAttributes;
+    if (m_isForWebGL2) {
+        eglContextAttributes.append(EGL_CONTEXT_CLIENT_VERSION);
+        eglContextAttributes.append(3);
+    } else {
+        eglContextAttributes.append(EGL_CONTEXT_CLIENT_VERSION);
+        eglContextAttributes.append(2);
+        // ANGLE will upgrade the context to ES3 automatically unless this is specified.
+        eglContextAttributes.append(EGL_CONTEXT_OPENGL_BACKWARDS_COMPATIBLE_ANGLE);
+        eglContextAttributes.append(EGL_FALSE);
+    }
+    eglContextAttributes.append(EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE);
+    eglContextAttributes.append(EGL_TRUE);
+
+    // WebGL requires that all resources are cleared at creation.
+    eglContextAttributes.append(EGL_ROBUST_RESOURCE_INITIALIZATION_ANGLE);
+    eglContextAttributes.append(EGL_TRUE);
+
+    // Report GPU resets, so that the context can be lost when the GPU resets.
+    eglContextAttributes.append(EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT);
+    eglContextAttributes.append(EGL_LOSE_CONTEXT_ON_RESET_EXT);
+
+    // WebGL doesn't allow client arrays.
+    eglContextAttributes.append(EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE);
+    eglContextAttributes.append(EGL_FALSE);
+    // WebGL doesn't allow implicit creation of objects on bind.
+    eglContextAttributes.append(EGL_CONTEXT_BIND_GENERATES_RESOURCE_CHROMIUM);
+    eglContextAttributes.append(EGL_FALSE);
+
+    eglContextAttributes.append(platformContextAttributes);
+    eglContextAttributes.append(EGL_NONE);
+
+    m_contextObj = EGL_CreateContext(m_displayObj, m_configObj, EGL_NO_CONTEXT, eglContextAttributes.span().data());
+    return m_contextObj == EGL_NO_CONTEXT ? EGL_GetError() : EGL_SUCCESS;
+}
+#endif
 
 SUPPRESS_NODELETE std::optional<size_t> GraphicsContextGLANGLE::estimatedMemoryCost()
 {
@@ -201,12 +282,12 @@ bool GraphicsContextGLANGLE::initialize()
     {
         StringView extensionsString { unsafeSpan(byteCast<char>(GL_GetString(GL_EXTENSIONS))) };
         for (auto extension : extensionsString.split(' '))
-            m_extensions.add(extension.utf8());
+            m_extensions.add(makeUTF8CString(extension));
     }
     {
         StringView extensionsString { unsafeSpan(byteCast<char>(GL_GetString(GL_REQUESTABLE_EXTENSIONS_ANGLE))) };
         for (auto extension : extensionsString.split(' '))
-            m_allRequestableExtensions.add(extension.utf8());
+            m_allRequestableExtensions.add(makeUTF8CString(extension));
     }
 
 
@@ -478,7 +559,7 @@ void GraphicsContextGLANGLE::texImage2D(GCGLenum target, GCGLint level, GCGLenum
     if (!makeContextCurrent())
         return;
     GL_TexImage2DRobustANGLE(target, level, internalformat, width, height, border, format, type, pixels.size(), pixels.data());
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -495,7 +576,7 @@ void GraphicsContextGLANGLE::texImage2D(GCGLenum target, GCGLint level, GCGLenum
         return;
     }
     GL_TexImage2DRobustANGLE(target, level, internalformat, width, height, border, format, type, 0, reinterpret_cast<GLvoid*>(offset));
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -505,7 +586,7 @@ void GraphicsContextGLANGLE::texSubImage2D(GCGLenum target, GCGLint level, GCGLi
         return;
     // FIXME: we will need to deal with PixelStore params when dealing with image buffers that differ from the subimage size.
     GL_TexSubImage2DRobustANGLE(target, level, xoff, yoff, width, height, format, type, pixels.size(), pixels.data());
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
 }
 
 void GraphicsContextGLANGLE::texSubImage2D(GCGLenum target, GCGLint level, GCGLint xoff, GCGLint yoff, GCGLsizei width, GCGLsizei height, GCGLenum format, GCGLenum type, GCGLintptr offset)
@@ -520,7 +601,7 @@ void GraphicsContextGLANGLE::texSubImage2D(GCGLenum target, GCGLint level, GCGLi
     }
     // FIXME: we will need to deal with PixelStore params when dealing with image buffers that differ from the subimage size.
     GL_TexSubImage2DRobustANGLE(target, level, xoff, yoff, width, height, format, type, 0, reinterpret_cast<GLvoid*>(offset));
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
 }
 
 void GraphicsContextGLANGLE::compressedTexImage2D(GCGLenum target, int level, GCGLenum internalformat, GCGLsizei width, GCGLsizei height, int border, std::span<const uint8_t> data)
@@ -528,7 +609,7 @@ void GraphicsContextGLANGLE::compressedTexImage2D(GCGLenum target, int level, GC
     if (!makeContextCurrent())
         return;
     GL_CompressedTexImage2D(target, level, internalformat, width, height, border, data.size(), data.data());
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -543,7 +624,7 @@ void GraphicsContextGLANGLE::compressedTexImage2D(GCGLenum target, int level, GC
         return;
     }
     GL_CompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, reinterpret_cast<GLvoid*>(offset));
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -552,7 +633,7 @@ void GraphicsContextGLANGLE::compressedTexSubImage2D(GCGLenum target, int level,
     if (!makeContextCurrent())
         return;
     GL_CompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, data.size(), data.data());
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
 }
 
 void GraphicsContextGLANGLE::compressedTexSubImage2D(GCGLenum target, int level, int xoffset, int yoffset, GCGLsizei width, GCGLsizei height, GCGLenum format, GCGLsizei imageSize, GCGLintptr offset)
@@ -566,7 +647,7 @@ void GraphicsContextGLANGLE::compressedTexSubImage2D(GCGLenum target, int level,
         return;
     }
     GL_CompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, reinterpret_cast<GLvoid*>(offset));
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
 }
 
 void GraphicsContextGLANGLE::depthRange(GCGLclampf zNear, GCGLclampf zFar)
@@ -921,7 +1002,7 @@ void GraphicsContextGLANGLE::texStorage2D(GCGLenum target, GCGLsizei levels, GCG
         return;
 
     GL_TexStorage2D(target, levels, internalformat, width, height);
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -931,7 +1012,7 @@ void GraphicsContextGLANGLE::texStorage3D(GCGLenum target, GCGLsizei levels, GCG
         return;
 
     GL_TexStorage3D(target, levels, internalformat, width, height, depth);
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -1083,6 +1164,7 @@ void GraphicsContextGLANGLE::copyTexImage2D(GCGLenum target, GCGLint level, GCGL
         return;
 
     GL_CopyTexImage2D(target, level, internalformat, x, y, width, height, border);
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -1092,6 +1174,7 @@ void GraphicsContextGLANGLE::copyTexSubImage2D(GCGLenum target, GCGLint level, G
         return;
 
     GL_CopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+    invalidateKnownTextureContentForTarget(target);
 }
 
 void GraphicsContextGLANGLE::cullFace(GCGLenum mode)
@@ -1200,11 +1283,37 @@ void GraphicsContextGLANGLE::flush()
     GL_Flush();
 }
 
+bool GraphicsContextGLANGLE::isDrawingBufferAttachment(GCGLenum target, GCGLenum attachment) const
+{
+    // The default framebuffer is emulated with an internal FBO. Its color attachment is the drawing
+    // buffer, which is maintained by reshape() and read back through it, so it must not be modifiable
+    // through the API. The other attachments belong to the WebGL default framebuffer.
+    if (attachment != GL_COLOR_ATTACHMENT0)
+        return false;
+    GCGLuint fbo = 0;
+    switch (target) {
+    case GL_FRAMEBUFFER:
+    case GL_DRAW_FRAMEBUFFER:
+        fbo = m_state.boundDrawFBO;
+        break;
+    case GL_READ_FRAMEBUFFER:
+        fbo = m_state.boundReadFBO;
+        break;
+    default:
+        // Invalid target. Let the driver generate the error.
+        return false;
+    }
+    return fbo && fbo == m_fbo;
+}
+
 void GraphicsContextGLANGLE::framebufferRenderbuffer(GCGLenum target, GCGLenum attachment, GCGLenum renderbuffertarget, PlatformGLObject buffer)
 {
     if (!makeContextCurrent())
         return;
-
+    if (isDrawingBufferAttachment(target, attachment)) {
+        addError(GCGLErrorCode::InvalidOperation);
+        return;
+    }
     GL_FramebufferRenderbuffer(target, attachment, renderbuffertarget, buffer);
 }
 
@@ -1212,9 +1321,12 @@ void GraphicsContextGLANGLE::framebufferTexture2D(GCGLenum target, GCGLenum atta
 {
     if (!makeContextCurrent())
         return;
-
+    if (isDrawingBufferAttachment(target, attachment)) {
+        addError(GCGLErrorCode::InvalidOperation);
+        return;
+    }
     GL_FramebufferTexture2D(target, attachment, textarget, texture, level);
-    invalidateKnownTextureContent(m_state.currentBoundTexture());
+    invalidateKnownTextureContent(texture);
 }
 
 void GraphicsContextGLANGLE::frontFace(GCGLenum mode)
@@ -1231,6 +1343,7 @@ void GraphicsContextGLANGLE::generateMipmap(GCGLenum target)
         return;
 
     GL_GenerateMipmap(target);
+    invalidateKnownTextureContentForTarget(target);
     didChangeMemoryCost();
 }
 
@@ -2385,7 +2498,10 @@ void GraphicsContextGLANGLE::framebufferTextureLayer(GCGLenum target, GCGLenum a
 {
     if (!makeContextCurrent())
         return;
-
+    if (isDrawingBufferAttachment(target, attachment)) {
+        addError(GCGLErrorCode::InvalidOperation);
+        return;
+    }
     GL_FramebufferTextureLayer(target, attachment, texture, level, layer);
 }
 
@@ -3266,6 +3382,10 @@ EnumSet<GCGLExtension> GraphicsContextGLANGLE::requestableExtensions() const
 }
 
 void GraphicsContextGLANGLE::invalidateKnownTextureContent(GCGLuint)
+{
+}
+
+void GraphicsContextGLANGLE::invalidateKnownTextureContentForTarget(GCGLenum)
 {
 }
 

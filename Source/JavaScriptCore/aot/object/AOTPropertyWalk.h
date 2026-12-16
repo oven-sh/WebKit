@@ -7,10 +7,13 @@
 
 #if ENABLE(AOT)
 
+#include <JavaScriptCore/MarkedVector.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/JSCell.h>
 #include <JavaScriptCore/PropertyName.h>
 #include <array>
+#include <optional>
+#include <span>
 #include <wtf/IterationStatus.h>
 #include <wtf/ScopedLambda.h>
 
@@ -19,6 +22,7 @@ namespace JSC {
 class JSCellButterfly;
 class JSGlobalObject;
 class JSObject;
+class JSString;
 class PropertySlot;
 class Structure;
 class Symbol;
@@ -26,8 +30,14 @@ class VM;
 struct ClassInfo;
 
 namespace AOT {
+
+class Object;
 struct CachedPropertyList;
-}
+
+bool definePropertiesInOrder(VM&, Object& target, std::span<UniquedStringImpl*> names, std::span<const EncodedJSValue> values);
+bool storePropertiesInOrder(VM&, Object& target, std::span<UniquedStringImpl*> names, std::span<const EncodedJSValue> values);
+
+} // namespace AOT
 
 namespace AOT::PropertyWalk {
 
@@ -37,46 +47,78 @@ struct OwnProperty {
     unsigned attributes;
 };
 
+struct StringField {
+    UniquedStringImpl* name;
+    JSString* value;
+};
+
 enum class Filter : uint8_t { EnumerableStrings, Strings, StringsAndSymbols };
 enum class Result : uint8_t { Completed, Stopped, NeedsGenericPath };
 enum class Presence : uint8_t { Present, Absent, Unknown };
 enum class Integrity : uint8_t { NonExtensible, Sealed, Frozen };
-// Elements have no place in the order of creation. A walk that leaves them out still refuses an element that is an accessor.
-enum class Elements : bool { NeedGenericPath, AreLeftOut };
+enum class Elements : bool { NeedGenericPath, Skip };
+enum class Preparations : bool { NeedGenericPath, AreDone };
+enum class IdenticalValues : bool { Skip, Append };
 
 ALWAYS_INLINE bool isCompiledObject(const JSCell* cell) { return cell->type() == CompiledObjectType; }
-// What hasAnyArrayStorage(indexingType) answers for the ordinary object that would stand in the place of this compiled one.
 JS_EXPORT_PRIVATE bool wouldHaveArrayStorage(JSObject* compiledObject);
 JS_EXPORT_PRIVATE bool convertsToOrdinaryObject(const ClassInfo* from, const ClassInfo* to);
-JS_EXPORT_PRIVATE Result forEachOwnProperty(VM&, JSObject*, Filter, const ScopedLambda<IterationStatus(const OwnProperty&)>&);
-// Every own property but the private names, strings and symbols alike, enumerable or not, in the order of their creation: what the Structure of the ordinary object that would stand in the place of this compiled one lists.
-JS_EXPORT_PRIVATE Result forEachOwnPropertyAsCreated(VM&, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath);
+JS_EXPORT_PRIVATE Result forEachOwnProperty(VM&, JSObject*, Filter, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath);
+Result forEachOwnDescriptor(VM&, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&);
+bool tryReadOwnDescriptors(VM&, JSObject* compiledObject, const ScopedLambda<void(const OwnProperty&)>&);
+JS_EXPORT_PRIVATE Result forEachOwnPropertyAsCreated(VM&, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath, Preparations = Preparations::NeedGenericPath);
+JS_EXPORT_PRIVATE Result forEachOwnPropertyAsCreatedAfterPreparing(JSGlobalObject*, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath);
+struct GetterWalkHooks {
+    const ScopedLambda<void()>* willRunCode { nullptr };
+    const ScopedLambda<bool()>* mayReadAhead { nullptr };
+    const ScopedLambda<bool(UniquedStringImpl*)>* isLeftOut { nullptr };
+    bool refusesProtoName { false };
+};
+bool hasGetterToCall(JSObject* compiledObject);
+enum class NewObjectTakes : bool { Definitions, Stores };
+bool tryListCallingGetters(JSGlobalObject*, JSObject* compiledObject, MarkedArgumentBuffer* keys, MarkedArgumentBuffer& values);
+JSObject* tryCopyWithGetters(JSGlobalObject*, JSObject* compiledObject, uint32_t excludedRunNumberPlusOne = 0, std::span<UniquedStringImpl* const> excludedNames = { });
+JSObject* tryCopyCallingGetters(JSGlobalObject*, JSObject* compiledObject, NewObjectTakes, const ScopedLambda<bool(UniquedStringImpl*)>* isLeftOut = nullptr, JSObject* unseenTarget = nullptr);
+Result readOwnPropertiesCallingGetters(JSGlobalObject*, JSObject*, Vector<RefPtr<UniquedStringImpl>, 32>& heldNames, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values, GetterWalkHooks = { });
 JS_EXPORT_PRIVATE void materializeLazyProperties(VM&, JSObject*);
-// The library keeps a field under the symbol in a form of its own. Whoever looks under the symbol with a key that is a value first calls the function on the compiled object that has the field.
 JS_EXPORT_PRIVATE void prepareHoldersBeforeLookupsUnder(JSGlobalObject*, Symbol*, JSObject* function);
-// Whether the compiled object has an own enumerable property, under a string or a symbol. The answer shows no name and no order, so it is no listing of the keys. Runs no code.
 JS_EXPORT_PRIVATE bool hasOwnEnumerableProperty(JSGlobalObject*, JSObject* compiledObject);
 JSCellButterfly* tryGetCachedOwnKeys(VM&, JSObject*, Filter);
+bool keepsSymbolsInExtraProperties(JSObject*, JSObject*& extraProperties);
 Presence hasOwnProperty(JSObject*, UniquedStringImpl*);
-const CachedPropertyList* tryGetListOfOwnProperties(VM&, JSObject* compiledObject, JSObject*& extraProperties);
+const CachedPropertyList* tryGetOwnPropertyList(VM&, JSObject* compiledObject, JSObject*& extraProperties);
 Presence hasPropertyOnChain(Structure*, UniquedStringImpl*);
-// A compiled object whose Structure says nothing about its extra properties gets the Structure that lists them. Whether it has another Structure now. Collects nothing.
-bool listExtraPropertiesInStructure(VM&, JSObject*);
+bool ensureExtraPropertiesStructure(VM&, JSObject*);
+JS_EXPORT_PRIVATE bool structureGuaranteesAbsence(Structure*, UniquedStringImpl*);
+JS_EXPORT_PRIVATE bool appendDifferingValues(JSObject*, JSObject*, IdenticalValues, MarkedArgumentBuffer&);
 JS_EXPORT_PRIVATE JSValue getDirect(VM&, const JSObject*, PropertyName, unsigned* attributesOrNull);
-// What JSObject::getOwnPropertySlot() finds on the ordinary object that would stand in the place of this one. Runs no code.
 JS_EXPORT_PRIVATE bool ordinaryGetOwnPropertySlot(JSGlobalObject*, JSObject*, PropertyName, PropertySlot&);
-// What a read by name finds on the compiled object itself.
+JS_EXPORT_PRIVATE bool isOrdinaryPrototypeChain(JSObject* first, JSObject* last);
+JS_EXPORT_PRIVATE UniquedStringImpl* tryFindName(VM&, std::span<const Latin1Character>);
 JS_EXPORT_PRIVATE Presence tryGetOwnValue(JSObject* compiledObject, UniquedStringImpl*, JSValue&);
-// The results of reading enumerable, configurable, value, writable, get and set on the compiled object itself, in that order. An absent property leaves its value empty. Returns false if any result is unknown.
 using DescriptorMembers = std::array<JSValue, 6>;
 JS_EXPORT_PRIVATE bool tryReadDescriptorMembers(JSObject* compiledObject, DescriptorMembers&);
 JS_EXPORT_PRIVATE void putDirect(VM&, JSObject*, PropertyName, JSValue, unsigned attributes);
-// May run code and throw. Object.freeze() calls it before setIntegrity(), which does neither.
+JS_EXPORT_PRIVATE uint64_t ownKeyListID(JSObject* compiledObject);
+JS_EXPORT_PRIVATE bool isKnownNotToBeIterable(JSObject* compiledObject);
+JS_EXPORT_PRIVATE std::optional<size_t> tryListStringFields(JSObject* compiledObject, std::span<StringField>);
+JS_EXPORT_PRIVATE uint64_t tryReadOwnValues(JSObject* compiledObject, std::span<EncodedJSValue> values, size_t& count);
+struct ObjectsOnChain {
+    MarkedArgumentBuffer objects;
+    size_t numberBelowProxies { 0 };
+};
+JS_EXPORT_PRIVATE void getPropertyNames(JSGlobalObject*, JSObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode, ObjectsOnChain&);
+JS_EXPORT_PRIVATE unsigned countPrivateFieldsOfCompiledClasses(JSGlobalObject*, JSObject*, ObjectsOnChain&);
+JS_EXPORT_PRIVATE bool hasOwnPrivateField(JSGlobalObject*, JSObject*);
+JS_EXPORT_PRIVATE bool isRuntimeProperty(VM&, UniquedStringImpl*, JSValue);
+JS_EXPORT_PRIVATE bool matchPrivateFieldsOfCompiledClasses(JSGlobalObject*, JSObject* object, JSObject* pattern, ObjectsOnChain& chainOfPattern, const ScopedLambda<bool(JSValue ofObject, JSValue ofPattern)>& matches);
 void prepareForFreeze(JSObject* compiledObject);
 void setIntegrity(VM&, JSObject*, Integrity);
+bool tryFreezeFields(VM&, JSObject*);
 Presence testIntegrity(JSObject*, Integrity);
 bool tryAssign(VM&, JSObject* compiledTarget, JSObject* source);
-// What canPerformFastPutInlineExcludingProto() and isStructureExtensible() would answer for the target if an ordinary object stood in the place of each compiled one, of the target and of those above it.
+bool tryAssignCallingGetters(JSGlobalObject*, JSObject* target, JSObject* source);
+bool tryAssignThroughCaches(JSGlobalObject*, JSObject* target, JSObject* source);
 bool wouldPerformFastPut(VM&, JSObject* target);
 JS_EXPORT_PRIVATE void didBecomePrototype(VM&, JSObject*);
 JS_EXPORT_PRIVATE void willPutDirectOnClosure(VM&, JSObject* closure, UniquedStringImpl*);

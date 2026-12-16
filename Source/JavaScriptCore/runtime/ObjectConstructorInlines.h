@@ -66,7 +66,7 @@ ALWAYS_INLINE void objectAssignIndexedPropertiesFast(JSGlobalObject* globalObjec
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ASSERT(source != target);
-    source->forEachOwnIndexedProperty<>([&](unsigned index, JSValue value) {
+    source->forEachOwnElement<>([&](unsigned index, JSValue value) {
         target->putDirectIndex(globalObject, index, value);
         RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
         return IterationStatus::Continue;
@@ -320,9 +320,9 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
             EnsureStillAliveScope sourceScope(source);
             JSObject* holder = AOT::PropertyWalk::objectHoldingIndexedProperties(source);
             bool hasElements = holder && holder->canHaveExistingOwnIndexedProperties();
-            if (hasElements && target->structure()->holesMustForwardToPrototype(target)) [[unlikely]]
+            if (hasElements && (target->structure()->holesMustForwardToPrototype(target) || target->inSparseIndexingMode())) [[unlikely]]
                 return false;
-            auto result = AOT::PropertyWalk::forEachOwnPropertyAsCreatedInline(vm, source, [&](const AOT::PropertyWalk::OwnProperty& property) {
+            auto result = AOT::PropertyWalk::forEachOwnPropertyAsCreatedAfterPreparingInline(globalObject, source, [&](const AOT::PropertyWalk::OwnProperty& property) {
                 if ((property.attributes & PropertyAttribute::DontEnum) || PropertyName(property.name).isPrivateName())
                     return IterationStatus::Continue;
                 if (property.name == vm.propertyNames->underscoreProto.impl())
@@ -330,7 +330,8 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
                 properties.append(property.name);
                 values.appendWithCrashOnOverflow(property.value);
                 return IterationStatus::Continue;
-            }, AOT::PropertyWalk::Elements::AreLeftOut);
+            }, AOT::PropertyWalk::Elements::Skip);
+            RETURN_IF_EXCEPTION(scope, { });
             if (result != AOT::PropertyWalk::Result::Completed)
                 return false;
             if (hasElements) {
@@ -351,7 +352,8 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
     if (source->canHaveExistingOwnIndexedGetterSetterProperties())
         return false;
 
-    if (source->canHaveExistingOwnIndexedProperties() && target->structure()->holesMustForwardToPrototype(target)) [[unlikely]]
+    // putDirectIndex() defines an element: in sparse indexing mode that would replace the attributes of an existing one.
+    if (source->canHaveExistingOwnIndexedProperties() && (target->structure()->holesMustForwardToPrototype(target) || target->inSparseIndexingMode())) [[unlikely]]
         return false;
 
     EnsureStillAliveScope sourceStructureScope(sourceStructure);

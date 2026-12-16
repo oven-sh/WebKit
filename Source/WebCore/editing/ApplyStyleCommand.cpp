@@ -55,6 +55,7 @@
 #include "TextIterator.h"
 #include "TextNodeTraversal.h"
 #include "VisibleUnits.h"
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/StringBuilder.h>
@@ -247,7 +248,7 @@ void ApplyStyleCommand::applyBlockStyle(EditingStyle& style)
     VisiblePosition paragraphStart(startOfParagraph(visibleStart));
     VisiblePosition nextParagraphStart(endOfParagraph(paragraphStart).next());
     if (visibleEnd != visibleStart && isStartOfParagraph(visibleEnd))
-        visibleEnd = visibleEnd.previous(CannotCrossEditingBoundary);
+        visibleEnd = visibleEnd.previous(EditingBoundaryCrossingRule::CannotCross);
     VisiblePosition beyondEnd(endOfParagraph(visibleEnd).next());
     while (paragraphStart.isNotNull() && paragraphStart != beyondEnd) {
         StyleChange styleChange(&style, paragraphStart.deepEquivalent());
@@ -428,7 +429,7 @@ void ApplyStyleCommand::applyRelativeFontStyleChange(EditingStyle* style)
         }
     }
 
-    for (auto& unstyledSpan : unstyledSpans)
+    for (auto& unstyledSpan : borrow(unstyledSpans))
         removeNodePreservingChildren(unstyledSpan);
 }
 
@@ -757,7 +758,7 @@ struct InlineRunToApplyStyle {
         ASSERT(start->parentNode() == end->parentNode());
     }
 
-    bool LEGACY_NODELETE startAndEndAreStillInDocument()
+    NODELETE bool startAndEndAreStillInDocument()
     {
         return start && end && start->isConnected() && end->isConnected();
     }
@@ -830,7 +831,7 @@ void ApplyStyleCommand::applyInlineStyleToNodeRange(EditingStyle& style, Node& s
         runs.append(InlineRunToApplyStyle(runStart.get(), runEnd.get(), pastEndNode.get()));
     }
 
-    for (auto& run : runs) {
+    for (auto& run : borrow(runs)) {
         removeConflictingInlineStyleFromRun(style, run.start, run.end, run.pastEndNode.get());
         if (run.startAndEndAreStillInDocument())
             run.positionForStyleComputation = positionToComputeInlineStyleChange(protect(*run.start), run.dummyElement);
@@ -838,10 +839,10 @@ void ApplyStyleCommand::applyInlineStyleToNodeRange(EditingStyle& style, Node& s
 
     protect(document())->updateLayoutIgnorePendingStylesheets();
 
-    for (auto& run : runs)
+    for (auto& run : borrow(runs))
         run.change = StyleChange(&style, run.positionForStyleComputation);
 
-    for (auto& run : runs) {
+    for (auto& run : borrow(runs)) {
         if (run.dummyElement)
             removeNode(protect(*run.dummyElement));
         if (run.startAndEndAreStillInDocument())
@@ -957,7 +958,7 @@ bool ApplyStyleCommand::removeImplicitlyStyledElement(EditingStyle& style, HTMLE
     if (!style.extractConflictingImplicitStyleOfAttributes(element, extractedStyle ? EditingStyle::ShouldPreserveWritingDirection::Yes : EditingStyle::ShouldPreserveWritingDirection::No, extractedStyle, attributes, mode == InlineStyleRemovalMode::Always ? EditingStyle::ShouldExtractMatchingStyle::Yes : EditingStyle::ShouldExtractMatchingStyle::No))
         return false;
 
-    for (auto& attribute : attributes)
+    for (auto& attribute : borrow(attributes))
         removeNodeAttribute(element, attribute);
 
     if (isEmptyFontTag(&element) || isSpanWithoutAttributesOrUnstyledStyleSpan(element))
@@ -1071,11 +1072,11 @@ void ApplyStyleCommand::pushDownInlineStyleAroundNode(EditingStyle& style, Node*
 
         // The inner loop will go through children on each level
         // FIXME: we should aggregate inline child elements together so that we don't wrap each child separately.
-        for (Ref<Node>& child : currentChildren) {
+        for (Ref<Node>& child : borrow(currentChildren)) {
             if (!child->parentNode())
                 continue;
             if (!child->contains(targetNode) && elementsToPushDown.size()) {
-                for (auto& element : elementsToPushDown) {
+                for (auto& element : borrow(elementsToPushDown)) {
                     Ref wrapper = element->cloneElementWithoutChildren(document(), nullptr);
                     wrapper->removeAttribute(styleAttr);
                     surroundNodeRangeWithElement(child, child, WTF::move(wrapper));
@@ -1535,7 +1536,7 @@ void ApplyStyleCommand::joinChildTextNodes(Node* node, const Position& start, co
     for (RefPtr textNode = TextNodeTraversal::firstChild(*node); textNode; textNode = TextNodeTraversal::nextSibling(*textNode))
         textNodes.append(*textNode);
 
-    for (auto& childText : textNodes) {
+    for (auto& childText : borrow(textNodes)) {
         RefPtr next = dynamicDowncast<Text>(childText->nextSibling());
         if (!next)
             continue;

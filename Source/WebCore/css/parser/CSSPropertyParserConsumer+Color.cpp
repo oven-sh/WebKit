@@ -66,11 +66,11 @@
 #include "Color.h"
 #include "ColorLuminance.h"
 #include "StyleKeyword+Mappings.h"
+#include <array>
 #include <wtf/SortedArrayMap.h>
 #include <wtf/text/MakeString.h>
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 template<typename T> static CSS::Color makeCSSColor(T&& unresolvedColorKind)
 {
@@ -139,7 +139,7 @@ static std::optional<CSS::RelativeColorComponent<Descriptor, Index>> consumeRela
 }
 
 template<typename Descriptor>
-static bool LEGACY_NODELETE consumeAlphaDelimiter(CSSParserTokenRange& args)
+NODELETE static bool consumeAlphaDelimiter(CSSParserTokenRange& args)
 {
     if constexpr (Descriptor::syntax == CSSColorFunctionSyntax::Legacy)
         return consumeCommaIncludingWhitespace(args);
@@ -701,7 +701,48 @@ static std::optional<CSS::Color> consumeRelativeAlphaColorFunction(CSSParserToke
     };
 }
 
-// MARK: - Color function dispatch
+static constexpr std::array allColorFunctions = {
+    CSSValueID::Alpha,
+    CSSValueID::Color,
+    CSSValueID::ColorLayers,
+    CSSValueID::ColorMix,
+    CSSValueID::ContrastColor,
+    CSSValueID::Hsl,
+    CSSValueID::Hsla,
+    CSSValueID::Hwb,
+    CSSValueID::Lab,
+    CSSValueID::Lch,
+    CSSValueID::LightDark,
+    CSSValueID::Oklab,
+    CSSValueID::Oklch,
+    CSSValueID::Rgb,
+    CSSValueID::Rgba,
+};
+static_assert(std::size(allColorFunctions) == allColorFunctionsCount);
+
+Vector<CSSValueID, allColorFunctionsCount> enabledColorFunctions(const CSSParserContext& context)
+{
+    Vector<CSSValueID, allColorFunctionsCount> result;
+    for (auto functionId : allColorFunctions) {
+        if (functionId == CSSValueID::ColorLayers && !context.colorLayersEnabled)
+            continue;
+        result.append(functionId);
+    }
+    return result;
+}
+
+static void validateColorFunction(CSSValueID functionId, const CSSParserContext& context)
+{
+    UNUSED_PARAM(functionId);
+    UNUSED_PARAM(context);
+#if ASSERT_ENABLED
+    if (std::ranges::find(allColorFunctions, functionId) == allColorFunctions.end())
+        return;
+
+    auto enabledFunctionIds = enabledColorFunctions(context);
+    RELEASE_ASSERT(std::ranges::find(enabledFunctionIds, functionId) != enabledFunctionIds.end());
+#endif
+}
 
 // NOTE: This is named "consume*A*ColorFunction" to differentiate if from the
 // the function that consumes a `color()` explicitly.
@@ -755,8 +796,10 @@ static std::optional<CSS::Color> consumeAColorFunction(CSSParserTokenRange& rang
     default:
         return { };
     }
-    if (color)
+    if (color) {
+        validateColorFunction(functionId, state.propertyParserState.context);
         range = colorRange;
+    }
     return color;
 }
 
@@ -892,20 +935,9 @@ RefPtr<CSSValue> consumeColor(CSSParserTokenRange& range, CSS::PropertyParserSta
     return nullptr;
 }
 
-// MARK: - Raw consuming entry points
-
-Color consumeColorRaw(CSSParserTokenRange& range, CSS::PropertyParserState& propertyParserState, const CSSColorParsingOptions& options, CSS::PlatformColorResolutionState& eagerResolutionState)
-{
-    ColorParserState state { propertyParserState, options };
-
-    if (auto color = consumeColor(range, state))
-        return createColor(*color, eagerResolutionState);
-    return { };
-}
-
 // MARK: - Raw parsing entry points
 
-Color parseColorRawGeneral(StringView string, const CSSParserContext& context, ScriptExecutionContext& scriptExecutionContext, const CSSColorParsingOptions& options, CSS::PlatformColorResolutionState& eagerResolutionState)
+std::optional<CSS::Color> parseUnresolvedColor(StringView string, CSS::PropertyParserState& propertyParserState, const CSSColorParsingOptions& options)
 {
     CSSTokenizer tokenizer(string);
     CSSParserTokenRange range(tokenizer.tokenRange());
@@ -913,16 +945,25 @@ Color parseColorRawGeneral(StringView string, const CSSParserContext& context, S
     // Handle leading whitespace.
     range.consumeWhitespace();
 
-    auto state = CSS::PropertyParserState { .context = context, .pool = scriptExecutionContext.cssValuePool() };
-    auto result = consumeUnresolvedColor(range, state, options);
+    auto result = consumeUnresolvedColor(range, propertyParserState, options);
 
     // Handle trailing whitespace.
     range.consumeWhitespace();
 
-    if (!range.atEnd() || !result)
+    if (!range.atEnd())
         return { };
 
-    return createColor(*result, eagerResolutionState);
+    return result;
+}
+
+Color parseColorRawGeneral(StringView string, const CSSParserContext& context, ScriptExecutionContext& scriptExecutionContext, const CSSColorParsingOptions& options, CSS::PlatformColorResolutionState& eagerResolutionState)
+{
+    auto state = CSS::PropertyParserState { .context = context, .pool = scriptExecutionContext.cssValuePool() };
+    auto unresolvedColor = parseUnresolvedColor(string, state, options);
+    if (!unresolvedColor)
+        return { };
+
+    return createColor(*unresolvedColor, eagerResolutionState);
 }
 
 Color deprecatedParseColorRawWithoutContext(StringView string, const CSSColorParsingOptions& options)
@@ -1052,5 +1093,4 @@ RefPtr<CSSValue> consumeDynamicRangeLimit(CSSParserTokenRange& range, CSS::Prope
     return CSSDynamicRangeLimitValue::create(WTF::move(*dynamicRangeLimit));
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

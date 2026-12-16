@@ -37,8 +37,7 @@
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DateMath.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 // durationSign — temporal_rs: Duration::sign()
 int durationSign(const ISO8601::Duration& d)
@@ -82,7 +81,7 @@ ISO8601::Duration absDuration(const ISO8601::Duration& d)
 }
 
 // largestSubduration — temporal_rs: Duration::default_largest_unit
-TemporalUnit LEGACY_NODELETE largestSubduration(const ISO8601::Duration& d)
+NODELETE TemporalUnit largestSubduration(const ISO8601::Duration& d)
 {
     uint8_t index = 0;
     while (index < numberOfTemporalUnits - 1 && !d[index])
@@ -896,5 +895,4 @@ TemporalResult<void> roundRelativeDuration(ISO8601::InternalDuration& duration,
     return { };
 }
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

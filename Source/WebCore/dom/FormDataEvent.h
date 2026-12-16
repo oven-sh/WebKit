@@ -39,10 +39,10 @@ public:
         Ref<DOMFormData> formData;
     };
 
-    static Ref<FormDataEvent> LEGACY_NODELETE create(const AtomString&, Init&&);
-    static Ref<FormDataEvent> LEGACY_NODELETE create(const AtomString&, CanBubble, IsCancelable, IsComposed, Ref<DOMFormData>&&);
+    NODELETE static Ref<FormDataEvent> create(const AtomString&, Init&&);
+    NODELETE static Ref<FormDataEvent> create(const AtomString&, CanBubble, IsCancelable, IsComposed, Ref<DOMFormData>&&);
 
-    const DOMFormData& formData() const { return m_formData.get(); }
+    const DOMFormData& formData() const LIFETIME_BOUND { return m_formData.get(); }
     
 private:
     FormDataEvent(const AtomString&, Init&&);

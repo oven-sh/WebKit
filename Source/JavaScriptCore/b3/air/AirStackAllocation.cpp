@@ -30,9 +30,10 @@
 
 #include "AirCode.h"
 #include "StackAlignment.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -53,7 +54,7 @@ void updateFrameSizeBasedOnStackSlotsImpl(Code& code, const Collection& collecti
 
 void assign(StackSlot* slot, const Vector<StackSlot*>& otherSlots)
 {
-    dataLogLnIf(AirStackAllocationInternal::verbose, "Attempting to assign ", pointerDump(slot), " with interference ", pointerListDump(otherSlots));
+    dataLogLnIf(AirStackAllocationInternal::verbose, "Attempting to assign ", pointerDump(slot), " with interference ", pointerListDump(borrow(otherSlots)));
 
     // Start candidate at the top of the frame and push it down past any overlapping slot.
     intptr_t offsetFromFP = -static_cast<intptr_t>(slot->byteSize());
@@ -120,7 +121,7 @@ void updateFrameSizeBasedOnStackSlots(Code& code)
     updateFrameSizeBasedOnStackSlotsImpl(code, code.stackSlots());
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

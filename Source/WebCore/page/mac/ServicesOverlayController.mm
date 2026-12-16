@@ -55,6 +55,7 @@
 #import "Settings.h"
 #import "TextIterator.h"
 #import <QuartzCore/QuartzCore.h>
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <pal/mac/DataDetectorsSoftLink.h>
 
@@ -81,31 +82,20 @@ void ServicesOverlayController::deref() const
     m_page->deref();
 }
 
-void ServicesOverlayController::willMoveToPage(PageOverlay& overlay, Page* page)
-{
-    if (page)
-        return;
-
-    m_servicesOverlays.removeFirstMatching([&](auto& servicesOverlay) {
-        return servicesOverlay.get() == &overlay;
-    });
-}
-
 void ServicesOverlayController::didMoveToPage(PageOverlay&, Page*)
 {
 }
 
 static RefPtr<LocalFrame> rootFrameForHighlight(const DataDetectorHighlight& highlight)
 {
-    RefPtr frame { highlight.range().start.document().frame() };
-    return frame ? &frame->rootFrame() : nullptr;
+    return highlight.range().start.document().rootFrame();
 }
 
 static const uint8_t AlignmentNone = 0;
 static const uint8_t AlignmentLeft = 1 << 0;
 static const uint8_t AlignmentRight = 1 << 1;
 
-static void LEGACY_NODELETE expandForGap(Vector<LayoutRect>& rects, std::span<uint8_t> alignments, const GapRects& gap)
+NODELETE static void expandForGap(Vector<LayoutRect>& rects, std::span<uint8_t> alignments, const GapRects& gap)
 {
     if (!gap.left().isEmpty()) {
         LayoutUnit leftEdge = gap.left().x();
@@ -135,7 +125,7 @@ static inline void stitchRects(Vector<LayoutRect>& rects)
     // First stitch together all the rects on the first line of the selection.
     size_t indexFromStart = 0;
     LayoutUnit firstTop = rects[indexFromStart].y();
-    LayoutRect& currentRect = rects[indexFromStart];
+    LayoutRect currentRect = borrow(rects)[indexFromStart];
     while (indexFromStart < rects.size() && rects[indexFromStart].y() == firstTop)
         currentRect.unite(rects[indexFromStart++]);
     
@@ -157,7 +147,7 @@ static inline void stitchRects(Vector<LayoutRect>& rects)
     // indexFromEnd is the index of the last rectangle on the second to the last line.
     // if they are equal, there is one additional rectangle for the line in the middle.
     if (indexFromEnd == indexFromStart)
-        newRects.append(rects[indexFromStart]);
+        newRects.append(borrow(rects)[indexFromStart]);
     
     if (indexFromEnd <= indexFromStart) {
         // There are no more rects to stitch. Just append the last line.
@@ -375,7 +365,7 @@ void ServicesOverlayController::buildPhoneNumberHighlights()
 
     HashSet<Ref<DataDetectorHighlight>> newPotentialHighlights;
 
-    for (auto& range : phoneNumberRanges) {
+    for (auto& range : borrow(phoneNumberRanges)) {
         // FIXME: This makes a big rect if the range extends from the end of one line to the start of the next. Handle that case better?
         auto rect = enclosingIntRect(unitedBoundingBoxes(RenderObject::absoluteTextQuads(range)));
 
@@ -426,7 +416,7 @@ void ServicesOverlayController::buildSelectionHighlight()
         });
 
         if (!cgRects.isEmpty()) {
-            RetainPtr ddHighlight { adoptCF(PAL::softLink_DataDetectors_DDHighlightCreateWithRectsInVisibleRectWithStyleScaleAndDirection(nullptr, cgRects.begin(), cgRects.size(), DataDetection::visibleContentRectForHighlights(*rootView), static_cast<DDHighlightStyle>(DDHighlightStyleBubbleNone) | static_cast<DDHighlightStyle>(DDHighlightStyleStandardIconArrow) | static_cast<DDHighlightStyle>(DDHighlightStyleButtonShowAlways), YES, NSWritingDirectionNatural, NO, YES, 0)) };
+            RetainPtr ddHighlight { adoptCF(PAL::softLink_DataDetectors_DDHighlightCreateWithRectsInVisibleRectWithStyleScaleAndDirection(nullptr, borrow(cgRects)->begin(), cgRects.size(), DataDetection::visibleContentRectForHighlights(*rootView), static_cast<DDHighlightStyle>(DDHighlightStyleBubbleNone) | static_cast<DDHighlightStyle>(DDHighlightStyleStandardIconArrow) | static_cast<DDHighlightStyle>(DDHighlightStyleButtonShowAlways), YES, NSWritingDirectionNatural, NO, YES, 0)) };
             auto highlight = DataDetectorHighlight::createForSelection(*this, WTF::move(ddHighlight), WTF::move(*selectionRange));
             m_highlights.add(highlight.ptr());
             newPotentialHighlights.add(WTF::move(highlight));
@@ -504,36 +494,33 @@ void ServicesOverlayController::updateServicesOverlays()
         }
     }
 
-    // Uninstalling re-enters willMoveToPage(), so take the overlays out first.
+    // Uninstalling removes the overlay from pageOverlays(), so collect first.
     Vector<Ref<PageOverlay>> overlaysToUninstall;
-    m_servicesOverlays.removeAllMatching([&](auto& weakOverlay) {
-        RefPtr overlay { weakOverlay };
-        if (!overlay)
-            return true;
+    for (auto& overlay : page->pageOverlayController().pageOverlays()) {
+        if (&overlay->client() != this)
+            continue;
 
         RefPtr rootFrame { overlay->associatedFrame() };
         if (rootFrame && rootFramesWithPotentialHighlights.containsIf([&](auto& frame) { return frame.ptr() == rootFrame; }))
-            return false;
+            continue;
 
-        overlaysToUninstall.append(overlay.releaseNonNull());
-        return true;
-    });
+        overlaysToUninstall.append(overlay);
+    }
+
+    for (auto& overlay : borrow(overlaysToUninstall))
+        page->pageOverlayController().uninstallPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
 
     if (RefPtr activeHighlight { m_activeHighlight }; activeHighlight && !servicesOverlayForRootFrame(rootFrameForHighlight(*activeHighlight).get())) {
         clearActiveHighlight();
         activeHighlight->dismissImmediately();
     }
 
-    for (auto& overlay : overlaysToUninstall)
-        page->pageOverlayController().uninstallPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
-
-    for (auto& rootFrame : rootFramesNeedingOverlay) {
+    for (auto& rootFrame : borrow(rootFramesNeedingOverlay)) {
         if (servicesOverlayForRootFrame(rootFrame.ptr()))
             continue;
 
         Ref overlay { PageOverlay::create(*this, PageOverlay::OverlayType::Document) };
-        overlay->setAssociatedFrame(rootFrame.ptr());
-        m_servicesOverlays.append(overlay.get());
+        overlay->setAssociatedFrame(rootFrame);
         page->pageOverlayController().installPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
     }
 }
@@ -543,11 +530,7 @@ RefPtr<PageOverlay> ServicesOverlayController::servicesOverlayForRootFrame(const
     if (!rootFrame)
         return nullptr;
 
-    for (auto& weakOverlay : m_servicesOverlays) {
-        if (RefPtr overlay { weakOverlay }; overlay && overlay->associatedFrame() == rootFrame)
-            return overlay;
-    }
-    return nullptr;
+    return m_page->pageOverlayController().documentOverlayForRootFrame(*this, *rootFrame);
 }
 
 DataDetectorHighlight* ServicesOverlayController::findTelephoneNumberHighlightContainingSelectionHighlight(DataDetectorHighlight& selectionHighlight)
@@ -667,8 +650,9 @@ bool ServicesOverlayController::mouseEvent(PageOverlay& overlay, const PlatformM
     bool mouseIsOverActiveHighlightButton = false;
     determineActiveHighlight(mouseIsOverActiveHighlightButton);
 
-    // Cancel the potential click if any button other than the left button changes state, and ignore the event.
-    if (event.button() != MouseButton::Left) {
+    // Cancel the potential click if any button other than the left button changes state, or if this is a
+    // context click, and ignore the event so that the context menu is shown.
+    if (event.button() != MouseButton::Left || event.isContextMenuEvent()) {
         m_currentMouseDownOnButtonHighlight = nullptr;
         return false;
     }

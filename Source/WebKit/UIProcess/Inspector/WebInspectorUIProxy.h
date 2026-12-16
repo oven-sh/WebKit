@@ -118,7 +118,7 @@ public:
 
     void invalidate();
 
-    API::InspectorClient& inspectorClient() { return *m_inspectorClient; }
+    API::InspectorClient& inspectorClient() LIFETIME_BOUND { return *m_inspectorClient; }
     void setInspectorClient(std::unique_ptr<API::InspectorClient>&&);
 
     // Public APIs
@@ -126,7 +126,7 @@ public:
     WebPageProxy* inspectorPage() const { return m_inspectorPage; }
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
-    WebInspectorUIExtensionControllerProxy* extensionController() const { return m_extensionController.get(); }
+    WebInspectorUIExtensionControllerProxy* extensionController() const LIFETIME_BOUND { return m_extensionController.get(); }
 #endif
 
     bool isConnected() const { return !!m_inspectorPage; }
@@ -148,7 +148,7 @@ public:
 #if PLATFORM(MAC)
     enum class InspectionTargetType { Local, Remote };
     static RetainPtr<NSWindow> createFrontendWindow(NSRect savedWindowFrame, InspectionTargetType, WebPageProxy* inspectedPage = nullptr);
-    static void showSavePanel(NSWindow *, NSURL *, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs, CompletionHandler<void(NSURL *)>&&);
+    static void showSavePanel(NSWindow *, NSURL *, WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs, CompletionHandler<void(NSURL *)>&&);
 
     void didBecomeActive();
 
@@ -181,6 +181,7 @@ public:
     void showMainResourceForFrame(WebCore::FrameIdentifier);
     void openURLExternally(const String& url);
     void revealFileExternally(const String& path);
+    void requestDisableSiteIsolation();
 
     AttachmentSide attachmentSide() const { return m_attachmentSide; }
     bool isAttached() const { return m_isAttached; }
@@ -193,7 +194,7 @@ public:
     void setAttachedWindowHeight(unsigned);
     void setAttachedWindowWidth(unsigned);
 
-    void LEGACY_NODELETE setSheetRect(const WebCore::FloatRect&);
+    NODELETE void setSheetRect(const WebCore::FloatRect&);
 
     void startWindowDrag();
 
@@ -231,6 +232,8 @@ private:
     void createFrontendPage();
     void closeFrontendPageAndWindow();
 
+    void updateSiteIsolationDisablingAvailable();
+
     void dispatchDidChangeLocalInspectorAttachment();
 
     // IPC::MessageReceiver
@@ -251,7 +254,7 @@ private:
     void platformBringInspectedPageToFront();
     void platformHide();
     bool platformIsFront();
-    void LEGACY_NODELETE platformAttachAvailabilityChanged(bool);
+    NODELETE void platformAttachAvailabilityChanged(bool);
     void platformSetForcedAppearance(WebCore::InspectorFrontendClient::Appearance);
     void platformOpenURLExternally(const String&);
     void platformInspectedURLChanged(const String&);
@@ -260,10 +263,10 @@ private:
     void platformDetach();
     void platformSetAttachedWindowHeight(unsigned);
     void platformSetAttachedWindowWidth(unsigned);
-    void LEGACY_NODELETE platformSetSheetRect(const WebCore::FloatRect&);
+    NODELETE void platformSetSheetRect(const WebCore::FloatRect&);
     void platformStartWindowDrag();
     void platformRevealFileExternally(const String&);
-    void platformSave(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
+    void platformSave(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
     void platformLoad(const String& path, CompletionHandler<void(const String&)>&&);
     void platformPickColorFromScreen(CompletionHandler<void(const std::optional<WebCore::Color>&)>&&);
 
@@ -293,15 +296,17 @@ private:
     void setInspectorPageDeveloperExtrasEnabled(bool);
     void setPageAndTextZoomFactors(double pageZoomFactor, double textZoomFactor);
     void elementSelectionChanged(bool);
-    void LEGACY_NODELETE timelineRecordingChanged(bool);
+    void timelineRecordingChanged(bool);
+    void takeTimelineScreenshot(const WebCore::IntRect&, double timestamp, CompletionHandler<void()>&&);
     void showPaintRectsChanged(bool);
+    void pageTargetEmulatedMediaChanged(IPC::Connection&, const String&);
 
     void setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference, std::optional<bool>);
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
     void setEmulatedConditions(std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency);
 #endif
 
-    void save(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
+    void save(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
     void load(const String& path, CompletionHandler<void(const String&)>&&);
     void pickColorFromScreen(CompletionHandler<void(const std::optional<WebCore::Color>&)>&&);
 
@@ -312,7 +317,7 @@ private:
 
     unsigned inspectionLevel() const;
 
-    WebPreferences& LEGACY_NODELETE inspectorPagePreferences() const;
+    NODELETE WebPreferences& inspectorPagePreferences() const;
 
 #if PLATFORM(MAC)
     void applyForcedAppearance();

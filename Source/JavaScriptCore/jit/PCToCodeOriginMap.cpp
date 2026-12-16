@@ -46,11 +46,11 @@ public:
         : m_offset(0)
         , m_maxSize(maxSize)
     {
-        m_buffer = static_cast<uint8_t*>(fastMalloc(m_maxSize));
+        m_buffer = static_cast<uint8_t*>(StorageMalloc::malloc(m_maxSize));
     }
 
     template <typename T>
-    void LEGACY_NODELETE write(T item)
+    NODELETE void write(T item)
     {
         RELEASE_ASSERT(m_offset + sizeof(T) <= m_maxSize);
         static constexpr uint8_t mask = std::numeric_limits<uint8_t>::max();
@@ -75,7 +75,7 @@ public:
     { }
 
     template <typename T>
-    T LEGACY_NODELETE read()
+    NODELETE T read()
     {
         RELEASE_ASSERT(m_offset + sizeof(T) <= m_size);
         T result = 0;

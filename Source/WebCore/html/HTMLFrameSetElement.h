@@ -48,12 +48,12 @@ public:
 
     bool hasBorderColor() const { return m_borderColorSet; }
 
-    std::span<const HTMLDimensionsListValue> rowDimensions() const { return m_rowDimensions.span(); }
-    std::span<const HTMLDimensionsListValue> colDimensions() const { return m_colDimensions.span(); }
+    std::span<const HTMLDimensionsListValue> rowDimensions() const LIFETIME_BOUND { return m_rowDimensions.span(); }
+    std::span<const HTMLDimensionsListValue> colDimensions() const LIFETIME_BOUND { return m_colDimensions.span(); }
 
     static RefPtr<HTMLFrameSetElement> findContaining(Element* descendant);
 
-    Vector<AtomString> LEGACY_NODELETE supportedPropertyNames() const;
+    NODELETE Vector<AtomString> supportedPropertyNames() const;
     WindowProxy* namedItem(const AtomString&);
     bool isSupportedPropertyName(const AtomString&);
 
@@ -65,7 +65,7 @@ private:
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) final;
 
     void willAttachRenderers() final;
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     
     void defaultEventHandler(Event&) final;
 

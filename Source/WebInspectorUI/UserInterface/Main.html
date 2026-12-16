@@ -47,6 +47,7 @@
     <link rel="stylesheet" href="Views/BlackboxedGroupTreeElement.css">
     <link rel="stylesheet" href="Views/BlackboxedGroupView.css">
     <link rel="stylesheet" href="Views/BlackboxSettingsView.css">
+    <link rel="stylesheet" href="Views/BootstrapScriptPopover.css">
     <link rel="stylesheet" href="Views/BootstrapScriptTreeElement.css">
     <link rel="stylesheet" href="Views/BoxModelDetailsSectionRow.css">
     <link rel="stylesheet" href="Views/BoxShadowEditor.css">
@@ -144,7 +145,6 @@
     <link rel="stylesheet" href="Views/LayerTreeDetailsSidebarPanel.css">
     <link rel="stylesheet" href="Views/Layers3DContentView.css">
     <link rel="stylesheet" href="Views/LayoutDetailsSidebarPanel.css">
-    <link rel="stylesheet" href="Views/LayoutTimelineOverviewGraph.css">
     <link rel="stylesheet" href="Views/LayoutTimelineView.css">
     <link rel="stylesheet" href="Views/LinearTimingFunctionEditor.css">
     <link rel="stylesheet" href="Views/LocalRemoteObjectContentView.css">
@@ -156,7 +156,6 @@
     <link rel="stylesheet" href="Views/LogContentView.css">
     <link rel="stylesheet" href="Views/LogIcon.css">
     <link rel="stylesheet" href="Views/MediaDetailsSidebarPanel.css">
-    <link rel="stylesheet" href="Views/MediaTimelineOverviewGraph.css">
     <link rel="stylesheet" href="Views/MediaTimelineView.css">
     <link rel="stylesheet" href="Views/MemoryCategoryView.css">
     <link rel="stylesheet" href="Views/MemoryTimelineOverviewGraph.css">
@@ -169,7 +168,6 @@
     <link rel="stylesheet" href="Views/NetworkResourceDetailView.css">
     <link rel="stylesheet" href="Views/NetworkTabContentView.css">
     <link rel="stylesheet" href="Views/NetworkTableContentView.css">
-    <link rel="stylesheet" href="Views/NetworkTimelineOverviewGraph.css">
     <link rel="stylesheet" href="Views/NetworkTimelineView.css">
     <link rel="stylesheet" href="Views/NodeOverlayListSection.css">
     <link rel="stylesheet" href="Views/ObjectPreviewView.css">
@@ -216,7 +214,6 @@
     <link rel="stylesheet" href="Views/ScreenshotsTimelineView.css">
     <link rel="stylesheet" href="Views/ScriptContentView.css">
     <link rel="stylesheet" href="Views/ScriptDetailsTimelineView.css">
-    <link rel="stylesheet" href="Views/ScriptTimelineOverviewGraph.css">
     <link rel="stylesheet" href="Views/ScrubberNavigationItem.css">
     <link rel="stylesheet" href="Views/SearchIcons.css">
     <link rel="stylesheet" href="Views/SearchResultsPlaceholderTreeElement.css">
@@ -259,7 +256,6 @@
     <link rel="stylesheet" href="Views/TimelineIcons.css">
     <link rel="stylesheet" href="Views/TimelineOverview.css">
     <link rel="stylesheet" href="Views/TimelineRecordBar.css">
-    <link rel="stylesheet" href="Views/TimelineRecordFrame.css">
     <link rel="stylesheet" href="Views/TimelineRecordingContentView.css">
     <link rel="stylesheet" href="Views/TimelineRuler.css">
     <link rel="stylesheet" href="Views/TimelineTabContentView.css">
@@ -271,6 +267,7 @@
     <link rel="stylesheet" href="Views/TypeTreeElement.css">
     <link rel="stylesheet" href="Views/TypeTreeView.css">
     <link rel="stylesheet" href="Views/URLBreakpointTreeElement.css">
+    <link rel="stylesheet" href="Views/UserTimingTimelineView.css">
     <link rel="stylesheet" href="Views/Variables.css">
     <link rel="stylesheet" href="Views/WebInspectorExtensionTabContentView.css">
     <link rel="stylesheet" href="Views/WebSocketContentView.css">
@@ -395,11 +392,13 @@
     <script src="Models/ResourceUtilities.js"></script>
     <script src="Models/Script.js"></script>
     <script src="Models/LocalScript.js"></script>
+    <script src="Models/ProcessSampleTimeline.js"></script>
 
     <script src="Models/AlignmentData.js"></script>
     <script src="Models/Animation.js"></script>
     <script src="Models/AnimationCollection.js"></script>
     <script src="Models/BackForwardEntry.js"></script>
+    <script src="Models/BootstrapScript.js"></script>
     <script src="Models/BoxShadow.js"></script>
     <script src="Models/CPUInstrument.js"></script>
     <script src="Models/CPUTimeline.js"></script>
@@ -459,7 +458,6 @@
     <script src="Models/Layer.js"></script>
     <script src="Models/LayoutInstrument.js"></script>
     <script src="Models/LayoutTimelineRecord.js"></script>
-    <script src="Models/LazySourceCodeLocation.js"></script>
     <script src="Models/LineWidget.js"></script>
     <script src="Models/LinearTimingFunction.js"></script>
     <script src="Models/LocalResourceOverride.js"></script>
@@ -528,6 +526,8 @@
     <script src="Models/TypeDescription.js"></script>
     <script src="Models/TypeSet.js"></script>
     <script src="Models/URLBreakpoint.js"></script>
+    <script src="Models/UserTimingInstrument.js"></script>
+    <script src="Models/UserTimingTimelineRecord.js"></script>
     <script src="Models/WebInspectorExtension.js"></script>
     <script src="Models/WebSocketResource.js"></script>
 
@@ -572,6 +572,7 @@
     <script src="Views/TableColumn.js"></script>
     <script src="Views/TextEditor.js"></script>
     <script src="Views/TimelineOverviewGraph.js"></script>
+    <script src="Views/RecordBarTimelineOverviewGraph.js"></script>
     <script src="Views/TimelineView.js"></script>
     <script src="Views/TreeElement.js"></script>
     <script src="Views/TreeOutline.js"></script>
@@ -656,6 +657,7 @@
     <script src="Views/BlackboxSettingsView.js"></script>
     <script src="Views/BlackboxedGroupTreeElement.js"></script>
     <script src="Views/BlackboxedGroupView.js"></script>
+    <script src="Views/BootstrapScriptPopover.js"></script>
     <script src="Views/BootstrapScriptTreeElement.js"></script>
     <script src="Views/BoxModelDetailsSectionRow.js"></script>
     <script src="Views/BoxShadowEditor.js"></script>
@@ -706,6 +708,7 @@
     <script src="Views/CookieStorageTreeElement.js"></script>
     <script src="Views/CreateAuditPopover.js"></script>
     <script src="Views/CubicBezierTimingFunctionEditor.js"></script>
+    <script src="Views/DOMBreakpointPopover.js"></script>
     <script src="Views/DOMBreakpointTreeElement.js"></script>
     <script src="Views/DOMEventsBreakdownView.js"></script>
     <script src="Views/DOMNodeDetailsSidebarPanel.js"></script>
@@ -892,7 +895,6 @@
     <script src="Views/StackTracePopover.js"></script>
     <script src="Views/StackTraceView.js"></script>
     <script src="Views/StackedAreaChart.js"></script>
-    <script src="Views/StackedColumnChart.js"></script>
     <script src="Views/StepsTimingFunctionEditor.js"></script>
     <script src="Views/StorageSidebarPanel.js"></script>
     <script src="Views/SymbolicBreakpointPopover.js"></script>
@@ -903,7 +905,6 @@
     <script src="Views/TextToggleButtonNavigationItem.js"></script>
     <script src="Views/ThreadTreeElement.js"></script>
     <script src="Views/TimelineRecordBar.js"></script>
-    <script src="Views/TimelineRecordFrame.js"></script>
     <script src="Views/TimelineRecordingContentView.js"></script>
     <script src="Views/TimelineRecordingProgressView.js"></script>
     <script src="Views/TimelineRuler.js"></script>
@@ -915,6 +916,9 @@
     <script src="Views/TypeTreeView.js"></script>
     <script src="Views/URLBreakpointPopover.js"></script>
     <script src="Views/URLBreakpointTreeElement.js"></script>
+    <script src="Views/UserTimingTimelineDataGridNode.js"></script>
+    <script src="Views/UserTimingTimelineOverviewGraph.js"></script>
+    <script src="Views/UserTimingTimelineView.js"></script>
     <script src="Views/WebSocketContentView.js"></script>
     <script src="Views/WebSocketDataGridNode.js"></script>
     <script src="Views/WebSocketResourceTreeElement.js"></script>

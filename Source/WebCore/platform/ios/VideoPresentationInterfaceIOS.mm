@@ -119,30 +119,22 @@ RetainPtr<UIViewController> VideoPresentationInterfaceIOS::presentingViewControl
 }
 
 VideoPresentationInterfaceIOS::VideoPresentationInterfaceIOS(PlaybackSessionInterfaceCocoa& playbackSessionInterface)
-    : m_watchdogTimer(RunLoop::mainSingleton(), "VideoPresentationInterfaceIOS::WatchdogTimer"_s, this, &VideoPresentationInterfaceIOS::watchdogTimerFired)
-    , m_playbackSessionInterface(playbackSessionInterface)
+    : VideoPresentationInterfaceCocoa { playbackSessionInterface }
+    , m_watchdogTimer(RunLoop::mainSingleton(), "VideoPresentationInterfaceIOS::WatchdogTimer"_s, this, &VideoPresentationInterfaceIOS::watchdogTimerFired)
 {
-    m_playbackSessionInterface->setVideoPresentationInterface(this);
+    playbackSessionInterface.setVideoPresentationInterface(this);
 }
 
-VideoPresentationInterfaceIOS::~VideoPresentationInterfaceIOS()
-{
-    if (auto model = videoPresentationModel())
-        model->removeClient(*this);
-}
+VideoPresentationInterfaceIOS::~VideoPresentationInterfaceIOS() = default;
 
 void VideoPresentationInterfaceIOS::setVideoPresentationModel(VideoPresentationModel* model)
 {
-    if (auto oldModel = videoPresentationModel())
-        oldModel->removeClient(*this);
-
-    m_videoPresentationModel = model;
+    VideoPresentationInterfaceCocoa::setVideoPresentationModel(model);
 
     if (model) {
-        model->addClient(*this);
-        model->requestRouteSharingPolicyAndContextUID([this, protectedThis = Ref { *this }] (RouteSharingPolicy policy, String contextUID) {
+        model->requestRouteSharingPolicyAndContextUID([this, protectedThis = Ref { *this }](RouteSharingPolicy policy, String&& contextUID) {
             m_routeSharingPolicy = policy;
-            m_routingContextUID = contextUID;
+            m_routingContextUID = WTF::move(contextUID);
 
             updateRouteSharingPolicy();
         });
@@ -166,7 +158,7 @@ void VideoPresentationInterfaceIOS::ensurePipPlacardIsShowing()
         [pipPlacard setBackgroundColor:protect(blackUIColor())];
         [pipPlacard setTranslatesAutoresizingMaskIntoConstraints:NO];
 
-        RetainPtr image = [[[PAL::getUIImageClassSingleton() systemImageNamed:@"pip"] imageWithTintColor:greyColor renderingMode:UIImageRenderingModeAlwaysOriginal] imageWithConfiguration:[PAL::getUIImageSymbolConfigurationClassSingleton() configurationWithWeight:UIImageSymbolWeightThin]];
+        RetainPtr image = [[[PAL::getUIImageClassSingleton() systemImageNamed:@"pip"] imageWithTintColor:greyColor renderingMode:UIImageRenderingModeAlwaysOriginal] imageWithConfiguration:checked_objc_cast<UIImageSymbolConfiguration>([PAL::getUIImageSymbolConfigurationClassSingleton() configurationWithWeight:UIImageSymbolWeightThin])];
 
         RetainPtr imageView = adoptNS([PAL::allocUIImageViewInstance() initWithImage:image.get()]);
         [imageView setContentMode:UIViewContentModeScaleAspectFit];
@@ -244,12 +236,12 @@ void VideoPresentationInterfaceIOS::setupFullscreen(const FloatRect& initialRect
 
 std::optional<MediaPlayerIdentifier>VideoPresentationInterfaceIOS::playerIdentifier() const
 {
-    return m_playbackSessionInterface->playerIdentifier();
+    return playbackSessionInterface().playerIdentifier();
 }
 
 void VideoPresentationInterfaceIOS::setPlayerIdentifier(std::optional<MediaPlayerIdentifier> identifier)
 {
-    m_playbackSessionInterface->setPlayerIdentifier(WTF::move(identifier));
+    playbackSessionInterface().setPlayerIdentifier(WTF::move(identifier));
 }
 
 void VideoPresentationInterfaceIOS::audioSessionCategoryChanged(WebCore::AudioSessionCategory, WebCore::AudioSessionMode, WebCore::RouteSharingPolicy routeSharingPolicy)
@@ -439,7 +431,7 @@ void VideoPresentationInterfaceIOS::setInlineRect(const FloatRect& inlineRect, b
 
 WebAVPlayerController *VideoPresentationInterfaceIOS::playerController() const
 {
-    return m_playbackSessionInterface->playerController();
+    return playbackSessionInterface().playerController();
 }
 
 void VideoPresentationInterfaceIOS::applicationDidBecomeActive()
@@ -1033,23 +1025,6 @@ void VideoPresentationInterfaceIOS::clearMode(HTMLMediaElementEnums::VideoFullsc
     model->setRequiresTextTrackRepresentation(m_currentMode.hasVideo());
     model->fullscreenModeChanged(m_currentMode.mode(), shouldNotifyMediaElement);
 }
-
-#if !RELEASE_LOG_DISABLED
-uint64_t VideoPresentationInterfaceIOS::logIdentifier() const
-{
-    return m_playbackSessionInterface->logIdentifier();
-}
-
-const Logger* VideoPresentationInterfaceIOS::loggerPtr() const
-{
-    return m_playbackSessionInterface->loggerPtr();
-}
-
-WTFLogChannel& VideoPresentationInterfaceIOS::logChannel() const
-{
-    return LogFullscreen;
-}
-#endif
 
 } // namespace WebCore
 

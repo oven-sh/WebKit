@@ -34,7 +34,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class CriticalEdgeBreakingPhase : public Phase {
 public:
@@ -60,7 +60,7 @@ public:
 
             // Break critical edges by inserting a "Jump" pad block in place of each
             // unique A->B critical edge.
-            UncheckedKeyHashMap<BasicBlock*, BasicBlock*> successorPads;
+            HashMap<BasicBlock*, BasicBlock*> successorPads;
 
             for (unsigned i = block->numSuccessors(); i--;) {
                 BasicBlock** successor = &block->successor(i);
@@ -140,7 +140,7 @@ bool performCriticalEdgeBreaking(Graph& graph)
     return runPhase<CriticalEdgeBreakingPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

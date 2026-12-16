@@ -30,8 +30,7 @@
 #include <wtf/ExportMacros.h>
 #include <wtf/text/Latin1Character.h>
 
-namespace WTF {
-namespace Unicode {
+namespace WTF::Unicode {
 
 enum class ConversionResultCode : uint8_t {
     Success, // conversion successful
@@ -39,22 +38,37 @@ enum class ConversionResultCode : uint8_t {
     TargetExhausted // insufficient room in target for conversion
 };
 
+// These convert as many complete code points as fit in the buffer. Those that don't replace
+// invalid sequences stop at the first one, and the Latin-1 one also at the first code point it
+// can't represent. sourceLength is how much of the source they converted.
 template<typename CharacterType> struct ConversionResult {
     ConversionResultCode code { };
     std::span<CharacterType> buffer { };
-    bool isAllASCII { };
+    size_t sourceLength { };
 };
 
 WTF_EXPORT_PRIVATE ConversionResult<char16_t> convert(std::span<const char8_t>, std::span<char16_t>);
+WTF_EXPORT_PRIVATE ConversionResult<Latin1Character> convert(std::span<const char8_t>, std::span<Latin1Character>);
 WTF_EXPORT_PRIVATE ConversionResult<char8_t> convert(std::span<const char16_t>, std::span<char8_t>);
-WTF_EXPORT_PRIVATE ConversionResult<char8_t> LEGACY_NODELETE convert(std::span<const Latin1Character>, std::span<char8_t>);
+NODELETE WTF_EXPORT_PRIVATE ConversionResult<char8_t> convert(std::span<const Latin1Character>, std::span<char8_t>);
 
-// Invalid sequences are converted to the replacement character.
 WTF_EXPORT_PRIVATE ConversionResult<char16_t> convertReplacingInvalidSequences(std::span<const char8_t>, std::span<char16_t>);
-WTF_EXPORT_PRIVATE ConversionResult<char8_t> LEGACY_NODELETE convertReplacingInvalidSequences(std::span<const char16_t>, std::span<char8_t>);
+NODELETE WTF_EXPORT_PRIVATE ConversionResult<char8_t> convertReplacingUnpairedSurrogates(std::span<const char16_t>, std::span<char8_t>);
 
-WTF_EXPORT_PRIVATE bool LEGACY_NODELETE equal(std::span<const char16_t>, std::span<const char8_t>);
-WTF_EXPORT_PRIVATE bool LEGACY_NODELETE equal(std::span<const Latin1Character>, std::span<const char8_t>);
+// Unpaired surrogates count as replacement characters.
+WTF_EXPORT_PRIVATE size_t lengthUTF8(std::span<const Latin1Character>);
+WTF_EXPORT_PRIVATE size_t lengthUTF8(std::span<const char16_t>);
+
+// Unlike the conversions above, which convert as much as fits, these rely on the caller to size the buffer.
+// convertIntoBuffer() and convertReplacingUnpairedSurrogatesIntoBuffer() need a buffer of exactly lengthUTF8().
+// lengthUTF8AssumingWellFormed() is exact if there are no unpaired surrogates, and convertWellFormedIntoBuffer() fails if there are.
+WTF_EXPORT_PRIVATE size_t lengthUTF8AssumingWellFormed(std::span<const char16_t>);
+NODELETE WTF_EXPORT_PRIVATE void convertIntoBuffer(std::span<const Latin1Character>, std::span<char8_t>);
+NODELETE WTF_EXPORT_PRIVATE bool convertWellFormedIntoBuffer(std::span<const char16_t>, std::span<char8_t>);
+NODELETE WTF_EXPORT_PRIVATE void convertReplacingUnpairedSurrogatesIntoBuffer(std::span<const char16_t>, std::span<char8_t>);
+
+NODELETE WTF_EXPORT_PRIVATE bool equal(std::span<const char16_t>, std::span<const char8_t>);
+NODELETE WTF_EXPORT_PRIVATE bool equal(std::span<const Latin1Character>, std::span<const char8_t>);
 
 // The checkUTF8 function checks the UTF-8 and returns a span of the valid complete
 // UTF-8 sequences at the start of the passed-in characters, along with the UTF-16
@@ -67,5 +81,4 @@ struct CheckedUTF8 {
 WTF_EXPORT_PRIVATE CheckedUTF8 checkUTF8(std::span<const char8_t>);
 WTF_EXPORT_PRIVATE std::span<const char8_t> checkUTF8WithoutUTF16Length(std::span<const char8_t>);
 
-} // namespace Unicode
-} // namespace WTF
+} // namespace WTF::Unicode

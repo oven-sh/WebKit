@@ -34,10 +34,12 @@ namespace JSC {
 
 const ClassInfo JSPropertyNameEnumerator::s_info = { "JSPropertyNameEnumerator"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(JSPropertyNameEnumerator) };
 
-JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure* structure, uint32_t indexedLength, uint32_t numberStructureProperties, PropertyNameArrayBuilder&& propertyNames, uint32_t cachedOrderWord, uint32_t cachedOrderWordMask, uint32_t numberOwnProperties)
+JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure* structure, uint32_t indexedLength, uint32_t numberStructureProperties, PropertyNameArrayBuilder&& propertyNames, uint32_t cachedOrderWord, uint32_t cachedOrderWordMask, uint32_t numberOwnProperties, std::span<const uint32_t> offsetsOfValues)
 {
     unsigned propertyNamesSize = propertyNames.size();
     auto propertyNamesBufferSizeInBytes = CheckedUint32(propertyNamesSize) * sizeof(WriteBarrier<JSString>);
+    RELEASE_ASSERT(offsetsOfValues.size() == (cachedOrderWordMask && numberStructureProperties ? propertyNamesSize : 0));
+    propertyNamesBufferSizeInBytes += CheckedUint32(offsetsOfValues.size()) * sizeof(uint32_t);
     if (propertyNamesBufferSizeInBytes.hasOverflowed()) [[unlikely]]
         return nullptr;
 
@@ -49,6 +51,8 @@ JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure*
 
         for (unsigned i = 0; i < propertyNamesSize; ++i)
             propertyNamesBuffer[i].clear();
+        if (!offsetsOfValues.empty())
+            memcpy(propertyNamesBuffer + propertyNamesSize, offsetsOfValues.data(), offsetsOfValues.size_bytes());
     }
 
     JSPropertyNameEnumerator* enumerator = new (NotNull, allocateCell<JSPropertyNameEnumerator>(vm)) JSPropertyNameEnumerator(vm, structure, indexedLength, numberStructureProperties, propertyNamesBuffer, propertyNamesSize, cachedOrderWord, cachedOrderWordMask, numberOwnProperties);
@@ -59,7 +63,8 @@ JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure*
 JSPropertyNameEnumerator::JSPropertyNameEnumerator(VM& vm, Structure* structure, uint32_t indexedLength, uint32_t numberStructureProperties, WriteBarrier<JSString>* propertyNamesBuffer, unsigned propertyNamesSize, uint32_t cachedOrderWord, uint32_t cachedOrderWordMask, uint32_t numberOwnProperties)
     : JSCell(vm, vm.propertyNameEnumeratorStructure.get())
     , m_propertyNames(propertyNamesBuffer, WriteBarrierEarlyInit)
-    , m_cachedStructureID(structure, WriteBarrierEarlyInit)
+    , m_cachedStructureIDForNames(structure, WriteBarrierEarlyInit)
+    , m_cachedStructureIDForNamesAndOffsets(structure && structure->canAccessPropertiesQuicklyForEnumeration() ? structure : nullptr, WriteBarrierEarlyInit)
     , m_indexedLength(indexedLength)
     , m_endStructurePropertyIndex(numberStructureProperties)
     , m_endGenericPropertyIndex(propertyNamesSize)
@@ -67,6 +72,7 @@ JSPropertyNameEnumerator::JSPropertyNameEnumerator(VM& vm, Structure* structure,
     , m_cachedOrderWord(cachedOrderWord)
     , m_cachedOrderWordMask(cachedOrderWordMask)
     , m_endOwnPropertyIndex(std::max(numberStructureProperties, numberOwnProperties))
+    , m_endLoadablePropertyIndex(cachedStructureIDForNamesAndOffsets().bits() || cachedOrderWordMask ? numberStructureProperties : 0)
 {
     ASSERT(m_endOwnPropertyIndex <= m_endGenericPropertyIndex);
     if (m_indexedLength)
@@ -99,7 +105,8 @@ void JSPropertyNameEnumerator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         visitor.markAuxiliary(propertyNames);
         visitor.append(propertyNames, propertyNames + thisObject->sizeOfPropertyNames());
     }
-    visitor.append(thisObject->m_cachedStructureID);
+    visitor.append(thisObject->m_cachedStructureIDForNames);
+    visitor.append(thisObject->m_cachedStructureIDForNamesAndOffsets);
 }
 
 DEFINE_VISIT_CHILDREN(JSPropertyNameEnumerator);
@@ -140,6 +147,10 @@ void getEnumerablePropertyNames(JSGlobalObject* globalObject, JSObject* base, Pr
         RETURN_IF_EXCEPTION(scope, void());
         // |propertyNames| contains all indexed properties, so disable enumeration based on getEnumerableLength().
         indexedLength = 0;
+
+        // Bun: a static table makes a property when it is asked for, so a walk over such an object still asks (as propertyNameEnumerator() says).
+        if (structure->canCacheOwnPropertyNames() && !structure->typeInfo().overridesGetOwnPropertySlot() && !structure->hasNonReifiedStaticProperties())
+            structurePropertyCount = propertyNames.size();
     }
     if (ownPropertyCount)
         *ownPropertyCount = propertyNames.size();
@@ -218,7 +229,7 @@ JSString* JSPropertyNameEnumerator::computeNext(JSGlobalObject* globalObject, JS
         }
         scope.assertNoException();
 
-        // OwnStructureMode lets the caller take the index for a property offset, which only an ordinary object has.
+        // In OwnStructureMode the caller takes a name as present on the StructureID alone, and the names of a compiled object also depend on its order word.
         if ((index >= endStructurePropertyIndex() && index < sizeOfPropertyNames()) || !describesOrdinaryObject())
             mode = GenericMode;
         return name;

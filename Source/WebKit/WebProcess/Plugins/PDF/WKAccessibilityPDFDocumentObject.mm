@@ -145,8 +145,10 @@
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction
 {
     if (RefPtr plugin = _pdfPlugin.get()) {
-        if (RefPtr coreObject = plugin->accessibilityCoreObject())
-            [protect(coreObject->wrapper()) accessibilityScroll:direction];
+        if (RefPtr coreObject = plugin->accessibilityCoreObject()) {
+            RetainPtr<id> wrapper = coreObject->wrapper();
+            [wrapper accessibilityScroll:direction];
+        }
     }
     return YES;
 }
@@ -171,8 +173,7 @@
             }
         }
     }
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id page in [self accessibilityChildren]) {
+    for (id page in [self accessibilityChildren]) {
         id focusedElement = [page accessibilityFocusedUIElement];
         if (focusedElement)
             return focusedElement;
@@ -197,8 +198,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (NSArray *)accessibilityVisibleChildren
 {
     RetainPtr<NSMutableArray> visiblePageElements = adoptNS([[NSMutableArray alloc] init]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id page in [self accessibilityChildren]) {
+    for (id page in [self accessibilityChildren]) {
         if ([page accessibilityFocusedUIElement])
             [visiblePageElements addObject:page];
     }
@@ -342,8 +342,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (id)accessibilityHitTest:(NSPoint)point
 {
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id element in [self accessibilityChildren]) {
+    for (id element in [self accessibilityChildren]) {
         if (RetainPtr<id> result = [element accessibilityHitTest:point])
             return result.autorelease();
     }

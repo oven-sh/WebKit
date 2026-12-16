@@ -29,6 +29,9 @@
 #include "AXObjectCache.h"
 #include "AccessibilityObject.h"
 #include "BoundaryPointInlines.h"
+#include "CachedImage.h"
+#include "ColorBlending.h"
+#include "ColorLuminance.h"
 #include "CommonVM.h"
 #include "ComposedTreeIterator.h"
 #include "ContainerNodeInlines.h"
@@ -58,6 +61,7 @@
 #include "HTMLImageElement.h"
 #include "HTMLInputElement.h"
 #include "HTMLLIElement.h"
+#include "HTMLLabelElement.h"
 #include "HTMLMediaElement.h"
 #include "HTMLNames.h"
 #include "HTMLOptionElement.h"
@@ -71,12 +75,15 @@
 #include "ImageOverlay.h"
 #include "JSNode.h"
 #include "LocalFrame.h"
+#include "LocalFrameView.h"
 #include "NodeList.h"
 #include "NodeTraversal.h"
 #include "Page.h"
 #include "PlatformKeyboardEvent.h"
 #include "PlatformMouseEvent.h"
 #include "PositionInlines.h"
+#include "PseudoElement.h"
+#include "RenderAncestorIterator.h"
 #include "RenderBox.h"
 #include "RenderDescendantIterator.h"
 #include "RenderElementInlines.h"
@@ -86,15 +93,20 @@
 #include "RenderLayerModelObject.h"
 #include "RenderLayerScrollableArea.h"
 #include "RenderObjectInlines.h"
+#include "RenderSVGInlineText.h"
 #include "RenderView.h"
 #include "SVGElementTypeHelpers.h"
+#include "SVGRenderingContext.h"
 #include "SVGSVGElement.h"
 #include "SVGTitleElement.h"
+#include "SVGTransformComputation.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
 #include "SimpleRange.h"
 #include "StaticRange.h"
 #include "StringEntropyHelpers.h"
+#include "StyleFillLayers.h"
+#include "StyleImage.h"
 #include "StyleTextDecorationLine.h"
 #include "Text.h"
 #include "TextIterator.h"
@@ -111,6 +123,7 @@
 #include <ranges>
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
+#include <wtf/Borrow.h>
 #include <wtf/Box.h>
 #include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
@@ -122,8 +135,7 @@
 #include "DataDetection.h"
 #endif
 
-namespace WebCore {
-namespace TextExtraction {
+namespace WebCore::TextExtraction {
 
 using namespace JSC;
 
@@ -140,10 +152,15 @@ static String normalizeText(const String& string, unsigned maxDescriptionLength 
     return makeString(result.left(maxDescriptionLength / 2 - 2), "..."_s, result.right(maxDescriptionLength / 2 - 1));
 }
 
+static String wrapWithDoubleQuotes(StringView text)
+{
+    return makeString(u"“", text, u"”");
+}
+
 static constexpr auto minimumClassOrIdLength = 6;
 static constexpr auto maximumClassOrIdLength = 24;
 
-static bool LEGACY_NODELETE isCandidateClassOrId(StringView text)
+NODELETE static bool isCandidateClassOrId(StringView text)
 {
     if (text.length() < minimumClassOrIdLength)
         return false;
@@ -167,7 +184,7 @@ static constexpr OptionSet behaviorsForTextExtraction {
     TextIteratorBehavior::TraversesFlatTree
 };
 
-static bool LEGACY_NODELETE hasEnclosingAutoFilledInput(Node& node)
+NODELETE static bool hasEnclosingAutoFilledInput(Node& node)
 {
     auto* input = dynamicDowncast<HTMLInputElement>(node.shadowHost());
     if (!input)
@@ -228,7 +245,7 @@ static inline TextNodesAndText collectText(const SimpleRange& range, IncludeText
     return nodesAndText;
 }
 
-static String LEGACY_NODELETE stringOnlyIfHumanReadable(const String& string)
+NODELETE static String stringOnlyIfHumanReadable(const String& string)
 {
     if (StringEntropyHelpers::isProbablyHumanReadable(string))
         return string;
@@ -309,6 +326,7 @@ struct TraversalContext {
     HashMap<Ref<Node>, unsigned> enclosingBlockNumberMap;
     HashSet<Ref<Node>> additionalContainersToCollect;
     HashSet<Ref<Node>> visualProxiesToSkip;
+    Vector<Ref<HTMLInputElement>> transparentControlsToExtract;
     unsigned inAdditionalContainerToCollectCount { 0 };
     unsigned depth { 0 };
     Vector<bool, 1> hasOverflowItemsStack;
@@ -317,16 +335,19 @@ struct TraversalContext {
     unsigned onlyCollectTextAndLinksCount { 0 };
     bool mergeParagraphs { false };
     bool skipNearlyTransparentContent { false };
+    bool detectTextWithUncertainVisibility { false };
     NodeIdentifierInclusion nodeIdentifierInclusion { NodeIdentifierInclusion::None };
     bool includeAccessibilityAttributes { false };
     unsigned visibleTextLength { 0 };
+    HashSet<Ref<ContainerNode>> treeScopeRootsWithIndexedLabels { };
+    HashMap<Ref<HTMLElement>, Vector<Ref<HTMLLabelElement>>> labelsByControl { };
 
-    inline bool LEGACY_NODELETE shouldIncludeNodeWithRect(const FloatRect& rect) const
+    NODELETE inline bool shouldIncludeNodeWithRect(const FloatRect& rect) const
     {
         return !rectInRootView || rectInRootView->intersects(rect);
     }
 
-    unsigned LEGACY_NODELETE currentVisualBlockContainerNumber() const
+    NODELETE unsigned currentVisualBlockContainerNumber() const
     {
         return visualBlockContainerStack.isEmpty() ? 0 : visualBlockContainerStack.last();
     }
@@ -348,6 +369,23 @@ struct TraversalContext {
     void popEnclosingBlock()
     {
         enclosingBlocks.removeLast();
+    }
+
+    std::span<const Ref<HTMLLabelElement>> labelsForControl(HTMLElement& control)
+    {
+        Ref treeScopeRoot = control.treeScope().rootNode();
+        if (treeScopeRootsWithIndexedLabels.add(treeScopeRoot).isNewEntry) {
+            for (Ref label : descendantsOfType<HTMLLabelElement>(treeScopeRoot)) {
+                if (RefPtr labeledControl = label->control())
+                    labelsByControl.ensure(labeledControl.releaseNonNull(), [] { return Vector<Ref<HTMLLabelElement>> { }; }).iterator->value.append(WTF::move(label));
+            }
+        }
+
+        auto iterator = labelsByControl.find(control);
+        if (iterator == labelsByControl.end())
+            return { };
+
+        return iterator->value.span();
     }
 };
 
@@ -402,11 +440,11 @@ static inline TextAndSelectedRangeMap collectText(Node& node, IncludeTextInAutoF
     }
 
     TextAndSelectedRangeMap result;
-    for (auto& [node, text] : textBeforeRangedSelection)
+    for (auto& [node, text] : borrow(textBeforeRangedSelection))
         result.add(node, TextAndSelectedRange { text, { } });
 
     bool isFirstSelectedNode = true;
-    for (auto& [node, text] : textInRangedSelection) {
+    for (auto& [node, text] : borrow(textInRangedSelection)) {
         if (std::exchange(isFirstSelectedNode, false)) {
             if (auto entry = result.find(node.ptr()); entry != result.end() && entry->key.ptr() == node.ptr()) {
                 entry->value = std::make_pair(
@@ -420,7 +458,7 @@ static inline TextAndSelectedRangeMap collectText(Node& node, IncludeTextInAutoF
     }
 
     bool isFirstNodeAfterSelection = true;
-    for (auto& [node, text] : textAfterRangedSelection) {
+    for (auto& [node, text] : borrow(textAfterRangedSelection)) {
         if (std::exchange(isFirstNodeAfterSelection, false)) {
             if (auto entry = result.find(node.ptr()); entry != result.end() && entry->key.ptr() == node.ptr()) {
                 entry->value.first = makeString(entry->value.first, text);
@@ -479,6 +517,34 @@ static inline void merge(Item& destinationItem, Item&& sourceItem)
     }
 }
 
+static inline IntRect absoluteBoundsForNode(const RenderObject& renderer)
+{
+    IntRect absoluteRect;
+    if (CheckedPtr renderElement = dynamicDowncast<RenderElement>(renderer); renderElement && renderElement->firstChild())
+        absoluteRect = renderer.pixelSnappedAbsoluteClippedOverflowRect();
+
+    if (absoluteRect.isEmpty())
+        absoluteRect = renderer.absoluteBoundingBoxRect();
+
+    return absoluteRect;
+}
+
+// In the coordinates of the main frame's view, in which extracted items and interaction results are reported,
+// even when the node is in a frame whose local root isn't the main frame.
+static inline FloatRect mainFrameViewBounds(const Node& node)
+{
+    RefPtr view = node.document().view();
+    if (!view) [[unlikely]]
+        return { };
+
+    CheckedPtr renderer = node.renderer();
+    if (!renderer)
+        return { };
+
+    return view->contentsToMainFrameView(absoluteBoundsForNode(*renderer));
+}
+
+// In the coordinates of the local root frame's view, for hit testing and dispatching events in this process.
 static inline FloatRect rootViewBounds(const Node& node)
 {
     RefPtr view = node.document().view();
@@ -489,26 +555,28 @@ static inline FloatRect rootViewBounds(const Node& node)
     if (!renderer)
         return { };
 
-    IntRect absoluteRect;
-    if (CheckedPtr renderElement = dynamicDowncast<RenderElement>(*renderer); renderElement && renderElement->firstChild())
-        absoluteRect = renderer->pixelSnappedAbsoluteClippedOverflowRect();
-
-    if (absoluteRect.isEmpty())
-        absoluteRect = renderer->absoluteBoundingBoxRect();
-
-    return view->contentsToRootView(absoluteRect);
+    return view->contentsToRootView(absoluteBoundsForNode(*renderer));
 }
 
-static inline String labelText(HTMLElement& element)
+static Vector<Ref<HTMLLabelElement>> associatedLabels(HTMLElement& element)
 {
     RefPtr labels = element.labels();
     if (!labels)
         return { };
 
-    StringBuilder builder;
+    Vector<Ref<HTMLLabelElement>> result;
     for (unsigned index = 0; index < labels->length(); ++index) {
-        RefPtr label = dynamicDowncast<Element>(labels->item(index));
-        if (!label || !label->renderer())
+        if (RefPtr label = dynamicDowncast<HTMLLabelElement>(labels->item(index)))
+            result.append(label.releaseNonNull());
+    }
+    return result;
+}
+
+static inline String labelText(std::span<const Ref<HTMLLabelElement>> labels)
+{
+    StringBuilder builder;
+    for (auto& label : labels) {
+        if (!label->renderer())
             continue;
 
         auto text = label->textContent().simplifyWhiteSpace(isASCIIWhitespace);
@@ -522,15 +590,10 @@ static inline String labelText(HTMLElement& element)
     return builder.toString();
 }
 
-static inline std::optional<FloatRect> visibleAssociatedLabelBounds(HTMLElement& element)
+static inline std::optional<FloatRect> visibleAssociatedLabelBounds(HTMLElement& element, TraversalContext& context, const Element* transparentAncestor = nullptr)
 {
-    RefPtr labels = element.labels();
-    if (!labels)
-        return std::nullopt;
-
-    for (unsigned index = 0; index < labels->length(); ++index) {
-        RefPtr label = dynamicDowncast<Element>(labels->item(index));
-        if (!label)
+    for (auto& label : context.labelsForControl(element)) {
+        if (transparentAncestor && label->isDescendantOf(*transparentAncestor))
             continue;
 
         CheckedPtr renderer = label->renderer();
@@ -543,7 +606,7 @@ static inline std::optional<FloatRect> visibleAssociatedLabelBounds(HTMLElement&
         if (renderer->style().opacity() < minOpacityToConsiderVisible)
             continue;
 
-        auto bounds = rootViewBounds(*label);
+        auto bounds = mainFrameViewBounds(label);
         if (!bounds.isEmpty())
             return bounds;
     }
@@ -573,7 +636,7 @@ static inline bool paintsVisibleContent(const RenderObject& renderer)
 }
 
 template<typename RectOrSize>
-static inline bool LEGACY_NODELETE isNearlyEmpty(const RectOrSize& rectOrSize)
+NODELETE static inline bool isNearlyEmpty(const RectOrSize& rectOrSize)
 {
     return rectOrSize.width() <= 1 || rectOrSize.height() <= 1;
 }
@@ -596,19 +659,96 @@ static inline bool isClippedOutByAncestors(const Node& node, const FloatRect& bo
     return renderer && !bounds.isEmpty() && renderer->absoluteClippedOverflowRectForTextRepresentation().isEmpty();
 }
 
-static inline RefPtr<Node> visualProxyForTransparentControl(const HTMLInputElement& input)
+static float onScreenFontSize(const RenderText& renderer)
+{
+    CheckedRef style = renderer.style();
+    float fontSize = style->usedFontSize();
+    if (!is<RenderSVGInlineText>(renderer))
+        return fontSize;
+
+    float scalingFactor = [&] {
+        if (renderer.document().settings().layerBasedSVGEngineEnabled()) {
+            if (CheckedPtr layerRenderer = lineageOfType<RenderLayerModelObject>(renderer).first())
+                return SVGTransformComputation(*layerRenderer).calculateScreenFontSizeScalingFactor();
+        }
+        return SVGRenderingContext::calculateScreenFontSizeScalingFactor(renderer);
+    }();
+    if (scalingFactor)
+        fontSize *= scalingFactor;
+    return fontSize;
+}
+
+static bool hasUncertainVisibility(const RenderText& renderer)
+{
+    CheckedRef style = renderer.style();
+
+    static constexpr auto minimumLegibleFontSize = 4.f;
+    if (onScreenFontSize(renderer) < minimumLegibleFontSize)
+        return true;
+
+    auto textColor = style->visitedDependentTextFillColorApplyingColorFilter();
+    if (!textColor.isVisible())
+        return true;
+
+    float opacity = 1;
+    Vector<Color, 2> backgroundColors;
+    bool foundOpaqueBackground = false;
+    for (CheckedPtr ancestor = renderer.parent(); ancestor; ancestor = ancestor->parent()) {
+        opacity *= ancestor->opacity();
+        if (foundOpaqueBackground)
+            continue;
+
+        CheckedRef ancestorStyle = ancestor->style();
+        if (Style::hasImageInAnyLayer(ancestorStyle->backgroundLayers()))
+            return true;
+
+        auto backgroundColor = ancestorStyle->visitedDependentBackgroundColorApplyingColorFilter();
+        if (!backgroundColor.isVisible())
+            continue;
+
+        backgroundColors.append(backgroundColor);
+        foundOpaqueBackground = backgroundColor.isOpaque();
+    }
+
+    if (opacity < minOpacityToConsiderVisible)
+        return true;
+
+    Color backdrop = Color::white;
+    if (!foundOpaqueBackground) {
+        if (RefPtr view = renderer.document().view()) {
+            if (auto documentBackground = view->documentBackgroundColor(); documentBackground.isValid() && documentBackground.isOpaque())
+                backdrop = documentBackground;
+        }
+    }
+    for (size_t index = backgroundColors.size(); index--;)
+        backdrop = blendSourceOver(backdrop, borrow(backgroundColors)[index]);
+
+    static constexpr auto minimumContrastRatioToConsiderVisible = 1.5;
+    if (contrastRatio(blendSourceOver(backdrop, textColor), backdrop) < minimumContrastRatioToConsiderVisible)
+        return true;
+
+    FloatRect boundingBox = renderer.absoluteBoundingBoxRect();
+    if (boundingBox.isEmpty() || !boundingBox.intersects(protect(renderer.view())->documentRect()))
+        return true;
+
+    static constexpr auto minimumUnclippedAreaRatio = 0.1;
+    FloatRect clippedRect = renderer.pixelSnappedAbsoluteClippedOverflowRect();
+    return clippedRect.isEmpty() || clippedRect.area() < minimumUnclippedAreaRatio * boundingBox.area();
+}
+
+static inline RefPtr<Node> visualProxyForTransparentControl(const HTMLInputElement& input, const Element& transparentRoot)
 {
     bool isCheckboxOrRadio = input.isCheckbox() || input.isRadioButton();
     if (!isCheckboxOrRadio && !input.isTextField())
         return { };
 
-    CheckedPtr inputRenderer = input.renderer();
-    if (!inputRenderer)
+    CheckedPtr transparentRenderer = transparentRoot.renderer();
+    if (!transparentRenderer || !input.renderer())
         return { };
 
     static constexpr auto minTransparentControlLength = 8;
     static constexpr auto maxTransparentControlLength = 96;
-    auto inputBounds = rootViewBounds(input);
+    auto inputBounds = mainFrameViewBounds(input);
     if (inputBounds.width() < minTransparentControlLength || inputBounds.height() < minTransparentControlLength)
         return { };
 
@@ -628,11 +768,14 @@ static inline RefPtr<Node> visualProxyForTransparentControl(const HTMLInputEleme
         if (!ancestorRenderer)
             break;
 
-        if (rootViewBounds(*ancestor).area() > maxProxyContainerAreaRatio * inputArea)
+        if (mainFrameViewBounds(*ancestor).area() > maxProxyContainerAreaRatio * inputArea)
             break;
 
+        if (ancestor->isInclusiveDescendantOf(transparentRoot))
+            continue;
+
         for (CheckedRef descendant : descendantsOfType<RenderObject>(*ancestorRenderer)) {
-            if (descendant.ptr() == inputRenderer.get() || descendant->isDescendantOf(inputRenderer.get()))
+            if (descendant.ptr() == transparentRenderer.get() || descendant->isDescendantOf(transparentRenderer.get()))
                 continue;
 
             if (!paintsVisibleContent(descendant))
@@ -642,7 +785,7 @@ static inline RefPtr<Node> visualProxyForTransparentControl(const HTMLInputEleme
             if (!proxyNode)
                 continue;
 
-            auto proxyBounds = rootViewBounds(*proxyNode);
+            auto proxyBounds = mainFrameViewBounds(*proxyNode);
             auto proxyArea = proxyBounds.area();
             if (proxyArea <= 0)
                 continue;
@@ -657,8 +800,33 @@ static inline RefPtr<Node> visualProxyForTransparentControl(const HTMLInputEleme
     return { };
 }
 
+static bool shouldExtractTransparentControl(HTMLInputElement& input, const Element& transparentRoot, TraversalContext& context)
+{
+    if (visibleAssociatedLabelBounds(input, context, &transparentRoot))
+        return true;
+
+    RefPtr proxy = visualProxyForTransparentControl(input, transparentRoot);
+    if (!proxy)
+        return false;
+
+    if (!input.isTextField())
+        context.visualProxiesToSkip.add(proxy.releaseNonNull());
+
+    return true;
+}
+
+static Vector<Ref<HTMLInputElement>> collectTransparentControlsToExtract(Element& transparentContainer, TraversalContext& context)
+{
+    Vector<Ref<HTMLInputElement>> controls;
+    for (Ref input : descendantsOfType<HTMLInputElement>(transparentContainer)) {
+        if (input->renderer() && shouldExtractTransparentControl(input, transparentContainer, context))
+            controls.append(WTF::move(input));
+    }
+    return controls;
+}
+
 template<typename T>
-RefPtr<T> LEGACY_NODELETE shadowHostOrSelfInclusiveParent(Node& node)
+NODELETE RefPtr<T> shadowHostOrSelfInclusiveParent(Node& node)
 {
     if (node.isInUserAgentShadowTree())
         return dynamicDowncast<T>(node.shadowHost());
@@ -714,10 +882,51 @@ static String normalizedLabelText(Element& element, IncludeAssociatedLabels incl
 
     if (includeAssociatedLabels == IncludeAssociatedLabels::Yes) {
         if (RefPtr htmlElement = dynamicDowncast<HTMLElement>(element))
-            return normalizeText(labelText(*htmlElement));
+            return normalizeText(labelText(associatedLabels(*htmlElement).span()));
     }
 
     return { };
+}
+
+static String svgAltText(SVGSVGElement& svg)
+{
+    if (auto altText = normalizeText(svg.attributeWithoutSynchronization(HTMLNames::aria_labelAttr)); !altText.isEmpty())
+        return altText;
+
+    if (RefPtr title = childrenOfType<SVGTitleElement>(svg).first())
+        return normalizeText(title->textContent());
+
+    return { };
+}
+
+static constexpr auto minimumDataAttributeHintLength = 6;
+static constexpr auto maximumDataAttributeHintLength = 39;
+static constexpr auto maximumDataAttributeHintCandidates = 5;
+
+static Vector<std::pair<String, String>> dataAttributeHintCandidates(const Element& element)
+{
+    Vector<std::pair<String, String>> candidates;
+    if (!element.hasAttributes())
+        return candidates;
+
+    for (auto& attribute : element.attributes()) {
+        auto& name = attribute.localName();
+        if (!name.startsWith("data-"_s))
+            continue;
+
+        auto value = normalizeText(attribute.value());
+        if (value.length() < minimumDataAttributeHintLength || value.length() > maximumDataAttributeHintLength)
+            continue;
+
+        if (!StringEntropyHelpers::isProbablyHumanReadable(value))
+            continue;
+
+        candidates.append({ name, WTF::move(value) });
+        if (candidates.size() >= maximumDataAttributeHintCandidates)
+            break;
+    }
+
+    return candidates;
 }
 
 enum class SkipExtraction : bool {
@@ -725,7 +934,7 @@ enum class SkipExtraction : bool {
     SelfAndSubtree
 };
 
-static bool LEGACY_NODELETE shouldTreatAsPasswordField(const Element* element)
+NODELETE static bool shouldTreatAsPasswordField(const Element* element)
 {
     auto* input = dynamicDowncast<HTMLInputElement>(element);
     return input && input->hasEverBeenPasswordField();
@@ -749,19 +958,18 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
     if (renderer->isRenderOrLegacyRenderSVGHiddenContainer())
         return { SkipExtraction::SelfAndSubtree };
 
-    if ((context.skipNearlyTransparentContent && renderer->style().opacity() < minOpacityToConsiderVisible) || (!context.originalRequest.includeClippedContent && isClippedOutOfView(*renderer))) {
+    bool isNearlyTransparent = context.skipNearlyTransparentContent && renderer->style().opacity() < minOpacityToConsiderVisible;
+    bool isClipped = !context.originalRequest.includeClippedContent && isClippedOutOfView(*renderer);
+    if (isNearlyTransparent || isClipped) {
         RefPtr input = dynamicDowncast<HTMLInputElement>(node);
-        if (!input)
+        if (!input) {
+            if (element && isNearlyTransparent && !isClipped)
+                context.transparentControlsToExtract = collectTransparentControlsToExtract(*element, context);
             return { SkipExtraction::SelfAndSubtree };
-
-        if (!visibleAssociatedLabelBounds(*input)) {
-            RefPtr proxy = visualProxyForTransparentControl(*input);
-            if (!proxy)
-                return { SkipExtraction::SelfAndSubtree };
-
-            if (!input->isTextField())
-                context.visualProxiesToSkip.add(proxy.releaseNonNull());
         }
+
+        if (!shouldExtractTransparentControl(*input, *input, context))
+            return { SkipExtraction::SelfAndSubtree };
     }
 
     if (renderer->usedStyle().visibility() == UsedVisibility::Hidden)
@@ -774,7 +982,10 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
         if (auto iterator = context.visibleText.find(*textNode); iterator != context.visibleText.end()) {
             auto& [textContent, selectedRange] = iterator->value;
             context.visibleTextLength += textContent.length();
-            return { TextItemData { { }, selectedRange, textContent, { } } };
+            TextItemData textData { { }, selectedRange, textContent, { } };
+            if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(*renderer); textRenderer && context.detectTextWithUncertainVisibility)
+                textData.visibility = hasUncertainVisibility(*textRenderer) ? TextVisibility::Uncertain : TextVisibility::Evident;
+            return { WTF::move(textData) };
         }
         return { SkipExtraction::Self };
     }
@@ -874,18 +1085,10 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
     }
 
     if (RefPtr svg = dynamicDowncast<SVGSVGElement>(element)) {
-        auto altText = normalizeText(element->attributeWithoutSynchronization(HTMLNames::aria_labelAttr));
-        if (altText.isEmpty()) {
-            for (Ref title : childrenOfType<SVGTitleElement>(*svg)) {
-                altText = normalizeText(title->textContent());
-                break;
-            }
-        }
-
         return { ImageItemData {
             .completedSource = { },
             .shortenedName = { },
-            .altText = WTF::move(altText),
+            .altText = svgAltText(*svg),
         } };
     }
 
@@ -917,7 +1120,7 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
     if (RefPtr control = dynamicDowncast<HTMLTextFormControlElement>(element)) {
         RefPtr input = dynamicDowncast<HTMLInputElement>(control);
         Editable editable {
-            labelText(*control),
+            labelText(context.labelsForControl(*control)),
             input ? input->placeholder() : nullString(),
             shouldTreatAsPasswordField(element.get()),
             protect(element->document())->activeElement() == control
@@ -981,12 +1184,14 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
     if (is<HTMLCanvasElement>(element))
         return { ItemData { ContainerType::Canvas } };
 
+#if ENABLE(VIDEO)
     if (RefPtr media = dynamicDowncast<HTMLMediaElement>(element)) {
         return { MediaItemData {
             .type = is<HTMLVideoElement>(*media) ? MediaType::Video : MediaType::Audio,
             .hasControls = media->controls(),
         } };
     }
+#endif
 
     if (CheckedPtr box = dynamicDowncast<RenderBox>(node.renderer()); box && box->canBeScrolledAndHasScrollableArea()) {
         if (CheckedPtr layer = box->layer()) {
@@ -1140,7 +1345,7 @@ static bool containsInteractiveDescendant(const Element& element)
     return false;
 }
 
-static bool LEGACY_NODELETE isProbablyNotInteractiveBasedOnTagName(const Element& element)
+NODELETE static bool isProbablyNotInteractiveBasedOnTagName(const Element& element)
 {
     return is<HTMLHeadingElement>(element)
         || element.hasTagName(HTMLNames::addressTag)
@@ -1234,6 +1439,81 @@ static bool looksVisuallyClickable(const RenderObject& renderer)
     return parentStyle->cursorType() != CursorType::Pointer || parentStyle->pointerEvents() == PointerEvents::None;
 }
 
+static void extractPseudoElementBackgroundImage(PseudoElement* pseudoElement, Item& parentItem, TraversalContext& context)
+{
+    if (!pseudoElement || context.onlyCollectTextAndLinksCount)
+        return;
+
+    CheckedPtr renderer = pseudoElement->renderer();
+    if (!renderer)
+        return;
+
+    CheckedRef style = renderer->style();
+    if (renderer->usedStyle().visibility() != UsedVisibility::Visible || style->opacity() < minOpacityToConsiderVisible)
+        return;
+
+    RefPtr<Style::Image> image;
+    for (auto& layer : style->backgroundLayers().usedValues()) {
+        if (RefPtr layerImage = layer.image().tryStyleImage(); layerImage && !layerImage->url().resolved.isEmpty()) {
+            image = WTF::move(layerImage);
+            break;
+        }
+    }
+
+    if (!image)
+        return;
+
+    auto url = image->url().resolved;
+    if (StringEntropyHelpers::humanReadableLastPathComponent(url).isEmpty())
+        return;
+
+    auto bounds = mainFrameViewBounds(*pseudoElement);
+    if (isNearlyEmpty(bounds))
+        return;
+
+    if (!context.originalRequest.includeClippedContent && isClippedOutByAncestors(*pseudoElement, bounds))
+        return;
+
+    if (!context.inAdditionalContainerToCollectCount && !context.shouldIncludeNodeWithRect(bounds)) {
+        if (!context.hasOverflowItemsStack.isEmpty())
+            context.hasOverflowItemsStack.last() = true;
+        return;
+    }
+
+    String mimeType;
+    if (RefPtr cachedImage = image->cachedImage()) {
+        if (RefPtr underlyingImage = cachedImage->image())
+            mimeType = underlyingImage->mimeType();
+    }
+
+    if (mimeType.isEmpty())
+        mimeType = "image/png"_s;
+
+    auto shortenedName = StringEntropyHelpers::lowEntropyLastPathComponent(url, "image"_s, mimeType);
+    Item item {
+        ImageItemData {
+            .completedSource = WTF::move(url),
+            .shortenedName = WTF::move(shortenedName),
+            .altText = { },
+        },
+        WTF::move(bounds),
+        { },
+        "IMG"_s,
+        { },
+        { context.frameIdentifier },
+        { },
+        { },
+        { },
+        { },
+        { },
+        { },
+        { },
+        context.enclosingBlockNumber(),
+    };
+    item.visualBlockContainerNumber = context.currentVisualBlockContainerNumber();
+    parentItem.children.append(WTF::move(item));
+}
+
 static inline void extractRecursive(Node& node, Item& parentItem, TraversalContext& context)
 {
     if (context.depth >= maxExtractionRecursionDepth)
@@ -1257,7 +1537,7 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
 
     bool pushedVisualBlockContainer = false;
     if (CheckedPtr renderer = node.renderer()) {
-        auto nodeBounds = rootViewBounds(node);
+        auto nodeBounds = mainFrameViewBounds(node);
         if (isBlock && isVisuallyDistinctContainer(protect(renderer->style()).get(), nodeBounds)) {
             context.visualBlockContainerStack.append(context.nextVisualBlockContainerNumber++);
             pushedVisualBlockContainer = true;
@@ -1468,10 +1748,10 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
             editable = WTF::move(result);
         },
         [&](ItemData&& result) {
-            auto bounds = rootViewBounds(node);
+            auto bounds = mainFrameViewBounds(node);
             if (bounds.isEmpty()) {
                 if (RefPtr input = dynamicDowncast<HTMLInputElement>(node)) {
-                    if (auto labelBounds = visibleAssociatedLabelBounds(*input))
+                    if (auto labelBounds = visibleAssociatedLabelBounds(*input, context))
                         bounds = *labelBounds;
                 }
             }
@@ -1513,12 +1793,15 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
             } };
         });
 
-    if (shouldSkipSubtree)
+    if (shouldSkipSubtree) {
+        for (Ref control : std::exchange(context.transparentControlsToExtract, { }))
+            extractRecursive(control.get(), parentItem, context);
         return;
+    }
 
     bool onlyCollectTextAndLinks = linkURL || editable;
     if (onlyCollectTextAndLinks) {
-        if (auto bounds = rootViewBounds(node); context.shouldIncludeNodeWithRect(bounds) && (context.originalRequest.includeClippedContent || !isClippedOutByAncestors(node, bounds))) {
+        if (auto bounds = mainFrameViewBounds(node); context.shouldIncludeNodeWithRect(bounds) && (context.originalRequest.includeClippedContent || !isClippedOutByAncestors(node, bounds))) {
             item = {
                 TextItemData { { }, { }, emptyString(), { } },
                 WTF::move(bounds),
@@ -1547,6 +1830,8 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
     if (item) {
         item->visualBlockContainerNumber = context.currentVisualBlockContainerNumber();
         item->isDisabled = isDisabledControlItem(node, item->data);
+        if (RefPtr button = dynamicDowncast<HTMLButtonElement>(node))
+            item->dataAttributeCandidates = dataAttributeHintCandidates(*button);
     }
 
     ASSERT_IMPLIES(isScrollable, item);
@@ -1555,8 +1840,16 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
         context.hasOverflowItemsStack.append(false);
 
     if (RefPtr container = dynamicDowncast<ContainerNode>(node)) {
+        auto& itemForChildren = item ? *item : parentItem;
+        RefPtr element = dynamicDowncast<Element>(*container);
+        if (element)
+            extractPseudoElementBackgroundImage(protect(element->beforePseudoElement()), itemForChildren, context);
+
         for (Ref child : composedTreeChildren<0>(*container))
-            extractRecursive(child.get(), item ? *item : parentItem, context);
+            extractRecursive(child.get(), itemForChildren, context);
+
+        if (element)
+            extractPseudoElementBackgroundImage(protect(element->afterPseudoElement()), itemForChildren, context);
 
         if (RefPtr iframe = dynamicDowncast<HTMLIFrameElement>(node); iframe && item && context.originalRequest.includeSameOriginSubframes) {
             if (RefPtr frame = dynamicDowncast<LocalFrame>(iframe->contentFrame())) {
@@ -1599,7 +1892,8 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
     }
 
     if (!parentItem.children.isEmpty()) {
-        if (auto& lastChild = parentItem.children.last(); canMerge(context, lastChild, *item))
+        Borrow children = parentItem.children;
+        if (auto& lastChild = children->last(); canMerge(context, lastChild, *item))
             return merge(lastChild, WTF::move(*item));
     }
 
@@ -1616,7 +1910,7 @@ static void pruneWhitespaceRecursive(Item& item)
         return !text.editable && text.content.template containsOnly<isASCIIWhitespace>();
     });
 
-    for (auto& child : item.children)
+    for (auto& child : borrow(item.children))
         pruneWhitespaceRecursive(child);
 }
 
@@ -1672,7 +1966,8 @@ static bool isRedundantFormWrapper(const Item& item)
     if (item.children.size() != 1)
         return false;
 
-    auto& child = item.children.first();
+    Borrow children = item.children;
+    auto& child = children->first();
     if (!std::holds_alternative<ContainerType>(child.data))
         return false;
 
@@ -1681,14 +1976,65 @@ static bool isRedundantFormWrapper(const Item& item)
 
 static void collapseRedundantFormWrappersRecursive(Item& item)
 {
-    for (auto& child : item.children) {
+    for (auto& child : borrow(item.children)) {
         collapseRedundantFormWrappersRecursive(child);
         if (!isRedundantFormWrapper(child))
             continue;
 
-        auto button = WTF::move(child.children.first());
+        auto button = WTF::move(borrow(child.children)->first());
         child = WTF::move(button);
     }
+}
+
+static bool isClickableWrapperAroundSingleButtonOrLink(const Item& item)
+{
+    if (!item.nodeIdentifier || item.children.size() != 1)
+        return false;
+
+    if (auto containerType = item.dataAs<ContainerType>(); !containerType || *containerType == ContainerType::Button)
+        return false;
+
+    Borrow children = item.children;
+    auto& child = children->first();
+    if (!child.nodeIdentifier)
+        return false;
+
+    return child.hasData<LinkItemData>() || child.dataAs<ContainerType>() == ContainerType::Button;
+}
+
+static void elideClickableWrapperIdentifiersRecursive(Item& item, std::optional<NodeIdentifier> contextMenuTargetNodeIdentifier)
+{
+    for (auto& child : item.children)
+        elideClickableWrapperIdentifiersRecursive(child, contextMenuTargetNodeIdentifier);
+
+    if (item.nodeIdentifier != contextMenuTargetNodeIdentifier && isClickableWrapperAroundSingleButtonOrLink(item))
+        item.nodeIdentifier = std::nullopt;
+}
+
+static bool isIdentifiedLinkOrButton(const Item& item)
+{
+    if (!item.nodeIdentifier)
+        return false;
+
+    if (item.hasData<LinkItemData>() || item.dataAs<ContainerType>() == ContainerType::Button)
+        return true;
+
+    return equalLettersIgnoringASCIICase(item.nodeName, "a"_s);
+}
+
+static void elideImageIdentifiersInsideLinksOrButtonsRecursive(Item& item, bool closestIdentifiedAncestorIsLinkOrButton, std::optional<NodeIdentifier> contextMenuTargetNodeIdentifier)
+{
+    if (closestIdentifiedAncestorIsLinkOrButton
+        && item.hasData<ImageItemData>()
+        && item.nodeIdentifier != contextMenuTargetNodeIdentifier
+        && !item.eventListeners.contains(EventListenerCategory::Click))
+        item.nodeIdentifier = std::nullopt;
+
+    if (item.nodeIdentifier)
+        closestIdentifiedAncestorIsLinkOrButton = isIdentifiedLinkOrButton(item);
+
+    for (auto& child : borrow(item.children))
+        elideImageIdentifiersInsideLinksOrButtonsRecursive(child, closestIdentifiedAncestorIsLinkOrButton, contextMenuTargetNodeIdentifier);
 }
 
 static Node* nodeFromJSHandle(JSHandleIdentifier identifier)
@@ -1831,7 +2177,7 @@ Result extractItem(Request&& request, LocalFrame& frame)
         .hasOverflowItems = false,
     } };
 
-    root.rectInRootView = view->contentsToRootView(IntRect { IntPoint::zero(), view->contentsSize() });
+    root.rectInRootView = view->contentsToMainFrameView(IntRect { IntPoint::zero(), view->contentsSize() });
     if (root.rectInRootView.isEmpty())
         return { root, 0 };
 
@@ -1899,12 +2245,14 @@ Result extractItem(Request&& request, LocalFrame& frame)
             .enclosingBlockNumberMap = { },
             .additionalContainersToCollect = WTF::move(additionalContainersToCollect),
             .visualProxiesToSkip = { },
+            .transparentControlsToExtract = { },
             .inAdditionalContainerToCollectCount = 0,
             .depth = 0,
             .hasOverflowItemsStack = { false },
             .onlyCollectTextAndLinksCount = 0,
             .mergeParagraphs = request.mergeParagraphs,
             .skipNearlyTransparentContent = request.skipNearlyTransparentContent,
+            .detectTextWithUncertainVisibility = request.detectTextWithUncertainVisibility,
             .nodeIdentifierInclusion = request.nodeIdentifierInclusion,
             .includeAccessibilityAttributes = request.includeAccessibilityAttributes,
         };
@@ -1920,6 +2268,10 @@ Result extractItem(Request&& request, LocalFrame& frame)
     pruneWhitespaceRecursive(root);
     pruneEmptyContainersRecursive(root);
     collapseRedundantFormWrappersRecursive(root);
+    if (request.nodeIdentifierInclusion == NodeIdentifierInclusion::Interactive) {
+        elideClickableWrapperIdentifiersRecursive(root, request.contextMenuTargetNodeIdentifier);
+        elideImageIdentifiersInsideLinksOrButtonsRecursive(root, false, request.contextMenuTargetNodeIdentifier);
+    }
 
     return { WTF::move(root), visibleTextLength };
 }
@@ -1930,7 +2282,7 @@ struct TokenAndBlockOffset {
     int offset { 0 };
 };
 
-static IntSize LEGACY_NODELETE reducePrecision(FloatSize size)
+NODELETE static IntSize reducePrecision(FloatSize size)
 {
     static constexpr auto resolution = 10;
     return {
@@ -2040,7 +2392,7 @@ RenderedText extractRenderedText(Element& element)
 
     RefPtr frameView = renderer->view().frameView();
     auto direction = renderer->writingMode().blockDirection();
-    auto elementRectInDocument = frameView->absoluteToDocumentRect(renderer->absoluteBoundingBoxRect());
+    auto elementSizeInDocument = frameView->absoluteToDocumentRect(renderer->absoluteBoundingBoxRect()).size();
 
     Vector<TokenAndBlockOffset> allTokensAndOffsets;
     extractRenderedTokens(allTokensAndOffsets, element, direction);
@@ -2072,24 +2424,55 @@ RenderedText extractRenderedText(Element& element)
         builder.append(string);
     };
 
-    for (auto& [tokens, offset] : allTokensAndOffsets) {
-        for (auto& token : tokens) {
+    for (auto& [tokens, offset] : borrow(allTokensAndOffsets)) {
+        for (auto& token : borrow(tokens)) {
             switchOn(token, [&](const String& text) {
                 appendText(textWithReplacedContent, text);
                 appendText(textWithoutReplacedContent, text);
             }, [&](const IntSize& size) {
-                constexpr auto ratioToConsiderLengthAsLarge = 0.9;
-                if (size.width() > ratioToConsiderLengthAsLarge * elementRectInDocument.width() && size.height() > ratioToConsiderLengthAsLarge * elementRectInDocument.height())
+                if (isLargeReplacedContent(size, elementSizeInDocument))
                     hasLargeReplacedDescendant = true;
                 appendText(textWithReplacedContent, makeString('{', size.width(), ',', size.height(), '}'));
             });
         }
     }
 
-    return { textWithReplacedContent.toString(), textWithoutReplacedContent.toString(), hasLargeReplacedDescendant };
+    return { textWithReplacedContent.toString(), textWithoutReplacedContent.toString(), hasLargeReplacedDescendant, elementSizeInDocument };
 }
 
-static Vector<std::pair<String, FloatRect>> extractAllTextAndRectsRecursive(Document& document)
+Vector<IntSize> extractLargestReplacedContentSizes(ContainerNode& container)
+{
+    Vector<TokenAndBlockOffset> tokensAndOffsets;
+    extractRenderedTokens(tokensAndOffsets, container, FlowDirection::TopToBottom);
+
+    Vector<IntSize> sizes;
+    for (auto& [tokens, offset] : borrow(tokensAndOffsets)) {
+        for (auto& token : borrow(tokens)) {
+            if (auto* size = std::get_if<IntSize>(&token))
+                sizes.append(*size);
+        }
+    }
+
+    // After sorting by descending width, a size is only needed if it's taller than every size before it.
+    std::ranges::sort(sizes, [](auto& a, auto& b) {
+        return a.width() > b.width() || (a.width() == b.width() && a.height() > b.height());
+    });
+
+    Vector<IntSize> largestSizes;
+    for (auto& size : borrow(sizes)) {
+        if (largestSizes.isEmpty() || size.height() > largestSizes.last().height())
+            largestSizes.append(size);
+    }
+    return largestSizes;
+}
+
+bool isLargeReplacedContent(IntSize size, FloatSize elementSizeInDocument)
+{
+    constexpr auto ratioToConsiderLengthAsLarge = 0.9;
+    return size.width() > ratioToConsiderLengthAsLarge * elementSizeInDocument.width() && size.height() > ratioToConsiderLengthAsLarge * elementSizeInDocument.height();
+}
+
+static Vector<std::pair<String, MainFrameViewFloatRect>> extractAllTextAndRectsRecursive(Document& document)
 {
     RefPtr bodyElement = document.body();
     if (!bodyElement)
@@ -2100,7 +2483,7 @@ static Vector<std::pair<String, FloatRect>> extractAllTextAndRectsRecursive(Docu
         return { };
 
     OrderedHashSet<Ref<HTMLFrameOwnerElement>> frameOwners;
-    Vector<std::pair<String, FloatRect>> result;
+    Vector<std::pair<String, MainFrameViewFloatRect>> result;
     auto fullRange = makeRangeSelectingNodeContents(*bodyElement);
     for (TextIterator iterator { fullRange, behaviorsForTextExtraction }; !iterator.atEnd(); iterator.advance()) {
         RefPtr node = iterator.node();
@@ -2131,7 +2514,7 @@ static Vector<std::pair<String, FloatRect>> extractAllTextAndRectsRecursive(Docu
         if (absoluteBounds.isEmpty())
             absoluteBounds = renderer->absoluteBoundingBoxRect();
 
-        result.append({ trimmedText.toString(), view->contentsToRootView(absoluteBounds) });
+        result.append({ trimmedText.toString(), view->contentsToMainFrameView(inContentsSpace(absoluteBounds)) });
     }
 
     for (auto& frameOwner : frameOwners) {
@@ -2145,17 +2528,18 @@ static Vector<std::pair<String, FloatRect>> extractAllTextAndRectsRecursive(Docu
     return result;
 }
 
-Vector<std::pair<String, FloatRect>> extractAllTextAndRects(Page& page)
+Vector<std::pair<String, MainFrameViewFloatRect>> extractAllTextAndRects(Page& page)
 {
-    RefPtr mainFrame = dynamicDowncast<LocalFrame>(page.mainFrame());
-    if (!mainFrame)
-        return { };
+    Vector<std::pair<String, MainFrameViewFloatRect>> result;
+    for (RefPtr frame = &page.mainFrame(); frame; frame = frame->tree().traverseNext()) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
+        if (!localFrame || !localFrame->isRootFrame())
+            continue;
 
-    RefPtr document = mainFrame->document();
-    if (!document)
-        return { };
-
-    return extractAllTextAndRectsRecursive(*document);
+        if (RefPtr document = localFrame->document())
+            result.appendVector(extractAllTextAndRectsRecursive(*document));
+    }
+    return result;
 }
 
 static std::optional<SimpleRange> searchForClickTarget(Node& container, const String& searchText)
@@ -2192,7 +2576,7 @@ static std::optional<SimpleRange> searchForClickTarget(Node& container, const St
     bool bestRangeIsClickable = false;
     std::optional<SimpleRange> bestRange;
 
-    for (auto& range : candidateRanges) {
+    for (auto& range : borrow(candidateRanges)) {
         RefPtr ancestor = commonInclusiveAncestor<ComposedTree>(range);
         if (!ancestor)
             continue;
@@ -2357,15 +2741,15 @@ static constexpr auto interactedWithSelectElementDescription = "Successfully upd
 static void dispatchSimulatedClick(LocalFrame& frame, IntPoint location, CompletionHandler<void(bool, String&&)>&& completion)
 {
     frame.eventHandler().handleMouseMoveEvent({
-        location, location, MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
+        location, location, MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
     }, nullptr, false, HitTestRequest::Type::IgnoreClipping);
 
     frame.eventHandler().handleMousePressEvent({
-        location, location, MouseButton::Left, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
+        location, location, MouseButton::Left, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
     }, HitTestRequest::Type::IgnoreClipping);
 
     frame.eventHandler().handleMouseReleaseEvent({
-        location, location, MouseButton::Left, PlatformEvent::Type::MouseReleased, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
+        location, location, MouseButton::Left, PlatformEvent::Type::MouseReleased, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
     }, HitTestRequest::Type::IgnoreClipping);
 
     completion(true, { });
@@ -2374,13 +2758,13 @@ static void dispatchSimulatedClick(LocalFrame& frame, IntPoint location, Complet
 static void dispatchSimulatedHover(LocalFrame& frame, IntPoint location, CompletionHandler<void(bool, String&&)>&& completion)
 {
     frame.eventHandler().handleMouseMoveEvent({
-        location, location, MouseButton::None, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
+        location, location, std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
     });
 
     completion(true, { });
 }
 
-static Node* findNodeAtRootViewLocation(const LocalFrameView& view, Document& document, FloatPoint locationInRootView)
+static RefPtr<Node> findNodeAtRootViewLocation(const LocalFrameView& view, Document& document, FloatPoint locationInRootView)
 {
     static constexpr OptionSet defaultHitTestOptions {
         HitTestRequest::Type::ReadOnly,
@@ -2570,7 +2954,60 @@ struct SelectOptionResult {
     String failureReason;
 };
 
-static SelectOptionResult selectOptionByValue(NodeIdentifier identifier, const String& optionText)
+static RefPtr<HTMLOptionElement> findOptionMatchingText(const HTMLSelectElement& select, const String& optionText)
+{
+    Vector<Ref<HTMLOptionElement>> options;
+    for (WeakPtr weakItem : select.listItems()) {
+        if (RefPtr option = dynamicDowncast<HTMLOptionElement>(weakItem))
+            options.append(option.releaseNonNull());
+    }
+
+    auto firstOptionWhere = [&](const auto& predicate) -> RefPtr<HTMLOptionElement> {
+        for (auto& option : borrow(options)) {
+            if (predicate(option))
+                return option.ptr();
+        }
+        return nullptr;
+    };
+
+    auto collapseWhitespace = [](const String& text) {
+        return text.simplifyWhiteSpace(isASCIIWhitespace);
+    };
+
+    auto collapsedText = collapseWhitespace(optionText);
+    auto labelOrTextMatchesExactly = [&](HTMLOptionElement& option) {
+        return collapseWhitespace(option.label()) == collapsedText
+            || collapseWhitespace(option.text()) == collapsedText;
+    };
+
+    auto foldedCollapsedText = collapsedText.foldCase();
+    auto labelOrTextMatchesIgnoringCase = [&](HTMLOptionElement& option) {
+        return collapseWhitespace(option.label()).foldCase() == foldedCollapsedText
+            || collapseWhitespace(option.text()).foldCase() == foldedCollapsedText;
+    };
+
+    auto valueMatchesExactly = [&](HTMLOptionElement& option) {
+        return option.value() == optionText;
+    };
+
+    auto foldedText = optionText.foldCase();
+    auto valueMatchesIgnoringCase = [&](HTMLOptionElement& option) {
+        return option.value().foldCase() == foldedText;
+    };
+
+    if (RefPtr option = firstOptionWhere(labelOrTextMatchesExactly))
+        return option;
+
+    if (RefPtr option = firstOptionWhere(labelOrTextMatchesIgnoringCase))
+        return option;
+
+    if (RefPtr option = firstOptionWhere(valueMatchesExactly))
+        return option;
+
+    return firstOptionWhere(valueMatchesIgnoringCase);
+}
+
+static SelectOptionResult selectOptionMatchingText(NodeIdentifier identifier, const String& optionText)
 {
     RefPtr foundNode = Node::fromIdentifier(identifier);
     if (!foundNode)
@@ -2583,15 +3020,24 @@ static SelectOptionResult selectOptionByValue(NodeIdentifier identifier, const S
         if (optionText.isEmpty())
             return { };
 
+        RefPtr option = findOptionMatchingText(*select, optionText);
+        if (!option)
+            return { true, makeString("No option matching "_s, wrapWithDoubleQuotes(normalizeText(optionText)), " in select (selection is unchanged)"_s) };
+
+        if (option->isDisabledFormControl())
+            return { true, "Option is disabled"_s };
+
         addBoxShadowIfNeeded(*select, "#34c759"_s);
-        select->setValue(optionText);
-        return { select->selectedIndex() != -1, { } };
+
+        UserGestureIndicator indicator { IsProcessingUserGesture::Yes, protect(select->document()).ptr() };
+        select->optionSelectedByUser(option->index(), true);
+        return { true, { } };
     }
 
     return { };
 }
 
-static Element* LEGACY_NODELETE bodyOrDocumentElement(const LocalFrame& frame)
+NODELETE static Element* bodyOrDocumentElement(const LocalFrame& frame)
 {
     if (auto* document = frame.document()) {
         if (auto* body = document->body())
@@ -2603,7 +3049,7 @@ static Element* LEGACY_NODELETE bodyOrDocumentElement(const LocalFrame& frame)
     return nullptr;
 }
 
-static RefPtr<Node> LEGACY_NODELETE resolveNodeWithBodyOrDocumentElementAsFallback(const LocalFrame& frame, std::optional<NodeIdentifier> identifier)
+NODELETE static RefPtr<Node> resolveNodeWithBodyOrDocumentElementAsFallback(const LocalFrame& frame, std::optional<NodeIdentifier> identifier)
 {
     if (identifier)
         return Node::fromIdentifier(WTF::move(*identifier));
@@ -2667,11 +3113,6 @@ static void highlightText(LocalFrame& frame, std::optional<NodeIdentifier>&& ide
         view->revealRangeWithTemporarySelection(*range);
 
     return completion(true, { });
-}
-
-static String wrapWithDoubleQuotes(StringView text)
-{
-    return makeString(u"“", text, u"”");
 }
 
 static String shortenedHREFAttributeForDescription(const String& hrefAttribute)
@@ -2762,7 +3203,7 @@ static String adjacentRenderedTextLabel(const Element& element, AdjacentTextSear
     if (collected.isEmpty())
         return { };
 
-    auto joined = makeStringByJoining(collected, " "_s);
+    auto joined = makeStringByJoining(borrow(collected)->span(), " "_s);
     if (!containsLetterOrDigit(joined))
         return { };
 
@@ -2826,17 +3267,59 @@ static bool containsMultipleWords(StringView text)
     return false;
 }
 
+static String normalizedAltText(const Element& element)
+{
+    if (RefPtr image = dynamicDowncast<HTMLImageElement>(element))
+        return normalizeText(image->attributeWithoutSynchronization(HTMLNames::altAttr));
+
+    if (RefPtr input = dynamicDowncast<HTMLInputElement>(element)) {
+        if (input->isImageButton())
+            return normalizeText(input->attributeWithoutSynchronization(HTMLNames::altAttr));
+    }
+
+    return { };
+}
+
+static String labelTextForDescription(Element& element, IncludeAssociatedLabels includeAssociatedLabels = IncludeAssociatedLabels::No)
+{
+    if (auto text = normalizedLabelText(element, includeAssociatedLabels); !text.isEmpty())
+        return text;
+
+    return normalizedAltText(element);
+}
+
 static bool hasNoRenderedTextOrLabeledChild(Element& element)
 {
     if (containsLetterOrDigit(normalizeText(plainText(makeRangeSelectingNodeContents(element), behaviorsForTextExtraction))))
         return false;
 
     for (Ref child : descendantsOfType<Element>(element)) {
-        if (!normalizedLabelText(child).isEmpty())
+        if (!labelTextForDescription(child).isEmpty())
             return false;
     }
 
     return true;
+}
+
+static bool hasSingleUnlabeledIconChild(Element& element)
+{
+    RefPtr<Element> icon;
+    for (Ref child : childrenOfType<Element>(element)) {
+        if (icon)
+            return false;
+        icon = child.ptr();
+    }
+
+    if (!icon || !icon->attributeWithoutSynchronization(HTMLNames::titleAttr).isEmpty())
+        return false;
+
+    if (RefPtr image = dynamicDowncast<HTMLImageElement>(icon))
+        return normalizeText(image->altText()).isEmpty();
+
+    if (RefPtr svg = dynamicDowncast<SVGSVGElement>(icon))
+        return svgAltText(*svg).isEmpty();
+
+    return false;
 }
 
 static String textDescription(Element& element, Vector<String>& stringsToValidate, bool isTargetElement = true)
@@ -2873,7 +3356,7 @@ static String textDescription(Element& element, Vector<String>& stringsToValidat
         hasAccessibleName = true;
     }
 
-    if (auto text = normalizedLabelText(element, IncludeAssociatedLabels::Yes); !text.isEmpty()) {
+    if (auto text = labelTextForDescription(element, IncludeAssociatedLabels::Yes); !text.isEmpty()) {
         description.append(makeString(" labeled "_s, wrapWithDoubleQuotes(WTF::move(text))));
         stringsToValidate.append(WTF::move(text));
         needsParentContext = false;
@@ -2932,7 +3415,16 @@ static String textDescription(Element& element, Vector<String>& stringsToValidat
 
         if (!humanReadableClassNames.isEmpty()) {
             auto classOrClasses = humanReadableClassNames.size() > 1 ? " with classes "_s : " with class "_s;
-            description.append(makeString(classOrClasses, wrapWithDoubleQuotes(makeStringByJoining(humanReadableClassNames, " "_s))));
+            description.append(makeString(classOrClasses, wrapWithDoubleQuotes(makeStringByJoining(borrow(humanReadableClassNames)->span(), " "_s))));
+            needsParentContext = false;
+        }
+    }
+
+    if (needsParentContext && !hasAccessibleName && is<HTMLButtonElement>(element) && hasSingleUnlabeledIconChild(element) && hasNoRenderedTextOrLabeledChild(element)) {
+        if (auto candidates = dataAttributeHintCandidates(element); !candidates.isEmpty()) {
+            Borrow borrowedCandidates = candidates;
+            auto& [name, value] = borrowedCandidates->first();
+            description.append(makeString(" with "_s, name, ' ', wrapWithDoubleQuotes(value)));
             needsParentContext = false;
         }
     }
@@ -3010,7 +3502,7 @@ static String textDescription(Node* node, Vector<String>& stringsToValidate)
         String labeledChildSuffix;
         if (RefPtr container = dynamicDowncast<ContainerNode>(node)) {
             for (Ref child : descendantsOfType<Element>(*container)) {
-                auto label = normalizedLabelText(child);
+                auto label = labelTextForDescription(child);
                 if (label.isEmpty())
                     continue;
 
@@ -3373,6 +3865,9 @@ static void focusAndInsertText(NodeIdentifier identifier, String&& text, bool re
     if (!foundNode)
         return completion(false, invalidNodeIdentifierDescription(identifier));
 
+    if (is<HTMLSelectElement>(*foundNode))
+        return completion(false, "Target is a select element, which cannot be typed into (use SelectMenuItem with the option's text instead)"_s);
+
     if (!canBeEdited(*foundNode))
         return completion(false, "Target is readonly"_s);
 
@@ -3431,7 +3926,7 @@ static void dispatchInteraction(Interaction&& interaction, LocalFrame& frame, Ve
     }
     case Action::SelectMenuItem: {
         if (auto identifier = interaction.nodeIdentifier) {
-            if (auto [handled, failureReason] = selectOptionByValue(*identifier, interaction.text); handled) {
+            if (auto [handled, failureReason] = selectOptionMatchingText(*identifier, interaction.text); handled) {
                 if (failureReason.isEmpty())
                     return completion(true, interactedWithSelectElementDescription);
 
@@ -3445,7 +3940,7 @@ static void dispatchInteraction(Interaction&& interaction, LocalFrame& frame, Ve
     }
     case Action::SelectText: {
         if (auto identifier = interaction.nodeIdentifier) {
-            if (auto [handled, failureReason] = selectOptionByValue(WTF::move(*identifier), interaction.text); handled) {
+            if (auto [handled, failureReason] = selectOptionMatchingText(WTF::move(*identifier), interaction.text); handled) {
                 if (failureReason.isEmpty())
                     return completion(true, interactedWithSelectElementDescription);
 
@@ -3514,7 +4009,7 @@ void handleInteraction(Interaction&& interaction, LocalFrame& frame, CompletionH
     dispatchInteraction(WTF::move(interaction), frame, *stringsToValidate, [completion = WTF::move(completion), targetNode = WTF::move(targetNode), stringsToValidate](bool success, String&& message) mutable {
         FloatRect bounds;
         if (targetNode)
-            bounds = rootViewBounds(*targetNode);
+            bounds = mainFrameViewBounds(*targetNode);
         completion(success, WTF::move(message), WTF::move(*stringsToValidate), bounds);
     });
 }
@@ -3713,7 +4208,7 @@ RefPtr<Element> containerElementForSearchTexts(const LocalFrame& frame, Vector<S
     auto targetSearchRange = makeSimpleRange(makeBoundaryPointBeforeNodeContents(*target), makeBoundaryPointAfterNodeContents(*body));
     auto bodySearchRange = makeRangeSelectingNodeContents(*body);
     bool canFallBackToFullSearch = target != body;
-    for (auto& text : searchTexts) {
+    for (auto& text : borrow(searchTexts)) {
         auto matchRange = searchForText(targetSearchRange, text);
         if (!matchRange && canFallBackToFullSearch)
             matchRange = searchForText(bodySearchRange, text);
@@ -3777,5 +4272,4 @@ Vector<FilterRule> extractRules(Vector<FilterRuleData>&& data)
     });
 }
 
-} // namespace TextExtraction
-} // namespace WebCore
+} // namespace WebCore::TextExtraction

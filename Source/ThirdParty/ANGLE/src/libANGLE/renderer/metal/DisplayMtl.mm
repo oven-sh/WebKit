@@ -184,6 +184,14 @@ bool DisplayMtl::testDeviceLost()
 #endif
 }
 
+egl::Error DisplayMtl::loseDevice()
+{
+    // Metal cannot lose a device on request. Leave the queue as a command buffer that fails on a
+    // lost device leaves it, so that the backend sees the loss as it sees a real one.
+    mCmdQueue.loseDevice();
+    return egl::NoError();
+}
+
 egl::Error DisplayMtl::restoreLostDevice(const egl::ThreadSafeDisplay *display)
 {
 #if ANGLE_METAL_LOSE_CONTEXT_ON_ERROR == ANGLE_ENABLED
@@ -463,10 +471,9 @@ EGLSyncImpl *ThreadSafeDisplayMtl::createSync()
     return new EGLSyncMtl();
 }
 
-egl::Error DisplayMtl::makeCurrent(egl::Display *display,
-                                   egl::Surface *drawSurface,
-                                   egl::Surface *readSurface,
-                                   gl::Context *context)
+egl::Error ThreadSafeDisplayMtl::makeCurrent(egl::Surface *drawSurface,
+                                             egl::Surface *readSurface,
+                                             gl::Context *context)
 {
     if (!context)
     {
@@ -486,6 +493,9 @@ void DisplayMtl::generateExtensions(egl::DisplayExtensions *outExtensions) const
     outExtensions->displaySemaphoreShareGroup = true;
     outExtensions->mtlTextureClientBuffer     = true;
     outExtensions->waitUntilWorkScheduled     = true;
+#if ANGLE_METAL_LOSE_CONTEXT_ON_ERROR == ANGLE_ENABLED
+    outExtensions->loseDeviceANGLE = true;
+#endif
 
     if (mFeatures.hasEvents.enabled)
     {
@@ -525,6 +535,10 @@ void DisplayMtl::initializeFrontendFeatures(angle::FrontendFeatures *features) c
     ANGLE_FEATURE_CONDITION(features, linkJobIsThreadSafe, true);
 
     ANGLE_FEATURE_CONDITION(features, setNeedInitOnInvalidation, true);
+
+    // Metal compiler optimizations may remove infinite loops causing crashes later in shader
+    // execution. http://crbug.com/41486305
+    ANGLE_FEATURE_CONDITION(features, ensureLoopForwardProgress, true);
 }
 
 void DisplayMtl::populateFeatureList(angle::FeatureList *features)
@@ -1339,10 +1353,6 @@ void DisplayMtl::initializeFeatures()
     // the textureGrad shadow sampler emulation. The latter is used only on AMD.
     ASSERT(!mFeatures.preTransformTextureCubeGradDerivatives.enabled ||
            mFeatures.allowSamplerCompareGradient.enabled);
-
-    // Metal compiler optimizations may remove infinite loops causing crashes later in shader
-    // execution. http://crbug.com/41486305
-    ANGLE_FEATURE_CONDITION((&mFeatures), ensureLoopForwardProgress, true);
 }
 
 angle::Result DisplayMtl::initializeShaderLibrary()

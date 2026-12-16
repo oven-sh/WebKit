@@ -120,20 +120,20 @@ Vector<String> IntlNumberFormat::localeData(const String& locale, RelevantExtens
     return numberingSystemsForLocale(locale);
 }
 
-static inline unsigned LEGACY_NODELETE computeCurrencySortKey(const String& currency)
+NODELETE static inline unsigned computeCurrencySortKey(const String& currency)
 {
     ASSERT(currency.length() == 3);
     ASSERT(currency.containsOnly<isASCIIUpper>());
     return (currency[0] << 16) + (currency[1] << 8) + currency[2];
 }
 
-static inline unsigned LEGACY_NODELETE computeCurrencySortKey(const std::array<const char, 3>& currency)
+NODELETE static inline unsigned computeCurrencySortKey(const std::array<const char, 3>& currency)
 {
     ASSERT(containsOnly<isASCIIUpper>(std::span { currency }));
     return (currency[0] << 16) + (currency[1] << 8) + currency[2];
 }
 
-static unsigned LEGACY_NODELETE extractCurrencySortKey(std::pair<std::array<const char, 3>, unsigned>* currencyMinorUnit)
+NODELETE static unsigned extractCurrencySortKey(std::pair<std::array<const char, 3>, unsigned>* currencyMinorUnit)
 {
     return computeCurrencySortKey(currencyMinorUnit->first);
 }
@@ -416,7 +416,7 @@ void IntlNumberFormat::initializeNumberFormat(JSGlobalObject* globalObject, JSVa
     m_signDisplay = intlOption<SignDisplay>(globalObject, options, Identifier::fromString(vm, "signDisplay"_s), { { "auto"_s, SignDisplay::Auto }, { "never"_s, SignDisplay::Never }, { "always"_s, SignDisplay::Always }, { "exceptZero"_s, SignDisplay::ExceptZero }, { "negative"_s, SignDisplay::Negative } }, "signDisplay must be either \"auto\", \"never\", \"always\", \"exceptZero\", or \"negative\""_s, SignDisplay::Auto);
     RETURN_IF_EXCEPTION(scope, void());
 
-    auto dataLocaleWithExtensions = m_numberingSystem.isNull() ? m_dataLocale.ascii() : makeString(m_dataLocale, "-u-nu-"_s, m_numberingSystem).ascii();
+    auto dataLocaleWithExtensions = m_numberingSystem.isNull() ? makeLossyASCIICString(m_dataLocale) : makeLossyASCIICString(makeString(m_dataLocale, "-u-nu-"_s, m_numberingSystem));
     dataLogLnIf(IntlNumberFormatInternal::verbose, "dataLocaleWithExtensions:(", dataLocaleWithExtensions , ")");
 
     // Options are obtained. Configure formatter here.
@@ -1463,7 +1463,7 @@ IntlMathematicalValue IntlMathematicalValue::parseString(JSGlobalObject* globalO
             return IntlMathematicalValue {
                 IntlMathematicalValue::NumberType::Integer,
                 false,
-                string.ascii(),
+                makeLossyASCIICString(string),
             };
         }
     }
@@ -1481,7 +1481,7 @@ IntlMathematicalValue IntlMathematicalValue::parseString(JSGlobalObject* globalO
     if (!std::isfinite(result))
         return IntlMathematicalValue { result };
 
-    return IntlMathematicalValue { IntlMathematicalValue::NumberType::Integer, trimmed[0] == '-', trimmed.ascii() };
+    return IntlMathematicalValue { IntlMathematicalValue::NumberType::Integer, trimmed[0] == '-', makeLossyASCIICString(trimmed) };
 }
 
 } // namespace JSC

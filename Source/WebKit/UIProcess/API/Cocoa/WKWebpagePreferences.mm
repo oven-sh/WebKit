@@ -36,7 +36,6 @@
 #import "_WKCustomHeaderFieldsInternal.h"
 #import <WebCore/DocumentLoader.h>
 #import <WebCore/ElementTargetingTypes.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -81,7 +80,7 @@ WebKit::WebContentMode webContentMode(WKContentMode contentMode)
 
 #endif // PLATFORM(IOS_FAMILY)
 
-WKWebpagePreferencesUpgradeToHTTPSPolicy LEGACY_NODELETE upgradeToHTTPSPolicy(WebCore::HTTPSByDefaultMode httpsByDefault)
+NODELETE WKWebpagePreferencesUpgradeToHTTPSPolicy upgradeToHTTPSPolicy(WebCore::HTTPSByDefaultMode httpsByDefault)
 {
     switch (httpsByDefault) {
     case WebCore::HTTPSByDefaultMode::Disabled:
@@ -97,7 +96,7 @@ WKWebpagePreferencesUpgradeToHTTPSPolicy LEGACY_NODELETE upgradeToHTTPSPolicy(We
     return WKWebpagePreferencesUpgradeToHTTPSPolicyKeepAsRequested;
 }
 
-WebCore::HTTPSByDefaultMode LEGACY_NODELETE httpsByDefaultMode(WKWebpagePreferencesUpgradeToHTTPSPolicy upgradeToHTTPSPolicy)
+NODELETE WebCore::HTTPSByDefaultMode httpsByDefaultMode(WKWebpagePreferencesUpgradeToHTTPSPolicy upgradeToHTTPSPolicy)
 {
     switch (upgradeToHTTPSPolicy) {
     case WKWebpagePreferencesUpgradeToHTTPSPolicyKeepAsRequested:
@@ -114,7 +113,7 @@ WebCore::HTTPSByDefaultMode LEGACY_NODELETE httpsByDefaultMode(WKWebpagePreferen
     return WebCore::HTTPSByDefaultMode::Disabled;
 }
 
-static _WKWebsiteMouseEventPolicy LEGACY_NODELETE mouseEventPolicy(WebCore::MouseEventPolicy policy)
+NODELETE static _WKWebsiteMouseEventPolicy mouseEventPolicy(WebCore::MouseEventPolicy policy)
 {
     switch (policy) {
     case WebCore::MouseEventPolicy::Default:
@@ -128,7 +127,7 @@ static _WKWebsiteMouseEventPolicy LEGACY_NODELETE mouseEventPolicy(WebCore::Mous
     return _WKWebsiteMouseEventPolicyDefault;
 }
 
-static WebCore::MouseEventPolicy LEGACY_NODELETE coreMouseEventPolicy(_WKWebsiteMouseEventPolicy policy)
+NODELETE static WebCore::MouseEventPolicy coreMouseEventPolicy(_WKWebsiteMouseEventPolicy policy)
 {
     switch (policy) {
     case _WKWebsiteMouseEventPolicyDefault:
@@ -142,7 +141,7 @@ static WebCore::MouseEventPolicy LEGACY_NODELETE coreMouseEventPolicy(_WKWebsite
     return WebCore::MouseEventPolicy::Default;
 }
 
-static _WKWebsiteModalContainerObservationPolicy LEGACY_NODELETE modalContainerObservationPolicy(WebCore::ModalContainerObservationPolicy policy)
+NODELETE static _WKWebsiteModalContainerObservationPolicy modalContainerObservationPolicy(WebCore::ModalContainerObservationPolicy policy)
 {
     switch (policy) {
     case WebCore::ModalContainerObservationPolicy::Disabled:
@@ -154,7 +153,7 @@ static _WKWebsiteModalContainerObservationPolicy LEGACY_NODELETE modalContainerO
     return _WKWebsiteModalContainerObservationPolicyDisabled;
 }
 
-static WebCore::ModalContainerObservationPolicy LEGACY_NODELETE coreModalContainerObservationPolicy(_WKWebsiteModalContainerObservationPolicy policy)
+NODELETE static WebCore::ModalContainerObservationPolicy coreModalContainerObservationPolicy(_WKWebsiteModalContainerObservationPolicy policy)
 {
     switch (policy) {
     case _WKWebsiteModalContainerObservationPolicyDisabled:
@@ -177,11 +176,10 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
     return adoptNS([[self alloc] init]).autorelease();
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKWebpagePreferences);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKWebpagePreferences.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _websitePolicies->API::WebsitePolicies::~WebsitePolicies();
 
     [super dealloc];
@@ -214,8 +212,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 {
     HashSet<String> exceptions;
     exceptions.reserveInitialCapacity(identifiers.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *identifier in identifiers)
+    for (NSString *identifier in identifiers)
         exceptions.add(identifier);
 
     auto defaultEnablement = enabled ? WebCore::ContentExtensionDefaultEnablement::Enabled : WebCore::ContentExtensionDefaultEnablement::Disabled;
@@ -226,10 +223,8 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 {
     __block HashMap<String, Vector<String>> map;
     [patterns enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSSet<NSString *> *value, BOOL *) {
-        Vector<String> vector;
-        vector.reserveInitialCapacity(value.count);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSString *pattern in value)
+        Vector<String> vector(ReserveCapacityTag { }, value.count);
+        for (NSString *pattern in value)
             vector.append(pattern);
         map.add(key, WTF::move(vector));
     }];
@@ -320,7 +315,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 }
 
 #if ENABLE(DEVICE_ORIENTATION)
-static WebCore::DeviceOrientationOrMotionPermissionState LEGACY_NODELETE toDeviceOrientationOrMotionPermissionState(_WKWebsiteDeviceOrientationAndMotionAccessPolicy policy)
+NODELETE static WebCore::DeviceOrientationOrMotionPermissionState toDeviceOrientationOrMotionPermissionState(_WKWebsiteDeviceOrientationAndMotionAccessPolicy policy)
 {
     switch (policy) {
     case _WKWebsiteDeviceOrientationAndMotionAccessPolicyAsk:
@@ -342,7 +337,7 @@ static WebCore::DeviceOrientationOrMotionPermissionState LEGACY_NODELETE toDevic
 }
 
 #if ENABLE(DEVICE_ORIENTATION)
-static _WKWebsiteDeviceOrientationAndMotionAccessPolicy LEGACY_NODELETE toWKWebsiteDeviceOrientationAndMotionAccessPolicy(WebCore::DeviceOrientationOrMotionPermissionState state)
+NODELETE static _WKWebsiteDeviceOrientationAndMotionAccessPolicy toWKWebsiteDeviceOrientationAndMotionAccessPolicy(WebCore::DeviceOrientationOrMotionPermissionState state)
 {
     switch (state) {
     case WebCore::DeviceOrientationOrMotionPermissionState::Prompt:
@@ -764,18 +759,13 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (void)_setVisibilityAdjustmentSelectorsIncludingShadowHosts:(NSArray<NSArray<NSSet<NSString *> *> *> *)elements
 {
-    Vector<WebCore::TargetedElementSelectors> result;
-    result.reserveInitialCapacity(elements.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSArray<NSSet<NSString *> *> *nsSelectorsForElement in elements) {
-        WebCore::TargetedElementSelectors selectorsForElement;
-        selectorsForElement.reserveInitialCapacity(nsSelectorsForElement.count);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSSet<NSString *> *nsSelectors in nsSelectorsForElement) {
+    Vector<WebCore::TargetedElementSelectors> result(ReserveCapacityTag { }, elements.count);
+    for (NSArray<NSSet<NSString *> *> *nsSelectorsForElement in elements) {
+        WebCore::TargetedElementSelectors selectorsForElement(ReserveCapacityTag { }, nsSelectorsForElement.count);
+        for (NSSet<NSString *> *nsSelectors in nsSelectorsForElement) {
             HashSet<String> selectors;
             selectors.reserveInitialCapacity(nsSelectors.count);
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSString *selector in nsSelectors)
+            for (NSString *selector in nsSelectors)
                 selectors.add(selector);
             selectorsForElement.append(WTF::move(selectors));
         }
@@ -803,8 +793,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 - (void)_setVisibilityAdjustmentSelectors:(NSSet<NSString *> *)nsSelectors
 {
     RetainPtr elements = adoptNS([[NSMutableArray alloc] initWithCapacity:nsSelectors.count]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *selector : nsSelectors)
+    for (NSString *selector : nsSelectors)
         [elements addObject:@[ [NSSet setWithObject:selector] ]];
     self._visibilityAdjustmentSelectorsIncludingShadowHosts = elements.get();
 }
@@ -818,7 +807,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
             continue;
         }
 
-        for (auto& selector : elementSelectors.first())
+        for (auto& selector : borrow(elementSelectors)->first())
             [selectors addObject:selector.createNSString().get()];
     }
     return selectors.autorelease();
@@ -886,14 +875,16 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (void)setSecurityRestrictionMode:(WKSecurityRestrictionMode)mode
 {
+    if (WebKit::lockdownModeEnabledBySystem())
+        return;
+
     switch (mode) {
+    // Leaving lockdownModeEnabled unset lets it fall through to lockdownModeEnabledBySystem().
     case WKSecurityRestrictionModeNone:
         _websitePolicies->setIsEnhancedSecurityEnabled(false);
-        _websitePolicies->setLockdownModeEnabled(false);
         break;
     case WKSecurityRestrictionModeMaximizeCompatibility:
         _websitePolicies->setIsEnhancedSecurityEnabled(true);
-        _websitePolicies->setLockdownModeEnabled(false);
         break;
     case WKSecurityRestrictionModeLockdown:
         _websitePolicies->setIsEnhancedSecurityEnabled(false);
@@ -910,5 +901,19 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         return WKSecurityRestrictionModeMaximizeCompatibility;
     return WKSecurityRestrictionModeNone;
 }
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+
+- (BOOL)_forceDisableAXCustomColorMode
+{
+    return _websitePolicies->forceDisableAXCustomColorMode();
+}
+
+- (void)_setForceDisableAXCustomColorMode:(BOOL)disabled
+{
+    _websitePolicies->setForceDisableAXCustomColorMode(disabled);
+}
+
+#endif
 
 @end

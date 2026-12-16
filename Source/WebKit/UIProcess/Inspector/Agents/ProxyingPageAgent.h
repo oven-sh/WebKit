@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "InspectorBackendSyncState.h"
 #include "MessageReceiver.h"
 #include "Untrusted.h"
 #include "WebPageInspectorAgentBase.h"
@@ -68,8 +69,15 @@ public:
     void willDestroyFrontendAndBackend(DisconnectReason) override;
 
     bool isEnabled() const { return m_enabled; }
+    const Inspector::EmulationOverrides& emulationOverrides() const { return m_syncState.overrides(); }
+    // Page-target writers: a page-target Page.setEmulatedMedia, relayed from the main-frame process, which already
+    // applied it, so it is sent to every other instrumented process. Web Inspector sets emulated media with this agent's
+    // own setEmulatedMedia() once there are frame targets (and replays the Print Styles toggle then), so only other
+    // page-target clients use this path.
+    void pageTargetEmulatedMediaChanged(const String&, WebCore::ProcessIdentifier relayingProcess);
     void enableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
-    void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
+    void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier, WebKit::ShouldNotifyWebProcess = WebKit::ShouldNotifyWebProcess::Yes);
+    void processDidTerminate(WebKit::WebProcessProxy&);
 
     // Authoritative "frame is genuinely gone" signal, reported from the WebFrameProxy destruction
     // path. Unlike the WebContent-process frameDetached IPC (which also fires on a process swap),
@@ -78,6 +86,10 @@ public:
 
     // Retires the protocol ID the frame had in the process it left (the hosting process is part of the ID).
     void frameSwappedOutOfProcess(WebCore::FrameIdentifier, WebCore::ProcessIdentifier oldProcessID);
+
+    // The document request of a discarded provisional load may have made the frontend create a frame under the protocol ID
+    // the frame has in that process, and nothing will commit under it now. Sent only while the Page agent is enabled, like any Page event.
+    void provisionalFrameDiscarded(WebCore::FrameIdentifier, WebCore::ProcessIdentifier);
 
     // PageBackendDispatcherHandler
     CommandResult<void> enable() final;
@@ -94,13 +106,11 @@ public:
     CommandResult<void> setBootstrapScript(const String& source) final;
     void searchInResource(const Protocol::Network::FrameId&, const String& url, const String& query, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, const Protocol::Network::RequestId&, Ref<SearchInResourceCallback>&&) final;
     void searchInResources(const String&, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<SearchInResourcesCallback>&&) final;
-#if !PLATFORM(IOS_FAMILY)
     CommandResult<void> setShowRulers(bool) final;
-#endif
     CommandResult<void> setShowPaintRects(bool) final;
     CommandResult<void> setEmulatedMedia(const String&) final;
-    CommandResult<String> snapshotNode(Protocol::DOM::NodeId) final;
-    CommandResult<String> snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem) final;
+    void snapshotNode(Protocol::DOM::NodeId, const String& targetId, Ref<SnapshotNodeCallback>&&) final;
+    void snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem, std::optional<double>&& scale, std::optional<Protocol::GenericTypes::ImageFormat>&&, std::optional<int>&& quality, Ref<SnapshotRectCallback>&&) final;
 #if ENABLE(WEB_ARCHIVE) && USE(CF)
     void archive(Ref<ArchiveCallback>&&) final;
 #endif
@@ -113,12 +123,15 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
     // IPC message handlers from WebProcess PageAgentProxy
-    void frameNavigated(IPC::Connection&, WebCore::FrameIdentifier, const URL&, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<WebCore::FrameIdentifier> parentFrameID, const String& name, const String& loaderId);
-    void domContentEventFired(double timestamp);
-    void loadEventFired(double timestamp);
+    void frameNavigated(IPC::Connection&, WebCore::FrameIdentifier, IPC::Untrusted<URL>&&, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<WebCore::FrameIdentifier> parentFrameID, const String& name, const String& loaderId);
+    void domContentEventFired(double timestamp, WebCore::FrameIdentifier);
+    void loadEventFired(double timestamp, WebCore::FrameIdentifier);
     void frameDetached(WebCore::FrameIdentifier);
 
     void removeAllRegisteredReceivers();
+
+    // Store the override, then send it to every instrumented process except skippedProcess.
+    void applyEmulatedMedia(const String&, std::optional<WebCore::ProcessIdentifier> skippedProcess);
 
     // Use this, not WebPageProxy::forEachWebContentProcess(): that misses registered processes the page has swapped out of, and
     // includes processes holding only a remote page that were never registered, so state sent there outlives disable().
@@ -133,10 +146,19 @@ private:
     bool m_enabled { false };
     HashMap<std::pair<WebCore::ProcessIdentifier, WebCore::PageIdentifier>, unsigned> m_instrumentedProcessPageCounts;
 
-    // Latest paint-rects toggle and bootstrap script, sent to every instrumented process and replayed
+    // Latest paint-rects toggle, bootstrap script and setting overrides, sent to every instrumented process and replayed
     // to any process that registers later (e.g. a cross-origin navigation spawns a new one).
     bool m_showPaintRects { false };
     String m_bootstrapScript;
+    HashMap<String, bool> m_settingOverrides;
+
+    // The page's emulation overrides: sent to every instrumented process, and to each process that registers later.
+    InspectorBackendSyncState m_syncState;
+
+    // The main-frame process that relayed a page-target override since the last disable(). It can hold a value this
+    // replica does not (a relayed media type other than "", "screen" or "print" is stored as a clear), so
+    // setEmulatedMedia() sends it the stored overrides even when they did not change, if it still hosts the main frame.
+    std::optional<WebCore::ProcessIdentifier> m_mainFrameProcessWithEmulatedMedia;
 
     // Pin each instrumented WebProcessProxy alive while we hold an IPC message
     // receiver registration on it. Without this, the process can be destructed

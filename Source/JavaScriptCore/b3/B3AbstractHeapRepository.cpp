@@ -61,6 +61,7 @@
 #include "JSWrapperObject.h"
 #include "KeyAtomStringCache.h"
 #include "NumericStrings.h"
+#include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "BrandedStructure.h"
 #include "ScopedArguments.h"
@@ -72,6 +73,7 @@
 #include "WasmGlobal.h"
 #include "WasmTable.h"
 #include "WasmTypeDefinition.h"
+#include "WeakImpl.h"
 #include "WebAssemblyModuleRecord.h"
 #include <algorithm>
 #include <array>
@@ -130,6 +132,7 @@ AbstractHeapRepository::AbstractHeapRepository()
     JSRopeString_length.changeParent(&JSRopeString_fiber1);
 
     VM_heap_barrierThreshold.changeParent(&VM_heapState);
+    VM_heap_concurrentReaderCount.changeParent(&VM_heapState);
     VM_heap_mutatorShouldBeFenced.changeParent(&VM_heapState);
 
     RELEASE_ASSERT(!JSCell_freeListNext.offset());

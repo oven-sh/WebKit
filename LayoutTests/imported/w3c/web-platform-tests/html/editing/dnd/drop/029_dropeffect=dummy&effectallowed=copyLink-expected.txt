@@ -1,0 +1,11 @@
+These are the draggable elements with different effectAllowed settings:
+
+uninitializedundefinednoneallcopymovelinkcopyMovecopyLinklinkMovedummy
+
+Drop targets with different dropEffects:
+
+nonecopymovelinkdummy
+
+
+FAIL copyLink / dummy assert_in_array: chosenDropEffect: dummy, chosenEffectAllowed: copyLink; failed dropEffect check: value "none" not in array ["copy", "link"]
+

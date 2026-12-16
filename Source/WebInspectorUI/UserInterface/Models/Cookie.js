@@ -51,7 +51,7 @@ WI.Cookie = class Cookie
             this._header = header || "";
             this._expires = (!session && expires) || null;
             this._session = session || false;
-            this._maxAge = maxAge || null;
+            this._maxAge = maxAge ?? null;
             this._path = path || null;
             this._domain = domain || null;
             this._secure = secure || false;
@@ -114,7 +114,7 @@ WI.Cookie = class Cookie
         case WI.Cookie.SameSiteType.Strict:
             return WI.unlocalizedString("Strict");
         default:
-            console.error("Invalid SameSite type", sameSiteType);
+            console.assert(false, sameSiteType);
             return sameSiteType;
         }
     }
@@ -170,10 +170,9 @@ WI.Cookie = class Cookie
                 continue;
 
             let match = attribute.match(/^(?<name>[^\s=]+)(?:=(?<value>.*))?$/);
-            if (!match) {
-                console.error("Failed to parse Set-Cookie attribute:", attribute);
+            console.assert(match, attribute);
+            if (!match)
                 continue;
-            }
 
             let attributeName = match.groups.name;
             let attributeValue = match.groups.value;
@@ -181,18 +180,16 @@ WI.Cookie = class Cookie
             case "expires":
                 console.assert(attributeValue);
                 expires = new Date(attributeValue);
-                if (isNaN(expires.getTime())) {
-                    console.warn("Invalid Expires date:", attributeValue);
+                console.assert(!isNaN(expires.getTime()), attributeValue);
+                if (isNaN(expires.getTime()))
                     expires = null;
-                }
                 break;
             case "max-age":
                 console.assert(attributeValue);
                 maxAge = parseInt(attributeValue, 10);
-                if (isNaN(maxAge) || !/^\d+$/.test(attributeValue)) {
-                    console.warn("Invalid MaxAge value:", attributeValue);
+                console.assert(!isNaN(maxAge) && /^-?\d+$/.test(attributeValue), attributeValue);
+                if (isNaN(maxAge) || !/^-?\d+$/.test(attributeValue))
                     maxAge = null;
-                }
                 break;
             case "path":
                 console.assert(attributeValue);
@@ -218,12 +215,12 @@ WI.Cookie = class Cookie
                 partitioned = true;
                 break;
             default:
-                console.warn("Unknown Cookie attribute:", attribute);
+                console.assert(false, attribute);
                 break;
             }
         }
 
-        if (!expires)
+        if (!expires && maxAge === null)
             session = true;
 
         return new WI.Cookie(WI.Cookie.Type.Response, name, value, {header, expires, session, maxAge, path, domain, secure, httpOnly, sameSite, partitioned});
@@ -260,9 +257,14 @@ WI.Cookie = class Cookie
         if (this._session)
             return null;
 
-        if (this._maxAge) {
+        if (typeof this._maxAge === "number") {
+            // RFC 6265 Section 5.2.2: a Max-Age of zero or less expires the cookie immediately.
+            if (this._maxAge <= 0)
+                return new Date(0);
+
             let startDate = requestSentDate || new Date;
-            return new Date(startDate.getTime() + (this._maxAge * 1000));
+            let expirationDate = new Date(startDate.getTime() + (this._maxAge * 1000));
+            return isNaN(expirationDate.getTime()) ? null : expirationDate;
         }
 
         return this._expires;

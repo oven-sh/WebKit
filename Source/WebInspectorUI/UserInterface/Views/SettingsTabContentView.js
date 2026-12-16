@@ -92,7 +92,7 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
     addSettingsView(settingsView)
     {
         if (this._settingsViews.includes(settingsView)) {
-            console.assert(false, "SettingsView already exists.", settingsView);
+            console.assert(false, settingsView);
             return;
         }
 
@@ -105,7 +105,7 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
     setSettingsViewVisible(settingsView, visible)
     {
         let navigationItem = this._navigationBar.findNavigationItem(settingsView.identifier);
-        console.assert(navigationItem, "Missing NavigationItem for identifier: " + settingsView.identifier);
+        console.assert(navigationItem, settingsView);
         if (!navigationItem)
             return;
 
@@ -264,7 +264,7 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
         const zoomValues = zoomLevels.map((level) => [level, Number.percentageString(level, 0)]);
 
         let zoomEditor = generalSettingsView.addGroupWithCustomSetting(WI.UIString("Zoom:"), WI.SettingEditor.Type.Select, {values: zoomValues});
-        zoomEditor.value = WI.getZoomFactor();
+        zoomEditor.value = WI.getZoomFactor().maxDecimals(2);
         zoomEditor.addEventListener(WI.SettingEditor.Event.ValueDidChange, function(event) {
             WI.setZoomFactor(this.value);
         }, zoomEditor);
@@ -294,8 +294,8 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
         if (InspectorBackend.hasCommand("DOM.setInspectModeEnabled", "showRulers")) {
             let elementSelectionGroup = elementsSettingsView.addGroup(WI.UIString("Element Selection:"));
             elementSelectionGroup.addSetting(WI.settings.showRulersDuringElementSelection, WI.UIString("Show page rulers and node border lines"));
-            elementSelectionGroup.addSetting(WI.settings.showFlexOverlayDuringElementSelection, WI.UIString("Show grid overlay"));
-            elementSelectionGroup.addSetting(WI.settings.showGridOverlayDuringElementSelection, WI.UIString("Show flexbox overlay"));
+            elementSelectionGroup.addSetting(WI.settings.showGridOverlayDuringElementSelection, WI.UIString("Show grid overlay"));
+            elementSelectionGroup.addSetting(WI.settings.showFlexOverlayDuringElementSelection, WI.UIString("Show flexbox overlay"));
 
             elementsSettingsView.addSeparator();
         }
@@ -411,6 +411,7 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
         
         let consoleGroup = experimentalSettingsView.addGroup(WI.UIString("Console:"));
         consoleGroup.addSetting(WI.settings.experimentalGroupSourceMapErrors, WI.UIString("Group source map network errors"));
+        consoleGroup.addSetting(WI.settings.experimentalConsoleVirtualization, WI.UIString("Optimize message rendering"));
         
         experimentalSettingsView.addSeparator();
 
@@ -627,7 +628,7 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
             return;
 
         let settingsView = this._settingsViews.find((view) => view.identifier === navigationItem.identifier);
-        console.assert(settingsView, "Missing SettingsView for identifier " + navigationItem.identifier);
+        console.assert(settingsView, navigationItem);
         if (!settingsView)
             return;
 

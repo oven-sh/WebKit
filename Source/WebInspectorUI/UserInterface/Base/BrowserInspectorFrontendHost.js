@@ -114,6 +114,7 @@ if (!window.InspectorFrontendHost) {
                 throw new Error(`Could not connect to "${url}"`, {cause: e});
             }
             socket.addEventListener("message", message => InspectorBackend.dispatch(message.data));
+            // eslint-disable-next-line no-console
             socket.addEventListener("error", console.error);
             socket.addEventListener("open", () => { this._socket = socket; });
             socket.addEventListener("close", () => {
@@ -223,6 +224,7 @@ if (!window.InspectorFrontendHost) {
             } else {
                 textarea.select();
                 if (!document.execCommand("paste"))
+                    // eslint-disable-next-line no-console
                     console.error("BrowserInspectorFrontendHost.killText: could not paste from clipboard");
 
                 if (shouldPrependToKillRing)
@@ -234,6 +236,7 @@ if (!window.InspectorFrontendHost) {
             textarea.select();
 
             if (!document.execCommand("copy"))
+                // eslint-disable-next-line no-console
                 console.error("BrowserInspectorFrontendHost.copyText: could not copy to clipboard");
 
             document.body.removeChild(textarea);
@@ -250,7 +253,7 @@ if (!window.InspectorFrontendHost) {
             return saveMode === WI.FileUtilities.SaveMode.SingleFile;
         }
 
-        save(saveDatas, forceSaveAs)
+        save(saveMode, saveDatas, forceSaveAs)
         {
             console.assert(saveDatas.length === 1, saveDatas);
 
@@ -305,6 +308,10 @@ if (!window.InspectorFrontendHost) {
         {
         }
 
+        requestDisableSiteIsolation()
+        {
+        }
+
         getCurrentX(context)
         {
             return 0.0;
@@ -317,6 +324,7 @@ if (!window.InspectorFrontendHost) {
 
         setPath(context, path2d)
         {
+            // eslint-disable-next-line no-console
             console.log("setPath", context, path2d);
         }
 
@@ -346,6 +354,7 @@ if (!window.InspectorFrontendHost) {
 
         unbufferedLog(message)
         {
+            // eslint-disable-next-line no-console
             console.log(message);
         }
 

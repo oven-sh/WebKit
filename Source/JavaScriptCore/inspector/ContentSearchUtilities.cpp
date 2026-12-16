@@ -43,8 +43,7 @@
 
 using namespace JSC::Yarr;
 
-namespace Inspector {
-namespace ContentSearchUtilities {
+namespace Inspector::ContentSearchUtilities {
 
 static const char regexSpecialCharacters[] = "[](){}+-*.,?\\^$|";
 
@@ -64,7 +63,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     return result.toString();
 }
 
-static inline size_t LEGACY_NODELETE sizetExtractor(const size_t* value)
+NODELETE static inline size_t sizetExtractor(const size_t* value)
 {
     return *value;
 }
@@ -235,5 +234,4 @@ String findStylesheetSourceMapURL(const String& content)
     return findMagicComment(content, "/\\*[#@][\040\t]sourceMappingURL=[\040\t]*([^\\s\'\"]*)[\040\t]*\\*/"_s);
 }
 
-} // namespace ContentSearchUtilities
-} // namespace Inspector
+} // namespace Inspector::ContentSearchUtilities

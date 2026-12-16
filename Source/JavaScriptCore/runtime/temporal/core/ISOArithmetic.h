@@ -34,8 +34,7 @@
 #include <JavaScriptCore/TemporalCoreTypes.h>
 #include <JavaScriptCore/TemporalObject.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 JS_EXPORT_PRIVATE ISO8601::PlainYearMonth balanceISOYearMonth(int64_t year, int64_t month);
 
@@ -45,9 +44,9 @@ JS_EXPORT_PRIVATE TemporalResult<ISO8601::PlainDate> regulateISODate(int32_t yea
 
 JS_EXPORT_PRIVATE TemporalResult<ISO8601::PlainDate> isoDateAdd(const ISO8601::PlainDate&, const ISO8601::Duration&, TemporalOverflow);
 
-JS_EXPORT_PRIVATE int32_t LEGACY_NODELETE isoDateCompare(const ISO8601::PlainDate&, const ISO8601::PlainDate&);
+NODELETE JS_EXPORT_PRIVATE int32_t isoDateCompare(const ISO8601::PlainDate&, const ISO8601::PlainDate&);
 
-JS_EXPORT_PRIVATE int32_t LEGACY_NODELETE isoTimeCompare(const ISO8601::PlainTime&, const ISO8601::PlainTime&);
+NODELETE JS_EXPORT_PRIVATE int32_t isoTimeCompare(const ISO8601::PlainTime&, const ISO8601::PlainTime&);
 
 JS_EXPORT_PRIVATE ISO8601::Duration diffISODate(const ISO8601::PlainDate& one, const ISO8601::PlainDate& two, TemporalUnit largestUnit);
 
@@ -59,5 +58,4 @@ struct RoundedISODateTime {
 };
 JS_EXPORT_PRIVATE RoundedISODateTime roundISODateTime(ISO8601::PlainDate, ISO8601::PlainTime, Int128 incrementNs, TemporalUnit, RoundingMode);
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

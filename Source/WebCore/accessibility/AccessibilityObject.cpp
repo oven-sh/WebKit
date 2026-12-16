@@ -31,6 +31,7 @@
 
 #include "AccessibilityNodeObjectInlines.h"
 #include "AXAttributeCacheScope.h"
+#include "AXChildIterator.h"
 #include "AXComputedObjectAttributeCache.h"
 #include "AXIsolatedTree.h"
 #include "AXLogger.h"
@@ -107,7 +108,6 @@
 #include "RenderLayer.h"
 #include "RenderLayerInlines.h"
 #include "RenderListItem.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderObjectInlines.h"
 #include "RenderText.h"
 #include "RenderTextControl.h"
@@ -555,6 +555,58 @@ AccessibilityObject* AccessibilityObject::displayContentsParent() const
     return cache ? cache->getOrCreate(*parentNode) : nullptr;
 }
 
+AccessibilityObject::iterator::iterator(const AccessibilityObject* object, const AccessibilityObject* displayContentsParent)
+    : m_current(object)
+    , m_displayContentsParent(displayContentsParent)
+{
+    RefPtr parentNode = displayContentsParent ? dynamicDowncast<ContainerNode>(displayContentsParent->node()) : nullptr;
+    RefPtr node = object ? object->node() : nullptr;
+    if (!parentNode || !node || composedParentIgnoringDocumentFragments(*node) != parentNode)
+        return;
+
+    auto children = composedTreeChildren</* InlineContextCapacity */ 0>(*parentNode);
+    auto child = children.at(*node);
+    auto end = children.end();
+    if (child != end)
+        m_composedTreeChildren = ComposedTreeChildren { WTF::move(child), WTF::move(end) };
+}
+
+RefPtr<AccessibilityObject> AccessibilityObject::iterator::nextSiblingInComposedTree()
+{
+    if (!m_composedTreeChildren)
+        return nullptr;
+
+    CheckedPtr cache = protect(m_displayContentsParent)->axObjectCache();
+    if (!cache)
+        return nullptr;
+
+    auto& [child, end] = *m_composedTreeChildren;
+    for (++child; child != end; ++child) {
+        Ref node = *child;
+        if (RefPtr object = cache->getOrCreate(node.get()))
+            return object;
+    }
+    return nullptr;
+}
+
+RefPtr<AccessibilityObject> AccessibilityObject::iterator::previousSiblingInComposedTree()
+{
+    if (!m_composedTreeChildren)
+        return nullptr;
+
+    CheckedPtr cache = protect(m_displayContentsParent)->axObjectCache();
+    if (!cache)
+        return nullptr;
+
+    auto& [child, end] = *m_composedTreeChildren;
+    for (--child; child != end; --child) {
+        Ref node = *child;
+        if (RefPtr object = cache->getOrCreate(node.get()))
+            return object;
+    }
+    return nullptr;
+}
+
 AccessibilityObject* AccessibilityObject::nextSiblingUnignored(unsigned limit) const
 {
     AX_ASSERT(limit);
@@ -706,8 +758,13 @@ AccessibilityObject* firstAccessibleObjectFromNode(const Node* node, NOESCAPE co
     if (!cache)
         return nullptr;
 
-    RefPtr accessibleObject = cache->getOrCreate(const_cast<Node&>(*axNode));
-    while (accessibleObject && !isAccessible(*accessibleObject)) {
+    while (true) {
+        RefPtr accessibleObject = cache->getOrCreate(const_cast<Node&>(*axNode));
+        if (!accessibleObject)
+            return nullptr;
+        if (isAccessible(*accessibleObject))
+            return cache->get(const_cast<Node&>(*axNode));
+
         axNode = NodeTraversal::next(*axNode);
 
         while (axNode && !axNode->renderer())
@@ -715,11 +772,7 @@ AccessibilityObject* firstAccessibleObjectFromNode(const Node* node, NOESCAPE co
 
         if (!axNode)
             return nullptr;
-
-        accessibleObject = cache->getOrCreate(const_cast<Node&>(*axNode));
     }
-
-    return accessibleObject.unsafeGet();
 }
 
 // FIXME: Usages of this function should be replaced by a new flag in AccessibilityObject::m_ancestorFlags.
@@ -983,8 +1036,7 @@ AXTextMarkerRange AccessibilityObject::textMarkerRange() const
 
 Vector<BoundaryPoint> AccessibilityObject::previousLineStartBoundaryPoints(const VisiblePosition& startingPosition, const SimpleRange& targetRange, unsigned positionsToRetrieve) const
 {
-    Vector<BoundaryPoint> boundaryPoints;
-    boundaryPoints.reserveInitialCapacity(positionsToRetrieve);
+    Vector<BoundaryPoint> boundaryPoints(ReserveCapacityTag { }, positionsToRetrieve);
 
     std::optional<VisiblePosition> lastPosition = startingPosition;
     for (unsigned i = 0; i < positionsToRetrieve; i++) {
@@ -1029,14 +1081,14 @@ std::optional<BoundaryPoint> AccessibilityObject::lastBoundaryPointContainedInRe
     return lastBoundaryPointContainedInRect(boundaryPoints, startBoundary, rect, midIndex + 1, rightIndex, isFlippedWritingMode);
 }
 
-static IntPoint LEGACY_NODELETE textStartPoint(const IntRect& rect, bool isFlippedWritingMode)
+NODELETE static IntPoint textStartPoint(const IntRect& rect, bool isFlippedWritingMode)
 {
     if (!isFlippedWritingMode)
         return rect.minXMinYCorner();
     return rect.maxXMinYCorner();
 }
 
-static IntPoint LEGACY_NODELETE textEndPoint(const IntRect& rect, bool isFlippedWritingMode)
+NODELETE static IntPoint textEndPoint(const IntRect& rect, bool isFlippedWritingMode)
 {
     if (!isFlippedWritingMode)
         return rect.maxXMaxYCorner();
@@ -1302,11 +1354,9 @@ static SimpleRange rangeFromTextOperationRange(const TextOperationRange& textOpe
 
 Vector<String> AccessibilityObject::performTextOperation(const AccessibilityTextOperation& operation)
 {
-    Vector<TextOperationRange> textOperationRanges;
-    textOperationRanges.reserveInitialCapacity(operation.textRanges.size());
+    Vector<TextOperationRange> textOperationRanges(ReserveCapacityTag { }, operation.textRanges.size());
 
-    Vector<String> result;
-    result.reserveInitialCapacity(operation.textRanges.size());
+    Vector<String> result(ReserveCapacityTag { }, operation.textRanges.size());
 
     if (operation.textRanges.isEmpty())
         return result;
@@ -1400,7 +1450,7 @@ Vector<String> AccessibilityObject::performTextOperation(const AccessibilityText
     return result;
 }
 
-String AccessibilityObject::altTextFromAttributeOrStyle() const
+String AccessibilityObject::altText() const
 {
     const auto& alt = getAttribute(altAttr);
     if (!alt.isNull()) {
@@ -1409,8 +1459,26 @@ String AccessibilityObject::altTextFromAttributeOrStyle() const
         return alt;
     }
 
-    CheckedPtr style = this->style();
-    return style ? style->content().altText() : nullString();
+    return altTextFromContent();
+}
+
+// Alternative text from 'content' only applies where that content is used: a pseudo-element's
+// generated content, or an element replaced by a 'content' image.
+String AccessibilityObject::altTextFromContent() const
+{
+    if (auto contentAlt = altTextFromStyle(); !contentAlt.isNull())
+        return contentAlt;
+    if (CheckedPtr image = dynamicDowncast<RenderImage>(renderer()); image && image->isGeneratedContent())
+        return image->altText();
+    return nullString();
+}
+
+String AccessibilityObject::altTextFromStyle() const
+{
+    CheckedPtr renderer = dynamicDowncast<RenderElement>(this->renderer());
+    if (!renderer || !renderer->style().pseudoElementType())
+        return nullString();
+    return renderer->style().content().altText();
 }
 
 bool AccessibilityObject::isARIAInput(AccessibilityRole ariaRole)
@@ -1793,9 +1861,9 @@ Document* AccessibilityObject::topDocument() const
 
 RenderView* AccessibilityObject::topRenderer() const
 {
-    if (RefPtr topDocument = this->topDocument())
-        return topDocument->renderView();
-    return nullptr;
+    if (!topDocument())
+        return nullptr;
+    return topDocument()->renderView();
 }
 
 unsigned AccessibilityObject::ariaLevel() const
@@ -2013,11 +2081,19 @@ VisiblePositionRange AccessibilityObject::rightLineVisiblePositionRange(const Vi
     return { startPosition, endPosition };
 }
 
+// Text has the style of its parent here, so text in the same parent stays in one style range.
+static const Style::ComputedStyle& styleForStyleRange(const RenderObject& renderer)
+{
+    if (is<RenderText>(renderer) && renderer.parent())
+        return renderer.parent()->style();
+    return renderer.style();
+}
+
 static VisiblePosition startOfStyleRange(const VisiblePosition& visiblePos)
 {
     CheckedPtr renderer = visiblePos.deepEquivalent().deprecatedNode()->renderer();
     CheckedPtr startRenderer = renderer;
-    CheckedPtr style = &renderer->style();
+    CheckedPtr style = &styleForStyleRange(*renderer);
 
     // traverse backward by renderer to look for style change
     for (CheckedPtr r = renderer->previousInPreOrder(); r; r = r->previousInPreOrder()) {
@@ -2026,7 +2102,7 @@ static VisiblePosition startOfStyleRange(const VisiblePosition& visiblePos)
             continue;
 
         // stop at style change
-        if (&r->style() != style.get())
+        if (&styleForStyleRange(*r) != style.get())
             break;
 
         // remember match
@@ -2040,7 +2116,7 @@ static VisiblePosition endOfStyleRange(const VisiblePosition& visiblePos)
 {
     CheckedPtr renderer = visiblePos.deepEquivalent().deprecatedNode()->renderer();
     CheckedPtr endRenderer = renderer;
-    const CheckedRef style = renderer->style();
+    const CheckedRef style = styleForStyleRange(*renderer);
 
     // traverse forward by renderer to look for style change
     for (CheckedPtr r = renderer->nextInPreOrder(); r; r = r->nextInPreOrder()) {
@@ -2049,7 +2125,7 @@ static VisiblePosition endOfStyleRange(const VisiblePosition& visiblePos)
             continue;
 
         // stop at style change
-        if (&r->style() != style.ptr())
+        if (&styleForStyleRange(*r) != style.ptr())
             break;
 
         // remember match
@@ -2212,7 +2288,7 @@ ModelPlayerAccessibilityChildren AccessibilityObject::modelElementChildren()
 #endif
 
 // Finds a RenderListItem parent given a node.
-static RenderListItem* LEGACY_NODELETE renderListItemContainer(Node* node)
+NODELETE static RenderListItem* renderListItemContainer(Node* node)
 {
     for (; node; node = node->parentNode()) {
         if (auto* listItem = dynamicDowncast<RenderListItem>(node->renderer()))
@@ -2222,7 +2298,7 @@ static RenderListItem* LEGACY_NODELETE renderListItemContainer(Node* node)
 }
 
 // Returns the text representing a list marker taking into account the position of the text in the line of text.
-static String lineStartListMarkerText(const RenderListItem* listItem, const VisiblePosition& startVisiblePosition, String markerText = { })
+static String lineStartListMarkerText(const RenderListItem* listItem, const VisiblePosition& startVisiblePosition, String&& markerText = { })
 {
     if (!listItem)
         return { };
@@ -2235,7 +2311,7 @@ static String lineStartListMarkerText(const RenderListItem* listItem, const Visi
     // Only include the list marker if the range includes the line start (where the marker would be), and is in the same line as the marker.
     if (!isStartOfLine(startVisiblePosition) || !inSameLine(startVisiblePosition, firstPositionInNode(protect(*listItem->element()))))
         return { };
-    return markerText;
+    return WTF::move(markerText);
 }
 
 String AccessibilityObject::listMarkerTextForNodeAndPosition(Node* node, Position&& startPosition)
@@ -2284,8 +2360,8 @@ bool AccessibilityObject::shouldCacheStringValue() const
     if (renderer->isAnonymous()) {
         auto* parent = renderer ? renderer->parent() : nullptr;
         if (is<PseudoElement>(parent ? parent->element() : nullptr)) {
-            // RenderTexts descending from pseudo-elements (e.g. ::before) can have alt text that
-            // we don't currently handle via text runs, and thus we must cache the string value.
+            // RenderTexts descending from pseudo-elements (e.g. ::before) have no text runs,
+            // and thus we must cache the string value.
             return true;
         }
     }
@@ -2471,7 +2547,7 @@ String AccessibilityObject::readOnlyValue() const
     if (!hasReadOnlyAttribute && isTableCell()) {
         // ARIA 1.1 requires user agents to propagate the grid's aria-readonly value to all
         // gridcell elements if the property is not present on the gridcell element itself.
-        if (RefPtr parent = parentTable())
+        if (RefPtr parent = dynamicDowncast<AccessibilityObject>(parentTable()))
             return parent->readOnlyValue();
     }
 
@@ -2547,7 +2623,7 @@ int AccessibilityObject::lineForPosition(const VisiblePosition& visiblePos) cons
     // top document.
     while (true) {
         savedVisiblePos = currentVisiblePos;
-        currentVisiblePos = previousLinePosition(currentVisiblePos, 0, HasEditableAXRole);
+        currentVisiblePos = previousLinePosition(currentVisiblePos, 0, EditableType::AXRole);
         if (currentVisiblePos.isNull() || inSameLine(currentVisiblePos, savedVisiblePos))
             break;
         // Count lines rather than steps, because one step can cross more than one. The start of a
@@ -2963,7 +3039,7 @@ static CheckedPtr<RenderObject> nearestRendererFromNode(Node& node)
     return renderer;
 }
 
-static int LEGACY_NODELETE zIndexFromRenderer(RenderObject* renderer)
+NODELETE static int zIndexFromRenderer(RenderObject* renderer)
 {
     for (auto* layer = renderer->enclosingLayer(); layer; layer = layer->parent()) {
         if (int zIndex = layer->zIndex())
@@ -3093,13 +3169,12 @@ bool AccessibilityObject::replaceTextInRange(const String& replacementString, co
         return true;
     }
 
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(element)) {
-        input->setRangeText(replacementString, range.location, range.length, emptyString());
-        return true;
-    }
-    if (RefPtr textarea = dynamicDowncast<HTMLTextAreaElement>(element)) {
-        textarea->setRangeText(replacementString, range.location, range.length, emptyString());
-        return true;
+    // On Cocoa, text that AX clients insert in password fields reaches this code path, since password fields don't use input methods.
+    if (RefPtr textControl = dynamicDowncast<HTMLTextFormControlElement>(element)) {
+        // setRangeText() takes the end of the range, not its length. It clamps both to the length of the value.
+        unsigned start = clampTo<unsigned>(range.location);
+        unsigned end = clampTo<unsigned>(range.location + std::min(range.length, std::numeric_limits<uint64_t>::max() - range.location));
+        return !textControl->setRangeText(replacementString, start, end, emptyString()).hasException();
     }
 
     return false;
@@ -3126,7 +3201,7 @@ bool AccessibilityObject::insertText(const String& text)
 }
 
 using ARIARoleMap = HashMap<String, AccessibilityRole, ASCIICaseInsensitiveHash>;
-using ARIAReverseRoleMap = HashMap<AccessibilityRole, String, DefaultHash<int>, WTF::UnsignedWithZeroKeyHashTraits<int>>;
+using ARIAReverseRoleMap = HashMap<int, String>;
 
 static ARIARoleMap* gAriaRoleMap = nullptr;
 static ARIAReverseRoleMap* gAriaReverseRoleMap = nullptr;
@@ -3447,7 +3522,7 @@ RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters&
         return nullptr;
 
     // Draw the source image scaled into the buffer.
-    image->draw(imageBuffer->context(), concreteObjectSize, FloatRect({ }, bufferSize), FloatRect({ }, imageSize), { renderImage->imageOrientation() });
+    image->draw(imageBuffer->context(), ImageDrawDescriptor { concreteObjectSize, renderImage->imageOrientation() }, FloatRect({ }, bufferSize), FloatRect({ }, imageSize));
 
     // Determine the extraction rect from subrect parameters or full image.
     IntRect extractionRect;
@@ -3486,7 +3561,12 @@ const Style::ComputedStyle* AccessibilityObject::style() const
             // set yet, or it was destroyed as part of an in-progress render-tree update) will cause a
             // crash because RenderTexts get their style from their parent.
             // Non-inherited properties like the background color come from the parent.
-            return renderText->parent() ? &renderText->parent()->style() : nullptr;
+            if (!renderText->parent())
+                return nullptr;
+            // Text in a display: contents element has inherited properties of its own and no parent box of its own.
+            if (renderText->inheritsStyleFromDisplayContentsParent())
+                return &renderText->style();
+            return &renderText->parent()->style();
         }
         return &renderer->style();
     }
@@ -3693,13 +3773,13 @@ RefPtr<AccessibilityObject> AccessibilityObject::elementAccessibilityHitTest(con
     return const_cast<AccessibilityObject*>(this);
 }
 
-AccessibilityObject* AccessibilityObject::focusedUIElement() const
+RefPtr<AXCoreObject> AccessibilityObject::focusedUIElement() const
 {
     CheckedPtr cache = axObjectCache();
     return cache ? cache->focusedObjectForLocalFrame() : nullptr;
 }
 
-AccessibilityObject* AccessibilityObject::focusedUIElementInAnyLocalFrame() const
+RefPtr<AXCoreObject> AccessibilityObject::focusedUIElementInAnyLocalFrame() const
 {
     RefPtr page = this->page();
     if (!page)
@@ -3878,9 +3958,8 @@ Vector<String> AccessibilityObject::classList() const
         return { };
 
     Ref domClassList = element->classList();
-    Vector<String> classList;
     unsigned length = domClassList->length();
-    classList.reserveInitialCapacity(length);
+    Vector<String> classList(ReserveCapacityTag { }, length);
     for (unsigned k = 0; k < length; k++)
         classList.append(domClassList->item(k).string());
     return classList;
@@ -4101,7 +4180,7 @@ HashMap<String, AXEditingStyleValueVariant> AccessibilityObject::resolvedEditing
 // Note that the return value represents the ideal new scroll offset.
 // This may be out of range - the calling function should clip this
 // to the available range.
-static int LEGACY_NODELETE computeBestScrollOffset(int currentScrollOffset, int subfocusMin, int subfocusMax, int objectMin, int objectMax, int viewportMin, int viewportMax)
+NODELETE static int computeBestScrollOffset(int currentScrollOffset, int subfocusMin, int subfocusMax, int objectMin, int objectMax, int viewportMin, int viewportMax)
 {
     int viewportSize = viewportMax - viewportMin;
 

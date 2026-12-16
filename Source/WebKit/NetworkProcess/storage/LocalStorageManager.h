@@ -50,7 +50,7 @@ public:
     static String localStorageFilePath(const String& directory);
 
     LocalStorageManager(const String& path, StorageAreaRegistry&);
-    bool LEGACY_NODELETE isActive() const;
+    NODELETE bool isActive() const;
     bool hasDataInMemory() const;
     void clearDataInMemory();
     void clearDataOnDisk();
@@ -73,7 +73,7 @@ private:
     void connectionClosedForTransientStorageArea(IPC::Connection::UniqueID);
 
     StorageAreaBase& ensureLocalStorageArea(const WebCore::ClientOrigin&, Ref<WorkQueue>&&) LIFETIME_BOUND;
-    MemoryStorageArea& ensureTransientLocalStorageArea(const WebCore::ClientOrigin&);
+    MemoryStorageArea& ensureTransientLocalStorageArea(const WebCore::ClientOrigin&) LIFETIME_BOUND;
 
     String m_path;
     const CheckedRef<StorageAreaRegistry> m_registry;

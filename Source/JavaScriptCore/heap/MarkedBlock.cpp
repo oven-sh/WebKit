@@ -27,6 +27,7 @@
 #include "MarkedBlock.h"
 
 #include "AlignedMemoryAllocator.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "FreeListInlines.h"
 #include "JSCJSValueInlines.h"
 #include "MarkedBlockInlines.h"
@@ -57,20 +58,31 @@ static size_t balance;
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(MarkedBlock);
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(MarkedBlockHandle);
 
-MarkedBlock::Handle* MarkedBlock::tryCreate(JSC::Heap& heap, AlignedMemoryAllocator* alignedMemoryAllocator, IsFirstInDirectory isFirstInDirectory)
+MarkedBlock::Handle* MarkedBlock::tryCreate(JSC::Heap& heap, AlignedMemoryAllocator* alignedMemoryAllocator, IsFirstInDirectory isFirstInDirectory, void* blockSpace)
 {
     if (computeBalance) {
         balance++;
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
+#if BUSE(HARDENED_MALLOC)
+    // The heap of handles can be out of room where that of blocks is not.
+    std::unique_ptr<void, decltype(&fastFree)> memoryOfHandle { WTF_TRY_MALLOC_FOR_CLASS(Handle, sizeof(Handle)), fastFree };
+    if (!memoryOfHandle) [[unlikely]]
+        return nullptr;
+#endif
     // The first block of a directory is often its only one and is seldom filled.
-    void* blockSpace = isFirstInDirectory == IsFirstInDirectory::Yes ? alignedMemoryAllocator->tryAllocateAlignedMemory(blockSize, blockSize) : alignedMemoryAllocator->tryAllocateBlockToFill();
+    if (!blockSpace)
+        blockSpace = isFirstInDirectory == IsFirstInDirectory::Yes ? alignedMemoryAllocator->tryAllocateAlignedMemory(blockSize, blockSize) : alignedMemoryAllocator->tryAllocateBlockToFill();
     if (!blockSpace)
         return nullptr;
     if (scribbleFreeCells())
         scribble(blockSpace, blockSize);
+#if BUSE(HARDENED_MALLOC)
+    return new (NotNull, memoryOfHandle.release()) Handle(heap, alignedMemoryAllocator, blockSpace);
+#else
     return new Handle(heap, alignedMemoryAllocator, blockSpace);
+#endif
 }
 
 MarkedBlock::Handle::Handle(JSC::Heap& heap, AlignedMemoryAllocator* alignedMemoryAllocator, void* blockSpace)
@@ -90,13 +102,21 @@ MarkedBlock::Handle::~Handle()
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
+#if BUSE(HARDENED_MALLOC)
+    BlockDirectory* directory = m_alignedMemoryAllocator == heap.cagedAllocator.get() && !heap.isShuttingDown() ? m_directory : nullptr;
+#endif
     m_directory->removeBlock(this, BlockDirectory::WillDeleteBlock::Yes);
     recommitPages();
 #if ASAN_ENABLED
     unpoisonCells();
 #endif
     m_block->~MarkedBlock();
-    m_alignedMemoryAllocator->freeAlignedMemory(m_block);
+#if BUSE(HARDENED_MALLOC)
+    if (directory)
+        directory->retire(m_block);
+    else
+#endif
+        m_alignedMemoryAllocator->freeAlignedMemory(m_block);
     heap.didFreeBlock(blockSize);
 }
 
@@ -260,10 +280,11 @@ void MarkedBlock::Handle::stopAllocating(const FreeList& freeList, StopAllocatin
 
     ASSERT(freeList.cellSize() == m_atomsPerCell * atomSize);
     bool needsZapping = m_attributes.destruction != DoesNotNeedDestruction;
+    size_t cellSize = freeList.cellSize();
     freeList.forEachInterval(
         [&](char* intervalStart, char* intervalEnd) {
             if (needsZapping || MarkedBlockInternal::verbose) {
-                for (char* cell = intervalStart; cell < intervalEnd; cell += freeList.cellSize()) {
+                for (char* cell = intervalStart; cell < intervalEnd; cell += cellSize) {
                     if constexpr (MarkedBlockInternal::verbose)
                         dataLog("Free cell: ", RawPointer(cell), "\n");
                     if (needsZapping)
@@ -279,7 +300,7 @@ void MarkedBlock::Handle::stopAllocating(const FreeList& freeList, StopAllocatin
 
 void MarkedBlock::Handle::lastChanceToFinalize()
 {
-    m_directory->assertIsMutatorOrMutatorIsStopped();
+    m_directory->assertMayAccessBitsUnlocked();
     // Nothing else can be holding this block at shutdown.
     m_directory->claimInUseOrCrash(index());
 #if ASAN_ENABLED
@@ -300,7 +321,7 @@ void MarkedBlock::Handle::lastChanceToFinalize()
 void MarkedBlock::Handle::resumeAllocating(FreeList& freeList)
 {
     BlockDirectory* directory = this->directory();
-    directory->assertIsMutatorOrMutatorIsStopped();
+    directory->assertMayAccessBitsUnlocked();
     {
         Locker locker { blockHeader().m_lock };
         
@@ -629,7 +650,7 @@ void MarkedBlock::Handle::decommitUnusedPages(bool isFirstSweepSinceFullCollecti
     // sweeper's timer slice that reaches the block, and the block is no younger for it.
     if (!isFirstSweepSinceFullCollection && !Options::decommitUnusedMarkedBlockPagesAfterEdenCollections())
         return;
-    m_directory->assertIsMutatorOrMutatorIsStopped();
+    m_directory->assertMayAccessBitsUnlocked();
     if (m_directory->isMarkingRetired(this))
         return;
     unsigned pageCount = blockSize / pageSize;
@@ -760,6 +781,7 @@ void MarkedBlock::Handle::poisonDeadCells()
     });
     if (begin)
         __asan_poison_memory_region(begin, end - begin);
+    Locker locker { m_weakSet.weakBlockLock() };
     m_weakSet.forEachBlock([&](WeakBlock& block) {
         block.unpoisonCellsAwaitingFinalizers();
     });
@@ -871,7 +893,7 @@ void MarkedBlock::Handle::sweep(FreeList* freeList)
     if (!marksArePending)
         m_markingVersionAtLastSweep = space()->markingVersion();
 
-    heap()->assertIsMutatorOrMutatorIsStopped();
+    heap()->assertIsExclusiveAccessHolderOrConductorWithWorldStopped();
     SweepingScope sweepingScope(*heap());
 
 #if ASAN_ENABLED

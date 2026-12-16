@@ -7,10 +7,12 @@
 //   Tests calls related to glReadPixels.
 //
 
-#include "common/unsafe_buffers.h"
+#include "common/span.h"
 #include "test_utils/ANGLETest.h"
 
+#include <algorithm>
 #include <array>
+#include <sstream>
 
 #include "test_utils/gl_raii.h"
 #include "util/random_utils.h"
@@ -107,6 +109,323 @@ TEST_P(ReadPixelsTest, LargeTexture)
     }
 }
 
+// The framebuffer glReadPixels reads from.
+enum class ReadTarget
+{
+    DefaultFramebuffer,
+    Texture,
+    Renderbuffer,
+};
+
+// The read rectangle, relative to the framebuffer.
+enum class ReadRegion
+{
+    Whole,
+    Inside,
+    ClippedBottom,
+    ClippedTop,
+    ClippedBottomAndTop,
+    ClippedLeft,
+    ClippedRight,
+    ClippedAllEdges,
+    OneRowAfterClipping,
+    Outside,
+};
+
+// Platform, read target, read region, GL_PACK_ALIGNMENT, whether GL_PACK_ROW_LENGTH,
+// GL_PACK_SKIP_PIXELS and GL_PACK_SKIP_ROWS are set, GL_PACK_REVERSE_ROW_ORDER_ANGLE, and whether
+// the read goes into a GL_PIXEL_PACK_BUFFER instead of client memory.
+using ReadPixelsReverseRowOrderTestParams =
+    std::tuple<angle::PlatformParameters, ReadTarget, ReadRegion, GLint, bool, bool, bool>;
+
+const char *ReadTargetName(ReadTarget target)
+{
+    switch (target)
+    {
+        case ReadTarget::DefaultFramebuffer:
+            return "DefaultFramebuffer";
+        case ReadTarget::Texture:
+            return "Texture";
+        case ReadTarget::Renderbuffer:
+            return "Renderbuffer";
+    }
+    return "";
+}
+
+const char *ReadRegionName(ReadRegion region)
+{
+    switch (region)
+    {
+        case ReadRegion::Whole:
+            return "Whole";
+        case ReadRegion::Inside:
+            return "Inside";
+        case ReadRegion::ClippedBottom:
+            return "ClippedBottom";
+        case ReadRegion::ClippedTop:
+            return "ClippedTop";
+        case ReadRegion::ClippedBottomAndTop:
+            return "ClippedBottomAndTop";
+        case ReadRegion::ClippedLeft:
+            return "ClippedLeft";
+        case ReadRegion::ClippedRight:
+            return "ClippedRight";
+        case ReadRegion::ClippedAllEdges:
+            return "ClippedAllEdges";
+        case ReadRegion::OneRowAfterClipping:
+            return "OneRowAfterClipping";
+        case ReadRegion::Outside:
+            return "Outside";
+    }
+    return "";
+}
+
+std::string ReadPixelsReverseRowOrderTestPrint(
+    const ::testing::TestParamInfo<ReadPixelsReverseRowOrderTestParams> &paramsInfo)
+{
+    const ReadPixelsReverseRowOrderTestParams &params = paramsInfo.param;
+    std::ostringstream out;
+    out << std::get<0>(params) << "__" << ReadTargetName(std::get<1>(params)) << "_"
+        << ReadRegionName(std::get<2>(params)) << "_Alignment" << std::get<3>(params);
+    if (std::get<4>(params))
+    {
+        out << "_PackSubimage";
+    }
+    out << (std::get<5>(params) ? "_Reversed" : "_Normal");
+    if (std::get<6>(params))
+    {
+        out << "_PackBuffer";
+    }
+    return out.str();
+}
+
+// Tests glReadPixels into client memory with GL_ANGLE_pack_reverse_row_order.
+class ReadPixelsReverseRowOrderTest : public ANGLETest<ReadPixelsReverseRowOrderTestParams>
+{
+  protected:
+    // Odd sizes catch row padding and width/height mix-ups.
+    static constexpr GLsizei kWindowWidth       = 23;
+    static constexpr GLsizei kWindowHeight      = 17;
+    static constexpr GLsizei kFramebufferWidth  = 13;
+    static constexpr GLsizei kFramebufferHeight = 11;
+    static constexpr GLubyte kUntouched         = 0xAB;
+
+    struct ReadRect
+    {
+        GLint x;
+        GLint y;
+        GLsizei width;
+        GLsizei height;
+    };
+
+    ReadPixelsReverseRowOrderTest()
+    {
+        setWindowWidth(kWindowWidth);
+        setWindowHeight(kWindowHeight);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+
+    static ReadRect GetReadRect(ReadRegion region, GLsizei width, GLsizei height)
+    {
+        switch (region)
+        {
+            case ReadRegion::Whole:
+                return {0, 0, width, height};
+            case ReadRegion::Inside:
+                return {3, 2, width - 7, height - 5};
+            case ReadRegion::ClippedBottom:
+                return {2, -5, width - 4, height};
+            case ReadRegion::ClippedTop:
+                return {2, 5, width - 4, height};
+            case ReadRegion::ClippedBottomAndTop:
+                return {2, -4, width - 4, height + 9};
+            case ReadRegion::ClippedLeft:
+                return {-4, 1, width, height - 2};
+            case ReadRegion::ClippedRight:
+                return {5, 1, width, height - 2};
+            case ReadRegion::ClippedAllEdges:
+                return {-3, -4, width + 6, height + 9};
+            case ReadRegion::OneRowAfterClipping:
+                return {1, height - 1, 5, 3};
+            case ReadRegion::Outside:
+                return {width + 1, height + 1, 4, 4};
+        }
+        return {};
+    }
+};
+
+// Test that glReadPixels places the rows in the order GL_PACK_REVERSE_ROW_ORDER_ANGLE selects, at
+// the offsets the pack state selects, and writes nothing outside them.
+TEST_P(ReadPixelsReverseRowOrderTest, ReadPixels)
+{
+    const ReadTarget target = std::get<1>(GetParam());
+    const ReadRegion region = std::get<2>(GetParam());
+    const GLint alignment   = std::get<3>(GetParam());
+    const bool packSubimage = std::get<4>(GetParam());
+    const bool reverse      = std::get<5>(GetParam());
+    const bool packBuffer   = std::get<6>(GetParam());
+
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_ANGLE_pack_reverse_row_order"));
+    ANGLE_SKIP_TEST_IF(packSubimage && getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_NV_pack_subimage"));
+    ANGLE_SKIP_TEST_IF(target == ReadTarget::Renderbuffer && getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_OES_rgb8_rgba8"));
+    ANGLE_SKIP_TEST_IF(packBuffer && getClientMajorVersion() < 3 &&
+                       !(IsGLExtensionEnabled("GL_NV_pixel_buffer_object") &&
+                         IsGLExtensionEnabled("GL_EXT_map_buffer_range") &&
+                         IsGLExtensionEnabled("GL_OES_mapbuffer")));
+
+    GLsizei fbWidth  = kWindowWidth;
+    GLsizei fbHeight = kWindowHeight;
+    GLTexture texture;
+    GLRenderbuffer renderbuffer;
+    GLFramebuffer framebuffer;
+    if (target != ReadTarget::DefaultFramebuffer)
+    {
+        fbWidth  = kFramebufferWidth;
+        fbHeight = kFramebufferHeight;
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        if (target == ReadTarget::Texture)
+        {
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fbWidth, fbHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         nullptr);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        }
+        else
+        {
+            glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, fbWidth, fbHeight);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                      renderbuffer);
+        }
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    }
+
+    // Each pixel gets a unique color: red is the column and green is the row.
+    constexpr char kFS[] = R"(precision mediump float;
+void main()
+{
+    gl_FragColor = vec4(floor(gl_FragCoord.xy) / 255.0, 1.0, 1.0);
+})";
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glViewport(0, 0, fbWidth, fbHeight);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+
+    const ReadRect rect    = GetReadRect(region, fbWidth, fbHeight);
+    const GLint rowLength  = packSubimage ? rect.width + 3 : 0;
+    const GLint skipPixels = packSubimage ? 2 : 0;
+    const GLint skipRows   = packSubimage ? 3 : 0;
+
+    constexpr size_t kPixelBytes = 4;
+    const size_t rowPitch =
+        (static_cast<size_t>(rowLength ? rowLength : rect.width) * kPixelBytes + alignment - 1) /
+        alignment * alignment;
+    const size_t dataStart    = skipRows * rowPitch + skipPixels * kPixelBytes;
+    const size_t requiredSize = dataStart + rowPitch * (rect.height - 1) + rect.width * kPixelBytes;
+    // The second half catches writes past the end of the destination.
+    std::vector<GLubyte> buffer(requiredSize * 2, kUntouched);
+    GLBuffer pixelPackBuffer;
+    if (packBuffer)
+    {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelPackBuffer);
+        // GL_STATIC_READ would be the fitting usage, but ES2 does not have it.
+        glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(buffer.size()), buffer.data(),
+                     GL_STATIC_DRAW);
+    }
+
+    glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+    if (packSubimage)
+    {
+        glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
+        glPixelStorei(GL_PACK_SKIP_PIXELS, skipPixels);
+        glPixelStorei(GL_PACK_SKIP_ROWS, skipRows);
+    }
+    glPixelStorei(GL_PACK_REVERSE_ROW_ORDER_ANGLE, reverse);
+    glReadPixels(rect.x, rect.y, rect.width, rect.height, GL_RGBA, GL_UNSIGNED_BYTE,
+                 packBuffer ? nullptr : buffer.data());
+    ASSERT_GL_NO_ERROR();
+
+    if (packBuffer)
+    {
+        const GLsizeiptr size = static_cast<GLsizeiptr>(buffer.size());
+        const bool es3        = getClientMajorVersion() >= 3;
+        Span<const GLubyte> mapped =
+            es3 ? MapBufferRange<const GLubyte>(GL_PIXEL_PACK_BUFFER, 0, size, GL_MAP_READ_BIT)
+                : MapBufferRangeEXT<const GLubyte>(GL_PIXEL_PACK_BUFFER, 0, size, GL_MAP_READ_BIT);
+        ASSERT_EQ(buffer.size(), mapped.size());
+        Span(buffer).copy_from(mapped);
+        if (es3)
+        {
+            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        }
+        else
+        {
+            glUnmapBufferOES(GL_PIXEL_PACK_BUFFER);
+        }
+        ASSERT_GL_NO_ERROR();
+    }
+
+    // Every byte of the destination stays untouched except the pixels of the read rectangle: the
+    // skipped bytes, the bytes between rows and the bytes past the end. Pixels outside the
+    // framebuffer are undefined.
+    constexpr int kUndefined = -1;
+    std::vector<int> expected(buffer.size(), kUntouched);
+    for (GLsizei row = 0; row < rect.height; ++row)
+    {
+        const GLint y = reverse ? rect.y + rect.height - 1 - row : rect.y + row;
+        for (GLsizei column = 0; column < rect.width; ++column)
+        {
+            const GLint x     = rect.x + column;
+            const bool inside = x >= 0 && x < fbWidth && y >= 0 && y < fbHeight;
+            const std::array<int, kPixelBytes> color = {x, y, 255, 255};
+            for (size_t channel = 0; channel < kPixelBytes; ++channel)
+            {
+                expected[dataStart + row * rowPitch + column * kPixelBytes + channel] =
+                    inside ? color[channel] : kUndefined;
+            }
+        }
+    }
+
+    auto describeByte = [&](size_t i) {
+        std::ostringstream description;
+        description << "byte " << i;
+        if (i < dataStart)
+        {
+            description << " (skipped)";
+        }
+        else if (i >= requiredSize)
+        {
+            description << " (past the end)";
+        }
+        else
+        {
+            const size_t row         = (i - dataStart) / rowPitch;
+            const size_t offsetInRow = (i - dataStart) % rowPitch;
+            if (offsetInRow < rect.width * kPixelBytes)
+            {
+                description << " (row " << row << ", column " << offsetInRow / kPixelBytes << ")";
+            }
+            else
+            {
+                description << " (between rows " << row << " and " << row + 1 << ")";
+            }
+        }
+        return description.str();
+    };
+    for (size_t i = 0; i < buffer.size(); ++i)
+    {
+        if (expected[i] != kUndefined)
+        {
+            ASSERT_EQ(expected[i], static_cast<int>(buffer[i])) << describeByte(i);
+        }
+    }
+}
+
 class ReadPixelsPBONVTest : public ReadPixelsTest
 {
   protected:
@@ -187,13 +506,13 @@ TEST_P(ReadPixelsPBONVTest, Basic)
     glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
     glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, 0);
 
-    void *mappedPtr = glMapBufferRangeEXT(GL_PIXEL_PACK_BUFFER, 0, mPBOBufferSize, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor =
+        MapBufferRangeEXT<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, mPBOBufferSize, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor::red, dataColor[0]);
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::red, dataColor[16 * 16 - 2]));
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[16 * 16 - 1]));
+    EXPECT_EQ(GLColor::red, dataColor[16 * 16 - 2]);
+    EXPECT_EQ(GLColor::green, dataColor[16 * 16 - 1]);
 
     glUnmapBufferOES(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -218,12 +537,11 @@ TEST_P(ReadPixelsPBONVTest, SubDataPreservesContents)
     glBindBuffer(GL_ARRAY_BUFFER, mPBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, 4, data);
 
-    void *mappedPtr    = glMapBufferRangeEXT(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRangeEXT<const GLColor>(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor(1, 2, 3, 4), dataColor[0]);
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::red, dataColor[1]));
+    EXPECT_EQ(GLColor::red, dataColor[1]);
 
     glUnmapBufferOES(GL_ARRAY_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -251,12 +569,11 @@ TEST_P(ReadPixelsPBONVTest, DynamicPBO)
     glBindBuffer(GL_ARRAY_BUFFER, mPBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, 4, data);
 
-    void *mappedPtr    = glMapBufferRangeEXT(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRangeEXT<const GLColor>(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor(1, 2, 3, 4), dataColor[0]);
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::red, dataColor[1]));
+    EXPECT_EQ(GLColor::red, dataColor[1]);
 
     glUnmapBufferOES(GL_ARRAY_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -281,14 +598,13 @@ TEST_P(ReadPixelsPBONVTest, ReadFromFBO)
     glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
     glReadPixels(0, 0, mFBOWidth, mFBOHeight, GL_RGBA, GL_UNSIGNED_BYTE, 0);
 
-    void *mappedPtr =
-        glMapBufferRangeEXT(GL_PIXEL_PACK_BUFFER, 0, 4 * mFBOWidth * mFBOHeight, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRangeEXT<const GLColor>(GL_PIXEL_PACK_BUFFER, 0,
+                                                      4 * mFBOWidth * mFBOHeight, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor::red, dataColor[0]);
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::red, dataColor[mFBOWidth * mFBOHeight - 2]));
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[mFBOWidth * mFBOHeight - 1]));
+    EXPECT_EQ(GLColor::red, dataColor[mFBOWidth * mFBOHeight - 2]);
+    EXPECT_EQ(GLColor::green, dataColor[mFBOWidth * mFBOHeight - 1]);
 
     glUnmapBufferOES(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -317,14 +633,13 @@ TEST_P(ReadPixelsPBONVTest, ReadFromFBOWithDataOffset)
     glReadPixels(0, 0, mFBOWidth, mFBOHeight - 1, GL_RGBA, GL_UNSIGNED_BYTE,
                  reinterpret_cast<void *>(mFBOWidth * static_cast<uintptr_t>(4)));
 
-    void *mappedPtr =
-        glMapBufferRangeEXT(GL_PIXEL_PACK_BUFFER, 0, 4 * mFBOWidth * mFBOHeight, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRangeEXT<const GLColor>(GL_PIXEL_PACK_BUFFER, 0,
+                                                      4 * mFBOWidth * mFBOHeight, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[mFBOWidth]));
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::red, dataColor[mFBOWidth + 1]));
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::red, dataColor[mFBOWidth * mFBOHeight - 1]));
+    EXPECT_EQ(GLColor::green, dataColor[mFBOWidth]);
+    EXPECT_EQ(GLColor::red, dataColor[mFBOWidth + 1]);
+    EXPECT_EQ(GLColor::red, dataColor[mFBOWidth * mFBOHeight - 1]);
 
     glUnmapBufferOES(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -421,14 +736,114 @@ TEST_P(ReadPixelsPBOTest, Basic)
     glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
     glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, 0);
 
-    void *mappedPtr    = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 32, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, 32, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor::red, dataColor[0]);
 
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
+}
+
+// Test that RGB565 readback produces identical results with and without a PBO.
+TEST_P(ReadPixelsPBOTest, RGB565MatchesClientMemory)
+{
+    GLRenderbuffer renderbuffer;
+    glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, 1, 1);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glDisable(GL_DITHER);
+    glClearColor(107.0f / 255.0f, 1.0f, 132.0f / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+
+    const GLColor *mappedColor = static_cast<const GLColor *>(
+        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, sizeof(GLColor), GL_MAP_READ_BIT));
+    ASSERT_NE(nullptr, mappedColor);
+    const GLColor pboResult = *mappedColor;
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_PIXEL_PACK_BUFFER));
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    GLColor clientResult;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &clientResult);
+    ASSERT_GL_NO_ERROR();
+
+    EXPECT_EQ(clientResult, pboResult);
+}
+
+// Test that PBO readback is synchronized with color attachment writes in SharedPresent layout.
+TEST_P(ReadPixelsPBOTest, SharedPresentPBOReadback)
+{
+    ANGLE_SKIP_TEST_IF(!IsVulkan());
+    ANGLE_SKIP_TEST_IF(!IsEGLDisplayExtensionEnabled(getEGLWindow()->getDisplay(),
+                                                     "EGL_KHR_mutable_render_buffer"));
+
+    setMutableRenderBuffer(true);
+    recreateTestFixture();
+    ASSERT_FALSE(HasFatalFailure());
+    ANGLE_SKIP_TEST_IF(IsSkipped());
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+    const GLint colorLocation = glGetUniformLocation(program, essl1_shaders::ColorUniform());
+    ASSERT_NE(-1, colorLocation);
+
+    EGLWindow *window = getEGLWindow();
+    ASSERT_EGL_TRUE(eglSurfaceAttrib(window->getDisplay(), window->getSurface(), EGL_RENDER_BUFFER,
+                                     EGL_SINGLE_BUFFER));
+
+    glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (!eglSwapBuffers(window->getDisplay(), window->getSurface()))
+    {
+        ASSERT_EGL_ERROR(EGL_BAD_MATCH);
+        ASSERT_EGL_TRUE(eglSurfaceAttrib(window->getDisplay(), window->getSurface(),
+                                         EGL_RENDER_BUFFER, EGL_BACK_BUFFER));
+        GTEST_SKIP() << "Shared present mode is not supported by this surface.";
+    }
+
+    EGLint renderBuffer = EGL_BACK_BUFFER;
+    ASSERT_EGL_TRUE(eglQueryContext(window->getDisplay(), window->getContext(), EGL_RENDER_BUFFER,
+                                    &renderBuffer));
+    ASSERT_EQ(EGL_SINGLE_BUFFER, renderBuffer);
+
+    const GLsizei width     = getWindowWidth();
+    const GLsizei height    = getWindowHeight();
+    const size_t pixelCount = width * height;
+    const size_t dataSize   = pixelCount * sizeof(GLColor);
+
+    glUseProgram(program);
+    // Change colors so stale image contents cannot accidentally match the current draw.
+    for (const GLColor &color : {GLColor::green, GLColor::red, GLColor::blue})
+    {
+        const angle::Vector4 normalizedColor = color.toNormalizedVector();
+        glUniform4f(colorLocation, normalizedColor.x(), normalizedColor.y(), normalizedColor.z(),
+                    normalizedColor.w());
+        // A draw, unlike a deferred clear, requires color attachment writes before compute reads.
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+
+        // Keep default pack row order so framebuffer Y inversion requires compute readback.
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+
+        const GLColor *pixels = static_cast<const GLColor *>(
+            glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, dataSize, GL_MAP_READ_BIT));
+        ASSERT_NE(nullptr, pixels);
+        // SAFETY: pixels maps dataSize bytes, which contains pixelCount GLColor elements.
+        // The range is checked before the buffer is unmapped.
+        EXPECT_TRUE(ANGLE_UNSAFE_BUFFERS(
+            std::all_of(pixels, pixels + pixelCount,
+                        [&color](const GLColor &pixel) { return pixel == color; })))
+            << "Expected PBO color: " << color;
+        EXPECT_GL_TRUE(glUnmapBuffer(GL_PIXEL_PACK_BUFFER));
+        ASSERT_GL_NO_ERROR();
+    }
 }
 
 // Test copy to snorm
@@ -473,18 +888,18 @@ TEST_P(ReadPixelsPBOTest, Snorm)
     glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_BYTE, 0);
 
     std::vector<GLColor> result(kSize * kSize);
-    void *mappedPtr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4, GL_MAP_READ_BIT);
-    ANGLE_UNSAFE_TODO(memcpy(result.data(), mappedPtr, kSize * kSize * 4));
+    Span(result).copy_from(
+        MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4, GL_MAP_READ_BIT));
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
 
-    auto verify = [&](const GLColor expect[4]) {
+    auto verify = [&](Span<const GLColor, 4> expect) {
         for (size_t i = 0; i < kSize; ++i)
         {
             for (size_t j = 0; j < kSize; ++j)
             {
                 uint32_t index = (i < kSize / 2 ? 0 : 1) << 1 | (j < kSize / 2 ? 0 : 1);
-                ANGLE_UNSAFE_TODO(EXPECT_EQ(result[i * kSize + j], expect[index])) << i << " " << j;
+                EXPECT_EQ(result[i * kSize + j], expect[index]) << i << " " << j;
             }
         }
     };
@@ -511,8 +926,8 @@ TEST_P(ReadPixelsPBOTest, Snorm)
         glPixelStorei(GL_PACK_REVERSE_ROW_ORDER_ANGLE, GL_TRUE);
         glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_BYTE, 0);
 
-        mappedPtr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4, GL_MAP_READ_BIT);
-        ANGLE_UNSAFE_TODO(memcpy(result.data(), mappedPtr, kSize * kSize * 4));
+        Span(result).copy_from(MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0,
+                                                             kSize * kSize * 4, GL_MAP_READ_BIT));
         glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         EXPECT_GL_NO_ERROR();
 
@@ -553,9 +968,8 @@ TEST_P(ReadPixelsPBOTest, SrgbUnorm)
     glPixelStorei(GL_PACK_REVERSE_ROW_ORDER_ANGLE, GL_TRUE);
     glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, 0);
 
-    GLColor result;
-    void *mappedPtr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4, GL_MAP_READ_BIT);
-    ANGLE_UNSAFE_TODO(memcpy(result.data(), mappedPtr, kSize * kSize * 4));
+    const GLColor result = MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4,
+                                                         GL_MAP_READ_BIT)[0];
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
 
@@ -604,8 +1018,7 @@ TEST_P(ReadPixelsPBOTest, ArrayBufferTarget)
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     glBindBuffer(GL_ARRAY_BUFFER, mPBO);
 
-    void *mappedPtr    = glMapBufferRange(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRange<const GLColor>(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor::red, dataColor[0]);
@@ -633,16 +1046,15 @@ TEST_P(ReadPixelsPBOTest, ExistingDataPreserved)
 
     // Read 16x16 region from green backbuffer to PBO at offset 16
     glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, reinterpret_cast<void *>(16));
-    void *mappedPtr =
-        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 17 * sizeof(GLColor), GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, 17 * sizeof(GLColor),
+                                                   GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     // Test pixel 0 is red (existing data)
     EXPECT_EQ(GLColor::red, dataColor[0]);
 
     // Test pixel 16 is green (new data)
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[16]));
+    EXPECT_EQ(GLColor::green, dataColor[16]);
 
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -664,8 +1076,7 @@ TEST_P(ReadPixelsPBOTest, SubDataPreservesContents)
     glBindBuffer(GL_ARRAY_BUFFER, mPBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, 4, data);
 
-    void *mappedPtr    = glMapBufferRange(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRange<const GLColor>(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor(1, 2, 3, 4), dataColor[0]);
@@ -693,12 +1104,11 @@ TEST_P(ReadPixelsPBOTest, SubDataOffsetPreservesContents)
     glBindBuffer(GL_ARRAY_BUFFER, mPBO);
     glBufferSubData(GL_ARRAY_BUFFER, 16, 4, data);
 
-    void *mappedPtr    = glMapBufferRange(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRange<const GLColor>(GL_ARRAY_BUFFER, 0, 32, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor::red, dataColor[0]);
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor(1, 2, 3, 4), dataColor[4]));
+    EXPECT_EQ(GLColor(1, 2, 3, 4), dataColor[4]);
 
     glUnmapBuffer(GL_ARRAY_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -755,15 +1165,14 @@ void main()
     // Read the framebuffer pixels
     glReadPixels(0, 0, mFBOWidth, mFBOHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
-    void *mappedPtr =
-        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, sizeof(kInitialData), GL_MAP_READ_BIT);
-    GLColor *dataColor = static_cast<GLColor *>(mappedPtr);
+    auto dataColor = MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, sizeof(kInitialData),
+                                                   GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor::blue, dataColor[0]);
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[1]));
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[2]));
-    ANGLE_UNSAFE_TODO(EXPECT_EQ(GLColor::green, dataColor[3]));
+    EXPECT_EQ(GLColor::green, dataColor[1]);
+    EXPECT_EQ(GLColor::green, dataColor[2]);
+    EXPECT_EQ(GLColor::green, dataColor[3]);
 
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -800,8 +1209,9 @@ TEST_P(ReadPixelsPBOTest, SmallRowLength)
     glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     ASSERT_GL_NO_ERROR();
 
-    void *mappedPtr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, mPBOBufferSize, GL_MAP_READ_BIT);
-    ASSERT_NE(nullptr, mappedPtr);
+    auto dataColor =
+        MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, mPBOBufferSize, GL_MAP_READ_BIT);
+    ASSERT_FALSE(dataColor.empty());
     ASSERT_GL_NO_ERROR();
 
     // TODO(anglebug.com/354005999)
@@ -809,11 +1219,10 @@ TEST_P(ReadPixelsPBOTest, SmallRowLength)
     // Suppressed until a fallback is implemented
     if (!IsMetal())
     {
-        GLColor *colorPtr = static_cast<GLColor *>(mappedPtr);
-        EXPECT_EQ(colorPtr[0], GLColor::red);
-        ANGLE_UNSAFE_TODO(EXPECT_EQ(colorPtr[1], GLColor::blue));
-        ANGLE_UNSAFE_TODO(EXPECT_EQ(colorPtr[2], GLColor::white));
-        ANGLE_UNSAFE_TODO(EXPECT_EQ(colorPtr[3], GLColor::black));
+        EXPECT_EQ(dataColor[0], GLColor::red);
+        EXPECT_EQ(dataColor[1], GLColor::blue);
+        EXPECT_EQ(dataColor[2], GLColor::white);
+        EXPECT_EQ(dataColor[3], GLColor::black);
     }
     ASSERT_TRUE(glUnmapBuffer(GL_PIXEL_PACK_BUFFER));
     ASSERT_GL_NO_ERROR();
@@ -844,20 +1253,19 @@ TEST_P(ReadPixelsPBOTest, PackLargeRowLength)
     glReadPixels(0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     EXPECT_GL_NO_ERROR();
 
-    void *mappedPtr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
-    ASSERT_NE(nullptr, mappedPtr);
+    auto dataColor =
+        MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
+    ASSERT_FALSE(dataColor.empty());
 
-    const GLColor *colorPtr = static_cast<const GLColor *>(mappedPtr);
     GLColor actualColorRow0;
     GLColor actualColorRow1;
 
     // Check row 0 pixel (at byte offset 0)
-    actualColorRow0 = colorPtr[0];
+    actualColorRow0 = dataColor[0];
 
     // Check row 1 pixel (at byte offset kByteOffsetToVerify)
     constexpr size_t kRow1OffsetInPixels = kByteOffsetToVerify / sizeof(GLColor);
-    // SAFETY: test-only code.
-    ANGLE_UNSAFE_BUFFERS(actualColorRow1 = colorPtr[kRow1OffsetInPixels]);
+    actualColorRow1                      = dataColor[kRow1OffsetInPixels];
 
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 
@@ -1088,20 +1496,18 @@ class ReadPixelsTextureNorm16PBOTest : public ReadPixelsTest
             ANGLE_SKIP_TEST_IF(!supportedCombination);
         }
 
-        T *dataRead =
-            static_cast<T *>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, offset, 8, GL_MAP_READ_BIT));
+        auto dataRead = MapBufferRange<const T>(GL_PIXEL_PACK_BUFFER, offset, 8, GL_MAP_READ_BIT);
         ASSERT_GL_NO_ERROR();
 
         EXPECT_EQ(dataRead[0], data[0]);
         if (readFormat == GL_RGBA || readFormat == GL_RG)
         {
-            ANGLE_UNSAFE_TODO(EXPECT_EQ(dataRead[1], format != GL_RED ? data[1] : 0));
+            EXPECT_EQ(dataRead[1], format != GL_RED ? data[1] : 0);
         }
         if (readFormat == GL_RGBA)
         {
-            ANGLE_UNSAFE_TODO(EXPECT_EQ(dataRead[2], format == GL_RGBA ? data[2] : 0));
-            ANGLE_UNSAFE_TODO(
-                EXPECT_EQ(dataRead[3], format == GL_RGBA ? data[3] : (isSigned ? 32767 : 65535)));
+            EXPECT_EQ(dataRead[2], format == GL_RGBA ? data[2] : 0);
+            EXPECT_EQ(dataRead[3], format == GL_RGBA ? data[3] : (isSigned ? 32767 : 65535));
         }
         glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     }
@@ -1300,10 +1706,10 @@ TEST_P(ReadPixelsMultisampleTest, DefaultFramebufferPBO)
 
     const std::vector<angle::GLColor> expectedColor(w * h, GLColor::red);
     std::vector<angle::GLColor> actualColor(w * h);
-    const void *mapPointer =
-        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, sizeof(angle::GLColor) * w * h, GL_MAP_READ_BIT);
-    ASSERT_NE(nullptr, mapPointer);
-    ANGLE_UNSAFE_TODO(memcpy(actualColor.data(), mapPointer, sizeof(angle::GLColor) * w * h));
+    auto mapped = MapBufferRange<const angle::GLColor>(
+        GL_PIXEL_PACK_BUFFER, 0, sizeof(angle::GLColor) * w * h, GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
+    Span(actualColor).copy_from(mapped);
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 
     EXPECT_EQ(expectedColor, actualColor);
@@ -1441,11 +1847,10 @@ class ReadPixelsTextureTest : public ANGLETest<>
         const std::vector<angle::GLColor> expectedColor(size * size, getColorValue(level, layer));
         std::vector<angle::GLColor> actualColor(size * size);
 
-        void *mapPointer = glMapBufferRange(GL_PIXEL_PACK_BUFFER, offset,
-                                            sizeof(angle::GLColor) * size * size, GL_MAP_READ_BIT);
-        ASSERT_NE(nullptr, mapPointer);
-        ANGLE_UNSAFE_TODO(
-            memcpy(actualColor.data(), mapPointer, sizeof(angle::GLColor) * size * size));
+        auto mapped = MapBufferRange<const angle::GLColor>(
+            GL_PIXEL_PACK_BUFFER, offset, sizeof(angle::GLColor) * size * size, GL_MAP_READ_BIT);
+        ASSERT_FALSE(mapped.empty());
+        Span(actualColor).copy_from(mapped);
         glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 
         ASSERT_GL_NO_ERROR();
@@ -1792,8 +2197,8 @@ TEST_P(ReadPixelsFloat32TypePBOTest, Basic)
     glReadPixels(0, 0, mFBOWidth, mFBOHeight, GL_RGBA, GL_FLOAT, 0);
     EXPECT_GL_NO_ERROR();
 
-    void *mappedPtr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, mPBOBufferSize, GL_MAP_READ_BIT);
-    GLColor32F *dataColor = static_cast<GLColor32F *>(mappedPtr);
+    auto dataColor =
+        MapBufferRange<const GLColor32F>(GL_PIXEL_PACK_BUFFER, 0, mPBOBufferSize, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
 
     EXPECT_EQ(GLColor32F(0.5f, 0.2f, 0.3f, 0.4f), dataColor[0]);
@@ -1856,6 +2261,286 @@ TEST_P(ReadPixelsWebGLErrorTest, FormatIsDepthComponent)
     EXPECT_GL_ERROR(GL_INVALID_ENUM);
 }
 
+// Test class for reading pixels from framebuffers with multiple color attachments.
+class ReadPixelsMultipleColorAttachmentsTest : public ANGLETest<>
+{
+  protected:
+    static constexpr int kSize = 16;
+
+    void makeAttachedTexture(GLTexture &texture, GLenum attachment)
+    {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kSize, kSize);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture, 0);
+    }
+
+    void verifyReadColor(GLenum readBuffer, const GLColor &color)
+    {
+        glReadBuffer(readBuffer);
+        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, color);
+        EXPECT_GL_NO_ERROR();
+    }
+};
+
+// Test that reading pixels from each color attachment of a framebuffer with multiple color
+// attachments returns that attachment's data.
+TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromEachAttachment)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+layout(location = 0) out vec4 color0;
+layout(location = 1) out vec4 color1;
+layout(location = 2) out vec4 color2;
+layout(location = 3) out vec4 color3;
+void main()
+{
+    color0 = vec4(1.0, 0.0, 0.0, 1.0);
+    color1 = vec4(0.0, 1.0, 0.0, 1.0);
+    color2 = vec4(0.0, 0.0, 1.0, 1.0);
+    color3 = vec4(1.0, 1.0, 0.0, 1.0);
+})";
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    constexpr size_t kAttachmentCount = 4;
+    std::array<GLTexture, kAttachmentCount> textures;
+    std::array<GLenum, kAttachmentCount> drawBuffers;
+    for (size_t i = 0; i < kAttachmentCount; ++i)
+    {
+        drawBuffers[i] = static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i);
+        makeAttachedTexture(textures[i], drawBuffers[i]);
+    }
+    glDrawBuffers(kAttachmentCount, drawBuffers.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    ASSERT_GL_NO_ERROR();
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+
+    const std::array<GLColor, kAttachmentCount> kColors = {GLColor::red, GLColor::green,
+                                                           GLColor::blue, GLColor::yellow};
+
+    // Read the attachments back in an order that switches the read buffer between reads.
+    for (size_t i : {1u, 3u, 0u, 2u, 1u})
+    {
+        verifyReadColor(static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i), kColors[i]);
+    }
+}
+
+// Test that reading into a pixel pack buffer from a framebuffer with multiple color attachments
+// returns the selected attachment's data.
+TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromEachAttachmentWithPBO)
+{
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    std::array<GLTexture, 2> textures;
+    makeAttachedTexture(textures[0], GL_COLOR_ATTACHMENT0);
+    makeAttachedTexture(textures[1], GL_COLOR_ATTACHMENT1);
+
+    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, kDrawBuffers.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    constexpr std::array<float, 4> kRed   = {1.0f, 0.0f, 0.0f, 1.0f};
+    constexpr std::array<float, 4> kGreen = {0.0f, 1.0f, 0.0f, 1.0f};
+    glClearBufferfv(GL_COLOR, 0, kRed.data());
+    glClearBufferfv(GL_COLOR, 1, kGreen.data());
+    ASSERT_GL_NO_ERROR();
+
+    GLBuffer pbo;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_PACK_BUFFER, kSize * kSize * 4, nullptr, GL_STREAM_READ);
+
+    const std::array<GLColor, 2> kColors = {GLColor::red, GLColor::green};
+    for (size_t i : {1u, 0u, 1u})
+    {
+        glReadBuffer(static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i));
+        glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        ASSERT_GL_NO_ERROR();
+
+        const void *mappedPtr =
+            glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4, GL_MAP_READ_BIT);
+        ASSERT_NE(nullptr, mappedPtr);
+        const auto &pixels = *static_cast<const std::array<GLColor, kSize * kSize> *>(mappedPtr);
+        for (size_t j = 0; j < pixels.size(); ++j)
+        {
+            EXPECT_EQ(kColors[i], pixels[j]) << "pixel " << j;
+        }
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        ASSERT_GL_NO_ERROR();
+    }
+}
+
+// Test that a read area extending outside a framebuffer with multiple renderbuffer color
+// attachments only writes the in-bounds region of the destination.
+TEST_P(ReadPixelsMultipleColorAttachmentsTest, ClippedReadFromRenderbufferAttachment)
+{
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    std::array<GLRenderbuffer, 2> renderbuffers;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[i]);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kSize, kSize);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
+                                  GL_RENDERBUFFER, renderbuffers[i]);
+    }
+
+    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, kDrawBuffers.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    constexpr std::array<float, 4> kRed  = {1.0f, 0.0f, 0.0f, 1.0f};
+    constexpr std::array<float, 4> kBlue = {0.0f, 0.0f, 1.0f, 1.0f};
+    glClearBufferfv(GL_COLOR, 0, kRed.data());
+    glClearBufferfv(GL_COLOR, 1, kBlue.data());
+    ASSERT_GL_NO_ERROR();
+
+    // Read an area that extends past every edge of the framebuffer.
+    constexpr int kOffset   = 4;
+    constexpr int kReadSize = kSize + 2 * kOffset;
+    const GLColor kSentinel(1, 2, 3, 4);
+    std::vector<GLColor> pixels(kReadSize * kReadSize, kSentinel);
+    glReadBuffer(GL_COLOR_ATTACHMENT1);
+    glReadPixels(-kOffset, -kOffset, kReadSize, kReadSize, GL_RGBA, GL_UNSIGNED_BYTE,
+                 pixels.data());
+    EXPECT_GL_NO_ERROR();
+
+    for (int y = 0; y < kReadSize; ++y)
+    {
+        for (int x = 0; x < kReadSize; ++x)
+        {
+            const bool inBounds =
+                x >= kOffset && x < kOffset + kSize && y >= kOffset && y < kOffset + kSize;
+            EXPECT_EQ(inBounds ? GLColor::blue : kSentinel, pixels[y * kReadSize + x])
+                << "at (" << x << ", " << y << ")";
+        }
+    }
+}
+
+// Test reading from a framebuffer whose color attachments are layers of a 2D array texture.
+TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromTextureArrayLayerAttachments)
+{
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, kSize, kSize, 2);
+
+    // Attach the layers in reverse order.
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texture, 0, 0);
+
+    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, kDrawBuffers.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    constexpr std::array<float, 4> kGreen  = {0.0f, 1.0f, 0.0f, 1.0f};
+    constexpr std::array<float, 4> kYellow = {1.0f, 1.0f, 0.0f, 1.0f};
+    glClearBufferfv(GL_COLOR, 0, kGreen.data());
+    glClearBufferfv(GL_COLOR, 1, kYellow.data());
+    ASSERT_GL_NO_ERROR();
+
+    verifyReadColor(GL_COLOR_ATTACHMENT1, GLColor::yellow);
+    verifyReadColor(GL_COLOR_ATTACHMENT0, GLColor::green);
+}
+
+// Test reading integer data from each color attachment of a framebuffer with multiple integer
+// color attachments.
+TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromEachIntegerAttachment)
+{
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    std::array<GLTexture, 2> textures;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        glBindTexture(GL_TEXTURE_2D, textures[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8UI, kSize, kSize);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
+                               GL_TEXTURE_2D, textures[i], 0);
+    }
+
+    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, kDrawBuffers.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    constexpr std::array<std::array<GLuint, 4>, 2> kValues = {{{11, 22, 33, 44}, {55, 66, 77, 88}}};
+    glClearBufferuiv(GL_COLOR, 0, kValues[0].data());
+    glClearBufferuiv(GL_COLOR, 1, kValues[1].data());
+    ASSERT_GL_NO_ERROR();
+
+    for (size_t i : {1u, 0u})
+    {
+        glReadBuffer(static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i));
+        const GLColor32UI expectedColor(kValues[i][0], kValues[i][1], kValues[i][2], kValues[i][3]);
+        EXPECT_PIXEL_RECT32UI_EQ(0, 0, kSize, kSize, expectedColor);
+        EXPECT_GL_NO_ERROR();
+    }
+}
+
+// Test reading from a single color attachment bound at a non-zero slot, both when
+// GL_COLOR_ATTACHMENT0 was never attached and when it was detached after an MRT draw.
+TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromSingleNonZeroAttachment)
+{
+    // Case 1: Only GL_COLOR_ATTACHMENT1 is attached (GL_COLOR_ATTACHMENT0 was never attached).
+    {
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+        GLTexture tex1;
+        makeAttachedTexture(tex1, GL_COLOR_ATTACHMENT1);
+
+        constexpr std::array<GLenum, 2> kDrawBuffers = {GL_NONE, GL_COLOR_ATTACHMENT1};
+        glDrawBuffers(2, kDrawBuffers.data());
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        constexpr std::array<float, 4> kGreen = {0.0f, 1.0f, 0.0f, 1.0f};
+        glClearBufferfv(GL_COLOR, 1, kGreen.data());
+        ASSERT_GL_NO_ERROR();
+
+        verifyReadColor(GL_COLOR_ATTACHMENT1, GLColor::green);
+    }
+
+    // Case 2: GL_COLOR_ATTACHMENT0 is detached after an MRT draw, leaving only
+    // GL_COLOR_ATTACHMENT1 bound.
+    {
+        constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+layout(location = 0) out vec4 color0;
+layout(location = 1) out vec4 color1;
+void main()
+{
+    color0 = vec4(1.0, 0.0, 0.0, 1.0);
+    color1 = vec4(0.0, 0.0, 1.0, 1.0);
+})";
+
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+        GLTexture tex0;
+        GLTexture tex1;
+        makeAttachedTexture(tex0, GL_COLOR_ATTACHMENT0);
+        makeAttachedTexture(tex1, GL_COLOR_ATTACHMENT1);
+
+        constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+        glDrawBuffers(2, kDrawBuffers.data());
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+        ASSERT_GL_NO_ERROR();
+
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        verifyReadColor(GL_COLOR_ATTACHMENT1, GLColor::blue);
+    }
+}
+
 }  // anonymous namespace
 
 // Use this to select which configurations (e.g. which renderer, which GLES major version) these
@@ -1863,6 +2548,28 @@ TEST_P(ReadPixelsWebGLErrorTest, FormatIsDepthComponent)
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
     ReadPixelsTest,
     ES3_METAL().enable(Feature::CopyTextureToBufferForReadOptimization));
+ANGLE_INSTANTIATE_TEST_COMBINE_6(
+    ReadPixelsReverseRowOrderTest,
+    ReadPixelsReverseRowOrderTestPrint,
+    testing::Values(ReadTarget::DefaultFramebuffer, ReadTarget::Texture, ReadTarget::Renderbuffer),
+    testing::Values(ReadRegion::Whole,
+                    ReadRegion::Inside,
+                    ReadRegion::ClippedBottom,
+                    ReadRegion::ClippedTop,
+                    ReadRegion::ClippedBottomAndTop,
+                    ReadRegion::ClippedLeft,
+                    ReadRegion::ClippedRight,
+                    ReadRegion::ClippedAllEdges,
+                    ReadRegion::OneRowAfterClipping,
+                    ReadRegion::Outside),
+    testing::Values(1, 2, 4, 8),
+    testing::Bool(),
+    testing::Bool(),
+    testing::Bool(),
+    ANGLE_ALL_TEST_PLATFORMS_ES2,
+    ANGLE_ALL_TEST_PLATFORMS_ES3,
+    ES3_METAL().enable(Feature::CopyTextureToBufferForReadOptimization));
+
 ANGLE_INSTANTIATE_TEST_ES2(ReadPixelsPBONVTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsPBOTest);
@@ -1889,3 +2596,9 @@ ANGLE_INSTANTIATE_TEST_ES3(ReadPixelsErrorTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsWebGLErrorTest);
 ANGLE_INSTANTIATE_TEST_ES3(ReadPixelsWebGLErrorTest);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsMultipleColorAttachmentsTest);
+ANGLE_INSTANTIATE_TEST_ES3_AND(
+    ReadPixelsMultipleColorAttachmentsTest,
+    ES3_OPENGL().enable(Feature::ReadPixelsViaSingleAttachmentFramebuffer),
+    ES3_OPENGLES().enable(Feature::ReadPixelsViaSingleAttachmentFramebuffer));

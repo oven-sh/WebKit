@@ -93,7 +93,7 @@
 #include "FTLState.h"
 #endif
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -108,7 +108,7 @@ void dumpAndVerifyGraph(Graph& graph, const char* text, bool forceDump = false)
         validate(graph, modeForFinalValidate);
 }
 
-Profiler::CompilationKind LEGACY_NODELETE profilerCompilationKindForMode(JITCompilationMode mode)
+NODELETE Profiler::CompilationKind profilerCompilationKindForMode(JITCompilationMode mode)
 {
     switch (mode) {
     case JITCompilationMode::InvalidCompilation:
@@ -141,6 +141,7 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
         , m_inlineCallFrames(adoptRef(new InlineCallFrameSet()))
         , m_identifiers(m_codeBlock)
         , m_transitions(m_codeBlock)
+        , m_heapReaderScope(std::in_place, m_vm->heap)
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
@@ -164,12 +165,14 @@ void Plan::reconcileWeakReferencesAtGCEnd()
 
 void Plan::notifyReady()
 {
+    m_heapReaderScope.reset();
     Base::notifyReady();
     m_callback->compilationDidBecomeReadyAsynchronously(m_codeBlock, m_profiledDFGCodeBlock);
 }
 
 void Plan::cancel()
 {
+    m_heapReaderScope.reset();
     Base::cancel();
     m_profiledDFGCodeBlock = nullptr;
     m_mustHandleValues.clear();
@@ -477,6 +480,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         FTL::State state(dfg);
         FTL::lowerDFGToB3(state);
 
+        // Nothing after lowering loads properties or variables.
+        m_heapReaderScope.reset();
+
         if (computeCompileTimes()) [[unlikely]]
             m_timeBeforeFTL = MonotonicTime::now();
         
@@ -577,6 +583,7 @@ CompilationResult Plan::finalize()
     // GC is deferred when this function is called.
     ASSERT(m_vm->heap.isDeferred());
 
+    ReoptimizationMode reoptimizationMode = CountReoptimization;
     CompilationResult result = [&] {
         if (m_finalizer->isFailed()) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("failed"));
@@ -596,6 +603,8 @@ CompilationResult Plan::finalize()
 
         if (!reallyAdd(m_codeBlock->jitCode()->dfgCommon())) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
+            if (m_watchpoints.hasInvalidatedSingleton())
+                reoptimizationMode = DontCountReoptimization;
             return CompilationResult::CompilationInvalidated;
         }
 
@@ -638,7 +647,7 @@ CompilationResult Plan::finalize()
     // We will establish new references from the code block to things. So, we need a barrier.
     m_vm->writeBarrier(m_codeBlock);
 
-    m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result);
+    m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result, reoptimizationMode);
 
     return result;
 }
@@ -751,7 +760,7 @@ std::unique_ptr<JITData> Plan::tryFinalizeJITData(const DFG::JITCode& jitCode)
     return JITData::tryCreate(*m_vm, m_codeBlock, jitCode, WTF::move(exitJumpTable));
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

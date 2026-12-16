@@ -73,11 +73,13 @@ JSString* jsSubstring(VM&, const String&, unsigned offset, unsigned length);
 // These functions are faster than just calling jsString.
 JSString* jsNontrivialString(VM&, const String&);
 JSString* jsNontrivialString(VM&, String&&);
+JSString* jsShortString(VM&, Ref<StringImpl>&&);
 
 // Should be used for strings that are owned by an object that will
 // likely outlive the JSValue this makes, such as the parse tree or a
 // DOM object that contains a String
 JSString* jsOwnedString(VM&, const String&);
+JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
 
 bool isJSString(JSCell*);
 bool isJSString(JSValue);
@@ -106,6 +108,7 @@ public:
     friend class SpecializedThunkJIT;
     friend class JSRopeString;
     friend class MarkStack;
+    friend class NonLatin1SingleCharacterStringCache;
     friend class SlotVisitor;
     friend class SmallStrings;
 
@@ -136,6 +139,7 @@ public:
 
     // Minimum rope length for rope-walk optimizations (tryFindOneChar, tryReplaceOneChar).
     static constexpr unsigned minLengthForRopeWalk = 0x128;
+    static constexpr unsigned maxDepthOfWalkToSubstring = 8;
 
     static constexpr uintptr_t isRopeInPointer = 0x1;
 
@@ -255,7 +259,7 @@ public:
     StringImpl* tryGetValueImpl() const;
     ALWAYS_INLINE unsigned length() const;
 
-    JSValue LEGACY_NODELETE toPrimitive(JSGlobalObject*, PreferredPrimitiveType) const;
+    NODELETE JSValue toPrimitive(JSGlobalObject*, PreferredPrimitiveType) const;
     bool toBoolean() const { return !!length(); }
     JSObject* toObject(JSGlobalObject*) const;
     double toNumber(JSGlobalObject*) const;
@@ -301,9 +305,9 @@ public:
 
     // Set only when this string is known to hold an AtomStringImpl. A clear bit proves nothing, since
     // AtomStringImpl::add can atomize a StringImpl that several JSStrings already share, so never
-    // conclude from it that a string is not an atom. A reader that sees the bit set must not go on to
-    // load the StringImpl: it has no ordering against the impl store, which is the whole reason value
-    // profiling consults the bit.
+    // conclude from it that a string is not an atom. A concurrent reader (a compiler thread) that sees
+    // the bit set must not go on to load the StringImpl: it has no ordering against the impl store,
+    // which is the whole reason value profiling consults the bit. The mutator may load it.
     ALWAYS_INLINE bool isDefinitelyAtom() const { return perCellBit(); }
 
     void markAsAtom() const
@@ -349,6 +353,7 @@ private:
 
     void swapToAtomString(VM&, RefPtr<AtomStringImpl>&&) const;
 
+    friend JSString* jsString(VM&, StringImpl&);
     friend JSString* jsString(VM&, const String&);
     friend JSString* jsString(VM&, String&&);
     friend JSString* jsString(VM&, StringView);
@@ -363,11 +368,14 @@ private:
     friend JSString* jsSingleCharacterString(VM&, Latin1Character);
     friend JSString* jsNontrivialString(VM&, const String&);
     friend JSString* jsNontrivialString(VM&, String&&);
+    friend JSString* jsShortString(VM&, Ref<StringImpl>&&);
     friend JSString* jsSubstring(VM&, const String&, unsigned, unsigned);
     friend JSString* jsSubstring(JSGlobalObject*, VM&, JSString*, unsigned, unsigned);
     friend JSString* tryJSSubstringImpl(VM&, JSString*, unsigned, unsigned);
     friend JSString* jsSubstringOfResolved(VM&, GCDeferralContext*, JSString*, unsigned, unsigned);
+    friend JSString* jsOwnedString(VM&, StringImpl&);
     friend JSString* jsOwnedString(VM&, const String&);
+    friend JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
     friend class DecoderStringTable;
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*);
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*, JSString*);
@@ -678,13 +686,23 @@ public:
 
     JSString* substringBase() const { return fiber1(); }
 
+#if CPU(ADDRESS64)
+    // A substring has no first fiber. This word caches the hash of its characters. It is zero until the hash is computed.
+    static constexpr unsigned substringHashShift = 32;
+    unsigned hashOfSubstring() const { return static_cast<unsigned>(m_fiber >> substringHashShift); }
+    void setHashOfSubstring(unsigned hash) const { m_fiber |= static_cast<uintptr_t>(hash) << substringHashShift; }
+#endif
+
     unsigned substringOffset() const
     {
         return static_cast<unsigned>(std::bit_cast<uintptr_t>(fiber2()));
     }
 
 #if ENABLE(AOT)
-    void resolveSubstringBySharing(StringImpl&) const;
+    void resolveBySharing(StringImpl&) const;
+    void resolveTo(VM&, Ref<StringImpl>&&) const;
+    bool tryResolveFlatLatin1Parts(VM&) const;
+    template<typename CharactersOf> bool tryResolveLatin1Parts(VM&, NOESCAPE const CharactersOf&) const;
 #endif
 
     class LeafIterator {
@@ -892,7 +910,7 @@ ALWAYS_INLINE JSString* jsSingleCharacterString(VM& vm, char16_t c)
         vm.verifyCanGC();
     if (c <= maxSingleCharacterString)
         return vm.smallStrings.singleCharacterString(c);
-    return JSString::create(vm, StringImpl::create(std::span { &c, 1 }));
+    return vm.nonLatin1SingleCharacterStringCache.make(vm, nullptr, c);
 }
 
 ALWAYS_INLINE JSString* jsSingleCharacterString(VM& vm, Latin1Character c)
@@ -913,6 +931,13 @@ inline JSString* jsNontrivialString(VM& vm, String&& s)
 {
     ASSERT(s.length() > 1);
     return JSString::create(vm, s.releaseImpl().releaseNonNull());
+}
+
+ALWAYS_INLINE JSString* jsShortString(VM& vm, Ref<StringImpl>&& impl)
+{
+    ASSERT(impl->length() > 1);
+    ASSERT(!Heap::shouldReportExtraMemory(impl->sizeInBytes()));
+    return JSString::createHasOtherOwner(vm, WTF::move(impl));
 }
 
 ALWAYS_INLINE Identifier JSRopeString::toIdentifier(JSGlobalObject* globalObject) const
@@ -1062,16 +1087,23 @@ ALWAYS_INLINE bool shouldMakeRope(size_t totalLength, unsigned newFiberCount)
     return StringImpl::headerSize<Latin1Character>() + totalLength >= sizeof(JSRopeString) + (newFiberCount - 1) * sizeof(JSString);
 }
 
-inline JSString* jsString(VM& vm, const String& s)
+inline JSString* jsString(VM& vm, StringImpl& s)
 {
     int size = s.length();
     if (!size)
         return vm.smallStrings.emptyString();
     if (size == 1) {
-        if (auto c = s.codeUnitAt(0); c <= maxSingleCharacterString)
+        if (auto c = s[0]; c <= maxSingleCharacterString)
             return vm.smallStrings.singleCharacterString(c);
     }
-    return JSString::create(vm, *s.impl());
+    return JSString::create(vm, Ref { s });
+}
+
+inline JSString* jsString(VM& vm, const String& s)
+{
+    if (!s.impl())
+        return vm.smallStrings.emptyString();
+    return jsString(vm, *s.impl());
 }
 
 inline JSString* jsString(VM& vm, String&& s)
@@ -1128,7 +1160,7 @@ inline JSString* tryJSSubstringImpl(VM& vm, JSString* base, unsigned offset, uns
 {
     // Cap traversal depth to avoid O(n^2) slicing on deep ropes (e.g. repeated s += 'A').
     // Exceeding the limit returns nullptr, letting jsSubstring flatten via resolveRope.
-    static constexpr unsigned maxTraversalDepth = 8;
+    static constexpr unsigned maxTraversalDepth = JSString::maxDepthOfWalkToSubstring;
 
     for (unsigned depth = 0; ; ++depth) {
         ASSERT(offset <= base->length());
@@ -1219,26 +1251,51 @@ inline JSString* jsSubstring(VM& vm, const String& s, unsigned offset, unsigned 
     ASSERT(offset + length <= s.length());
     if (!length)
         return vm.smallStrings.emptyString();
-    if (length == 1) {
-        if (auto c = s.codeUnitAt(offset); c <= maxSingleCharacterString)
-            return vm.smallStrings.singleCharacterString(c);
-    }
+    if (length == 1)
+        return jsSingleCharacterString(vm, s.codeUnitAt(offset));
     auto impl = StringImpl::createSubstringSharingImpl(*s.impl(), offset, length);
     if (impl->isSubString())
         return JSString::createHasOtherOwner(vm, WTF::move(impl));
     return JSString::create(vm, WTF::move(impl));
 }
 
+inline JSString* jsOwnedString(VM& vm, StringImpl& s)
+{
+    int size = s.length();
+    if (!size)
+        return vm.smallStrings.emptyString();
+    if (size == 1)
+        return jsSingleCharacterString(vm, s[0]);
+    return JSString::createHasOtherOwner(vm, Ref { s });
+}
+
 inline JSString* jsOwnedString(VM& vm, const String& s)
+{
+    if (!s.impl())
+        return vm.smallStrings.emptyString();
+    return jsOwnedString(vm, *s.impl());
+}
+
+// Bun: jsOwnedString() as it was before 328205@main. Since then it answers one character beyond Latin-1 with the cell that the
+// VM shares for it, and that cell holds a StringImpl of its own. This one is for whoever reads the StringImpl back out of the cell
+// (an atom that is the name of a property, the header of a text in a compiled image) or marks the cell as its own.
+inline JSString* jsOwnedStringKeepingImpl(VM& vm, StringImpl& s)
 {
     int size = s.length();
     if (!size)
         return vm.smallStrings.emptyString();
     if (size == 1) {
-        if (auto c = s.codeUnitAt(0); c <= maxSingleCharacterString)
+        if (auto c = s[0]; c <= maxSingleCharacterString)
             return vm.smallStrings.singleCharacterString(c);
     }
-    return JSString::createHasOtherOwner(vm, *s.impl());
+    return JSString::createHasOtherOwner(vm, Ref { s });
+}
+
+inline JSString* jsOwnedStringKeepingImpl(VM& vm, const String& s)
+{
+    if (!s.impl())
+        return vm.smallStrings.emptyString();
+    return jsOwnedStringKeepingImpl(vm, *s.impl());
 }
 
 ALWAYS_INLINE JSString* jsStringWithCache(VM& vm, const String& s)
@@ -1248,10 +1305,8 @@ ALWAYS_INLINE JSString* jsStringWithCache(VM& vm, const String& s)
         return jsEmptyString(vm);
 
     auto& stringImpl = *s.impl();
-    if (length == 1) {
-        if (auto c = stringImpl[0]; c <= maxSingleCharacterString)
-            return vm.smallStrings.singleCharacterString(c);
-    }
+    if (length == 1)
+        return jsSingleCharacterString(vm, stringImpl[0]);
 
     if (auto* lastCachedString = vm.lastCachedString.get()) {
         if (lastCachedString->getValueImpl() == &stringImpl)

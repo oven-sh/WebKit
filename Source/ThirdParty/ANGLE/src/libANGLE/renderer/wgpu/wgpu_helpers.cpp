@@ -8,6 +8,7 @@
 #include "common/unsafe_buffers.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "common/PackedGLEnums_autogen.h"
 #include "dawn/dawn_proc_table.h"
@@ -117,6 +118,31 @@ WGPUTextureFormat GetStencilOnlyFormat(WGPUTextureFormat format)
     return format;
 }
 
+struct SubresourceCopyRegion
+{
+    uint32_t layerIndex;
+    uint32_t layerCount;
+    gl::Box copyBox;
+};
+
+SubresourceCopyRegion GetSubresourceCopyRegion(const gl::ImageIndex &index,
+                                               const gl::Offset &destOffset,
+                                               const gl::Extents &glExtents)
+{
+    // In OpenGL, glTex[Sub]Image3D passes the starting layer in destOffset.z and layer count in
+    // glExtents.depth for 2D array textures, whereas for 3D textures they represent the 3D texel Z
+    // offset and depth. For cube maps, the face index is in index.getLayerIndex().
+    const bool is3D = index.getType() == gl::TextureType::_3D;
+    uint32_t layerIndex =
+        is3D ? 0 : static_cast<uint32_t>(index.hasLayer() ? index.getLayerIndex() : destOffset.z);
+    uint32_t layerCount =
+        is3D ? 1
+             : static_cast<uint32_t>(index.hasLayer() ? index.getLayerCount() : glExtents.depth);
+    gl::Box copyBox(destOffset.x, destOffset.y, is3D ? destOffset.z : 0, glExtents.width,
+                    glExtents.height, is3D ? glExtents.depth : 1);
+    return {layerIndex, layerCount, copyBox};
+}
+
 }  // namespace
 
 ImageHelper::ImageHelper() {}
@@ -213,14 +239,20 @@ angle::Result ImageHelper::flushSingleLevelUpdates(ContextWgpu *contextWgpu,
         {
             case UpdateSource::Texture:
             {
-                LevelIndex wgpuLevel    = toWgpuLevel(srcUpdate.targetLevel);
-                dst.mipLevel            = wgpuLevel.get();
-                WGPUExtent3D copyExtent = getLevelSize(wgpuLevel);
+                LevelIndex wgpuLevel = toWgpuLevel(srcUpdate.targetLevel);
+                dst.mipLevel         = wgpuLevel.get();
 
-                // TODO(anglebug.com/389145696): copyExtent just always copies to the whole level.
-                // Should support smaller regions.
-                dst.origin = WGPUOrigin3D{0, 0, srcUpdate.layerIndex};
-                copyExtent.depthOrArrayLayers = srcUpdate.layerCount;
+                const bool is3D = mTextureDescriptor.dimension == WGPUTextureDimension_3D;
+                // WebGPU's WGPUOrigin3D.z and WGPUExtent3D.depthOrArrayLayers represent the 3D
+                // texel Z offset and depth for 3D textures, and the starting array layer and
+                // layer count for 2D array / cube map textures.
+                dst.origin = WGPUOrigin3D{
+                    static_cast<uint32_t>(srcUpdate.box.x), static_cast<uint32_t>(srcUpdate.box.y),
+                    is3D ? static_cast<uint32_t>(srcUpdate.box.z) : srcUpdate.layerIndex};
+                WGPUExtent3D copyExtent = WGPUExtent3D{
+                    static_cast<uint32_t>(srcUpdate.box.width),
+                    static_cast<uint32_t>(srcUpdate.box.height),
+                    is3D ? static_cast<uint32_t>(srcUpdate.box.depth) : srcUpdate.layerCount};
 
                 if (!encoder.has_value())
                 {
@@ -316,9 +348,10 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
                                               uint32_t outputDepthPitch,
                                               uint32_t allocationSize,
                                               const gl::ImageIndex &index,
-                                              const uint8_t *pixels)
+                                              const uint8_t *pixels,
+                                              const gl::Offset &destOffset)
 {
-    if (pixels == nullptr)
+    if (pixels == nullptr || glExtents.empty())
     {
         return angle::Result::Continue;
     }
@@ -340,12 +373,12 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
     textureDataLayout.bytesPerRow               = outputRowPitch;
     textureDataLayout.rowsPerImage              = glExtents.height;
 
-    GLint layerIndex = index.hasLayer() ? index.getLayerIndex() : 0;
+    const SubresourceCopyRegion copyRegion = GetSubresourceCopyRegion(index, destOffset, glExtents);
 
-    appendSubresourceUpdate(
-        levelGL,
-        SubresourceUpdate(UpdateSource::Texture, levelGL, layerIndex, index.getLayerCount(),
-                          bufferHelper.getBuffer(), textureDataLayout));
+    appendSubresourceUpdate(levelGL,
+                            SubresourceUpdate(UpdateSource::Texture, levelGL, copyRegion.layerIndex,
+                                              copyRegion.layerCount, copyRegion.copyBox,
+                                              bufferHelper.getBuffer(), textureDataLayout));
     return angle::Result::Continue;
 }
 
@@ -447,6 +480,11 @@ angle::Result ImageHelper::copyImageCpuReadback(const gl::Context *context,
                                                 ImageHelper *srcImage,
                                                 const gl::Extents &srcExtents)
 {
+    if (sourceArea.width == 0 || sourceArea.height == 0 || dstExtent.empty())
+    {
+        return angle::Result::Continue;
+    }
+
     ContextWgpu *contextWgpu = GetImpl(context);
     mProcTable               = webgpu::GetProcs(contextWgpu);
 
@@ -506,16 +544,14 @@ angle::Result ImageHelper::copyImageCpuReadback(const gl::Context *context,
     WGPUTexelCopyBufferLayout textureDataLayout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     textureDataLayout.bytesPerRow               = outputRowPitch;
     textureDataLayout.rowsPerImage              = sourceArea.height;
-    textureDataLayout.offset =
-        dstOffset.x * storageFormat.pixelBytes + dstOffset.y * outputRowPitch;
 
     gl::LevelIndex levelGL(index.getLevelIndex());
-    GLint layerIndex = index.hasLayer() ? index.getLayerIndex() : 0;
+    const SubresourceCopyRegion copyRegion = GetSubresourceCopyRegion(index, dstOffset, dstExtent);
 
-    appendSubresourceUpdate(
-        levelGL,
-        SubresourceUpdate(UpdateSource::Texture, levelGL, layerIndex, index.getLayerCount(),
-                          stagingBuffer.getBuffer(), textureDataLayout));
+    appendSubresourceUpdate(levelGL,
+                            SubresourceUpdate(UpdateSource::Texture, levelGL, copyRegion.layerIndex,
+                                              copyRegion.layerCount, copyRegion.copyBox,
+                                              stagingBuffer.getBuffer(), textureDataLayout));
 
     return angle::Result::Continue;
 }
@@ -754,6 +790,7 @@ void BufferHelper::reset()
     mProcTable = nullptr;
     mBuffer = nullptr;
     mMappedState.reset();
+    mUnsubmittedCommandsSerial = 0;
 }
 
 angle::Result BufferHelper::initBuffer(const DawnProcTable *wgpu,
@@ -782,7 +819,8 @@ angle::Result BufferHelper::initBuffer(const DawnProcTable *wgpu,
         mMappedState.reset();
     }
 
-    mRequestedSize = size;
+    mRequestedSize             = size;
+    mUnsubmittedCommandsSerial = 0;
 
     return angle::Result::Continue;
 }
@@ -943,6 +981,45 @@ angle::Result BufferHelper::readDataImmediate(ContextWgpu *context,
     result->data = result->buffer.getMapReadPointer(offsetAdjustment, size);
 
     return angle::Result::Continue;
+}
+
+angle::Result BufferHelper::recordWriteData(ContextWgpu *context,
+                                            size_t offset,
+                                            const uint8_t *data,
+                                            size_t size)
+{
+    ASSERT(!mMappedState.has_value());
+    ASSERT(offset % kBufferCopyToBufferAlignment == 0);
+    ASSERT(size % kBufferCopyToBufferAlignment == 0);
+    ASSERT(size > 0);
+
+    BufferHelper stagingBuffer;
+    ANGLE_TRY(stagingBuffer.initBuffer(mProcTable, context->getDevice(), size,
+                                       WGPUBufferUsage_CopySrc | WGPUBufferUsage_MapWrite,
+                                       MapAtCreation::Yes));
+    ANGLE_UNSAFE_TODO(memcpy(stagingBuffer.getMapWritePointer(0, size), data, size));
+    ANGLE_TRY(stagingBuffer.unmap());
+
+    webgpu::CommandEncoderHandle commandEncoder;
+    ANGLE_TRY(
+        context->getCurrentCommandEncoder(RenderPassClosureReason::BufferUpdate, &commandEncoder));
+    mProcTable->commandEncoderCopyBufferToBuffer(
+        commandEncoder.get(), stagingBuffer.getBuffer().get(), 0, mBuffer.get(), offset, size);
+    markUsedByUnsubmittedCommands(context);
+
+    return angle::Result::Continue;
+}
+
+void BufferHelper::markUsedByUnsubmittedCommands(const ContextWgpu *context)
+{
+    mUnsubmittedCommandsSerial =
+        std::max(mUnsubmittedCommandsSerial, context->getUnsubmittedCommandsSerial());
+}
+
+bool BufferHelper::isUsedByUnsubmittedCommands(const ContextWgpu *context) const
+{
+    // Conservative: also true when only another context, with a larger serial, uses the buffer.
+    return mUnsubmittedCommandsSerial >= context->getUnsubmittedCommandsSerial();
 }
 
 }  // namespace webgpu

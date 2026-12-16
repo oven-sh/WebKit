@@ -50,14 +50,14 @@ public:
     WEBCORE_EXPORT ~FileList();
 
     unsigned length() const { return m_files.size(); }
-    WEBCORE_EXPORT File* LEGACY_NODELETE item(unsigned index) const;
+    NODELETE WEBCORE_EXPORT File* item(unsigned index) const;
     bool isSupportedPropertyIndex(unsigned index) const { return index < m_files.size(); }
 
     bool isEmpty() const { return m_files.isEmpty(); }
     Vector<String> paths() const;
 
     const Vector<Ref<File>>& files() const LIFETIME_BOUND { return m_files; }
-    const File& file(unsigned index) const { return m_files[index].get(); }
+    const File& file(unsigned index) const LIFETIME_BOUND { return m_files[index].get(); }
 
 private:
     FileList() = default;

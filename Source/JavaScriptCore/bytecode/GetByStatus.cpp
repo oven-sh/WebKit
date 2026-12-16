@@ -38,6 +38,7 @@
 #include "ModuleNamespaceAccessCase.h"
 #include "PropertyInlineCache.h"
 #include "PropertyNameInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 namespace JSC {
@@ -187,7 +188,7 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     PropertyOffset offset = structure->getConcurrently(identifier->impl(), attributes);
     if (!isValidOffset(offset))
         return GetByStatus(NoInformation, false);
-    if (attributes & PropertyAttribute::CustomAccessorOrValue)
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
         return GetByStatus(NoInformation, false);
 
     GetByStatus result(Simple, false);
@@ -278,7 +279,7 @@ GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(co
         variant.m_offset = structure->getConcurrently(uid, attributes);
         if (!isValidOffset(variant.m_offset))
             return GetByStatus(JSC::slowVersion(summary), propertyCache);
-        if (attributes & PropertyAttribute::CustomAccessorOrValue)
+        if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
             return GetByStatus(JSC::slowVersion(summary), propertyCache);
         
         variant.m_structureSet.add(structure);
@@ -398,6 +399,14 @@ GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(co
                 case ComplexGetStatus::Inlineable: {
                     std::unique_ptr<CallLinkStatus> callLinkStatus;
                     JSFunction* intrinsicFunction = nullptr;
+
+                    // The slot that the structures describe has to be of the kind that the access case was created for.
+                    if ((access.type() == AccessCase::Miss) == isValidOffset(complexGetStatus.offset()))
+                        return GetByStatus(JSC::slowVersion(summary), propertyCache);
+                    bool expectsAccessor = access.type() != AccessCase::Load && access.type() != AccessCase::Miss;
+                    if (expectsAccessor != !!(complexGetStatus.attributes() & PropertyAttribute::Accessor) || (complexGetStatus.attributes() & PropertyAttribute::CustomAccessorOrValue))
+                        return GetByStatus(JSC::slowVersion(summary), propertyCache);
+
                     switch (access.type()) {
                     case AccessCase::Load:
                     case AccessCase::GetGetter:
@@ -504,7 +513,7 @@ GetByStatus GetByStatus::computeFor(JSGlobalObject* globalObject, const Structur
         return GetByStatus(LikelyTakesSlowPath);
 
     VM& vm = globalObject->vm();
-    auto attempToFold = [&]() -> std::optional<GetByStatus> {
+    auto attemptToFold = [&] -> std::optional<GetByStatus> {
         Structure* structure = set.onlyStructure();
         if (!structure)
             return std::nullopt;
@@ -582,6 +591,12 @@ GetByStatus GetByStatus::computeFor(JSGlobalObject* globalObject, const Structur
             if (currentStructure->hasPolyProto())
                 return std::nullopt;
 
+            // We need to check the non-reified static property table here because getConcurrently won't
+            // see it and because generateConditions starts running its functor at the prototype and
+            // skips the head structure.
+            if (currentStructure->hasNonReifiedStaticProperty(identifier.uid()))
+                return std::nullopt;
+
             JSValue value = currentStructure->prototypeForLookup(globalObject);
             if (!value)
                 return std::nullopt;
@@ -596,7 +611,7 @@ GetByStatus GetByStatus::computeFor(JSGlobalObject* globalObject, const Structur
     // We should do a prototype walk searching for the property only if this
     // is a normal access. Don't consult proto for for direct accesses.
     if (mode == GetByStatus::LookupMode::Normal) {
-        if (auto result = attempToFold())
+        if (auto result = attemptToFold())
             return result.value();
     }
 
@@ -856,7 +871,7 @@ void GetByStatus::dump(PrintStream& out) const
         out.print("ObservedSlowPathAndMakesCalls");
         break;
     }
-    out.print(", ", listDump(m_variants), ", seenInJIT = ", m_wasSeenInJIT, ")");
+    out.print(", ", listDump(borrow(m_variants)), ", seenInJIT = ", m_wasSeenInJIT, ")");
 }
 
 } // namespace JSC

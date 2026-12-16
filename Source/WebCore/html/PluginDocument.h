@@ -44,8 +44,8 @@ public:
 
     virtual ~PluginDocument();
 
-    WEBCORE_EXPORT PluginViewBase* LEGACY_NODELETE pluginWidget();
-    HTMLPlugInElement* pluginElement() { return m_pluginElement.get(); }
+    NODELETE WEBCORE_EXPORT PluginViewBase* pluginWidget();
+    HTMLPlugInElement* pluginElement() LIFETIME_BOUND { return m_pluginElement.get(); }
 
     void setPluginElement(HTMLPlugInElement&);
     void detachFromPluginElement();

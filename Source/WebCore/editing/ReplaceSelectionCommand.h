@@ -75,8 +75,8 @@ private:
         void willRemoveNode(Node*);
         void didReplaceNode(Node*, Node* newNode);
 
-        bool LEGACY_NODELETE isEmpty() { return !m_firstNodeInserted; }
-        Node* firstNodeInserted() const { return m_firstNodeInserted.get(); }
+        NODELETE bool isEmpty() { return !m_firstNodeInserted; }
+        Node* firstNodeInserted() const LIFETIME_BOUND { return m_firstNodeInserted.get(); }
         Node* lastLeafInserted() const
         {
             ASSERT(m_lastNodeInserted);
@@ -116,7 +116,7 @@ private:
     VisiblePosition positionAtEndOfInsertedContent() const;
 
     bool shouldPerformSmartReplace() const;
-    bool LEGACY_NODELETE shouldPerformSmartParagraphReplace() const;
+    NODELETE bool shouldPerformSmartParagraphReplace() const;
     void addSpacesForSmartReplace();
     void addNewLinesForSmartReplace();
     void completeHTMLReplacement(const Position& lastPositionToSelect);

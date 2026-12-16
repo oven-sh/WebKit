@@ -56,6 +56,9 @@ class MutatorScheduler;
 class SlotVisitor;
 class VerifierSlotVisitor;
 
+// Being a Collector's own thread. Exists only for thread-safety analysis.
+class WTF_CAPABILITY("collector thread") CollectorThreadRole { };
+
 // State belonging to a collection cycle.
 class Collector {
     WTF_MAKE_NONCOPYABLE(Collector);
@@ -116,8 +119,8 @@ public:
     MembershipChange::Ticket requestMembershipChange(MembershipChange&&);
 
     // Summed over the heaps, for the MutatorScheduler.
-    size_t LEGACY_NODELETE totalBytesAllocatedThisCycle();
-    size_t LEGACY_NODELETE totalMaxEdenSize();
+    NODELETE size_t totalBytesAllocatedThisCycle();
+    NODELETE size_t totalMaxEdenSize();
 
     bool hasStartedHelpers() const { return m_hasStartedHelpers.load(std::memory_order_relaxed); }
     // Between the two calls, a collection that starts its helpers lazily starts none: the thread that conducts it marks alone.
@@ -126,20 +129,59 @@ public:
 
     void dump(PrintStream&) const;
 
+#if ASSERT_ENABLED
+    // For asserts that accept more than one role, which thread-safety analysis cannot express.
+    bool currentThreadIsConductor() const;
+    // Asserts that the current thread is the conductor or one of its marking helpers.
+    void assertIsConductorOrHelper() const;
+    // Asserts that every member heap's world is stopped and that the current thread is a marker, meaning the
+    // conductor or one of its marking helpers: the only threads that run against a stopped heap.
+    void assertIsMarkerWithWorldStopped() const WTF_ASSERTS_ACQUIRED_SHARED_CAPABILITY(markerWithWorldStoppedRole);
+#else
+    ALWAYS_INLINE void assertIsMarkerWithWorldStopped() const WTF_ASSERTS_ACQUIRED_SHARED_CAPABILITY(markerWithWorldStoppedRole) { }
+#endif
+
 private:
     class CollectorThread;
+    class ParallelMarkingClient;
     friend class Heap;
     friend class MarkStackMergingConstraint;
     friend class SlotVisitor;
     friend class VerifierSlotVisitor;
 
+    // Checks that the current thread is the conductor conn names, and that the conn bits agree. Runs in every build, where
+    // a thread starts conducting and at each phase change; elsewhere, assertIsConductor() runs it in debug builds only.
+    void checkIsConductor(GCConductor) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorRole);
+#if ASSERT_ENABLED
+    void assertIsConductor(GCConductor) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorRole);
+    void assertIsConductorWithWorldStopped(GCConductor) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorRole) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorWithWorldStoppedRole);
+    void assertIsCollectorThread() const WTF_ASSERTS_ACQUIRED_CAPABILITY(m_collectorThreadRole);
+#else
+    ALWAYS_INLINE void assertIsConductor(GCConductor) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorRole) { }
+    ALWAYS_INLINE void assertIsConductorWithWorldStopped(GCConductor) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorRole) WTF_ASSERTS_ACQUIRED_CAPABILITY(conductorWithWorldStoppedRole) { }
+    ALWAYS_INLINE void assertIsCollectorThread() const WTF_ASSERTS_ACQUIRED_CAPABILITY(m_collectorThreadRole) { }
+#endif
+
     GCRequest::Ticket requestCollection(Heap& requester, GCRequest);
     bool isSubsumedByQueuedRequest(const GCRequest&);
+
+    // Call after a mutator gives up the conn, so that any work waiting for the conn can proceed.
+    void didRelinquishConn();
 
     bool hasPendingGCRequest()
     {
         Locker locker { *m_threadLock };
         return hasPendingGCRequestWithLock();
+    }
+    bool hasServedTicket(GCRequest::Ticket ticket)
+    {
+        Locker locker { *m_threadLock };
+        return m_lastServedTicket >= ticket;
+    }
+    bool hasAppliedMembershipChange(MembershipChange::Ticket ticket)
+    {
+        Locker locker { *m_threadLock };
+        return m_lastAppliedMembershipChange >= ticket;
     }
     bool hasPendingGCRequestWithLock() const WTF_REQUIRES_LOCK(*m_threadLock)
     {
@@ -148,11 +190,9 @@ private:
         ASSERT(m_requests.size() == m_lastGrantedTicket - m_lastServedTicket);
         return m_lastServedTicket < m_lastGrantedTicket;
     }
-    bool hasServedTicketWithLock(GCRequest::Ticket ticket) const WTF_REQUIRES_LOCK(*m_threadLock) { return m_lastServedTicket >= ticket; }
 
     bool hasPendingMembershipChangeWithLock() const WTF_REQUIRES_LOCK(*m_threadLock) { return !m_membershipChanges.isEmpty(); }
-    bool hasAppliedMembershipChangeWithLock(MembershipChange::Ticket ticket) const WTF_REQUIRES_LOCK(*m_threadLock) { return m_lastAppliedMembershipChange >= ticket; }
-    void applyAllMembershipChangesWithLock(Vector<Heap*, 8>& changedHeaps) WTF_REQUIRES_LOCK(*m_threadLock);
+    void applyAllMembershipChangesWithLock(Vector<Heap*, 8>& changedHeaps) WTF_REQUIRES_LOCK(*m_threadLock) WTF_REQUIRES_CAPABILITY(conductorRole);
     void applyMembershipChangeWithLock(MembershipChange&) WTF_REQUIRES_LOCK(*m_threadLock);
 
     bool hasWorkWithLock() const WTF_REQUIRES_LOCK(*m_threadLock) { return hasPendingGCRequestWithLock() || hasPendingMembershipChangeWithLock(); }
@@ -161,14 +201,13 @@ private:
     bool isIdleWithLock() WTF_REQUIRES_LOCK(*m_threadLock);
 
     bool anyMutatorHasConnWithLock() WTF_REQUIRES_LOCK(*m_threadLock);
-    void assertConn(GCConductor);
 
     bool isNotRunning() const;
     bool canSkipMarking();
 
-    bool shouldCollectInCollectorThread() WTF_REQUIRES_LOCK(*m_threadLock);
-    CollectionScope decideCollectionScope();
-    void collectInCollectorThread();
+    bool shouldCollectInCollectorThread() WTF_REQUIRES_LOCK(*m_threadLock) WTF_REQUIRES_CAPABILITY(m_collectorThreadRole);
+    CollectionScope decideCollectionScope() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void collectInCollectorThread() WTF_REQUIRES_CAPABILITY(m_collectorThreadRole);
     void collectInMutatorThread(Heap& conductor);
     // A mutator gives the conn only to a thread that is there. False where there is work and the system refuses the thread.
     bool tryEnsureThreadForWork();
@@ -188,46 +227,69 @@ private:
         // A mutator must capture its machine state before conducting Fixpoint.
         NeedCurrentThreadState
     };
-    RunCurrentPhaseResult runCurrentPhase(GCConductor, CurrentThreadState*);
+    RunCurrentPhaseResult runCurrentPhase(GCConductor, CurrentThreadState*) WTF_REQUIRES_CAPABILITY(conductorRole);
 
     // Returns true if we should keep doing things.
-    bool runNotRunningPhase(GCConductor);
-    bool runBeginPhase(GCConductor);
-    bool runFixpointPhase(GCConductor);
-    bool runConcurrentPhase(GCConductor);
-    bool runReloopPhase(GCConductor);
-    bool runEndPhase(GCConductor);
-    bool changePhase(GCConductor, CollectorPhase);
-    bool finishChangingPhase(GCConductor);
+    bool runNotRunningPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool runBeginPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool runFixpointPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool runConcurrentPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool runReloopPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool runEndPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool changePhase(GCConductor, CollectorPhase) WTF_REQUIRES_CAPABILITY(conductorRole);
+    bool finishChangingPhase(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
 
     // The per-heap part of the Begin and End phases.
-    void beginCollectionInEachHeap(CollectionScope, MonotonicTime startTime);
-    void setUpVisitors(CollectionScope);
+    void beginCollectionInEachHeap(GCConductor, CollectionScope, MonotonicTime startTime) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void setUpVisitors(CollectionScope) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void createParallelSlotVisitors();
     static bool startsHelpersLazily() { return Options::runsCompiledImage(); }
+    // Nothing else may give m_helperClient its task, or its first demand on the shared pool: the guards and hasStartedHelpers()
+    // are here for both. Behind it the demand changes with m_markingMutex held: a helper that leaves takes it away
+    // (helperWillLeave), recallHelpers() gives it back, and the End phase takes it away for the last time.
     void startHelpers();
-    void endCollectionInEachHeap();
 
-    void stopThePeriphery();
-    void resumeThePeriphery();
+    // Whether the collection goes on when a mutator polls (Heap::stopIfNecessary), and not before: the concurrent phase
+    // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with
+    // its heap access. For the helpers, which read it with no lock that a conductor takes: the answer can be out of date.
+    bool waitsForMutatorToPoll() const;
+    // A helper of the shared pool with nothing to do leaves the collection when waitsForMutatorToPoll() for longer than
+    // gcHelpersLeaveDelayMS: its thread is one that every heap and every compiler of the process waits for
+    // (SlotVisitor::drainFromShared). Every site that gives the helpers something to do asks for them again with
+    // recallHelpers(): shared cells, a bonus task.
+    void helperWillLeave(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    void recallHelpers(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex)
+    {
+        if (m_helpersHaveLeft) [[unlikely]]
+            recallHelpersSlow();
+    }
+    void recallHelpersSlow() WTF_REQUIRES_LOCK(m_markingMutex);
+    void endCollectionInEachHeap(GCConductor) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
-    bool suspendCompilerThreads();
-    void resumeCompilerThreads();
+    void stopThePeriphery(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
+    void resumeThePeriphery(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
 
-    void verifyGC();
-    void verifierMark();
+    bool suspendCompilerThreads() WTF_REQUIRES_CAPABILITY(conductorRole);
+    void resumeCompilerThreads() WTF_REQUIRES_CAPABILITY(conductorRole);
 
-    void assertMarkStacksEmpty();
+    void verifyGC() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void verifierMark() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
-    size_t bytesMarked();
-    UTF8CString bytesMarkedPerVisitorDump();
+    void assertMarkStacksEmpty() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+
+    size_t bytesMarked() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    UTF8CString bytesMarkedPerVisitorDump() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
     // Summed over the heaps, for logging.
-    size_t capacity();
-    uintptr_t barriersExecuted();
-    size_t mutatorMarkStacksSize();
+    size_t capacity() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    uintptr_t barriersExecuted() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    size_t mutatorMarkStacksSize() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
-    void beginSignpost(CollectionScope, GCConductor);
-    void endSignpost();
+    void beginSignpost(CollectionScope, GCConductor) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void endSignpost() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+
+    // Returns false for a helper that left the collection (helperWillLeave).
+    bool runParallelMarkingHelper();
 
     // The heaps this Collector's collections cover.
     Vector<Heap*, 1> m_heaps;
@@ -240,6 +302,8 @@ private:
     Condition m_markingConditionVariable;
     Condition m_bonusVisitorTaskConditionVariable;
     bool m_parallelMarkersShouldExit { false };
+    // A helper left, and nothing has asked for the helpers since: the demand on the shared pool is 0.
+    bool m_helpersHaveLeft WTF_GUARDED_BY_LOCK(m_markingMutex) { false };
     Lock m_parallelSlotVisitorLock;
     Lock m_raceMarkStackLock;
     std::atomic<bool> m_hasStartedHelpers { false };
@@ -260,21 +324,32 @@ private:
     // We pool the slot visitors used by parallel marking threads. It's useful to be able to
     // enumerate over them, and it's useful to have them cache some small amount of memory from
     // one GC to the next.
+    // They are created by the first collection: two mark stacks each are more memory than a short program's heap.
     Vector<std::unique_ptr<SlotVisitor>> m_parallelSlotVisitors;
+    unsigned m_numberOfParallelSlotVisitors { 0 };
     // GC marking threads claim these at the start of marking, and return them at the end.
     Vector<SlotVisitor*> m_availableParallelSlotVisitors WTF_GUARDED_BY_LOCK(m_parallelSlotVisitorLock);
-    ParallelHelperClient m_helperClient;
+    // Upstream has the second alone (WebKit/WebKit@6a719e0b40). The first is for a collector that starts its helpers lazily: createHelperClient().
+    using HelperClient = Variant<ParallelHelperClient, std::unique_ptr<ParallelMarkingClient>>;
+    static HelperClient createHelperClient(Collector&);
+    HelperClient m_helperClient;
 
     std::unique_ptr<MarkingConstraintSet> m_constraintSet;
 
     // The phase machine, stepped once per transition.
     CollectorPhase m_lastPhase { CollectorPhase::NotRunning };
-    CollectorPhase m_currentPhase { CollectorPhase::NotRunning };
+    // Atomic for waitsForMutatorToPoll(). Only a conductor writes it.
+    std::atomic<CollectorPhase> m_currentPhase { CollectorPhase::NotRunning };
     CollectorPhase m_nextPhase { CollectorPhase::NotRunning };
     bool m_threadIsWorking WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_threadShouldStop WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_isCompilerThreadsSuspended { false };
     std::atomic<bool> m_hasQueuedRequest { false };
+#if ASSERT_ENABLED
+    // For assertIsConductorWithWorldStopped(): set once stopThePeriphery() has stopped every heap, and cleared before
+    // resumeThePeriphery() resumes any.
+    bool m_worldIsStopped { false };
+#endif
     uint64_t m_phaseVersion { 0 };
     std::unique_ptr<MutatorScheduler> m_scheduler;
 
@@ -282,6 +357,12 @@ private:
     Box<Lock> m_threadLock;
     const Ref<AutomaticThreadCondition> m_threadCondition; // The mutator must not wait on this. It would cause a deadlock.
     const RefPtr<AutomaticThread> m_thread;
+    NO_UNIQUE_ADDRESS CollectorThreadRole m_collectorThreadRole;
+#if ASSERT_ENABLED
+    // For assertIsCollectorThread(). Set on each start, since an idle AutomaticThread exits and a later wake starts a
+    // new OS thread.
+    Atomic<uint32_t> m_collectorThreadUID { 0 };
+#endif
     Deque<GCRequest> m_requests WTF_GUARDED_BY_LOCK(*m_threadLock);
     GCRequest m_currentRequest;
     GCRequest::Ticket m_lastServedTicket WTF_GUARDED_BY_LOCK(*m_threadLock) { 0 };

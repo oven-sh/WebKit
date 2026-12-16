@@ -49,14 +49,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/WorkQueue.h>
 #include <wtf/text/CString.h>
 
-#if USE(TEXTURE_MAPPER)
-#include <WebCore/TextureMapperDamageVisualizer.h>
-#endif
-
 class SkCanvas;
 
 namespace WebCore {
-class TextureMapper;
 class TransformationMatrix;
 }
 
@@ -72,10 +67,9 @@ class LayerTreeHost;
 class WebPage;
 struct RenderProcessInfo;
 
-class ThreadedCompositor : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ThreadedCompositor>, public CanMakeThreadSafeCheckedPtr<ThreadedCompositor> {
+class ThreadedCompositor : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ThreadedCompositor> {
     WTF_MAKE_TZONE_ALLOCATED(ThreadedCompositor);
     WTF_MAKE_NONCOPYABLE(ThreadedCompositor);
-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ThreadedCompositor);
 public:
     static Ref<ThreadedCompositor> create(WebPage&, LayerTreeHost&, CoordinatedSceneState&);
     virtual ~ThreadedCompositor();
@@ -88,9 +82,9 @@ public:
     void preferredBufferFormatsDidChange();
 #endif
     void pendingTilesDidChange();
+    void preRenderedTilesDidChange();
 
-    void setSize(const WebCore::IntSize&, float);
-    void requestCompositionForRenderingUpdate(Function<void()>&&);
+    void requestCompositionForRenderingUpdate(uint64_t, Function<void()>&&);
     void requestComposition(WebCore::CompositionReason);
     RunLoop* runLoop();
 
@@ -102,12 +96,12 @@ public:
 
     std::optional<float> fps() const { return m_fpsCounter.fps.load(); };
 
-#if ENABLE(DAMAGE_TRACKING)
     enum class DamagePropagationFlags : uint8_t {
         Unified = 1 << 0,
         UseForCompositing = 1 << 1
     };
     void setDamagePropagationSettings(std::optional<OptionSet<DamagePropagationFlags>>, unsigned rectangleThreshold);
+#if ENABLE(DAMAGE_TESTING)
     void enableFrameDamageNotificationForTesting();
 #endif
 
@@ -115,9 +109,7 @@ public:
 
     void releaseMemory(WTF::Critical);
 
-#if !USE(TEXTURE_MAPPER)
     sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const { return m_threadSafeGrContext; }
-#endif
 
 private:
     ThreadedCompositor(WebPage&, LayerTreeHost&, CoordinatedSceneState&);
@@ -128,46 +120,32 @@ private:
     bool isOnlyRenderingUpdatePendingAndWaitingForTiles() const;
 
     void scheduleUpdateLocked();
-    void flushCompositingState(const OptionSet<WebCore::CompositionReason>&);
     void renderLayerTree();
-    TargetContents paintToCurrentGLContext(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
-#if USE(TEXTURE_MAPPER)
-    void paintToTextureMapper(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
-#else
-    TargetContents paintToSkiaCanvas(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
-#endif
+    TargetContents paintToCurrentGLContext(const OptionSet<WebCore::CompositionReason>&);
     void frameComplete();
 
     void didCompositeRunLoopObserverFired();
-
-    void updateSceneAttributes(const WebCore::IntSize&, float deviceScaleFactor);
 
     void initializeFPSCounter();
     void updateFPSCounter();
     void updateFPSCounterGeometry();
     WebCore::FloatRect fpsCounterRect() const;
     void drawFPSCounter(SkCanvas&);
-#if ENABLE(DAMAGE_TRACKING)
     bool drawsOverlay() const;
-
     WebCore::IntRect takeFPSCounterDamage();
     void recordFrameDamage(WebCore::Damage&&);
     bool damageUsedForCompositing() const;
-#endif
 
     const Ref<WorkQueue> m_workQueue;
     CheckedPtr<LayerTreeHost> m_layerTreeHost;
     RefPtr<AcceleratedSurface> m_surface;
     RefPtr<CoordinatedSceneState> m_sceneState;
-#if USE(TEXTURE_MAPPER)
-    std::unique_ptr<WebCore::GLContext> m_context;
-    bool m_flipY { false };
-#else
     sk_sp<GrContextThreadSafeProxy> m_threadSafeGrContext;
-#endif
 
     int m_maxTextureSize { 0 };
     std::atomic<unsigned> m_suspendedCount { 0 };
+    WebCore::IntSize m_viewportSize;
+    float m_deviceScaleFactor { 1 };
 
     enum class State {
         Idle,
@@ -184,19 +162,11 @@ private:
         bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
         bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
         OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
+        std::optional<uint64_t> renderingUpdateID WTF_GUARDED_BY_LOCK(lock);
         Function<void()> didCompositeRenderingUpdateFunction WTF_GUARDED_BY_LOCK(lock);
     } m_state;
 
-    struct {
-        Lock lock;
-        WebCore::IntSize viewportSize;
-        float deviceScaleFactor { 1 };
-    } m_attributes;
-
     RunLoop::Timer m_renderTimer;
-#if USE(TEXTURE_MAPPER)
-    std::unique_ptr<WebCore::TextureMapper> m_textureMapper;
-#endif
 
     struct {
         bool exposesFPS { false };
@@ -216,17 +186,13 @@ private:
         WebCore::IntRect lastDrawnRect;
     } m_fpsCounter;
 
-#if ENABLE(DAMAGE_TRACKING)
     struct {
         std::optional<OptionSet<DamagePropagationFlags>> flags;
-#if USE(TEXTURE_MAPPER)
-        std::unique_ptr<WebCore::TextureMapperDamageVisualizer> visualizer;
-#else
         bool showAccumulatedDamageOverlay { false };
-#endif
+#if ENABLE(DAMAGE_TESTING)
         std::atomic<bool> shouldNotifyFrameDamageForTesting { false };
-    } m_damage;
 #endif
+    } m_damage;
 
     const std::unique_ptr<WebCore::RunLoopObserver> m_didCompositeRunLoopObserver;
 };

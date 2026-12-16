@@ -22,14 +22,16 @@
 
 #include "config.h"
 #include "RenderSVGForeignObject.h"
-#include "RenderObjectNode.h"
 
+#include "BlockPainter.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
 #include "LayoutRepainter.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLayer.h"
 #include "RenderObject.h"
+#include "RenderObjectNode.h"
 #include "RenderSVGBlockInlines.h"
 #include "RenderView.h"
 #include "SVGElementTypeHelpers.h"
@@ -44,7 +46,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGForeignObject);
 
-RenderSVGForeignObject::RenderSVGForeignObject(SVGForeignObjectElement& element, Style::ComputedStyle&& style)
+RenderSVGForeignObject::RenderSVGForeignObject(SVGForeignObjectElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderSVGBlock(Type::SVGForeignObject, element, WTF::move(style))
 {
     ASSERT(isRenderSVGForeignObject());
@@ -79,17 +81,19 @@ void RenderSVGForeignObject::paint(PaintInfo& paintInfo, const LayoutPoint& pain
 
     GraphicsContextStateSaver stateSaver(paintInfo.context());
     paintInfo.context().translate(adjustedPaintOffset.x(), adjustedPaintOffset.y());
-    RenderSVGBlock::paint(paintInfo, paintOffset);
+    Paint::BlockPainter::paint(*this, paintInfo, paintOffset);
 }
 
 void RenderSVGForeignObject::updateLogicalWidth()
 {
-    setBorderBoxWidth(enclosingLayoutRect(m_viewport).width());
+    auto viewportRect = enclosingLayoutRect(m_viewport);
+    setLogicalWidth(writingMode().isHorizontal() ? viewportRect.width() : viewportRect.height());
 }
 
 RenderBox::LogicalExtentComputedValues RenderSVGForeignObject::computeLogicalHeight(LayoutUnit, LayoutUnit logicalTop) const
 {
-    return { enclosingLayoutRect(m_viewport).height(), logicalTop, ComputedMarginValues() };
+    auto viewportRect = enclosingLayoutRect(m_viewport);
+    return { writingMode().isHorizontal() ? viewportRect.height() : viewportRect.width(), logicalTop, ComputedMarginValues() };
 }
 
 void RenderSVGForeignObject::layout()
@@ -115,7 +119,7 @@ void RenderSVGForeignObject::layout()
     ASSERT(!needsLayout());
 
     setLocation(enclosingLayoutRect(m_viewport).location());
-    updateLayerTransform();
+    updateTransform();
 
     repainter.repaintAfterLayout();
 }

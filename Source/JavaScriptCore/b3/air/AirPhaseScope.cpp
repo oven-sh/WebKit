@@ -28,23 +28,19 @@
 
 #if ENABLE(B3_JIT)
 
-#include "AOTCurrentWork.h"
 #include "AirCode.h"
 #include "AirValidate.h"
 #include "B3Common.h"
 #include "B3Procedure.h"
 #include <wtf/StringPrintStream.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 PhaseScope::PhaseScope(Code& code, ASCIILiteral name)
     : m_code(code)
     , m_name(name)
     , m_timingScope("Air"_s, name)
 {
-#if ENABLE(AOT)
-    AOT::currentWork().enterBackEndPhase(code.proc().subjectOfClient(), name);
-#endif
     if (shouldDumpIRAtEachPhase(AirMode)) {
         dataLog("Air after ", code.lastPhaseName(), ", before ", name, ":\n");
         dataLog(code);
@@ -64,6 +60,6 @@ PhaseScope::~PhaseScope()
         m_code.appendIonGraphPass(m_name);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

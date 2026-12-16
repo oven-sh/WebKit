@@ -50,7 +50,7 @@ URL PreloadRequest::completeURL(Document& document)
 
 CachedResourceRequest PreloadRequest::resourceRequest(Document& document)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     bool skipContentSecurityPolicyCheck = false;
     if (!m_nonceAttribute.isEmpty()) {
@@ -69,16 +69,15 @@ CachedResourceRequest PreloadRequest::resourceRequest(Document& document)
         if (crossOriginMode.isNull())
             crossOriginMode = CachedScriptFetcher::defaultCrossOriginModeForModule;
     }
-    if (m_resourceType == CachedResource::Type::Script || m_resourceType == CachedResource::Type::JSON || m_resourceType == CachedResource::Type::Text || m_resourceType == CachedResource::Type::ImageResource)
-        options.referrerPolicy = m_referrerPolicy;
-    options.fetchPriority = m_fetchPriority;
+    options.referrerPolicy = m_referrerPolicy;
+    options.priority = m_fetchPriority;
     options.nonce = m_nonceAttribute;
     options.integrity = m_integrityAttribute;
     auto request = createPotentialAccessControlRequest(completeURL(document), WTF::move(options), document, crossOriginMode);
     request.setInitiatorType(m_initiatorType);
 
     if (m_scriptIsAsync && m_resourceType == CachedResource::Type::Script && m_scriptType == ScriptType::Classic)
-        request.setPriority(DefaultResourceLoadPriority::asyncScript);
+        request.setInternalPriority(DefaultResourceLoadPriority::asyncScript);
 
     return request;
 }

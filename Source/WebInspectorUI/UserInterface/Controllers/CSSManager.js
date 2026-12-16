@@ -66,6 +66,13 @@ WI.CSSManager = class CSSManager extends WI.Object
         }
     }
 
+    initializeBackendTargetForSiteIsolation(target)
+    {
+        // A Print Styles toggle made before the first frame target was set on the page targets only.
+        if (WI.printStylesEnabled && target.hasCommand("Page.setEmulatedMedia"))
+            target.PageAgent.setEmulatedMedia("print");
+    }
+
     initializeCSSPropertyNameCompletions(target)
     {
         console.assert(target.hasDomain("CSS"));
@@ -73,13 +80,55 @@ WI.CSSManager = class CSSManager extends WI.Object
         if (this._propertyNameCompletions)
             return;
 
-        target.CSSAgent.getSupportedCSSProperties((error, cssProperties) => {
+        target.CSSAgent.getSupportedCSSProperties((error, properties, colors) => {
             if (error)
                 return;
 
-            this._propertyNameCompletions = new WI.CSSPropertyNameCompletions(cssProperties);
+            for (let property of properties) {
+                if (property.aliases) {
+                    for (let alias of property.aliases)
+                        WI.CSSKeywordCompletions.PropertyNameForAlias.set(alias, property.name);
+                }
 
-            WI.CSSKeywordCompletions.addCustomCompletions(cssProperties);
+                if (property.longhands) {
+                    for (let longhand of property.longhands) {
+                        WI.CSSKeywordCompletions.LonghandPropertyNamesForShorthandPropertyName.add(property.name, longhand);
+                        WI.CSSKeywordCompletions.ShorthandPropertyNamesForLonghandPropertyName.add(longhand, property.name);
+                    }
+                }
+
+                if (property.values) {
+                    for (let value of property.values)
+                        WI.CSSKeywordCompletions.KeywordsForPropertyName.add(property.name, value);
+                }
+
+                if (property.inherited)
+                    WI.CSSKeywordCompletions.InheritedPropertyNames.add(property.name);
+
+                // COMPATIBILITY (macOS X.Y, iOS X.Y): the `isColorAware` property of `CSS.CSSPropertyInfo` did not exist yet.
+                if (property.isColorAware)
+                    WI.CSSKeywordCompletions.ColorAwareProperties.add(property.name);
+
+                // COMPATIBILITY (macOS X.Y, iOS X.Y): the `isEasingAware` property of `CSS.CSSPropertyInfo` did not exist yet.
+                if (property.isEasingAware)
+                    WI.CSSKeywordCompletions.EasingAwareProperties.add(property.name);
+            }
+
+            if (!colors) {
+                let supportedNames = new Set(properties.flatMap((property) => [property.name, ...(property.aliases || [])]));
+                for (let [name, keywords] of Object.entries(WI.CSSKeywordCompletions.LegacyKeywordsForPropertyName)) {
+                    if (!supportedNames.has(name))
+                        continue;
+                    for (let keyword of keywords)
+                        WI.CSSKeywordCompletions.KeywordsForPropertyName.add(name, keyword);
+                }
+            }
+
+            // COMPATIBILITY (macOS X.Y, iOS X.Y): the `colors` result of `CSS.getSupportedCSSProperties` did not exist yet.
+            if (colors)
+                WI.CSSKeywordCompletions.ColorValues = colors;
+
+            this._propertyNameCompletions = new WI.CSSPropertyNameCompletions(properties);
 
             // CodeMirror is not included by tests so we shouldn't assume it always exists.
             // If it isn't available we skip MIME type associations.
@@ -87,7 +136,9 @@ WI.CSSManager = class CSSManager extends WI.Object
                 return;
 
             let propertyNamesForCodeMirror = {};
-            let valueKeywordsForCodeMirror = {"inherit": true, "initial": true, "unset": true, "revert": true, "revert-layer": true, "var": true, "env": true};
+            let valueKeywordsForCodeMirror = {"inherit": true, "var": true, "env": true};
+            for (let keyword of WI.CSSKeywordCompletions.UniversalKeywords)
+                valueKeywordsForCodeMirror[keyword] = true;
             let colorKeywordsForCodeMirror = {};
 
             function nameForCodeMirror(name) {
@@ -96,7 +147,7 @@ WI.CSSManager = class CSSManager extends WI.Object
                 return name.replace(/^-[^-]+-/, "").replace(/\(\)$/, "").toLowerCase();
             }
 
-            for (let property of cssProperties) {
+            for (let property of properties) {
                 // Properties can also be value keywords, like when used in a transition.
                 // So we add them to both lists.
                 let codeMirrorPropertyName = nameForCodeMirror(property.name);
@@ -104,17 +155,14 @@ WI.CSSManager = class CSSManager extends WI.Object
                 valueKeywordsForCodeMirror[codeMirrorPropertyName] = true;
             }
 
-            for (let propertyName in WI.CSSKeywordCompletions._propertyKeywordMap) {
-                let keywords = WI.CSSKeywordCompletions._propertyKeywordMap[propertyName];
-                for (let keyword of keywords) {
-                    // Skip numbers, like the ones defined for font-weight.
-                    if (keyword === WI.CSSKeywordCompletions.AllPropertyNamesPlaceholder || !isNaN(Number(keyword)))
-                        continue;
-                    valueKeywordsForCodeMirror[nameForCodeMirror(keyword)] = true;
-                }
+            for (let [propertyName, keyword] of WI.CSSKeywordCompletions.KeywordsForPropertyName) {
+                // Skip numbers, like the ones defined for font-weight.
+                if (keyword === WI.CSSKeywordCompletions.AllPropertyNamesPlaceholder || !isNaN(Number(keyword)))
+                    continue;
+                valueKeywordsForCodeMirror[nameForCodeMirror(keyword)] = true;
             }
 
-            for (let color of WI.CSSKeywordCompletions._colors)
+            for (let color of WI.CSSKeywordCompletions.ColorValues)
                 colorKeywordsForCodeMirror[nameForCodeMirror(color)] = true;
 
             // TODO: Remove these keywords once they are built-in codemirror or once we get values from WebKit itself.
@@ -144,8 +192,10 @@ WI.CSSManager = class CSSManager extends WI.Object
                 if (error)
                     return;
 
-                WI.CSSKeywordCompletions.addPropertyCompletionValues("font-family", fontFamilyNames);
-                WI.CSSKeywordCompletions.addPropertyCompletionValues("font", fontFamilyNames);
+                for (let fontFamilyName of fontFamilyNames) {
+                    WI.CSSKeywordCompletions.KeywordsForPropertyName.add("font-family", fontFamilyName);
+                    WI.CSSKeywordCompletions.KeywordsForPropertyName.add("font", fontFamilyName);
+                }
             });
         }
     }
@@ -267,7 +317,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             return WI.unlocalizedString("::-webkit-scrollbar-corner");
 
         default:
-            console.error("Unknown pseudo id", pseudoId);
+            console.assert(false, pseudoId);
             return "";
         }
     }
@@ -291,7 +341,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             return WI.unlocalizedString(":visited");
         }
 
-        console.assert(false, "Unknown pseudo class", pseudoClass);
+        console.assert(false, pseudoClass);
         return "";
     }
 
@@ -350,7 +400,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             break;
 
         default:
-            console.assert(false, "Unknown appearance", name);
+            console.assert(false, name);
             return;
         }
 
@@ -388,7 +438,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             return !!InspectorBackend.Enum.CSS.ForceablePseudoClass;
         }
 
-        console.assert(false, "Unknown pseudo class", pseudoClass);
+        console.assert(false, pseudoClass);
         return false;
     }
 
@@ -502,6 +552,18 @@ WI.CSSManager = class CSSManager extends WI.Object
         });
     }
 
+    setEmulatedMediaForPrintStyles(mediaType)
+    {
+        // With frame targets, the WebPage target sends the media type to every process hosting a frame of the page.
+        // COMPATIBILITY (macOS 27.3, iOS 27.3): Page.setEmulatedMedia did not support the WebPage target yet.
+        if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.setEmulatedMedia")) {
+            WI.backendTarget.PageAgent.setEmulatedMedia(mediaType);
+            return;
+        }
+
+        this._setEmulatedMediaForPrintStylesWithoutFrameTargets(mediaType);
+    }
+
     mediaTypeChanged()
     {
         // Act the same as if media queries changed.
@@ -549,7 +611,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             break;
 
         default:
-            console.error("Unknown default appearance name:", protocolName);
+            console.assert(false, protocolName);
             break;
         }
 
@@ -626,6 +688,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             return;
 
         this._styleSheetIdentifierMap.delete(key);
+        styleSheet.releaseDisplayName();
 
         this.dispatchEventToListeners(WI.CSSManager.Event.StyleSheetRemoved, {styleSheet});
     }
@@ -637,6 +700,15 @@ WI.CSSManager = class CSSManager extends WI.Object
         if (target instanceof WI.FrameTarget)
             return `${target.identifier}:${rawId}`;
         return rawId;
+    }
+
+    _setEmulatedMediaForPrintStylesWithoutFrameTargets(mediaType)
+    {
+        // Each page target applies the media type in its own process. Remove this once every page has frame targets.
+        for (let target of WI.targets) {
+            if (target.hasCommand("Page.setEmulatedMedia"))
+                target.PageAgent.setEmulatedMedia(mediaType);
+        }
     }
 
     _setLayoutContextTypeChangedModeForTarget(target, mode)
@@ -670,6 +742,7 @@ WI.CSSManager = class CSSManager extends WI.Object
         for (let key of removedKeys) {
             let styleSheet = this._styleSheetIdentifierMap.get(key);
             this._styleSheetIdentifierMap.delete(key);
+            styleSheet.releaseDisplayName();
             this.dispatchEventToListeners(WI.CSSManager.Event.StyleSheetRemoved, {styleSheet});
         }
     }
@@ -706,6 +779,9 @@ WI.CSSManager = class CSSManager extends WI.Object
             return;
 
         // Clear our maps when the main frame navigates.
+
+        for (let styleSheet of this._styleSheetIdentifierMap.values())
+            styleSheet.releaseDisplayName();
 
         this._styleSheetIdentifierMap.clear();
         this._styleSheetFrameURLMap.clear();
@@ -879,15 +955,16 @@ WI.CSSManager = class CSSManager extends WI.Object
                 return;
             }
 
-            this._ignoreResourceContentDidChangeEventForResource = representedObject;
-
-            let revision = representedObject.editableRevision;
             if (styleSheet.isInspectorStyleSheet()) {
-                revision.updateRevisionContent(representedObject.content);
+                // `requestContent` already stored the fetched text in the current revision. Updating the revision
+                // again would make `handleCurrentRevisionContentChange` send that text back to the backend, where
+                // it can land after a later edit, undo, or redo and silently revert it.
                 styleSheet.dispatchEventToListeners(WI.SourceCode.Event.ContentDidChange);
-            } else
-                revision.updateRevisionContent(parameters.content);
+                return;
+            }
 
+            this._ignoreResourceContentDidChangeEventForResource = representedObject;
+            representedObject.editableRevision.updateRevisionContent(parameters.content);
             this._ignoreResourceContentDidChangeEventForResource = null;
         }
 

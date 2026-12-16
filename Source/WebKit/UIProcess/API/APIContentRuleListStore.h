@@ -52,7 +52,7 @@ public:
 #if ENABLE(CONTENT_EXTENSIONS)
     // This should be incremented every time a functional change is made to the bytecode, file format, etc.
     // to prevent crashing while loading old data.
-    static constexpr uint32_t CurrentContentRuleListFileVersion = 21;
+    static constexpr uint32_t CurrentContentRuleListFileVersion = 22;
 
     static ContentRuleListStore& defaultStoreSingleton();
     static Ref<ContentRuleListStore> storeWithPath(const WTF::String& storePath);
@@ -69,7 +69,7 @@ public:
     void lookupContentRuleListFile(WTF::String&& filePath, WTF::String&& identifier, CompletionHandler<void(RefPtr<API::ContentRuleList>, std::error_code)>);
     void removeContentRuleListFile(WTF::String&& filePath, CompletionHandler<void(std::error_code)>);
 
-    void getAvailableContentRuleListIdentifiers(CompletionHandler<void(WTF::Vector<WTF::String>)>);
+    void getAvailableContentRuleListIdentifiers(CompletionHandler<void(WTF::Vector<WTF::String>&&)>);
 
     // For testing only.
     void synchronousRemoveAllContentRuleLists();
@@ -77,7 +77,7 @@ public:
     void corruptContentRuleListHeader(const WTF::String& identifier, bool usingCurrentVersion);
     void corruptContentRuleListActionsMatchingEverything(const WTF::String& identifier);
     void invalidateContentRuleListHeader(const WTF::String& identifier);
-    void getContentRuleListSource(WTF::String&& identifier, CompletionHandler<void(WTF::String)>);
+    void getContentRuleListSource(WTF::String&& identifier, CompletionHandler<void(WTF::String&&)>);
 
 private:
     WTF::String defaultStorePath();
@@ -87,7 +87,7 @@ private:
 #endif // ENABLE(CONTENT_EXTENSIONS)
 };
 
-const std::error_category& LEGACY_NODELETE contentRuleListStoreErrorCategory();
+NODELETE const std::error_category& contentRuleListStoreErrorCategory();
 
 inline std::error_code make_error_code(ContentRuleListStore::Error error)
 {

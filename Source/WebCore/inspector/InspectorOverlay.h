@@ -29,10 +29,12 @@
 
 #pragma once
 
+#include <WebCore/BoxExtents.h>
 #include <WebCore/Color.h>
 #include <WebCore/FloatLine.h>
 #include <WebCore/FloatQuad.h>
 #include <WebCore/FloatRect.h>
+#include <WebCore/FloatSize.h>
 #include <WebCore/InspectorBackendClient.h>
 #include <WebCore/InspectorOverlayLabel.h>
 #include <WebCore/Path.h>
@@ -119,6 +121,17 @@ struct InspectorOverlayHighlight {
         Vector<InspectorOverlayLabel> labels;
     };
 
+    struct RulerData {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RulerData);
+
+        static constexpr bool isValidPageZoomFactor(float zoom) { return zoom >= 0.01f && zoom <= 100; }
+
+        FloatRect bounds;
+        Vector<FloatRect> boundsForGuides;
+        float pageZoomFactor { 1 };
+        String fontFamily;
+    };
+
     void setDataFromConfig(const Config& config)
     {
         contentColor = config.content;
@@ -136,10 +149,11 @@ struct InspectorOverlayHighlight {
     Color marginColor;
 
     Type type { Type::Node };
+    bool usePageCoordinates { true };
     Vector<FloatQuad> quads;
     Vector<GridHighlightOverlay> gridHighlightOverlays;
     Vector<FlexHighlightOverlay> flexHighlightOverlays;
-    bool usePageCoordinates { true };
+    std::optional<RulerData> rulerData;
 
     using Bounds = FloatRect;
 };
@@ -151,17 +165,17 @@ class InspectorOverlayOwner : public AbstractCanMakeCheckedPtr {
 public:
     virtual ~InspectorOverlayOwner() = default;
 
-    virtual void LEGACY_NODELETE overlayOwnerRef() const = 0;
+    NODELETE virtual void overlayOwnerRef() const = 0;
     virtual void overlayOwnerDeref() const = 0;
 
     // Null for a frame overlay once its frame is detached.
-    virtual Page* LEGACY_NODELETE overlayOwnerPage() const = 0;
+    NODELETE virtual Page* overlayOwnerPage() const = 0;
 
     // Not cached by callers: destroyed by PageInspectorController::inspectedPageDestroyed().
-    virtual InspectorBackendClient* LEGACY_NODELETE overlayOwnerBackendClient() const = 0;
+    NODELETE virtual InspectorBackendClient* overlayOwnerBackendClient() const = 0;
 
     // The frame the overlay draws in, or null for the page overlay. See frameForGeometry().
-    virtual LocalFrame* LEGACY_NODELETE overlayOwnerFrame() const { return nullptr; }
+    NODELETE virtual LocalFrame* overlayOwnerFrame() const { return nullptr; }
 
     // Flex line-wrap positions for line separators, from the owning DOM agent's cache.
     virtual Vector<size_t> overlayOwnerFlexLineStarts(const RenderObject&) const { return { }; }
@@ -173,7 +187,7 @@ public:
     explicit InspectorOverlay(InspectorOverlayOwner&);
     ~InspectorOverlay();
 
-    void LEGACY_NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     using Highlight = InspectorOverlayHighlight;
@@ -219,7 +233,7 @@ public:
     void update();
     void paint(GraphicsContext&);
     void getHighlight(Highlight&, CoordinateSystem);
-    bool LEGACY_NODELETE shouldShowOverlay() const;
+    NODELETE bool shouldShowOverlay() const;
 
     void hideHighlight();
     void highlightNodeList(RefPtr<NodeList>&&, const Highlight::Config&, const std::optional<Grid::Config>& = std::nullopt, const std::optional<Flex::Config>& = std::nullopt, bool showRulers = false);
@@ -232,7 +246,7 @@ public:
 
     void setShowRulers(bool);
 
-    Node* LEGACY_NODELETE highlightedNode() const;
+    NODELETE Node* highlightedNode() const;
     unsigned gridOverlayCount() const { return m_activeGridOverlays.size(); }
     unsigned flexOverlayCount() const { return m_activeFlexOverlays.size(); }
 
@@ -254,6 +268,17 @@ public:
     WEBCORE_EXPORT static void drawGridOverlay(GraphicsContext&, const InspectorOverlayHighlight::GridHighlightOverlay&);
     WEBCORE_EXPORT static void drawFlexOverlay(GraphicsContext&, const InspectorOverlayHighlight::FlexHighlightOverlay&);
 
+    struct RulerViewport {
+        FloatSize size;
+        FloatSize visualViewportSize;
+        FloatBoxExtent obscuredContentInsets;
+        FloatPoint scrollOffset;
+        float pageScaleFactor { 1 };
+    };
+
+    WEBCORE_EXPORT static void drawBounds(GraphicsContext&, std::span<const FloatRect>, const RulerViewport&);
+    WEBCORE_EXPORT static void drawRulers(GraphicsContext&, const Highlight::RulerData&, const RulerViewport&, const Path& titlePath);
+
 private:
     using TimeRectPair = std::pair<MonotonicTime, FloatRect>;
 
@@ -268,6 +293,9 @@ private:
     void drawBounds(GraphicsContext&, const Highlight::Bounds&);
     void drawRulers(GraphicsContext&, const RulerExclusion&);
 
+    std::optional<Highlight::RulerData> buildRulerData(const Highlight::Bounds&) const;
+    std::optional<RulerViewport> rulerViewport() const;
+
     Path drawElementTitle(GraphicsContext&, Node&, const Highlight::Bounds&);
     
     std::optional<InspectorOverlayHighlight::GridHighlightOverlay> buildGridOverlay(const InspectorOverlay::Grid&, bool offsetBoundsByScroll = false);
@@ -279,16 +307,16 @@ private:
     bool removeFlexOverlayForNode(Node&);
 
     // Null once the owner is detached from its page; every geometry path must tolerate that.
-    Page* LEGACY_NODELETE page() const;
+    NODELETE Page* page() const;
 
     // The frame this overlay draws in: the owner's frame, else the page's local main frame.
-    LocalFrame* LEGACY_NODELETE frameForGeometry() const;
+    NODELETE LocalFrame* frameForGeometry() const;
 
     // True when scoped to one frame rather than the whole page.
     bool isFrameScoped() const { return !!m_owner->overlayOwnerFrame(); }
 
     // Single answer to "are rulers being drawn", so the guide lines and tooltip insets agree.
-    bool LEGACY_NODELETE shouldDrawRulers() const;
+    NODELETE bool shouldDrawRulers() const;
 
     const CheckedRef<const InspectorOverlayOwner> m_owner;
 

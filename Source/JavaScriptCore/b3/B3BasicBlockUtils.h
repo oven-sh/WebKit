@@ -33,7 +33,7 @@
 #include <wtf/IndexSet.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 template<typename BasicBlock>
 bool addPredecessor(BasicBlock* block, BasicBlock* predecessor)
@@ -114,7 +114,7 @@ public:
     }
 
 private:
-    using PredecessorIndices = UncheckedKeyHashMap<BasicBlock*, unsigned>;
+    using PredecessorIndices = HashMap<BasicBlock*, unsigned>;
     struct IndexedList {
         PredecessorIndices indices;
         bool hasDuplicatePredecessor { false };
@@ -137,7 +137,7 @@ private:
         return found->value.hasDuplicatePredecessor ? nullptr : &found->value.indices;
     }
 
-    UncheckedKeyHashMap<BasicBlock*, IndexedList> m_lists;
+    HashMap<BasicBlock*, IndexedList> m_lists;
 };
 
 template<typename BasicBlock>
@@ -203,6 +203,6 @@ bool isBlockDead(BasicBlock* block)
     return block->predecessors().isEmpty();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

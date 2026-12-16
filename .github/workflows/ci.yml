@@ -208,7 +208,7 @@ jobs:
 
   # `build` and `build-tested` are one job in two halves: the same steps, over the lanes `test` does not wait for and
   # the lanes it does. `needs:` names a job, never one leg of its matrix, so the lanes that are tested have to be a job
-  # of their own for `test` to start when they are done rather than when all 42 are.
+  # of their own for `test` to start when they are done rather than when all lanes are.
   build:
     name: ${{ matrix.label }}
     needs: &build_needs
@@ -268,11 +268,11 @@ jobs:
           node .github/scripts/lanes.mjs build "$LABEL" --output "$RUNNER_TEMP/bun-webkit" --base-image "$IMAGE" --fail-if-slow
           cd "$RUNNER_TEMP"
           echo "#define BUN_WEBKIT_VERSION \"$BUILD_REF\"" >> bun-webkit/include/cmakeconfig.h
-          # ENABLE_AOT stands on the lane's command line alone (lanes.mjs), and it changes the layout of classes in the
-          # headers. Whoever links these libraries and says nothing reads the headers as they were compiled here; bun
-          # compares BUN_WEBKIT_ENABLE_AOT with what it was told to build.
-          printf '#define BUN_WEBKIT_ENABLE_AOT %s\n#if !defined(ENABLE_AOT)\n#define ENABLE_AOT %s\n#endif\n' "$AOT" "$AOT" >> bun-webkit/include/cmakeconfig.h
-          # So do these (`defines` in lanes.mjs).
+          # Every lane has the compiler, but for the `aot: 0` lanes in the lanes.mjs of a branch that has not merged main.
+          # Those have the labels that bun asks for, and bun refuses them by ENABLE_AOT.
+          printf '#if !defined(ENABLE_AOT)\n#define ENABLE_AOT %s\n#endif\n' "${AOT:-1}" >> bun-webkit/include/cmakeconfig.h
+          # These stand on the lane's command line alone (`defines` in lanes.mjs), and they change the layout of classes in
+          # the headers. Whoever links these libraries and says nothing reads the headers as they were compiled here.
           for define in $DEFINES; do printf '#if !defined(%s)\n#define %s %s\n#endif\n' "${define%%=*}" "${define%%=*}" "${define#*=}" >> bun-webkit/include/cmakeconfig.h; done
           echo "{ \"name\": \"$LABEL\", \"version\": \"0.0.1-$BUILD_REF\", \"os\": [\"$PACKAGE_OS\"], \"cpu\": [\"$PACKAGE_CPU\"], \"repository\": \"https://github.com/$REPOSITORY\" }" > bun-webkit/package.json
           rm -rf bun-webkit/lib/*.so bun-webkit/lib/*.so.*
@@ -364,6 +364,7 @@ jobs:
     env:
       QUICK: ${{ matrix.quick }}
       LABEL: ${{ matrix.label }}
+      SIGNS_RETURN_ADDRESSES: ${{ matrix.signs_return_addresses }}
     defaults:
       run:
         # Also on Windows (Git for Windows' bash).
@@ -456,8 +457,17 @@ jobs:
           root="$RUNNER_TEMP/bun-webkit"
           results="$RUNNER_TEMP/jsc-results.json"
           platform=()
+          lacks_authentication=false
           case "$RUNNER_OS" in
-            Linux) echo "$(nproc) cores, $(free -g | awk '/^Mem:/ {print $2}')GB of memory" ;;
+            Linux)
+              echo "$(nproc) cores, $(free -g | awk '/^Mem:/ {print $2}')GB of memory"
+              # Without it no function signs the return address that it saves, and the tests of what reads such a word
+              # (BRANCH_PROTECTION in lanes.mjs) pass whatever the code does.
+              if grep -qw paca /proc/cpuinfo; then echo "pointer authentication"
+              elif [ "$SIGNS_RETURN_ADDRESSES" = true ]; then echo "::error::$LABEL signs return addresses, and this runner has no pointer authentication"; lacks_authentication=true
+              else echo "no pointer authentication"
+              fi
+              ;;
             macOS) echo "$(sysctl -n hw.ncpu) cores, $(($(sysctl -n hw.memsize) / 1073741824))GB of memory" ;;
             Windows)
               echo "$NUMBER_OF_PROCESSORS cores"
@@ -475,7 +485,7 @@ jobs:
           # --quick on the small runners: see lanes.mjs.
           if [ "$QUICK" = true ]; then platform+=(--quick); fi
           for program in testair testb3 testmasm; do [ -x "$root/bin/$program" ] || platform+=("--no-$program"); done
-          # A lane built with ENABLE_AOT=0 ships no testaot (`programs` in lanes.mjs).
+          # The `aot: 0` lanes of a branch that has not merged main ship no testaot.
           [ -x "$root/bin/testaot" ] || platform+=(--without-aot)
           # --root: <root>/bin/jsc. Of the C++ test programs a lane has testaot, and testair, testb3 and testmasm where lanes.mjs
           # says so (testPrograms); the others are not built, hence the --no-test*.
@@ -505,9 +515,6 @@ jobs:
               }'
           status=${PIPESTATUS[0]}
           echo "run-javascriptcore-tests exited with $status"
-          # AOTNativeTestsOfHostEntries.inc: bun's CI runs them.
-          left_out=$(grep -a -E '^[0-9]+ passed, [0-9]+ failed, [0-9]+ todo' "$RUNNER_TEMP/jsc-tests.log" | tail -n 1 | grep -o -E '[0-9]+ left out' || echo "0 left out")
-          if [ -x "$root/bin/testaot" ] && [ "$left_out" != "33 left out" ]; then echo "::error::testaot: $left_out, and 33 are expected"; status=1; fi
           # What each failing run printed (exception, stack, exit code), grouped under its name: the part of the full
           # log that is needed to fix a test.
           awk '
@@ -523,6 +530,23 @@ jobs:
               *) timeout 300 "$root/bin/testaot" native "$name" ;;
             esac
           done >> "$RUNNER_TEMP/jsc-failures.log" 2>&1
+          # What failed, as annotations of the job, for whoever cannot open the artifact: a count, the stress test files that
+          # fail in the most runs, what the first two failing runs printed (a run says its mode in its name), and the first
+          # tests of testaot. GitHub shows ten error annotations of a step.
+          if [ "$status" != 0 ]; then
+            files=$(grep -a '^FAIL: ' "$RUNNER_TEMP/jsc-tests.log" | awk '{ print $2 }' | sed -E 's/\.js\..*$/.js/; s/:$//' | sort | uniq -c | sort -rn)
+            echo "::error::$LABEL: $(grep -a -c '^FAIL: ' "$RUNNER_TEMP/jsc-tests.log") failing runs of stress tests in $(printf '%s\n' "$files" | grep -c .) files, $(grep -a -c '^FAIL ' "$RUNNER_TEMP/jsc-tests.log") failing tests of testaot"
+            printf '%s\n' "$files" | head -4 | while read -r count name; do [ -z "$name" ] || echo "::error::$LABEL: $name fails in $count runs"; done
+            grep -a '^FAIL: ' "$RUNNER_TEMP/jsc-tests.log" | awk '{ print $2 }' | head -2 | while read -r run; do
+              echo "::error::$LABEL: $(grep -a -F -m 2 "$run: " "$RUNNER_TEMP/jsc-tests.log" | cut -c1-400 | tr '\n' ' ')"
+            done
+            grep -a '^FAIL ' "$RUNNER_TEMP/jsc-tests.log" | head -3 | cut -c1-500 | while read -r line; do echo "::error::$LABEL: testaot $line"; done
+          fi
+          if [ "$SIGNS_RETURN_ADDRESSES" = true ]; then
+            ruby Tools/Scripts/aot/test-offlineasm-signing.rb || status=1
+            ruby Tools/Scripts/aot/test-offlineasm-bti.rb || status=1
+          fi
+          if [ "$lacks_authentication" = true ]; then exit 1; fi
           exit "$status"
       - name: Summary
         if: always()

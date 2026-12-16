@@ -128,6 +128,28 @@ op :call_varargs,
         makeCall: nil,
     }
 
+op :call_varargs_with_spread,
+    args: {
+        dst: VirtualRegister,
+        callee: VirtualRegister,
+        thisValue?: VirtualRegister,
+        firstFree: VirtualRegister,
+        argv: VirtualRegister,
+        argc: unsigned,
+        bitVector: unsigned,
+        valueProfile: unsigned,
+    },
+    metadata: {
+        callLinkInfo: DataOnlyCallLinkInfo,
+    },
+    tmps: {
+        argCountIncludingThis: unsigned,
+    },
+    checkpoints: {
+        determiningArgCount: nil,
+        makeCall: nil,
+    }
+
 # Semantically, this is nextResult = next.@call(iterator); done = nextResult.done; value = done ? undefined : nextResult.value;
 op :iterator_next,
     args: {
@@ -215,6 +237,9 @@ op :iterator_open,
         iterableValueProfile: unsigned,
         iteratorValueProfile: unsigned,
         nextValueProfile: unsigned,
+        # True when no user code runs between this op and the first iterator_next (for-of and spread),
+        # which lets an empty Map or Set share one exhausted iterator.
+        isImmediatelyStepped: bool,
     },
     metadata: {
         callLinkInfo: LazyCallLinkInfo,
@@ -378,6 +403,7 @@ op_group :CreateInternalFieldObjectOp,
     args: {
         dst: VirtualRegister,
         callee: VirtualRegister,
+        numberOfFrameSlots: unsigned,
     },
     metadata: {
         cachedCallee: WriteBarrier[JSCell]
@@ -1147,14 +1173,6 @@ op :create_lexical_environment,
         initialValue: VirtualRegister,
     }
 
-op :create_generator_frame_environment,
-    args: {
-        dst: VirtualRegister,
-        scope: VirtualRegister,
-        symbolTable: VirtualRegister,
-        initialValue: VirtualRegister,
-    }
-
 op :get_parent_scope,
     args: {
         dst: VirtualRegister,
@@ -1196,6 +1214,23 @@ op :yield,
     args: {
         yieldPoint: unsigned,
         argument: VirtualRegister,
+    }
+
+# FIXME: Bytecode dumps print liveLocals as a bit vector table index. Dump the locals it names.
+op :save_generator_locals,
+    args: {
+        frame: VirtualRegister,
+        liveLocals: unsigned,
+        firstSlot: unsigned,
+        numberOfSlots: unsigned,
+    }
+
+op :restore_generator_locals,
+    args: {
+        frame: VirtualRegister,
+        liveLocals: unsigned,
+        firstSlot: unsigned,
+        valueProfile: unsigned,
     }
 
 op :check_traps
@@ -1263,14 +1298,10 @@ op :new_promise,
         dst: VirtualRegister,
     }
 
-op :new_generator,
-    args: {
-        dst: VirtualRegister,
-    }
-
 op :new_async_function_generator,
     args: {
         dst: VirtualRegister,
+        numberOfFrameSlots: unsigned,
     }
 
 op :argument_count,
@@ -1501,6 +1532,7 @@ op :op_call_ignore_result_return_location
 op :op_construct_return_location
 op :op_super_construct_return_location
 op :op_call_varargs_return_location
+op :op_call_varargs_with_spread_return_location
 op :op_construct_varargs_return_location
 op :op_super_construct_varargs_return_location
 op :op_get_by_id_return_location
@@ -1538,6 +1570,7 @@ op :js_trampoline_op_call_ignore_result
 op :js_trampoline_op_construct
 op :js_trampoline_op_super_construct
 op :js_trampoline_op_call_varargs
+op :js_trampoline_op_call_varargs_with_spread
 op :js_trampoline_op_construct_varargs
 op :js_trampoline_op_super_construct_varargs
 op :js_trampoline_op_iterator_next
@@ -1599,5 +1632,8 @@ op :llint_cloop_did_return_from_js_34
 op :llint_cloop_did_return_from_js_35
 op :llint_cloop_did_return_from_js_36
 op :llint_cloop_did_return_from_js_37
+op :llint_cloop_did_return_from_js_38
+op :llint_cloop_did_return_from_js_39
+op :llint_cloop_did_return_from_js_40
 
 end_section :CLoopReturnHelpers

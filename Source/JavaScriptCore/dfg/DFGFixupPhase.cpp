@@ -42,7 +42,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class FixupPhase : public Phase {
 public:
@@ -458,6 +458,37 @@ private:
                 }
             }
 
+            // Operand predictions can include null, undefined or Int32 values that never reach this add.
+            // The add's own profile rules out numbers, and one side converts null and undefined.
+            auto canSpeculateString = [](const Edge& edge) {
+                SpeculatedType prediction = edge->prediction();
+                return speculationContains(prediction, SpecString) && isSubtypeSpeculation(prediction, SpecString | SpecOther | SpecInt32Only);
+            };
+            auto operandsSawNumber = [&] {
+                BinaryArithProfile* arithProfile = m_graph.baselineCodeBlockFor(node->origin.semantic)->binaryArithProfileForBytecodeIndex(node->origin.semantic.bytecodeIndex());
+                if (!arithProfile)
+                    return false;
+                auto sawNumber = [](ObservedType type) {
+                    return type.sawInt32() || type.sawNumber();
+                };
+                return sawNumber(arithProfile->lhsObservedType()) || sawNumber(arithProfile->rhsObservedType());
+            };
+            if (node->mayHaveNonNumericResult() && canSpeculateString(child1) && canSpeculateString(child2) && !operandsSawNumber() && !m_graph.hasExitSite(node->origin.semantic, BadType)) {
+                // At least one side must be a real string, or null + null would become "nullnull".
+                if (child2->prediction() & SpecOther) {
+                    convertStringAddUse<StringUse>(node, child1);
+                    convertStringAddUse<StringOrOtherUse>(node, child2);
+                } else if (child1->prediction() & SpecOther) {
+                    convertStringAddUse<StringOrOtherUse>(node, child1);
+                    convertStringAddUse<StringUse>(node, child2);
+                } else {
+                    convertStringAddUse<StringUse>(node, child1);
+                    convertStringAddUse<StringUse>(node, child2);
+                }
+                convertToMakeRope(node);
+                break;
+            }
+
             if (m_graph.binaryArithShouldSpeculateHeapBigInt(node)) {
                 fixEdge<HeapBigIntUse>(child1);
                 fixEdge<HeapBigIntUse>(child2);
@@ -701,6 +732,23 @@ private:
             break;
         }
             
+        case ArithSign: {
+            if (node->child1()->shouldSpeculateInt32OrBoolean()) {
+                fixIntOrBooleanEdge(node->child1());
+                node->setResult(NodeResultInt32);
+                node->clearFlags(NodeMustGenerate);
+                break;
+            }
+
+            if (node->child1()->shouldSpeculateNotCellNorBigInt()) {
+                fixDoubleOrBooleanEdge(node->child1());
+                node->clearFlags(NodeMustGenerate);
+            } else
+                fixEdge<UntypedUse>(node->child1());
+            node->setResult(NodeResultDouble);
+            break;
+        }
+
         case ArithAbs: {
             if (node->child1()->shouldSpeculateInt32OrBoolean()
                 && node->canSpeculateInt32(FixupPass)) {
@@ -896,12 +944,6 @@ private:
                 node->clearFlags(NodeMustGenerate);
                 break;
             }
-            if (node->child1()->shouldSpeculateObject() && node->child2()->shouldSpeculateObject()) {
-                fixEdge<ObjectUse>(node->child1());
-                fixEdge<ObjectUse>(node->child2());
-                node->clearFlags(NodeMustGenerate);
-                break;
-            }
 
             // A string loosely equals only a string or nothing at all when the other side is null or undefined,
             // so this is exactly CompareStrictEq.
@@ -968,7 +1010,7 @@ private:
         }
 
         case StringFromCharCode:
-            if (node->child1()->shouldSpeculateInt32()) {
+            if (node->child1().useKind() == Int32Use || node->child1()->shouldSpeculateInt32()) {
                 fixEdge<Int32Use>(node->child1());
                 node->clearFlags(NodeMustGenerate);
             } else if (node->child1()->shouldSpeculateNumber()) {
@@ -1190,7 +1232,7 @@ private:
                 break;
             case Array::Generic:
                 if (node->op() == GetByValMegamorphic) {
-                    fixEdge<ObjectUse>(m_graph.child(node, 0));
+                    fixEdge<CellUse>(m_graph.child(node, 0));
                     if (m_graph.child(node, 1)->shouldSpeculateString())
                         fixEdge<StringUse>(m_graph.child(node, 1));
                     else if (m_graph.child(node, 1)->shouldSpeculateSymbol())
@@ -2013,6 +2055,12 @@ private:
             break;
         }
 
+        case NewProxyObject: {
+            fixEdge<ObjectUse>(node->child1());
+            fixEdge<ObjectUse>(node->child2());
+            break;
+        }
+
         case NewRegExpUntyped: {
             if (node->child1()->shouldSpeculateString() && node->child2()->shouldSpeculateString()) {
                 fixEdge<StringUse>(node->child1());
@@ -2032,7 +2080,7 @@ private:
 
         case NewArrayWithSpread: {
             watchHavingABadTime(node);
-            
+
             BitVector* bitVector = node->bitVector();
             for (unsigned i = node->numChildren(); i--;) {
                 if (bitVector->get(i))
@@ -2044,22 +2092,24 @@ private:
             break;
         }
 
-        case Spread: {
-            // Note: We care about performing the protocol on our child's global object, not necessarily ours.
-            
-            watchHavingABadTime(node->child1().node());
+        case CallVarargsWithSpread: {
+            BitVector* bitVector = node->bitVector();
+            unsigned numArgs = node->numChildren() - 2;
+            for (unsigned e = 0; e < numArgs; ++e) {
+                if (bitVector->get(e))
+                    fixEdge<KnownCellUse>(m_graph.m_varArgChildren[node->firstChild() + 2 + e]);
+                else
+                    fixEdge<UntypedUse>(m_graph.m_varArgChildren[node->firstChild() + 2 + e]);
+            }
+            break;
+        }
 
-            // When we go down the fast path, we don't consult the prototype chain, so we must prove
-            // that it doesn't contain any indexed properties, and that any holes will result in
-            // jsUndefined().
-            if (node->child1()->shouldSpeculateArray()
-                && m_graph.isWatchingArrayPrototypeChainIsSaneWatchpoint(node->child1().node())
-                && m_graph.isWatchingArrayIteratorProtocolWatchpoint(node->child1().node())
-                && m_graph.isWatchingHavingABadTimeWatchpoint(node->child1().node()))
+        case Spread: {
+            // Note: This is only speculating the operand is an Array/Set respectively. This gates
+            // optimizations that elide the iterator protocol but don't guarantee it can be.
+            if (node->child1()->shouldSpeculateArray())
                 fixEdge<ArrayUse>(node->child1());
-            else if (node->child1()->shouldSpeculateSetObject()
-                && m_graph.isWatchingSetIteratorProtocolWatchpoint(node->child1().node())
-                && m_graph.isWatchingHavingABadTimeWatchpoint(node->child1().node()))
+            else if (node->child1()->shouldSpeculateSetObject())
                 fixEdge<SetObjectUse>(node->child1());
             else
                 fixEdge<CellUse>(node->child1());
@@ -2220,21 +2270,26 @@ private:
             break;
         }
 
-        case GetFromArguments:
-        case GetInternalField: {
+        case GetFromArguments: {
             fixEdge<KnownCellUse>(node->child1());
             break;
         }
 
-        case PutClosureVar: {
+        case GetInternalField: {
+            fixEdge<KnownCellUse>(node->child1());
+            attemptToMakeDoubleResultForGet(node);
+            break;
+        }
+
+        case PutClosureVar:
+        case PutInternalField: {
             fixEdge<KnownCellUse>(node->child1());
             if (!attemptToMakeDoubleRepForPut(node, node->child2()))
                 speculateForBarrier(node->child2());
             break;
         }
 
-        case PutToArguments:
-        case PutInternalField: {
+        case PutToArguments: {
             fixEdge<KnownCellUse>(node->child1());
             speculateForBarrier(node->child2());
             break;
@@ -3699,7 +3754,8 @@ private:
             if (node->child1()->shouldSpeculateOther()) {
                 insertCheck<OtherUse>(node->child1().node());
                 m_graph.convertToConstant(node, jsNumber(1));
-            }
+            } else if (node->child1()->op() == Spread && !node->loadVarargsData()->offset)
+                fixEdge<KnownCellUse>(node->child1());
             break;
         }
 
@@ -3708,6 +3764,33 @@ private:
             // Actually this is common that we are passing undefined / null.
             if (node->child2()->shouldSpeculateOther())
                 fixEdge<OtherUse>(node->child2());
+            else if (node->child2()->op() == Spread && !node->loadVarargsData()->offset)
+                fixEdge<KnownCellUse>(node->child2());
+            break;
+        }
+
+        case VarargsLengthWithSpread: {
+            BitVector* bitVector = node->bitVector();
+            unsigned numArgs = node->numChildren();
+            for (unsigned e = 0; e < numArgs; ++e) {
+                if (bitVector->get(e))
+                    fixEdge<KnownCellUse>(m_graph.m_varArgChildren[node->firstChild() + e]);
+                else
+                    fixEdge<UntypedUse>(m_graph.m_varArgChildren[node->firstChild() + e]);
+            }
+            break;
+        }
+
+        case LoadVarargsWithSpread: {
+            fixEdge<KnownInt32Use>(m_graph.m_varArgChildren[node->firstChild()]);
+            BitVector* bitVector = node->bitVector();
+            unsigned numArgs = node->numChildren() - 1;
+            for (unsigned e = 0; e < numArgs; ++e) {
+                if (bitVector->get(e))
+                    fixEdge<KnownCellUse>(m_graph.m_varArgChildren[node->firstChild() + 1 + e]);
+                else
+                    fixEdge<UntypedUse>(m_graph.m_varArgChildren[node->firstChild() + 1 + e]);
+            }
             break;
         }
 
@@ -3811,6 +3894,7 @@ private:
         case FilterSetPrivateBrandStatus:
         case InvalidationPoint:
         case GetWebAssemblyInstanceExports:
+        case GetTypedArrayBuffer:
         case NewBoundFunction:
         case MakeAtomString:
         case CallCustomAccessorGetter:
@@ -4831,7 +4915,7 @@ private:
         return std::tuple { arrayModes, flags };
     }
 
-    static std::optional<ArrayModes> LEGACY_NODELETE refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
+    NODELETE static std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
     {
         constexpr ArrayModes supportedArrays = 0
             | asArrayModesIgnoringTypedArrays(ArrayWithInt32)
@@ -4869,25 +4953,25 @@ private:
         return arrayModes;
     }
 
-    bool LEGACY_NODELETE alwaysUnboxSimplePrimitives()
+    NODELETE bool alwaysUnboxSimplePrimitives()
     {
         return false;
     }
 
     template<UseKind useKind>
-    void LEGACY_NODELETE observeUseKindOnNode(Node* node)
+    NODELETE void observeUseKindOnNode(Node* node)
     {
         if (useKind == UntypedUse)
             return;
         observeUseKindOnNode(node, useKind);
     }
 
-    void LEGACY_NODELETE observeUseKindOnEdge(Edge edge)
+    NODELETE void observeUseKindOnEdge(Edge edge)
     {
         observeUseKindOnNode(edge.node(), edge.useKind());
     }
 
-    void LEGACY_NODELETE observeUseKindOnNode(Node* node, UseKind useKind)
+    NODELETE void observeUseKindOnNode(Node* node, UseKind useKind)
     {
         if (node->op() != GetLocal)
             return;
@@ -4940,13 +5024,13 @@ private:
     }
     
     template<UseKind useKind>
-    void LEGACY_NODELETE fixEdge(Edge& edge)
+    NODELETE void fixEdge(Edge& edge)
     {
         observeUseKindOnNode<useKind>(edge.node());
         edge.setUseKind(useKind);
     }
     
-    unsigned LEGACY_NODELETE indexForChecks()
+    NODELETE unsigned indexForChecks()
     {
         unsigned index = m_indexInBlock;
         while (!m_block->at(index)->origin.exitOK)
@@ -5385,7 +5469,7 @@ private:
         return false;
     }
 
-    void LEGACY_NODELETE fixupCheckJSCast(Node* node)
+    NODELETE void fixupCheckJSCast(Node* node)
     {
         fixEdge<CellUse>(node->child1());
     }
@@ -5845,10 +5929,12 @@ private:
                                 indexForChecks, SpecAnyIntAsDouble, DoubleRep, originForChecks,
                                 Edge(edge.node(), Int52RepUse));
                         } else {
-                            UseKind useKind;
-                            if (edge->shouldSpeculateNumber())
-                                useKind = NumberUse;
-                            else
+                            // Only arithmetic may convert null, undefined, and booleans to numbers. A SetLocal
+                            // and a DoubleRepRealUse take the value as it is. Their child may be live without a
+                            // number prediction, for example a GetByVal whose value profile is empty.
+                            bool mayConvert = edge.useKind() == DoubleRepUse && node->op() != SetLocal;
+                            UseKind useKind = NumberUse;
+                            if (mayConvert && !edge->shouldSpeculateNumber())
                                 useKind = NotCellNorBigIntUse;
 
                             result = m_insertionSet.insertNode(
@@ -5969,7 +6055,7 @@ bool performFixup(Graph& graph)
     return runPhase<FixupPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

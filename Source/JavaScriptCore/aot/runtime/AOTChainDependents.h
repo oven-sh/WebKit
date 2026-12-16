@@ -14,20 +14,19 @@
 #include "RememberedSlot.h"
 #include <array>
 #include <bit>
-#include <memory>
 #include <span>
+#include <utility>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace JSC { namespace AOT {
 
+class Object;
 struct State;
 
 using ChainObjects = Vector<JSObject*, 4>;
 
-// A set of objects with false positives: it may report an object that was never added, but never misses one that was.
-// It keeps no object alive: a later object at the same address counts as the earlier one.
 class ObjectsSeen {
 public:
     void add(const JSObject* object) { m_words[hashOf(object) / 64] |= uint64_t { 1 } << hashOf(object) % 64; }
@@ -41,7 +40,6 @@ private:
 };
 
 enum class ChainWalkMode : uint8_t { MayAllocate, AllocatesNothing };
-// A kept answer holds until an object of the chain reports a change.
 enum class ChainWalkUse : uint8_t { KeptForReads, KeptForReadsThatAskObjects, KeptForStores, UsedAtOnce };
 enum class ChainWalkResult : uint8_t { Unknown, Absent, Found };
 
@@ -57,21 +55,19 @@ struct ChainWalk {
     bool dependsOnChain() const { return !changeableObjects.isEmpty(); }
 
     ChainWalkResult result { ChainWalkResult::Unknown };
-    bool didFlatten { false };
     bool passedSlotFilledWithoutReport { false };
+    bool passedEmptySlot { false };
     JSObject* firstObjectWithEmptySlot { nullptr };
-    // The cell whose storage has the property: the object of the chain, or the extra properties of a compiled one.
     JSObject* holder { nullptr };
     JSObject* owner { nullptr };
-    // Invalid for a field of a compiled object whose slot holds no boxed value in the cell: the walk says what a store meets there, and a read asks the holder.
     PropertyOffset offset { invalidOffset };
     unsigned attributes { 0 };
     ChainObjects changeableObjects;
 };
 
 ChainWalk walkChain(const ChainWalkStart&, UniquedStringImpl*);
+bool isArrayPrototypeWithWritableLength(const JSGlobalObject*, const JSObject*);
 
-// holder->getDirect(offset). A field of a compiled object has the offset of an inline property, and the Structure of such an object speaks of no inline storage.
 ALWAYS_INLINE JSValue valueAtOffset(const JSObject* holder, PropertyOffset offset)
 {
     if (isInlineOffset(offset))
@@ -83,21 +79,40 @@ enum class StoreThroughChain : uint8_t { Unknown, CreatesOwnProperty, CallsSette
 
 StoreThroughChain storeThroughChain(const ChainWalk&);
 
+struct CreatedMembers {
+    JSObject* prototype;
+    Structure* structureOfDeclaredMemberHolders;
+};
+
 class ChainDependentOwner {
 public:
     virtual ~ChainDependentOwner() = default;
     virtual void dropChainDependent(VM&, uint32_t subject, UniquedStringImpl* uidOrNull) = 0;
     virtual bool hasChainDependent(VM&, uint32_t subject, UniquedStringImpl* uidOrNull) const = 0;
+    // What is filed holds the name, and the dependent does not: behind an eviction the name may have been freed.
+    virtual bool keepChainDependent(VM&, uint32_t, UniquedStringImpl*, [[maybe_unused]] unsigned hashOfUID, const CreatedMembers&) { return false; }
+    virtual bool readsValuesInPlace() const { return false; }
 };
 
 enum class ChainDependentOwnerID : uint8_t { NoOwner = UINT8_MAX };
 
 struct ChainDependent {
-    friend bool operator==(const ChainDependent&, const ChainDependent&) = default;
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ChainDependent);
+
+    friend bool operator==(const ChainDependent& a, const ChainDependent& b) { return a.uidOrNull == b.uidOrNull && a.subject == b.subject && a.owner == b.owner; }
+
+    unsigned hashOfUID() const { return bytesOfHash[0] | bytesOfHash[1] << 8 | bytesOfHash[2] << 16; }
+    void setHashOfUID(unsigned hash) const
+    {
+        ASSERT(!(hash >> 24));
+        bytesOfHash = { static_cast<uint8_t>(hash), static_cast<uint8_t>(hash >> 8), static_cast<uint8_t>(hash >> 16) };
+    }
 
     UniquedStringImpl* uidOrNull { nullptr };
     uint32_t subject { 0 };
     ChainDependentOwnerID owner { };
+    // Of the name that had the address when this was last added. A PropertyTable is asked with it without reading the name.
+    mutable std::array<uint8_t, 3> bytesOfHash { };
 };
 static_assert(sizeof(ChainDependent) == 16);
 
@@ -108,18 +123,20 @@ public:
     explicit ChainDependents(State&);
 
     ChainDependentOwnerID addOwner(ChainDependentOwner&);
+    ChainDependentOwnerID idOfStructuresThatPassStores() const { return m_idOfStructuresThatPassStores; }
 
     void add(std::span<JSObject* const> chainObjects, const ChainDependent&);
-    // What the engine remembers in the Structure about names above its objects is forgotten with the dependent.
     void addStateOfStructure(std::span<JSObject* const> chainObjects, Structure*, UniquedStringImpl*);
-    // Most objects that report a change are still being filled, and nothing has looked at them yet.
     void didChange(JSObject* changed, UniquedStringImpl* uidOrNull)
     {
         if (m_objectsWithDependents.mayContain(changed))
             dropDependentsOn(changed, uidOrNull);
     }
+    void didCreateMembers(const CreatedMembers&);
     bool hasDependents(JSObject* object) const { return m_dependentsByObject.contains(object); }
     size_t numberOfDependents(JSObject*) const;
+    JSGlobalObject* realm() const;
+    bool areStoresPassedAbove(Object&);
 
     size_t removeDeadEntries(VM&, CollectionScope);
 
@@ -135,29 +152,73 @@ private:
         static bool equal(const ChainDependent& a, const ChainDependent& b) { return a == b; }
         static constexpr bool safeToCompareToEmptyOrDeleted = true;
     };
-    using DependentSet = UncheckedKeyHashSet<ChainDependent, Hash, HashTraits>;
-    struct NameIndex {
-        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(NameIndex);
-        void add(const ChainDependent&);
+    class DependentSet {
+    public:
+        DependentSet() = default;
+        DependentSet(DependentSet&& other)
+            : m_bits(std::exchange(other.m_bits, 0))
+        {
+        }
+        DependentSet& operator=(DependentSet&& other)
+        {
+            DependentSet moved(WTF::move(other));
+            std::swap(m_bits, moved.m_bits);
+            return *this;
+        }
+        ~DependentSet();
 
-        UncheckedKeyHashMap<UniquedStringImpl*, Vector<ChainDependent, 1>> named;
-        Vector<ChainDependent> unnamed;
+        bool isEmpty() const { return !size(); }
+        size_t size() const;
+        bool add(const ChainDependent&);
+        void forEach(const Invocable<void(const ChainDependent&)> auto&) const;
+        void removeIf(const Invocable<bool(const ChainDependent&)> auto&);
+
+    private:
+        using Table = HashSet<ChainDependent, Hash, HashTraits>;
+        static constexpr uintptr_t isTable = 1;
+
+        Table* tableOrNull() const { return m_bits & isTable ? std::bit_cast<Table*>(m_bits & ~isTable) : nullptr; }
+        ChainDependent* onlyDependentOrNull() const { return m_bits & isTable ? nullptr : std::bit_cast<ChainDependent*>(m_bits); }
+
+        uintptr_t m_bits { 0 };
     };
     struct ObjectDependents {
-        DependentSet set;
-        std::unique_ptr<NameIndex> index;
+        bool isEmpty() const { return onAnyName.isEmpty() && byName.isEmpty(); }
+        size_t size() const;
+        void forEach(const Invocable<void(const ChainDependent&)> auto&) const;
+        void removeIf(const Invocable<bool(const ChainDependent&)> auto&);
+
+        DependentSet onAnyName;
+        HashMap<UniquedStringImpl*, DependentSet> byName;
     };
-    static constexpr unsigned maxSizeWithoutIndex = 64;
 
     void dropDependentsOn(JSObject* changed, UniquedStringImpl* uidOrNull);
     void dropChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl*) final;
     bool hasChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl*) const final;
     ChainDependentOwner& ownerOf(const ChainDependent& dependent) { return *m_owners[static_cast<unsigned>(dependent.owner)]; }
 
+    class StructuresThatPassStores final : public ChainDependentOwner {
+    public:
+        explicit StructuresThatPassStores(ChainDependents& dependents)
+            : m_dependents(dependents)
+        {
+        }
+
+    private:
+        void dropChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl*) final;
+        bool hasChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl*) const final;
+        bool keepChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl*, unsigned hashOfUID, const CreatedMembers&) final;
+        bool readsValuesInPlace() const final { return true; }
+
+        ChainDependents& m_dependents;
+    };
+
     State& m_state;
     Vector<ChainDependentOwner*, 8> m_owners;
-    UncheckedKeyHashSet<StructureID> m_structuresWithState;
-    UncheckedKeyHashMap<JSObject*, ObjectDependents> m_dependentsByObject;
+    StructuresThatPassStores m_structuresThatPassStores { *this };
+    ChainDependentOwnerID m_idOfStructuresThatPassStores;
+    HashSet<StructureID> m_structuresWithState;
+    HashMap<JSObject*, ObjectDependents> m_dependentsByObject;
     ObjectsSeen m_objectsWithDependents;
     size_t m_numberOfDependentsAddedSinceOwnersWereAsked { 0 };
     size_t m_numberOfDependentsLeftWhenOwnersWereAsked { 0 };
@@ -165,10 +226,12 @@ private:
 };
 
 void didChangeChainObject(VM&, JSObject* changed, UniquedStringImpl* uidOrNull);
-// NotSpelledByProgram: the name is no index either. No class declares a member under such a name.
+void didSetPrototypeOfChainObject(VM&, JSObject* changed);
+void didReplaceValueOnChainObject(VM&, JSObject* changed, UniquedStringImpl*);
+void startReportingReplacements(VM&, JSObject*);
 enum class StoredName : bool { MayBeSpelledByProgram, IsNotSpelledByProgram };
 bool storeCreatesOwnProperty(JSGlobalObject*, Structure* receiverStructure, JSObject* receiverOrNull, UniquedStringImpl*, StoredName = StoredName::MayBeSpelledByProgram);
-bool storeCreatesOwnProperty(JSGlobalObject*, Structure* receiverStructure, JSObject* receiverOrNull, UniquedStringImpl*, const ChainDependent&);
+bool storeCreatesOwnProperty(JSGlobalObject*, Structure* receiverStructure, JSObject* receiverOrNull, UniquedStringImpl*, ChainDependents& ofOwner, const ChainDependent&);
 
 PropertyWalk::Presence presenceForStructure(VM&, Structure*, UniquedStringImpl*);
 

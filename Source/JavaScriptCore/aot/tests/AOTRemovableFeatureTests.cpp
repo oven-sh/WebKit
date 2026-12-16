@@ -10,11 +10,17 @@
 #include "AOTNativeTest.h"
 #include "AOTRealmTestSupport.h"
 #include "AOTRemovableFeature.h"
+#include "APICast.h"
 #include "DOMAttributeGetterSetter.h"
 #include "JSCInlines.h"
+#include "JSContextRefPrivate.h"
+#include "JSObjectRef.h"
+#include "JSStringRef.h"
+#include "JSValueRef.h"
 #include "Lookup.h"
 #include "ObjectConstructor.h"
 #include "TopExceptionScope.h"
+#include "WasmStreamingParser.h"
 #include <algorithm>
 #include <csetjmp>
 #include <memory>
@@ -77,6 +83,29 @@ void throwErrorIn(JSGlobalObject* realm)
 } // namespace JSC::AOT
 
 namespace JSC {
+
+#if ENABLE(WEBASSEMBLY)
+static_assert(sizeof(SHA1) <= Wasm::SourceHasher::contextSize && alignof(SHA1) <= 8);
+
+extern "C" void Bun__initializeSHA1(void* context)
+{
+    new (NotNull, context) SHA1;
+}
+
+extern "C" void Bun__updateSHA1(void* context, std::span<const uint8_t> bytes)
+{
+    static_cast<SHA1*>(context)->addBytes(bytes);
+}
+
+extern "C" void Bun__finishSHA1(void* context, std::array<uint8_t, 20>& digest)
+{
+    static_cast<SHA1*>(context)->computeHash(digest);
+}
+#endif
+
+extern "C" void Bun__didFinishFirstCollectionOfCompiledProgram()
+{
+}
 
 extern "C" void Bun__abortForRemovedFeature(uint16_t feature)
 {
@@ -754,7 +783,6 @@ private:
     }
 };
 
-// With a mask of 0 every name starts at the first entry and follows the chain.
 const CompactHashIndex accessorTableIndex[] = { { 0, 1 }, { 1, -1 } };
 const HashTable accessorTable = { 2, 0, static_cast<uint8_t>(PropertyAttribute::CustomAccessor), nullptr, accessorTableValues, accessorTableIndex };
 const ClassInfo HolderWithTable::s_info = { "HolderWithTable"_s, &Base::s_info, &accessorTable, nullptr, CREATE_METHOD_TABLE(HolderWithTable) };
@@ -858,6 +886,33 @@ void testRemovalOfUnusedFeature()
     AOT_TEST_CHECK(callAfterStateChange([&] { return isFeatureRemoved(feature); }));
 }
 
+void testPublicInterfaceWithoutInspector()
+{
+    setRemoval(RemovableFeature::Inspector, FeatureRemoval::Unused);
+    callAfterStateChange([] {
+        Realms realms;
+        JSGlobalContextRef context = toGlobalRef(realms.plain());
+        JSStringRef throwing = JSStringCreateWithUTF8CString("throw 1");
+        JSStringRef incomplete = JSStringCreateWithUTF8CString("throw");
+        JSObjectRef throwingFunction = toRef(realms.object(realms.plain(), "(function () { throw 1; })"_s));
+
+        JSValueRef exception = nullptr;
+        AOT_TEST_CHECK(!JSEvaluateScript(context, throwing, nullptr, nullptr, 1, &exception));
+        AOT_TEST_CHECK(exception && JSValueIsNumber(context, exception));
+        exception = nullptr;
+        AOT_TEST_CHECK(!JSCheckScriptSyntax(context, incomplete, nullptr, 1, &exception));
+        AOT_TEST_CHECK(exception && JSValueIsObject(context, exception));
+        exception = nullptr;
+        AOT_TEST_CHECK(!JSObjectCallAsFunction(context, throwingFunction, nullptr, 0, nullptr, &exception));
+        AOT_TEST_CHECK(exception && JSValueIsNumber(context, exception));
+
+        JSGlobalContextSetIncludesNativeCallStackWhenReportingExceptions(context, true);
+        AOT_TEST_CHECK(!JSGlobalContextGetIncludesNativeCallStackWhenReportingExceptions(context));
+        JSStringRelease(throwing);
+        JSStringRelease(incomplete);
+    });
+}
+
 void testEmbedderFeature()
 {
     auto callFirst = [] { return callRemovable<firstEmbedderFeature, ReturnDefault, functionReturningInt>(1); };
@@ -903,6 +958,7 @@ std::span<const NativeTest> removableFeatureTests()
         { "removable-feature/removed-accessor-of-unrelated-receiver"_s, runInTrimmedExecutable<testRemovedAccessorOfUnrelatedReceiver> },
         { "removable-feature/listed-functions-without-trimming"_s, runWithCleanFeatureState<testListedFunctionsWithoutTrimming> },
         { "removable-feature/removal-of-unused-feature"_s, runWithCleanFeatureState<testRemovalOfUnusedFeature> },
+        { "removable-feature/public-interface-without-inspector"_s, runWithCleanFeatureState<testPublicInterfaceWithoutInspector> },
         { "removable-feature/embedder-feature"_s, runWithCleanFeatureState<testEmbedderFeature> },
         { "removable-feature/one-feature-does-not-remove-another"_s, runWithCleanFeatureState<testOneFeatureDoesNotRemoveAnother> },
     };

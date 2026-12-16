@@ -37,6 +37,14 @@
 #   implementation      "custom" if the accessor is hand-written in Quirks. Only custom behaviors may set parameters
 #   parameters          QuirkParametersNeeded
 
+# cbssports.com
+# A user's unmute is remembered per-document, so a site that navigates to roll over to the next
+# video loses it and that video comes back muted. This quirk carries a recent unmute forward across
+# a same-origin navigation. It does not survive a cross-origin navigation, a reload, a later mute,
+# a gap with no playback, or an embedder autoplay policy of Deny.
+AllowsAutoplayToCarryForwardAcrossNavigationQuirk:
+  accessor: allowsAutoplayToCarryForwardAcrossNavigation
+
 # espn.com: rdar://problem/95651814
 AllowLayeredFullscreenVideos:
   available: "iOS || vision"
@@ -104,12 +112,6 @@ MayNeedToIgnoreContentObservation:
   accessor: shouldIgnoreContentObservationForClick
   export: true
 
-# airindiaexpress.com https://webkit.org/b/317375
-NeedsAirIndiaExpressLayeringQuirk:
-
-# spotify.com rdar://138918575
-NeedsBodyScrollbarWidthNoneDisabledQuirk:
-
 # box.com rdar://187475153
 NeedsBoxAnnotationQuirk:
   available: mac
@@ -131,6 +133,9 @@ NeedsCNNCaptionQuirk:
   available: cocoa
   export: true
 
+# chatgpt.com rdar://189766320, grok.com rdar://191470125
+NeedsMarginTrimInlineSupportsQuirk:
+
 NeedsLimitedMatroskaSupportQuirk:
   available: "mediaRecorder && cocoaWebMPlayer"
   accessor: needsLimitedMatroskaSupport
@@ -150,6 +155,11 @@ NeedsClaudeSidebarViewportUnitQuirk:
   conditions: [ElementSelector]
   implementation: custom
 
+NeedsOpenRiceAdPopupHeightQuirk:
+  available: iOSFamily
+  conditions: [ElementSelector]
+  implementation: custom
+
 NeedsHideSelectionDuringOverflowScrollQuirk:
   available: iOSFamily
   export: true
@@ -163,10 +173,6 @@ NeedsDeferKeyDownAndKeyPressTimersUntilNextEditingCommandQuirk:
 NeedsDisableDOMPasteAccessQuirk:
   implementation: custom
 
-# facebook.com https://webkit.org/b/295071
-# FIXME: https://webkit.org/b/295318
-NeedsFacebookRemoveNotSupportedQuirk:
-
 # facebook.com rdar://141103350
 # Matched against the live top URL because quirks are not re-resolved on same-document navigations.
 NeedsFacebookStoriesCreationFormQuirk:
@@ -177,6 +183,7 @@ NeedsFacebookStoriesCreationFormQuirk:
 
 # thesaurus.com, dictionary.com https://bugs.webkit.org/show_bug.cgi?id=312692 rdar://174959285
 # google.com https://bugs.webkit.org/show_bug.cgi?id=323851 rdar://181740296
+# satechi.com https://bugs.webkit.org/show_bug.cgi?id=332753 rdar://193429681
 NeedsAnchorToBeMouseFocusableQuirk:
   available: cocoa
   conditions: [ElementSelector]
@@ -196,10 +203,6 @@ NeedsFormControlToBeMouseFocusableQuirk:
 NeedsFullscreenDisplayNoneQuirk:
   available: iOSFamily
 
-# cnn.com rdar://119640248
-NeedsFullscreenObjectFitQuirk:
-  available: iOSFamily
-
 # FIXME: Remove after the site is fixed, <rdar://problem/50374200>
 # mail.google.com rdar://49403416
 NeedsGMailOverflowScrollQuirk:
@@ -217,25 +220,9 @@ NeedsGoogleMapsEmbedManipulationSurfaceQuirk:
 NeedsGoogleMapsMagnificationWheelDeltaScalingQuirk:
   available: mac
 
-# maps.google.com rdar://67358928
-NeedsGoogleMapsScrollingQuirk:
-  available: iOSFamily
-
 # translate.google.com rdar://106539018
 NeedsGoogleTranslateScrollingQuirk:
   available: iOSFamily
-
-# netflix.com rdar://178545839
-NeedsNetflixVolumeSliderQuirk:
-  available: "iOS || vision"
-
-# play.geforcenow.com https://webkit.org/b/303622
-# FIXME: Remove as soon as nvidia adjusts the site for Safari. https://webkit.org/b/303718
-NeedsGeforcenowWarningDisplayNoneQuirk:
-
-# Expedia Group sites (hotels.com, expedia.*, orbitz.com, …) rdar://126631968
-NeedsExpediaGroupAnimationQuirk:
-  conditions: [ElementSelector]
 
 # This section is dedicated to UA override for iPad. iPads (but iPad Mini) are sending a desktop user agent
 # to websites. In some cases, the website breaks in some ways, not expecting a touch interface for the website.
@@ -295,6 +282,10 @@ NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk:
   conditions: [SecondaryURL]
   implementation: custom
 
+NeedsStyleSheetInjectedQuirk:
+  parameters: [StyleSheet]
+  implementation: custom
+
 # youtube.com rdar://135886305
 # NOTE: Also remove `BuilderConverter::convertScrollbarWidth` and related code when removing this quirk.
 NeedsScrollbarWidthThinDisabledQuirk:
@@ -307,15 +298,24 @@ NeedsScrollbarWidthThinDisabledQuirk:
 NeedsSeekingSupportDisabledQuirk:
   accessor: needsSeekingSupportDisabled
 
+# youtube.com, google.com: rdar://191425637
+NeedsSingleOwnerMainFrameCNAMECloakingCookieCapQuirk:
+  conditions: [SecondaryURL]
+  conditionsRequired: true
+  implementation: custom
+
+# nest.com, google.com: rdar://73582895
+# youtube.com, google.com: rdar://188122325
+NeedsSingleOwnerLoginStorageAccessQuirk:
+  conditions: [SecondaryURL]
+  conditionsRequired: true
+  implementation: custom
+
 NeedsSupportsProgressMonitoringQuirk:
   available: mediaSource
   accessor: needsSupportsProgressMonitoring
 
 NeedsSuppressPostLayoutBoundaryEventsQuirk:
-
-# tiktok.com rdar://problem/183445905
-NeedsTikTokCaptchaSliderTouchActionQuirk:
-  conditions: [ElementSelector]
 
 NeedsTikTokCommentsOverflowingContentQuirk:
   conditions: [ElementSelector]
@@ -347,17 +347,17 @@ NeedsYouTubeMouseOutQuirk:
   available: twoPhaseClicks
   implementation: custom
 
-# FIXME: Remove after the site is fixed, <rdar://problem/50374311>
-# youtube.com rdar://49582231
-NeedsYouTubeOverflowScrollQuirk:
-  available: iOSFamily
-
 # hbomax.com: rdar://138424489
 NeedsZeroMaxTouchPointsQuirk:
 
+# Applies `styleOverride` to elements that match `elementSelector` once every `computedStyle` property has the given resolved value.
 # zomato.com <rdar://problem/128962778>
-NeedsZomatoEmailLoginLabelQuirk:
-  available: mac
+# The label's white background can hide the email input's caret at certain zoom levels.
+NeedsComputedStyleOverrideQuirk:
+  parameters: [StyleOverride]
+  conditions: [ElementSelector, ComputedStyle]
+  conditionsRequired: true
+  implementation: custom
 
 # x.com: rdar://73369869
 # X (Twitter) will remove the "src" attribute of a <video> element that has scrolled out of the viewport and
@@ -467,6 +467,8 @@ ShouldDelayReloadWhenRegisteringServiceWorker:
 ShouldDisableAdSkippingInPip:
   available: pipSkipPreroll
   export: true
+
+ShouldDisableCSSSizeShorthandQuirk:
 
 # Microsoft office online generates data URLs with incorrect padding on Safari only (rdar://114573089).
 ShouldDisableDataURLPaddingValidation:
@@ -632,6 +634,11 @@ ShouldIgnoreViewportArgumentsToAvoidEnlargedViewQuirk:
   accessor: shouldIgnoreViewportArgumentsToAvoidEnlargedView
   export: true
 
+# gemini.google.com rdar://190477522
+ShouldIgnoreViewportInteractiveWidgetQuirk:
+  available: metaViewport
+  accessor: shouldIgnoreViewportInteractiveWidget
+
 # slack.com rdar://171190689
 ShouldUseDynamicViewportUnitsAsDefaultQuirk:
   available: metaViewport
@@ -716,10 +723,6 @@ ShouldSuppressAutocorrectionAndAutocapitalizationInHiddenEditableAreasQuirk:
   accessor: shouldSuppressAutocorrectionAndAutocapitalizationInHiddenEditableAreas
   export: true
 
-# webex.com rdar://143715630
-NeedsWebExScrollabilityQuirk:
-  available: appleTV
-
 # rdar://138806698
 ShouldSupportHoverMediaQueriesQuirk:
   available: appleTV
@@ -756,9 +759,6 @@ ShouldAllowNotificationPermissionWithoutUserGesture:
 NeedsInstagramResizingReelsQuirk:
   conditions: [ElementSelector]
   implementation: custom
-
-# yahoo.com rdar://170502516
-NeedsYahooVolumeSliderQuirk:
 
 NeedsChromeOSNavigatorUserAgentQuirk:
   available: iOSFamily
@@ -803,6 +803,14 @@ NeedsStorageAccessOnLoginButtonClickQuirk:
 
 NeedsStorageAccessForYouTubeWatchLaterQuirk:
   conditions: [ElementSelector]
+  implementation: custom
+
+NeedsStorageAccessForGoogleMyAccountProfilePictureIframeQuirk:
+  conditions: [SecondaryURL]
+  conditionsRequired: true
+  implementation: custom
+
+ShouldSkipStorageAccessIframeDomainListQuirk:
   implementation: custom
 
 # Outlook on the web: rdar://187832523

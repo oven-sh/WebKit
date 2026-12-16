@@ -29,6 +29,7 @@
 #include "DaemonDecoder.h"
 #include "DaemonEncoder.h"
 #include "PrivateClickMeasurementConnection.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::PCM {
@@ -50,7 +51,7 @@ template<> struct ReplyCaller<> {
         completionHandler();
     }
 };
-template<> struct ReplyCaller<String> {
+template<> struct ReplyCaller<String&&> {
     static void callReply(Daemon::Decoder&& decoder, CompletionHandler<void(String&&)>&& completionHandler)
     {
         std::optional<String> string;
@@ -77,7 +78,8 @@ void ManagerProxy::sendMessageWithReply(CompletionHandler<void(ReplyArgs...)>&& 
     Daemon::Encoder encoder;
     encoder.encode(std::forward<Args>(args)...);
     m_connection->sendWithReply(messageType, encoder.takeBuffer(), [completionHandler = WTF::move(completionHandler)] (auto replyBuffer) mutable {
-        Daemon::Decoder decoder(WTF::move(replyBuffer));
+        Borrow borrowedReplyBuffer = replyBuffer;
+        Daemon::Decoder decoder(borrowedReplyBuffer->span());
         ReplyCaller<ReplyArgs...>::callReply(WTF::move(decoder), WTF::move(completionHandler));
     });
 }
@@ -88,7 +90,7 @@ Ref<ManagerProxy> ManagerProxy::create(const String& machServiceName, NetworkSes
 }
 
 ManagerProxy::ManagerProxy(const String& machServiceName, NetworkSession& networkSession)
-    : m_connection(Connection::create(machServiceName.utf8(), networkSession))
+    : m_connection(Connection::create(makeUTF8CString(machServiceName), networkSession))
 { }
 
 void ManagerProxy::storeUnattributed(WebCore::PrivateClickMeasurement&& pcm, CompletionHandler<void()>&& completionHandler)
@@ -126,7 +128,7 @@ void ManagerProxy::migratePrivateClickMeasurementFromLegacyStorage(WebCore::Priv
     sendMessage<MessageType::MigratePrivateClickMeasurementFromLegacyStorage>(pcm, type);
 }
 
-void ManagerProxy::toStringForTesting(CompletionHandler<void(String)>&& completionHandler) const
+void ManagerProxy::toStringForTesting(CompletionHandler<void(String&&)>&& completionHandler) const
 {
     sendMessageWithReply<MessageType::ToStringForTesting>(WTF::move(completionHandler));
 }

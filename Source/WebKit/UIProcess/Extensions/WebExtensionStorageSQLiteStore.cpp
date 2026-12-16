@@ -29,6 +29,7 @@
 #include "Logging.h"
 #include "WebExtensionDataType.h"
 #include "WebExtensionSQLiteHelpers.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -41,11 +42,11 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WebExtensionStorageSQLiteStore);
 
 static const SchemaVersion currentSchemaVersion = 2;
 
-static String rowFilterStringFromRowKeys(Vector<String> keys)
+static String rowFilterStringFromRowKeys(const Vector<String>& keys)
 {
     const Vector escapedAndQuotedKeys = [&] {
         Vector<String> escapedAndQuotedKeys;
-        for (String key : keys) {
+        for (auto& key : borrow(keys)) {
             String keyWithSingleQuotesEscaped = makeStringByReplacingAll(key, "'"_s, "''"_s);
             escapedAndQuotedKeys.append(makeString("'"_s, keyWithSingleQuotesEscaped, "'"_s));
         }
@@ -61,12 +62,12 @@ WebExtensionStorageSQLiteStore::WebExtensionStorageSQLiteStore(const String& uni
 {
 }
 
-void WebExtensionStorageSQLiteStore::getAllKeys(CompletionHandler<void(Vector<String> keys, const String& errorMessage)>&& completionHandler)
+void WebExtensionStorageSQLiteStore::getAllKeys(CompletionHandler<void(Vector<String>&& keys, const String& errorMessage)>&& completionHandler)
 {
     queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, uniqueIdentifier = crossThreadCopy(uniqueIdentifier()), completionHandler = WTF::move(completionHandler)]() mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
-            RELEASE_LOG_ERROR(Extensions, "Failed to retrieve all keys for extension %s.", uniqueIdentifier.utf8());
+            RELEASE_LOG_ERROR(Extensions, "Failed to retrieve all keys for extension %s.", makeUTF8CString(uniqueIdentifier));
             WorkQueue::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
                 completionHandler({ }, "Failed to retrieve all keys"_s);
             });
@@ -77,17 +78,17 @@ void WebExtensionStorageSQLiteStore::getAllKeys(CompletionHandler<void(Vector<St
         auto keysArray = protectedThis->getAllKeysWithErrorMessage(errorMessage);
 
         WorkQueue::mainSingleton().dispatch([keysArray = crossThreadCopy(keysArray), errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
-            completionHandler(keysArray, errorMessage);
+            completionHandler(WTF::move(keysArray), errorMessage);
         });
     });
 }
 
-void WebExtensionStorageSQLiteStore::getValuesForKeys(Vector<String> keys, CompletionHandler<void(HashMap<String, String> results, const String& errorMessage)>&& completionHandler)
+void WebExtensionStorageSQLiteStore::getValuesForKeys(const Vector<String>& keys, CompletionHandler<void(HashMap<String, String> results, const String& errorMessage)>&& completionHandler)
 {
     queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, uniqueIdentifier = crossThreadCopy(uniqueIdentifier()), keys = crossThreadCopy(keys), completionHandler = WTF::move(completionHandler)]() mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
-            RELEASE_LOG_ERROR(Extensions, "Failed to retrieve values for keys: %s for extension %s.", rowFilterStringFromRowKeys(keys).utf8(), uniqueIdentifier.utf8());
+            RELEASE_LOG_ERROR(Extensions, "Failed to retrieve values for keys: %s for extension %s.", makeUTF8CString(rowFilterStringFromRowKeys(keys)), makeUTF8CString(uniqueIdentifier));
             WorkQueue::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
                 completionHandler({ }, "Failed to retrieve values for keys"_s);
             });
@@ -116,7 +117,7 @@ static size_t storageSizeOf(HashMap<String, String> map)
     return totalStorage;
 }
 
-void WebExtensionStorageSQLiteStore::getStorageSizeForKeys(Vector<String> keys, CompletionHandler<void(size_t storageSize, const String& errorMessage)>&& completionHandler)
+void WebExtensionStorageSQLiteStore::getStorageSizeForKeys(const Vector<String>& keys, CompletionHandler<void(size_t storageSize, const String& errorMessage)>&& completionHandler)
 {
     queue().dispatch([protectedThis = Ref { *this }, uniqueIdentifier = crossThreadCopy(uniqueIdentifier()), keys = crossThreadCopy(keys), completionHandler = WTF::move(completionHandler)]() mutable {
         String errorMessage;
@@ -145,7 +146,7 @@ void WebExtensionStorageSQLiteStore::getStorageSizeForKeys(Vector<String> keys, 
             if (!error)
                 completionHandler(result, { });
             else {
-                RELEASE_LOG_ERROR(Extensions, "Failed to calculate storage size for keys: %s", error->localizedDescription().utf8());
+                RELEASE_LOG_ERROR(Extensions, "Failed to calculate storage size for keys: %s", makeUTF8CString(error->localizedDescription()));
                 completionHandler(0, error->localizedDescription());
             }
         });
@@ -177,7 +178,7 @@ void WebExtensionStorageSQLiteStore::getStorageSizeForAllKeys(HashMap<String, St
         queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, uniqueIdentifier = crossThreadCopy(uniqueIdentifier()), storageSize, additionalKeyedData = crossThreadCopy(additionalKeyedData), completionHandler = WTF::move(completionHandler)]() mutable {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis) {
-                RELEASE_LOG_ERROR(Extensions, "Failed to calculate storage size for extension %s.", uniqueIdentifier.utf8());
+                RELEASE_LOG_ERROR(Extensions, "Failed to calculate storage size for extension %s.", makeUTF8CString(uniqueIdentifier));
                 WorkQueue::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
                     completionHandler(0.0, 0, { }, makeString("Failed to calculate storage size"_s));
                 });
@@ -200,7 +201,7 @@ void WebExtensionStorageSQLiteStore::getStorageSizeForAllKeys(HashMap<String, St
     });
 }
 
-void WebExtensionStorageSQLiteStore::setKeyedData(HashMap<String, String> keyedData, CompletionHandler<void(Vector<String> keysSuccessfullySet, const String& errorMessage)>&& completionHandler)
+void WebExtensionStorageSQLiteStore::setKeyedData(HashMap<String, String> keyedData, CompletionHandler<void(Vector<String>&& keysSuccessfullySet, const String& errorMessage)>&& completionHandler)
 {
     queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, keyedData = crossThreadCopy(keyedData), completionHandler = WTF::move(completionHandler)]() mutable {
         RefPtr protectedThis = weakThis.get();
@@ -222,7 +223,7 @@ void WebExtensionStorageSQLiteStore::setKeyedData(HashMap<String, String> keyedD
         ASSERT(errorMessage.isEmpty());
 
         Vector<String> keysSuccessfullySet;
-        for (auto key : keyedData.keys()) {
+        for (auto& key : keyedData.keys()) {
             errorMessage = protectedThis->insertOrUpdateValue(keyedData.get(key), key, *(protectedThis->database()));
             if (!errorMessage.isEmpty())
                 break;
@@ -230,13 +231,13 @@ void WebExtensionStorageSQLiteStore::setKeyedData(HashMap<String, String> keyedD
             keysSuccessfullySet.append(key);
         }
 
-        WorkQueue::mainSingleton().dispatch([keysSuccessfullySet = crossThreadCopy(keysSuccessfullySet), errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
-            completionHandler(keysSuccessfullySet, errorMessage);
+        WorkQueue::mainSingleton().dispatch([keysSuccessfullySet = crossThreadCopy(WTF::move(keysSuccessfullySet)), errorMessage = crossThreadCopy(WTF::move(errorMessage)), completionHandler = WTF::move(completionHandler)] mutable {
+            completionHandler(WTF::move(keysSuccessfullySet), errorMessage);
         });
     });
 }
 
-void WebExtensionStorageSQLiteStore::deleteValuesForKeys(Vector<String> keys, CompletionHandler<void(const String& errorMessage)>&& completionHandler)
+void WebExtensionStorageSQLiteStore::deleteValuesForKeys(const Vector<String>& keys, CompletionHandler<void(const String& errorMessage)>&& completionHandler)
 {
     queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, keys = crossThreadCopy(keys), completionHandler = WTF::move(completionHandler)]() mutable {
         RefPtr protectedThis = weakThis.get();
@@ -259,7 +260,7 @@ void WebExtensionStorageSQLiteStore::deleteValuesForKeys(Vector<String> keys, Co
 
         DatabaseResult result = SQLiteDatabaseExecute(*(protectedThis->database()), makeString("DELETE FROM extension_storage WHERE key in ("_s, rowFilterStringFromRowKeys(keys), ")"_s));
         if (result != SQLITE_DONE) {
-            RELEASE_LOG_ERROR(Extensions, "Failed to delete keys %s for extension %s.", rowFilterStringFromRowKeys(keys).utf8(), protectedThis->uniqueIdentifier().utf8());
+            RELEASE_LOG_ERROR(Extensions, "Failed to delete keys %s for extension %s.", makeUTF8CString(rowFilterStringFromRowKeys(keys)), makeUTF8CString(protectedThis->uniqueIdentifier()));
             errorMessage = makeString("Failed to delete keys "_s, rowFilterStringFromRowKeys(keys));
         }
 
@@ -278,7 +279,7 @@ String WebExtensionStorageSQLiteStore::insertOrUpdateValue(const String& value, 
 
     DatabaseResult result = SQLiteDatabaseExecute(database, "INSERT OR REPLACE INTO extension_storage (key, value) VALUES (?, ?)"_s, key, value);
     if (result != SQLITE_DONE) {
-        RELEASE_LOG_ERROR(Extensions, "Failed to insert value %s for key %s for extension %s.", value.utf8(), key.utf8(), uniqueIdentifier().utf8());
+        RELEASE_LOG_ERROR(Extensions, "Failed to insert value %s for key %s for extension %s.", makeUTF8CString(value), makeUTF8CString(key), makeUTF8CString(uniqueIdentifier()));
         return makeString("Failed to insert value "_s, value, " for key "_s, key);
     }
 
@@ -338,7 +339,7 @@ Vector<String> WebExtensionStorageSQLiteStore::getAllKeysWithErrorMessage(String
     return keys;
 }
 
-HashMap<String, String> WebExtensionStorageSQLiteStore::getValuesForKeysWithErrorMessage(Vector<String> keys, String& errorMessage)
+HashMap<String, String> WebExtensionStorageSQLiteStore::getValuesForKeysWithErrorMessage(const Vector<String>& keys, String& errorMessage)
 {
     assertIsCurrent(queue());
 
@@ -366,7 +367,7 @@ DatabaseResult WebExtensionStorageSQLiteStore::createFreshDatabaseSchema()
 
     DatabaseResult result = SQLiteDatabaseExecute(*database(), "CREATE TABLE extension_storage (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)"_s);
     if (result != SQLITE_DONE)
-        RELEASE_LOG_ERROR(Extensions, "Failed to create the extension_storage table for extension %s: %s (%d)", uniqueIdentifier().utf8(), lastErrorMessage(), result);
+        RELEASE_LOG_ERROR(Extensions, "Failed to create the extension_storage table for extension %s: %s (%d)", makeUTF8CString(uniqueIdentifier()), lastErrorMessage(), result);
     return result;
 }
 
@@ -394,7 +395,7 @@ DatabaseResult WebExtensionStorageSQLiteStore::resetDatabaseSchema()
 
     DatabaseResult result = SQLiteDatabaseExecute(*database(), "DROP TABLE IF EXISTS extension_storage"_s);
     if (result != SQLITE_DONE)
-        RELEASE_LOG_ERROR(Extensions, "Failed to reset database schema for extension %s: %s (%d)", uniqueIdentifier().utf8(), lastErrorMessage(), result);
+        RELEASE_LOG_ERROR(Extensions, "Failed to reset database schema for extension %s: %s (%d)", makeUTF8CString(uniqueIdentifier()), lastErrorMessage(), result);
 
     return result;
 }

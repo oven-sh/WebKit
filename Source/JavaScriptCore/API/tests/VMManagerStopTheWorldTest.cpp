@@ -816,7 +816,7 @@ static int test()
     Options::setOptions("--useBaselineJIT=false");
 
     auto resetSettings = makeScopeExit([&] {
-        Options::setOptions(savedOptionsBuilder.toString().ascii().data());
+        Options::setOptions(makeLossyASCIICString(savedOptionsBuilder.toString()).data());
         VMManager::setWasmDebuggerOnStop(originalWasmDebugger);
         VMManager::setWasmDebuggerOnResume(originalWasmDebuggerOnResume);
         VMManager::setMemoryDebuggerCallback(originalMemoryDebugger);
@@ -952,7 +952,7 @@ static int test()
         return ret;
     };
 
-    UncheckedKeyHashSet<VM*> preexistingVMs;
+    HashSet<VM*> preexistingVMs;
     Vector<VM*> testVMs;
     VM* inactiveVM = nullptr;
 

@@ -28,6 +28,7 @@
 
 #if HAVE(WEBCONTENTRESTRICTIONS)
 
+#import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/MainThread.h>
 #import <wtf/URL.h>
@@ -44,7 +45,7 @@ Ref<MockParentalControlsURLFilter> MockParentalControlsURLFilter::create(Vector<
 MockParentalControlsURLFilter::MockParentalControlsURLFilter(Vector<URL>&& blockedURLs, std::span<const uint8_t> replacementData)
     : m_replacementData(WTF::toNSData(replacementData))
 {
-    for (auto& url : blockedURLs)
+    for (auto& url : borrow(blockedURLs))
         m_blockedURLs.add(WTF::move(url));
 }
 
@@ -57,7 +58,7 @@ bool MockParentalControlsURLFilter::isEnabledImpl() const
 
 void MockParentalControlsURLFilter::isURLAllowedImpl(IsMainFrameLoad, const URL& mainDocumentURL, const URL& url, CompletionHandler<void(bool, NSData *)>&& completionHandler)
 {
-    ASSERT(isMainThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
 
     bool isBlocked = m_blockedURLs.contains(url) || (!mainDocumentURL.isEmpty() && m_blockedURLs.contains(mainDocumentURL));
 

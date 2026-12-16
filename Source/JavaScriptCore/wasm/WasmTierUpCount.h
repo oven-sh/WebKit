@@ -38,7 +38,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 class OSREntryData;
 
@@ -74,7 +74,7 @@ public:
     Lock& getLock() LIFETIME_BOUND { return m_lock; }
 
     OSREntryData& addOSREntryData(FunctionCodeIndex functionIndex, uint32_t loopIndex, StackMap&&);
-    OSREntryData& LEGACY_NODELETE osrEntryData(uint32_t loopIndex);
+    NODELETE OSREntryData& osrEntryData(uint32_t loopIndex);
 
     void optimizeAfterWarmUp(FunctionCodeIndex functionIndex)
     {
@@ -144,7 +144,7 @@ public:
     Vector<uint32_t> m_outerLoops;
     Vector<std::unique_ptr<OSREntryData>> m_osrEntryData;
 };
-    
-} } // namespace JSC::Wasm
+
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)

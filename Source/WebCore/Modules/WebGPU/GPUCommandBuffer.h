@@ -42,15 +42,15 @@ public:
         return adoptRef(*new GPUCommandBuffer(WTF::move(backing), WTF::move(label), encoder));
     }
 
-    String LEGACY_NODELETE label() const;
+    NODELETE String label() const;
     void setLabel(String&&);
     void setOverrideLabel(String&&);
 
-    ::WebGPU::CommandBuffer& backing() { return m_backing; }
-    const ::WebGPU::CommandBuffer& backing() const { return m_backing; }
+    ::WebGPU::CommandBuffer& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::CommandBuffer& backing() const LIFETIME_BOUND { return m_backing; }
     void setBacking(::WebGPU::CommandEncoder&, ::WebGPU::CommandBuffer&);
 
-    GPUDevice* LEGACY_NODELETE device() const;
+    NODELETE GPUDevice* device() const;
 
     bool hasActiveInspectorCanvasCallTracer() const;
 

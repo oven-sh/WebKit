@@ -94,7 +94,7 @@ ShadowChicken::ShadowChicken()
     // that is being logged should be included in the update because it may be
     // a critical prologue needed to rationalize the current machine stack with the
     // shadow stack.
-    m_log = static_cast<Packet*>(fastZeroedMalloc(sizeof(Packet) * (m_logSize + 1)));
+    m_log = static_cast<Packet*>(StorageMalloc::zeroedMalloc(sizeof(Packet) * (m_logSize + 1)));
     m_logCursor = m_log;
     m_logEnd = m_log + m_logSize;
 }

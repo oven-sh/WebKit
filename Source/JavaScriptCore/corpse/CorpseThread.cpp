@@ -43,8 +43,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 static std::optional<Address> readStackPointer(thread_act_t thread)
 {
@@ -97,7 +96,7 @@ Vector<Thread> Thread::collect(const Snapshot& snapshot)
         Error::report("Cannot read threads from an invalid snapshot");
         return result;
     }
-    mach_port_t task = snapshot.corpsePort();
+    mach_port_t task = snapshot.cookie();
 
     thread_act_array_t threads = nullptr;
     mach_msg_type_number_t threadCount = 0;
@@ -181,8 +180,7 @@ Vector<Thread> Thread::collect(const Snapshot& snapshot)
 
     return result;
 }
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

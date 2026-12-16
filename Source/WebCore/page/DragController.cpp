@@ -39,6 +39,7 @@
 #include "SVGAElement.h"
 #include "SVGElementTypeHelpers.h"
 #include "TextIndicator.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(DRAG_SUPPORT)
 #include "BoundaryPointInlines.h"
@@ -155,7 +156,7 @@ bool isDraggableLink(const Element& element)
 static PlatformMouseEvent createMouseEvent(const DragData& dragData)
 {
     auto modifiers = PlatformKeyboardEvent::currentStateOfModifierKeys();
-    return PlatformMouseEvent(dragData.clientPosition(), dragData.globalPosition(), MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, modifiers, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+    return PlatformMouseEvent(dragData.clientPosition(), dragData.globalPosition(), MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, modifiers, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default);
 }
 
 DragController::DragController(Page& page, std::unique_ptr<DragClient>&& client)
@@ -245,7 +246,7 @@ void DragController::dragExited(LocalFrame& frame, DragData&& dragData)
         fileInput->setCanReceiveDroppedFiles(false);
 }
 
-inline static bool LEGACY_NODELETE dragIsHandledByDocument(DragHandlingMethod dragHandlingMethod)
+NODELETE inline static bool dragIsHandledByDocument(DragHandlingMethod dragHandlingMethod)
 {
     return dragHandlingMethod != DragHandlingMethod::None && dragHandlingMethod != DragHandlingMethod::PageLoad;
 }
@@ -315,7 +316,7 @@ DragEventTargetData DragController::performDragOperation(DragData&& dragData, Lo
         return { DragEventHandled::No };
 
     auto urlString = dragData.asURL();
-    if (urlString.isEmpty())
+    if (urlString.isEmpty() || URL { urlString }.protocolIsJavaScript())
         return { DragEventHandled::No };
 
     client().willPerformDragDestinationAction(DragDestinationAction::Load, dragData);
@@ -398,13 +399,13 @@ static RefPtr<HTMLInputElement> asFileInput(Node& node)
     return inputElement && inputElement->isFileUpload() ? inputElement : nullptr;
 }
 
-static bool LEGACY_NODELETE isEnabledColorInput(Node& node)
+NODELETE static bool isEnabledColorInput(Node& node)
 {
     auto* input = dynamicDowncast<HTMLInputElement>(node);
     return input && input->isColorControl() && !input->isDisabledFormControl();
 }
 
-static bool LEGACY_NODELETE isInShadowTreeOfEnabledColorInput(Node& node)
+NODELETE static bool isInShadowTreeOfEnabledColorInput(Node& node)
 {
     auto* host = node.shadowHost();
     return host && isEnabledColorInput(*host);
@@ -906,7 +907,7 @@ static void selectElement(Element& element)
     }
 }
 
-static IntPoint LEGACY_NODELETE dragLocForDHTMLDrag(const IntPoint& mouseDraggedPoint, const IntPoint& dragOrigin, const IntPoint& dragImageOffset, bool isLinkImage)
+NODELETE static IntPoint dragLocForDHTMLDrag(const IntPoint& mouseDraggedPoint, const IntPoint& dragOrigin, const IntPoint& dragImageOffset, bool isLinkImage)
 {
     // dragImageOffset is the cursor position relative to the lower-left corner of the image.
 #if PLATFORM(MAC)
@@ -1047,10 +1048,11 @@ bool DragController::startDrag(LocalFrame& src, const DragState& state, OptionSe
         }
     }
 
-    if (state.type == DragSourceAction::Selection || !imageURL.isEmpty() || !linkURL.isEmpty()) {
-        // Selection, image, and link drags receive a default set of allowed drag operations that
-        // follows from:
+    if ((state.type == DragSourceAction::Selection || !imageURL.isEmpty() || !linkURL.isEmpty()) && !state.shouldDispatchEvents) {
+        // When no dragstart event is dispatched, selection, image, and link drags receive a default
+        // set of allowed drag operations that follows from:
         // http://trac.webkit.org/browser/trunk/WebKit/mac/WebView/WebHTMLView.mm?rev=48526#L3430
+        // Otherwise the mask already is what the page allowed.
         m_sourceDragOperationMask.add({ DragOperation::Generic, DragOperation::Copy });
     }
 
@@ -1409,7 +1411,7 @@ void DragController::beginDrag(DragItem dragItem, LocalFrame& frame, const IntPo
     client().beginDrag(WTF::move(dragItem), frame, mouseDownPointInRootViewCoordinates, mouseDraggedPointInRootViewCoordinates, dataTransfer, dragSourceAction);
 }
 
-static RefPtr<Element> LEGACY_NODELETE containingLinkElement(Element& element)
+NODELETE static RefPtr<Element> containingLinkElement(Element& element)
 {
     for (auto& currentElement : lineageOfType<Element>(element)) {
         if (currentElement.isLink())
@@ -1437,11 +1439,11 @@ void DragController::doSystemDrag(DragImage image, RefPtr<TextIndicator>&& textI
     item.containsSelection = protect(frame.selection())->contains(eventPos);
     item.rootFrameID = rootFrameID;
 
-    auto eventPositionInRootViewCoordinates = roundedIntPoint(frameView->contentsToMainFrameView(FloatPoint { eventPos }));
-    auto dragLocationInRootViewCoordinates = roundedIntPoint(frameView->contentsToMainFrameView(FloatPoint { dragLoc }));
-    item.eventPositionInContentCoordinates = mainFrameView->rootViewToContents(eventPositionInRootViewCoordinates);
-    item.eventPositionInRootViewCoordinates = eventPositionInRootViewCoordinates;
-    item.dragLocationInContentCoordinates = mainFrameView->rootViewToContents(dragLocationInRootViewCoordinates);
+    auto eventPositionInMainFrameViewCoordinates = roundedIntPoint(frameView->contentsToMainFrameView(FloatPoint { eventPos }));
+    auto dragLocationInMainFrameViewCoordinates = roundedIntPoint(frameView->contentsToMainFrameView(FloatPoint { dragLoc }));
+    item.eventPositionInContentCoordinates = mainFrameView->rootViewToContents(eventPositionInMainFrameViewCoordinates);
+    item.eventPositionInMainFrameViewCoordinates = eventPositionInMainFrameViewCoordinates;
+    item.dragLocationInContentCoordinates = mainFrameView->rootViewToContents(dragLocationInMainFrameViewCoordinates);
     item.dragLocationInWindowCoordinates = mainFrameView->contentsToWindow(item.dragLocationInContentCoordinates);
 
     std::optional<NodeIdentifier> nodeID;
@@ -1457,10 +1459,10 @@ void DragController::doSystemDrag(DragImage image, RefPtr<TextIndicator>&& textI
                 if (auto* page = frame.page())
                     dragPreviewSize.scale(1 / page->deviceScaleFactor());
             }
-            item.dragPreviewFrameInRootViewCoordinates = { dragLocationInRootViewCoordinates, WTF::move(dragPreviewSize) };
+            item.dragPreviewFrameInMainFrameViewCoordinates = { dragLocationInMainFrameViewCoordinates, WTF::move(dragPreviewSize) };
         } else {
             // We can position the preview using the bounds of the drag source element.
-            item.dragPreviewFrameInRootViewCoordinates = element->boundsInRootViewSpace();
+            item.dragPreviewFrameInMainFrameViewCoordinates = element->boundsInMainFrameViewSpace();
         }
 
         if (RefPtr link = containingLinkElement(*element)) {
@@ -1521,8 +1523,10 @@ bool DragController::tryToUpdateDroppedImagePlaceholders(const DragData& dragDat
     }
 
     for (size_t i = 0; i < imageElements.size(); ++i) {
-        auto& imageElement = imageElements[i];
-        auto& placeholder = m_droppedImagePlaceholders[i];
+        Borrow borrowedImageElements = imageElements;
+        Borrow borrowedPlaceholders = m_droppedImagePlaceholders;
+        auto& imageElement = borrowedImageElements[i];
+        auto& placeholder = borrowedPlaceholders[i];
         placeholder->setAttributeWithoutSynchronization(HTMLNames::srcAttr, imageElement->attributeWithoutSynchronization(HTMLNames::srcAttr));
 #if ENABLE(ATTACHMENT_ELEMENT)
         if (RefPtr attachment = imageElement->attachmentElement())
@@ -1553,7 +1557,7 @@ void DragController::insertDroppedImagePlaceholdersAtCaret(const Vector<IntSize>
     IgnoreSelectionChangeForScope selectionChange { *frame };
 
     Ref fragment = DocumentFragment::create(*document);
-    for (auto& size : imageSizes) {
+    for (auto& size : borrow(imageSizes)) {
         ASSERT(!size.isEmpty());
         Ref image = HTMLImageElement::create(*document);
         image->setAttributeWithoutSynchronization(HTMLNames::widthAttr, AtomString::number(size.width()));
@@ -1593,7 +1597,8 @@ void DragController::insertDroppedImagePlaceholdersAtCaret(const Vector<IntSize>
     }
 
     for (size_t i = 0; i < placeholders.size(); ++i) {
-        auto& placeholder = placeholders[i];
+        Borrow borrowedPlaceholders = placeholders;
+        auto& placeholder = borrowedPlaceholders[i];
         auto imageSize = imageSizes[i];
         double clientWidth = placeholder->clientWidth();
         double heightRespectingAspectRatio = (imageSize.height() * clientWidth) / imageSize.width();

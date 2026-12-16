@@ -46,22 +46,6 @@ struct TestWebKitAPI {
 
         // FIXME: Remove once the root cause is fixed in rdar://159372811
         argumentDefaults["NSEventConcurrentProcessingEnabled"] = false
-
-        for argument in CommandLine.arguments[1...] {
-            // These defaults are not propagated manually but are only consulted in the UI process.
-            switch argument {
-            case "--remote-layer-tree":
-                argumentDefaults["WebKit2UseRemoteLayerTreeDrawingArea"] = true
-            case "--no-remote-layer-tree":
-                argumentDefaults["WebKit2UseRemoteLayerTreeDrawingArea"] = false
-            case "--use-gpu-process":
-                argumentDefaults["WebKit2GPUProcessForDOMRendering"] = true
-            case "--no-use-gpu-process":
-                argumentDefaults["WebKit2GPUProcessForDOMRendering"] = false
-            default:
-                break
-            }
-        }
     }
 
     @MainActor
@@ -99,6 +83,7 @@ struct TestWebKitAPI {
         TestWebKitAPIEnableAllSDKAlignedBehaviors()
 
         #if WTF_PLATFORM_MAC
+        TestWebKitAPIIsolatePasteboards()
         _ = NSApplication.shared
         #endif
 
@@ -138,12 +123,12 @@ struct TestWebKitAPI {
         let (googleTestsPassed, didRunGoogleTests) = try await instance.runGoogleTests(with: configuration)
 
         #if WTF_PLATFORM_MAC
-        // Some tests synthesize HID events that the system delivers only to the frontmost app, and
-        // delivery requires a running AppKit event loop. Only start it when we will actually run
-        // Swift tests: i.e. when running (not listing) tests and no GoogleTest tests have run.
+        // Some tests synthesize HID events, which requires a running AppKit event loop. Only start it
+        // when we will actually run Swift tests: i.e. when running (not listing) tests and no
+        // GoogleTest tests have run. Tests that need the app to be frontmost activate it themselves
+        // (see `NSApplication.waitForActivation()`), so that other tests do not steal focus.
         if !configuration.listTests && !didRunGoogleTests {
             let application = NSApplication.shared
-            application.setActivationPolicy(.regular)
 
             Task { @MainActor in
                 do {
@@ -153,7 +138,6 @@ struct TestWebKitAPI {
                 }
             }
 
-            application.activate(ignoringOtherApps: true)
             application.run()
             return
         }

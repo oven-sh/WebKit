@@ -50,9 +50,12 @@ public:
     void remove(id identifier, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void removeAll(Ref<WebExtensionCallbackHandler>&&);
 
-    WebExtensionAPIEvent& onClicked();
+    WebExtensionAPIEvent& onClicked() LIFETIME_BOUND;
 
     double actionMenuTopLevelLimit() const { return webExtensionActionMenuItemTopLevelLimit; }
+
+    NODELETE NSDictionary *contextType();
+    NODELETE NSDictionary *itemType();
 
     const ClickHandlerMap& clickHandlers() const LIFETIME_BOUND { return m_clickHandlerMap; }
 

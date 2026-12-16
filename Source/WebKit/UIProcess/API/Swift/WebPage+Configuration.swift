@@ -192,6 +192,9 @@ extension WebPage {
         }
 
         /// The process pool to use for the page, used for testing.
+        #if hasAttribute(diagnose)
+        @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally exposes processPool SPI for testing")
+        #endif
         @_spi(Testing)
         public var processPool: WKProcessPool? = nil
 
@@ -233,13 +236,14 @@ extension WebPage {
             case mediaCapture(WKMediaCaptureType)
         }
 
-        let decisionHandler: (Permission, WebPage.FrameInfo, WKSecurityOrigin) async -> WKPermissionDecision
+        let decisionHandler: @concurrent (Permission, WebPage.FrameInfo, WKSecurityOrigin) async -> WKPermissionDecision
 
         /// Creates a new `DeviceSensorAuthorization` using the specified policy.
         ///
         /// - Parameter decisionHandler: A closure which decides the permission decision for an authorization request,
         /// which may be based on the kind of permission, the webpage frame information, or the security origin.
-        public init(decisionHandler: @escaping (Permission, WebPage.FrameInfo, WKSecurityOrigin) async -> WKPermissionDecision) {
+        public init(decisionHandler: @escaping @concurrent (Permission, WebPage.FrameInfo, WKSecurityOrigin) async -> WKPermissionDecision)
+        {
             self.decisionHandler = decisionHandler
         }
 

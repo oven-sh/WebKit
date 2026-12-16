@@ -27,7 +27,7 @@
 #include <WebCore/HitTestRequest.h>
 #include <WebCore/PseudoElementIdentifier.h>
 #include <wtf/Forward.h>
-#include <wtf/ListHashSet.h>
+#include <wtf/OrderedHashSet.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
@@ -42,12 +42,14 @@ class Node;
 class RenderImage;
 class Scrollbar;
 
+enum class ImageAnimationOverride : uint8_t;
+
 enum class HitTestProgress { Stop, Continue };
 
 class HitTestResult {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(HitTestResult, WEBCORE_EXPORT);
 public:
-    using NodeSet = ListHashSet<Ref<Node>>;
+    using NodeSet = OrderedHashSet<Ref<Node>>;
 
     WEBCORE_EXPORT HitTestResult();
     WEBCORE_EXPORT explicit HitTestResult(const IntPoint&);
@@ -64,23 +66,23 @@ public:
     WEBCORE_EXPORT HitTestResult& operator=(HitTestResult&&);
 
     WEBCORE_EXPORT void setInnerNode(Node*);
-    Node* innerNode() const { return m_innerNode.get(); }
+    Node* innerNode() const LIFETIME_BOUND { return m_innerNode.get(); }
 
     void setInnerNonSharedNode(Node*);
-    Node* innerNonSharedNode() const { return m_innerNonSharedNode.get(); }
+    Node* innerNonSharedNode() const LIFETIME_BOUND { return m_innerNonSharedNode.get(); }
 
-    WEBCORE_EXPORT Element* LEGACY_NODELETE innerNonSharedElement() const;
+    NODELETE WEBCORE_EXPORT Element* innerNonSharedElement() const;
 
     void setURLElement(Element*);
-    Element* URLElement() const { return m_innerURLElement.get(); }
+    Element* URLElement() const LIFETIME_BOUND { return m_innerURLElement.get(); }
 
     void setScrollbar(RefPtr<Scrollbar>&&);
-    Scrollbar* scrollbar() const { return m_scrollbar.get(); }
+    Scrollbar* scrollbar() const LIFETIME_BOUND { return m_scrollbar.get(); }
 
     bool isOverWidget() const { return m_isOverWidget; }
     void setIsOverWidget(bool isOverWidget) { m_isOverWidget = isOverWidget; }
 
-    std::optional<Style::PseudoElementIdentifier> LEGACY_NODELETE pseudoElementIdentifier() const;
+    NODELETE std::optional<Style::PseudoElementIdentifier> pseudoElementIdentifier() const;
     void setPseudoElementIdentifier(std::optional<Style::PseudoElementIdentifier>);
 
     WEBCORE_EXPORT String linkSuggestedFilename() const;
@@ -96,17 +98,17 @@ public:
     const LayoutPoint pointInInnerNodeFrame() const { return LayoutPoint(m_doublePointInInnerNodeFrame); }
     const DoublePoint& doublePointInInnerNodeFrame() const LIFETIME_BOUND { return m_doublePointInInnerNodeFrame; }
     IntPoint roundedPointInInnerNodeFrame() const { return roundedIntPoint(pointInInnerNodeFrame()); }
-    WEBCORE_EXPORT LocalFrame* LEGACY_NODELETE innerNodeFrame() const;
+    NODELETE WEBCORE_EXPORT LocalFrame* innerNodeFrame() const;
 
     // The hit-tested point in the coordinates of the inner node.
     const LayoutPoint& localPoint() const LIFETIME_BOUND { return m_localPoint; }
-    void LEGACY_NODELETE setLocalPoint(const LayoutPoint&);
+    NODELETE void setLocalPoint(const LayoutPoint&);
 
     WEBCORE_EXPORT void setToNonUserAgentShadowAncestor();
 
     const HitTestLocation& hitTestLocation() const LIFETIME_BOUND { return m_hitTestLocation; }
 
-    WEBCORE_EXPORT LocalFrame* LEGACY_NODELETE frame() const;
+    NODELETE WEBCORE_EXPORT LocalFrame* frame() const;
     WEBCORE_EXPORT RefPtr<Frame> targetFrame() const;
     WEBCORE_EXPORT bool isSelected() const;
     WEBCORE_EXPORT bool allowsFollowingLink() const;
@@ -129,29 +131,29 @@ public:
     WEBCORE_EXPORT URL absoluteLinkURL() const;
     WEBCORE_EXPORT bool hasLocalDataForLinkURL() const;
     WEBCORE_EXPORT String textContent() const;
-    WEBCORE_EXPORT bool LEGACY_NODELETE isOverLink() const;
+    NODELETE WEBCORE_EXPORT bool isOverLink() const;
     WEBCORE_EXPORT bool isContentEditable() const;
     void toggleMediaControlsDisplay() const;
     void toggleMediaLoopPlayback() const;
     void toggleShowMediaStats() const;
     WEBCORE_EXPORT bool mediaIsInFullscreen() const;
-    bool LEGACY_NODELETE mediaIsInVideoViewer() const;
+    NODELETE bool mediaIsInVideoViewer() const;
     void toggleVideoViewer() const;
     void toggleMediaFullscreenState() const;
     void enterFullscreenForVideo() const;
     bool mediaControlsEnabled() const;
-    bool LEGACY_NODELETE mediaLoopEnabled() const;
-    bool LEGACY_NODELETE mediaStatsShowing() const;
+    NODELETE bool mediaLoopEnabled() const;
+    NODELETE bool mediaStatsShowing() const;
     bool mediaPlaying() const;
     bool mediaSupportsFullscreen() const;
     void toggleMediaPlayState() const;
-    WEBCORE_EXPORT bool LEGACY_NODELETE hasMediaElement() const;
+    NODELETE WEBCORE_EXPORT bool hasMediaElement() const;
     WEBCORE_EXPORT bool mediaHasAudio() const;
-    WEBCORE_EXPORT bool LEGACY_NODELETE mediaIsVideo() const;
+    NODELETE WEBCORE_EXPORT bool mediaIsVideo() const;
     bool mediaMuted() const;
     void toggleMediaMuteState() const;
     bool mediaSupportsPictureInPicture() const;
-    bool LEGACY_NODELETE mediaIsInPictureInPicture() const;
+    NODELETE bool mediaIsInPictureInPicture() const;
     void togglePictureInPictureForVideo() const;
 
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
@@ -175,7 +177,7 @@ public:
     Vector<String> dictationAlternatives() const;
 
     Node* targetNode() const { return innerNode(); }
-    WEBCORE_EXPORT Element* LEGACY_NODELETE targetElement() const;
+    NODELETE WEBCORE_EXPORT Element* targetElement() const;
 
 private:
     NodeSet& mutableListBasedTestResult() LIFETIME_BOUND; // See above.
@@ -185,12 +187,12 @@ private:
     RefPtr<Node> nodeForImageData() const;
 
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    void setAllowsAnimation(bool /* allowAnimation */) const;
-    HTMLImageElement* LEGACY_NODELETE imageElement() const;
+    void setAnimationOverride(ImageAnimationOverride) const;
+    NODELETE HTMLImageElement* imageElement() const;
 #endif
 
 #if ENABLE(VIDEO)
-    HTMLMediaElement* LEGACY_NODELETE mediaElement() const;
+    NODELETE HTMLMediaElement* mediaElement() const;
 #endif
     HitTestLocation m_hitTestLocation;
 

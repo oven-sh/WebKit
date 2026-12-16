@@ -63,6 +63,7 @@ TOOLCHAIN_DIRS = [
 SWIFT_LATEST_URL = 'https://download.swift.org/development/xcode/latest-build.yml'
 SWIFT_DOWNLOAD_BASE = 'https://download.swift.org/development/xcode'
 LINUX_CLANG_NAMES = ['clang++'] + ['clang++-{}'.format(v) for v in range(30, 17, -1)]
+SCAN_BUILD_NAMES = ['scan-build-{}'.format(v) for v in range(30, 17, -1)] + ['scan-build']
 WEBKIT_BUILD_DIRECTORY = os.path.join(SCRIPTS_DIR, 'webkit-build-directory')
 
 # Ordered so that PAL (which lives under WebCore) is matched before WebCore.
@@ -89,7 +90,7 @@ class CompileDB:
     def _buildBundleIndex(self):
         index = {}
         for path, entry in self.byFile.items():
-            if '/unified-sources/UnifiedSource' not in path:
+            if '/unified-sources/' not in path or 'UnifiedSource' not in os.path.basename(path):
                 continue
             try:
                 with open(path) as f:
@@ -398,6 +399,19 @@ def resolve_analyzer_clang(args, db):
     sys.exit('No analyzer clang available. Pass --clang PATH or re-run with --download-toolchain.')
 
 
+def find_scan_build(clang=None):
+    # The one shipped with the analyzer first, then the newest versioned name in PATH.
+    if clang:
+        path = os.path.join(os.path.dirname(clang), 'scan-build')
+        if os.path.isfile(path):
+            return path
+    for name in SCAN_BUILD_NAMES:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
 def resolve_port_build_dir(port):
     proc = subprocess.run(['perl', WEBKIT_BUILD_DIRECTORY, '--configuration', '--' + port],
                           capture_output=True, text=True)
@@ -414,6 +428,58 @@ def add_compile_commands_arguments(parser):
     for port in ('gtk', 'wpe'):
         where.add_argument('--' + port, action='store_const', const=port, dest='port',
                            help='use the {} build-webkit tree (honors set-webkit-configuration and WEBKIT_OUTPUTDIR)'.format(port.upper()))
+
+
+def find_ninja(buildDir):
+    try:
+        with open(os.path.join(buildDir, 'CMakeCache.txt')) as f:
+            for line in f:
+                if line.startswith('CMAKE_MAKE_PROGRAM:'):
+                    program = line.split('=', 1)[1].strip()
+                    if os.path.isfile(program):
+                        return program
+    except OSError:
+        pass
+    return shutil.which('ninja')
+
+
+def run_ninja(buildDir, targets, verbose):
+    ninja = find_ninja(buildDir)
+    if not ninja:
+        sys.exit("error: cannot find ninja to update '{}'; pass --no-prepare to analyze it as is".format(buildDir))
+    argv = [ninja] + targets
+    if verbose:
+        sys.stderr.write('(cd {} && {})\n'.format(shlex.quote(buildDir), ' '.join(shlex.quote(a) for a in argv)))
+    # Not `ninja -C`: Source/cmake/ninja-wrapper writes into its working directory.
+    proc = subprocess.run(argv, cwd=buildDir, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout + proc.stderr)
+        sys.exit("error: could not update '{}' (see above); pass --no-prepare to analyze it as is".format(buildDir))
+
+
+def is_ninja_build_dir(compileCommandsPath):
+    return os.path.isfile(os.path.join(os.path.dirname(compileCommandsPath), 'build.ninja'))
+
+
+# Reconfigures CMake if any of its inputs changed since the last configure.
+def update_compile_commands(compileCommandsPath, verbose):
+    run_ninja(os.path.dirname(compileCommandsPath), ['build.ninja'], verbose)
+
+
+def cmake_target_for_entry(entry):
+    m = re.search(r'(.*)CMakeFiles/([^/]+)\.dir/', entry.get('output') or entry['command'])
+    return (m.group(1), m.group(2)) if m else None
+
+
+# Sub-targets like WebCoreDOMAndRendering include sources that their parent target
+# generates without depending on it, so update the parent's prerequisites too.
+def prepare_build(compileCommandsPath, db, entries, verbose):
+    wanted = {t for t in map(cmake_target_for_entry, entries) if t}
+    allTargets = {t for t in map(cmake_target_for_entry, db.byFile.values()) if t}
+    targets = sorted({'cmake_object_order_depends_target_' + name for directory, name in allTargets
+                      if any(directory == d and n.startswith(name) for d, n in wanted)})
+    if targets:
+        run_ninja(os.path.dirname(compileCommandsPath), targets, verbose)
 
 
 def resolve_compile_commands_path(args):

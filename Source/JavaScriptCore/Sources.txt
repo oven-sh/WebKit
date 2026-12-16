@@ -44,6 +44,7 @@ API/JSWeakPrivate.cpp
 API/JSWeakValue.cpp
 API/OpaqueJSString.cpp
 
+assembler/ARM64AssemblerSignedLinkRegister.cpp @no-unify
 assembler/AbstractMacroAssembler.cpp
 assembler/AssemblerBuffer.cpp
 assembler/AssemblyComments.cpp
@@ -70,6 +71,7 @@ b3/air/AirArg.cpp
 b3/air/AirBasicBlock.cpp
 b3/air/AirBlockEntryClobberSpecial.cpp @no-unify
 b3/air/AirBlockInsertionSet.cpp
+b3/air/AirCheckSpillSlots.cpp @no-unify
 b3/air/AirBreakCriticalEdges.cpp
 b3/air/AirCCallSpecial.cpp
 b3/air/AirCCallingConvention.cpp
@@ -81,6 +83,7 @@ b3/air/AirEliminateDeadCode.cpp
 b3/air/AirEmitShuffle.cpp
 b3/air/AirEnsureDedicatedLoopEntryExitBlocks.cpp
 b3/air/AirFixObviousSpills.cpp
+b3/air/AirReleaseDeadValues.cpp @no-unify
 b3/air/AirFixPartialRegisterStalls.cpp
 b3/air/AirFixSpillsAfterTerminals.cpp
 b3/air/AirForwardRegisterCopies.cpp @no-unify
@@ -168,7 +171,6 @@ b3/B3EliminateRedundantPhiCycles.cpp @no-unify
 b3/B3EliminateWasmGCAllocations.cpp
 b3/B3EnsureLoopPreHeaders.cpp
 b3/B3EstimateFrequencies.cpp @no-unify
-b3/B3EstimateStaticExecutionCounts.cpp
 b3/B3ExtractValue.cpp
 b3/B3FenceValue.cpp
 b3/B3FixSSA.cpp
@@ -213,6 +215,7 @@ b3/B3PhiChildren.cpp
 b3/B3PlaceConstantsByFrequency.cpp @no-unify
 b3/B3Policy.cpp @no-unify
 b3/B3Procedure.cpp
+b3/B3PromoteLoopMemory.cpp @no-unify
 b3/B3PureCSE.cpp
 b3/B3RangeReductions.cpp @no-unify
 b3/B3ReduceDoubleToFloat.cpp
@@ -629,6 +632,7 @@ heap/RememberedSlotSet.cpp @no-unify
 heap/ReservedRangeHeap.cpp @no-unify
 heap/RootMarkReason.cpp
 heap/SimpleMarkingConstraint.cpp
+heap/RetiredCellMemory.cpp
 heap/SlotVisitor.cpp
 heap/SpaceTimeMutatorScheduler.cpp
 heap/StochasticSpaceTimeMutatorScheduler.cpp
@@ -746,7 +750,6 @@ jit/JITSubGenerator.cpp
 jit/JITThunks.cpp
 jit/JITToDFGDeferredCompilationCallback.cpp
 jit/JITWorklist.cpp
-jit/JITWorklistThread.cpp
 jit/PCToCodeOriginMap.cpp
 jit/PolymorphicCallStubRoutine.cpp
 jit/Reg.cpp
@@ -804,6 +807,8 @@ profiler/ProfilerProfiledBytecodes.cpp
 profiler/ProfilerTZoneImpls.cpp
 
 runtime/AbstractModuleRecord.cpp
+runtime/AbstractModuleSourceConstructor.cpp
+runtime/AbstractModuleSourcePrototype.cpp
 runtime/AggregateError.cpp
 runtime/AggregateErrorConstructor.cpp
 runtime/AggregateErrorPrototype.cpp
@@ -915,6 +920,7 @@ runtime/GetPutInfo.cpp
 runtime/GetterSetter.cpp
 runtime/GlobalExecutable.cpp
 runtime/HasOwnPropertyCache.cpp
+runtime/HelperThreadPool.cpp
 runtime/Identifier.cpp
 runtime/ImportMap.cpp
 runtime/IndexingType.cpp
@@ -935,7 +941,7 @@ runtime/IntlDisplayNamesPrototype.cpp
 runtime/IntlDurationFormat.cpp @no-unify // Confine U_HIDE_DRAFT_API's effect in this file.
 runtime/IntlDurationFormatConstructor.cpp
 runtime/IntlDurationFormatPrototype.cpp
-runtime/IntlListFormat.cpp @no-unify // Confine U_HIDE_DRAFT_API's effect in this file.
+runtime/IntlListFormat.cpp
 runtime/IntlListFormatConstructor.cpp
 runtime/IntlListFormatPrototype.cpp
 runtime/IntlLocale.cpp
@@ -1318,6 +1324,7 @@ wasm/js/WebAssemblyPromising.cpp
 wasm/js/JSWebAssemblyRuntimeError.cpp
 wasm/js/JSWebAssemblySuspendError.cpp
 wasm/js/JSWebAssemblyStruct.cpp
+wasm/js/JSWebAssemblySuspendingWrapper.cpp
 wasm/js/WebAssemblySuspending.cpp
 wasm/js/JSWebAssemblyTable.cpp
 wasm/js/JSWebAssemblyTag.cpp

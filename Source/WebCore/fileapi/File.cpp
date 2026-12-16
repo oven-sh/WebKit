@@ -32,12 +32,39 @@
 #include "ThreadableBlobRegistry.h"
 #include <wtf/DateMath.h>
 #include <wtf/FileSystem.h>
+#include <wtf/HashSet.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(File);
+
+static Lock registeredPathsLock;
+
+static HashSet<String>& registeredPaths() WTF_REQUIRES_LOCK(registeredPathsLock)
+{
+    static NeverDestroyed<HashSet<String>> paths;
+    return paths;
+}
+
+static void addRegisteredPath(const String& path)
+{
+    if (path.isEmpty())
+        return;
+    Locker locker { registeredPathsLock };
+    registeredPaths().add(path.isolatedCopy());
+}
+
+bool File::wasPathRegisteredByThisProcess(const String& path)
+{
+    if (path.isEmpty())
+        return false;
+    Locker locker { registeredPathsLock };
+    return registeredPaths().contains(path);
+}
 
 Ref<File> File::createWithRelativePath(ScriptExecutionContext* context, const String& path, const String& relativePath)
 {
@@ -55,6 +82,7 @@ Ref<File> File::create(ScriptExecutionContext* context, const String& path, cons
 
     auto internalURL = BlobURL::createInternalURL();
     ThreadableBlobRegistry::registerInternalFileBlobURL(internalURL, path, replacementPath, type);
+    addRegisteredPath(effectivePath);
 
     auto file = adoptRef(*new File(context, WTF::move(internalURL), WTF::move(type), WTF::move(effectivePath), WTF::move(name), fileID));
     file->suspendIfNeeded();
@@ -136,10 +164,9 @@ void File::computeNameAndContentType(const String& path, const String& nameOverr
     }
 #endif
     effectiveName = nameOverride.isEmpty() ? FileSystem::pathFileName(path) : nameOverride;
-    size_t index = effectiveName.reverseFind('.');
-    if (index != notFound) {
-        callOnMainThreadAndWait([&effectiveContentType, &effectiveName, index] {
-            effectiveContentType = MIMETypeRegistry::mimeTypeForExtension(StringView(effectiveName).substring(index + 1)).isolatedCopy();
+    if (auto extension = FileSystem::pathExtension(effectiveName); !extension.isEmpty()) {
+        callOnMainThreadAndWait([&effectiveContentType, &extension] {
+            effectiveContentType = MIMETypeRegistry::mimeTypeForExtension(extension).isolatedCopy();
         });
     }
 }

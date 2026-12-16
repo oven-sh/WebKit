@@ -34,7 +34,7 @@
 #include "DFGGraph.h"
 #include "DFGNodeFlowProjection.h"
 
-namespace JSC { namespace DFG { 
+namespace JSC::DFG {
 
 class AtTailAbstractState {
 public:
@@ -275,12 +275,12 @@ private:
     AbstractValue& forNodeImpl(NodeFlowProjection);
 
     Graph& m_graph;
-    IndexMap<BasicBlock*, UncheckedKeyHashMap<NodeFlowProjection, AbstractValue>> m_valuesAtTailMap;
+    IndexMap<BasicBlock*, HashMap<NodeFlowProjection, AbstractValue>> m_valuesAtTailMap;
     IndexMap<BasicBlock*, Vector<AbstractValue>> m_tupleAbstractValues;
     BasicBlock* m_block { nullptr };
     bool m_trustEdgeProofs { false };
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

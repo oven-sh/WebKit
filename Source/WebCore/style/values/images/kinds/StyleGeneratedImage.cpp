@@ -30,8 +30,7 @@
 #include "RenderObjectInlines.h"
 #include "StyleResolver.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - GeneratedImage.
 
@@ -47,34 +46,4 @@ NaturalDimensions GeneratedImage::naturalDimensions(const RenderElement&, const 
     return NaturalDimensions::none();
 }
 
-// MARK: Client support.
-
-void GeneratedImage::addClient(RenderElement& renderer)
-{
-    if (m_clients.isEmptyIgnoringNullReferences())
-        ref();
-
-    m_clients.add(renderer);
-
-    this->didAddClient(renderer);
-}
-
-void GeneratedImage::removeClient(RenderElement& renderer)
-{
-    ASSERT(m_clients.contains(renderer));
-    if (!m_clients.remove(renderer))
-        return;
-
-    this->didRemoveClient(renderer);
-
-    if (m_clients.isEmptyIgnoringNullReferences())
-        deref();
-}
-
-bool GeneratedImage::hasClient(RenderElement& renderer) const
-{
-    return m_clients.contains(renderer);
-}
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

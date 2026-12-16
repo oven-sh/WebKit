@@ -40,7 +40,10 @@
 #include <WebCore/RenderStyleConstants.h>
 #include <WebCore/StyleSpeakAs.h>
 #include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
+#include <wtf/ListHashSet.h>
 #include <wtf/Lock.h>
+#include <wtf/OrderedHashSet.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RetainPtr.h>
 #include <wtf/RuntimeApplicationChecks.h>
@@ -317,7 +320,7 @@ enum class AXProperty : uint16_t {
 };
 WTF::TextStream& operator<<(WTF::TextStream&, AXProperty);
 
-using AXPropertySet = HashSet<AXProperty, IntHash<AXProperty>, WTF::StrongEnumHashTraits<AXProperty>>;
+using AXPropertySet = HashSet<AXProperty, IntHash<AXProperty>>;
 
 struct AXIDAndCharacterRange {
     WTF_MAKE_TZONE_ALLOCATED(AXIDAndCharacterRange);
@@ -449,7 +452,7 @@ public:
     // Retrieve the tree for the frame ID of any LocalFrame
     WEBCORE_EXPORT static RefPtr<AXIsolatedTree> treeForFrameID(FrameIdentifier);
     AXObjectCache* axObjectCache() const;
-    constexpr AXGeometryManager* geometryManager() const { return m_geometryManager.get(); }
+    constexpr AXGeometryManager* geometryManager() const LIFETIME_BOUND { return m_geometryManager.get(); }
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     AXFrameGeometry frameGeometry() const { return m_frameGeometry; }
@@ -460,7 +463,7 @@ public:
 #endif
 
     AXIsolatedObject* rootNode() { AX_ASSERT(!isMainThread()); return objectForID(m_rootNodeID); }
-    std::optional<AXID> LEGACY_NODELETE pendingRootNodeID();
+    NODELETE std::optional<AXID> pendingRootNodeID();
     RefPtr<AXIsolatedObject> rootWebArea();
     std::optional<AXID> focusedNodeID();
     WEBCORE_EXPORT RefPtr<AXIsolatedObject> focusedNode();
@@ -496,19 +499,19 @@ public:
     void generateSubtree(AccessibilityObject&);
     bool shouldCreateNodeChange(AccessibilityObject&);
     enum class ResolveNodeChanges : bool { No, Yes };
-    void updateChildrenForObjects(const ListHashSet<Ref<AccessibilityObject>>&);
+    void updateChildrenForObjects(const OrderedHashSet<Ref<AccessibilityObject>>&);
     void updateDependentProperties(AccessibilityObject&);
     void updatePropertiesForSelfAndDescendants(AccessibilityObject&, const AXPropertySet&);
     void updateFrame(AXID, IntRect&&);
     void updateRootScreenRelativePosition();
     void overrideNodeProperties(AXID, AXPropertyVector&&);
 
-    double LEGACY_NODELETE loadingProgress();
-    void LEGACY_NODELETE updateLoadingProgress(double);
+    NODELETE double loadingProgress();
+    NODELETE void updateLoadingProgress(double);
 
 #if ENABLE(WRITING_TOOLS)
     bool writingToolsAvailable() const { return m_writingToolsAvailable; }
-    void LEGACY_NODELETE setWritingToolsAvailable(bool);
+    NODELETE void setWritingToolsAvailable(bool);
 #endif // ENABLE(WRITING_TOOLS)
 
     void addUnconnectedNode(Ref<AccessibilityObject>);
@@ -536,7 +539,7 @@ public:
     void setFocusedNodeID(std::optional<AXID>);
 
     // Relationships between objects.
-    std::optional<ListHashSet<AXID>> relatedObjectIDsFor(const AXIsolatedObject&, AXRelation);
+    std::optional<OrderedHashSet<AXID>> relatedObjectIDsFor(const AXIsolatedObject&, AXRelation);
     void markRelationsDirty()
     {
         AX_ASSERT(isMainThread());
@@ -594,8 +597,8 @@ public:
     constexpr ProcessID processID() const { return m_processID; }
     constexpr bool isMainFrame() const { return m_isMainFrame; }
     constexpr bool siteIsolationEnabled() const { return m_siteIsolationEnabled; }
-    void LEGACY_NODELETE setPageActivityState(OptionSet<ActivityState>);
-    WEBCORE_EXPORT OptionSet<ActivityState> LEGACY_NODELETE pageActivityState() const;
+    NODELETE void setPageActivityState(OptionSet<ActivityState>);
+    NODELETE WEBCORE_EXPORT OptionSet<ActivityState> pageActivityState() const;
 
     AXTextMarkerRange selectedTextMarkerRange() { return m_selectedTextMarkerRange; }
     void setSelectedTextMarkerRange(AXTextMarkerRange&&);
@@ -636,7 +639,7 @@ private:
     static std::atomic<bool> s_anyTreeNeedsTearDown;
 
     // rdar://161259641 (Figure out a way to enforce WTF_REQUIRES_LOCK when we might need to access it while already holding the lock)
-    static HashMap<FrameIdentifier, Ref<AXIsolatedTree>>& LEGACY_NODELETE treeFrameCache(); // WTF_REQUIRES_LOCK(s_storeLock);
+    NODELETE static HashMap<FrameIdentifier, Ref<AXIsolatedTree>>& treeFrameCache(); // WTF_REQUIRES_LOCK(s_storeLock);
 
     void createEmptyContent(AccessibilityObject&);
     constexpr bool isUpdatingSubtree() const { return m_rootOfSubtreeBeingUpdated; }
@@ -728,7 +731,7 @@ private:
 
     // Eagerly applies the committed changes on the AX thread so we don't have to do it prior to
     // serving a client request, providing improved responsiveness.
-    void LEGACY_NODELETE dispatchEagerApplyIfNeeded(ShouldEagerlyApply);
+    NODELETE void dispatchEagerApplyIfNeeded(ShouldEagerlyApply);
 
     PendingChanges takeCommittedChangesLocked() WTF_REQUIRES_LOCK(m_changeLogLock);
     void applyCommittedChanges(PendingChanges&&);
@@ -886,14 +889,14 @@ private:
 
     // Queued node updates used for building a new tree snapshot.
     ListHashSet<AXID> m_needsUpdateChildren;
-    ListHashSet<AXID> m_needsUpdateNode;
+    HashSet<AXID> m_needsUpdateNode;
     HashMap<AXID, AXPropertySet> m_needsPropertyUpdates;
     // The key is the ID of the node being removed. The value is the ID of the parent in the core tree (if it exists).
     HashMap<AXID, std::optional<AXID>> m_needsNodeRemoval;
 };
 
 IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>&, Ref<AXIsolatedTree>);
-std::optional<AXPropertyFlag> LEGACY_NODELETE convertToPropertyFlag(AXProperty);
+NODELETE std::optional<AXPropertyFlag> convertToPropertyFlag(AXProperty);
 
 inline AXObjectCache* AXIsolatedTree::axObjectCache() const
 {
@@ -906,8 +909,7 @@ inline Vector<Ref<AXCoreObject>> AXIsolatedTree::objectsForIDs(const U& axIDs)
 {
     AX_ASSERT(!isMainThread());
 
-    Vector<Ref<AXCoreObject>> result;
-    result.reserveInitialCapacity(axIDs.size());
+    Vector<Ref<AXCoreObject>> result(ReserveCapacityTag { }, axIDs.size());
     for (const auto& axID : axIDs) {
         if (RefPtr object = objectForID(axID))
             result.append(object.releaseNonNull());

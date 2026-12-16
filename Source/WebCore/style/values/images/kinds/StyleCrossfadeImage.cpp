@@ -46,17 +46,15 @@
 #include <wtf/PointerComparison.h>
 #include <wtf/ZippedRange.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 CrossfadeImage::CrossfadeImage(CrossfadeFunction&& function)
     : GeneratedImage { Type::CrossfadeImage }
     , m_function { WTF::move(function) }
-    , m_inputImagesAreReady { false }
 {
     normalizePercentages();
 }
@@ -64,7 +62,6 @@ CrossfadeImage::CrossfadeImage(CrossfadeFunction&& function)
 CrossfadeImage::CrossfadeImage(WebkitCrossfadeFunction&& function)
     : GeneratedImage { Type::CrossfadeImage }
     , m_function { WTF::move(function) }
-    , m_inputImagesAreReady { false }
 {
     normalizePercentages();
 }
@@ -81,10 +78,7 @@ Ref<CrossfadeImage> CrossfadeImage::create(WebkitCrossfadeFunction&& function)
 
 CrossfadeImage::~CrossfadeImage()
 {
-    for (auto& cachedImage : m_cachedImages) {
-        if (cachedImage)
-            protect(cachedImage)->removeClient(*this);
-    }
+    ASSERT(!m_isClientOfInputs);
 }
 
 namespace {
@@ -152,7 +146,12 @@ RefPtr<CrossfadeImage> CrossfadeImage::blend(const CrossfadeImage& from, const B
 {
     ASSERT(equalInputImages(from));
 
-    if (m_cachedImages.isEmpty() || m_cachedImages.containsIf([](auto& cachedImage) { return !cachedImage; }))
+    bool everyInputHasResource = withInputs([](const auto& inputs) {
+        return std::ranges::all_of(inputs, [](const auto& input) {
+            return input.image && input.image->cachedImage();
+        });
+    });
+    if (!everyInputHasResource)
         return nullptr;
 
     return WTF::switchOn(m_function,
@@ -209,35 +208,114 @@ bool CrossfadeImage::isPending() const
 
 void CrossfadeImage::load(CachedResourceLoader& loader, const ResourceLoaderOptions& options)
 {
-    auto cachedImages = withInputs([&](const auto& inputs) {
-        return decltype(m_cachedImages)::map(inputs, [&](const auto& input) -> CachedResourceHandle<WebCore::CachedImage> {
-            RefPtr image = input.image;
-            if (!image)
-                return nullptr;
-            if (image->isPending())
+    withInputs([&](const auto& inputs) {
+        for (const auto& input : inputs) {
+            if (RefPtr image = input.image; image && image->isPending())
                 image->load(loader, options);
-            return CachedResourceHandle<WebCore::CachedImage> { image->cachedImage() };
-        });
+        }
     });
 
-    auto count = std::max(cachedImages.size(), m_cachedImages.size());
-    for (size_t i = 0; i < count; ++i) {
-        auto oldCachedImage = i < m_cachedImages.size() ? m_cachedImages[i] : nullptr;
-        auto newCachedImage = i < cachedImages.size() ? cachedImages[i] : nullptr;
-        if (newCachedImage == oldCachedImage)
-            continue;
-        if (oldCachedImage)
-            protect(oldCachedImage)->removeClient(*this);
-        if (newCachedImage)
-            protect(newCachedImage)->addClient(*this);
-    }
-    m_cachedImages = WTF::move(cachedImages);
-
-    m_inputImagesAreReady = true;
+    updateIsClientOfInputs();
 }
 
-static void drawCrossfadeInput(GraphicsContext& context, const RenderElement& renderer, const Image& input, ImageDrawingOptions inputOptions, CompositeOperator operation, float opacity, ConcreteObjectSize crossfadeSize, bool isForFirstLine)
+void CrossfadeImage::updateIsClientOfInputs()
 {
+    bool shouldBeClientOfInputs = !clients().isEmpty() && !isPending();
+    if (shouldBeClientOfInputs == m_isClientOfInputs)
+        return;
+    m_isClientOfInputs = shouldBeClientOfInputs;
+
+    withInputs([&](const auto& inputs) {
+        for (const auto& input : inputs) {
+            RefPtr image = input.image;
+            if (!image)
+                continue;
+            if (shouldBeClientOfInputs)
+                image->addClient(*this);
+            else
+                image->removeClient(*this);
+        }
+    });
+}
+
+void CrossfadeImage::sendInitialNotifications(ImageClient& client, const Image& shownImage) const
+{
+    withInputs([&](const auto& inputs) {
+        for (const auto& input : inputs) {
+            if (RefPtr image = input.image)
+                image->sendInitialNotifications(client, shownImage);
+        }
+    });
+}
+
+bool CrossfadeImage::isAnimated() const
+{
+    return withInputs([](const auto& inputs) {
+        return std::ranges::any_of(inputs, [](const auto& input) {
+            return input.image && protect(input.image)->isAnimated();
+        });
+    });
+}
+
+bool CrossfadeImage::hasAnimation() const
+{
+    return withInputs([](const auto& inputs) {
+        return std::ranges::any_of(inputs, [](const auto& input) {
+            return input.image && protect(input.image)->hasAnimation();
+        });
+    });
+}
+
+void CrossfadeImage::forEachInput(NOESCAPE const auto& function)
+{
+    withInputs([&](const auto& inputs) {
+        for (const auto& input : inputs) {
+            if (RefPtr image = input.image)
+                function(*image);
+        }
+    });
+}
+
+void CrossfadeImage::startAnimation()
+{
+    forEachInput([](auto& image) {
+        image.startAnimation();
+    });
+}
+
+void CrossfadeImage::stopAnimation()
+{
+    forEachInput([](auto& image) {
+        image.stopAnimation();
+    });
+}
+
+void CrossfadeImage::clearAnimationOverride()
+{
+    forEachInput([](auto& image) {
+        image.clearAnimationOverride();
+    });
+}
+
+void CrossfadeImage::resetAnimation()
+{
+    forEachInput([](auto& image) {
+        image.resetAnimation();
+    });
+}
+
+bool CrossfadeImage::hasHDRContent() const
+{
+    return withInputs([](const auto& inputs) {
+        return std::ranges::any_of(inputs, [](const auto& input) {
+            return input.image && protect(input.image)->hasHDRContent();
+        });
+    });
+}
+
+static void drawCrossfadeInput(GraphicsContext& context, const RenderElement& renderer, const Image& input, const ImageDrawDescriptor& inputDescriptor, CompositeOperator operation, float opacity, bool isForFirstLine)
+{
+    auto crossfadeSize = inputDescriptor.concreteObjectSize;
     auto concreteSize = input.negotiate(renderer, CrossfadeInputSizing { crossfadeSize });
     auto imageSize = concreteSize.size();
 
@@ -250,19 +328,19 @@ static void drawCrossfadeInput(GraphicsContext& context, const RenderElement& re
 
     GraphicsContextStateSaver stateSaver(context);
 
-    auto options = inputOptions;
+    ImageDrawDescriptor descriptor { inputDescriptor, concreteSize };
     if (useTransparencyLayer) {
         context.setCompositeOperation(operation);
         context.beginTransparencyLayer(opacity);
     } else {
         context.setAlpha(opacity);
-        options = { options, operation };
+        descriptor = { descriptor, operation };
     }
 
     if (auto targetSize = crossfadeSize.size(); targetSize != imageSize)
         context.scale(targetSize / imageSize);
 
-    input.draw(context, renderer, concreteSize, FloatRect { { }, imageSize }, FloatRect { { }, imageSize }, options, isForFirstLine);
+    input.draw(context, renderer, descriptor, FloatRect { { }, imageSize }, FloatRect { { }, imageSize }, isForFirstLine);
 
     if (useTransparencyLayer)
         context.endTransparencyLayer();
@@ -289,11 +367,20 @@ void CrossfadeImage::drawCrossfade(GraphicsContext& context, const RenderElement
         auto operation = CompositeOperator::SourceOver;
         for (auto [input, percentage] : zippedRange(inputs, m_normalizedPercentages.percentages)) {
             Ref image = *input.image;
-            ImageDrawingOptions inputOptions;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-            inputOptions = ImageDrawingOptions { AXCustomColorModeController::shouldInvertSVGImage(renderer, image) ? InvertContent::Yes : InvertContent::No };
+#if ENABLE(ADAPTIVE_DARK_MODE)
+            auto invertContent = [&] {
+                if (AXCustomColorModeController::shouldForceInvertBitmapImage(renderer, image))
+                    return InvertContent::Forced;
+                return AXCustomColorModeController::shouldInvertSVGImage(renderer, image) ? InvertContent::Yes : InvertContent::No;
+            };
 #endif
-            drawCrossfadeInput(context, renderer, image, inputOptions, operation, percentage / 100, concreteObjectSize, isForFirstLine);
+            ImageDrawDescriptor inputDescriptor {
+                concreteObjectSize,
+#if ENABLE(ADAPTIVE_DARK_MODE)
+                invertContent(),
+#endif
+            };
+            drawCrossfadeInput(context, renderer, image, inputDescriptor, operation, percentage / 100, isForFirstLine);
             operation = CompositeOperator::PlusLighter;
         }
 
@@ -301,19 +388,20 @@ void CrossfadeImage::drawCrossfade(GraphicsContext& context, const RenderElement
     });
 }
 
-ImageDrawResult CrossfadeImage::draw(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& destination, const FloatRect& source, ImageDrawingOptions options, bool isForFirstLine) const
+ImageDrawResult CrossfadeImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const
 {
     if (isPending() || !canDrawAtSize(renderer, flooredIntSize(destination.size())))
         return ImageDrawResult::DidNothing;
 
-    return drawIntoDestination(context, destination, source, options, [&](GraphicsContext& context) {
-        drawCrossfade(context, renderer, concreteObjectSize, isForFirstLine);
+    return drawIntoDestination(context, descriptor, destination, source, [&](GraphicsContext& context) {
+        drawCrossfade(context, renderer, descriptor.concreteObjectSize, isForFirstLine);
         return ImageDrawResult::DidDraw;
     });
 }
 
-ImageDrawResult CrossfadeImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImageDrawingOptions options, bool isForFirstLine) const
+ImageDrawResult CrossfadeImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const
 {
+    auto concreteObjectSize = descriptor.concreteObjectSize;
     if (!canDrawAtSize(renderer, concreteObjectSize.size()) || context.paintingDisabled())
         return ImageDrawResult::DidNothing;
 
@@ -322,7 +410,7 @@ ImageDrawResult CrossfadeImage::drawAsPattern(GraphicsContext& context, const Re
         return ImageDrawResult::DidNothing;
 
     drawCrossfade(imageBuffer->context(), renderer, concreteObjectSize, isForFirstLine);
-    context.drawPattern(*imageBuffer, destination, tile, patternTransform, phase, spacing, options);
+    context.drawPattern(*imageBuffer, destination, tile, patternTransform, phase, spacing, descriptor.rasterDrawingOptions());
 
     return ImageDrawResult::DidDraw;
 }
@@ -445,15 +533,4 @@ NaturalDimensions CrossfadeImage::naturalDimensions(const RenderElement& rendere
     });
 }
 
-void CrossfadeImage::imageChanged(WebCore::CachedImage*, const IntRect*)
-{
-    if (!m_inputImagesAreReady)
-        return;
-    for (auto entry : clients()) {
-        CheckedRef client = entry.key;
-        client->imageChanged(static_cast<WrappedImagePtr>(this));
-    }
-}
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

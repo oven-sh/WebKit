@@ -73,7 +73,7 @@ public:
     String toString() const { return href(); }
 
     Ref<DOMStringList> ancestorOrigins() const;
-    DOMStringList* cachedAncestorOrigins() const { return m_ancestorOrigins.get(); }
+    DOMStringList* cachedAncestorOrigins() const LIFETIME_BOUND { return m_ancestorOrigins.get(); }
 
     DOMWindow* window() { return m_window.get(); }
 
@@ -84,8 +84,8 @@ private:
 
     ExceptionOr<void> setLocation(LocalDOMWindow& incumbentWindow, LocalDOMWindow& firstWindow, const String&);
 
-    Frame* LEGACY_NODELETE frame();
-    const Frame* LEGACY_NODELETE frame() const;
+    NODELETE Frame* frame();
+    NODELETE const Frame* frame() const;
 
     mutable RefPtr<DOMStringList> m_ancestorOrigins;
     WeakPtr<DOMWindow, WeakPtrImplWithEventTargetData> m_window;

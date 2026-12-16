@@ -56,12 +56,17 @@ public:
     std::optional<WebPageProxyIdentifier> owningPageProxyIdentifier() const { return m_owningPageProxyIdentifier; }
     const std::optional<WebExtensionMessageSenderParameters>& senderParameters() const LIFETIME_BOUND { return m_senderParameters; }
 
-    void postMessage(WebFrame&, const String&, NSString **outExceptionString);
+    void postMessage(WebFrame&, const WebExtensionMessage&, NSString **outExceptionString);
     void disconnect();
+    void fireDisconnectEventIfNeeded();
+
+    // Both ends of a port use the format its opener chose. Native ports always carry JSON.
+    bool usesStructuredCloneMessageSerialization() const { return m_usesStructuredCloneMessageSerialization && targetContentWorldType() != WebExtensionContentWorldType::Native; }
 
     bool isDisconnected() const { return m_disconnected; }
 #endif
     bool isQuarantined() const { return !m_channelIdentifier; }
+    void setUsesStructuredCloneMessageSerialization(bool usesStructuredClone) { m_usesStructuredCloneMessageSerialization = usesStructuredClone; }
 
 #if PLATFORM(COCOA)
     NSString *name();
@@ -70,8 +75,8 @@ public:
     JSValue *error();
     void setError(JSContextRef, JSValueRef);
 
-    WebExtensionAPIEvent& onMessage();
-    WebExtensionAPIEvent& onDisconnect();
+    WebExtensionAPIEvent& onMessage() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onDisconnect() LIFETIME_BOUND;
 
     virtual ~WebExtensionAPIPort()
     {
@@ -121,6 +126,7 @@ private:
         , m_channelIdentifier(WebExtensionPortChannelIdentifier::generate())
         , m_name(name)
         , m_senderParameters(senderParameters)
+        , m_usesStructuredCloneMessageSerialization(senderParameters.usesStructuredCloneMessageSerialization)
     {
         add();
     }
@@ -132,6 +138,7 @@ private:
         , m_channelIdentifier(channelIdentifier)
         , m_name(name)
         , m_senderParameters(senderParameters)
+        , m_usesStructuredCloneMessageSerialization(senderParameters.usesStructuredCloneMessageSerialization)
     {
         add();
     }
@@ -140,8 +147,7 @@ private:
     void remove();
 
 #if PLATFORM(COCOA)
-    void fireMessageEventIfNeeded(id message, bool userGesture);
-    void fireDisconnectEventIfNeeded();
+    void fireMessageEventIfNeeded(const WebExtensionMessage&, bool userGesture);
 #endif
 
     WebExtensionContentWorldType m_targetContentWorldType;
@@ -152,6 +158,7 @@ private:
     String m_name;
     Protected<JSValueRef> m_error;
     std::optional<WebExtensionMessageSenderParameters> m_senderParameters;
+    bool m_usesStructuredCloneMessageSerialization { false };
 
     const RefPtr<WebExtensionAPIEvent> m_onMessage;
     const RefPtr<WebExtensionAPIEvent> m_onDisconnect;

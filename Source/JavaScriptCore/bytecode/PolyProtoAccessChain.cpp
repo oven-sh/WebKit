@@ -34,7 +34,16 @@ namespace JSC {
 RefPtr<PolyProtoAccessChain> PolyProtoAccessChain::tryCreate(JSGlobalObject* globalObject, JSCell* base, CacheableIdentifier propertyName, const PropertySlot& slot)
 {
     JSObject* target = slot.isUnset() ? nullptr : slot.slotBase();
-    return tryCreate(globalObject, base, propertyName, target);
+    RefPtr chain = tryCreate(globalObject, base, propertyName, target);
+    if (!chain)
+        return nullptr;
+
+    bool isShadowed = false;
+    chain->forEach(globalObject->vm(), base->structure(), [&](Structure* structure, bool atEnd) {
+        if (!atEnd || !target)
+            isShadowed |= isValidOffset(structure->getConcurrently(propertyName.uid()));
+    });
+    return isShadowed ? nullptr : chain;
 }
 
 RefPtr<PolyProtoAccessChain> PolyProtoAccessChain::tryCreate(JSGlobalObject* globalObject, JSCell* base, CacheableIdentifier propertyName, JSObject* target)

@@ -50,7 +50,7 @@ public:
 
     virtual ~DatabaseContext();
 
-    DatabaseThread* existingDatabaseThread() const { return m_databaseThread.get(); }
+    DatabaseThread* existingDatabaseThread() const LIFETIME_BOUND { return m_databaseThread.get(); }
     DatabaseThread* databaseThread();
 
     void setHasOpenDatabases() { m_hasOpenDatabases = true; }
@@ -62,7 +62,7 @@ public:
     bool allowDatabaseAccess() const;
     void databaseExceededQuota(const String& name, DatabaseDetails);
 
-    Document* LEGACY_NODELETE document() const;
+    NODELETE Document* document() const;
     const SecurityOriginData& securityOrigin() const;
 
     bool isContextThread() const;

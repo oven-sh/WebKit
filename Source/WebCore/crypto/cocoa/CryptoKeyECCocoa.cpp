@@ -29,6 +29,7 @@
 #include "CommonCryptoDERUtilities.h"
 #include "JsonWebKey.h"
 #include <pal/crypto/CryptoTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/Base64.h>
 
 namespace WebCore {
@@ -48,13 +49,13 @@ static constexpr std::array<uint8_t, 3> PrivateKeyVersion { 0x02, 0x01, 0x01 };
 // Tagged type [1]
 static const unsigned char TaggedType1 = 0xa1;
 
-static constexpr size_t LEGACY_NODELETE sizeCeil(float f)
+NODELETE static constexpr size_t sizeCeil(float f)
 {
     auto s = static_cast<size_t>(f);
     return f > s ? s + 1 : s;
 }
 
-static constexpr size_t LEGACY_NODELETE keySizeInBitsFromNamedCurve(CryptoKeyEC::NamedCurve curve)
+NODELETE static constexpr size_t keySizeInBitsFromNamedCurve(CryptoKeyEC::NamedCurve curve)
 {
     switch (curve) {
     case CryptoKeyEC::NamedCurve::P256:
@@ -69,20 +70,20 @@ static constexpr size_t LEGACY_NODELETE keySizeInBitsFromNamedCurve(CryptoKeyEC:
     return 0;
 }
 
-static constexpr size_t LEGACY_NODELETE keySizeInBytesFromNamedCurve(CryptoKeyEC::NamedCurve curve)
+NODELETE static constexpr size_t keySizeInBytesFromNamedCurve(CryptoKeyEC::NamedCurve curve)
 {
     return sizeCeil(keySizeInBitsFromNamedCurve(curve) / 8.);
 }
 
 // Per Section 2.3.4 of http://www.secg.org/sec1-v2.pdf
 // We only support uncompressed point format.
-static constexpr bool LEGACY_NODELETE doesUncompressedPointMatchNamedCurve(CryptoKeyEC::NamedCurve curve, size_t size)
+NODELETE static constexpr bool doesUncompressedPointMatchNamedCurve(CryptoKeyEC::NamedCurve curve, size_t size)
 {
     return (keySizeInBytesFromNamedCurve(curve) * 2 + 1) == size;
 }
 
 // Per Section 2.3.5 of http://www.secg.org/sec1-v2.pdf
-static constexpr bool LEGACY_NODELETE doesFieldElementMatchNamedCurve(CryptoKeyEC::NamedCurve curve, size_t size)
+NODELETE static constexpr bool doesFieldElementMatchNamedCurve(CryptoKeyEC::NamedCurve curve, size_t size)
 {
     return keySizeInBytesFromNamedCurve(curve) == size;
 }
@@ -183,14 +184,14 @@ bool CryptoKeyEC::platformAddFieldElements(JsonWebKey& jwk) const
     }
     if ((result.size() != publicKeySize) && (result.size() != privateKeySize)) [[unlikely]]
         return false;
-    jwk.x = base64URLEncodeToString(result.subspan(1, keySizeInBytes));
-    jwk.y = base64URLEncodeToString(result.subspan(keySizeInBytes + 1, keySizeInBytes));
+    jwk.x = base64URLEncodeToString(borrow(result)->subspan(1, keySizeInBytes));
+    jwk.y = base64URLEncodeToString(borrow(result)->subspan(keySizeInBytes + 1, keySizeInBytes));
     if (result.size() > publicKeySize)
-        jwk.d = base64URLEncodeToString(result.subspan(publicKeySize, keySizeInBytes));
+        jwk.d = base64URLEncodeToString(borrow(result)->subspan(publicKeySize, keySizeInBytes));
     return true;
 }
 
-static std::span<const uint8_t> LEGACY_NODELETE getOID(CryptoKeyEC::NamedCurve curve)
+NODELETE static std::span<const uint8_t> getOID(CryptoKeyEC::NamedCurve curve)
 {
     switch (curve) {
     case CryptoKeyEC::NamedCurve::P256:
@@ -239,7 +240,7 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportSpki(CryptoAlgorithmIdentifier id
     if (keyData.size() < index)
         return nullptr;
     if (doesUncompressedPointMatchNamedCurve(curve, keyData.size() - index))
-        return platformImportRaw(identifier, curve, Vector<uint8_t>(keyData.subspan(index, keyData.size() - index)), extractable, usages);
+        return platformImportRaw(identifier, curve, Vector<uint8_t>(borrow(keyData)->subspan(index, keyData.size() - index)), extractable, usages);
 
     // CryptoKit can read pure compressed so no need for index++ here.
     auto rv = PAL::Crypto::PlatformECKey::importCompressedPub(keyData, index, curve);
@@ -270,8 +271,7 @@ Vector<uint8_t> CryptoKeyEC::platformExportSpki() const
     // SEQUENCE + length(1) + OID id-ecPublicKey + OID secp256r1/OID secp384r1/OID secp521r1 + BIT STRING + length(?) + InitialOctet + Key size
     size_t totalSize = sizeof(IdEcPublicKey) + oid.size() + bytesNeededForEncodedLength(keySize + 1) + keySize + 4;
 
-    Vector<uint8_t> result;
-    result.reserveInitialCapacity(totalSize + bytesNeededForEncodedLength(totalSize) + 1);
+    Vector<uint8_t> result(ReserveCapacityTag { }, totalSize + bytesNeededForEncodedLength(totalSize) + 1);
     result.append(SequenceMark);
     addEncodedASN1Length(result, totalSize);
     result.append(SequenceMark);
@@ -342,7 +342,7 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportPkcs8(CryptoAlgorithmIdentifier i
     auto keyBinary = keyData.subvector(index);
     if (!doesUncompressedPointMatchNamedCurve(curve, keyBinary.size()))
         return nullptr;
-    keyBinary.append(keyData.subspan(privateKeyPos, privateKeySize));
+    keyBinary.append(borrow(keyData)->subspan(privateKeyPos, privateKeySize));
 
     auto rv = PAL::Crypto::PlatformECKey::importX963Private(keyBinary, curve);
     if (!rv)
@@ -379,8 +379,7 @@ Vector<uint8_t> CryptoKeyEC::platformExportPkcs8() const
     // VERSION + SEQUENCE + length(1) + OID id-ecPublicKey + OID secp256r1/OID secp384r1/OID secp521r1 + OCTET STRING + length(?) + privateKeySize
     size_t totalSize = sizeof(Version) + sizeof(IdEcPublicKey) + oid.size() + bytesNeededForEncodedLength(privateKeySize) + privateKeySize + 3;
 
-    Vector<uint8_t> result;
-    result.reserveInitialCapacity(totalSize + bytesNeededForEncodedLength(totalSize) + 1);
+    Vector<uint8_t> result(ReserveCapacityTag { }, totalSize + bytesNeededForEncodedLength(totalSize) + 1);
     result.append(SequenceMark);
     addEncodedASN1Length(result, totalSize);
     result.append(std::span { Version });
@@ -395,13 +394,13 @@ Vector<uint8_t> CryptoKeyEC::platformExportPkcs8() const
     result.append(std::span { PrivateKeyVersion });
     result.append(OctetStringMark);
     addEncodedASN1Length(result, keySizeInBytes);
-    result.append(keyBytes.subspan(publicKeySize - 1, keySizeInBytes));
+    result.append(borrow(keyBytes)->subspan(publicKeySize - 1, keySizeInBytes));
     result.append(TaggedType1);
     addEncodedASN1Length(result, taggedTypeSize);
     result.append(BitStringMark);
     addEncodedASN1Length(result, publicKeySize);
     result.append(InitialOctet);
-    result.append(keyBytes.subspan(0, publicKeySize - 1));
+    result.append(borrow(keyBytes)->subspan(0, publicKeySize - 1));
 
     return result;
 }

@@ -52,6 +52,10 @@ class ExecutablePool;
 class MacroAssembler;
 class VM;
 
+namespace AOT {
+class ImageAssembler;
+}
+
 namespace Yarr {
 
 class CodeAddressing;
@@ -90,7 +94,7 @@ public:
         m_isValid = false;
     }
 
-    bool LEGACY_NODELETE isEmpty() const { return m_characters.isEmpty(); }
+    NODELETE bool isEmpty() const { return m_characters.isEmpty(); }
     unsigned size() const { return m_characters.size(); }
     char32_t at(unsigned index) const { return m_characters.at(index); }
 
@@ -196,7 +200,7 @@ public:
         }
     }
 
-    void LEGACY_NODELETE setAll()
+    NODELETE void setAll()
     {
         m_count = mapSize;
     }
@@ -309,14 +313,24 @@ public:
     static constexpr ptrdiff_t offsetOf8BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref8); }
     static constexpr ptrdiff_t offsetOf16BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref16); }
     bool has16BitCode() { return !!m_ref16; }
-    void set8BitCode(MacroAssemblerCodeRef<Yarr8BitPtrTag> ref, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
+    void set8BitCode(MacroAssemblerCodeRef<Yarr8BitPtrTag> ref, CodePtr<YarrEntryPtrTag> vmEntry, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
     {
         m_ref8 = ref;
+#if CPU(ARM64E)
+        m_vmEntry8 = vmEntry;
+#else
+        UNUSED_PARAM(vmEntry);
+#endif
         saveMaps(WTF::move(maps));
     }
-    void set16BitCode(MacroAssemblerCodeRef<Yarr16BitPtrTag> ref, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
+    void set16BitCode(MacroAssemblerCodeRef<Yarr16BitPtrTag> ref, CodePtr<YarrEntryPtrTag> vmEntry, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
     {
         m_ref16 = ref;
+#if CPU(ARM64E)
+        m_vmEntry16 = vmEntry;
+#else
+        UNUSED_PARAM(vmEntry);
+#endif
         saveMaps(WTF::move(maps));
     }
 
@@ -325,16 +339,26 @@ public:
     void setCodeFromImage(const void* for8Bit, const void* for16Bit)
     {
         m_ref8 = MacroAssemblerCodeRef<Yarr8BitPtrTag>::createSelfManagedCodeRef(CodePtr<Yarr8BitPtrTag>::fromUntaggedPtr(const_cast<void*>(for8Bit)));
-        m_ref16 = MacroAssemblerCodeRef<Yarr16BitPtrTag>::createSelfManagedCodeRef(CodePtr<Yarr16BitPtrTag>::fromUntaggedPtr(const_cast<void*>(for16Bit)));
+        m_ref16 = for16Bit ? MacroAssemblerCodeRef<Yarr16BitPtrTag>::createSelfManagedCodeRef(CodePtr<Yarr16BitPtrTag>::fromUntaggedPtr(const_cast<void*>(for16Bit))) : MacroAssemblerCodeRef<Yarr16BitPtrTag>();
     }
-    void set8BitCodeMatchOnly(MacroAssemblerCodeRef<YarrMatchOnly8BitPtrTag> matchOnly, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
+    void set8BitCodeMatchOnly(MacroAssemblerCodeRef<YarrMatchOnly8BitPtrTag> matchOnly, CodePtr<YarrEntryPtrTag> vmEntry, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
     {
         m_matchOnly8 = matchOnly;
+#if CPU(ARM64E)
+        m_vmEntryMatchOnly8 = vmEntry;
+#else
+        UNUSED_PARAM(vmEntry);
+#endif
         saveMaps(WTF::move(maps));
     }
-    void set16BitCodeMatchOnly(MacroAssemblerCodeRef<YarrMatchOnly16BitPtrTag> matchOnly, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
+    void set16BitCodeMatchOnly(MacroAssemblerCodeRef<YarrMatchOnly16BitPtrTag> matchOnly, CodePtr<YarrEntryPtrTag> vmEntry, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
     {
         m_matchOnly16 = matchOnly;
+#if CPU(ARM64E)
+        m_vmEntryMatchOnly16 = vmEntry;
+#else
+        UNUSED_PARAM(vmEntry);
+#endif
         saveMaps(WTF::move(maps));
     }
 
@@ -367,7 +391,7 @@ public:
         ASSERT(has8BitCode());
 #if CPU(ARM64E)
         if (Options::useJITCage())
-            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), output, matchingContext, retagCodePtr<Yarr8BitPtrTag, YarrEntryPtrTag>(m_ref8.code().taggedPtr())));
+            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), output, matchingContext, m_vmEntry8.taggedPtr()));
 #endif
         return MatchResult(untagCFunctionPtr<YarrJITCode8, Yarr8BitPtrTag>(m_ref8.code().taggedPtr())(input.data(), start, input.size(), output, matchingContext));
     }
@@ -377,7 +401,7 @@ public:
         ASSERT(has16BitCode());
 #if CPU(ARM64E)
         if (Options::useJITCage())
-            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), output, matchingContext, retagCodePtr<Yarr16BitPtrTag, YarrEntryPtrTag>(m_ref16.code().taggedPtr())));
+            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), output, matchingContext, m_vmEntry16.taggedPtr()));
 #endif
         return MatchResult(untagCFunctionPtr<YarrJITCode16, Yarr16BitPtrTag>(m_ref16.code().taggedPtr())(input.data(), start, input.size(), output, matchingContext));
     }
@@ -387,7 +411,7 @@ public:
         ASSERT(has8BitCodeMatchOnly());
 #if CPU(ARM64E)
         if (Options::useJITCage())
-            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), nullptr, matchingContext, retagCodePtr<YarrMatchOnly8BitPtrTag, YarrEntryPtrTag>(m_matchOnly8.code().taggedPtr())));
+            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), nullptr, matchingContext, m_vmEntryMatchOnly8.taggedPtr()));
 #endif
         return MatchResult(untagCFunctionPtr<YarrJITCodeMatchOnly8, YarrMatchOnly8BitPtrTag>(m_matchOnly8.code().taggedPtr())(input.data(), start, input.size(), nullptr, matchingContext));
     }
@@ -397,7 +421,7 @@ public:
         ASSERT(has16BitCodeMatchOnly());
 #if CPU(ARM64E)
         if (Options::useJITCage())
-            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), nullptr, matchingContext, retagCodePtr<YarrMatchOnly16BitPtrTag, YarrEntryPtrTag>(m_matchOnly16.code().taggedPtr())));
+            return MatchResult(vmEntryToYarrJIT(input.data(), start, input.size(), nullptr, matchingContext, m_vmEntryMatchOnly16.taggedPtr()));
 #endif
         return MatchResult(untagCFunctionPtr<YarrJITCodeMatchOnly16, YarrMatchOnly16BitPtrTag>(m_matchOnly16.code().taggedPtr())(input.data(), start, input.size(), nullptr, matchingContext));
     }
@@ -447,6 +471,12 @@ public:
         m_ref16 = MacroAssemblerCodeRef<Yarr16BitPtrTag>();
         m_matchOnly8 = MacroAssemblerCodeRef<YarrMatchOnly8BitPtrTag>();
         m_matchOnly16 = MacroAssemblerCodeRef<YarrMatchOnly16BitPtrTag>();
+#if CPU(ARM64E)
+        m_vmEntry8 = { };
+        m_vmEntry16 = { };
+        m_vmEntryMatchOnly8 = { };
+        m_vmEntryMatchOnly16 = { };
+#endif
         m_failureReason = std::nullopt;
         clearMaps();
         m_characterClassBitTables.clear();
@@ -459,6 +489,12 @@ private:
     MacroAssemblerCodeRef<Yarr16BitPtrTag> m_ref16;
     MacroAssemblerCodeRef<YarrMatchOnly8BitPtrTag> m_matchOnly8;
     MacroAssemblerCodeRef<YarrMatchOnly16BitPtrTag> m_matchOnly16;
+#if CPU(ARM64E)
+    CodePtr<YarrEntryPtrTag> m_vmEntry8;
+    CodePtr<YarrEntryPtrTag> m_vmEntry16;
+    CodePtr<YarrEntryPtrTag> m_vmEntryMatchOnly8;
+    CodePtr<YarrEntryPtrTag> m_vmEntryMatchOnly16;
+#endif
     InlineStats m_matchOnly8Stats;
     InlineStats m_matchOnly16Stats;
     Vector<UniqueRef<CharacterClassBitTable>> m_characterClassBitTables;
@@ -477,7 +513,9 @@ struct CodeGenerationRequest {
     std::optional<StringView> sampleString;
     YarrCodeBlock* codeBlock;
     const CodeGenerationPolicy& policy;
-    Function<std::unique_ptr<CodeAddressing>(CCallHelpers&)> createCodeAddressing;
+    Function<std::unique_ptr<CodeAddressing>(AOT::ImageAssembler&)> createCodeAddressing;
+    // Whether the pattern's flat programs remember failed searches. Requests for one pattern share it.
+    std::optional<bool>* remembersFailedSearches { nullptr };
 };
 
 struct CodeGenerationAttempt;
@@ -492,6 +530,7 @@ public:
     JS_EXPORT_PRIVATE CCallHelpers& jit();
     JS_EXPORT_PRIVATE CodeAddressing& addressing();
     JS_EXPORT_PRIVATE bool hasElidedFrame() const;
+    JS_EXPORT_PRIVATE bool handsLongSearchesOver() const;
     JS_EXPORT_PRIVATE unsigned classTableLimitHits() const;
     CodeGenerationAttempt& attempt() { return *m_attempt; }
 

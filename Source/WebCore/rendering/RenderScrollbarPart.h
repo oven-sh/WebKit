@@ -36,7 +36,7 @@ class RenderScrollbarPart final : public RenderBlock {
     WTF_MAKE_TZONE_ALLOCATED(RenderScrollbarPart);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderScrollbarPart);
 public:
-    RenderScrollbarPart(Document&, Style::ComputedStyle&&, RenderScrollbar* = nullptr, ScrollbarPart = NoPart);
+    RenderScrollbarPart(Document&, UniqueRef<Style::ComputedStyle>&&, RenderScrollbar* = nullptr, ScrollbarPart = NoPart);
     
     virtual ~RenderScrollbarPart();
 
@@ -54,7 +54,7 @@ public:
 
 private:
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
     void layoutHorizontalPart();
     void layoutVerticalPart();

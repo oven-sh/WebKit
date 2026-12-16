@@ -85,7 +85,7 @@ public:
         return sizeof(JSFunction);
     }
 
-    static Structure* LEGACY_NODELETE selectStructureForNewFuncExp(JSGlobalObject*, FunctionExecutable*);
+    NODELETE static Structure* selectStructureForNewFuncExp(JSGlobalObject*, FunctionExecutable*);
 
     JS_EXPORT_PRIVATE static JSFunction* create(VM&, JSGlobalObject*, unsigned length, const String& name, NativeFunction, ImplementationVisibility, Intrinsic = NoIntrinsic, NativeFunction nativeConstructor = callHostFunctionAsConstructor, const DOMJIT::Signature* = nullptr);
     
@@ -97,6 +97,7 @@ public:
     JS_EXPORT_PRIVATE static JSFunction* create(VM&, JSGlobalObject*, BuiltinCode, JSScope*);
     JS_EXPORT_PRIVATE static JSFunction* create(VM&, JSGlobalObject*, BuiltinCode, JSScope*, Structure*);
     static FunctionExecutable* linkBuiltinCodeFromText(VM&, BuiltinCode);
+    static JSFunction* createGeneratorBody(VM&, JSGlobalObject*, FunctionExecutable*, JSScope*, JSValue wrapper);
 
     JS_EXPORT_PRIVATE String name(VM&);
     JS_EXPORT_PRIVATE String displayName(VM&);
@@ -121,7 +122,7 @@ public:
     inline FunctionExecutable* jsExecutable() const;
     inline Intrinsic intrinsic() const;
 
-    JS_EXPORT_PRIVATE const SourceCode* LEGACY_NODELETE sourceCode() const;
+    NODELETE JS_EXPORT_PRIVATE const SourceCode* sourceCode() const;
 
     DECLARE_EXPORT_INFO;
 
@@ -139,7 +140,7 @@ public:
 
     JS_EXPORT_PRIVATE static CallData getConstructData(JSCell*);
     static CallData getConstructDataInline(JSCell*);
-    JS_EXPORT_PRIVATE static CallData LEGACY_NODELETE getCallData(JSCell*);
+    NODELETE JS_EXPORT_PRIVATE static CallData getCallData(JSCell*);
     static CallData getCallDataInline(JSCell*);
 
     static constexpr ptrdiff_t offsetOfExecutableOrRareData()
@@ -165,10 +166,12 @@ public:
         return nullptr;
     }
 
+    JSFunction* cachedGeneratorBody(FunctionExecutable*, JSScope*);
+
     bool isHostOrBuiltinFunction() const;
     bool isHostOrPrivateBuiltinFunction() const;
     bool isBuiltinFunction() const;
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isHostFunctionNonInline() const;
+    NODELETE JS_EXPORT_PRIVATE bool isHostFunctionNonInline() const;
     bool isClassConstructorFunction() const;
     bool isRemoteFunction() const;
     bool isCompiledClosure() const { return type() == CompiledClosureType; }
@@ -184,6 +187,7 @@ public:
         Eager,
         Lazy,
         Reified,
+        Locked,
     };
     enum class SetHasModifiedLengthOrName : uint8_t { Yes, No };
     template <SetHasModifiedLengthOrName set = SetHasModifiedLengthOrName::Yes>

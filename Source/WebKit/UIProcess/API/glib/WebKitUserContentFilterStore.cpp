@@ -503,7 +503,7 @@ void webkit_user_content_filter_store_fetch_identifiers(WebKitUserContentFilterS
 
     GRefPtr<GTask> task = adoptGRef(g_task_new(store, cancellable, callback, userData));
 #if ENABLE(CONTENT_EXTENSIONS)
-    store->priv->store->getAvailableContentRuleListIdentifiers([task = WTF::move(task)](WTF::Vector<WTF::String> identifiers) {
+    store->priv->store->getAvailableContentRuleListIdentifiers([task = WTF::move(task)](const WTF::Vector<WTF::String>& identifiers) {
         if (g_task_return_error_if_cancelled(task.get()))
             return;
 
@@ -516,7 +516,7 @@ void webkit_user_content_filter_store_fetch_identifiers(WebKitUserContentFilterS
 
         auto result = GMallocSpan<gchar*>::malloc(bytesToAllocate);
         for (size_t i = 0; i < identifiers.size(); ++i) {
-            const auto identifier = identifiers[i].utf8();
+            const auto identifier = makeUTF8CString(identifiers[i]);
             result[i] = gStrdup(identifier);
         }
         result[identifiers.size()] = nullptr;

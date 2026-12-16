@@ -37,13 +37,13 @@ class CSSPositionTryDescriptors;
 
 class StyleRulePositionTry final : public StyleRuleBase {
 public:
-    static Ref<StyleRulePositionTry> LEGACY_NODELETE create(AtomString&& name, Ref<StyleProperties>&&);
+    NODELETE static Ref<StyleRulePositionTry> create(AtomString&& name, Ref<StyleProperties>&&);
 
     Ref<StyleRulePositionTry> copy() const { return adoptRef(*new StyleRulePositionTry(*this)); }
 
     AtomString name() const { return m_name; }
 
-    StyleProperties& properties() const { return m_properties; }
+    StyleProperties& properties() const LIFETIME_BOUND { return m_properties; }
     MutableStyleProperties& mutableProperties();
 
 private:
@@ -56,7 +56,7 @@ private:
 
 class CSSPositionTryRule final : public CSSRule {
 public:
-    static Ref<CSSPositionTryRule> LEGACY_NODELETE create(StyleRulePositionTry&, CSSStyleSheet*);
+    NODELETE static Ref<CSSPositionTryRule> create(StyleRulePositionTry&, CSSStyleSheet*);
     virtual ~CSSPositionTryRule();
 
     StyleRuleType styleRuleType() const { return StyleRuleType::PositionTry; }
@@ -64,7 +64,7 @@ public:
     String cssText() const;
     void reattach(StyleRuleBase&);
 
-    StyleRulePositionTry& positionTryRule() const { return m_positionTryRule; }
+    StyleRulePositionTry& positionTryRule() const LIFETIME_BOUND { return m_positionTryRule; }
 
     WEBCORE_EXPORT String name() const;
     WEBCORE_EXPORT CSSPositionTryDescriptors& style();

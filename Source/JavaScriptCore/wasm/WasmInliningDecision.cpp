@@ -116,11 +116,13 @@ InliningNode* InliningNode::callTarget(FunctionSpaceIndex functionIndexSpace, un
 void InliningNode::inlineNode(InliningDecision& decision)
 {
     m_isInlined = true;
+    decision.m_usesSIMD |= decision.m_module.moduleInformation().usesSIMD(m_callee.functionIndex());
     SUPPRESS_UNCOUNTED_ARG auto* profile = decision.profileForCallee(m_callee);
     if (!profile->merged())
         return;
 
     m_isUnused = false;
+    m_profile = profile;
     m_callSites.grow(profile->size());
 
     for (unsigned index = 0; index < m_callSites.size(); ++index) {
@@ -144,7 +146,16 @@ void InliningNode::inlineNode(InliningDecision& decision)
     }
 }
 
-static double LEGACY_NODELETE budgetScaleFactor(const Module& module)
+// A call that ran at most once while its function was entered many times is typically a one-time
+// initialization behind a flag, so the profile is trusted to keep it off the hot path.
+bool InliningNode::isColdCallSite(unsigned callProfileIndex) const
+{
+    if (!m_profile)
+        return false;
+    return m_profile->totalCount() >= Options::wasmColdCallSiteMinimumEntryCount() && m_profile->callCount(callProfileIndex) <= Options::wasmColdCallSiteMaximumCallCount();
+}
+
+NODELETE static double budgetScaleFactor(const Module& module)
 {
     // If there are few small functions, that indicates that the toolchain
     // already performed significant inlining, so we reduce the budget

@@ -53,8 +53,7 @@
             group.access().parentVariable.access().variable = value; \
     } while (0)
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 static_assert(ComputedStyleBase::PublicPseudoIDBits == allPublicPseudoElementTypes.size());
 static_assert(!(static_cast<unsigned>(maxTextTransformValue) >> ComputedStyleBase::TextTransformBits));
@@ -110,9 +109,7 @@ Style::ComputedStyle* ComputedStyleBase::addPseudoElementStyle(std::unique_ptr<S
 
     ASSERT(pseudo->pseudoElementType());
 
-    auto* result = pseudo.get();
-    m_pseudoElementStyles.add(*result->pseudoElementIdentifier(), WTF::move(pseudo));
-    return result;
+    return m_pseudoElementStyles.add(*pseudo->pseudoElementIdentifier(), WTF::move(pseudo)).iterator->value.get();
 }
 
 // MARK: - Custom properties
@@ -131,10 +128,10 @@ void ComputedStyleBase::setCustomPropertyValue(Ref<const CustomProperty>&& value
     auto& name = value->name();
     if (isInherited) {
         if (RefPtr existingValue = m_inheritedRareData->customProperties->get(name); !existingValue || *existingValue != value.get())
-            m_inheritedRareData.access().customProperties.access().set(name, WTF::move(value));
+            protect(m_inheritedRareData.access().customProperties.access())->set(name, WTF::move(value));
     } else {
         if (RefPtr existingValue = m_nonInheritedData->rareData->customProperties->get(name); !existingValue || *existingValue != value.get())
-            m_nonInheritedData.access().rareData.access().customProperties.access().set(name, WTF::move(value));
+            protect(m_nonInheritedData.access().rareData.access().customProperties.access())->set(name, WTF::move(value));
     }
 }
 
@@ -209,8 +206,7 @@ const FontCascadeDescription& ComputedStyleBase::fontDescription() const
 
 FontCascadeDescription& ComputedStyleBase::mutableFontDescriptionWithoutUpdate()
 {
-    auto& cascade = m_inheritedData.access().fontData.access().fontCascade;
-    return cascade.mutableFontDescription();
+    return m_inheritedData.access().fontData.access().fontCascade.mutableFontDescription();
 }
 
 void ComputedStyleBase::setFontDescription(FontCascadeDescription&& description)
@@ -218,7 +214,7 @@ void ComputedStyleBase::setFontDescription(FontCascadeDescription&& description)
     if (fontDescription() == description)
         return;
 
-    auto existingFontCascade = this->fontCascade();
+    auto& existingFontCascade = this->fontCascade();
     RefPtr fontSelector = existingFontCascade.fontSelector();
 
     auto newCascade = FontCascade { WTF::move(description), existingFontCascade };
@@ -232,21 +228,25 @@ bool ComputedStyleBase::setFontDescriptionWithoutUpdate(FontCascadeDescription&&
         return false;
 
     auto& cascade = m_inheritedData.access().fontData.access().fontCascade;
-    cascade = { WTF::move(description), cascade };
+    cascade = FontCascade { WTF::move(description), cascade };
     return true;
 }
 
 const Font& ComputedStyleBase::primaryFont() const
 {
+    if (m_inheritedData->fontData->fontCascade.cachedPrimaryFont()) [[likely]]
+        return *m_inheritedData->fontData->fontCascade.cachedPrimaryFont();
     return m_inheritedData->fontData->fontCascade.primaryFont();
 }
 
 const FontMetrics& ComputedStyleBase::metricsOfPrimaryFont() const
 {
+    if (m_inheritedData->fontData->fontCascade.cachedPrimaryFont()) [[likely]]
+        return m_inheritedData->fontData->fontCascade.cachedPrimaryFont()->fontMetrics();
     return m_inheritedData->fontData->fontCascade.metricsOfPrimaryFont();
 }
 
-std::pair<FontOrientation, NonCJKGlyphOrientation> ComputedStyleBase::fontAndGlyphOrientation()
+std::pair<FontOrientation, NonCJKGlyphOrientation> ComputedStyleBase::fontAndGlyphOrientation() const
 {
     if (!writingMode().isVerticalTypographic())
         return { FontOrientation::Horizontal, NonCJKGlyphOrientation::Mixed };
@@ -283,13 +283,10 @@ void ComputedStyleBase::setLineHeightFromAnimation(LineHeight&& lineHeight)
 {
     bool lineHeightChanged = m_inheritedData->lineHeight != lineHeight;
     bool textAutosizingAdjustedLineHeightChanged = m_inheritedData->textAutosizingAdjustedLineHeight != lineHeight;
-    if (lineHeightChanged || textAutosizingAdjustedLineHeightChanged) {
-        auto& access = m_inheritedData.access();
-        if (lineHeightChanged)
-            access.lineHeight = lineHeight;
-        if (textAutosizingAdjustedLineHeightChanged)
-            access.textAutosizingAdjustedLineHeight = WTF::move(lineHeight);
-    }
+    if (lineHeightChanged)
+        m_inheritedData.access().lineHeight = lineHeight;
+    if (textAutosizingAdjustedLineHeightChanged)
+        m_inheritedData.access().textAutosizingAdjustedLineHeight = WTF::move(lineHeight);
 }
 
 void ComputedStyleBase::setLetterSpacingFromAnimation(LetterSpacing&& value)
@@ -327,13 +324,10 @@ void ComputedStyleBase::setZoomFromAnimation(Zoom value)
 
 void ComputedStyleBase::synchronizeLetterSpacingWithFontCascade()
 {
-    auto& fontCascade = mutableFontCascadeWithoutUpdate();
-    auto fontSize = fontCascade.size();
+    auto newLetterSpacing = evaluate<float>(m_inheritedData->fontData->letterSpacing, fontCascade().size(), usedZoomForLength());
 
-    auto newLetterSpacing = evaluate<float>(m_inheritedData->fontData->letterSpacing, fontSize, usedZoomForLength());
-
-    if (newLetterSpacing != fontCascade.letterSpacing()) {
-        fontCascade.setLetterSpacing(newLetterSpacing);
+    if (newLetterSpacing != fontCascade().letterSpacing()) {
+        mutableFontCascadeWithoutUpdate().setLetterSpacing(newLetterSpacing);
 
         auto oldFontDescription = fontDescription();
 
@@ -351,13 +345,10 @@ void ComputedStyleBase::synchronizeLetterSpacingWithFontCascade()
 
 void ComputedStyleBase::synchronizeLetterSpacingWithFontCascadeWithoutUpdate()
 {
-    auto& fontCascade = mutableFontCascadeWithoutUpdate();
-    auto fontSize = fontCascade.size();
+    auto newLetterSpacing = evaluate<float>(m_inheritedData->fontData->letterSpacing, fontCascade().size(), usedZoomForLength());
 
-    auto newLetterSpacing = evaluate<float>(m_inheritedData->fontData->letterSpacing, fontSize, usedZoomForLength());
-
-    if (newLetterSpacing != fontCascade.letterSpacing()) {
-        fontCascade.setLetterSpacing(newLetterSpacing);
+    if (newLetterSpacing != fontCascade().letterSpacing()) {
+        mutableFontCascadeWithoutUpdate().setLetterSpacing(newLetterSpacing);
 
         auto oldFontDescription = fontDescription();
 
@@ -375,13 +366,10 @@ void ComputedStyleBase::synchronizeLetterSpacingWithFontCascadeWithoutUpdate()
 
 void ComputedStyleBase::synchronizeWordSpacingWithFontCascade()
 {
-    auto& fontCascade = mutableFontCascadeWithoutUpdate();
-    auto fontSize = fontCascade.size();
+    auto newWordSpacing = evaluate<float>(m_inheritedData->fontData->wordSpacing, fontCascade().size(), usedZoomForLength());
 
-    auto newWordSpacing = evaluate<float>(m_inheritedData->fontData->wordSpacing, fontSize, usedZoomForLength());
-
-    if (newWordSpacing != fontCascade.wordSpacing())
-        fontCascade.setWordSpacing(newWordSpacing);
+    if (newWordSpacing != fontCascade().wordSpacing())
+        mutableFontCascadeWithoutUpdate().setWordSpacing(newWordSpacing);
 }
 
 void ComputedStyleBase::synchronizeWordSpacingWithFontCascadeWithoutUpdate()
@@ -485,9 +473,11 @@ void ComputedStyleBase::NonInheritedFlags::dumpDifferences(TextStream& ts, const
     LOG_IF_DIFFERENT_WITH_FROM_RAW(TextDecorationLine, textDecorationLine);
 
     LOG_IF_DIFFERENT(hasExplicitlyInheritedProperties);
+    LOG_IF_DIFFERENT(hasAuthorHighlightColors);
     LOG_IF_DIFFERENT(disallowsFastPathInheritance);
     LOG_IF_DIFFERENT(hasZeroEffectiveBorderWidths);
     LOG_IF_DIFFERENT(hasZeroPadding);
+    LOG_IF_DIFFERENT_WITH_CAST(BorderRadiusPercentageBasis, borderRadiusPercentageBasis);
 
     LOG_IF_DIFFERENT(firstChildState);
     LOG_IF_DIFFERENT(lastChildState);
@@ -539,8 +529,7 @@ void ComputedStyleBase::InheritedFlags::dumpDifferences(TextStream& ts, const In
 }
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 #undef SET_VAR
 #undef SET_NESTED_VAR

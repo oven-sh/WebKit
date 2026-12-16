@@ -52,7 +52,7 @@ public:
     virtual void addModule(const String& moduleURL, WorkletOptions&&, DOMPromiseDeferred<void>&&);
 
     void finishPendingTasks(WorkletPendingTasks&);
-    Document* LEGACY_NODELETE document();
+    NODELETE Document* document();
 
     const Vector<Ref<WorkletGlobalScopeProxy>>& proxies() const LIFETIME_BOUND { return m_proxies; }
     const String& identifier() const LIFETIME_BOUND { return m_identifier; }
@@ -64,6 +64,9 @@ protected:
 
 private:
     virtual Vector<Ref<WorkletGlobalScopeProxy>> createGlobalScopes() = 0;
+
+    // ActiveDOMObject.
+    bool virtualHasPendingActivity() const final;
 
     String m_identifier;
     Vector<Ref<WorkletGlobalScopeProxy>> m_proxies;

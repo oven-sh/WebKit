@@ -34,6 +34,8 @@
 
 namespace WebCore {
 
+class ScrollTimeline;
+
 namespace Style {
 class ComputedStyle;
 }
@@ -48,9 +50,9 @@ public:
     const String& animationName() const LIFETIME_BOUND { return m_animationName.name; }
     const Style::ScopedName& scopedAnimationName() const LIFETIME_BOUND { return m_animationName; }
 
-    void LEGACY_NODELETE effectTimingWasUpdatedUsingBindings(const OptionalEffectTiming&);
-    void LEGACY_NODELETE effectKeyframesWereSetUsingBindings();
-    void LEGACY_NODELETE effectCompositeOperationWasSetUsingBindings();
+    NODELETE void effectTimingWasUpdatedUsingBindings(const OptionalEffectTiming&);
+    NODELETE void effectKeyframesWereSetUsingBindings();
+    NODELETE void effectCompositeOperationWasSetUsingBindings();
     void keyframesRuleDidChange();
     void updateKeyframesIfNeeded(const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle, const Style::ResolutionContext&);
 
@@ -60,6 +62,8 @@ public:
     Style::ZoomFactor backingStyleZoomForLength() const { return m_backingStyleZoomForLength; }
 
     void setBackingStyleAnimation(const Style::Animation&, Style::ZoomFactor);
+
+    void scopedTimelineWasResolved(RefPtr<ScrollTimeline>&&);
 
 private:
     CSSAnimation(const Styleable&, Style::ScopedName&&, Style::Animation&&, Style::ZoomFactor);

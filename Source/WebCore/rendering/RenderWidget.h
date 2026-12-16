@@ -49,16 +49,21 @@ public:
 
 private:
     using WidgetToParentMap = HashMap<Ref<Widget>, SingleThreadWeakPtr<LocalFrameView>>;
-    static WidgetToParentMap& LEGACY_NODELETE widgetNewParentMap();
+    NODELETE static WidgetToParentMap& widgetNewParentMap();
 
     WEBCORE_EXPORT void moveWidgets();
     WEBCORE_EXPORT static unsigned s_widgetHierarchyUpdateSuspendCount;
     WEBCORE_EXPORT static bool s_haveScheduledWidgetToMove;
 };
 
+namespace Paint {
+class ReplacedPainter;
+}
+
 class RenderWidget : public RenderReplaced, private OverlapTestRequestClient, public RefCounted<RenderWidget> {
     WTF_MAKE_TZONE_ALLOCATED(RenderWidget);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderWidget);
+    friend class Paint::ReplacedPainter;
 public:
     virtual ~RenderWidget();
 
@@ -67,7 +72,7 @@ public:
     Widget* widget() const { return m_widget.get(); }
     WEBCORE_EXPORT void setWidget(RefPtr<Widget>&&);
 
-    static RenderWidget* LEGACY_NODELETE find(const Widget&);
+    NODELETE static RenderWidget* find(const Widget&);
 
     enum class ChildWidgetState { Valid, Destroyed };
     [[nodiscard]] ChildWidgetState updateWidgetPosition();
@@ -78,16 +83,14 @@ public:
 
     virtual bool requiresAcceleratedCompositing() const;
 
-    RemoteFrame* LEGACY_NODELETE remoteFrame() const;
+    NODELETE RemoteFrame* remoteFrame() const;
 
 protected:
-    RenderWidget(Type, HTMLFrameOwnerElement&, Style::ComputedStyle&&);
+    RenderWidget(Type, HTMLFrameOwnerElement&, UniqueRef<Style::ComputedStyle>&&);
 
     void willBeDestroyed() override;
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
     void layout() override;
-    void paint(PaintInfo&, const LayoutPoint&) override;
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
     bool requiresLayer() const override;
 
     NaturalDimensions zoomedNaturalDimensions() const override;

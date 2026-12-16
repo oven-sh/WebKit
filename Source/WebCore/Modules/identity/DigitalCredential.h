@@ -49,11 +49,11 @@ using CredentialPromise = DOMPromiseDeferred<IDLNullable<IDLInterface<BasicCrede
 
 class DigitalCredential final : public BasicCredential {
 public:
-    static Ref<DigitalCredential> LEGACY_NODELETE create(JSC::Strong<JSC::JSObject>&&, DigitalCredentialPresentationProtocol);
+    NODELETE static Ref<DigitalCredential> create(JSC::Strong<JSC::JSObject>&&, DigitalCredentialPresentationProtocol);
 
     virtual ~DigitalCredential();
 
-    const JSC::Strong<JSC::JSObject>& data() const
+    const JSC::Strong<JSC::JSObject>& data() const LIFETIME_BOUND
     {
         return m_data;
     };

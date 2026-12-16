@@ -31,7 +31,7 @@
 namespace WTF {
 
 template<class Container>
-class IndexedContainerIterator {
+class WTF_VIEW_TYPE IndexedContainerIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(IndexedContainerIterator);
 public:
     IndexedContainerIterator()
@@ -40,7 +40,7 @@ public:
     {
     }
 
-    IndexedContainerIterator(const Container& container, unsigned index)
+    IndexedContainerIterator(const Container& container LIFETIME_BOUND, unsigned index)
         : m_container(&container)
         , m_index(findNext(index))
     {

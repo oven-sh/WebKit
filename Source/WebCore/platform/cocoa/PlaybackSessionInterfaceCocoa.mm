@@ -93,7 +93,7 @@ PlaybackSessionModel* PlaybackSessionInterfaceCocoa::playbackSessionModel() cons
 
 void PlaybackSessionInterfaceCocoa::modelDestroyed()
 {
-    ASSERT(isUIThread());
+    RELEASE_ASSERT(isUIThread());
     invalidate();
     ASSERT(!m_playbackSessionModel);
 }
@@ -108,7 +108,25 @@ void PlaybackSessionInterfaceCocoa::setPlayerIdentifier(std::optional<MediaPlaye
     m_playerIdentifier = WTF::move(identifier);
 }
 
-void PlaybackSessionInterfaceCocoa::setVideoPresentationInterface(WeakPtr<VideoPresentationInterfaceIOS> videoPresentationInterface)
+bool PlaybackSessionInterfaceCocoa::isInWindowFullscreenActive() const
+{
+    CheckedPtr model = playbackSessionModel();
+    return model && model->isInWindowFullscreenActive();
+}
+
+void PlaybackSessionInterfaceCocoa::enterInWindowFullscreen()
+{
+    if (CheckedPtr model = playbackSessionModel())
+        model->enterInWindowFullscreen();
+}
+
+void PlaybackSessionInterfaceCocoa::exitInWindowFullscreen()
+{
+    if (CheckedPtr model = playbackSessionModel())
+        model->exitInWindowFullscreen();
+}
+
+void PlaybackSessionInterfaceCocoa::setVideoPresentationInterface(WeakPtr<VideoPresentationInterfaceCocoa> videoPresentationInterface)
 {
     m_videoPresentationInterface = WTF::move(videoPresentationInterface);
 }

@@ -97,6 +97,7 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
                     }
                 }
                 record._timestamps.push(item);
+                record._updateTimes();
             }
         }
 
@@ -106,6 +107,7 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
     toJSON()
     {
         let json = {
+            type: this.type,
             eventType: this._eventType,
             domNodeDisplayName: this._domNodeDisplayName,
             domNodeCSSPath: this._domNodeCSSPath,
@@ -119,8 +121,10 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
 
         if (this._timestamps.length) {
             json.timestamps = this._timestamps.map((item) => {
-                if (item.type === MediaTimelineRecord.TimestampType.MediaElementDOMEvent && item.originator instanceof WI.DOMNode)
-                    delete item.originator;
+                if (item.type === MediaTimelineRecord.TimestampType.MediaElementDOMEvent && item.originator instanceof WI.DOMNode) {
+                    let {originator, ...data} = {...item};
+                    return data;
+                }
                 return item;
             });
         }
@@ -159,7 +163,7 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
             return WI.UIString("Media Element");
         }
 
-        console.error("Unknown media record event type: ", this._eventType, this);
+        console.assert(false, this._eventType, this);
         return WI.UIString("Media Event");
     }
 
@@ -260,7 +264,11 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
 
     _updateTimes()
     {
+        if (!this._timestamps.length)
+            return;
+
         let oldStartTime = this.startTime;
+        let oldActiveStartTime = this.activeStartTime;
         let oldEndTime = this.endTime;
 
         let firstItem = this._timestamps[0];
@@ -272,8 +280,14 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
         if (isNaN(this._activeStartTime)) {
             if (this._eventType === MediaTimelineRecord.EventType.MediaElement)
                 this._activeStartTime = firstItem.timestamp;
-            else if (firstItem.type === MediaTimelineRecord.TimestampType.CSSAnimationActive)
-                this._activeStartTime = firstItem.timestamp;
+            else {
+                for (let item of this._timestamps) {
+                    if (item.type === MediaTimelineRecord.TimestampType.CSSAnimationActive) {
+                        this._activeStartTime = item.timestamp;
+                        break;
+                    }
+                }
+            }
         }
 
         switch (lastItem.type) {
@@ -290,7 +304,7 @@ WI.MediaTimelineRecord = class MediaTimelineRecord extends WI.TimelineRecord
             break;
         }
 
-        if (this.startTime !== oldStartTime || this.endTime !== oldEndTime)
+        if (!Object.is(this.startTime, oldStartTime) || !Object.is(this.activeStartTime, oldActiveStartTime) || !Object.is(this.endTime, oldEndTime))
             this.dispatchEventToListeners(WI.TimelineRecord.Event.Updated);
     }
 };

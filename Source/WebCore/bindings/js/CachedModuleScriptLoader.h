@@ -48,7 +48,7 @@ class JSDOMGlobalObject;
 
 class CachedModuleScriptLoader final : public ModuleScriptLoader, private CachedStyleSheetClient {
 public:
-    static Ref<CachedModuleScriptLoader> LEGACY_NODELETE create(ModuleScriptLoaderClient&, DeferredPromise&, CachedScriptFetcher&, RefPtr<JSC::ScriptFetchParameters>&&);
+    NODELETE static Ref<CachedModuleScriptLoader> create(ModuleScriptLoaderClient&, DeferredPromise&, CachedScriptFetcher&, RefPtr<JSC::ScriptFetchParameters>&&);
 
     virtual ~CachedModuleScriptLoader();
 
@@ -58,7 +58,7 @@ public:
 
     bool load(Document&, URL&& sourceURL, std::optional<ServiceWorkersMode>, const URL& referrer);
 
-    CachedResource* cachedResource() { return m_cachedResource.get(); }
+    CachedResource* cachedResource() LIFETIME_BOUND { return m_cachedResource.get(); }
     CachedScriptFetcher& scriptFetcher() { return downcast<CachedScriptFetcher>(ModuleScriptLoader::scriptFetcher()); }
 
 private:

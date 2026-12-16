@@ -5,18 +5,10 @@
 classes = [
     "LSAppLink",
     "NSCalendarDate",
-    "NSURLDownload",
     "_LSOpenConfiguration",
-    "NSURLFileTypeMappings",
 ]
 selectors = [
-    { name = "_CFURLCache", class = "?" },
-    { name = "_downloadWithLoadingConnection:request:response:delegate:proxy:", class = "?" },
-    { name = "_downloadWithRequest:delegate:directory:", class = "?" },
     { name = "_scrollTo:animate:", class = "?" },
-    { name = "_web_hasCaseInsensitivePrefix:", class = "?" },
-    { name = "_web_removeFileOnlyAtPath:", class = "?" },
-    { name = "_web_stringByExpandingTildeInPath", class = "?" },
     { name = "_webthread_webView:didFinishDocumentLoadForFrame:", class = "?" },
     { name = "_webthread_webView:didFinishLoadForFrame:", class = "?" },
     { name = "_webthread_webView:tileDidDraw:", class = "?" },
@@ -36,11 +28,9 @@ selectors = [
     { name = "pluginViewWithArguments:", class = "?" },
     { name = "policyForOrigin:", class = "?" },
     { name = "populateVisitedLinksForWebView:", class = "?" },
-    { name = "rectValue", class = "?" },
     { name = "setCanDrawConcurrently:", class = "?" },
     { name = "setContainingWindow:", class = "?" },
     { name = "showNotification:fromWebView:", class = "?" },
-    { name = "valueWithSize:", class = "?" },
     { name = "viewWillClose", class = "?" },
     { name = "webCryptoMasterKeyForWebView:", class = "?" },
     { name = "webFrame:didFinishLoadWithError:", class = "?" },
@@ -89,13 +79,8 @@ selectors = [
     { name = "webView:updateHistoryTitle:forURL:", class = "?" },
     { name = "webView:updateHistoryTitle:forURL:inFrame:", class = "?" },
     { name = "webViewCanCheckGeolocationAuthorizationStatus:", class = "?" },
-    { name = "sharedMappings", class = "?" },
-    { name = "valueWithRect:", class = "?" },
     ]
 symbols = [
-    "_CFHTTPMessageSetResponseURL",
-    "_CFNetworkIsKnownHSTSHostWithSession",
-    "_CFURLCacheCopyCacheDirectory",
     "_kCFStreamSocketSetNoDelay",
     "kCFStreamPropertyCONNECTAdditionalHeaders",
     "kCFStreamPropertyCONNECTProxy",
@@ -105,27 +90,8 @@ symbols = [
     "kCFStreamPropertySourceApplication",
     "kCFStreamSocketSecurityLevelTLSv1_2",
     "kGSEventHardwareKeyboardAvailabilityChangedNotification",
-    "CFHTTPCookieStorageSetCookieAcceptPolicy",
     "CFStringGetRangeOfCharacterClusterAtIndex",
-    "CFURLCacheSetMemoryCapacity",
     "CGContextGetType",
     "CGContextSetBaseCTM",
     "MGGetBoolAnswer",
-    "_CFURLStorageSessionCopyCookieStorage",
 ]
-
-# The public iOS build uses CGGeometry methods instead of internal only NSGeometry methods.
-# Clean up in rdar://6669434.
-[[legacy]]
-symbols = [
-    "NSEqualPoints",
-    "NSEqualSizes",
-    "NSInsetRect",
-    "NSIntersectionRect",
-    "NSIsEmptyRect",
-    "NSPointInRect",
-    "NSZeroPoint",
-    "NSZeroRect",
-    "NSZeroSize",
-]
-requires = ["USE_APPLE_INTERNAL_SDK"]

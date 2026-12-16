@@ -93,6 +93,8 @@ static RefPtr<JSON::Value> jsToInspectorValue(JSC::JSGlobalObject* globalObject,
         for (auto& name : propertyNames) {
             auto propertyValue = object.get(globalObject, name);
             RETURN_IF_EXCEPTION(scope, nullptr);
+            if (propertyValue.isUndefined())
+                continue;
             auto inspectorValue = jsToInspectorValue(globalObject, propertyValue, maxDepth);
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!inspectorValue)

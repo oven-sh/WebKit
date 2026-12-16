@@ -34,8 +34,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Probe {
+namespace JSC::Probe {
 
 struct CPUState {
     using RegisterID = MacroAssembler::RegisterID;
@@ -263,13 +262,12 @@ private:
     State* m_state;
     Stack m_stack;
 
-    friend JS_EXPORT_PRIVATE void* LEGACY_NODELETE probeStateForContext(Context&); // Not for general use. This should only be for writing tests.
+    friend JS_EXPORT_PRIVATE void* probeStateForContext(Context&); // Not for general use. This should only be for writing tests.
 };
 
 extern "C" void SYSV_ABI executeJSCJITProbe(State*) REFERENCED_FROM_ASM WTF_INTERNAL;
 
-} // namespace Probe
-} // namespace JSC
+} // namespace JSC::Probe
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -4,6 +4,7 @@
 <link rel="help" href="https://github.com/WICG/html-in-canvas">
 <link rel="author" href="mailto:schenney@chromium.org">
 <link rel="match" href="broken-image-ref.html">
+<meta name=fuzzy content="0-114;0-1076">
 <script src="/common/reftest-wait.js"></script>
 <script src="/html/canvas/resources/wait-for-canvas-paint.js"></script>
 <style>
@@ -21,7 +22,7 @@ img {
 }
 </style>
 <canvas id=canvas width="200px" height="200px" style="background-color: grey" content=drawable>
-  <div id=child>
+  <div drawable id=child>
      <img id=image src="non-existent-image.gif"/>
   </div>
 </canvas>

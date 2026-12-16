@@ -40,7 +40,7 @@ class CSSTokenizerInputStream {
     WTF_MAKE_NONCOPYABLE(CSSTokenizerInputStream);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(CSSTokenizerInputStream, CSSTokenizerInputStream);
 public:
-    explicit CSSTokenizerInputStream(StringView string LIFETIME_BOUND);
+    NODELETE explicit CSSTokenizerInputStream(StringView string LIFETIME_BOUND);
 
     // Gets the char in the stream. Will return (NUL) kEndOfFileMarker when at the
     // end of the stream.
@@ -67,21 +67,24 @@ public:
         ASSERT_UNUSED(cc, nextInputChar() == cc);
     }
 
-    double getDouble(unsigned start, unsigned end) const;
+    bool is8Bit() const { return m_string.is8Bit(); }
 
-    template<bool characterPredicate(char16_t)>
-    unsigned skipWhilePredicate(unsigned offset)
+    // Gets the 8-bit characters from lookaheadOffset to the end of the stream.
+    std::span<const Latin1Character> remainingSpan8(unsigned lookaheadOffset) const
     {
-        if (m_string.is8Bit()) {
-            auto characters8 = m_string.span8();
-            while ((m_offset + offset) < m_stringLength && characterPredicate(characters8[m_offset + offset]))
-                ++offset;
-        } else {
-            auto characters16 = m_string.span16();
-            while ((m_offset + offset) < m_stringLength && characterPredicate(characters16[m_offset + offset]))
-                ++offset;
-        }
-        return offset;
+        ASSERT(is8Bit());
+        if ((m_offset + lookaheadOffset) >= m_stringLength)
+            return { };
+        return m_string.span8().subspan(m_offset + lookaheadOffset);
+    }
+
+    // Gets the 16-bit characters from lookaheadOffset to the end of the stream.
+    std::span<const char16_t> remainingSpan16(unsigned lookaheadOffset) const
+    {
+        ASSERT(!is8Bit());
+        if ((m_offset + lookaheadOffset) >= m_stringLength)
+            return { };
+        return m_string.span16().subspan(m_offset + lookaheadOffset);
     }
 
     void advanceUntilNonWhitespace();

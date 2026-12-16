@@ -27,8 +27,7 @@
 
 #include <wtf/HashMap.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 enum class BranchHint : uint8_t {
     Unlikely,
@@ -53,14 +52,9 @@ public:
         return it->value;
     }
 
-    bool isValidKey(uint32_t branchOffset) const
-    {
-        return m_map.isValidKey(branchOffset);
-    }
-
 private:
 
-    UncheckedKeyHashMap<uint32_t, BranchHint, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_map;
+    HashMap<uint32_t, BranchHint> m_map;
 
 };
 
@@ -76,5 +70,4 @@ inline constexpr bool isValidBranchHint(BranchHint hint)
     return false;
 }
 
-}
 } // namespace JSC::Wasm

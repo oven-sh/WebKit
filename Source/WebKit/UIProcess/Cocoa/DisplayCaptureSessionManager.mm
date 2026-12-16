@@ -31,8 +31,12 @@
 #import "APIPageConfiguration.h"
 #import "Logging.h"
 #import "MediaPermissionUtilities.h"
+#import "TabCapturePicker.h"
+#import "TabCaptureWindow.h"
+#import "UserMediaPermissionRequestManagerProxy.h"
 #import "WKWebViewInternal.h"
 #import "WebPageProxy.h"
+#import "WebPageProxyTesting.h"
 #import "WebProcess.h"
 #import "WebProcessPool.h"
 #import <WebCore/CaptureDeviceManager.h>
@@ -65,31 +69,39 @@ void DisplayCaptureSessionManager::alertForGetDisplayMedia(WebPageProxy& page, c
     if (!visibleOrigin)
         visibleOrigin = applicationVisibleName();
 
-    SUPPRESS_UNRETAINED_ARG RetainPtr alertTitle = adoptNS([[NSString alloc] initWithFormat:WEB_UI_NSSTRING(@"Allow “%@” to observe one of your windows or screens?", "Message for window and screen sharing prompt"), visibleOrigin.get()]);
-    RetainPtr<NSString> allowWindowButtonString = WEB_UI_NSSTRING(@"Allow to Share Window", "Allow window button title in window and screen sharing prompt");
-    RetainPtr<NSString> allowScreenButtonString = WEB_UI_NSSTRING(@"Allow to Share Screen", "Allow screen button title in window and screen sharing prompt");
+    bool canShareTab = protect(page.preferences())->screenCaptureForTabEnabled();
+
+    SUPPRESS_UNRETAINED_ARG RetainPtr alertTitle = canShareTab
+        ? adoptNS([[NSString alloc] initWithFormat:WEB_UI_NSSTRING(@"Allow “%@” to observe a window, screen, or tab?", "Message for window, screen and tab sharing prompt"), visibleOrigin.get()])
+        : adoptNS([[NSString alloc] initWithFormat:WEB_UI_NSSTRING(@"Allow “%@” to observe one of your windows or screens?", "Message for window and screen sharing prompt"), visibleOrigin.get()]);
+    RetainPtr<NSString> firstButtonString = canShareTab
+        ? WEB_UI_NSSTRING(@"Allow to Share Window or Screen", "Allow window or screen button title in window, screen and tab sharing prompt")
+        : WEB_UI_NSSTRING(@"Allow to Share Window", "Allow window button title in window and screen sharing prompt");
+    RetainPtr<NSString> secondButtonString = canShareTab
+        ? WEB_UI_NSSTRING(@"Allow to Share Tab", "Allow tab button title in window, screen and tab sharing prompt")
+        : WEB_UI_NSSTRING(@"Allow to Share Screen", "Allow screen button title in window and screen sharing prompt");
     RetainPtr<NSString> doNotAllowButtonString = WEB_UI_NSSTRING_KEY(@"Don’t Allow", @"Don’t Allow (window and screen sharing)", "Disallow button title in window and screen sharing prompt");
 
     RetainPtr alert = adoptNS([[NSAlert alloc] init]);
     [alert setMessageText:alertTitle.get()];
 
-    RetainPtr button = [alert addButtonWithTitle:allowWindowButtonString.get()];
+    RetainPtr button = [alert addButtonWithTitle:firstButtonString];
     button.get().keyEquivalent = @"";
 
-    button = [alert addButtonWithTitle:allowScreenButtonString.get()];
+    button = [alert addButtonWithTitle:secondButtonString];
     button.get().keyEquivalent = @"";
 
-    button = [alert addButtonWithTitle:doNotAllowButtonString.get()];
+    button = [alert addButtonWithTitle:doNotAllowButtonString];
     button.get().keyEquivalent = @"\E";
 
-    [alert beginSheetModalForWindow:retainPtr([webView window]).get() completionHandler:[completionBlock = makeBlockPtr(WTF::move(completionHandler))](NSModalResponse returnCode) {
+    [alert beginSheetModalForWindow:retainPtr([webView window]) completionHandler:[canShareTab, completionBlock = makeBlockPtr(WTF::move(completionHandler))](NSModalResponse returnCode) {
         DisplayCaptureSessionManager::CaptureSessionType result = DisplayCaptureSessionManager::CaptureSessionType::None;
         switch (returnCode) {
         case NSAlertFirstButtonReturn:
-            result = DisplayCaptureSessionManager::CaptureSessionType::Window;
+            result = canShareTab ? DisplayCaptureSessionManager::CaptureSessionType::WindowOrScreen : DisplayCaptureSessionManager::CaptureSessionType::Window;
             break;
         case NSAlertSecondButtonReturn:
-            result = DisplayCaptureSessionManager::CaptureSessionType::Screen;
+            result = canShareTab ? DisplayCaptureSessionManager::CaptureSessionType::Tab : DisplayCaptureSessionManager::CaptureSessionType::Screen;
             break;
         case NSAlertThirdButtonReturn:
             result = DisplayCaptureSessionManager::CaptureSessionType::None;
@@ -103,6 +115,127 @@ void DisplayCaptureSessionManager::alertForGetDisplayMedia(WebPageProxy& page, c
     UNUSED_PARAM(origin);
     UNUSED_PARAM(completionHandler);
 #endif // HAVE(WINDOW_CAPTURE)
+}
+
+#if HAVE(WINDOW_CAPTURE)
+void DisplayCaptureSessionManager::showTabPicker(WebPageProxy& requestingPage, UserMediaPermissionRequestProxy& request, const WebCore::SecurityOriginData& origin, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+{
+    startTabPicker(requestingPage, origin, [request = Ref { request }, completionHandler = WTF::move(completionHandler)](auto&& pickedPage) mutable {
+        if (!pickedPage) {
+            completionHandler(std::nullopt);
+            return;
+        }
+        DisplayCaptureSessionManager::singleton().startTabCapture(request, *pickedPage, WTF::move(completionHandler));
+    });
+}
+
+Ref<TabCapturePicker> DisplayCaptureSessionManager::startTabPicker(WebPageProxy& requestingPage, const WebCore::SecurityOriginData& origin, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler)
+{
+    if (RefPtr previousPicker = m_tabCapturePicker)
+        previousPicker->cancel();
+    ASSERT(!m_tabCapturePicker);
+
+    Ref picker = TabCapturePicker::create(requestingPage, origin, [completionHandler = WTF::move(completionHandler)](auto&& pickedPage) mutable {
+        DisplayCaptureSessionManager::singleton().m_tabCapturePicker = nullptr;
+        completionHandler(WTF::move(pickedPage));
+    });
+    m_tabCapturePicker = picker.copyRef();
+    picker->start();
+    return picker;
+}
+
+Ref<TabCapturePicker> DisplayCaptureSessionManager::showTabPickerForTesting(WebPageProxy& requestingPage, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& callback)
+{
+    return startTabPicker(requestingPage, WebCore::SecurityOriginData::fromURL(URL { requestingPage.currentURL() }), WTF::move(callback));
+}
+
+void DisplayCaptureSessionManager::startTabCapture(UserMediaPermissionRequestProxy& request, WebPageProxy& capturedPage, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+{
+    RefPtr requestingPage = request.page();
+    if (!requestingPage || !protect(requestingPage->preferences())->useGPUProcessForDisplayCapture()) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    RefPtr window = capturedPage.tabCaptureWindow();
+    if (!window) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    auto windowID = window->windowID();
+    auto tabCaptureWindowIdentifier = window->identifier();
+    Ref readyPromise = window->readyPromise();
+    WeakPtr weakWindow = *window;
+    auto pendingCaptureToken = window->pendingCaptureToken();
+    request.setTabCaptureWindow(window.releaseNonNull());
+
+    readyPromise->whenSettled(RunLoop::mainSingleton(), [request = Ref { request }, windowID, tabCaptureWindowIdentifier, weakWindow = WTF::move(weakWindow), pendingCaptureToken = WTF::move(pendingCaptureToken), completionHandler = WTF::move(completionHandler)](auto&& result) mutable {
+        if (!result) {
+            RELEASE_LOG_ERROR(WebRTC, "DisplayCaptureSessionManager::startTabCapture - the tab capture window has no content; aborting.");
+            completionHandler(std::nullopt);
+            return;
+        }
+
+        RefPtr requestingPage = request->page();
+        if (!requestingPage) {
+            completionHandler(std::nullopt);
+            return;
+        }
+
+        Ref gpuProcess = protect(requestingPage->configuration().processPool())->ensureGPUProcess();
+        gpuProcess->updateSandboxAccess(CaptureSandboxAccess::Display);
+        auto consumerIdentifier = TabCaptureWindowConsumerIdentifier::generate();
+        gpuProcess->selectWindowForCapture(windowID, tabCaptureWindowIdentifier, consumerIdentifier, [completionHandler = WTF::move(completionHandler), weakWindow = WTF::move(weakWindow), pendingCaptureToken = WTF::move(pendingCaptureToken), consumerIdentifier](auto&& device) mutable {
+            if (RefPtr window = weakWindow.get(); window && device)
+                window->addConsumer(consumerIdentifier);
+            pendingCaptureToken = nullptr;
+            completionHandler(WTF::move(device));
+        });
+    });
+}
+#endif // HAVE(WINDOW_CAPTURE)
+
+void DisplayCaptureSessionManager::showWindowOrScreenPicker(WebPageProxy& requestingPage, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+{
+    if (!WebCore::ScreenCaptureKitSharingSessionManager::isAvailable()) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    if (!protect(requestingPage.preferences())->useGPUProcessForDisplayCapture()) {
+        WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(WebCore::DisplayCapturePromptType::UserChoose, WTF::move(completionHandler));
+        return;
+    }
+
+    Ref gpuProcess = protect(requestingPage.configuration().processPool())->ensureGPUProcess();
+    gpuProcess->updateSandboxAccess(CaptureSandboxAccess::Display);
+    gpuProcess->promptForGetDisplayMedia(WebCore::DisplayCapturePromptType::UserChoose, WTF::move(completionHandler));
+}
+
+#endif // HAVE(SCREEN_CAPTURE_KIT)
+
+#if HAVE(WINDOW_CAPTURE)
+void DisplayCaptureSessionManager::tabCaptureMutedStateDidChange(TabCaptureWindowIdentifier identifier, TabCaptureWindowConsumerIdentifier consumerIdentifier, bool isMuted)
+{
+    if (RefPtr window = TabCaptureWindow::fromIdentifier(identifier))
+        window->setConsumerMuted(consumerIdentifier, isMuted);
+}
+
+void DisplayCaptureSessionManager::tabCaptureDidEnd(TabCaptureWindowIdentifier identifier, TabCaptureWindowConsumerIdentifier consumerIdentifier)
+{
+    // FIXME: We should end all tab captures of a GPU process in case it crashes.
+    RefPtr window = TabCaptureWindow::fromIdentifier(identifier);
+    if (!window)
+        return;
+
+    window->removeConsumer(consumerIdentifier);
+    if (window->hasConsumers())
+        return;
+
+    UserMediaPermissionRequestManagerProxy::forEach([identifier](auto& manager) {
+        manager.removeTabCaptureWindow(identifier);
+    });
 }
 #endif
 
@@ -180,7 +313,7 @@ bool DisplayCaptureSessionManager::canRequestDisplayCapturePermission()
 }
 
 #if HAVE(SCREEN_CAPTURE_KIT)
-static WebCore::DisplayCapturePromptType LEGACY_NODELETE toScreenCaptureKitPromptType(UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType promptType)
+NODELETE static WebCore::DisplayCapturePromptType toScreenCaptureKitPromptType(UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType promptType)
 {
     if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Screen)
         return WebCore::DisplayCapturePromptType::Screen;
@@ -194,9 +327,17 @@ static WebCore::DisplayCapturePromptType LEGACY_NODELETE toScreenCaptureKitPromp
 }
 #endif
 
-void DisplayCaptureSessionManager::promptForGetDisplayMedia(UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType promptType, WebPageProxy& page, const WebCore::SecurityOriginData& origin, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+void DisplayCaptureSessionManager::promptForGetDisplayMedia(UserMediaPermissionRequestProxy& request, UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType promptType, WebPageProxy& page, const WebCore::SecurityOriginData& origin, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
 {
     if (useMockCaptureDevices()) {
+#if HAVE(WINDOW_CAPTURE)
+        RefPtr pageForTesting = page.pageForTesting();
+        if (RefPtr capturedPage = pageForTesting ? pageForTesting->tabPickedForGetDisplayMediaForTesting() : nullptr) {
+            startTabCapture(request, *capturedPage, WTF::move(completionHandler));
+            return;
+        }
+#endif
+
         if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Window)
             showWindowPicker(origin, WTF::move(completionHandler));
         else
@@ -212,14 +353,16 @@ void DisplayCaptureSessionManager::promptForGetDisplayMedia(UserMediaPermissionR
         return;
     }
 
-    if (WebCore::ScreenCaptureKitSharingSessionManager::isAvailable()) {
+    // With tab capture, UserChoose requests show WebKit's prompt, which offers to share a tab.
+    bool showsPromptForUserChoose = protect(page.preferences())->screenCaptureForTabEnabled() && promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::UserChoose;
+    if (WebCore::ScreenCaptureKitSharingSessionManager::isAvailable() && !showsPromptForUserChoose) {
         if (!protect(page.preferences())->useGPUProcessForDisplayCapture()) {
             WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(toScreenCaptureKitPromptType(promptType), WTF::move(completionHandler));
             return;
         }
 
         Ref gpuProcess = protect(page.configuration().processPool())->ensureGPUProcess();
-        gpuProcess->updateSandboxAccess(false, false, true);
+        gpuProcess->updateSandboxAccess(CaptureSandboxAccess::Display);
         gpuProcess->promptForGetDisplayMedia(toScreenCaptureKitPromptType(promptType), WTF::move(completionHandler));
         return;
     }
@@ -235,28 +378,51 @@ void DisplayCaptureSessionManager::promptForGetDisplayMedia(UserMediaPermissionR
     }
 
 #if HAVE(WINDOW_CAPTURE)
-    alertForGetDisplayMedia(page, origin, [this, origin, completionHandler = WTF::move(completionHandler)] (DisplayCaptureSessionManager::CaptureSessionType sessionType) mutable {
-        if (sessionType == CaptureSessionType::None) {
+    alertForGetDisplayMedia(page, origin, [this, weakPage = WeakPtr { page }, request = Ref { request }, origin, completionHandler = WTF::move(completionHandler)](auto sessionType) mutable {
+        RefPtr protectedPage = weakPage;
+        if (!protectedPage) {
             completionHandler(std::nullopt);
             return;
         }
 
-        if (sessionType == CaptureSessionType::Screen)
+        switch (sessionType) {
+        case CaptureSessionType::None:
+            completionHandler(std::nullopt);
+            return;
+        case CaptureSessionType::Screen:
             showScreenPicker(origin, WTF::move(completionHandler));
-        else
+            return;
+        case CaptureSessionType::Window:
             showWindowPicker(origin, WTF::move(completionHandler));
+            return;
+        case CaptureSessionType::WindowOrScreen:
+            showWindowOrScreenPicker(*protectedPage, WTF::move(completionHandler));
+            return;
+        case CaptureSessionType::Tab:
+            showTabPicker(*protectedPage, request, origin, WTF::move(completionHandler));
+            return;
+        }
+        ASSERT_NOT_REACHED();
     });
 #else
+    UNUSED_PARAM(request);
     completionHandler(std::nullopt);
 #endif // HAVE(WINDOW_CAPTURE)
-
 #endif // HAVE(SCREEN_CAPTURE_KIT)
 }
 
 void DisplayCaptureSessionManager::cancelGetDisplayMediaPrompt(WebPageProxy& page)
 {
+    // FIXME: Dismiss the alert shown by alertForGetDisplayMedia if running.
 #if HAVE(SCREEN_CAPTURE_KIT)
     ASSERT(isAvailable());
+
+#if HAVE(WINDOW_CAPTURE)
+    if (RefPtr picker = m_tabCapturePicker; picker && picker->hasRequestingPage(page)) {
+        picker->cancel();
+        return;
+    }
+#endif
 
     if (!isAvailable() || !WebCore::ScreenCaptureKitSharingSessionManager::isAvailable())
         return;
@@ -271,6 +437,22 @@ void DisplayCaptureSessionManager::cancelGetDisplayMediaPrompt(WebPageProxy& pag
         return;
 
     gpuProcess->cancelGetDisplayMediaPrompt();
+#endif
+}
+
+void DisplayCaptureSessionManager::pageVisibilityDidChange()
+{
+#if HAVE(WINDOW_CAPTURE)
+    if (RefPtr picker = m_tabCapturePicker)
+        picker->scheduleOverlaysUpdate();
+#endif
+}
+
+void DisplayCaptureSessionManager::pageObscuredContentRectDidChange()
+{
+#if HAVE(WINDOW_CAPTURE)
+    if (RefPtr picker = m_tabCapturePicker)
+        picker->scheduleOverlaysUpdate();
 #endif
 }
 

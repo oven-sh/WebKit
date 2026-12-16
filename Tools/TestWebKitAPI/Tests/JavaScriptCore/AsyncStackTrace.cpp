@@ -108,6 +108,9 @@ TEST(JavaScriptCore_AsyncStackTrace, SuspendedFrameUsesResumeInstruction)
     auto relativeOffset = codeBlock->unlinkedSwitchJumpTable(0).offsetForValue(generator->state());
     ASSERT_GT(relativeOffset, 0);
     unsigned resumeOffset = switchOffset + static_cast<unsigned>(relativeOffset);
+    auto resumeInstruction = codeBlock->instructions().at(resumeOffset);
+    if (resumeInstruction->is<JSC::OpRestoreGeneratorLocals>())
+        resumeOffset = resumeInstruction.next().offset();
     bool isResumeInstruction = false;
     for (const auto& instruction : codeBlock->instructions()) {
         if (instruction.offset() == resumeOffset) {
@@ -118,7 +121,8 @@ TEST(JavaScriptCore_AsyncStackTrace, SuspendedFrameUsesResumeInstruction)
     ASSERT_TRUE(isResumeInstruction);
 
     EXPECT_EQ(frame.bytecodeIndex().offset(), resumeOffset)
-        << "switch offset: " << switchOffset << ", relative target: " << relativeOffset;
+        << "switch offset: " << switchOffset << ", relative target: " << relativeOffset
+        << ", restore adjustment: " << resumeOffset - switchOffset - static_cast<unsigned>(relativeOffset);
 }
 
 } // namespace TestWebKitAPI

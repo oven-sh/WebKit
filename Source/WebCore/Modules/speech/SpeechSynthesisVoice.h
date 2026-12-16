@@ -36,7 +36,7 @@ namespace WebCore {
 class SpeechSynthesisVoice : public RefCounted<SpeechSynthesisVoice> {
 public:
     virtual ~SpeechSynthesisVoice() = default;
-    static Ref<SpeechSynthesisVoice> LEGACY_NODELETE create(PlatformSpeechSynthesisVoice&);
+    NODELETE static Ref<SpeechSynthesisVoice> create(PlatformSpeechSynthesisVoice&);
 
     const String& voiceURI() const LIFETIME_BOUND { return m_platformVoice->voiceURI(); }
     const String& name() const LIFETIME_BOUND { return m_platformVoice->name(); }
@@ -44,7 +44,7 @@ public:
     bool localService() const { return m_platformVoice->localService(); }
     bool isDefault() const { return m_platformVoice->isDefault(); }
 
-    PlatformSpeechSynthesisVoice& platformVoice() { return m_platformVoice; }
+    PlatformSpeechSynthesisVoice& platformVoice() LIFETIME_BOUND { return m_platformVoice; }
 
 private:
     explicit SpeechSynthesisVoice(PlatformSpeechSynthesisVoice&);

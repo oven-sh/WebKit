@@ -126,14 +126,15 @@ NSString *createTemporaryFileForQuickLook(NSString *fileName)
 
     NSFileManager *fileManager = [NSFileManager defaultManager];
 
-    NSError *error;
+    // NSError out-parameters are autoreleased and can't be a RetainPtr.
+    SUPPRESS_UNRETAINED_LOCAL NSError *error { nil };
     if (![fileManager setAttributes:temporaryDirectoryAttributesSingleton() ofItemAtPath:downloadDirectory error:&error]) {
         LOG_ERROR("Failed to set attribute NSFileProtectionCompleteUnlessOpen on directory %@ with error: %@.", downloadDirectory.get(), error.localizedDescription);
         return nil;
     }
 
     NSString *contentPath = [downloadDirectory stringByAppendingPathComponent:fileName.lastPathComponent];
-    if (![fileManager _web_createFileAtPath:contentPath contents:nil attributes:temporaryFileAttributesSingleton()]) {
+    if (![fileManager createFileAtPath:contentPath contents:nil attributes:temporaryFileAttributesSingleton()]) {
         LOG_ERROR("Failed to create QuickLook temporary file at path %@.", contentPath);
         return nil;
     }

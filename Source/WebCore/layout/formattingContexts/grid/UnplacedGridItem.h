@@ -34,6 +34,20 @@ namespace Layout {
 class ElementBox;
 class GridLayout;
 
+// Grid item placement is written in terms of grid-auto-flow instead of columns and rows. From
+// https://drafts.csswg.org/css-grid-1/#grid-auto-flow-property:
+// "row: The auto-placement algorithm places items by filling each row in turn, adding new rows as necessary."
+// The auto-flow tracks are the tracks that grid-auto-flow names (rows for row, columns for column): the implicit
+// grid grows by adding them. The non-auto-flow tracks are the others.
+//
+// A grid area in the flow-relative terms: the lines of the non-auto-flow tracks and of the auto-flow tracks it spans.
+struct GridAutoFlowRelativeAreaLines {
+    size_t nonAutoFlowStartLine { 0 };
+    size_t nonAutoFlowEndLine { 0 };
+    size_t autoFlowStartLine { 0 };
+    size_t autoFlowEndLine { 0 };
+};
+
 class UnplacedGridItem {
 private:
     // https://drafts.csswg.org/css-grid-1/#placement
@@ -60,12 +74,12 @@ private:
         // lines against the end of the explicit grid. The leading implicit track count then shifts
         // negative resolved lines forward so the range maps to non-negative matrix indices. See
         // UnplacedGridItem::resolveDefinitePosition().
-        static GridPosition LEGACY_NODELETE create(const Style::GridPosition& start, const Style::GridPosition& end, size_t explicitTrackCount, size_t leadingImplicitTracksCount);
+        NODELETE static GridPosition create(const Style::GridPosition& start, const Style::GridPosition& end, size_t explicitTrackCount, size_t leadingImplicitTracksCount);
 
         bool isDefinite() const { return std::holds_alternative<DefinitePosition>(m_position); }
         bool isAuto() const { return std::holds_alternative<AutoPosition>(m_position); }
 
-        const DefinitePosition& definitePosition() const { return std::get<DefinitePosition>(m_position); }
+        const DefinitePosition& definitePosition() const LIFETIME_BOUND { return std::get<DefinitePosition>(m_position); }
 
         size_t span() const;
 
@@ -81,44 +95,40 @@ private:
     };
 
 public:
-    UnplacedGridItem(const ElementBox&, Style::GridPosition columnStart, Style::GridPosition columnEnd, Style::GridPosition rowStart, Style::GridPosition rowEnd, size_t explicitColumnCount, size_t explicitRowCount, size_t leadingImplicitColumnsCount, size_t leadingImplicitRowsCount);
+    UnplacedGridItem(const ElementBox&, Style::GridPosition nonAutoFlowStart, Style::GridPosition nonAutoFlowEnd, Style::GridPosition autoFlowStart, Style::GridPosition autoFlowEnd, size_t explicitNonAutoFlowTracksCount, size_t explicitAutoFlowTracksCount, size_t leadingImplicitNonAutoFlowTracksCount, size_t leadingImplicitAutoFlowTracksCount);
 
-    bool LEGACY_NODELETE hasDefiniteRowPosition() const;
-    bool LEGACY_NODELETE hasDefiniteColumnPosition() const;
-    bool LEGACY_NODELETE hasAutoColumnPosition() const;
-    bool LEGACY_NODELETE hasAutoRowPosition() const;
-    size_t columnSpanSize() const;
-    size_t rowSpanSize() const;
+    NODELETE bool hasDefiniteAutoFlowPosition() const;
+    NODELETE bool hasDefiniteNonAutoFlowPosition() const;
+    size_t nonAutoFlowSpanSize() const;
+    size_t autoFlowSpanSize() const;
 
-    WTF::Range<size_t> definiteRowRange() const;
-    WTF::Range<size_t> definiteColumnRange() const;
+    WTF::Range<size_t> definiteAutoFlowRange() const;
+    WTF::Range<size_t> definiteNonAutoFlowRange() const;
 
     // Resolves the 0-based explicit line range [start, end) for an axis, or std::nullopt when the
     // axis is auto-positioned. explicitTrackCount is used to resolve negative lines against the end
     // of the explicit grid; the resolved lines may still be negative for negative line placements
     // that count past the start edge, and the leading implicit track count is applied later in
     // GridPosition::create().
-    static std::optional<std::pair<int, int>> LEGACY_NODELETE resolveDefinitePosition(const Style::GridPosition& start, const Style::GridPosition& end, size_t explicitTrackCount);
+    NODELETE static std::optional<std::pair<int, int>> resolveDefinitePosition(const Style::GridPosition& start, const Style::GridPosition& end, size_t explicitTrackCount);
 
 private:
     CheckedRef<const ElementBox> m_layoutBox;
 
     // https://drafts.csswg.org/css-grid-1/#typedef-grid-row-start-grid-line
-    GridPosition m_columnPosition;
-    GridPosition m_rowPosition;
+    GridPosition m_nonAutoFlowPosition;
+    GridPosition m_autoFlowPosition;
 
     friend class GridFormattingContext;
 };
 
 // https://drafts.csswg.org/css-grid-1/#auto-placement-algo
-struct UnplacedGridItems {
-    // 1. Position anything that’s not auto-positioned.
-    Vector<UnplacedGridItem> nonAutoPositionedItems;
-    // 2. Process the items locked to a given row.
-    Vector<UnplacedGridItem> definiteRowPositionedItems;
-    // 4. Position the remaining grid items.
-    Vector<UnplacedGridItem> autoPositionedItems;
-};
+// 1. Position anything that’s not auto-positioned.
+inline bool isNonAutoPositioned(const UnplacedGridItem& item) { return item.hasDefiniteNonAutoFlowPosition() && item.hasDefiniteAutoFlowPosition(); }
+// 2. Process the items locked to a given auto-flow track (a row for grid-auto-flow: row).
+inline bool isDefiniteAutoFlowPositioned(const UnplacedGridItem& item) { return item.hasDefiniteAutoFlowPosition() && !item.hasDefiniteNonAutoFlowPosition(); }
+// 4. Position the remaining grid items.
+inline bool isAutoPositioned(const UnplacedGridItem& item) { return !item.hasDefiniteAutoFlowPosition(); }
 
 }
 }

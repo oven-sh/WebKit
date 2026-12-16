@@ -41,11 +41,12 @@
 #include "ScrollableArea.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
 template <typename UnitType, typename RectType>
-static std::pair<UnitType, UnitType> LEGACY_NODELETE rangeForAxis(RectType rect, ScrollEventAxis axis)
+NODELETE static std::pair<UnitType, UnitType> rangeForAxis(RectType rect, ScrollEventAxis axis)
 {
     return axis == ScrollEventAxis::Horizontal ? std::make_pair(rect.x(), rect.maxX()) : std::make_pair(rect.y(), rect.maxY());
 }
@@ -118,13 +119,13 @@ static PotentialSnapPointSearchResult<UnitType> searchForPotentialSnapPoints(con
 }
 
 template <typename UnitType, typename PointType>
-static UnitType LEGACY_NODELETE componentForAxis(PointType point, ScrollEventAxis axis)
+NODELETE static UnitType componentForAxis(PointType point, ScrollEventAxis axis)
 {
     return axis == ScrollEventAxis::Horizontal ? point.x() : point.y();
 }
 
 template <typename InfoType, typename UnitType, typename SizeType>
-static bool LEGACY_NODELETE offsetHasVisibleSnapArea(const InfoType& info, const SnapOffset<UnitType>& snapOffset, const SnapOffset<UnitType>& snapOffsetOther, ScrollEventAxis axis, const SizeType& viewportSize)
+NODELETE static bool offsetHasVisibleSnapArea(const InfoType& info, const SnapOffset<UnitType>& snapOffset, const SnapOffset<UnitType>& snapOffsetOther, ScrollEventAxis axis, const SizeType& viewportSize)
 {
     auto otherAxis = axis == ScrollEventAxis::Horizontal ? ScrollEventAxis::Vertical : ScrollEventAxis::Horizontal;
     auto viewportLengthInOtherAxis = axis == ScrollEventAxis::Horizontal ? viewportSize.height() : viewportSize.width();
@@ -146,7 +147,8 @@ static size_t findCompatibleSnapArea(const InfoType& info, const SnapOffset<Unit
     auto viewportLengthInOtherAxis = otherAxis == ScrollEventAxis::Horizontal ? viewportSize.width() : viewportSize.height();
     auto scrollDestinationInOtherAxis = componentForAxis<UnitType, PointType>(destinationOffsetPoint, otherAxis);
     return snapOffset.snapAreaIndices.findIf([&] (auto index) {
-        const auto& snapArea = info.snapAreas[index];
+        Borrow snapAreas = info.snapAreas;
+        const auto& snapArea = snapAreas[index];
         auto [axisMin, axisMax] = rangeForAxis<UnitType>(snapArea, axis);
         auto [otherAxisMin, otherAxisMax] = rangeForAxis<UnitType>(snapArea, otherAxis);
         if (info.offsetsForAxis(otherAxis).isEmpty() && ((scrollDestinationInOtherAxis + viewportLengthInOtherAxis) < otherAxisMin || scrollDestinationInOtherAxis > otherAxisMax))
@@ -162,12 +164,13 @@ static void adjustPreviousAndNextForOnScreenSnapAreas(const InfoType& info, Scro
     // number for snap areas arranged in a grid. Since this might be expensive, this code tries
     // to look at the mostly closest compatible snap areas first.
     const auto& snapOffsets = info.offsetsForAxis(axis);
+    Borrow borrowedSnapOffsets = snapOffsets;
     if (searchResult.previous) {
         unsigned oldIndex = (*searchResult.previous).second;
         searchResult.previous.reset();
         for (unsigned offset = 0; offset <= oldIndex; offset++) {
             unsigned index = oldIndex - offset;
-            const auto& snapOffset = snapOffsets[index];
+            const auto& snapOffset = borrowedSnapOffsets[index];
             if (findCompatibleSnapArea(info, snapOffset, axis, viewportSize, destinationOffsetPoint) != notFound) {
                 searchResult.previous = { snapOffset.offset, index };
                 break;
@@ -179,7 +182,7 @@ static void adjustPreviousAndNextForOnScreenSnapAreas(const InfoType& info, Scro
         unsigned oldIndex = (*searchResult.next).second;
         searchResult.next.reset();
         for (unsigned index = oldIndex; index < snapOffsets.size(); index++) {
-            const auto& snapOffset = snapOffsets[index];
+            const auto& snapOffset = borrowedSnapOffsets[index];
             if (findCompatibleSnapArea(info, snapOffset, axis, viewportSize, destinationOffsetPoint) != notFound) {
                 searchResult.next = { snapOffset.offset, index };
                 break;
@@ -281,11 +284,12 @@ static std::pair<LayoutType, std::optional<unsigned>> closestSnapOffsetWithInfoA
     // scroll (i.e. one at or behind the original offset), so both remaining candidates are valid
     // targets in the scroll direction. Among them, prefer whichever is closest to the scroll
     // destination, so a snap point between the origin and the destination is preferred over one that
-    // overshoots it. Only fall back to the scroll direction to break an exact tie.
+    // overshoots it. Break an exact tie using the scroll direction, preferring the previous offset when
+    // there is none.
     auto distanceToPrevious = scrollDestinationOffset - (*previous).first;
     auto distanceToNext = (*next).first - scrollDestinationOffset;
     if (distanceToPrevious == distanceToNext)
-        return velocity < 0 ? *previous : *next;
+        return velocity <= 0 ? *previous : *next;
     return distanceToPrevious < distanceToNext ? *previous : *next;
 }
 
@@ -296,14 +300,14 @@ static LayoutRect computeScrollSnapPortRect(const Style::ComputedStyle& style, c
     return result;
 }
 
-static LayoutRect LEGACY_NODELETE computeScrollSnapAreaRect(const Style::ComputedStyle& style, const LayoutRect& rect)
+NODELETE static LayoutRect computeScrollSnapAreaRect(const Style::ComputedStyle& style, const LayoutRect& rect)
 {
     auto result = rect;
     result.expand(Style::extentForRect(style.scrollMarginBox(), rect, style.usedZoomForLength()));
     return result;
 }
 
-static LayoutUnit LEGACY_NODELETE computeScrollSnapAlignOffset(LayoutUnit minLocation, LayoutUnit maxLocation, ScrollSnapAxisAlignType alignment, bool axisIsFlipped)
+NODELETE static LayoutUnit computeScrollSnapAlignOffset(LayoutUnit minLocation, LayoutUnit maxLocation, ScrollSnapAxisAlignType alignment, bool axisIsFlipped)
 {
     switch (alignment) {
     case ScrollSnapAxisAlignType::Start:
@@ -361,7 +365,7 @@ bool mayHaveScrollSnappedBoxes(const RenderBox& scrollingElementBox)
         return false;
 
     auto& boxesWithScrollSnapPositions = scrollingElementBox.view().boxesWithScrollSnapPositions();
-    if (boxesWithScrollSnapPositions.isEmptyIgnoringNullReferences())
+    if (boxesWithScrollSnapPositions.computeIsEmpty())
         return false;
 
     return true;
@@ -371,7 +375,7 @@ void updateSnapOffsetsForScrollableArea(ScrollableArea& scrollableArea, const Re
 {
     auto scrollSnapTypeContainer = scrollingElementStyle.scrollSnapType().tryContainer();
     const auto& boxesWithScrollSnapPositions = scrollingElementBox.view().boxesWithScrollSnapPositions();
-    if (!scrollSnapTypeContainer || boxesWithScrollSnapPositions.isEmptyIgnoringNullReferences()) {
+    if (!scrollSnapTypeContainer || boxesWithScrollSnapPositions.computeIsEmpty()) {
         scrollableArea.clearSnapOffsets();
         return;
     }
@@ -388,9 +392,6 @@ void updateSnapOffsetsForScrollableArea(ScrollableArea& scrollableArea, const Re
     // indices already tied at this exact offset (almost always zero or one of them).
     auto addOrUpdateStopForSnapOffset = [](HashMap<LayoutUnit, SnapOffset<LayoutUnit>>& offsets, LayoutUnit newOffset, ScrollSnapStop stop, bool hasSnapAreaLargerThanViewport, bool isFocused, bool isTarget, NodeIdentifier snapTargetID, size_t snapAreaIndex, const Vector<CheckedRef<const RenderBox>>& snapBoxesByAreaIndex)
     {
-        if (!offsets.isValidKey(newOffset))
-            return;
-
         auto& offset = offsets.ensure(newOffset, [&] {
             return SnapOffset<LayoutUnit> { newOffset, stop, hasSnapAreaLargerThanViewport, isFocused, isTarget, snapTargetID, { } };
         }).iterator->value;
@@ -552,7 +553,7 @@ static float convertOffsetUnit(LayoutUnit input, float deviceScaleFactor)
     return roundToDevicePixel(input, deviceScaleFactor, false);
 }
 
-static LayoutUnit LEGACY_NODELETE convertOffsetUnit(float input, float /* scaleFactor */)
+NODELETE static LayoutUnit convertOffsetUnit(float input, float /* scaleFactor */)
 {
     return LayoutUnit(input);
 }
@@ -609,8 +610,8 @@ std::pair<UnitType, std::optional<unsigned>> static ensureVisibleTarget(const In
     
     if (horizontal.second && vertical.second && !offsetHasVisibleSnapArea(info, snapOffsetsHorizontal[*horizontal.second], snapOffsetsVertical[*vertical.second], ScrollEventAxis::Horizontal, viewportSize) && !offsetHasVisibleSnapArea(info, snapOffsetsVertical[*vertical.second], snapOffsetsHorizontal[*horizontal.second], ScrollEventAxis::Vertical, viewportSize)) {
         
-        auto compatibleHorizontalSnapArea = findCompatibleSnapArea(info, snapOffsetsHorizontal[*horizontal.second], ScrollEventAxis::Horizontal, viewportSize, scrollDestinationOffset);
-        auto compatibleVerticalSnapArea = findCompatibleSnapArea(info, snapOffsetsVertical[*vertical.second], ScrollEventAxis::Vertical, viewportSize, scrollDestinationOffset);
+        auto compatibleHorizontalSnapArea = findCompatibleSnapArea(info, borrow(snapOffsetsHorizontal)[*horizontal.second], ScrollEventAxis::Horizontal, viewportSize, scrollDestinationOffset);
+        auto compatibleVerticalSnapArea = findCompatibleSnapArea(info, borrow(snapOffsetsVertical)[*vertical.second], ScrollEventAxis::Vertical, viewportSize, scrollDestinationOffset);
 
         if (compatibleHorizontalSnapArea != notFound && compatibleVerticalSnapArea != notFound) {
             auto horizontalSnapArea = info.snapAreas[snapOffsetsHorizontal[*horizontal.second].snapAreaIndices[compatibleHorizontalSnapArea]];

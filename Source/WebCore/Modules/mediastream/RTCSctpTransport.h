@@ -47,27 +47,27 @@ public:
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(EventTarget);
 
-    RTCDtlsTransport& transport() { return m_transport.get(); }
+    RTCDtlsTransport& transport() LIFETIME_BOUND { return m_transport.get(); }
     RTCSctpTransportState state() const { return m_state; }
     double maxMessageSize() const { return m_maxMessageSize.value_or(std::numeric_limits<double>::infinity()); }
     std::optional<unsigned short>  maxChannels() const { return m_maxChannels; }
 
-    void LEGACY_NODELETE updateMaxMessageSize(std::optional<double>);
+    NODELETE void updateMaxMessageSize(std::optional<double>);
 
-    const RTCSctpTransportBackend& backend() const { return m_backend.get(); }
+    const RTCSctpTransportBackend& backend() const LIFETIME_BOUND { return m_backend.get(); }
 
 private:
     RTCSctpTransport(ScriptExecutionContext&, UniqueRef<RTCSctpTransportBackend>&&, Ref<RTCDtlsTransport>&&);
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::RTCSctpTransport; }
-    ScriptExecutionContext* LEGACY_NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
     void refEventTarget() final { ref(); }
     void derefEventTarget() final { deref(); }
 
     // ActiveDOMObject
-    void LEGACY_NODELETE stop() final;
-    bool LEGACY_NODELETE virtualHasPendingActivity() const final;
+    NODELETE void stop() final;
+    NODELETE bool virtualHasPendingActivity() const final;
 
     // RTCSctpTransport::Client
     void onStateChanged(RTCSctpTransportState, std::optional<double>, std::optional<unsigned short>) final;

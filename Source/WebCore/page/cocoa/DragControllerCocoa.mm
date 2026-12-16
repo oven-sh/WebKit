@@ -50,6 +50,7 @@
 #import "Range.h"
 #import "TextIndicator.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <wtf/Borrow.h>
 
 #if PLATFORM(MAC)
 #import "ColorMac.h"
@@ -58,10 +59,6 @@
 #import <pal/spi/cf/CoreTextSPI.h>
 #import <pal/spi/cocoa/URLFormattingSPI.h>
 #import <wtf/SoftLinking.h>
-
-#if !HAVE(URL_FORMATTING)
-SOFT_LINK_PRIVATE_FRAMEWORK_OPTIONAL(LinkPresentation)
-#endif
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -79,7 +76,7 @@ const int DragController::DragIconBottomInset = 3;
 
 const float DragController::DragImageAlpha = 0.75f;
 
-bool LEGACY_NODELETE DragController::isCopyKeyDown(const DragData& dragData)
+NODELETE bool DragController::isCopyKeyDown(const DragData& dragData)
 {
     return dragData.flags().contains(DragApplicationFlags::IsCopyKeyDown);
 }
@@ -104,7 +101,7 @@ std::optional<DragOperation> DragController::dragOperation(const DragData& dragD
     return std::nullopt;
 }
 
-const IntSize& LEGACY_NODELETE DragController::maxDragImageSize()
+NODELETE const IntSize& DragController::maxDragImageSize()
 {
     static const IntSize maxDragImageSize(400, 400);
 
@@ -152,7 +149,8 @@ void DragController::updateSupportedTypeIdentifiersForDragHandlingMethod(DragHan
             supportedTypes.append(UTTypeContent.identifier);
             supportedTypes.append(UTTypeItem.identifier);
         } else {
-            for (NSString *type in Pasteboard::supportedWebContentPasteboardTypes())
+            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+            for (SUPPRESS_UNRETAINED_LOCAL NSString *type in Pasteboard::supportedWebContentPasteboardTypes())
                 supportedTypes.append(type);
         }
         break;
@@ -160,7 +158,8 @@ void DragController::updateSupportedTypeIdentifiersForDragHandlingMethod(DragHan
         supportedTypes.append(UIColorPboardType);
         break;
     default:
-        for (NSString *type in Pasteboard::supportedFileUploadPasteboardTypes())
+        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+        for (SUPPRESS_UNRETAINED_LOCAL NSString *type in Pasteboard::supportedFileUploadPasteboardTypes())
             supportedTypes.append(type);
         break;
     }
@@ -203,13 +202,7 @@ LinkImageLayout::LinkImageLayout(URL& url, const String& titleString)
     RetainPtr nsURL = url.createNSURL();
     NSString *absoluteURLString = [nsURL absoluteString];
 
-    RetainPtr domain = absoluteURLString;
-#if HAVE(URL_FORMATTING)
-    domain = [nsURL _lp_simplifiedDisplayString];
-#else
-    if (LinkPresentationLibrary())
-        domain = [nsURL _lp_simplifiedDisplayString];
-#endif
+    RetainPtr domain = [nsURL _lp_simplifiedDisplayString];
 
     if ([title isEqualToString:absoluteURLString])
         title = nil;
@@ -258,7 +251,7 @@ LinkImageLayout::LinkImageLayout(URL& url, const String& titleString)
         Vector<CGPoint> origins(lineCount);
         CGRect lineBounds;
         CGFloat height = 0;
-        CTFrameGetLineOrigins(textFrame.get(), CFRangeMake(0, 0), origins.mutableSpan().data());
+        CTFrameGetLineOrigins(textFrame.get(), CFRangeMake(0, 0), borrow(origins)->mutableSpan().data());
         for (CFIndex lineIndex = 0; lineIndex < lineCount; ++lineIndex) {
             RetainPtr line = (CTLineRef)CFArrayGetValueAtIndex(ctLines, lineIndex);
 
@@ -316,7 +309,7 @@ std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndi
     CGContextFillPath(cgContext.get());
     CGContextSetTextMatrix(cgContext.get(), CGAffineTransformIdentity);
 
-    for (const auto& label : layout.labels) {
+    for (const auto& label : borrow(layout.labels)) {
         CGContextSaveGState(cgContext.get());
         CGContextTranslateCTM(cgContext.get(), label.origin.x(), layout.boundingRect.height() - label.origin.y() - linkImagePadding);
         CTFrameDraw(label.frame.get(), cgContext.get());

@@ -86,6 +86,7 @@ class GenMetalTraverser : public TIntermTraverser
                       IdGen &idGen,
                       const PipelineStructs &pipelineStructs,
                       SymbolEnv &symbolEnv,
+                      const ProgramPreludeConfig &ppc,
                       const ShCompileOptions &compileOptions);
 
     void visitSymbol(TIntermSymbol *) override;
@@ -139,6 +140,7 @@ class GenMetalTraverser : public TIntermTraverser
 
     void emitNameOf(const TField &object);
     void emitNameOf(const TSymbol &object);
+    void emitNameOf(const TVariable &object);
     void emitBlockNameOf(const TSymbol &object);
     void emitNameOf(const VarDecl &object);
 
@@ -184,17 +186,13 @@ class GenMetalTraverser : public TIntermTraverser
 
     void emitSingleConstant(const TConstantUnion *const constUnion);
 
-    void emitForwardProgressStore();
-    void emitForwardProgressSignal();
-    bool shouldEnsureForwardProgress() const { return mForwardProgressStoreNestingCount >= 0; }
-
   private:
     Sink &mOut;
     const TCompiler &mCompiler;
     const PipelineStructs &mPipelineStructs;
     SymbolEnv &mSymbolEnv;
     IdGen &mIdGen;
-    int mForwardProgressStoreNestingCount = -1;  // Negative means forward progress is not ensured.
+    const ShCompileOptions &mCompileOptions;
     int mIndentLevel                  = -1;
     int mLastIndentationPos           = -1;
     int mOpenPointerParenCount        = 0;
@@ -209,45 +207,8 @@ class GenMetalTraverser : public TIntermTraverser
     size_t mDriverUniformsBindingIndex     = 0;
     size_t mUBOArgumentBufferBindingIndex  = 0;
     bool mRasterOrderGroupsSupported       = false;
-    friend class ScopedForwardProgressStore;
+    bool mWriteHelperSampleMask            = false;
 };
-
-class ScopedForwardProgressStore
-{
-  public:
-    ScopedForwardProgressStore(GenMetalTraverser &traverser);
-    ~ScopedForwardProgressStore();
-
-  private:
-    GenMetalTraverser &mTraverser;
-};
-
-ScopedForwardProgressStore::ScopedForwardProgressStore(GenMetalTraverser &traverser)
-    : mTraverser(traverser)
-{
-    if (mTraverser.shouldEnsureForwardProgress())
-    {
-        if (mTraverser.mForwardProgressStoreNestingCount == 0)
-        {
-            mTraverser.emitOpenBrace();
-            mTraverser.emitForwardProgressStore();
-        }
-        ++mTraverser.mForwardProgressStoreNestingCount;
-    }
-}
-
-ScopedForwardProgressStore::~ScopedForwardProgressStore()
-{
-    if (mTraverser.shouldEnsureForwardProgress())
-    {
-        --mTraverser.mForwardProgressStoreNestingCount;
-        if (mTraverser.mForwardProgressStoreNestingCount == 0)
-        {
-            mTraverser.emitCloseBrace();
-        }
-    }
-}
-
 }  // anonymous namespace
 
 GenMetalTraverser::~GenMetalTraverser()
@@ -262,6 +223,7 @@ GenMetalTraverser::GenMetalTraverser(const TCompiler &compiler,
                                      IdGen &idGen,
                                      const PipelineStructs &pipelineStructs,
                                      SymbolEnv &symbolEnv,
+                                     const ProgramPreludeConfig &ppc,
                                      const ShCompileOptions &compileOptions)
     : TIntermTraverser(true, false, false),
       mOut(out),
@@ -269,17 +231,14 @@ GenMetalTraverser::GenMetalTraverser(const TCompiler &compiler,
       mPipelineStructs(pipelineStructs),
       mSymbolEnv(symbolEnv),
       mIdGen(idGen),
+      mCompileOptions(compileOptions),
       mMainUniformBufferIndex(compileOptions.metal.defaultUniformsBindingIndex),
       mDriverUniformsBindingIndex(compileOptions.metal.driverUniformsBindingIndex),
       mUBOArgumentBufferBindingIndex(compileOptions.metal.UBOArgumentBufferBindingIndex),
       mRasterOrderGroupsSupported(compileOptions.pls.fragmentSyncType ==
-                                  ShFragmentSynchronizationType::RasterOrderGroups_Metal)
-{
-    if (compileOptions.metal.injectAsmStatementIntoLoopBodies)
-    {
-        mForwardProgressStoreNestingCount = 0;
-    }
-}
+                                  ShFragmentSynchronizationType::RasterOrderGroups_Metal),
+      mWriteHelperSampleMask(ppc.writeHelperSampleMask)
+{}
 
 void GenMetalTraverser::emitIndentation()
 {
@@ -960,17 +919,7 @@ void GenMetalTraverser::emitPostQualifier(const EmitVariableDeclarationConfig &e
 
 void GenMetalTraverser::emitLoopBody(TIntermBlock *bodyNode)
 {
-    const bool emitForwardProgress = shouldEnsureForwardProgress();
-    if (emitForwardProgress)
-    {
-        emitOpenBrace();
-        emitForwardProgressSignal();
-    }
     bodyNode->traverse(this);
-    if (emitForwardProgress)
-    {
-        emitCloseBrace();
-    }
 }
 
 static void EmitName(Sink &out, const Name &name, char userSymbolPrefix)
@@ -990,10 +939,27 @@ void GenMetalTraverser::emitNameOf(const TField &object)
 
 void GenMetalTraverser::emitNameOf(const TSymbol &object)
 {
+    ASSERT(mRenamedSymbols.find(&object) == mRenamedSymbols.end());
+    EmitName(mOut, Name(object), kUserVariableNamePrefix);
+}
+
+void GenMetalTraverser::emitNameOf(const TVariable &object)
+{
     auto it = mRenamedSymbols.find(&object);
     if (it == mRenamedSymbols.end())
     {
-        EmitName(mOut, Name(object), kUserVariableNamePrefix);
+        // If this is a private variable and we're not interested in retaining debug info, use a
+        // temp name.
+        if (!mCompileOptions.outputDebugInfo && object.symbolType() == SymbolType::UserDefined &&
+            IsPrivate(object.getType().getQualifier()))
+        {
+            EmitName(mOut, Name(object.getTempName(), SymbolType::AngleInternal),
+                     kUserVariableNamePrefix);
+        }
+        else
+        {
+            EmitName(mOut, Name(object), kUserVariableNamePrefix);
+        }
     }
     else
     {
@@ -1369,8 +1335,15 @@ void GenMetalTraverser::emitFieldDeclaration(const TField &field,
         case TQualifier::EvqSampleMask:
             if (field.symbolType() == SymbolType::AngleInternal)
             {
-                mOut << " [[sample_mask, function_constant("
-                     << sh::mtl::kSampleMaskWriteEnabledConstName << ")]]";
+                if (mWriteHelperSampleMask)
+                {
+                    mOut << " [[sample_mask]]";
+                }
+                else
+                {
+                    mOut << " [[sample_mask, function_constant("
+                         << sh::mtl::kSampleMaskWriteEnabledConstName << ")]]";
+                }
             }
             break;
 
@@ -2513,26 +2486,6 @@ void GenMetalTraverser::emitCloseBrace()
     mOut << "}";
 }
 
-void GenMetalTraverser::emitForwardProgressStore()
-{
-    // https://eel.is/c++draft/intro.progress
-    // "The implementation may assume that any thread will eventually do one of the following:""
-    //  - ...
-    //  - "perform an access through a volatile glvalue"
-    // Emit a volatile variable which all loops in the stack will access.
-    emitIndentation();
-    mOut << "volatile bool ANGLE_p;\n";
-}
-
-void GenMetalTraverser::emitForwardProgressSignal()
-{
-    // Emit a read though the volatile variable. This marks the loop as making forward progress even
-    // if the compiler can otherwise analyze it to be infinite. This ensures that the loop
-    // has defined behavior.
-    emitIndentation();
-    mOut << "(void) ANGLE_p;\n";
-}
-
 static bool RequiresSemicolonTerminator(TIntermNode &node)
 {
     if (node.getAsBlock())
@@ -2734,8 +2687,6 @@ bool GenMetalTraverser::visitForLoop(TIntermLoop *loopNode)
     TIntermTyped *condNode = loopNode->getCondition();
     TIntermTyped *exprNode = loopNode->getExpression();
 
-    ScopedForwardProgressStore scopedProgress(*this);
-
     mOut << "for (";
 
     if (initNode)
@@ -2778,7 +2729,6 @@ bool GenMetalTraverser::visitWhileLoop(TIntermLoop *loopNode)
     ASSERT(condNode);
     ASSERT(!initNode && !exprNode);
 
-    ScopedForwardProgressStore scopedProgress(*this);
     emitIndentation();
     mOut << "while (";
     condNode->traverse(this);
@@ -2798,7 +2748,6 @@ bool GenMetalTraverser::visitDoWhileLoop(TIntermLoop *loopNode)
     ASSERT(condNode);
     ASSERT(!initNode && !exprNode);
 
-    ScopedForwardProgressStore scopedProgress(*this);
     emitIndentation();
     mOut << "do\n";
     emitLoopBody(loopNode->getBody());
@@ -2943,7 +2892,7 @@ bool sh::EmitMetal(TCompiler &compiler,
 #else
         TInfoSinkBase &outWrapper = out;
 #endif
-        GenMetalTraverser gen(compiler, outWrapper, idGen, pipelineStructs, symbolEnv,
+        GenMetalTraverser gen(compiler, outWrapper, idGen, pipelineStructs, symbolEnv, ppc,
                               compileOptions);
         root.traverse(&gen);
     }

@@ -33,7 +33,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class SwitchValue final : public Value {
 public:
@@ -52,10 +52,10 @@ public:
     CaseCollection cases(const BasicBlock* owner) const { return CaseCollection(this, owner); }
     CaseCollection cases() const { return cases(owner); }
 
-    bool LEGACY_NODELETE hasFallThrough(const BasicBlock*) const;
+    NODELETE bool hasFallThrough(const BasicBlock*) const;
     bool hasFallThrough() const;
 
-    BasicBlock* LEGACY_NODELETE fallThrough(const BasicBlock* owner);
+    NODELETE BasicBlock* fallThrough(const BasicBlock* owner);
 
     // These two functions can be called in any order.
     void setFallThrough(BasicBlock*, const FrequentedBlock&);
@@ -81,7 +81,7 @@ private:
     Vector<int64_t> m_values;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

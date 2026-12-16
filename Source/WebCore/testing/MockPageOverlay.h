@@ -31,11 +31,11 @@ namespace WebCore {
 
 class MockPageOverlay : public RefCounted<MockPageOverlay> {
 public:
-    static Ref<MockPageOverlay> LEGACY_NODELETE create(PageOverlay*);
+    NODELETE static Ref<MockPageOverlay> create(PageOverlay*);
 
     void setFrame(double x, double y, double width, double height);
 
-    PageOverlay* overlay() const { return m_overlay.get(); }
+    PageOverlay* overlay() const LIFETIME_BOUND { return m_overlay.get(); }
 
 private:
     explicit MockPageOverlay(PageOverlay*);

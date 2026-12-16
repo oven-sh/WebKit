@@ -160,8 +160,8 @@ class QuirkBehavior
   def declaration
     prefix = @isExported ? "WEBCORE_EXPORT " : ""
     prefix += "static " if @isStatic
-    nodelete = isNoDelete? ? "LEGACY_NODELETE " : ""
-    "#{prefix}bool #{nodelete}#{@accessor}(#{argument})#{constSuffix};"
+    nodelete = isNoDelete? ? "NODELETE " : ""
+    "#{nodelete}#{prefix}bool #{@accessor}(#{argument})#{constSuffix};"
   end
 
   def definitionSignature
@@ -197,8 +197,8 @@ end
 class QuirkBehaviors
   FIELDS = %w{ available parameters conditions conditionsRequired implementation accessor static export }
   GENERATED_ONLY_FIELDS = %w{ accessor static export }
-  PARAMETERS = %w{ Script UserAgent ChromeCompatibilityVersion CookieNames }
-  CONDITIONS = %w{ ElementSelector SecondaryURL DocumentSelector }
+  PARAMETERS = %w{ Script UserAgent ChromeCompatibilityVersion CookieNames StyleSheet StyleOverride }
+  CONDITIONS = %w{ ElementSelector SecondaryURL DocumentSelector ComputedStyle }
 
   attr_reader :behaviors, :buildConditions
 

@@ -120,6 +120,13 @@
 #endif
 }
 
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+- (BOOL)_wk_isHidingInteractionRegions
+{
+    return self.dragging || self._wk_isScrollAnimating || self.decelerating;
+}
+#endif
+
 - (void)_wk_stopScrollingAndZooming
 {
 #if HAVE(UI_SCROLL_VIEW_APIS_ADDED_IN_RADAR_112474145)
@@ -402,6 +409,16 @@ UIEdgeInsets maxEdgeInsets(const UIEdgeInsets& a, const UIEdgeInsets& b)
     );
 }
 
+UIEdgeInsets addEdgeInsets(const UIEdgeInsets& a, const UIEdgeInsets& b, UIRectEdge edges)
+{
+    return UIEdgeInsetsMake(
+        (edges & UIRectEdgeTop) ? a.top + b.top : a.top,
+        (edges & UIRectEdgeLeft) ? a.left + b.left : a.left,
+        (edges & UIRectEdgeBottom) ? a.bottom + b.bottom : a.bottom,
+        (edges & UIRectEdgeRight) ? a.right + b.right : a.right
+    );
+}
+
 WebCore::FloatBoxExtent floatBoxExtent(const UIEdgeInsets& insets)
 {
     return {
@@ -410,6 +427,11 @@ WebCore::FloatBoxExtent floatBoxExtent(const UIEdgeInsets& insets)
         WebCore::narrowPrecisionToFloatFromCGFloat(insets.bottom),
         WebCore::narrowPrecisionToFloatFromCGFloat(insets.left)
     };
+}
+
+UIEdgeInsets uiEdgeInsets(const WebCore::FloatBoxExtent& extent)
+{
+    return UIEdgeInsetsMake(extent.top(), extent.left(), extent.bottom(), extent.right());
 }
 
 } // namespace WebKit

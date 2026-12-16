@@ -62,8 +62,10 @@ void RenderImageResource::initialize(RenderElement& renderer)
     ASSERT(!m_renderer);
 
     m_renderer = renderer;
-    if (m_styleImage)
-        protect(m_styleImage)->addClient(renderer);
+    if (RefPtr styleImage = m_styleImage) {
+        styleImage->addClient(protect(renderer.styleImageClient()));
+        renderer.didStartShowingImage(*styleImage);
+    }
 }
 
 void RenderImageResource::willBeDestroyed()
@@ -71,8 +73,8 @@ void RenderImageResource::willBeDestroyed()
     RefPtr cachedImage = this->cachedImage();
     RefPtr styleImage = m_styleImage;
     if (styleImage && m_renderer)
-        styleImage->removeClient(*m_renderer);
-    if (styleImage && styleImage->isAnimated() && cachedImage && !cachedImage->hasRendererClients())
+        styleImage->removeClient(protect(protect(m_renderer)->styleImageClient()));
+    if (styleImage && styleImage->isAnimated() && cachedImage && !cachedImage->hasClientShowingImage())
         styleImage->stopAnimation();
 }
 
@@ -82,7 +84,7 @@ void RenderImageResource::clearCachedImage()
         return;
 
     if (m_renderer)
-        protect(m_styleImage)->removeClient(*m_renderer);
+        protect(m_styleImage)->removeClient(protect(protect(m_renderer)->styleImageClient()));
 
     m_styleImage = nullptr;
 }
@@ -95,7 +97,7 @@ void RenderImageResource::setCachedImage(CachedImage* newImage)
 
     if (m_styleImage && m_renderer) {
         RefPtr styleImage = m_styleImage;
-        styleImage->removeClient(*m_renderer);
+        styleImage->removeClient(protect(protect(m_renderer)->styleImageClient()));
     }
 
     if (!m_renderer) {
@@ -113,10 +115,12 @@ void RenderImageResource::setCachedImage(CachedImage* newImage)
         m_styleImage = Style::CachedImage::create(*newImage, WTF::move(authoredURL), { Style::SVGReferencingMode::AnimatedImageDocument });
 
         RefPtr styleImage = m_styleImage;
-        styleImage->addClient(*m_renderer);
+        CheckedPtr renderer = m_renderer;
+        styleImage->addClient(protect(renderer->styleImageClient()));
+        renderer->didStartShowingImage(*styleImage);
 
         if (styleImage->errorOccurred())
-            m_renderer->imageChanged(styleImage->cachedImage());
+            renderer->imageChanged(*styleImage);
     }
 }
 
@@ -128,14 +132,14 @@ void RenderImageResource::resetAnimation()
     protect(m_styleImage)->resetAnimation();
 
     if (m_renderer && !m_renderer->needsLayout())
-        m_renderer->repaint();
+        protect(m_renderer)->repaint();
 }
 
 bool RenderImageResource::currentFrameIsComplete() const
 {
     if (!m_styleImage)
         return false;
-    return protect(m_styleImage)->currentFrameIsComplete(m_renderer.get());
+    return protect(m_styleImage)->currentFrameIsComplete(protect(m_renderer));
 }
 
 bool RenderImageResource::hasDecodedImage() const
@@ -155,7 +159,7 @@ NaturalDimensions RenderImageResource::naturalDimensions() const
 
     if (!m_styleImage)
         return NaturalDimensions::none();
-    return protect(m_styleImage)->naturalDimensions(*m_renderer, ReplacedElementIntrinsicSizing { });
+    return protect(m_styleImage)->naturalDimensions(*protect(m_renderer), ReplacedElementIntrinsicSizing { });
 }
 
 std::optional<FloatSize> RenderImageResource::usedImageSize(FloatSize containerSize) const
@@ -189,7 +193,7 @@ LayoutSize RenderImageResource::intrinsicSize(float multiplier) const
 
     auto size = ReplacedElementIntrinsicSizing { density() }.resolve(naturalDimensions()).size();
     size.scale(multiplier);
-    return LayoutSize(size / protect(m_styleImage)->imageScaleFactor());
+    return LayoutSize(size / narrowPrecisionToFloat(protect(m_styleImage)->imageResolution().value));
 }
 
 } // namespace WebCore

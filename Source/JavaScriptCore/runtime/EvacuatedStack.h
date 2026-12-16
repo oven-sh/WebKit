@@ -53,14 +53,15 @@ class EvacuatedStackSlice final : public TrailingArray<EvacuatedStackSlice, Regi
     friend class LLIntOffsetsExtractor;
 public:
     using Base = TrailingArray<EvacuatedStackSlice, Register>;
+    using FrameOffsets = Vector<unsigned, 0, CrashOnOverflow, 16, StorageMalloc>;
 
-    static std::unique_ptr<EvacuatedStackSlice> create(std::span<Register> stackSpan, Vector<unsigned>&& frameOffsets, const CallFrame* frametoReturnFromForEntry);
+    static std::unique_ptr<EvacuatedStackSlice> create(std::span<Register> stackSpan, FrameOffsets&& frameOffsets, const CallFrame* frametoReturnFromForEntry);
 
     std::span<Register> slots();
 
     // Offsets of frame records in the trailing array data, in units of Register size.
     // Ordered from lowest to highest (shallowest to deepest frames).
-    const Vector<unsigned>& frameOffsets() const LIFETIME_BOUND { return m_frameOffsets; }
+    const FrameOffsets& frameOffsets() const LIFETIME_BOUND { return m_frameOffsets; }
 
     // Copy the stack data captured by this instance to the memory location identified by
     // 'base' and prepare it for execution by relocating all internal pointers. Link the
@@ -78,9 +79,9 @@ public:
 private:
     friend class StackSlicerBase;
 
-    EvacuatedStackSlice(std::span<Register> stackSpan, Vector<unsigned>&& frameOffsets, const CallFrame* frameToReturnFromForEntry);
+    EvacuatedStackSlice(std::span<Register> stackSpan, FrameOffsets&& frameOffsets, const CallFrame* frameToReturnFromForEntry);
 
-    Vector<unsigned> m_frameOffsets;
+    FrameOffsets m_frameOffsets;
     const void* m_entryPC;
 };
 
@@ -101,6 +102,8 @@ ALWAYS_INLINE void* relocateReturnPC(void* returnPC, const void* originalDiscrim
     if (Options::useJITCage() && isJITPC(removeCodePtrTag(returnPC)))
         return relocateJITReturnPC(returnPC, originalDiscriminator, newDiscriminator);
     return ptrauth_auth_and_resign(returnPC, ptrauth_key_asib, originalDiscriminator, ptrauth_key_asib, newDiscriminator);
+#elif ENABLE(RETURN_ADDRESS_SIGNING)
+    return resignReturnAddress(returnPC, originalDiscriminator, newDiscriminator);
 #else
     UNUSED_PARAM(originalDiscriminator);
     UNUSED_PARAM(newDiscriminator);

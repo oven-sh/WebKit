@@ -72,7 +72,7 @@ public:
 
     void clear();
 
-    RenderMarquee* marquee() const { return m_marquee.get(); }
+    RenderMarquee* marquee() const LIFETIME_BOUND { return m_marquee.get(); }
     void updateMarqueePosition();
     void createOrDestroyMarquee();
 
@@ -83,7 +83,7 @@ public:
     void unregisterAsTouchEventListenerForScrolling();
 #endif
 
-    void LEGACY_NODELETE setPostLayoutScrollPosition(std::optional<ScrollPosition>);
+    NODELETE void setPostLayoutScrollPosition(std::optional<ScrollPosition>);
     void applyPostLayoutScrollPositionIfNeeded();
     bool hasPostLayoutScrollPosition() { return !!m_postLayoutScrollPosition; }
 
@@ -107,7 +107,7 @@ public:
     void scrollToXOffset(int x) { scrollToOffset(ScrollOffset(x, scrollOffset().y()), ScrollPositionChangeOptions::createProgrammaticUnclamped()); }
     void scrollToYOffset(int y) { scrollToOffset(ScrollOffset(scrollOffset().x(), y), ScrollPositionChangeOptions::createProgrammaticUnclamped()); }
 
-    bool LEGACY_NODELETE scrollsOverflow() const;
+    NODELETE bool scrollsOverflow() const;
     bool hasScrollableHorizontalOverflow() const;
     bool hasScrollableVerticalOverflow() const;
     bool hasScrollbars() const { return horizontalScrollbar() || verticalScrollbar(); }
@@ -116,27 +116,28 @@ public:
     void setHasHorizontalScrollbar(bool);
     void setHasVerticalScrollbar(bool);
 
-    OverscrollBehavior LEGACY_NODELETE horizontalOverscrollBehavior() const final;
-    OverscrollBehavior LEGACY_NODELETE verticalOverscrollBehavior() const final;
+    NODELETE OverscrollBehavior horizontalOverscrollBehavior() const final;
+    NODELETE OverscrollBehavior verticalOverscrollBehavior() const final;
 
     Color scrollbarThumbColorStyle() const final;
     Color scrollbarTrackColorStyle() const final;
-    Style::ScrollbarGutter LEGACY_NODELETE scrollbarGutterStyle() const final;
-    ScrollbarWidth LEGACY_NODELETE scrollbarWidthStyle() const final;
+    NODELETE Style::ScrollbarGutter scrollbarGutterStyle() const final;
+    NODELETE ScrollbarWidth scrollbarWidthStyle() const final;
     std::optional<ScrollbarColor> scrollbarColorStyle() const final;
+    std::optional<ScrollbarStyle> scrollbarStyleOverride() const final;
 
     bool requiresScrollPositionReconciliation() const { return m_requiresScrollPositionReconciliation; }
     void setRequiresScrollPositionReconciliation(bool requiresReconciliation = true) { m_requiresScrollPositionReconciliation = requiresReconciliation; }
 
     // Returns true when the layer could do touch scrolling, but doesn't look at whether there is actually scrollable overflow.
-    bool LEGACY_NODELETE canUseCompositedScrolling() const;
+    NODELETE bool canUseCompositedScrolling() const;
     // Returns true when there is actually scrollable overflow (requires layout to be up-to-date).
     bool hasCompositedScrollableOverflow() const { return m_hasCompositedScrollableOverflow; }
 
     int verticalScrollbarWidth(OverlayScrollbarSizeRelevancy = OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize, bool isHorizontalWritingMode = true) const;
     int horizontalScrollbarHeight(OverlayScrollbarSizeRelevancy = OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize, bool isHorizontalWritingMode = true) const;
 
-    bool LEGACY_NODELETE hasOverflowControls() const;
+    NODELETE bool hasOverflowControls() const;
     bool hitTestOverflowControls(HitTestResult&, const IntPoint& localPoint);
     bool hitTestResizerInFragments(const LayerFragments&, const HitTestLocation&, LayoutPoint& pointInFragment) const;
 
@@ -153,6 +154,7 @@ public:
 public:
     // All methods in this section override ScrollableaArea methods (final).
     void availableContentSizeChanged(AvailableSizeChangeReason) final;
+    void scrollbarStyleChanged(ScrollbarStyle, bool forceUpdate) final;
 
     NativeScrollbarVisibility horizontalNativeScrollbarVisibility() const final;
     NativeScrollbarVisibility verticalNativeScrollbarVisibility() const final;
@@ -161,8 +163,8 @@ public:
 
     ScrollPosition scrollPosition() const final { return m_scrollPosition; }
 
-    Scrollbar* horizontalScrollbar() const final { return m_hBar.get(); }
-    Scrollbar* verticalScrollbar() const final { return m_vBar.get(); }
+    Scrollbar* horizontalScrollbar() const LIFETIME_BOUND final { return m_hBar.get(); }
+    Scrollbar* verticalScrollbar() const LIFETIME_BOUND final { return m_vBar.get(); }
     ScrollableArea* enclosingScrollableArea() const final;
 
     bool handleWheelEventForScrolling(const PlatformWheelEvent&, std::optional<WheelScrollGestureState>) final;
@@ -181,19 +183,19 @@ public:
     void didUpdateScroll() final;
 #endif
 
-    GraphicsLayer* LEGACY_NODELETE layerForHorizontalScrollbar() const final;
-    GraphicsLayer* LEGACY_NODELETE layerForVerticalScrollbar() const final;
-    GraphicsLayer* LEGACY_NODELETE layerForScrollCorner() const final;
+    NODELETE GraphicsLayer* layerForHorizontalScrollbar() const final;
+    NODELETE GraphicsLayer* layerForVerticalScrollbar() const final;
+    NODELETE GraphicsLayer* layerForScrollCorner() const final;
 
-    bool usesCompositedScrolling() const final;
+    NODELETE bool usesCompositedScrolling() const final;
     bool usesAsyncScrolling() const final;
 
-    bool LEGACY_NODELETE shouldPlaceVerticalScrollbarOnLeft() const final;
+    NODELETE bool shouldPlaceVerticalScrollbarOnLeft() const final;
 
     bool isRenderLayer() const final { return true; }
     void invalidateScrollbarRect(Scrollbar&, const IntRect&) final;
     void invalidateScrollCornerRect(const IntRect&) final;
-    bool LEGACY_NODELETE isActive() const final;
+    NODELETE bool isActive() const final;
     bool isScrollCornerVisible() const final;
     IntRect scrollCornerRect() const final;
     IntRect convertFromScrollbarToContainingView(const Scrollbar&, const IntRect&) const final;
@@ -206,15 +208,16 @@ public:
     IntRect visibleContentRectInternal(VisibleContentRectIncludesScrollbars, VisibleContentRectBehavior) const final;
     IntSize overhangAmount() const final;
     IntPoint lastKnownMousePositionInView() const final;
-    bool LEGACY_NODELETE isHandlingWheelEvent() const final;
+    NODELETE bool isHandlingWheelEvent() const final;
     bool shouldSuspendScrollAnimations() const final;
     IntRect scrollableAreaBoundingBox(bool* isInsideFixed = nullptr) const final;
     bool isUserScrollInProgress() const final;
     bool isRubberBandInProgress() const final;
-    bool LEGACY_NODELETE forceUpdateScrollbarsOnMainThreadForPerformanceTesting() const final;
+    NODELETE bool forceUpdateScrollbarsOnMainThreadForPerformanceTesting() const final;
     bool isScrollSnapInProgress() const final;
-    bool LEGACY_NODELETE scrollAnimatorEnabled() const final;
-    bool LEGACY_NODELETE mockScrollbarsControllerEnabled() const final;
+    bool prefersSmoothScrolling() const final;
+    NODELETE bool scrollAnimatorEnabled() const final;
+    NODELETE bool mockScrollbarsControllerEnabled() const final;
     void logMockScrollbarsControllerMessage(const String&) const final;
 
     String debugDescription() const final;
@@ -259,13 +262,13 @@ public:
     LayoutRect scrollRectToVisible(const LayoutRect& absoluteRect, const ScrollRectToVisibleOptions&);
     std::optional<LayoutRect> updateScrollPositionForScrollIntoView(const ScrollPositionChangeOptions&, const LayoutSize& revealOffset, const LayoutRect& localExposeRect);
 
-    ScrollAnchoringController* scrollAnchoringController() const final { return m_scrollAnchoringController.get(); }
+    ScrollAnchoringController* scrollAnchoringController() const LIFETIME_BOUND final { return m_scrollAnchoringController.get(); }
 
     void updateAnchorPositionedAfterScroll() final;
 
     void createScrollbarsController() final;
 
-    std::optional<FrameIdentifier> LEGACY_NODELETE rootFrameID() const final;
+    NODELETE std::optional<FrameIdentifier> rootFrameID() const final;
 
     void scrollbarWidthChanged(ScrollbarWidth) override;
 
@@ -277,7 +280,7 @@ private:
     bool hasHorizontalOverflow() const;
     bool hasVerticalOverflow() const;
 
-    bool LEGACY_NODELETE showsOverflowControls() const;
+    NODELETE bool showsOverflowControls() const;
 
     ScrollOffset clampScrollOffset(const ScrollOffset&) const;
 
@@ -285,6 +288,7 @@ private:
     void computeScrollOrigin();
 
     void updateScrollableAreaSet(bool hasOverflow);
+    void setNeedsLayoutForScrollbarsChange();
 
     void updateScrollCornerStyle();
     void updateResizerStyle();
@@ -296,7 +300,7 @@ private:
     void clearResizer();
 
     void updateScrollbarPresenceAndState(std::optional<bool> hasHorizontalOverflow = std::nullopt, std::optional<bool> hasVerticalOverflow = std::nullopt);
-    void registerScrollableAreaForAnimatedScroll();
+    void registerScrollableAreaForAnimatedScroll() final;
 
     float deviceScaleFactor() const final;
     void scrollDidEnd() final;

@@ -34,14 +34,14 @@
 
 namespace WebKit {
 
-AssertionCapability::AssertionCapability(String environmentIdentifier, String domain, String name, Function<void()>&& willInvalidateFunction, Function<void()>&& didInvalidateFunction)
+AssertionCapability::AssertionCapability(String&& environmentIdentifier, String&& domain, String&& name, Function<void()>&& willInvalidateFunction, Function<void()>&& didInvalidateFunction)
     : m_environmentIdentifier { WTF::move(environmentIdentifier) }
     , m_domain { WTF::move(domain) }
     , m_name { WTF::move(name) }
     , m_willInvalidateBlock { willInvalidateFunction ? makeBlockPtr(WTF::move(willInvalidateFunction)) : nullptr }
     , m_didInvalidateBlock { didInvalidateFunction ? makeBlockPtr(WTF::move(didInvalidateFunction)) : nullptr }
 {
-    RELEASE_LOG(Process, "AssertionCapability::AssertionCapability: taking assertion %{public}s", m_name.utf8());
+    RELEASE_LOG(Process, "AssertionCapability::AssertionCapability: taking assertion %{public}s", makeUTF8CString(m_name));
     if (m_name == "Suspended"_s)
         setPlatformCapability([BEProcessCapability suspended]);
     else if (m_name == "Background"_s)

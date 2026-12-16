@@ -51,6 +51,7 @@ namespace WebCore {
 class AnimationEffect;
 class AnimationEventBase;
 class AnimationTimeline;
+class AnimationTrigger;
 class Document;
 class KeyframeEffect;
 
@@ -74,7 +75,7 @@ public:
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(EventTarget);
 
-    WEBCORE_EXPORT static HashSet<CheckedRef<WebAnimation>>& LEGACY_NODELETE instances();
+    NODELETE WEBCORE_EXPORT static HashSet<CheckedRef<WebAnimation>>& instances();
 
     virtual bool isStyleOriginatedAnimation() const { return false; }
     virtual bool isCSSAnimation() const { return false; }
@@ -87,13 +88,13 @@ public:
 
     AnimationEffect* bindingsEffect() const { return effect(); }
     virtual void setBindingsEffect(RefPtr<AnimationEffect>&&);
-    AnimationEffect* effect() const { return m_effect.get(); }
+    AnimationEffect* effect() const LIFETIME_BOUND { return m_effect.get(); }
     void setEffect(RefPtr<AnimationEffect>&&);
-    KeyframeEffect* LEGACY_NODELETE keyframeEffect() const;
+    NODELETE KeyframeEffect* keyframeEffect() const;
 
     virtual AnimationTimeline* bindingsTimeline() const;
     virtual void setBindingsTimeline(RefPtr<AnimationTimeline>&&);
-    AnimationTimeline* timeline() const { return m_timeline.get(); }
+    AnimationTimeline* timeline() const LIFETIME_BOUND { return m_timeline.get(); }
     virtual void setTimeline(RefPtr<AnimationTimeline>&&);
 
     std::optional<WebAnimationTime> currentTime(UseCachedCurrentTime = UseCachedCurrentTime::Yes) const;
@@ -158,6 +159,9 @@ public:
     void setRangeEnd(Style::SingleAnimationRangeEnd&&, Style::ZoomFactor);
     const ResolvableTimelineRange& range() LIFETIME_BOUND { return m_timelineRange; }
 
+    AnimationTrigger* trigger() const { return m_trigger.get(); }
+    void setTrigger(RefPtr<AnimationTrigger>&&);
+
     bool needsTick() const;
     enum class ShouldDispatchProgressEvent : bool { No, Yes };
     virtual void tick(ShouldDispatchProgressEvent);
@@ -171,8 +175,8 @@ public:
     bool hasPendingFinishNotification() const { return m_finishNotificationStepsMicrotaskPending; }
     void updateRelevance();
     void effectTimingDidChange();
-    void LEGACY_NODELETE suspendEffectInvalidation();
-    void LEGACY_NODELETE unsuspendEffectInvalidation();
+    NODELETE void suspendEffectInvalidation();
+    NODELETE void unsuspendEffectInvalidation();
     bool isEffectInvalidationSuspended() const { return m_suspendCount; }
     void setSuspended(bool);
     bool isSuspended() const { return m_isSuspended; }
@@ -185,7 +189,7 @@ public:
 
     virtual bool canHaveGlobalPosition() { return true; }
 
-    std::optional<Seconds> LEGACY_NODELETE convertAnimationTimeToTimelineTime(Seconds) const;
+    NODELETE std::optional<Seconds> convertAnimationTimeToTimelineTime(Seconds) const;
 
     void progressBasedTimelineSourceDidChangeMetrics();
 
@@ -198,7 +202,7 @@ protected:
     void initialize();
     void enqueueAnimationEvent(Ref<AnimationEventBase>&&);
     virtual void animationDidFinish();
-    WebAnimationTime LEGACY_NODELETE zeroTime() const;
+    NODELETE WebAnimationTime zeroTime() const;
 
     enum class AutoRewind : bool { No, Yes };
     ExceptionOr<void> play(AutoRewind);
@@ -212,8 +216,8 @@ private:
     void timingDidChange(DidSeek, SynchronouslyNotify, Silently = Silently::No);
     void updateFinishedState(DidSeek, SynchronouslyNotify);
     WebAnimationTime effectEndTime() const;
-    WebAnimation& LEGACY_NODELETE readyPromiseResolve();
-    WebAnimation& LEGACY_NODELETE finishedPromiseResolve();
+    NODELETE WebAnimation& readyPromiseResolve();
+    NODELETE WebAnimation& finishedPromiseResolve();
     std::optional<WebAnimationTime> currentTime(RespectHoldTime, UseCachedCurrentTime = UseCachedCurrentTime::Yes) const;
     ExceptionOr<void> silentlySetCurrentTime(std::optional<WebAnimationTime>);
     void finishNotificationSteps();
@@ -226,12 +230,12 @@ private:
     void setTimelineInternal(RefPtr<AnimationTimeline>&&);
     bool computeRelevance();
     void invalidateEffect();
-    double LEGACY_NODELETE effectivePlaybackRate() const;
+    NODELETE double effectivePlaybackRate() const;
     void applyPendingPlaybackRate();
     void setEffectiveFrameRate(std::optional<FramesPerSecond>);
     void autoAlignStartTime();
     void maybeMarkAsReady();
-    bool LEGACY_NODELETE isTimeValid(const std::optional<WebAnimationTime>&) const;
+    NODELETE bool isTimeValid(const std::optional<WebAnimationTime>&) const;
 
     // ActiveDOMObject.
     void suspend(ReasonForSuspension) final;
@@ -272,6 +276,7 @@ private:
     uint64_t m_globalPosition { 0 };
 
     ResolvableTimelineRange m_timelineRange;
+    RefPtr<AnimationTrigger> m_trigger;
 };
 
 } // namespace WebCore

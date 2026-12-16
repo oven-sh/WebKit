@@ -35,7 +35,7 @@
 #include "DFGNode.h"
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class InPlaceAbstractState {
     WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED(InPlaceAbstractState);
@@ -327,7 +327,7 @@ public:
     
     // Reset the AbstractState. This throws away any results, and at this point
     // you can safely call beginBasicBlock() on any basic block.
-    void LEGACY_NODELETE reset();
+    NODELETE void reset();
     
     AbstractInterpreterClobberState clobberState() const { return m_clobberState; }
     
@@ -348,8 +348,9 @@ public:
     // block's head. Returns true if the second block's state changed. If so,
     // that block must be abstractly interpreted again. This also sets
     // to->cfaShouldRevisit to true, if it returns true, or if to has not been
-    // visited yet.
-    bool merge(BasicBlock* from, BasicBlock* to);
+    // visited yet. In SSA, knownTruthy's value is merged without null and
+    // undefined, so pass it only when it is truthy on every edge into to.
+    bool merge(BasicBlock* from, BasicBlock* to, NodeFlowProjection knownTruthy = { });
     
     // Merge the abstract state stored at the block's tail into all of its
     // successors. Returns true if any of the successors' states changed. Note
@@ -402,6 +403,6 @@ private:
     BranchDirection m_branchDirection; // This is only set for blocks that end in Branch and that execute to completion (i.e. m_isValid == true).
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

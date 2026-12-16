@@ -54,11 +54,13 @@ public:
     ExceptionOr<void> setMarginLeft(const String&);
     String size() const;
     ExceptionOr<void> setSize(const String&);
+    String pageOrientation() const;
+    ExceptionOr<void> setPageOrientation(const String&);
 
 private:
     CSSPageDescriptors(MutableStyleProperties&, CSSPageRule&);
 
-    StyleRuleType LEGACY_NODELETE ruleType() const final;
+    NODELETE StyleRuleType ruleType() const final;
 };
 
 } // namespace WebCore

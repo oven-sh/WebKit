@@ -89,10 +89,6 @@ bool methodSignaturesAreCompatible(NSString *wire, NSString *local)
 - (NSString *)_typeString;
 @end
 
-@interface NSCoder ()
-- (BOOL)validateClassSupportsSecureCoding:(Class)objectClass;
-@end
-
 @implementation WKRemoteObjectEncoder {
     const RefPtr<API::Dictionary> _rootDictionary;
     RefPtr<API::Array> _objectStream;
@@ -364,8 +360,7 @@ static constexpr NSString *clientCertificateKey = @"NSErrorClientCertificateChai
 static RetainPtr<NSArray<NSData *>> transformCertificatesToData(NSArray *input)
 {
     auto dataArray = adoptNS([[NSMutableArray alloc] initWithCapacity:input.count]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id certificate in input) {
+    for (id certificate in input) {
         if (CFGetTypeID(certificate) != SecCertificateGetTypeID())
             [NSException raise:NSInvalidArgumentException format:@"Error encoding invalid certificate in chain"];
         [dataArray addObject:(NSData *)adoptCF(SecCertificateCopyData((SecCertificateRef)certificate)).get()];
@@ -421,8 +416,7 @@ static void encodeError(WKRemoteObjectEncoder *encoder, NSError *error)
 static RetainPtr<NSArray> transformDataToCertificates(NSArray *input)
 {
     auto array = adoptNS([[NSMutableArray alloc] initWithCapacity:input.count]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSData *data in input) {
+    for (NSData *data in input) {
         if (CFGetTypeID(data) != CFDataGetTypeID())
             [NSException raise:NSInvalidUnarchiveOperationException format:@"Error decoding certificate from object that is not data %@", NSStringFromClass([data class])];
         auto certificate = adoptCF(SecCertificateCreateWithData(nullptr, (CFDataRef)data));
@@ -863,6 +857,37 @@ static void checkIfClassIsAllowed(WKRemoteObjectDecoder *decoder, Class objectCl
     crashWithClassName(objectClass);
 }
 
+static bool classOverridesSelector(Class objectClass, SEL selector)
+{
+    IMP implementation = class_getMethodImplementation(objectClass, selector);
+    if (!implementation)
+        return false;
+
+    RetainPtr<Class> superclass = class_getSuperclass(objectClass);
+    if (!superclass)
+        return true;
+
+    if (implementation != class_getMethodImplementation(superclass, selector))
+        return true;
+
+    return class_getInstanceMethod(objectClass, selector) != class_getInstanceMethod(superclass, selector);
+}
+
+// Matches -[NSCoder validateClassSupportsSecureCoding:].
+static bool classSupportsSecureCoding(Class objectClass)
+{
+    if (![objectClass conformsToProtocol:@protocol(NSSecureCoding)] || ![objectClass respondsToSelector:@selector(supportsSecureCoding)] || ![objectClass supportsSecureCoding])
+        return false;
+
+    // The first class in the hierarchy that implements -initWithCoder: must also implement +supportsSecureCoding.
+    for (RetainPtr<Class> currentClass = objectClass; currentClass; currentClass = class_getSuperclass(currentClass)) {
+        if (classOverridesSelector(currentClass, @selector(initWithCoder:)))
+            return classOverridesSelector(protect(object_getClass(currentClass)), @selector(supportsSecureCoding));
+    }
+
+    return true;
+}
+
 static void validateClass(WKRemoteObjectDecoder *decoder, Class objectClass)
 {
     ASSERT(objectClass);
@@ -874,7 +899,7 @@ static void validateClass(WKRemoteObjectDecoder *decoder, Class objectClass)
         return;
 
     @try {
-        if (![decoder validateClassSupportsSecureCoding:objectClass])
+        if (!classSupportsSecureCoding(objectClass))
             [NSException raise:NSInvalidUnarchiveOperationException format:@"Object of class \"%@\" does not support NSSecureCoding.", objectClass];
     } @catch(NSException *exception) {
         crashWithClassName(objectClass);
@@ -1080,7 +1105,7 @@ static RetainPtr<id> decodeObject(WKRemoteObjectDecoder *decoder)
     if (!classNameString)
         [NSException raise:NSInvalidUnarchiveOperationException format:@"Class name missing"];
 
-    auto className = classNameString->string().utf8();
+    auto className = makeUTF8CString(classNameString->string());
 
     RetainPtr<Class> objectClass = objcLookUpClass(className);
     if (!objectClass)
@@ -1191,8 +1216,7 @@ static RetainPtr<id> decodeObject(WKRemoteObjectDecoder *decoder, const API::Dic
 - (id)decodeObjectOfClasses:(NSSet *)classes forKey:(NSString *)key
 {
     HashSet<CFTypeRef> allowedClasses;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL Class allowedClass in classes)
+    for (Class allowedClass in classes)
         allowedClasses.add((__bridge CFTypeRef)allowedClass);
 
     RefPtr dictionary = Ref { *_currentDictionary }->get<API::Dictionary>(escapeKey(key));

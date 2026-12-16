@@ -41,7 +41,6 @@
 #include "HTMLParserIdioms.h"
 #include "HWndDC.h"
 #include "HitTestResult.h"
-#include "Image.h"
 #include "LocalFrameInlines.h"
 #include "NotImplemented.h"
 #include "PasteboardStrategy.h"
@@ -415,13 +414,14 @@ void Pasteboard::read(PasteboardFileReader& reader, std::optional<size_t>)
         reader.readFilename(filename);
 }
 
-static bool writeURL(WCDataObject *data, const URL& url, String title, bool withPlainText, bool withHTML)
+static bool writeURL(WCDataObject *data, const URL& url, const String& passedTitle, bool withPlainText, bool withHTML)
 {
     ASSERT(data);
 
     if (url.isEmpty())
         return false;
 
+    String title = passedTitle;
     if (title.isEmpty()) {
         title = url.lastPathComponent().toString();
         if (title.isEmpty())

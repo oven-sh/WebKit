@@ -8,12 +8,15 @@
 
 #if ENABLE(AOT)
 
+#include "AOTArrayAllocationProfile.h"
 #include "AOTBuiltinFamilyState.h"
-#include "AOTCallSiteCache.h"
+#include "AOTBuiltinOperationSupport.h"
+#include "AOTClassTable.h"
 #include "AOTClosure.h"
 #include "AOTCompiledCall.h"
-#include "AOTCompiledCaller.h"
+#include "AOTCompiledCallee.h"
 #include "AOTCompiledFrame.h"
+#include "AOTEffectsNet.h"
 #include "AOTErrorMessages.h"
 #include "AOTFunctionTables.h"
 #include "AOTHeapCacheRegistry.h"
@@ -22,15 +25,15 @@
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTOperationArguments.h"
+#include "AOTOperationData.h"
 #include "AOTOperationScope.h"
 #include "AOTRuntimeFunctions.h"
+#include "AOTRuntimeHooks.h"
 #include "AOTRuntimeTable.h"
-#include "AOTStackTrace.h"
 #include "AOTState.h"
-#include "AOTStubDescriptor.h"
 #include "AOTStubsCallAdapters.h"
-#include "AOTThreshold.h"
 #include "AOTUnwinding.h"
+#include "AOTVMState.h"
 #include "CallFrameInlines.h"
 #include "CellSize.h"
 #include "ClonedArguments.h"
@@ -45,22 +48,18 @@
 #include "Interpreter.h"
 #include "JSArrayInlines.h"
 #include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "JSFunction.h"
 #include "LLIntThunks.h"
-#include "ObjectPrototype.h"
+#include "ObjectConstructor.h"
 #include "OwedOutOfMemoryError.h"
 #include "ProtoCallFrameInlines.h"
-#include "ProxyObject.h"
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include <algorithm>
 #include <array>
 #include <wtf/StackPointer.h>
-
-#if AOT_CHECKS_ASAN_SHADOW_IN_COMPILED_CODE
-#include <sanitizer/asan_interface.h>
-#endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -98,7 +97,6 @@ static bool canReadRestQuickly(const ArgumentsObjectSource& source)
     return (hasContiguous(type) || hasInt32(type)) && !containsHole(source.rest->butterfly()->contiguous().data(), restLength);
 }
 
-// The object adds `callee` and Symbol.iterator to itself when they are first listed or changed. Until then it asks its callee whether the code is strict.
 static JSFunction* calleeOfStrictCode(JSGlobalObject* globalObject)
 {
     return globalObject->arrayProtoValuesFunction();
@@ -108,10 +106,14 @@ static ClonedArguments* tryCreateArgumentsFast(Instance* instance, const Argumen
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
-    if (!canReadRestQuickly(source))
-        return nullptr;
     Structure* structure = globalObject->clonedArgumentsStructure();
     if (!hasContiguous(structure->indexingType()) || structure->mayInterceptIndexedAccesses() || structure->storedPrototypeObject()->needsSlowPutIndexing())
+        return nullptr;
+    if (structure->outOfLineCapacity() == initialOutOfLineCapacity) {
+        instance->allocation.calleeOfStrictArguments = calleeOfStrictCode(globalObject);
+        prepareInlineAllocation<ClonedArguments>(instance, InlineAllocation::Arguments, structure);
+    }
+    if (!canReadRestQuickly(source))
         return nullptr;
     ClonedArguments* result = ClonedArguments::createEmpty(vm, nullptr, structure, calleeOfStrictCode(globalObject), source.count, nullptr);
     if (!result)
@@ -125,6 +127,7 @@ static ClonedArguments* tryCreateArgumentsFast(Instance* instance, const Argumen
         for (uint32_t i = 0; i < restLength; ++i)
             elements.atUnsafe(source.numberInFrame + i).setWithoutWriteBarrier(rest[i].get());
     }
+    vm.mutatorFence();
     return result;
 }
 
@@ -147,6 +150,7 @@ static ClonedArguments* createArguments(Instance* instance, const ArgumentsObjec
         result->putDirectIndex(globalObject, i, value);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
+    vm.mutatorFence();
     return result;
 }
 
@@ -156,27 +160,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCreateUnmappedArguments, JSCell*, (Instance
     OPERATION_RETURN(scope, createArguments(instance, createArgumentSource(count, rest, parameters, Entry::operationAOTCreateUnmappedArguments)));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTGetFromArguments, EncodedJSValue, (Instance* instance, JSCell* list, EncodedJSValue property))
-{
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetFromArguments);
-    JSArray* array = cellArgument<JSArray>(list, Entry::operationAOTGetFromArguments);
-    JSValue key = JSValue::decode(property);
-    if (auto index = key.tryGetAsUint32Index())
-        OPERATION_RETURN(scope, JSValue::encode(*index < array->length() ? array->getIndex(globalObject, *index) : jsUndefined()));
-    ClonedArguments* arguments = createArguments(instance, ArgumentsObjectSource { array->length(), array, nullptr, 0 });
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    auto propertyKey = key.toPropertyKey(globalObject);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    OPERATION_RETURN(scope, JSValue::encode(arguments->get(globalObject, propertyKey)));
-}
-
 JSC_DEFINE_JIT_OPERATION(operationAOTCreateMappedArguments, JSCell*, (Instance* instance, JSCell* callee, uint32_t count, JSCell* rest, const EncodedJSValue* parameters))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCreateMappedArguments);
     Closure* closure = cellArgument<Closure>(callee, Entry::operationAOTCreateMappedArguments);
     ArgumentsObjectSource source = createArgumentSource(count, rest, parameters, Entry::operationAOTCreateMappedArguments);
-    // A function with a mapped arguments object has a simple parameter list, so its length is its number of parameters.
-    unsigned capacity = std::max<unsigned>(count, functionLengthOf(closure->function()));
+    unsigned numberOfParameters = functionLengthOf(closure->function());
+    if (source.numberInFrame > numberOfParameters) [[unlikely]]
+        crashOnWrongOperand(Entry::operationAOTCreateMappedArguments);
+    unsigned capacity = std::max<unsigned>(count, numberOfParameters);
+    instance->allocation.inlineAllocations[static_cast<unsigned>(InlineAllocation::MappedArguments)].header = cellHeaderFor(globalObject->directArgumentsStructure());
     DirectArguments* result = DirectArguments::create(vm, globalObject->directArgumentsStructure(), count, capacity);
     result->setCallee(vm, closure);
     for (uint32_t i = 0; i < count; ++i) {
@@ -184,7 +177,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCreateMappedArguments, JSCell*, (Instance* 
         OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
         result->argument(DirectArgumentsOffset(i)).set(vm, result, value);
     }
-    // A parameter that was not passed lives in its slot too, and an object created late takes the value the parameter has by then.
     for (uint32_t i = count; i < capacity; ++i)
         result->argument(DirectArgumentsOffset(i)).set(vm, result, JSValue::decode(parameters[i]));
     OPERATION_RETURN(scope, result);
@@ -208,16 +200,42 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSetMappedArgument, void, (Instance
 {
     DirectArguments* object = checkedMappedArguments(arguments, index, Entry::operationAOTSetMappedArgument);
     object->argument(DirectArgumentsOffset(index)).set(*instance->vm, object, JSValue::decode(value));
+    instance->vm->writeBarrier(object);
 }
 
 void throwNotAFunctionError(JSGlobalObject* globalObject, ThrowScope& scope, JSValue callee)
 {
-    throwException(globalObject, scope, createNotAFunctionError(globalObject, callee));
+    throwException(globalObject, scope, createNotAFunctionError(globalObject, callee, StringView()));
+}
+
+static StringView nameOfCalleeAtCallSite(VM& vm)
+{
+    const void* returnAddress = CompiledFrameIterator::topFrameReturnAddress(vm);
+    if (!returnAddress)
+        return { };
+    std::optional<FaultSite> site = Image::current()->faultSiteAt(static_cast<const uint8_t*>(returnAddress) - sizeOfNearCall);
+    if (!site || site->kind != FaultSiteKind::NullCheck)
+        return { };
+    ThrowSiteWord word = std::bit_cast<ThrowSiteWord>(site->throwSite[0]);
+    if (static_cast<ThrowKind>(word.kind) != ThrowKind::NotAFunction)
+        return { };
+    uint32_t name = word.hasWideA ? site->throwSite[1] : word.narrowA();
+    return name == ThrowSiteWord::none ? StringView() : Image::current()->text().view(StringID(name));
 }
 
 static bool fitsOnStack(VM& vm, uint64_t length)
 {
     return length <= maxArguments && vm.ensureJSStackCapacityFor(static_cast<Register*>(currentStackPointer()) - length);
+}
+
+static JSArrayBufferView* numericViewOrNull(JSObject* object)
+{
+    return object->type() >= Int8ArrayType && object->type() <= Float64ArrayType ? uncheckedDowncast<JSArrayBufferView>(object) : nullptr;
+}
+
+static bool hasOwnKindLength(VM& vm, JSArrayBufferView* view)
+{
+    return view->getPrototypeDirect() == view->realm()->typedArrayPrototype(typedArrayType(view->type())) && view->structure()->tryMarkPristine(vm);
 }
 
 static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgumentBuffer& arguments, JSValue list)
@@ -230,9 +248,17 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
         return false;
     }
     JSObject* object = asObject(list);
+    auto* mapped = dynamicDowncast<DirectArguments>(object);
+    if (mapped && mapped->overrodeThings())
+        mapped = nullptr;
+    JSArrayBufferView* view = numericViewOrNull(object);
     uint64_t length;
     if (auto* array = dynamicDowncast<JSArray>(object)) [[likely]]
         length = array->length();
+    else if (mapped)
+        length = mapped->internalLength();
+    else if (view && hasOwnKindLength(vm, view))
+        length = view->isOutOfBounds() ? 0 : view->length();
     else {
         length = toLength(globalObject, object);
         RETURN_IF_EXCEPTION(scope, false);
@@ -241,9 +267,18 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
         throwStackOverflowError(globalObject, scope);
         return false;
     }
-    for (uint64_t index = 0; index < length; ++index) {
-        arguments.append(object->getIndex(globalObject, index));
-        RETURN_IF_EXCEPTION(scope, false);
+    if (mapped) {
+        for (uint32_t index = 0; index < length; ++index)
+            arguments.append(mapped->getIndexQuickly(index));
+    } else if (view && arguments.isEmpty() && !view->isOutOfBounds() && length <= view->length()) {
+        arguments.fill(vm, length, [&](JSValue* numbers) {
+            copyNumbersOfView(view, std::bit_cast<EncodedJSValue*>(numbers), length);
+        });
+    } else {
+        for (uint64_t index = 0; index < length; ++index) {
+            arguments.append(object->getIndex(globalObject, index));
+            RETURN_IF_EXCEPTION(scope, false);
+        }
     }
     if (arguments.hasOverflowed()) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
@@ -252,8 +287,15 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
     return true;
 }
 
-static StringView nameOfCalleeAtCallSite(VM&);
-static StringView nameOfForwardedCallee(VM&);
+static bool isNativeConstructor(JSValue parent)
+{
+    JSObject* object = parent.getObject();
+    if (!object)
+        return false;
+    if (object->type() == InternalFunctionType)
+        return true;
+    return object->type() == JSFunctionType && uncheckedDowncast<JSFunction>(object)->isHostFunction() && !object->inherits<JSBoundFunction>();
+}
 
 class SuperCallScope {
     WTF_MAKE_NONCOPYABLE(SuperCallScope);
@@ -261,7 +303,8 @@ public:
     SuperCallScope(VM& vm, JSValue parent, JSValue newTarget)
         : m_state(vm.aotState())
     {
-        if (!parent.isCell() || !newTarget.isCell())
+        m_state.newTargetOfSuperCall = nullptr;
+        if (!isNativeConstructor(parent) || !newTarget.isCell())
             return;
         m_state.parentOfSuperCall = parent.asCell();
         m_state.newTargetOfSuperCall = newTarget.asCell();
@@ -273,6 +316,55 @@ private:
     VMState& m_state;
 };
 
+static JSValue createArrayOfHeir(JSGlobalObject* globalObject, VM& vm, JSObject* newTarget, unsigned length)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    Structure* structure = globalObject->arrayStructureForIndexingTypeDuringAllocation(globalObject, ArrayWithUndecided, newTarget);
+    RETURN_IF_EXCEPTION(scope, { });
+    auto* classObject = dynamicDowncast<JSFunction>(newTarget);
+    Instance* instance = classObject ? Instance::owning(classObject) : nullptr;
+    State* state = instance ? instance->state : nullptr;
+    JSArray* array = state && state->objects ? state->objects->classes.tryCreateArrayOfHeir(vm, newTarget, structure, length) : JSArray::tryCreate(vm, structure, length);
+    if (!array) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        return { };
+    }
+    return array;
+}
+
+static void fillSubclassArray(JSGlobalObject* globalObject, VM& vm, JSArray* array, const ArgList& values)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    IndexingType shape = array->indexingType() & IndexingShapeMask;
+    Butterfly* butterfly = array->butterfly();
+    unsigned count = values.size();
+    bool holdsInt32s = true;
+    bool holdsNumbers = true;
+    for (unsigned index = 0; index < count; ++index) {
+        JSValue value = values.at(index);
+        holdsInt32s &= value.isInt32();
+        holdsNumbers &= value.isNumber() && value.asNumber() == value.asNumber();
+    }
+    if (shape == ContiguousShape || (shape == Int32Shape && holdsInt32s)) {
+        RELEASE_ASSERT(count <= butterfly->vectorLength());
+        for (unsigned index = 0; index < count; ++index)
+            butterfly->contiguous().at(array, index).setWithoutWriteBarrier(values.at(index));
+        vm.mutatorFence();
+        return;
+    }
+    if (shape == DoubleShape && holdsNumbers) {
+        RELEASE_ASSERT(count <= butterfly->vectorLength());
+        for (unsigned index = 0; index < count; ++index)
+            butterfly->contiguousDouble().at(array, index) = values.at(index).asNumber();
+        vm.mutatorFence();
+        return;
+    }
+    for (unsigned index = 0; index < count; ++index) {
+        array->putDirectIndex(globalObject, index, values.at(index));
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
 template<bool isParent>
 static JSValue constructValue(JSGlobalObject* globalObject, VM& vm, JSValue callee, JSValue newTarget, const ArgList& arguments)
 {
@@ -282,27 +374,43 @@ static JSValue constructValue(JSGlobalObject* globalObject, VM& vm, JSValue call
         superCall.emplace(vm, callee, newTarget);
     auto constructData = JSC::getConstructData(callee);
     if (constructData.type == CallData::Type::None) {
-        StringView name = isParent ? StringView() : nameOfCalleeAtCallSite(vm);
         if (auto* function = dynamicDowncast<JSFunction>(callee); function && function->isHostFunction()) {
             scope.release();
-            throwNotAConstructorErrorInFrameOf(globalObject, function, name);
+            throwNotAConstructorErrorInFrameOf(globalObject, function, StringView { }, isParent);
             return { };
         }
-        throwException(globalObject, scope, isParent ? createNotAConstructorError(globalObject, callee) : createNotAConstructorError(globalObject, callee, name));
+        throwException(globalObject, scope, isParent ? createParentNotAConstructorError(globalObject, callee) : createNotAConstructorError(globalObject, callee, nameOfCalleeAtCallSite(vm)));
         return { };
     }
-    if (auto* errorConstructor = isParent ? dynamicDowncast<ErrorConstructor>(callee) : nullptr; errorConstructor && errorConstructor->realm() == globalObject && newTarget.isObject() && newTarget != callee) {
+    if (auto* errorConstructor = dynamicDowncast<ErrorConstructor>(callee); errorConstructor && errorConstructor->realm() == globalObject && newTarget.isObject() && newTarget != callee) {
         Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, errorStructure, asObject(newTarget), errorConstructor);
         RETURN_IF_EXCEPTION(scope, { });
         RELEASE_AND_RETURN(scope, ErrorInstance::create(globalObject, structure, arguments.at(0), arguments.at(1), nullptr, TypeNothing, ErrorType::Error, true, asObject(newTarget)));
     }
-    // Compiled code takes what super() answers for an object. A function of the host may answer `new` with a primitive.
-    if constexpr (isParent)
+    if (isParent && callee == JSValue(globalObject->arrayConstructor()) && newTarget.isObject() && newTarget != callee) {
+        if (arguments.size() > maxHoleArrayCapacity)
+            RELEASE_AND_RETURN(scope, constructArray(globalObject, static_cast<JSC::ArrayAllocationProfile*>(nullptr), arguments, newTarget));
+        if (arguments.size() > 1) {
+            JSValue array = createArrayOfHeir(globalObject, vm, asObject(newTarget), arguments.size());
+            RETURN_IF_EXCEPTION(scope, { });
+            scope.release();
+            fillSubclassArray(globalObject, vm, asArray(array), arguments);
+            return array;
+        }
+        JSValue given = arguments.isEmpty() ? jsNumber(0) : arguments.at(0);
+        if (given.isUInt32AsAnyInt() && given.asUInt32AsAnyInt() <= maxHoleArrayCapacity)
+            RELEASE_AND_RETURN(scope, createArrayOfHeir(globalObject, vm, asObject(newTarget), given.asUInt32AsAnyInt()));
+    }
+    if constexpr (isParent) {
+        if (callee == globalObject->objectConstructor() && newTarget.isObject() && newTarget != callee) {
+            if (JSObject* object = Instance::of(globalObject)->state->objects->classes.tryCreateInstanceBelowObject(vm, asObject(callee), asObject(newTarget)))
+                RELEASE_AND_RETURN(scope, object);
+        }
         RELEASE_AND_RETURN(scope, JSC::construct(globalObject, callee, constructData, arguments, newTarget));
+    }
     RELEASE_AND_RETURN(scope, constructAllowingPrimitiveResult(globalObject, callee, constructData, arguments, newTarget));
 }
 
-// The argument values lie in the stack of the caller for as long as the call lasts.
 JSC_DEFINE_JIT_OPERATION(operationAOTConstruct, EncodedJSValue, (Instance* instance, EncodedJSValue callee, EncodedJSValue newTarget, uint32_t count, const EncodedJSValue* argumentValues))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTConstruct);
@@ -313,119 +421,57 @@ JSC_DEFINE_JIT_OPERATION(operationAOTConstruct, EncodedJSValue, (Instance* insta
 JSC_DEFINE_JIT_OPERATION(operationAOTApply, EncodedJSValue, (Instance* instance, EncodedJSValue callee, EncodedJSValue thisValue, EncodedJSValue list))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTApply);
-    JSValue function = JSValue::decode(callee);
-    auto callData = JSC::getCallData(function);
-    if (callData.type == CallData::Type::None) {
-        throwException(globalObject, scope, createNotAFunctionError(globalObject, function, nameOfForwardedCallee(vm)));
-        OPERATION_RETURN(scope, encodedJSValue());
-    }
     MarkedArgumentBuffer arguments;
     bool didAppend = appendArrayLike(globalObject, vm, arguments, JSValue::decode(list));
     EXCEPTION_ASSERT(didAppend == !scope.exception());
     if (!didAppend) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
-    OPERATION_RETURN(scope, JSValue::encode(call(globalObject, function, callData, JSValue::decode(thisValue), arguments)));
-}
-
-// For a long list, and under validation for the calls of native functions that would go through the engine's own trampoline: the interpreter compares the call with the entry of the built-in.
-JSC_DEFINE_JIT_OPERATION(operationAOTCallEngineCallee, EncodedJSValue, (Instance* instance, EncodedJSValue callee, EncodedJSValue thisValue, uint32_t count, const EncodedJSValue* argumentValues))
-{
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTCallEngineCallee);
-    ArgList arguments(const_cast<EncodedJSValue*>(argumentValues), count);
     JSValue function = JSValue::decode(callee);
     auto callData = JSC::getCallData(function);
     if (callData.type == CallData::Type::None) {
-        throwNotAFunctionError(globalObject, scope, function);
+        throwException(globalObject, scope, createNotAFunctionError(globalObject, function, StringView()));
         OPERATION_RETURN(scope, encodedJSValue());
     }
-    OPERATION_RETURN(scope, JSValue::encode(call(globalObject, function, callData, JSValue::decode(thisValue), arguments)));
+    JSValue result;
+    if (callData.type == CallData::Type::Native && movesElementsWholeBeforeTermination(*instance, callData.native.function, JSValue::decode(thisValue), arguments.at(0), arguments.at(1))) [[unlikely]] {
+        DeferTermination deferTermination(vm);
+        result = call(globalObject, function, callData, JSValue::decode(thisValue), arguments);
+    } else
+        result = call(globalObject, function, callData, JSValue::decode(thisValue), arguments);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    OPERATION_RETURN(scope, JSValue::encode(result));
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrepareProxyCall, UGPRPair, (Instance* instance, CallFrame* hostCallFrame, uint32_t makesList))
+JSC_DEFINE_JIT_OPERATION(operationAOTReadArgumentList, JSCell*, (Instance* instance, JSCell* list))
 {
-    VM& vm = *instance->vm;
-    // As for a native function.
-    vm.topCallFrame = hostCallFrame;
-    DeferTerminationForAWhile deferTermination(vm);
-    const UGPRPair isEngines = makeUGPRPair(0, 0);
-    // The target may be a proxy again, and no function is entered that would test the stack. performProxyCall() throws the error.
-    if (!vm.isSafeToRecurseSoft()) [[unlikely]]
-        return isEngines;
-    ProxyObject* proxy = uncheckedDowncast<ProxyObject>(hostCallFrame->jsCallee());
-    JSValue handlerValue = proxy->handler();
-    if (!handlerValue.isObject())
-        return isEngines;
-    // ProxyObject::createStructure().
-    if (!(proxy->inlineTypeFlags() & ImplementsDefaultHasInstance))
-        return isEngines;
-    // As forwardProxyCallToTarget(): the target is called in place of the proxy, and no frame stands for the proxy.
-    if (JSObject* forwardedTo = proxy->callTargetIfKnownToHaveNoApplyTrap()) {
-        while (auto* next = dynamicDowncast<ProxyObject>(forwardedTo)) {
-            JSObject* targetOfNext = next->callTargetIfKnownToHaveNoApplyTrap();
-            if (!targetOfNext)
-                break;
-            forwardedTo = targetOfNext;
-        }
-        return makeUGPRPair(0, std::bit_cast<UCPURegister>(forwardedTo));
-    }
-    JSObject* target = proxy->target();
-    JSObject* handler = asObject(handlerValue);
-    JSGlobalObject* globalObject = instance->globalObject;
-    const Identifier& name = vm.aotState().runtimeTable->nameOfApplyTrap(vm);
-    // The lookup has run no code of the program, so this one runs none. The proxy remembers the answer, as in performProxyCall(), which it only can below Object.prototype.
-    auto callTargetAndRemember = [&] {
-        if (handler->getPrototypeDirect().inherits<ObjectPrototype>()) {
-            // How many proxies of a chain remember after a call that ran out of stack depends on the frames between them: they are performProxyCall()'s.
-            if (target->type() == ProxyObjectType)
-                return isEngines;
-            CallData callData;
-            proxy->getHandlerTrap(globalObject, handler, callData, name, ProxyObject::HandlerTrap::Apply);
-        }
-        return makeUGPRPair(std::bit_cast<UCPURegister>(target), 0);
-    };
-    JSValue trap = Object::tryGetOwnDataProperty(vm, handler, name);
-    if (!trap) {
-        PropertySlot slot(handler, PropertySlot::InternalMethodType::VMInquiry, &vm);
-        bool isPresent = handler->getPropertySlot(globalObject, name, slot);
-        if (vm.exceptionForInspection() || slot.isTaintedByOpaqueObject()) [[unlikely]]
-            return isEngines;
-        if (!isPresent)
-            return callTargetAndRemember();
-        if (!slot.isValue())
-            return isEngines;
-        trap = slot.getValue(globalObject, name);
-    }
-    if (trap.isUndefinedOrNull())
-        return callTargetAndRemember();
-    if (!trap.isCell())
-        return isEngines;
-    JSType typeOfTrap = trap.asCell()->type();
-    if (typeOfTrap != JSFunctionType && !isSlimClosureType(typeOfTrap) && !trap.asCell()->isCallable())
-        return isEngines;
-    JSValue thisValue = hostCallFrame->thisValue();
-    if (thisValue.isCell())
-        hostCallFrame->setThisValue(thisValue.toThis(globalObject, ECMAMode::strict()));
-    if (!makesList)
-        return makeUGPRPair(std::bit_cast<UCPURegister>(trap.asCell()), 1);
-    if (globalObject->isHavingABadTime())
-        return isEngines;
-    unsigned count = hostCallFrame->argumentCount();
-    JSArray* list;
-    {
-        ObjectInitializationScope initializationScope(vm);
-        list = JSArray::tryCreateUninitializedRestricted(initializationScope, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), count);
-        if (!list)
-            return isEngines;
-        for (unsigned i = 0; i < count; ++i)
-            list->initializeIndexWithoutBarrier(initializationScope, i, hostCallFrame->uncheckedArgument(i), ArrayWithContiguous);
-    }
-    return makeUGPRPair(std::bit_cast<UCPURegister>(trap.asCell()), std::bit_cast<UCPURegister>(list));
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTReadArgumentList);
+    MarkedArgumentBuffer arguments;
+    bool didAppend = appendArrayLike(globalObject, vm, arguments, list);
+    EXCEPTION_ASSERT(didAppend == !scope.exception());
+    if (!didAppend) [[unlikely]]
+        OPERATION_RETURN(scope, nullptr);
+    JSCellButterfly* words = JSCellButterfly::tryCreateFromArgList(vm, arguments);
+    if (!words) [[unlikely]]
+        throwOutOfMemoryError(globalObject, scope);
+    OPERATION_RETURN(scope, words);
 }
 
-// An unmapped arguments object with the Structure it was made with has its length and its elements as plain data: they are read without a question to anybody.
+JSC_DEFINE_JIT_OPERATION(operationAOTNewListOfArguments, JSCell*, (Instance* instance, uint32_t count, const EncodedJSValue* words, JSCell* listCell))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewListOfArguments);
+    JSArray* list = cellArgument<JSArray>(listCell, Entry::operationAOTNewListOfArguments);
+    MarkedArgumentBuffer arguments;
+    for (uint32_t index = 0; index < count; ++index)
+        arguments.append(JSValue::decode(words[index]));
+    JSArray* result = constructArray(globalObject, static_cast<JSC::ArrayAllocationProfile*>(nullptr), arguments);
+    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+    appendElementsOfList(globalObject, result, list);
+    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+    OPERATION_RETURN(scope, result);
+}
+
 static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
 {
-    AOT_THRESHOLD(uint32_t, maxLengthCopied, 64);
     VM& vm = *instance->vm;
     if (!arrayLike.isCell() || arrayLike.asCell()->structure() != instance->globalObject->clonedArgumentsStructure())
         return nullptr;
@@ -433,7 +479,7 @@ static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
     if (!hasContiguous(arguments->indexingType()))
         return nullptr;
     JSValue length = arguments->getDirect(clonedArgumentsLengthPropertyOffset);
-    if (!length.isUInt32() || length.asUInt32() > maxLengthCopied || length.asUInt32() > arguments->butterfly()->publicLength())
+    if (!length.isUInt32() || length.asUInt32() > arguments->butterfly()->publicLength())
         return nullptr;
     uint32_t count = length.asUInt32();
     const WriteBarrier<Unknown>* elements = arguments->butterfly()->contiguous().data();
@@ -449,15 +495,52 @@ static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
     return list;
 }
 
-// Function.prototype.apply up to the call: the callee is tested before the list is read.
-JSC_DEFINE_JIT_OPERATION(operationAOTNewArgumentList, JSCell*, (Instance* instance, EncodedJSValue callee, EncodedJSValue arrayLike))
+static JSArray* tryCopyMappedArguments(Instance* instance, JSValue arrayLike)
+{
+    VM& vm = *instance->vm;
+    auto* arguments = arrayLike.isCell() ? dynamicDowncast<DirectArguments>(arrayLike.asCell()) : nullptr;
+    if (!arguments || arguments->overrodeThings() || instance->globalObject->isHavingABadTime())
+        return nullptr;
+    uint32_t count = arguments->internalLength();
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!arguments->getIndexQuickly(i))
+            return nullptr;
+    }
+    ObjectInitializationScope initializationScope(vm);
+    JSArray* list = JSArray::tryCreateUninitializedRestricted(initializationScope, instance->globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), count);
+    if (!list)
+        return nullptr;
+    for (uint32_t i = 0; i < count; ++i)
+        list->initializeIndexWithoutBarrier(initializationScope, i, arguments->getIndexQuickly(i), ArrayWithContiguous);
+    ensureStillAliveHere(arguments);
+    return list;
+}
+
+static JSArray* tryCopyNumbersOfView(Instance* instance, JSValue arrayLike)
+{
+    VM& vm = *instance->vm;
+    JSArrayBufferView* view = arrayLike.isObject() ? numericViewOrNull(asObject(arrayLike)) : nullptr;
+    if (!view || !hasOwnKindLength(vm, view) || view->isOutOfBounds() || instance->globalObject->isHavingABadTime())
+        return nullptr;
+    uint64_t count = view->length();
+    if (!fitsOnStack(vm, count))
+        return nullptr;
+    ObjectInitializationScope initializationScope(vm);
+    JSArray* list = JSArray::tryCreateUninitializedRestricted(initializationScope, instance->globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), static_cast<unsigned>(count));
+    if (!list)
+        return nullptr;
+    copyNumbersOfView(view, list->butterfly()->indexingPayload<EncodedJSValue>(), count);
+    return list;
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTNewArgumentList, JSCell*, (Instance* instance, EncodedJSValue arrayLike))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewArgumentList);
-    JSValue function = JSValue::decode(callee);
-    // The call that follows throws. Its call site has the name of the callee.
-    if (!function.isCallable())
-        OPERATION_RETURN(scope, constructEmptyArray(globalObject, nullptr));
+    if (JSArray* list = tryCopyNumbersOfView(instance, JSValue::decode(arrayLike)))
+        OPERATION_RETURN(scope, list);
     if (JSArray* list = tryCopyUnmappedArguments(instance, JSValue::decode(arrayLike)))
+        OPERATION_RETURN(scope, list);
+    if (JSArray* list = tryCopyMappedArguments(instance, JSValue::decode(arrayLike)))
         OPERATION_RETURN(scope, list);
     MarkedArgumentBuffer arguments;
     bool didAppend = appendArrayLike(globalObject, vm, arguments, JSValue::decode(arrayLike));
@@ -481,12 +564,18 @@ JSC_DEFINE_JIT_OPERATION(operationAOTConstructWithArray, EncodedJSValue, (Instan
 JSC_DEFINE_JIT_OPERATION(operationAOTSuperConstruct, EncodedJSValue, (Instance* instance, EncodedJSValue parent, EncodedJSValue newTarget, uint32_t count, const EncodedJSValue* argumentValues))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSuperConstruct);
-    MarkedArgumentBuffer arguments;
-    fill(arguments, count, argumentValues);
-    if (arguments.hasOverflowed()) [[unlikely]] {
-        throwOutOfMemoryError(globalObject, scope);
-        OPERATION_RETURN(scope, encodedJSValue());
+    if (JSValue::decode(parent) == JSValue(globalObject->arrayConstructor()) && JSValue::decode(newTarget).isCell() && !globalObject->isHavingABadTime()) {
+        JSValue given = !count ? jsNumber(0) : count == 1 ? JSValue::decode(*argumentValues) : jsNumber(count);
+        State* state = instance->state;
+        if (given.isUInt32() && given.asUInt32() <= maxHoleArrayCapacity && state && state->objects) {
+            if (JSArray* array = state->objects->classes.tryCreateRememberedHeir(vm, JSValue::decode(parent).asCell(), JSValue::decode(newTarget).asCell(), given.asUInt32())) {
+                if (count > 1)
+                    fillSubclassArray(globalObject, vm, array, ArgList(const_cast<EncodedJSValue*>(argumentValues), count));
+                OPERATION_RETURN(scope, JSValue::encode(array));
+            }
+        }
     }
+    ArgList arguments(const_cast<EncodedJSValue*>(argumentValues), count);
     OPERATION_RETURN(scope, JSValue::encode(constructValue<true>(globalObject, vm, JSValue::decode(parent), JSValue::decode(newTarget), arguments)));
 }
 
@@ -502,105 +591,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSuperConstructList, EncodedJSValue, (Instan
     OPERATION_RETURN(scope, JSValue::encode(constructValue<true>(globalObject, vm, JSValue::decode(parent), JSValue::decode(newTarget), arguments)));
 }
 
-// As Interpreter::executeConstruct().
 JSC_DEFINE_JIT_OPERATION(operationAOTThrowBecauseParentMadeNoObject, EncodedJSValue, (Instance* instance))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowBecauseParentMadeNoObject);
     throwTypeError(globalObject, scope, "The constructor did not return an object"_s);
     OPERATION_RETURN(scope, encodedJSValue());
-}
-
-enum class CalleeAtSite : bool { Any, ReadFromReceiver };
-
-static StringView nameOfCalleeAt(const CallSiteCache::Entry& callSite, CalleeAtSite callee = CalleeAtSite::Any)
-{
-    std::optional<FaultSite> site = Image::current()->faultSiteAt(static_cast<const uint8_t*>(callSite.address) - sizeOfNearCall);
-    if (!site || site->kind != FaultSiteKind::NullCheck)
-        return { };
-    ThrowSiteWord word = std::bit_cast<ThrowSiteWord>(site->throwSite[0]);
-    if (static_cast<ThrowKind>(word.kind) != ThrowKind::NotAFunction)
-        return { };
-    if (callee == CalleeAtSite::ReadFromReceiver && !word.calleeIsReadFromReceiver)
-        return { };
-    return Image::current()->text().view(StringID(word.hasWideA ? site->throwSite[1] : word.narrowA()));
-}
-
-static StringView nameOfCalleeAtCallSite(VM& vm)
-{
-    auto frames = CompiledFrameIterator::tryCreateAtCallerOf(vm, vm.topCallFrame, vm.topEntryFrame);
-    if (!frames || frames->isAtEnd())
-        return { };
-    return nameOfCalleeAt(frames->callSite());
-}
-
-// `f.apply(receiver, list)` and `f.call(receiver)` name `f.apply` and `f.call` where `f` refuses the call, as bytecode does, which calls `f` at that place.
-// The built-in function is a function of the library. Its frame stands above the place unless it has left by its tail call, and entered in any other way it names nothing.
-// Where the compiler has taken `.call` out of the place, the name there is that of the function that was entered, not of its receiver.
-static StringView nameOfCalleeForwardedBy(auto& frames)
-{
-    FunctionID function = frames->frame().function;
-    std::optional<uint32_t> builtin = builtinOfFunctionInFrames(function) ? std::nullopt : Image::current()->programTables().builtinImplementedBy(function.index());
-    if (!builtin)
-        return { };
-    ASCIILiteral member = BuiltinID(*builtin) == Builtins::FunctionPrototypeApply ? ".apply"_s : BuiltinID(*builtin) == Builtins::FunctionPrototypeCall ? ".call"_s : ""_s;
-    frames->advanceToCallerMachineFrame();
-    StringView name = frames->isAtEnd() ? StringView() : nameOfCalleeAt(frames->callSite(), CalleeAtSite::ReadFromReceiver);
-    return !member.isEmpty() && name.endsWith(member) ? name : StringView();
-}
-
-static StringView nameOfForwardedCallee(VM& vm)
-{
-    auto frames = CompiledFrameIterator::tryCreateAtCallerOf(vm, vm.topCallFrame, vm.topEntryFrame);
-    if (!frames || frames->isAtEnd())
-        return { };
-    StringView name = nameOfCalleeAt(frames->callSite());
-    return name.isEmpty() ? nameOfCalleeForwardedBy(frames) : name;
-}
-
-StringView nameOfCalleeForwardedOnTop(VM& vm)
-{
-    auto frames = CompiledFrameIterator::tryCreateAtTop(vm);
-    if (!frames || frames->isAtEnd())
-        return { };
-    return nameOfCalleeForwardedBy(frames);
-}
-
-StringView instanceofExpressionOnTop(VM& vm)
-{
-    auto frames = CompiledFrameIterator::tryCreateAtTop(vm);
-    if (!frames || frames->isAtEnd())
-        return { };
-    return nameOfCalleeAt(frames->callSite());
-}
-
-bool readOnTopTestsObjectOfUpdate(VM& vm)
-{
-    auto frames = CompiledFrameIterator::tryCreateAtTop(vm);
-    if (!frames || frames->isAtEnd())
-        return false;
-    const CallSiteCache::Entry& callSite = frames->callSite();
-    std::optional<SourcePosition> position = Image::current()->positionOf(callSite.code.index(), callSite.site.callSite);
-    return position && position->startIsForCallers;
-}
-
-StringView nameOfConstructorThatRunsOnTop(VM& vm)
-{
-    CallFrame* constructorFrame = vm.topCallFrame;
-    EntryFrame* entryFrame = vm.topEntryFrame;
-    if (!constructorFrame || !entryFrame || isTopFrameCompiled(vm))
-        return { };
-    CallFrame* calleeOfCompiledCode = constructorFrame;
-    if (constructorFrame->callerFrameOrEntryFrame() == entryFrame) {
-        VMEntryRecord* record = vmEntryRecord(entryFrame);
-        calleeOfCompiledCode = record->prevTopCallFrame();
-        entryFrame = record->prevTopEntryFrame();
-        if (!calleeOfCompiledCode)
-            return { };
-    }
-    auto frames = CompiledFrameIterator::tryCreateAtCallerOf(vm, calleeOfCompiledCode, entryFrame);
-    if (!frames || frames->isAtEnd() || !frames->callSite().site.isConstruct())
-        return { };
-    return nameOfCalleeAt(frames->callSite());
 }
 
 static JSValue calleeOfDecodedReference(Instance* instance, EncodedJSValue callee)
@@ -614,36 +609,34 @@ JSC_DEFINE_JIT_OPERATION(operationAOTThrowUnlessCallable, void, (Instance* insta
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowUnlessCallable);
     JSValue value = calleeOfDecodedReference(instance, callee);
     if (!value.isCallable())
-        throwException(globalObject, scope, createNotAFunctionError(globalObject, value, nameOfForwardedCallee(vm)));
+        throwException(globalObject, scope, createNotAFunctionError(globalObject, value, nameOfCalleeAtCallSite(vm)));
     OPERATION_RETURN(scope);
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTThrowUnlessCallableNamed, void, (Instance* instance, EncodedJSValue callee, uint32_t name))
-{
-    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowUnlessCallableNamed);
-    JSValue value = calleeOfDecodedReference(instance, callee);
-    if (!value.isCallable()) {
-        StringView nameAtCallSite = nameOfCalleeAtCallSite(vm);
-        throwException(globalObject, scope, nameAtCallSite.isNull() ? createNotAFunctionError(globalObject, value, identifierAt(instance, name)) : createNotAFunctionError(globalObject, value, nameAtCallSite));
-    }
-    OPERATION_RETURN(scope);
-}
-
-static bool forwardsCallToReceiver(JSValue callee)
+static BuiltinID builtinThatForwardsCallToReceiver(JSValue callee)
 {
     std::optional<FunctionID> function = functionOf(callee.asCell());
     if (!function)
-        return false;
+        return { };
     std::optional<uint32_t> builtin = Image::current()->programTables().builtinImplementedBy(sourceFunctionOf(*function).index());
-    return builtin && (BuiltinID(*builtin) == Builtins::FunctionPrototypeCall || BuiltinID(*builtin) == Builtins::FunctionPrototypeApply);
+    if (!builtin || (BuiltinID(*builtin) != Builtins::FunctionPrototypeCall && BuiltinID(*builtin) != Builtins::FunctionPrototypeApply))
+        return { };
+    return BuiltinID(*builtin);
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTThrowUnlessForwardedCalleeIsCallable, void, (Instance* instance, EncodedJSValue callee, EncodedJSValue receiver))
+JSC_DEFINE_JIT_OPERATION(operationAOTThrowUnlessForwardedCallCanBeMade, void, (Instance* instance, EncodedJSValue callee, EncodedJSValue receiver, EncodedJSValue list))
 {
-    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowUnlessForwardedCalleeIsCallable);
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTThrowUnlessForwardedCallCanBeMade);
     JSValue value = calleeOfDecodedReference(instance, callee);
-    if (value.isCallable() && forwardsCallToReceiver(value))
+    if (BuiltinID forwards = value.isCallable() ? builtinThatForwardsCallToReceiver(value) : BuiltinID()) {
         value = calleeOfDecodedReference(instance, receiver);
+        JSValue applied = JSValue::decode(list);
+        if (forwards == Builtins::FunctionPrototypeApply && (!value.isCallable() || (!applied.isUndefinedOrNull() && !applied.isObject()))) {
+            MarkedArgumentBuffer read;
+            appendArrayLike(globalObject, vm, read, applied);
+            OPERATION_RETURN_IF_EXCEPTION(scope);
+        }
+    }
     if (!value.isCallable())
         throwException(globalObject, scope, createNotAFunctionError(globalObject, value, nameOfCalleeAtCallSite(vm)));
     OPERATION_RETURN(scope);
@@ -657,23 +650,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTThrowStackOverflowError, void, (Instance* i
     OPERATION_RETURN(scope);
 }
 
-// A caller that relies on the type has a landing for what is not of it. Any other caller takes whatever is returned, at its return address.
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindLandingOfMisfit, void*, (Instance* instance, void* returnAddress, EncodedJSValue misfit))
+static ALWAYS_INLINE UGPRPair lookupExceptionHandler(VM& vm, Instance* instance, CallerFrameAndPC* frameRecord)
 {
-    const VMState& state = instance->vm->aotState();
-    const CallSiteCache::Entry* site = state.callSiteCache->find(returnAddress);
-    if (!site)
-        site = state.callSiteCache->resolve(*state.image, returnAddress);
-    if (!site || site->isStubReturnSite() || !site->handler || site->handler->catchesExceptions())
-        return returnAddress;
-    instance->scratch.misfit = misfit;
-    return const_cast<uint8_t*>(state.image->codeOf(site->code.index())) + site->handler->codeOffset;
-}
-
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, (VM* vmPointer, Instance* instance))
-{
-    VM& vm = *vmPointer;
-    CallerFrameAndPC* frameRecord = AOT_OPERATION_FRAME_RECORD();
     CallFrame* callFrame = frameRecord->callerFrame;
     ExceptionWords& exceptions = instance->runtime.exceptions;
     Exception* exception = vm.exceptionForInspection();
@@ -688,21 +666,24 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, 
             rethrownException = uncheckedDowncast<Exception>(thrown.asCell());
     }
     bool isTermination = exception && vm.isTerminationException(exception);
-    CompiledUnwindResult found = isTermination ? CompiledUnwindResult { } : unwindRun(vm, { callFrame->rawReturnPC(), stackPointerOfCaller(callFrame), callFrame->callerFrame(), callFrame }, vm.topEntryFrame, *vmEntryRecord(vm.topEntryFrame), false);
+    auto unwind = [&]() ALWAYS_INLINE_LAMBDA {
+        return unwindRunOfThrow(vm, *instance, { callFrame->rawReturnPC(), callerStackPointer(callFrame), callFrame->callerFrame(), callFrame }, vm.topEntryFrame, *vmEntryRecord(vm.topEntryFrame));
+    };
+    CompiledUnwindResult found = isTermination ? CompiledUnwindResult { } : unwind();
     bool isHandled = found.status == CompiledUnwindStatus::FoundHandler;
     RELEASE_ASSERT(!isHandled || found.handler.code);
     bool takesException = found.handler.kind == CompiledHandlerKind::Finally;
-    UGPRPair handlerCodeAndFrame = makeUGPRPair(std::bit_cast<UCPURegister>(found.handler.code), std::bit_cast<UCPURegister>(found.handler.framePointer));
+    UGPRPair codeAndFrame = makeUGPRPair(std::bit_cast<UCPURegister>(found.handler.code), std::bit_cast<UCPURegister>(found.handler.framePointer));
     if (rethrownException && isHandled && !needsException) {
         if (!takesException)
             exceptions.thrownValue = JSValue::encode(rethrownException->value());
-        return handlerCodeAndFrame;
+        return codeAndFrame;
     }
     if (isHandled && (exception || !(takesException || needsException))) [[likely]]
-        return handlerCodeAndFrame;
+        return codeAndFrame;
     bool stackIsUnobserved = false;
     if (!exception && !rethrownException) {
-        if (removeCodePtrTag(frameRecord->callerFrame->rawReturnPC()) == instance->state->returnAddressOfThrowAfterCleanup) {
+        if (frameRecord->callerFrame->returnPCForInspection() == instance->state->returnAddressOfThrowAfterCleanup()) {
             if (uint64_t kept = instance->state->keptByCleanup)
                 rethrownException = exceptionKeptByCleanup(kept, JSValue::decode(exceptions.thrownValue));
         }
@@ -710,22 +691,25 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, 
             exceptions.thrownValue = JSValue::encode(rethrownException);
         if (isHandled && !needsException) {
             if (rethrownException)
-                return handlerCodeAndFrame;
+                return codeAndFrame;
             stackIsUnobserved = isCaughtAboveCleanup(vm, found.siteOfHandler);
-            // The handler takes the value, and makes an Exception of it if it wants one. That is a call.
             if (stackIsUnobserved)
-                return handlerCodeAndFrame;
+                return codeAndFrame;
         }
     }
     AOTOperationPrologueCallFrameTracer tracer(vm, frameRecord);
     if (!exception) {
+        DeferGCForAWhile deferGC(vm);
         JSValue thrown = JSValue::decode(std::exchange(exceptions.thrownValue, 0));
         RELEASE_ASSERT(thrown);
         auto scope = DECLARE_THROW_SCOPE(vm);
         auto action = Exception::StackCaptureAction::DoNotCaptureStack;
+        // The stack trace may want the site of an earlier throw there. The unwinder below goes by what the stub saved.
+        void* returnPCOfStub = callFrame->rawReturnPC();
         if (!stackIsUnobserved && !rethrownException)
             action = stackCaptureActionOfThrow(vm, *instance, thrown, frameRecord, found.hasLeftRun ? &found : nullptr);
         Exception* thrownException = throwException(instance->globalObject, scope, rethrownException ? thrown : JSValue(Exception::create(vm, thrown, action)));
+        callFrame->setReturnPC(returnPCOfStub);
         if (isHandled && takesException && !needsException) {
             auto topScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
             exceptions.thrownValue = JSValue::encode(thrownException);
@@ -733,12 +717,41 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, 
         }
     }
     if (isHandled)
-        return handlerCodeAndFrame;
+        return codeAndFrame;
     unwindBeyondCompiledFrames(vm, std::bit_cast<CallFrame*>(frameRecord), found.status);
     return makeUGPRPair(0, 0);
 }
 
-// First what the function has allocated below its return address, zero if it has a frame record. Second what its entry has put above its return address.
+static bool isCountedAsThrownByEffects(VM& vm)
+{
+    Exception* exception = vm.exceptionForInspection();
+    if (!exception || vm.isTerminationException(exception))
+        return false;
+    auto* error = dynamicDowncast<ErrorInstance>(exception->value());
+    return !error || (!error->isOutOfMemoryError() && !error->isStackOverflowError());
+}
+
+static void stopIfOperationThatThrewRanOtherCode(VM& vm, Instance* instance)
+{
+    EffectsNetWords& words = instance->effectsNet;
+    uint64_t held = std::exchange(words.operationHeldToRunNoOtherCode, 0);
+    uint64_t ran = std::exchange(words.operationThatRanOtherCode, 0);
+    uint64_t rows = ran ? words.rowsOfOperationThatRanOtherCode : words.rowsOfOperationHeldToRunNoOtherCode;
+    if (!ran && vm.didEnterVM)
+        ran = held;
+    if (ran)
+        operationAOTStopAtFalseEffects(instance, static_cast<uint32_t>(ran >> 32 & INT32_MAX), static_cast<uint32_t>(ran), static_cast<uint32_t>(Typed::PartOfEffects::RunsOtherCode), static_cast<uint32_t>(rows), 0);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, (VM* vm, Instance* instance))
+{
+    if (instance->effectsNet.operationHeldToRunNoOtherCode || instance->effectsNet.operationThatRanOtherCode) [[unlikely]]
+        stopIfOperationThatThrewRanOtherCode(*vm, instance);
+    if (uint64_t held = std::exchange(instance->effectsNet.callHeldToThrowNothing, 0); held && isCountedAsThrownByEffects(*vm)) [[unlikely]]
+        operationAOTStopAtFalseEffects(instance, static_cast<uint32_t>(held >> 32 & INT32_MAX), static_cast<uint32_t>(held), static_cast<uint32_t>(Typed::PartOfEffects::Throws), static_cast<uint32_t>(instance->effectsNet.rowsOfCallHeldToThrowNothing), 0);
+    return lookupExceptionHandler(*vm, instance, AOT_OPERATION_FRAME_RECORD());
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBytesAllocatedAtPrologueCheck, UGPRPair, (Instance*, const void* returnAddress))
 {
     const Image& image = *Image::current();
@@ -750,119 +763,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBytesAllocatedAtPrologueCheck, UGP
     return makeUGPRPair(bytesBelowReturnAddress, bytesAboveReturnAddress);
 }
 
-#if AOT_CHECKS_ASAN_SHADOW_IN_COMPILED_CODE
-
-// Behind the report of a check whose slow half lies at the end of the function stands a jump to the access.
-static const void* addressOfAccess(const void* returnAddress)
+static NEVER_INLINE JSValue enterWithManyArguments(VM& vm, const CallData& callData, JSObject* callee, JSValue thisSlot, JSCell* context, const ArgList& args)
 {
-    constexpr uint8_t breakpoint = 0xcc;
-    constexpr uint8_t nearJump = 0xe9;
-    auto* bytes = static_cast<const uint8_t*>(returnAddress);
-    if (bytes[0] != breakpoint || bytes[1] != nearJump)
-        return returnAddress;
-    int32_t distance;
-    memcpy(&distance, bytes + 2, sizeof(distance));
-    return bytes + 2 + sizeof(distance) + distance;
-}
-
-static bool isBehindCall(const void* address)
-{
-    constexpr uint8_t nearCall = 0xe8;
-    constexpr uint8_t group5 = 0xff;
-    auto* bytes = static_cast<const uint8_t*>(address);
-    if (bytes[-5] == nearCall)
-        return true;
-    for (int length : { 2, 3, 4, 6, 7 }) {
-        if (bytes[-length] == group5 && (bytes[1 - length] & 0x38) == 0x10)
-            return true;
-    }
-    return false;
-}
-
-static void printNameOfStubAt(const Image& image, uint32_t offsetInSharedCode)
-{
-    const StubAddressInImage* stub = nullptr;
-    for (const StubAddressInImage& candidate : image.section<StubAddressInImage>(ImageSection::StubAddresses)) {
-        if (candidate.offset <= offsetInSharedCode && (!stub || candidate.offset > stub->offset))
-            stub = &candidate;
-    }
-    if (!stub)
-        return;
-    StubKey key = StubKey::fromBits(stub->key);
-    const StubDescriptor& descriptor = descriptorOf(key.family());
-    dataLog(" ", descriptor.name);
-    if (key.form() < descriptor.formNames.size())
-        dataLog(".", descriptor.formNames[key.form()]);
-}
-
-// A stub without a frame record, and a function without one, have their return address somewhere between the stack pointer and the frame record above.
-SUPPRESS_ASAN static void collectCompiledFrames(const Image& image, bool hasFrameRecord, void* const* stackPointer, void* const* frameRecord, WTF::Vector<const void*, 64>& addresses)
-{
-    const StackBounds& stack = Thread::currentSingleton().stack();
-    if (!stack.contains(const_cast<void**>(frameRecord)))
-        return;
-    if (!hasFrameRecord && stack.contains(const_cast<void**>(stackPointer))) {
-        for (void* const* word = stackPointer; word < frameRecord; ++word) {
-            if (image.locate(*word).kind == CodeKind::Function && isBehindCall(*word))
-                addresses.append(*word);
-        }
-    }
-    while (addresses.size() < addresses.capacity()) {
-        addresses.append(frameRecord[1]);
-        auto* next = static_cast<void* const*>(frameRecord[0]);
-        if (next <= frameRecord || !stack.contains(const_cast<void**>(next)))
-            break;
-        frameRecord = next;
-    }
-}
-
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReportPoisonedAccess, void, (Instance*, void* address, uint32_t sizeAndIsStore, void* const* stackPointer))
-{
-    void* returnAddress = __builtin_return_address(0);
-    void* frame = __builtin_frame_address(1);
-    const Image& image = *Image::current();
-    CodeLocation location = image.locate(returnAddress);
-    WTF::Vector<const void*, 64> addresses;
-    bool hasFrameRecord = false;
-    if (location.kind == CodeKind::Stub) {
-        dataLog("AOT: compiled code touches poisoned memory: a stub");
-        printNameOfStubAt(image, location.offset);
-        dataLogLn(", at ", imageCodeOffset(returnAddress).value_or(0), " bytes into the code of the image");
-    } else {
-        dataLogLn("AOT: compiled code touches poisoned memory: function ", location.function, ", at ", imageCodeOffset(returnAddress).value_or(0), " bytes into the code of the image");
-        const void* access = addressOfAccess(returnAddress);
-        addresses.append(access);
-        CodeLocation locationOfAccess = image.locate(access);
-        hasFrameRecord = image.frameOf(location.function).hasFrameRecord() && image.hasFrameAt(locationOfAccess.function, locationOfAccess.offset);
-    }
-    collectCompiledFrames(image, hasFrameRecord, stackPointer, static_cast<void* const*>(frame), addresses);
-    dataLog(describeCodeAddresses(addresses.span()));
-    __asan_report_error(returnAddress, frame, frame, address, sizeAndIsStore >> 8, sizeAndIsStore & 0xff);
-    CRASH();
-}
-
-#endif
-
-static ALWAYS_INLINE JSValue enterWithArgumentList(VM& vm, const CallData& callData, JSObject* callee, JSValue thisSlot, JSCell* context, const ArgList& args)
-{
-    switch (args.size()) {
-    case 0:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context);
-    case 1:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0));
-    case 2:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0), args.at(1));
-    case 3:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0), args.at(1), args.at(2));
-    case 4:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0), args.at(1), args.at(2), args.at(3));
-    case 5:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0), args.at(1), args.at(2), args.at(3), args.at(4));
-    case 6:
-        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0), args.at(1), args.at(2), args.at(3), args.at(4), args.at(5));
-    default:
-        break;
-    }
     ProtoCallFrame protoCallFrame;
     if (args.size() <= adapterArgumentCountWithOutOfLineArguments) {
         protoCallFrame.init(nullptr, callData.compiled.realm, callee, thisSlot, context, 1 + args.size(), args.data());
@@ -876,9 +778,35 @@ static ALWAYS_INLINE JSValue enterWithArgumentList(VM& vm, const CallData& callD
     return JSValue::decode(vmEntryToJavaScript(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
 }
 
-// As Interpreter::executeCall and Interpreter::executeConstruct enter a function of the engine.
+static ALWAYS_INLINE JSValue loadArgument(const ArgList& args, size_t index)
+{
+    return JSValue::decode(WTF::opaque(JSValue::encode(args.at(index))));
+}
+
+static ALWAYS_INLINE JSValue enterWithArgumentList(VM& vm, const CallData& callData, JSObject* callee, JSValue thisSlot, JSCell* context, const ArgList& args)
+{
+    switch (args.size()) {
+    case 0:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context);
+    case 1:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context, args.at(0));
+    case 2:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context, loadArgument(args, 0), loadArgument(args, 1));
+    case 3:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context, loadArgument(args, 0), loadArgument(args, 1), loadArgument(args, 2));
+    case 4:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context, loadArgument(args, 0), loadArgument(args, 1), loadArgument(args, 2), loadArgument(args, 3));
+    case 5:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context, loadArgument(args, 0), loadArgument(args, 1), loadArgument(args, 2), loadArgument(args, 3), loadArgument(args, 4));
+    case 6:
+        return enterCompiledCode(vm, callData, callee, thisSlot, context, loadArgument(args, 0), loadArgument(args, 1), loadArgument(args, 2), loadArgument(args, 3), loadArgument(args, 4), loadArgument(args, 5));
+    default:
+        return enterWithManyArguments(vm, callData, callee, thisSlot, context, args);
+    }
+}
+
 template<bool isConstruct>
-static ALWAYS_INLINE JSValue enterFromEngine(VM& vm, JSObject* callee, const CallData& callData, JSValue thisSlot, JSCell* context, const ArgList& args)
+static NEVER_INLINE JSValue enterFromEngine(VM& vm, JSObject* callee, const CallData& callData, JSValue thisSlot, JSCell* context, const ArgList& args)
 {
     ASSERT(callData.type == CallData::Type::Compiled);
 
@@ -912,7 +840,13 @@ static ALWAYS_INLINE JSValue enterFromEngine(VM& vm, JSObject* callee, const Cal
 
 JSValue callCompiledCode(VM& vm, JSObject* callee, const CallData& callData, JSValue thisValue, JSCell* context, const ArgList& args)
 {
-    return enterFromEngine<false>(vm, callee, callData, thisValue, context, args);
+    if (!vm.entryScope || !vm.isSafeToRecurseSoft() || vm.disallowVMEntryCount || args.size() > 6) [[unlikely]]
+        return enterFromEngine<false>(vm, callee, callData, thisValue, context, args);
+    ASSERT(!vm.isCollectorBusyOnCurrentThread());
+    vm.clearLastException();
+    JSValue result = enterWithArgumentList(vm, callData, callee, thisValue, context, args);
+    vm.didEnterVM = true;
+    return result;
 }
 
 JSValue callCompiledCode(JSGlobalObject* realm, JSCell* closure, JSValue thisValue, const ArgList& arguments)

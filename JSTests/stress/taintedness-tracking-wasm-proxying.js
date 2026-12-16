@@ -1,6 +1,9 @@
 //@ skip if !$isWasmPlatform
 //@ requireOptions("--forceDiskCache=0")
 //@ requireOptions("--jitMemoryReservationSize=268435456")
+// Bun: upstream runs this with the allocation fuzzer of the ftl-eager-no-cjit mode too. A module allocates executable memory for
+// its entry gates when it is instantiated (328276@main), and a refusal is "LinkError: Out of executable memory".
+//@ requireOptions("--useExecutableAllocationFuzz=false")
 
 let verbose = false;
 

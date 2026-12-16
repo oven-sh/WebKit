@@ -35,7 +35,7 @@
 #include <wtf/Insertion.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class InsertionSet;
 
@@ -120,6 +120,6 @@ private:
     Vector<BlockInsertion, 8> m_insertions;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

@@ -28,6 +28,7 @@
 
 #include "AXObjectCache.h"
 #include "CompositionEvent.h"
+#include "DocumentInlines.h"
 #include "DocumentView.h"
 #include "EventContext.h"
 #include "EventNames.h"
@@ -50,6 +51,7 @@
 #include "TouchEvent.h"
 #include "page/LocalDOMWindow.h"
 #include <wtf/Scope.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/text/TextStream.h>
 
 namespace WebCore {
@@ -87,7 +89,7 @@ static void callDefaultEventHandlersInBubblingOrder(Event& event, const EventPat
     }
 }
 
-static bool LEGACY_NODELETE isInShadowTree(EventTarget* target)
+NODELETE static bool isInShadowTree(EventTarget* target)
 {
     auto* node = dynamicDowncast<Node>(target);
     return node && node->isInShadowTree();
@@ -186,10 +188,25 @@ static void resetAfterDispatchInShadowTree(Event& event)
     // FIXME: We should also clear the event's touch target list.
 }
 
+static void dispatchEventWithoutDebuggerDeferral(Node&, Event&);
+
 void EventDispatcher::dispatchEvent(Node& node, Event& event)
 {
     ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::isEventDispatchAllowedInSubtree(node));
 
+    Ref document = node.document();
+    if (document->shouldDeferLifecycleEventForDebugger(event)) [[unlikely]] {
+        document->queueTaskToDispatchDeferredLifecycleEvent(node, [event = Ref { event }](Node& queuedNode) {
+            dispatchEventWithoutDebuggerDeferral(queuedNode, event);
+        });
+        return;
+    }
+
+    dispatchEventWithoutDebuggerDeferral(node, event);
+}
+
+static void dispatchEventWithoutDebuggerDeferral(Node& node, Event& event)
+{
     LOG_WITH_STREAM(Events, stream << "EventDispatcher::dispatchEvent " << event << " on node " << node);
 
     Ref protectedNode { node };
@@ -217,16 +234,16 @@ void EventDispatcher::dispatchEvent(Node& node, Event& event)
         return;
     }
 
-    EventPath eventPath { node, event };
+    auto eventPath = makeUniqueRef<EventPath>(node, event);
 
     if (event.isTrusted() && is<MouseEvent>(event)
         && (typeInfo.type() == EventType::mousedown || typeInfo.type() == EventType::mouseup || typeInfo.type() == EventType::click || typeInfo.type() == EventType::dblclick)) {
-        eventPath.adjustForDisabledFormControl();
+        eventPath->adjustForDisabledFormControl();
     }
 
     bool shouldClearTargetsAfterDispatch = false;
-    for (size_t i = eventPath.size(); i > 0; --i) {
-        const EventContext& eventContext = eventPath.contextAt(i - 1);
+    for (size_t i = eventPath->size(); i > 0; --i) {
+        const EventContext& eventContext = eventPath->contextAt(i - 1);
         // FIXME: We should also set shouldClearTargetsAfterDispatch to true if an EventTarget object in eventContext's touch target list
         // is a node and its root is a shadow root.
         if (eventContext.target()) {
@@ -240,8 +257,8 @@ void EventDispatcher::dispatchEvent(Node& node, Event& event)
         // Use the retargeted target from the outermost event path context,
         // since the EventPath applies retargeting across shadow boundaries.
         // The path may be empty if adjustForDisabledFormControl() truncated it.
-        if (!eventPath.isEmpty()) {
-            event.setTarget(RefPtr { eventPath.last().target() });
+        if (!eventPath->isEmpty()) {
+            event.setTarget(RefPtr { eventPath->last().target() });
             if (shouldClearTargetsAfterDispatch)
                 resetAfterDispatchInShadowTree(event);
         }
@@ -270,7 +287,7 @@ void EventDispatcher::dispatchEvent(Node& node, Event& event)
             cache->onTrustedUserInputWillDispatch(node, event);
     }
 
-    if (!event.propagationStopped() && !eventPath.isEmpty() && !shouldSuppressEventDispatchInDOM(node, event) && listenerCounts.hasAny()) {
+    if (!event.propagationStopped() && !eventPath->isEmpty() && !shouldSuppressEventDispatchInDOM(node, event) && listenerCounts.hasAny()) {
         event.setEventPath(eventPath);
         dispatchEventInDOM(event, eventPath, listenerCounts);
     }
@@ -302,7 +319,7 @@ static void dispatchEventWithType(std::span<T* const> targets, Event& event)
     ASSERT(targets.size() >= 1);
     ASSERT(targets.front());
 
-    EventPath eventPath { targets };
+    auto eventPath = makeUniqueRef<EventPath>(targets);
     event.setTarget(RefPtr { targets.front() });
     event.setEventPath(eventPath);
     event.resetBeforeDispatch();

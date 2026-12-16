@@ -119,6 +119,9 @@ enum class WebKit::WebEventType : uint32_t {
     float gestureRotation;
     bool canPreventNativeGestures;
 #endif
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    bool canPreventNativeGestures;
+#endif
 };
 
 [RefCounted] class WebKit::WebTouchEvent {
@@ -180,8 +183,8 @@ enum class WebKit::WebEventType : uint32_t {
 };
 
 [CustomHeader] enum class WebKit::WebEventInputSource : uint8_t {
-    UserDriven,
-    Automation,
+    Default,
+    Touch,
 };
 
 enum class WebKit::GestureWasCancelled : bool;

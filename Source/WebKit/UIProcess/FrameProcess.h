@@ -40,18 +40,22 @@ enum class LoadedWebArchive : bool;
 
 // Note: This object should only be referenced by WebFrameProxy because its destructor is an
 // important part of managing the lifetime of a frame and the process used by the frame.
+// The exceptions are WebPageProxy::didDestroyFrame(), which keeps a removed frame's FrameProcess
+// alive until the frame's process finishes removing the frame, so that frames created in the
+// meantime keep using the same process, and WebBackForwardCacheEntry, which keeps the process
+// that holds a document cached in place in the browsing context group.
 class FrameProcess : public RefCountedAndCanMakeWeakPtr<FrameProcess> {
 public:
     ~FrameProcess();
 
     const std::optional<WebCore::Site>& site() const LIFETIME_BOUND { return m_site; }
-    const WebProcessProxy& process() const { return m_process.get(); }
-    WebProcessProxy& process() { return m_process.get(); }
+    const WebProcessProxy& process() const LIFETIME_BOUND { return m_process.get(); }
+    WebProcessProxy& process() LIFETIME_BOUND { return m_process.get(); }
     bool isSharedProcess() const { return !m_site; }
     const WebCore::Site& sharedProcessMainFrameSite() const LIFETIME_BOUND { ASSERT(!m_site); return m_mainFrameSite; }
     bool isArchiveProcess() const { return m_isArchiveProcess; }
 
-    BrowsingContextGroup* LEGACY_NODELETE browsingContextGroup() const;
+    NODELETE BrowsingContextGroup* browsingContextGroup() const;
 
     void incrementFrameCount() { m_frameCount++; }
     void decrementFrameCount() { m_frameCount--; }

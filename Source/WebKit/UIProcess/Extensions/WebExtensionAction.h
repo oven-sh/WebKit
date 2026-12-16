@@ -77,9 +77,9 @@ public:
     enum class Appearance : uint8_t { Default, Light, Dark, Both };
 #endif
 
-    bool LEGACY_NODELETE operator==(const WebExtensionAction&) const;
+    NODELETE bool operator==(const WebExtensionAction&) const;
 
-    WebExtensionContext* LEGACY_NODELETE extensionContext() const;
+    NODELETE WebExtensionContext* extensionContext() const;
     RefPtr<WebExtensionTab> tab() const { return m_tab.value_or(nullptr).get(); }
     RefPtr<WebExtensionWindow> window() const { return m_window.value_or(nullptr).get(); }
 
@@ -99,10 +99,10 @@ public:
 #endif
 
     String label(FallbackWhenEmpty = FallbackWhenEmpty::Yes) const;
-    void setLabel(String);
+    void setLabel(const String&);
 
     String badgeText() const;
-    void setBadgeText(String);
+    void setBadgeText(const String&);
 
     bool hasUnreadBadgeText() const;
     void setHasUnreadBadgeText(bool);
@@ -116,7 +116,7 @@ public:
     bool canProgrammaticallyPresentPopup() const;
 
     String popupPath() const;
-    void setPopupPath(String);
+    void setPopupPath(const String&);
 
     NSString *popupWebViewInspectionName();
     void setPopupWebViewInspectionName(const String&);

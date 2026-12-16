@@ -67,8 +67,8 @@ template<typename T> inline bool TryMallocReturnValue::getValue(T*& data)
 class ForbidMallocUseForCurrentThreadScope {
 public:
 #if ASSERT_ENABLED
-    WTF_EXPORT_PRIVATE ForbidMallocUseForCurrentThreadScope();
-    WTF_EXPORT_PRIVATE ~ForbidMallocUseForCurrentThreadScope();
+    NODELETE WTF_EXPORT_PRIVATE ForbidMallocUseForCurrentThreadScope();
+    NODELETE WTF_EXPORT_PRIVATE ~ForbidMallocUseForCurrentThreadScope();
 #else
     ForbidMallocUseForCurrentThreadScope() = default;
     ALWAYS_INLINE ~ForbidMallocUseForCurrentThreadScope() { }
@@ -83,8 +83,8 @@ public:
 class DisableMallocRestrictionsForCurrentThreadScope {
 public:
 #if ASSERT_ENABLED
-    WTF_EXPORT_PRIVATE DisableMallocRestrictionsForCurrentThreadScope();
-    WTF_EXPORT_PRIVATE ~DisableMallocRestrictionsForCurrentThreadScope();
+    NODELETE WTF_EXPORT_PRIVATE DisableMallocRestrictionsForCurrentThreadScope();
+    NODELETE WTF_EXPORT_PRIVATE ~DisableMallocRestrictionsForCurrentThreadScope();
 #else
     DisableMallocRestrictionsForCurrentThreadScope() = default;
     ~DisableMallocRestrictionsForCurrentThreadScope() { }
@@ -109,13 +109,14 @@ using WTF::DisableMallocRestrictionsForCurrentThreadScope;
 using WTF::ForbidMallocUseForCurrentThreadScope;
 
 // FIXME: de-duplicate with WTF_DEPRECATED_MAKE_FAST_ALLOCATED_IMPL
+// (WTF_MALLOC_FOR_CLASS_OF_THIS_FUNCTION_WITH_ALLOCATOR is defined in FastMalloc.h, which includes this header.)
 #define WTF_MAKE_CONFIGURABLE_ALLOCATED_IMPL(alloc, family) \
     void* operator new(size_t, void* p) { return p; } \
     void* operator new[](size_t, void* p) { return p; } \
     \
     void* operator new(size_t size) \
     { \
-        return alloc::malloc(size); \
+        return WTF_MALLOC_FOR_CLASS_OF_THIS_FUNCTION_WITH_ALLOCATOR(alloc, size); \
     } \
     \
     void operator delete(void* p) \
@@ -125,7 +126,7 @@ using WTF::ForbidMallocUseForCurrentThreadScope;
     \
     void* operator new[](size_t size) \
     { \
-        return alloc::malloc(size); \
+        return WTF_MALLOC_FOR_CLASS_OF_THIS_FUNCTION_WITH_ALLOCATOR(alloc, size); \
     } \
     \
     void operator delete[](void* p) \

@@ -184,7 +184,6 @@ void JSTestDefaultToJSONIndirectInheritance::analyzeHeap(JSCell* cell, HeapAnaly
     Base::analyzeHeap(cell, analyzer);
 }
 
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(BINDING_INTEGRITY)
 #if PLATFORM(WIN)
 #pragma warning(disable: 4483)
@@ -200,18 +199,17 @@ static inline void verifyVTable(TestDefaultToJSONIndirectInheritance* ptr)
 #if PLATFORM(WIN)
         void* expectedVTablePointer = __identifier("??_7TestDefaultToJSONIndirectInheritance@WebCore@@6B@");
 #else
-        void* expectedVTablePointer = &_ZTVN7WebCore36TestDefaultToJSONIndirectInheritanceE[2];
+        const void* expectedVTablePointer = itaniumVTableAddressPoint<2>(_ZTVN7WebCore36TestDefaultToJSONIndirectInheritanceE);
 #endif
 
         // If you hit this assertion you either have a use after free bug, or
         // TestDefaultToJSONIndirectInheritance has subclasses. If TestDefaultToJSONIndirectInheritance has subclasses that get passed
         // to toJS() we currently require TestDefaultToJSONIndirectInheritance you to opt out of binding hardening
         // by adding the SkipVTableValidation attribute to the interface IDL definition
-        RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(actualVTablePointer == expectedVTablePointer);
+        RELEASE_ASSERT(actualVTablePointer == expectedVTablePointer);
     }
 }
 #endif
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<TestDefaultToJSONIndirectInheritance>&& impl)
 {

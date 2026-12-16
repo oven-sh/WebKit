@@ -122,7 +122,7 @@ struct OverloadCandidate {
     AbstractType result;
 };
 
-using ValidationFunction = std::optional<String>(*)(const FixedVector<std::optional<ConstantValue>>&, const FixedVector<const Type*>&);
+using ValidationFunction = std::optional<String>(*)(const FixedVector<std::optional<ConstantValue>>&, std::span<const Type* const>);
 
 struct OverloadedDeclaration {
     enum Kind : uint8_t {
@@ -137,15 +137,16 @@ struct OverloadedDeclaration {
     std::expected<ConstantValue, String> (*constantFunction)(const Type*, const FixedVector<ConstantValue>&);
     ValidationFunction validationFunction;
     OptionSet<ShaderStage> visibility;
-    Vector<OverloadCandidate> overloads;
+    Vector<OverloadCandidate> (*buildOverloads)(TypeStore&);
+    Vector<OverloadCandidate> overloads { };
 };
 
 struct SelectedOverload {
-    FixedVector<const Type*> parameters;
+    WTF::Vector<const Type*, 8> parameters;
     const Type* result;
 };
 
-std::optional<SelectedOverload> resolveOverloads(TypeStore&, const Vector<OverloadCandidate>&, const Vector<const Type*>& valueArguments, const Vector<const Type*>& typeArguments);
+std::optional<SelectedOverload> resolveOverloads(TypeStore&, const Vector<OverloadCandidate>&, std::span<const Type* const> valueArguments, std::span<const Type* const> typeArguments);
 
 template<typename T>
 AbstractType allocateAbstractType(T&& type)

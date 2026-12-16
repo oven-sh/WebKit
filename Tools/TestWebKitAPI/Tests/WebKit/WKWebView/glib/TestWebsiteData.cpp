@@ -84,6 +84,23 @@ static void serverCallback(SoupServer* server, SoupServerMessage* message, const
     } else if (g_str_equal(path, "/service/empty-worker.js")) {
         soup_message_body_complete(responseBody);
         soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
+    } else if (g_str_equal(path, "/shared-worker.html")) {
+        static const char* sharedWorkerHTML = "<html><body><script>"
+            "const worker = new SharedWorker('/shared-worker.js');"
+            "worker.port.onmessage = (event) => document.title = event.data;"
+            "</script></body></html>";
+        soup_message_body_append(responseBody, SOUP_MEMORY_STATIC, sharedWorkerHTML, strlen(sharedWorkerHTML));
+        soup_message_body_complete(responseBody);
+        soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
+    } else if (g_str_equal(path, "/shared-worker.js")) {
+        static const char* sharedWorkerJS = "onconnect = (event) => event.ports[0].postMessage('Connected');";
+        auto* responseHeaders = soup_server_message_get_response_headers(message);
+        soup_message_headers_replace(responseHeaders, "Content-Type", "text/javascript");
+        // The page is not cross-origin isolated and the worker is, so the worker cannot run in the page's process.
+        soup_message_headers_replace(responseHeaders, "Cross-Origin-Embedder-Policy", "require-corp");
+        soup_message_body_append(responseBody, SOUP_MEMORY_STATIC, sharedWorkerJS, strlen(sharedWorkerJS));
+        soup_message_body_complete(responseBody);
+        soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
     } else if (g_str_equal(path, "/compression-dictionary/page")) {
         // The query string is forwarded to the dictionary request so that every registration is a
         // network load, and names the dictionary to fetch.
@@ -423,6 +440,27 @@ static void testWebsiteDataEphemeral(WebViewTest* test, gconstpointer)
 #endif
 }
 
+// Website data is written to disk asynchronously, so it has to be polled for. Give up well inside
+// the timeout of the test so that the caller gets to assert on the data it wanted instead of the
+// harness killing the test.
+static const double kWebsiteDataPollInterval = 0.1;
+static const unsigned kWebsiteDataPollCount = 20;
+
+static bool hasSingleEntryWithTypes(GList* dataList, WebKitWebsiteDataTypes expectedTypes)
+{
+    return dataList && !dataList->next && webkit_website_data_get_types(static_cast<WebKitWebsiteData*>(dataList->data)) == expectedTypes;
+}
+
+static GList* waitUntilSingleEntryHasTypes(WebsiteDataTest* test, WebKitWebsiteDataTypes types, WebKitWebsiteDataTypes expectedTypes)
+{
+    GList* dataList = test->fetch(types);
+    for (unsigned i = 0; i < kWebsiteDataPollCount && !hasSingleEntryWithTypes(dataList, expectedTypes); ++i) {
+        test->wait(kWebsiteDataPollInterval);
+        dataList = test->fetch(types);
+    }
+    return dataList;
+}
+
 static void testWebsiteDataCache(WebsiteDataTest* test, gconstpointer)
 {
     static const WebKitWebsiteDataTypes cacheTypes = static_cast<WebKitWebsiteDataTypes>(WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE);
@@ -436,11 +474,8 @@ static void testWebsiteDataCache(WebsiteDataTest* test, gconstpointer)
     test->waitUntilLoadFinished();
 
     // Disk cache delays the storing of initial resources for 1 second to avoid
-    // affecting early page load. So, wait here to make sure resources
-    // have already been stored.
-    test->wait(2);
-
-    dataList = test->fetch(cacheTypes);
+    // affecting early page load.
+    dataList = waitUntilSingleEntryHasTypes(test, cacheTypes, cacheTypes);
     g_assert_nonnull(dataList);
     g_assert_cmpuint(g_list_length(dataList), ==, 1);
     WebKitWebsiteData* data = static_cast<WebKitWebsiteData*>(dataList->data);
@@ -512,6 +547,55 @@ static void testWebsiteDataCache(WebsiteDataTest* test, gconstpointer)
     g_assert_null(dataList);
 }
 
+static void testWebsiteDataCacheClearPendingWrites(WebsiteDataTest* test, gconstpointer)
+{
+    static const WebKitWebsiteDataTypes cacheTypes = static_cast<WebKitWebsiteDataTypes>(WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE);
+
+    test->clear(cacheTypes, 0);
+    g_assert_null(test->fetch(cacheTypes));
+
+    test->loadURI(kServer->getURIForPath("/empty"));
+    test->waitUntilLoadFinished();
+
+    // The disk cache delays its first write by 1 second, so the resource is still waiting to be
+    // stored when the cache is cleared.
+    test->clear(WEBKIT_WEBSITE_DATA_DISK_CACHE, 0);
+    test->wait(2);
+    g_assert_null(test->fetch(WEBKIT_WEBSITE_DATA_DISK_CACHE));
+
+    test->clear(cacheTypes, 0);
+    test->loadURI(kServer->getURIForPath("/empty"));
+    test->waitUntilLoadFinished();
+
+    // Clearing data modified since the last microsecond does not cancel an older pending write.
+    test->clear(WEBKIT_WEBSITE_DATA_DISK_CACHE, 1);
+    GList* dataList = waitUntilSingleEntryHasTypes(test, WEBKIT_WEBSITE_DATA_DISK_CACHE, WEBKIT_WEBSITE_DATA_DISK_CACHE);
+    g_assert_nonnull(dataList);
+
+    test->clear(cacheTypes, 0);
+}
+
+static void testWebsiteDataCacheRemovePendingWrites(WebsiteDataTest* test, gconstpointer)
+{
+    static const WebKitWebsiteDataTypes cacheTypes = static_cast<WebKitWebsiteDataTypes>(WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE);
+
+    test->clear(cacheTypes, 0);
+    g_assert_null(test->fetch(cacheTypes));
+
+    test->loadURI(kServer->getURIForPath("/empty"));
+    test->waitUntilLoadFinished();
+
+    // The resource is still waiting to be stored in the disk cache, so the origin is only listed
+    // for the memory cache when its cache data is removed.
+    GList* dataList = test->fetch(cacheTypes);
+    g_assert_nonnull(dataList);
+    test->remove(cacheTypes, dataList);
+    test->wait(2);
+    g_assert_null(test->fetch(WEBKIT_WEBSITE_DATA_DISK_CACHE));
+
+    test->clear(cacheTypes, 0);
+}
+
 static guint64 diskCacheSize(WebsiteDataTest* test)
 {
     GList* dataList = test->fetch(WEBKIT_WEBSITE_DATA_DISK_CACHE);
@@ -522,17 +606,11 @@ static guint64 diskCacheSize(WebsiteDataTest* test)
     return webkit_website_data_get_size(static_cast<WebKitWebsiteData*>(dataList->data), WEBKIT_WEBSITE_DATA_DISK_CACHE);
 }
 
-// Writing to and removing from the disk cache is asynchronous, so the size has to be polled for.
-// Give up well inside the timeout of the test so that the caller gets to assert on the size it
-// wanted instead of the harness killing the test.
-static const double kDiskCacheSizePollInterval = 0.1;
-static const unsigned kDiskCacheSizePollCount = 20;
-
 static guint64 waitUntilDiskCacheSizeIsAtLeast(WebsiteDataTest* test, guint64 minimumSize)
 {
     guint64 size = diskCacheSize(test);
-    for (unsigned i = 0; i < kDiskCacheSizePollCount && size < minimumSize; ++i) {
-        test->wait(kDiskCacheSizePollInterval);
+    for (unsigned i = 0; i < kWebsiteDataPollCount && size < minimumSize; ++i) {
+        test->wait(kWebsiteDataPollInterval);
         size = diskCacheSize(test);
     }
     return size;
@@ -541,8 +619,8 @@ static guint64 waitUntilDiskCacheSizeIsAtLeast(WebsiteDataTest* test, guint64 mi
 static guint64 waitUntilDiskCacheSizeIsAtMost(WebsiteDataTest* test, guint64 maximumSize)
 {
     guint64 size = diskCacheSize(test);
-    for (unsigned i = 0; i < kDiskCacheSizePollCount && size > maximumSize; ++i) {
-        test->wait(kDiskCacheSizePollInterval);
+    for (unsigned i = 0; i < kWebsiteDataPollCount && size > maximumSize; ++i) {
+        test->wait(kWebsiteDataPollInterval);
         size = diskCacheSize(test);
     }
     return size;
@@ -655,6 +733,28 @@ static void testWebsiteDataCompressionDictionaryOtherOrigin(WebsiteDataTest* tes
     test->clear(cacheTypes, 0);
 }
 
+static void testWebsiteDataCompressionDictionaryRemovePendingWrites(WebsiteDataTest* test, gconstpointer)
+{
+    static const WebKitWebsiteDataTypes cacheTypes = static_cast<WebKitWebsiteDataTypes>(WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE);
+
+    test->clear(cacheTypes, 0);
+    g_assert_null(test->fetch(cacheTypes));
+
+    WebViewTest::NetworkPolicyGuard guard(test, WEBKIT_TLS_ERRORS_POLICY_IGNORE);
+    enableCompressionDictionary(test);
+
+    // The dictionary record and the regular cache entry are still waiting to be stored in the disk
+    // cache, so the origin is only listed for the memory cache when its cache data is removed.
+    loadCompressionDictionaryPage(test, kHttpsServer, "1");
+    GList* dataList = test->fetch(cacheTypes);
+    g_assert_nonnull(dataList);
+    test->remove(cacheTypes, dataList);
+    test->wait(2);
+    g_assert_null(test->fetch(WEBKIT_WEBSITE_DATA_DISK_CACHE));
+
+    test->clear(cacheTypes, 0);
+}
+
 static void testWebsiteDataStorage(WebsiteDataTest* test, gconstpointer)
 {
     static const WebKitWebsiteDataTypes storageTypes = static_cast<WebKitWebsiteDataTypes>(WEBKIT_WEBSITE_DATA_SESSION_STORAGE | WEBKIT_WEBSITE_DATA_LOCAL_STORAGE);
@@ -668,9 +768,7 @@ static void testWebsiteDataStorage(WebsiteDataTest* test, gconstpointer)
     test->waitUntilLoadFinished();
 
     // Local storage uses a 1 second timer to update the database.
-    test->wait(1);
-
-    dataList = test->fetch(storageTypes);
+    dataList = waitUntilSingleEntryHasTypes(test, storageTypes, storageTypes);
     g_assert_nonnull(dataList);
     g_assert_cmpuint(g_list_length(dataList), ==, 1);
     WebKitWebsiteData* data = static_cast<WebKitWebsiteData*>(dataList->data);
@@ -685,7 +783,7 @@ static void testWebsiteDataStorage(WebsiteDataTest* test, gconstpointer)
 
     // Get also cached data, and clear it.
     static const WebKitWebsiteDataTypes cacheAndStorageTypes = static_cast<WebKitWebsiteDataTypes>(storageTypes | WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE);
-    dataList = test->fetch(cacheAndStorageTypes);
+    dataList = waitUntilSingleEntryHasTypes(test, cacheAndStorageTypes, cacheAndStorageTypes);
     g_assert_nonnull(dataList);
     g_assert_cmpuint(g_list_length(dataList), ==, 1);
     data = static_cast<WebKitWebsiteData*>(dataList->data);
@@ -995,6 +1093,16 @@ static void testWebsiteDataServiceWorkerRegistrations(WebsiteDataTest* test, gco
     g_assert_null(dataList);
 }
 
+static void testWebsiteDataRemovalWithSharedWorker(WebsiteDataTest* test, gconstpointer)
+{
+    // The shared worker runs in its own process, which does not exit while the page exists, so the removal must not wait for it.
+    test->loadURI(kServer->getURIForPath("/shared-worker.html"));
+    test->waitUntilTitleChangedTo("Connected");
+    gint64 start = g_get_monotonic_time();
+    test->clear(WEBKIT_WEBSITE_DATA_ALL, 0);
+    g_assert_cmpint(g_get_monotonic_time() - start, <, 2 * G_USEC_PER_SEC);
+}
+
 static void testWebsiteDataDOMCache(WebsiteDataTest* test, gconstpointer)
 {
     GList* dataList = test->fetch(WEBKIT_WEBSITE_DATA_DOM_CACHE);
@@ -1041,9 +1149,7 @@ static void testWebsiteDataSizes(WebsiteDataTest* test, gconstpointer)
     test->waitUntilLoadFinished();
 
     // Local storage uses a 1 second timer to update the database.
-    test->wait(1);
-
-    dataList = test->fetch(sizeTypes);
+    dataList = waitUntilSingleEntryHasTypes(test, sizeTypes, WEBKIT_WEBSITE_DATA_LOCAL_STORAGE);
     g_assert_nonnull(dataList);
     g_assert_cmpuint(g_list_length(dataList), ==, 1);
     auto* data = static_cast<WebKitWebsiteData*>(dataList->data);
@@ -1186,9 +1292,12 @@ void beforeAll()
     WebsiteDataTest::add("WebKitWebsiteData", "configuration", testWebsiteDataConfiguration);
     WebViewTest::add("WebKitWebsiteData", "ephemeral", testWebsiteDataEphemeral);
     WebsiteDataTest::add("WebKitWebsiteData", "cache", testWebsiteDataCache);
+    WebsiteDataTest::add("WebKitWebsiteData", "cache-clear-pending-writes", testWebsiteDataCacheClearPendingWrites);
+    WebsiteDataTest::add("WebKitWebsiteData", "cache-remove-pending-writes", testWebsiteDataCacheRemovePendingWrites);
     WebsiteDataTest::add("WebKitWebsiteData", "compression-dictionary", testWebsiteDataCompressionDictionary);
     WebsiteDataTest::add("WebKitWebsiteData", "compression-dictionary-foreign-match", testWebsiteDataCompressionDictionaryForeignMatch);
     WebsiteDataTest::add("WebKitWebsiteData", "compression-dictionary-other-origin", testWebsiteDataCompressionDictionaryOtherOrigin);
+    WebsiteDataTest::add("WebKitWebsiteData", "compression-dictionary-remove-pending-writes", testWebsiteDataCompressionDictionaryRemovePendingWrites);
     WebsiteDataTest::add("WebKitWebsiteData", "storage", testWebsiteDataStorage);
     WebsiteDataTest::add("WebKitWebsiteData", "databases", testWebsiteDataDatabases);
     WebsiteDataTest::add("WebKitWebsiteData", "cookies", testWebsiteDataCookies);
@@ -1196,6 +1305,7 @@ void beforeAll()
     WebsiteDataTest::add("WebKitWebsiteData", "deviceidhashsalt", testWebsiteDataDeviceIdHashSalt);
     WebsiteDataTest::add("WebKitWebsiteData", "itp", testWebsiteDataITP);
     WebsiteDataTest::add("WebKitWebsiteData", "service-worker-registrations", testWebsiteDataServiceWorkerRegistrations);
+    WebsiteDataTest::add("WebKitWebsiteData", "removal-with-shared-worker", testWebsiteDataRemovalWithSharedWorker);
     WebsiteDataTest::add("WebKitWebsiteData", "dom-cache", testWebsiteDataDOMCache);
     WebsiteDataTest::add("WebKitWebsiteData", "sizes", testWebsiteDataSizes);
     WebsiteDataTest::add("WebKitWebsiteData", "file-system", testWebsiteDataFileSystem);

@@ -51,7 +51,7 @@ public:
     explicit ProgressTracker(Page&, UniqueRef<ProgressTrackerClient>&&);
     ~ProgressTracker();
 
-    ProgressTrackerClient& client() { return m_client.get(); }
+    ProgressTrackerClient& client() LIFETIME_BOUND { return m_client.get(); }
 
     double estimatedProgress() const { return m_progressValue; }
 
@@ -65,7 +65,7 @@ public:
     long long totalPageAndResourceBytesToLoad() const { return m_totalPageAndResourceBytesToLoad; }
     long long totalBytesReceived() const { return m_totalBytesReceived; }
 
-    bool LEGACY_NODELETE isMainLoadProgressing() const;
+    NODELETE bool isMainLoadProgressing() const;
 
 private:
     void reset();

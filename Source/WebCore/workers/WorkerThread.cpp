@@ -67,7 +67,9 @@ WorkerParameters WorkerParameters::isolatedCopy() const
         ownerURL.isolatedCopy(),
         name.isolatedCopy(),
         inspectorIdentifier.isolatedCopy(),
+        inspectorBootstrapScript.isolatedCopy(),
         userAgent.isolatedCopy(),
+        navigatorPlatform.isolatedCopy(),
         isOnline,
         contentSecurityPolicyResponseHeaders.isolatedCopy(),
         shouldBypassMainWorldContentSecurityPolicy,
@@ -145,9 +147,11 @@ Ref<Thread> WorkerThread::createThread()
         return Thread::currentSingleton();
     }
 
-    // WorkerOrWorkletThread::workerOrWorkletThread destroys the worker and expects a single reference to this.
-    SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE return Thread::create(threadName(), [this] {
-        workerOrWorkletThread();
+    return Thread::create(threadName(), [protectedThis = Ref { *this }] mutable {
+        protectedThis->workerOrWorkletThread();
+
+        // Release this reference on the main thread, where the worker is destroyed.
+        callOnMainThread([protectedThis = WTF::move(protectedThis)] { });
     }, ThreadType::JavaScript);
 }
 
@@ -174,6 +178,9 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
     // nothing clears its script. A callback that created the global object would keep the global scope alive.
     if (globalScopeCreatedCallbackForTesting && !protect(globalScope->script())->isExecutionForbidden())
         globalScopeCreatedCallbackForTesting(globalScope);
+
+    if (!m_startupData->params.inspectorBootstrapScript.isEmpty())
+        protect(globalScope->script())->evaluateInspectorBootstrapScript(m_startupData->params.inspectorBootstrapScript);
 
     WeakPtr<ScriptBufferSourceProvider> sourceProvider;
     if (m_startupData->params.workerType == WorkerType::Classic) {
@@ -223,7 +230,7 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
 
 WorkerGlobalScope* WorkerThread::globalScope()
 {
-    ASSERT(!thread() || thread() == &Thread::currentSingleton());
+    RELEASE_ASSERT(!thread() || thread() == &Thread::currentSingleton());
     return downcast<WorkerGlobalScope>(WorkerOrWorkletThread::globalScope());
 }
 

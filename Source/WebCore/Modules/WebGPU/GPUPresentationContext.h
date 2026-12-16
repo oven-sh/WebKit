@@ -53,10 +53,11 @@ public:
     void unconfigure();
 
     RefPtr<GPUTexture> getCurrentTexture(uint32_t);
-    void present(uint32_t frameIndex, bool presentBacking = false);
+    void present();
+    void renderBufferWasReplaced(uint32_t frameIndex);
 
-    ::WebGPU::PresentationContext& backing() { return m_backing; }
-    const ::WebGPU::PresentationContext& backing() const { return m_backing; }
+    ::WebGPU::PresentationContext& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::PresentationContext& backing() const LIFETIME_BOUND { return m_backing; }
 
 private:
     GPUPresentationContext(Ref<::WebGPU::PresentationContext>&& backing)

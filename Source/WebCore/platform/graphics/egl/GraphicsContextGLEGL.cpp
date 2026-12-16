@@ -41,6 +41,8 @@
 #if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
 #include "VideoFrame.h"
 #if USE(GSTREAMER)
+#include "PixelBufferConversion.h"
+#include "TypedArrayPixelBuffer.h"
 #include "VideoFrameContentHint.h"
 #include "VideoFrameGStreamer.h"
 #endif
@@ -65,46 +67,6 @@
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(GraphicsContextGLEGL);
-
-GraphicsContextGLANGLE::~GraphicsContextGLANGLE()
-{
-    if (!makeContextCurrent())
-        return;
-
-    GL_Disable(DEBUG_OUTPUT);
-
-    if (m_texture)
-        GL_DeleteTextures(1, &m_texture);
-
-    GL_DeleteFramebuffers(1, &m_fbo);
-
-    if (m_contextObj) {
-        for (auto* image : m_eglImages.values()) {
-            bool result = EGL_DestroyImageKHR(m_displayObj, image);
-            ASSERT_UNUSED(result, !!result);
-        }
-        for (auto* sync : m_eglSyncs.values()) {
-            bool result = EGL_DestroySync(m_displayObj, sync);
-            ASSERT_UNUSED(result, !!result);
-        }
-#if PLATFORM(WIN)
-        EGL_MakeCurrent(m_displayObj, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-#endif
-        EGL_DestroyContext(m_displayObj, m_contextObj);
-    }
-
-#if !PLATFORM(WIN)
-    if (m_angleSharingContextObj)
-        EGL_DestroyContext(m_displayObj, m_angleSharingContextObj);
-
-    // Ideally this should go before the m_contextObj destruction, but there are platforms where it breaks
-    // the destruction m_contextObj. Putting it here works for all the platforms that I've tested.
-    EGL_MakeCurrent(m_displayObj, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-#endif
-
-    if (m_surfaceObj)
-        EGL_DestroySurface(m_displayObj, m_surfaceObj);
-}
 
 bool GraphicsContextGLANGLE::makeContextCurrent()
 {
@@ -192,13 +154,57 @@ GraphicsContextGLEGL::GraphicsContextGLEGL(GraphicsContextGLAttributes&& attribu
 
 GraphicsContextGLEGL::~GraphicsContextGLEGL()
 {
+    // A context that cannot be made current is not destroyed.
+    if (makeContextCurrent()) {
 #if !USE(COORDINATED_GRAPHICS)
-    if (m_compositorTexture) {
-        if (!makeContextCurrent())
-            return;
-        GL_DeleteTextures(1, &m_compositorTexture);
-    }
+        if (m_compositorTexture)
+            GL_DeleteTextures(1, &m_compositorTexture);
 #endif
+
+        GL_Disable(DEBUG_OUTPUT);
+
+        if (m_texture)
+            GL_DeleteTextures(1, &m_texture);
+
+        GL_DeleteFramebuffers(1, &m_fbo);
+
+        if (m_contextObj) {
+            for (auto* image : m_eglImages.values()) {
+                bool result = EGL_DestroyImageKHR(m_displayObj, image);
+                ASSERT_UNUSED(result, !!result);
+            }
+            for (auto* sync : m_eglSyncs.values()) {
+                bool result = EGL_DestroySync(m_displayObj, sync);
+                ASSERT_UNUSED(result, !!result);
+            }
+#if PLATFORM(WIN)
+            EGL_MakeCurrent(m_displayObj, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+#endif
+            EGL_DestroyContext(m_displayObj, m_contextObj);
+        }
+
+#if !PLATFORM(WIN)
+        if (m_angleSharingContextObj)
+            EGL_DestroyContext(m_displayObj, m_angleSharingContextObj);
+
+        // Ideally this should go before the m_contextObj destruction, but there are platforms where it breaks
+        // the destruction m_contextObj. Putting it here works for all the platforms that I've tested.
+        EGL_MakeCurrent(m_displayObj, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+#endif
+
+        if (m_surfaceObj)
+            EGL_DestroySurface(m_displayObj, m_surfaceObj);
+    }
+
+    m_texture = 0;
+    m_fbo = 0;
+    m_eglImages.clear();
+    m_eglSyncs.clear();
+    m_contextObj = nullptr;
+    m_angleSharingContextObj = nullptr;
+    m_surfaceObj = nullptr;
+    // The display belongs to the PlatformDisplay.
+    m_displayObj = nullptr;
 }
 
 RefPtr<GraphicsLayerContentsDisplayDelegate> GraphicsContextGLEGL::layerContentsDisplayDelegate()
@@ -207,9 +213,10 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> GraphicsContextGLEGL::layerContents
 }
 
 #if ENABLE(VIDEO)
-bool GraphicsContextGLEGL::copyTextureFromVideoFrame(VideoFrame&, PlatformGLObject, GCGLenum, GCGLint, GCGLenum, GCGLenum, GCGLenum, bool, bool)
+bool GraphicsContextGLEGL::copyTextureFromVideoFrame(VideoFrame&, PlatformGLObject, GCGLenum, GCGLint, GCGLenum, GCGLenum, bool, bool)
 {
     // FIXME: Implement copy-free (or at least, software copy-free) texture transfer.
+    recordVideoUploadForTesting(VideoUploadOutcome::Unsupported, 0);
     return false;
 }
 #endif
@@ -219,23 +226,43 @@ RefPtr<VideoFrame> GraphicsContextGLEGL::surfaceBufferToVideoFrame(SurfaceBuffer
 {
 #if USE(GSTREAMER)
     RefPtr pixelBuffer = buffer == SurfaceBuffer::DrawingBuffer ? readRenderingResultsForPainting() : readCompositedResults();
-    if (pixelBuffer) {
-        VideoFrameGStreamer::CreateOptions options;
-        options.rotation = VideoFrameGStreamer::Rotation::UpsideDown;
-        options.isMirrored = true;
-        return VideoFrameGStreamer::createFromPixelBuffer(pixelBuffer.releaseNonNull(), { }, 30, options);
+    if (!pixelBuffer)
+        return nullptr;
+    // GStreamer video frames have straight alpha, so the contents of a premultiplied context are
+    // unpremultiplied. The contents of a context without alpha are RGBX8, which has no alpha to undo.
+    auto format = pixelBuffer->format();
+    if (format.alphaFormat == AlphaPremultiplication::Premultiplied && format.pixelFormat == PixelFormat::RGBA8) {
+        PixelBufferFormat unpremultipliedFormat { AlphaPremultiplication::Unpremultiplied, format.pixelFormat, format.colorSpace };
+        RefPtr unpremultipliedPixelBuffer = ByteArrayPixelBuffer::tryCreate(unpremultipliedFormat, pixelBuffer->size());
+        if (!unpremultipliedPixelBuffer)
+            return nullptr;
+        unsigned bytesPerRow = static_cast<unsigned>(pixelBuffer->size().width()) * PixelBuffer::bytesPerPixel(format.pixelFormat);
+        ConstPixelBufferConversionView source {
+            .format = format,
+            .bytesPerRow = bytesPerRow,
+            .rows = pixelBuffer->bytes(),
+        };
+        PixelBufferConversionView destination {
+            .format = unpremultipliedFormat,
+            .bytesPerRow = bytesPerRow,
+            .rows = unpremultipliedPixelBuffer->bytes(),
+        };
+        convertImagePixels(source, destination, pixelBuffer->size());
+        pixelBuffer = WTF::move(unpremultipliedPixelBuffer);
     }
+    VideoFrameGStreamer::CreateOptions options;
+    options.rotation = VideoFrameGStreamer::Rotation::UpsideDown;
+    options.isMirrored = true;
+    return VideoFrameGStreamer::createFromPixelBuffer(pixelBuffer.releaseNonNull(), { }, 30, options);
 #else
     UNUSED_PARAM(buffer);
-#endif
     return nullptr;
+#endif
 }
 #endif
 
 bool GraphicsContextGLEGL::platformInitializeContext()
 {
-    m_isForWebGL2 = contextAttributes().isWebGL2;
-
     auto& sharedDisplay = PlatformDisplay::sharedDisplay();
     m_displayObj = sharedDisplay.angleEGLDisplay();
     if (m_displayObj == EGL_NO_DISPLAY)

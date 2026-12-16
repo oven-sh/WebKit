@@ -30,8 +30,7 @@
 #include <WebCore/LayoutUnits.h>
 #include <wtf/Range.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct AncestorStack;
 class ElementBox;
@@ -66,17 +65,16 @@ private:
     size_t processRubyBase(size_t rubyBaseStart, std::span<InlineDisplay::Box>, Vector<WTF::Range<size_t>>& interlinearRubyColumnRangeList, Vector<size_t>& rubyBaseStartIndexListWithAnnotation);
     Vector<size_t> processRubyContent(std::span<InlineDisplay::Box>, const LineLayoutResult&);
 
-    inline InlineRect mapInlineRectLogicalToVisual(const InlineRect& logicalRect, const InlineRect& containerLogicalRect, WritingMode);
+    inline InlineRect mapInlineRectLogicalToPhysical(const InlineRect& logicalRect, const InlineRect& containerLogicalRect, WritingMode);
 
     void setInlineBoxGeometry(const Box& inlineBox, Layout::BoxGeometry&, const InlineRect&, bool isFirstInlineBoxFragment);
     void adjustVisualGeometryForDisplayBox(size_t displayBoxNodeIndex, InlineLayoutUnit& accumulatedOffset, InlineLayoutUnit lineBoxLogicalTop, const DisplayBoxTree&, std::span<InlineDisplay::Box>, const HashMap<const Box*, IsFirstLastIndex>&);
     size_t ensureDisplayBoxForContainer(const ElementBox&, DisplayBoxTree&, AncestorStack&, InlineDisplay::Boxes&);
 
     template <typename BoxType, typename LayoutUnitType>
-    void LEGACY_NODELETE setLogicalLeft(BoxType&, LayoutUnitType logicalLeft, WritingMode) const;
-    void LEGACY_NODELETE setLogicalRight(InlineDisplay::Box&, InlineLayoutUnit logicalRight, WritingMode) const;
+    NODELETE void setLogicalLeft(BoxType&, LayoutUnitType logicalLeft, WritingMode) const;
+    NODELETE void setLogicalRight(InlineDisplay::Box&, InlineLayoutUnit logicalRight, WritingMode) const;
     InlineLayoutPoint movePointHorizontallyForWritingMode(const InlineLayoutPoint& topLeft, InlineLayoutUnit horizontalOffset, WritingMode) const;
-    InlineLayoutUnit outsideListMarkerVisualPosition(const ElementBox&) const;
     void setGeometryForBlockLevelOutOfFlowBoxes(const Vector<size_t>& indexList, const Line::RunList&, const Vector<int32_t>& visualOrderList = { });
 
     bool isLineFullyTruncatedInBlockDirection() const { return m_lineIsFullyTruncatedInBlockDirection; }
@@ -103,45 +101,43 @@ private:
     bool m_hasSeenRubyBase { false };
 };
 
-inline InlineRect InlineDisplayContentBuilder::mapInlineRectLogicalToVisual(const InlineRect& logicalRect, const InlineRect& containerLogicalRect, WritingMode writingMode)
+inline InlineRect InlineDisplayContentBuilder::mapInlineRectLogicalToPhysical(const InlineRect& logicalRect, const InlineRect& containerLogicalRect, WritingMode writingMode)
 {
-    InlineRect visualRect = logicalRect;
+    InlineRect physicalRect = logicalRect;
     switch (writingMode.computedWritingMode()) {
     case StyleWritingMode::HorizontalTb:
-        return visualRect;
+        return physicalRect;
 
     case StyleWritingMode::HorizontalBt:
-        visualRect.setTop(containerLogicalRect.height() - logicalRect.bottom());
-        return visualRect;
+        physicalRect.setTop(containerLogicalRect.height() - logicalRect.bottom());
+        return physicalRect;
 
     case StyleWritingMode::VerticalRl:
     case StyleWritingMode::SidewaysRl:
-        visualRect.setLeft(logicalRect.top());
-        visualRect.setTop(logicalRect.left());
-        visualRect.setWidth(logicalRect.height());
-        visualRect.setHeight(logicalRect.width());
-        return visualRect;
+        physicalRect.setLeft(logicalRect.top());
+        physicalRect.setTop(logicalRect.left());
+        physicalRect.setWidth(logicalRect.height());
+        physicalRect.setHeight(logicalRect.width());
+        return physicalRect;
 
     case StyleWritingMode::VerticalLr:
-        visualRect.setLeft(containerLogicalRect.height() - logicalRect.bottom());
-        visualRect.setTop(logicalRect.left());
-        visualRect.setWidth(logicalRect.height());
-        visualRect.setHeight(logicalRect.width());
-        return visualRect;
+        physicalRect.setLeft(containerLogicalRect.height() - logicalRect.bottom());
+        physicalRect.setTop(logicalRect.left());
+        physicalRect.setWidth(logicalRect.height());
+        physicalRect.setHeight(logicalRect.width());
+        return physicalRect;
 
     case StyleWritingMode::SidewaysLr:
-        visualRect.setLeft(logicalRect.top());
-        visualRect.setTop(containerLogicalRect.width() - logicalRect.right());
-        visualRect.setWidth(logicalRect.height());
-        visualRect.setHeight(logicalRect.width());
-        return visualRect;
+        physicalRect.setLeft(logicalRect.top());
+        physicalRect.setTop(containerLogicalRect.width() - logicalRect.right());
+        physicalRect.setWidth(logicalRect.height());
+        physicalRect.setHeight(logicalRect.width());
+        return physicalRect;
 
     default:
         ASSERT_NOT_REACHED();
-        return visualRect;
+        return physicalRect;
     }
 }
 
 }
-}
-

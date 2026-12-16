@@ -50,7 +50,7 @@ struct PadProbeInformation {
 class AppendPipeline {
     WTF_MAKE_TZONE_ALLOCATED(AppendPipeline);
 public:
-    AppendPipeline(SourceBufferPrivateGStreamer&, MediaPlayerPrivateGStreamerMSE&);
+    AppendPipeline(SourceBufferPrivateGStreamer&);
     virtual ~AppendPipeline();
 
     void pushNewBuffer(GRefPtr<GstBuffer>&&);
@@ -58,7 +58,7 @@ public:
     void stopParser();
     void startChangingType();
     SourceBufferPrivateGStreamer& sourceBufferPrivate() { return m_sourceBufferPrivate; }
-    MediaPlayerPrivateGStreamerMSE* playerPrivate() { return m_playerPrivate; }
+    RefPtr<MediaPlayerPrivateGStreamerMSE> playerPrivate() { return m_sourceBufferPrivate.player(); }
 
     GstElement* pipeline() const { return m_pipeline.get(); }
 
@@ -122,7 +122,7 @@ private:
 
     void hookTrackEvents(Track&);
     static std::tuple<GRefPtr<GstCaps>, StreamType, FloatSize> parseDemuxerSrcPadCaps(GstCaps*);
-    Ref<WebCore::TrackPrivateBase> makeWebKitTrack(Track& appendPipelineTrack, int trackIndex, TrackID);
+    Ref<WebCore::TrackPrivateBase> makeWebKitTrack(Track& appendPipelineTrack, int trackIndex, TrackID, MediaPlayerPrivateGStreamerMSE*);
     void appsinkCapsChanged(Track&);
     void appsinkNewSample(const Track&, GRefPtr<GstSample>&&);
     void handleEndOfAppend();
@@ -132,7 +132,7 @@ private:
 
     static AtomString generateTrackId(StreamType, int padIndex);
     enum class CreateTrackResult { TrackCreated, TrackIgnored, AppendParsingFailed };
-    std::pair<CreateTrackResult, AppendPipeline::Track*> tryCreateTrackFromPad(GstPad* demuxerSrcPad);
+    std::pair<CreateTrackResult, AppendPipeline::Track*> tryCreateTrackFromPad(GstPad* demuxerSrcPad, MediaPlayerPrivateGStreamerMSE*);
 
     void recycleTrackForPad(GstPad*);
     void linkPadWithTrack(GstPad* demuxerSrcPad, Track&);
@@ -157,7 +157,6 @@ private:
     bool m_errorReceived { false };
 
     SourceBufferPrivateGStreamer& m_sourceBufferPrivate;
-    MediaPlayerPrivateGStreamerMSE* m_playerPrivate;
 
     MediaTime m_initialDuration;
     GRefPtr<GstElement> m_pipeline;

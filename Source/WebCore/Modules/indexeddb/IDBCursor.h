@@ -45,8 +45,8 @@ template<typename> class ExceptionOr;
 class IDBCursor : public ScriptWrappable, public RefCounted<IDBCursor> {
     WTF_MAKE_TZONE_ALLOCATED(IDBCursor);
 public:
-    static Ref<IDBCursor> LEGACY_NODELETE create(IDBObjectStore&, const IDBCursorInfo&);
-    static Ref<IDBCursor> LEGACY_NODELETE create(IDBIndex&, const IDBCursorInfo&);
+    NODELETE static Ref<IDBCursor> create(IDBObjectStore&, const IDBCursorInfo&);
+    NODELETE static Ref<IDBCursor> create(IDBIndex&, const IDBCursorInfo&);
     
     virtual ~IDBCursor();
 
@@ -55,8 +55,8 @@ public:
     const Source& source() const;
     IDBCursorDirection direction() const;
 
-    IDBKey* key() { return m_key.get(); }
-    IDBKey* primaryKey() { return m_primaryKey.get(); }
+    IDBKey* key() LIFETIME_BOUND { return m_key.get(); }
+    IDBKey* primaryKey() LIFETIME_BOUND { return m_primaryKey.get(); }
     IDBValue value() { return m_value; }
     const std::optional<IDBKeyPath>& primaryKeyPath() LIFETIME_BOUND { return m_keyPath; }
     JSValueInWrappedObject& keyWrapper() LIFETIME_BOUND { return m_keyWrapper; }
@@ -75,7 +75,7 @@ public:
 
     void setRequest(IDBRequest& request) { m_request = request; }
     void clearRequest() { m_request.clear(); }
-    void LEGACY_NODELETE clearWrappers();
+    NODELETE void clearWrappers();
     IDBRequest* request() { return m_request.get(); }
 
     bool setGetResult(IDBRequest&, const IDBGetResult&, uint64_t operationID);

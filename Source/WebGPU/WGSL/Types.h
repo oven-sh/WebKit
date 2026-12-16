@@ -209,7 +209,7 @@ public:
         AtomicCompareExchangeResult::map,
     });
 
-    String name;
+    ASCIILiteral name;
     Kind kind;
     FixedVector<const Type*> values;
 };
@@ -241,7 +241,7 @@ struct Atomic {
 
 struct TypeConstructor {
     ASCIILiteral name;
-    std::function<Result<const Type*>(AST::ElaboratedTypeExpression&)> construct;
+    std::function<Result<const Type*>(TypeChecker&, AST::ElaboratedTypeExpression&)> construct;
 };
 
 } // namespace Types
@@ -300,7 +300,7 @@ ConversionRank conversionRank(const Type* from, const Type* to);
 
 bool isPrimitive(const Type*, Types::Primitive::Kind);
 bool isPrimitiveReference(const Type*, Types::Primitive::Kind);
-const Type* LEGACY_NODELETE shaderTypeForTexelFormat(TexelFormat, const TypeStore&);
+NODELETE const Type* shaderTypeForTexelFormat(TexelFormat, const TypeStore&);
 
 } // namespace WGSL
 

@@ -6,6 +6,7 @@ const clock = "ExternalState";
 const hostTimeZone = "ExternalState";
 const dateCache = "RuntimeState";
 const cachedCalendarFields = "InternalFields";
+const membersAddedWhenRead = "ExternalState";
 
 const component = b.f64.loose;
 const optionalComponent = component.optional;
@@ -90,7 +91,6 @@ const formatted = (zone: Zone) =>
     implementation: b.hostCall,
   }) satisfies b.FunctionField;
 
-// Without options, and without a locale or with a well-formed one, there is nothing to refuse and nothing to ask.
 const localized = [
   {
     args: { locales: b.hostLocaleOrWellFormedTag, options: b.undefined.optional },
@@ -113,25 +113,22 @@ const localized = [
       options: b.optionBag(dateTimeFormatOptions),
     },
     reads: [hostTimeZone],
-    usesFeature: "IntlDateTimeFormat",
+    usesFeature: ["IntlDateTimeFormat", "Date"],
     implementation: b.hostCall,
   },
 ] satisfies b.FunctionField[];
 
 export default b.declarations(
-  // Date.prototype.toJSON calls toISOString, and a conversion calls toString and valueOf, without operands. So does Object.prototype.toLocaleString.
-  b.namedMemberCall("toISOString", []),
-  b.namedMemberCall("toString", []),
-  b.namedMemberCall("valueOf", []),
   b.class("Date", {
     jsType: "JSDateType",
     slots: { time: b.state("InternalFields", b.f64) },
     lockedMembers: ["constructor", "prototype"],
-    // datejs: `Date.today().next().friday()`.
     openNamesOfPrototype: ["next"],
     types: [b.exactType("Date")],
     constructorTable: b.staticTable("runtime/DateConstructor.cpp", "dateConstructorTable"),
     prototypeTable: b.staticTable("runtime/DatePrototype.cpp", "datePrototypeTable"),
+    usesFeature: "Date",
+    nativeSymbols: ["callDate", "constructWithDateConstructor"],
     call: {
       returns: b.string,
       capability: "heap",
@@ -158,7 +155,7 @@ export default b.declarations(
         args: { value: b.string, month: b.notPassed },
         returns: newDate,
         capability: "heap",
-        uses: { value: [b.readAsCharacters] },
+        uses: { value: b.inspected },
         reads: [hostTimeZone],
         implementation: b.hostCall,
       },
@@ -174,7 +171,7 @@ export default b.declarations(
         returns: newDate,
         capability: "heap",
         throws: true,
-        uses: { value: [b.readAsCharacters] },
+        uses: { value: b.inspected },
         reads: [hostTimeZone],
         implementation: b.hostCall,
       },
@@ -192,14 +189,16 @@ export default b.declarations(
         capability: "none",
         reads: [clock],
         writes: [clock],
+        usesFeature: [],
         implementation: b.inline("DateNow"),
       },
       parse: {
         args: { string: b.string.loose },
         returns: b.f64,
         capability: "heap",
-        uses: { string: [b.readAsCharacters] },
+        uses: { string: b.inspected },
         reads: [hostTimeZone],
+        usesFeature: "Date",
         implementation: b.hostCall,
       },
       UTC: {
@@ -207,27 +206,28 @@ export default b.declarations(
         returns: b.f64,
         capability: "none",
         deterministic: true,
+        usesFeature: [],
         implementation: b.hostCall,
       },
     },
     proto: {
-      getTime: timeValue,
+      getTime: { ...timeValue, boxedCallStub: "DateGetTime" },
       valueOf: timeValue,
       getMilliseconds: milliseconds,
       getUTCMilliseconds: milliseconds,
-      getFullYear: calendarField("FullYear", "Local"),
+      getFullYear: { ...calendarField("FullYear", "Local"), boxedCallStub: "DateGetFullYear" },
       getUTCFullYear: calendarField("FullYear", "UTC"),
-      getMonth: calendarField("Month", "Local"),
+      getMonth: { ...calendarField("Month", "Local"), boxedCallStub: "DateGetMonth" },
       getUTCMonth: calendarField("Month", "UTC"),
-      getDate: calendarField("Date", "Local"),
+      getDate: { ...calendarField("Date", "Local"), boxedCallStub: "DateGetDate" },
       getUTCDate: calendarField("Date", "UTC"),
-      getDay: calendarField("Day", "Local"),
+      getDay: { ...calendarField("Day", "Local"), boxedCallStub: "DateGetDay" },
       getUTCDay: calendarField("Day", "UTC"),
-      getHours: calendarField("Hours", "Local"),
+      getHours: { ...calendarField("Hours", "Local"), boxedCallStub: "DateGetHours" },
       getUTCHours: calendarField("Hours", "UTC"),
-      getMinutes: calendarField("Minutes", "Local"),
+      getMinutes: { ...calendarField("Minutes", "Local"), boxedCallStub: "DateGetMinutes" },
       getUTCMinutes: calendarField("Minutes", "UTC"),
-      getSeconds: calendarField("Seconds", "Local"),
+      getSeconds: { ...calendarField("Seconds", "Local"), boxedCallStub: "DateGetSeconds" },
       getUTCSeconds: calendarField("Seconds", "UTC"),
       getTimezoneOffset: calendarField("TimezoneOffset", "Local"),
       getYear: calendarField("Year", "Local"),
@@ -280,16 +280,29 @@ export default b.declarations(
       toLocaleString: localized,
       toLocaleDateString: localized,
       toLocaleTimeString: localized,
-      toJSON: {
-        this: b.object.loose.refusing(b.null),
-        args: { key: b.any.optional },
-        returns: b.any,
-        capability: "js",
-        throws: true,
-        runsOnlyOperandCode: true,
-        uses: { this: [b.runs("ToPrimitive", b.calls("toISOString"))], key: b.inspected },
-        implementation: b.hostCall,
-      },
+      toJSON: [
+        {
+          this: b.instance("Date").pristine("Names"),
+          args: { key: b.any.optional },
+          returns: b.union(b.string, b.null),
+          capability: "heap",
+          throws: true,
+          uses: { this: [readsTime], key: b.inspected },
+          reads: [membersAddedWhenRead],
+          writes: [cachedCalendarFields, membersAddedWhenRead],
+          implementation: b.inline("DateToISOString", { otherwise: b.hostCall }),
+        },
+        {
+          this: b.object.loose.refusing(b.null),
+          args: { key: b.any.optional },
+          returns: b.any,
+          capability: "js",
+          throws: true,
+          runsOnlyOperandCode: true,
+          uses: { this: [b.runs("ToPrimitive", b.calls("toISOString"))], key: b.inspected },
+          implementation: b.hostCall,
+        },
+      ],
       toTemporalInstant: {
         returns: b.object.fresh,
         capability: "heap",
@@ -306,14 +319,13 @@ export default b.declarations(
         capability: "js",
         throws: true,
         runsOnlyOperandCode: true,
-        uses: { this: [b.runs(b.calls("toString", "valueOf"))], hint: b.inspected },
+        uses: { this: [b.runs("ToPrimitive")], hint: b.inspected },
         implementation: b.hostCall,
       },
     },
   }),
   b.same("Date.prototype.toGMTString", "Date.prototype.toUTCString"),
 
-  // Tests spy on Date.now, and datejs replaces Date.parse and Date.prototype.toString. @formatjs/intl-datetimeformat/polyfill-force replaces the three methods that format for a locale.
   b.replacedByPackages(
     "Date.now",
     "Date.parse",

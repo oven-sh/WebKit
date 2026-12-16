@@ -58,7 +58,7 @@ public:
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
-    bool LEGACY_NODELETE isSupported();
+    NODELETE bool isSupported();
 
     String cookiesForDOM(const URL& firstParty, const WebCore::SameSiteInfo&, const URL&, WebCore::FrameIdentifier, WebPageProxyIdentifier, WebCore::IncludeSecureCookies);
     void setCookiesFromDOM(const URL& firstParty, const WebCore::SameSiteInfo&, const URL&, WebCore::FrameIdentifier, WebPageProxyIdentifier, const String& cookieString, WebCore::ShouldRelaxThirdPartyCookieBlocking);
@@ -76,10 +76,10 @@ public:
 private:
     WebCookieCache() = default;
 
-    NetworkStorageSession& inMemoryStorageSession();
+    NetworkStorageSession& inMemoryStorageSession() LIFETIME_BOUND;
 
     void pruneCacheIfNecessary();
-    bool LEGACY_NODELETE cacheMayBeOutOfSync() const;
+    NODELETE bool cacheMayBeOutOfSync() const;
 
     // CookieChangeListener
     void cookiesAdded(const String& host, const Vector<WebCore::Cookie>&) final;

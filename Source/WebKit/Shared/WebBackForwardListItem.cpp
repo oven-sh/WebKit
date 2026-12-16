@@ -79,7 +79,7 @@ WebBackForwardListItem* WebBackForwardListItem::itemForID(BackForwardItemIdentif
     return allItems().get(identifier);
 }
 
-static const FrameState* LEGACY_NODELETE childItemWithTarget(const FrameState& frameState, const String& target)
+NODELETE static const FrameState* childItemWithTarget(const FrameState& frameState, const String& target)
 {
     for (auto& child : frameState.children) {
         if (child->target == target)
@@ -89,7 +89,7 @@ static const FrameState* LEGACY_NODELETE childItemWithTarget(const FrameState& f
     return nullptr;
 }
 
-static bool LEGACY_NODELETE hasSameFrames(const FrameState& a, const FrameState& b)
+NODELETE static bool hasSameFrames(const FrameState& a, const FrameState& b)
 {
     if (a.target != b.target)
         return false;
@@ -160,7 +160,7 @@ SuspendedPageProxy* WebBackForwardListItem::suspendedPage() const
     return m_backForwardCacheEntry ? m_backForwardCacheEntry->suspendedPage() : nullptr;
 }
 
-const FrameState& WebBackForwardListItem::mainFrameState() const
+const FrameState& WebBackForwardListItem::mainFrameState() const LIFETIME_BOUND
 {
     return m_mainFrameItem->frameState();
 }
@@ -200,7 +200,7 @@ void WebBackForwardListItem::setWasRestoredFromSession()
     m_mainFrameItem->setWasRestoredFromSession();
 }
 
-WebBackForwardListFrameItem& WebBackForwardListItem::navigatedFrameItem() const
+WebBackForwardListFrameItem& WebBackForwardListItem::navigatedFrameItem() const LIFETIME_BOUND
 {
     if (m_navigatedFrameID) {
         if (auto* childItem = m_mainFrameItem->childItemForFrameID(*m_navigatedFrameID))

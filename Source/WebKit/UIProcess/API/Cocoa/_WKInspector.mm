@@ -28,6 +28,7 @@
 
 #import "APIInspectorClient.h"
 #import "WKError.h"
+#import "WKObject.h"
 #import "WKWebViewInternal.h"
 #import "WebFrameProxy.h"
 #import "WebInspectorUIProxy.h"
@@ -38,7 +39,6 @@
 #import "_WKInspectorPrivateForTesting.h"
 #import "_WKRemoteObjectRegistry.h"
 #import <WebCore/FrameIdentifier.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/text/WTFString.h>
@@ -57,6 +57,7 @@ public:
         : m_delegate(delegate)
         , m_respondsToInspectorOpenURLExternally([delegate respondsToSelector:@selector(inspector:openURLExternally:)])
         , m_respondsToInspectorFrontendLoaded([delegate respondsToSelector:@selector(inspectorFrontendLoaded:)])
+        , m_respondsToInspectorDidRequestDisablingSiteIsolation([delegate respondsToSelector:@selector(inspectorDidRequestDisablingSiteIsolation:)])
     {
     }
 
@@ -80,10 +81,26 @@ private:
         [delegate inspectorFrontendLoaded:protect(wrapper(inspector)).get()];
     }
 
+    bool supportsDisablingSiteIsolation() const final
+    {
+        return m_respondsToInspectorDidRequestDisablingSiteIsolation && m_delegate;
+    }
+
+    void requestDisableSiteIsolation(WebKit::WebInspectorUIProxy& inspector) final
+    {
+        RetainPtr delegate = m_delegate.get();
+        if (!delegate || !m_respondsToInspectorDidRequestDisablingSiteIsolation)
+            return;
+
+        // The delegate may replace the inspector's delegate, which destroys this client, so don't use any members after this call.
+        [delegate inspectorDidRequestDisablingSiteIsolation:protect(wrapper(inspector)).get()];
+    }
+
     WeakObjCPtr<id <_WKInspectorDelegate> > m_delegate;
 
     bool m_respondsToInspectorOpenURLExternally : 1;
     bool m_respondsToInspectorFrontendLoaded : 1;
+    bool m_respondsToInspectorDidRequestDisablingSiteIsolation : 1;
 };
 
 @implementation _WKInspector
@@ -217,11 +234,10 @@ private:
     return *_inspector;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKInspector);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKInspector.class, self))
-        return;
-    
     SUPPRESS_UNRETAINED_ARG _inspector->~WebInspectorUIProxy();
 
     [super dealloc];

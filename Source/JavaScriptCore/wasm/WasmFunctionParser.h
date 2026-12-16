@@ -41,7 +41,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 class ConstExprGenerator;
 
@@ -360,25 +360,22 @@ private:
     template <typename ...Args>
     [[nodiscard]] NEVER_INLINE UnexpectedResult validationFail(const Args&... args) const
     {
-        using namespace FailureHelper; // See ADL comment in WasmParser.h.
         if (ASSERT_ENABLED && Options::crashOnFailedWasmValidate())
             WTFBreakpointTrap();
 
-        StringPrintStream out;
-        out.print("WebAssembly.Module doesn't validate: "_s, validationFailHelper(args)...);
-        return UnexpectedResult(out.toString());
+        return UnexpectedResult(FailureHelper::makeMessage("WebAssembly.Module doesn't validate: "_s, std::nullopt, std::array<FailureHelper::MessagePart, sizeof...(args)> { validationMessagePart(args)... }, &m_info));
     }
 
     template <typename Arg>
-    [[nodiscard]] String validationFailHelper(const Arg& arg) const
+    static FailureHelper::MessagePart validationMessagePart(const Arg& arg)
     {
         if constexpr (std::is_same<Arg, Type>())
-            return typeToStringModuleRelative(arg);
+            return { std::addressof(arg), [](const void* type, const void* info) { return typeToStringModuleRelative(*static_cast<const Type*>(type), *static_cast<const ModuleInformation*>(info)); } };
         else
-            return FailureHelper::makeString(arg);
+            return FailureHelper::messagePart(arg);
     }
 
-    String typeToStringModuleRelative(const Type& type) const
+    static String typeToStringModuleRelative(const Type& type, const ModuleInformation& info)
     {
         if (isRefType(type)) {
             StringPrintStream out;
@@ -399,8 +396,8 @@ private:
                     out.print("<struct:"_s);
                 }
                 // Print the type section index by searching for the matching type definition.
-                for (uint32_t i = 0; i < m_info.typeCount(); ++i) {
-                    if (m_info.rtt(TypeSignatureIndex(i)).asTypeIndex() == type.index()) {
+                for (uint32_t i = 0; i < info.typeCount(); ++i) {
+                    if (info.rtt(TypeSignatureIndex(i)).asTypeIndex() == type.index()) {
                         out.print(i);
                         break;
                     }
@@ -3683,8 +3680,7 @@ FOR_EACH_WASM_MEMORY_STORE_OP(CREATE_CASE)
         for (auto& catchTarget : targets) {
             auto& target = resolveControlRef(catchTarget.target).controlData;
 
-            Stack results;
-            results.reserveInitialCapacity(target.branchTargetArity());
+            Stack results(ReserveCapacityTag { }, target.branchTargetArity());
             if (catchTarget.type == CatchKind::Catch || catchTarget.type == CatchKind::CatchRef) {
                 for (unsigned arg = 0; arg < catchTarget.exceptionSignature->argumentCount(); ++arg) {
                     ExpressionType exp;
@@ -4332,7 +4328,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
     case BrOnNull:
     case BrOnNonNull: {
         uint32_t target;
-        WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(target));
+        WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(target, m_unreachableBlocks));
         return { };
     }
 
@@ -4473,7 +4469,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
             bool hasNull2 = flags & 0x2;
 
             uint32_t unused;
-            WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(unused));
+            WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(unused, m_unreachableBlocks));
 
             int32_t heapType1, heapType2;
             WASM_PARSER_FAIL_IF(!parseHeapType(m_info, heapType1), "can't get first heap type for "_s, opName);
@@ -4602,7 +4598,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #undef WASM_TRY_POP_EXPRESSION_STACK_INTO
 #undef WASM_TRY_ADD_TO_CONTEXT

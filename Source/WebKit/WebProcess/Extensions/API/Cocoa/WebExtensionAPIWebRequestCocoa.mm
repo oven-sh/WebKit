@@ -33,7 +33,9 @@
 #import "WebExtensionAPIKeys.h"
 #import "WebExtensionAPINamespace.h"
 #import "WebExtensionAPIWebRequest.h"
+#import <WebCore/AuthenticationChallenge.h>
 #import <WebCore/HTTPStatusCodes.h>
+#import <WebCore/ResourceRequest.h>
 #import <WebCore/ResourceResponse.h>
 #import <wtf/Borrow.h>
 #import <wtf/URLParser.h>
@@ -42,7 +44,30 @@
 
 namespace WebKit {
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeRequest()
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPIWebRequest::resourceType()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/ResourceType
+
+    static NSDictionary *types = @{
+        @"MAIN_FRAME": mainFrameKey,
+        @"SUB_FRAME": subFrameKey,
+        @"STYLESHEET": stylesheetKey,
+        @"SCRIPT": scriptKey,
+        @"IMAGE": imageKey,
+        @"FONT": fontKey,
+        @"OBJECT": objectKey,
+        @"XMLHTTPREQUEST": xmlhttprequestKey,
+        @"PING": pingKey,
+        @"CSP_REPORT": cspReportKey,
+        @"MEDIA": mediaKey,
+        @"WEBSOCKET": websocketKey,
+        @"OTHER": otherKey,
+    };
+
+    return types;
+}
+
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeRequest() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onBeforeRequest
 
@@ -52,7 +77,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeRequest()
     return *m_onBeforeRequestEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeSendHeaders()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeSendHeaders() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onBeforeSendHeaders
 
@@ -62,7 +87,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeSendHeaders()
     return *m_onBeforeSendHeadersEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onSendHeaders()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onSendHeaders() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onSendHeaders
 
@@ -72,7 +97,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onSendHeaders()
     return *m_onSendHeadersEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onHeadersReceived()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onHeadersReceived() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onHeadersReceived
 
@@ -82,7 +107,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onHeadersReceived()
     return *m_onHeadersReceivedEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onAuthRequired()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onAuthRequired() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onAuthRequired
 
@@ -92,7 +117,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onAuthRequired()
     return *m_onAuthRequiredEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeRedirect()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeRedirect() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onBeforeRedirect
 
@@ -102,7 +127,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onBeforeRedirect()
     return *m_onBeforeRedirectEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onResponseStarted()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onResponseStarted() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onResponseStarted
 
@@ -112,7 +137,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onResponseStarted()
     return *m_onResponseStartedEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onCompleted()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onCompleted() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onCompleted
 
@@ -122,7 +147,7 @@ WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onCompleted()
     return *m_onCompletedEvent;
 }
 
-WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onErrorOccurred()
+WebExtensionAPIWebRequestEvent& WebExtensionAPIWebRequest::onErrorOccurred() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onErrorOccurred
 

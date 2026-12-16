@@ -103,6 +103,10 @@ public:
     WebCore::ResourceRequest alternateRequest;
     std::optional<UserContentControllerParameters> userContentControllerParameters;
     String overrideReferrerForAllRequests;
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    bool forceDisableAXCustomColorMode { false };
+#endif
 };
 
 } // namespace WebKit

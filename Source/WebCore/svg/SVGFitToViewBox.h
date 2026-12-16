@@ -37,15 +37,15 @@ class SVGFitToViewBox {
     WTF_MAKE_TZONE_ALLOCATED(SVGFitToViewBox);
     WTF_MAKE_NONCOPYABLE(SVGFitToViewBox);
 public:
-    static AffineTransform LEGACY_NODELETE viewBoxToViewTransform(const FloatRect& viewBoxRect, const SVGPreserveAspectRatioValue&, float viewWidth, float viewHeight);
+    NODELETE static AffineTransform viewBoxToViewTransform(const FloatRect& viewBoxRect, const SVGPreserveAspectRatioValue&, float viewWidth, float viewHeight);
 
     using PropertyRegistry = SVGPropertyOwnerRegistryBase<SVGFitToViewBox>;
 
     const FloatRect& viewBox() const LIFETIME_BOUND { return m_viewBox->currentValue(); }
     const SVGPreserveAspectRatioValue& preserveAspectRatio() const LIFETIME_BOUND { return m_preserveAspectRatio->currentValue(); }
 
-    SVGAnimatedRect& viewBoxAnimated() { return m_viewBox; }
-    SVGAnimatedPreserveAspectRatio& preserveAspectRatioAnimated() { return m_preserveAspectRatio; }
+    SVGAnimatedRect& viewBoxAnimated() LIFETIME_BOUND { return m_viewBox; }
+    SVGAnimatedPreserveAspectRatio& preserveAspectRatioAnimated() LIFETIME_BOUND { return m_preserveAspectRatio; }
 
     void setViewBox(const FloatRect&);
     void resetViewBox();

@@ -29,6 +29,7 @@
 #include "YarrCanonicalize.h"
 #include "YarrPattern.h"
 #include <algorithm>
+#include <ranges>
 #include <wtf/ASCIICType.h>
 #include <wtf/Hasher.h>
 
@@ -188,6 +189,8 @@ struct CharacterSetWalker::Walk {
     bool includesEndOfInput { false };
     bool reachedEndOfGroup { false };
     bool reachedEndOfPattern { false };
+    // The walk ended at a lookahead, which takes no input: what stands behind it was not looked at.
+    bool stoppedAtLookahead { false };
     unsigned budget { maxTermsVisitedPerSet };
     std::optional<WordClassKind> failingWordBoundary;
 };
@@ -239,8 +242,10 @@ Outcome CharacterSetWalker::collect(const PatternAlternative& alternative, unsig
             continue;
         case PatternTerm::Type::ParentheticalAssertion:
             if (!term.invert() && term.matchDirection() == Forward) {
-                if (collectLookahead(term, walk) == Outcome::Done)
+                if (collectLookahead(term, walk) == Outcome::Done) {
+                    walk.stoppedAtLookahead = true;
                     return Outcome::Done;
+                }
                 if (!walk.budget)
                     return Outcome::GaveUp;
             }
@@ -284,6 +289,7 @@ Outcome CharacterSetWalker::collect(const PatternAlternative& alternative, unsig
         case PatternTerm::Type::NamedForwardReference:
             continue;
         case PatternTerm::Type::NumberedBackReference:
+            return collectBackReference(term, alternative, i, continuation, walk);
         case PatternTerm::Type::NamedBackReference:
         case PatternTerm::Type::DotStarEnclosure:
             return Outcome::GaveUp;
@@ -323,6 +329,55 @@ Outcome CharacterSetWalker::collectLookahead(const PatternTerm& lookahead, Walk&
         return Outcome::GaveUp;
     walk.members.appendVector(body.members);
     walk.includesEndOfInput |= body.includesEndOfInput;
+    return Outcome::Done;
+}
+
+// In (["'])(.*?)\1 the reference begins with a quote. That holds where the group has been taken exactly once on the way to the reference and cannot be empty.
+Outcome CharacterSetWalker::collectBackReference(const PatternTerm& reference, const PatternAlternative& alternativeOfReference, unsigned termIndex, const Continuation* continuation, Walk& walk)
+{
+    if (reference.ignoreCase() || reference.quantityType != QuantifierType::FixedCount || !reference.quantityMaxCount)
+        return Outcome::GaveUp;
+    const PatternTerm* group = nullptr;
+    const PatternAlternative* alternative = &alternativeOfReference;
+    constexpr unsigned termsPassedPerVisit = 8;
+    unsigned termsPassed = 0;
+    auto chargeTermPassed = [&] {
+        return ++termsPassed % termsPassedPerVisit ? Outcome::Done : chargeVisit(walk);
+    };
+    while (alternative && !group) {
+        if (chargeTermPassed() == Outcome::GaveUp)
+            return Outcome::GaveUp;
+        for (const PatternTerm& term : alternative->m_terms.span().first(termIndex) | std::views::reverse) {
+            if (chargeTermPassed() == Outcome::GaveUp)
+                return Outcome::GaveUp;
+            bool isTakenOnce = term.quantityType == QuantifierType::FixedCount && term.quantityMaxCount == 1;
+            if (term.type == PatternTerm::Type::ParenthesesSubpattern && term.capture() && term.parentheses.subpatternId == reference.backReferenceSubpatternId && isTakenOnce && term.matchDirection() == Forward) {
+                group = &term;
+                break;
+            }
+        }
+        if (!continuation)
+            break;
+        // The term in front of nextTermIndex is the group that the walk is in, which has not ended.
+        alternative = continuation->alternative;
+        termIndex = continuation->nextTermIndex - 1;
+        continuation = continuation->outer;
+    }
+    if (!group)
+        return Outcome::GaveUp;
+
+    Walk body;
+    body.budget = walk.budget;
+    Outcome outcome = Outcome::Done;
+    for (auto& nested : group->parentheses.disjunction->m_alternatives) {
+        outcome = collect(*nested, 0, &endOfGroup, false, body);
+        if (outcome == Outcome::GaveUp)
+            break;
+    }
+    walk.budget = body.budget;
+    if (outcome == Outcome::GaveUp || body.reachedEndOfGroup || body.stoppedAtLookahead || body.includesEndOfInput)
+        return Outcome::GaveUp;
+    walk.members.appendVector(body.members);
     return Outcome::Done;
 }
 
@@ -455,6 +510,15 @@ WordCharacterKnowledge CharacterSetWalker::lastCharacterKnowledge(const PatternA
     return lastCharacterKnowledge(alternative, endTermIndex, kind, budget);
 }
 
+static bool isLoopOfGuardedCharacters(const PatternTerm& group)
+{
+    auto& alternatives = group.parentheses.disjunction->m_alternatives;
+    if (group.quantityType == QuantifierType::FixedCount || group.quantityMaxCount == 1 || alternatives.size() != 1 || alternatives[0]->m_terms.size() < 2)
+        return false;
+    const PatternTerm& first = alternatives[0]->m_terms[0];
+    return first.type == PatternTerm::Type::ParentheticalAssertion && first.invert();
+}
+
 class PatternAnnotator {
 public:
     PatternAnnotator(YarrPattern& pattern, StackCheck& stackCheck)
@@ -503,6 +567,8 @@ void PatternAnnotator::annotate(PatternAlternative& alternative, const Continuat
         case PatternTerm::Type::ParenthesesSubpattern: {
             if (term.matchDirection() != Forward)
                 break;
+            if (isLoopOfGuardedCharacters(term))
+                term.m_followSet = followSet();
             Continuation afterGroup { &alternative, i + 1, term.quantityMaxCount > 1 ? &term : nullptr, continuation };
             for (auto& nested : term.parentheses.disjunction->m_alternatives)
                 annotate(*nested, &afterGroup);

@@ -65,6 +65,7 @@
 #include "ResourceMonitor.h"
 #include "SecurityOrigin.h"
 #include "SubresourceLoader.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Ref.h>
 #include <wtf/text/MakeString.h>
@@ -433,7 +434,7 @@ void ResourceLoader::willSendRequestInternal(ResourceRequest&& request, const Re
         bool shouldBlock = results.shouldBlock();
         Vector<String> blockingIdentifiers;
         if (shouldBlock) {
-            for (auto& pair : results.results) {
+            for (auto& pair : borrow(results.results)) {
                 if (pair.second.blockedLoad)
                     blockingIdentifiers.append(pair.first);
             }
@@ -680,6 +681,12 @@ void ResourceLoader::didFinishLoadingOnePart(const NetworkLoadMetrics& networkLo
         frameLoader->notifier().didFinishLoad(*this, *m_identifier, networkLoadMetrics);
 }
 
+#if USE(QUICK_LOOK)
+void ResourceLoader::didFinishQuickLookLoading(URL&&)
+{
+}
+#endif
+
 void ResourceLoader::didFail(const ResourceError& error)
 {
     RESOURCELOADER_RELEASE_LOG("didFail:");
@@ -696,14 +703,14 @@ void ResourceLoader::didFail(const ResourceError& error)
     releaseResources();
 }
 
-void ResourceLoader::cleanupForError(const ResourceError& error)
+void ResourceLoader::cleanupForError(const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     if (m_notifiedLoadComplete)
         return;
     m_notifiedLoadComplete = true;
     if (m_options.sendLoadCallbacks == SendCallbackPolicy::SendCallbacks && m_identifier) {
         if (RefPtr frameLoader = this->frameLoader())
-            frameLoader->notifier().didFailToLoad(*this, *m_identifier, error);
+            frameLoader->notifier().didFailToLoad(*this, *m_identifier, error, loadWillContinueInAnotherProcess);
     }
 }
 
@@ -747,7 +754,7 @@ void ResourceLoader::cancel(const ResourceError& error, LoadWillContinueInAnothe
             handle->cancel();
             m_handle = nullptr;
         }
-        cleanupForError(nonNullError);
+        cleanupForError(nonNullError, loadWillContinueInAnotherProcess);
     }
 
     // If cancel() completed from within the call to willCancel() or didFailToLoad(),

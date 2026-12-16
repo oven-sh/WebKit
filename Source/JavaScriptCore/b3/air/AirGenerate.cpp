@@ -31,6 +31,7 @@
 #include "AirAllocateRegistersAndStackAndGenerateCode.h"
 #include "AirAllocateRegistersByGreedy.h"
 #include "AirAllocateStackByGraphColoring.h"
+#include "AirCheckSpillSlots.h"
 #include "AirCode.h"
 #include "AirDuplicateReturns.h"
 #include "AirEliminateDeadCode.h"
@@ -51,6 +52,7 @@
 #include "AirOptimizeBlockOrder.h"
 #include "AirOptimizePairedLoadStore.h"
 #include "AirPlanFrame.h"
+#include "AirReleaseDeadValues.h"
 #include "AirReportUsedRegisters.h"
 #include "AirResequenceMovesBeforePatches.h"
 #include "AirReuseConditionFlags.h"
@@ -61,13 +63,16 @@
 #include "AirValidate.h"
 #include "B3Common.h"
 #include "B3Procedure.h"
+#include "B3StackmapValue.h"
+#include "B3ValueInlines.h"
 #include "CCallHelpers.h"
 #include "CompilerTimingScope.h"
 #include "DisallowMacroScratchRegisterUsage.h"
 #include <span>
 #include <wtf/IndexMap.h>
+#include <wtf/IndexSet.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -201,6 +206,19 @@ static constexpr Step steps[] = {
         "allocateStackByGraphColoring"_s,
         always,
         [](Code& code, PipelineState& state) { state.stackColoring = allocateStackByGraphColoring(code); }
+    },
+
+    // The register allocator has asked the same of its own output, where it also knows which registers hold the value of which slot.
+    {
+        "checkSpillSlotsAreWritten"_s,
+        [](Code& code, const PipelineState&) { return code.proc().policy().validation.checksSpillSlots; },
+        [](Code& code, PipelineState&) { checkSpillSlotsAreWritten(code, PlacesOfValues::Words::OfFrame, "behind stack allocation"_s); }
+    },
+
+    {
+        "releaseDeadValues"_s,
+        [](Code& code, const PipelineState&) { return code.proc().releasesDeadValues(); },
+        [](Code& code, PipelineState& state) { releaseDeadValues(code, state.stackColoring); }
     },
 
     {
@@ -372,14 +390,22 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
     if (emitsFrame) {
         frameStates.emplace(code);
         RELEASE_ASSERT(!frameStates->violation());
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+        // A path may return without having set up the frame.
+        jit.m_assembler.signLinkRegisterFromHereOn();
+#endif
         context.frameIsSetUp = false;
     }
     context.blockLabels.resize(code.size());
     IndexMap<BasicBlock*, CCallHelpers::Label> labels(code.size());
+    IndexSet<BasicBlock*> indirectJumpTargets;
     for (BasicBlock* block : code) {
         if (block->last().kind.opcode != Patch)
             continue;
+        auto* stackmap = ENABLE_BRANCH_TARGET_IDENTIFICATION && block->last().origin ? block->last().origin->as<StackmapValue>() : nullptr;
         for (BasicBlock* successor : block->successorBlocks()) {
+            if (stackmap && stackmap->jumpsToSuccessorsIndirectly())
+                indirectJumpTargets.add(successor);
             if (!context.blockLabels[successor])
                 context.blockLabels[successor] = Box<CCallHelpers::Label>::create();
         }
@@ -396,9 +422,9 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
     };
 
     PCToOriginMap& pcToOriginMap = code.proc().pcToOriginMap();
-    bool shouldPreserveB3Origins = code.shouldPreserveB3Origins();
+    bool needsPCToOriginMap = code.proc().needsPCToOriginMap();
     auto addItem = [&] (Inst& inst) {
-        if (!shouldPreserveB3Origins)
+        if (!needsPCToOriginMap)
             return;
         if (inst.origin)
             pcToOriginMap.appendItem(jit.labelIgnoringWatchpoints(), inst.origin->origin());
@@ -445,8 +471,12 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
         if (disassembler)
             disassembler->startBlock(block, jit); 
 
+        if (indirectJumpTargets.contains(block))
+            jit.emitIndirectJumpTarget();
+
         if (std::optional<unsigned> entrypointIndex = code.entrypointIndex(block)) {
             ASSERT(code.isEntrypoint(block));
+            jit.emitIndirectCallTarget();
 
             if (disassembler)
                 disassembler->startEntrypoint(jit); 
@@ -564,6 +594,6 @@ void generate(Code& code, CCallHelpers& jit)
         code.m_generateAndAllocateRegisters->generate(jit);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

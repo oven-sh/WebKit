@@ -104,7 +104,7 @@ void fastSetMaxSingleAllocationSize(size_t size)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-char* fastStrDup(const char* src)
+SUPPRESS_NODELETE char* fastStrDup(const char* src)
 {
     size_t len = strlen(src) + 1;
     char* dup = static_cast<char*>(fastMalloc(len));
@@ -112,7 +112,7 @@ char* fastStrDup(const char* src)
     return dup;
 }
 
-void* fastMemDup(const void* mem, size_t bytes)
+SUPPRESS_NODELETE void* fastMemDup(const void* mem, size_t bytes)
 {
     if (!mem || !bytes)
         return nullptr;
@@ -122,7 +122,7 @@ void* fastMemDup(const void* mem, size_t bytes)
     return result;
 }
 
-char* fastCompactStrDup(const char* src)
+SUPPRESS_NODELETE char* fastCompactStrDup(const char* src)
 {
     size_t len = strlen(src) + 1;
     char* dup = static_cast<char*>(fastCompactMalloc(len));
@@ -130,7 +130,7 @@ char* fastCompactStrDup(const char* src)
     return dup;
 }
 
-void* fastCompactMemDup(const void* mem, size_t bytes)
+SUPPRESS_NODELETE void* fastCompactMemDup(const void* mem, size_t bytes)
 {
     if (!mem || !bytes)
         return nullptr;
@@ -338,7 +338,7 @@ bool isFastMallocEnabled()
     return bmalloc::api::isEnabled();
 }
 
-PRESERVE_MOST void* fastMalloc(size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST void* fastMalloc(size_t size)
 {
     ASSERT_IS_WITHIN_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -351,7 +351,7 @@ PRESERVE_MOST void* fastMalloc(size_t size)
     return result;
 }
 
-void* fastZeroedMalloc(size_t size)
+SUPPRESS_NODELETE void* fastZeroedMalloc(size_t size)
 {
     ASSERT_IS_WITHIN_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -364,7 +364,7 @@ void* fastZeroedMalloc(size_t size)
     return result;
 }
 
-TryMallocReturnValue tryFastZeroedMalloc(size_t size)
+SUPPRESS_NODELETE TryMallocReturnValue tryFastZeroedMalloc(size_t size)
 {
     FAIL_IF_EXCEEDS_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -373,7 +373,7 @@ TryMallocReturnValue tryFastZeroedMalloc(size_t size)
     return result;
 }
 
-void* fastCalloc(size_t numElements, size_t elementSize)
+SUPPRESS_NODELETE void* fastCalloc(size_t numElements, size_t elementSize)
 {
     ASSERT_IS_WITHIN_LIMIT(numElements * elementSize);
     Checked<size_t> checkedSize = elementSize;
@@ -434,7 +434,7 @@ size_t fastMallocGoodSize(size_t size)
 #endif
 }
 
-PRESERVE_MOST void* fastAlignedMalloc(size_t alignment, size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST void* fastAlignedMalloc(size_t alignment, size_t size)
 {
     ASSERT_IS_WITHIN_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -447,7 +447,7 @@ PRESERVE_MOST void* fastAlignedMalloc(size_t alignment, size_t size)
     return result;
 }
 
-PRESERVE_MOST void* tryFastAlignedMalloc(size_t alignment, size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST void* tryFastAlignedMalloc(size_t alignment, size_t size)
 {
     FAIL_IF_EXCEEDS_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -460,7 +460,7 @@ PRESERVE_MOST void* tryFastAlignedMalloc(size_t alignment, size_t size)
     return result;
 }
 
-PRESERVE_MOST TryMallocReturnValue tryFastMalloc(size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST TryMallocReturnValue tryFastMalloc(size_t size)
 {
     FAIL_IF_EXCEEDS_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -469,7 +469,7 @@ PRESERVE_MOST TryMallocReturnValue tryFastMalloc(size_t size)
     return result;
 }
 
-TryMallocReturnValue tryFastCalloc(size_t numElements, size_t elementSize)
+SUPPRESS_NODELETE TryMallocReturnValue tryFastCalloc(size_t numElements, size_t elementSize)
 {
     FAIL_IF_EXCEEDS_LIMIT(numElements * elementSize);
     CheckedSize checkedSize = elementSize;
@@ -488,7 +488,7 @@ TryMallocReturnValue tryFastRealloc(void* object, size_t newSize)
     return result;
 }
 
-PRESERVE_MOST void* fastCompactMalloc(size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST void* fastCompactMalloc(size_t size)
 {
     ASSERT_IS_WITHIN_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -501,7 +501,7 @@ PRESERVE_MOST void* fastCompactMalloc(size_t size)
     return result;
 }
 
-void* fastCompactZeroedMalloc(size_t size)
+SUPPRESS_NODELETE void* fastCompactZeroedMalloc(size_t size)
 {
     ASSERT_IS_WITHIN_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -514,14 +514,14 @@ void* fastCompactZeroedMalloc(size_t size)
     return result;
 }
 
-TryMallocReturnValue tryFastCompactZeroedMalloc(size_t size)
+SUPPRESS_NODELETE TryMallocReturnValue tryFastCompactZeroedMalloc(size_t size)
 {
     FAIL_IF_EXCEEDS_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
     return bmalloc::api::tryZeroedMalloc(size, bmalloc::CompactAllocationMode::Compact);
 }
 
-void* fastCompactCalloc(size_t numElements, size_t elementSize)
+SUPPRESS_NODELETE void* fastCompactCalloc(size_t numElements, size_t elementSize)
 {
     ASSERT_IS_WITHIN_LIMIT(numElements * elementSize);
     Checked<size_t> checkedSize = elementSize;
@@ -546,7 +546,7 @@ void* fastCompactRealloc(void* object, size_t size)
     return result;
 }
 
-PRESERVE_MOST void* fastCompactAlignedMalloc(size_t alignment, size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST void* fastCompactAlignedMalloc(size_t alignment, size_t size)
 {
     ASSERT_IS_WITHIN_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -559,7 +559,7 @@ PRESERVE_MOST void* fastCompactAlignedMalloc(size_t alignment, size_t size)
     return result;
 }
 
-PRESERVE_MOST void* tryFastCompactAlignedMalloc(size_t alignment, size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST void* tryFastCompactAlignedMalloc(size_t alignment, size_t size)
 {
     FAIL_IF_EXCEEDS_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -572,7 +572,7 @@ PRESERVE_MOST void* tryFastCompactAlignedMalloc(size_t alignment, size_t size)
     return result;
 }
 
-PRESERVE_MOST TryMallocReturnValue tryFastCompactMalloc(size_t size)
+SUPPRESS_NODELETE PRESERVE_MOST TryMallocReturnValue tryFastCompactMalloc(size_t size)
 {
     FAIL_IF_EXCEEDS_LIMIT(size);
     assertMallocRestrictionForCurrentThreadScope();
@@ -581,7 +581,35 @@ PRESERVE_MOST TryMallocReturnValue tryFastCompactMalloc(size_t size)
     return result;
 }
 
-TryMallocReturnValue tryFastCompactCalloc(size_t numElements, size_t elementSize)
+SUPPRESS_NODELETE PRESERVE_MOST void* fastMallocWithBackgroundPrefault(size_t size, bmalloc::CompactAllocationMode mode)
+{
+    ASSERT_IS_WITHIN_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    void* result = bmalloc::api::mallocWithBackgroundPrefault(size, mode);
+#if ENABLE(MALLOC_HEAP_BREAKDOWN) && TRACK_MALLOC_CALLSTACK
+    if (!AvoidRecordingScope::avoidRecordingCount())
+        MallocCallTracker::singleton().recordMalloc(result, size);
+#endif
+    if (mode == bmalloc::CompactAllocationMode::Compact)
+        BPROFILE_ALLOCATION(COMPACTIBLE, result, size);
+    else
+        BPROFILE_ALLOCATION(NON_JS_CELL, result, size);
+    return result;
+}
+
+SUPPRESS_NODELETE PRESERVE_MOST TryMallocReturnValue tryFastMallocWithBackgroundPrefault(size_t size, bmalloc::CompactAllocationMode mode)
+{
+    FAIL_IF_EXCEEDS_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    void* result = bmalloc::api::tryMallocWithBackgroundPrefault(size, mode);
+    if (mode == bmalloc::CompactAllocationMode::Compact)
+        BPROFILE_ALLOCATION(COMPACTIBLE, result, size);
+    else
+        BPROFILE_TRY_ALLOCATION(NON_JS_CELL, result, size);
+    return result;
+}
+
+SUPPRESS_NODELETE TryMallocReturnValue tryFastCompactCalloc(size_t numElements, size_t elementSize)
 {
     FAIL_IF_EXCEEDS_LIMIT(numElements * elementSize);
     CheckedSize checkedSize = elementSize;
@@ -682,6 +710,133 @@ void forceEnablePGM(uint16_t guardMallocRate)
 {
     bmalloc::api::forceEnablePGM(guardMallocRate);
 }
+
+#if BUSE(HARDENED_MALLOC)
+
+#define ASSERT_SAME_HEAP(name) static_assert(static_cast<unsigned>(MallocDomain::name) == static_cast<unsigned>(bmalloc::MimallocHeap::name))
+ASSERT_SAME_HEAP(PrimitiveBytes);
+ASSERT_SAME_HEAP(PrimitiveBlocks);
+ASSERT_SAME_HEAP(PrimitivePrecise);
+ASSERT_SAME_HEAP(Buffers);
+ASSERT_SAME_HEAP(Storage);
+ASSERT_SAME_HEAP(Strings);
+ASSERT_SAME_HEAP(StringHeaders);
+ASSERT_SAME_HEAP(AuxiliaryBlocks);
+ASSERT_SAME_HEAP(AuxiliaryPrecise);
+ASSERT_SAME_HEAP(Values);
+ASSERT_SAME_HEAP(CellBlocks);
+ASSERT_SAME_HEAP(CellPrecise);
+ASSERT_SAME_HEAP(Microtasks);
+ASSERT_SAME_HEAP(SizedValues);
+ASSERT_SAME_HEAP(WasmPayloads);
+ASSERT_SAME_HEAP(WeakKeys);
+ASSERT_SAME_HEAP(SparseArrays);
+ASSERT_SAME_HEAP(FixedValues);
+ASSERT_SAME_HEAP(Unclassified);
+#undef ASSERT_SAME_HEAP
+static_assert(static_cast<unsigned>(MallocDomain::Unclassified) + 1 == static_cast<unsigned>(bmalloc::MimallocHeap::FirstOfObjects));
+
+void* tryDomainMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::tryMalloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* tryDomainZeroedMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::tryZeroedMalloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* tryDomainAlignedMalloc(MallocDomain domain, size_t alignment, size_t size)
+{
+    return bmalloc::MimallocDomains::tryMemalign(static_cast<bmalloc::MimallocHeap>(domain), alignment, size);
+}
+
+void* tryDomainRealloc(MallocDomain domain, void* block, size_t size)
+{
+    return bmalloc::MimallocDomains::tryRealloc(static_cast<bmalloc::MimallocHeap>(domain), block, size);
+}
+
+void* domainMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::malloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* domainZeroedMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::zeroedMalloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* domainAlignedMalloc(MallocDomain domain, size_t alignment, size_t size)
+{
+    return bmalloc::MimallocDomains::memalign(static_cast<bmalloc::MimallocHeap>(domain), alignment, size);
+}
+
+void* domainRealloc(MallocDomain domain, void* block, size_t size)
+{
+    return bmalloc::MimallocDomains::realloc(static_cast<bmalloc::MimallocHeap>(domain), block, size);
+}
+
+void* fastMallocForClass(size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::malloc(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), size);
+}
+
+void* tryFastMallocForClass(size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::tryMalloc(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), size);
+}
+
+void* fastZeroedMallocForClass(size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::zeroedMalloc(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), size);
+}
+
+void* fastAlignedMallocForClass(size_t alignment, size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::memalign(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), alignment, size);
+}
+
+void* tryFastAlignedMallocForClass(size_t alignment, size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::tryMemalign(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), alignment, size);
+}
+
+int mallocDomainOf(const void* block)
+{
+    return bmalloc::MimallocDomains::domainOf(block);
+}
+
+bool isInDomainOfBytesOrForeign(const void* block)
+{
+    int domain = bmalloc::MimallocDomains::domainOf(block);
+    return domain < 0 || domain == bmalloc::MimallocDomains::domainOfPrimitiveBytes || domain == bmalloc::MimallocDomains::domainOfPrimitiveCells;
+}
+
+size_t sizeFromHereToEndOfMallocedBlock(const void* pointer)
+{
+    return mi_usable_size_from(pointer);
+}
+
+#else
+
+size_t sizeFromHereToEndOfMallocedBlock(const void*) { return 0; }
+void* tryDomainMalloc(MallocDomain, size_t size) { return FastCompactMalloc::tryMalloc(size); }
+void* tryDomainZeroedMalloc(MallocDomain, size_t size) { return FastCompactMalloc::tryZeroedMalloc(size); }
+void* tryDomainAlignedMalloc(MallocDomain, size_t alignment, size_t size) { return tryFastCompactAlignedMalloc(alignment, size); }
+void* tryDomainRealloc(MallocDomain, void* block, size_t size) { return FastCompactMalloc::tryRealloc(block, size); }
+void* domainMalloc(MallocDomain, size_t size) { return fastCompactMalloc(size); }
+void* domainZeroedMalloc(MallocDomain, size_t size) { return fastCompactZeroedMalloc(size); }
+void* domainAlignedMalloc(MallocDomain, size_t alignment, size_t size) { return fastCompactAlignedMalloc(alignment, size); }
+void* domainRealloc(MallocDomain, void* block, size_t size) { return fastCompactRealloc(block, size); }
+void* fastMallocForClass(size_t size, uint32_t) { return fastMalloc(size); }
+void* tryFastMallocForClass(size_t size, uint32_t) { return FastMalloc::tryMalloc(size); }
+void* fastZeroedMallocForClass(size_t size, uint32_t) { return fastZeroedMalloc(size); }
+void* fastAlignedMallocForClass(size_t alignment, size_t size, uint32_t) { return fastAlignedMalloc(alignment, size); }
+void* tryFastAlignedMallocForClass(size_t alignment, size_t size, uint32_t) { return tryFastAlignedMalloc(alignment, size); }
+int mallocDomainOf(const void*) { return -1; }
+bool isInDomainOfBytesOrForeign(const void*) { return true; }
+
+#endif
 
 } // namespace WTF
 

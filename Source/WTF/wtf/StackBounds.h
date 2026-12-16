@@ -79,7 +79,7 @@ public:
 
     bool isEmpty() const { return !m_origin; }
 
-    bool contains(void* p) const
+    bool contains(const void* p) const
     {
         if (isEmpty())
             return false;
@@ -112,6 +112,12 @@ public:
     {
         ASSERT(contains(origin));
         return StackBounds(origin, m_bound);
+    }
+
+    StackBounds withSoftEnd(void* end) const
+    {
+        ASSERT(end == m_bound || contains(end));
+        return StackBounds(m_origin, end);
     }
 
 #if USE(BUN_JSC_ADDITIONS)

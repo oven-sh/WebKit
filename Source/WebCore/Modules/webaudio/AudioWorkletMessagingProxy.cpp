@@ -47,7 +47,7 @@
 
 namespace WebCore {
 
-static WorkletParameters generateWorkletParameters(AudioWorklet& worklet)
+static WorkletParameters generateWorkletParameters(AudioWorklet& worklet, TransferredMessagePort&& globalScopePort)
 {
     RefPtr document = worklet.document();
     auto jsRuntimeFlags = document->settings().javaScriptRuntimeFlags();
@@ -70,23 +70,50 @@ static WorkletParameters generateWorkletParameters(AudioWorklet& worklet)
         document->agentClusterID(),
         document->crossOriginIsolated() ? CanBeCrossOriginIsolated::Yes : CanBeCrossOriginIsolated::No,
         protect(document->contentSecurityPolicy())->responseHeaders(),
-        document->networkLoadPolicy()
+        document->networkLoadPolicy(),
+        WTF::move(globalScopePort),
+        document->identifier()
     };
 }
 
 AudioWorkletMessagingProxy::AudioWorkletMessagingProxy(AudioWorklet& worklet)
     : m_worklet(worklet)
     , m_documentIdentifier(worklet.document()->identifier())
-    , m_workletThread(AudioWorkletThread::create(*this, generateWorkletParameters(worklet)))
+    , m_workletThread(AudioWorkletThread::create(*this, generateWorkletParameters(worklet, worklet.takeGlobalScopePort())))
 {
     ASSERT(isMainThread());
 
     m_workletThread->start();
 }
 
+void AudioWorkletMessagingProxy::stopThread(StopThread option)
+{
+    ASSERT(isMainThread());
+    if (m_wasAskedToTerminate)
+        return;
+    m_wasAskedToTerminate = true;
+    // ~Worklet destroys this proxy while tearing down m_proxies. proxy() would
+    // then call Ref::ptr() on that slot, and m_nodes is already gone.
+    if (option == StopThread::ReleaseProcessors) {
+        if (RefPtr worklet = m_worklet)
+            worklet->releaseProcessors(*this);
+    }
+    m_workletThread->stop([protectedThis = Ref { *this }] {
+        protectedThis->m_workletThread->clearProxies();
+    });
+}
+
 AudioWorkletMessagingProxy::~AudioWorkletMessagingProxy()
 {
-    m_workletThread->stop();
+    ASSERT(isMainThread());
+
+    ASSERT(m_wasAskedToTerminate);
+    stopThread(StopThread::ThreadOnly);
+}
+
+void AudioWorkletMessagingProxy::detachFromThread()
+{
+    ASSERT(isMainThread());
     m_workletThread->clearProxies();
 }
 
@@ -110,7 +137,7 @@ RefPtr<IDBClient::IDBConnectionProxy> AudioWorkletMessagingProxy::createIDBConne
 
 RefPtr<RTCDataChannelRemoteHandlerConnection> AudioWorkletMessagingProxy::createRTCDataChannelRemoteHandlerConnection()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     RefPtr worklet = m_worklet.get();
     if (!worklet)
         return nullptr;

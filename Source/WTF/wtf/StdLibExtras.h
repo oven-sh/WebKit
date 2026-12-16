@@ -150,9 +150,9 @@ static constexpr size_t KB = 1024;
 static constexpr size_t MB = 1024 * 1024;
 static constexpr size_t GB = 1024 * 1024 * 1024;
 
-// std::min and std::max are not annotated LEGACY_NODELETE, but they run no destructors, so the suppression is safe.
-template<typename T> SUPPRESS_NODELETE constexpr const T& LEGACY_NODELETE min(const T& a, const T& b) { return std::min(a, b); }
-template<typename T> SUPPRESS_NODELETE constexpr const T& LEGACY_NODELETE max(const T& a, const T& b) { return std::max(a, b); }
+// std::min and std::max are not annotated NODELETE, but they run no destructors, so the suppression is safe.
+template<typename T> NODELETE SUPPRESS_NODELETE constexpr const T& min(const T& a LIFETIME_BOUND, const T& b LIFETIME_BOUND) { return std::min(a, b); }
+template<typename T> NODELETE SUPPRESS_NODELETE constexpr const T& max(const T& a LIFETIME_BOUND, const T& b LIFETIME_BOUND) { return std::max(a, b); }
 
 inline bool isPointerAligned(void* p)
 {
@@ -203,12 +203,12 @@ inline size_t alignedBytesCorrection(std::span<const std::byte> buffer, size_t a
     return reinterpret_cast<const std::byte*>((reinterpret_cast<uintptr_t>(buffer.data()) - 1u + alignment) & -alignment) - buffer.data();
 }
 
-inline std::span<std::byte> alignedBytes(std::span<std::byte> buffer, size_t alignment)
+inline std::span<std::byte> alignedBytes(std::span<std::byte> buffer LIFETIME_BOUND, size_t alignment)
 {
     return buffer.subspan(alignedBytesCorrection(buffer, alignment));
 }
 
-inline std::span<const std::byte> alignedBytes(std::span<const std::byte> buffer, size_t alignment)
+inline std::span<const std::byte> alignedBytes(std::span<const std::byte> buffer LIFETIME_BOUND, size_t alignment)
 {
     return buffer.subspan(alignedBytesCorrection(buffer, alignment));
 }
@@ -793,6 +793,8 @@ namespace Detail
 template <typename T, template <typename...> class Template>
 struct IsTemplate : public std::integral_constant<bool, Detail::IsTemplate_<T, Template>::value> {};
 
+template<typename T, template<typename...> class Template> concept SpecializationOf = IsTemplate<T, Template>::value;
+
 namespace Detail
 {
     template <template <typename...> class Base, typename Derived>
@@ -885,14 +887,14 @@ ALWAYS_INLINE constexpr T* CLANG_POINTER_CONVERSION addressOfArgument(T& value)
 }
 
 template<typename T, std::size_t N>
-[[nodiscard]] SUPPRESS_NODELETE constexpr std::array<std::remove_cv_t<T>, N> LEGACY_NODELETE toArray(T (&array)[N])
+NODELETE [[nodiscard]] SUPPRESS_NODELETE constexpr std::array<std::remove_cv_t<T>, N> toArray(T (&array)[N])
     noexcept(std::is_nothrow_constructible_v<T, T&>)
 {
     return std::to_array<T>(array); // NOLINT(runtime/wtf_to_array)
 }
 
 template<typename T, std::size_t N>
-[[nodiscard]] SUPPRESS_NODELETE constexpr std::array<std::remove_cv_t<T>, N> LEGACY_NODELETE toArray(T (&&array)[N])
+NODELETE [[nodiscard]] SUPPRESS_NODELETE constexpr std::array<std::remove_cv_t<T>, N> toArray(T (&&array)[N])
     noexcept(std::is_nothrow_move_constructible_v<T>)
 {
     return std::to_array<T>(WTF::move(array)); // NOLINT(runtime/wtf_to_array)
@@ -962,7 +964,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcast-align"
 template<typename T, std::size_t Extent, typename U>
-constexpr std::span<T, Extent == std::dynamic_extent ? std::dynamic_extent : (sizeof(U) * Extent) / sizeof(T)> spanReinterpretCast(std::span<U, Extent> span)
+constexpr std::span<T, Extent == std::dynamic_extent ? std::dynamic_extent : (sizeof(U) * Extent) / sizeof(T)> spanReinterpretCast(std::span<U, Extent> span LIFETIME_BOUND)
 {
     static_assert(std::is_const_v<T> || (!std::is_const_v<T> && !std::is_const_v<U>), "spanReinterpretCast will not remove constness from source");
 
@@ -978,63 +980,63 @@ constexpr std::span<T, Extent == std::dynamic_extent ? std::dynamic_extent : (si
 #pragma GCC diagnostic pop
 
 template<typename U, typename T, std::size_t Extent>
-std::span<U, Extent> spanConstCast(std::span<T, Extent> span)
+std::span<U, Extent> spanConstCast(std::span<T, Extent> span LIFETIME_BOUND)
 {
     return std::span<U, Extent> { const_cast<U*>(span.data()), span.size() };
 }
 
 template<typename T, std::size_t Extent>
-std::span<const uint8_t, Extent == std::dynamic_extent ? std::dynamic_extent: Extent * sizeof(T)> asBytes(std::span<T, Extent> span)
+std::span<const uint8_t, Extent == std::dynamic_extent ? std::dynamic_extent: Extent * sizeof(T)> asBytes(std::span<T, Extent> span LIFETIME_BOUND)
 {
     return std::span<const uint8_t, Extent == std::dynamic_extent ? std::dynamic_extent: Extent * sizeof(T)> { reinterpret_cast<const uint8_t*>(span.data()), span.size_bytes() };
 }
 
 template<typename T, std::size_t Extent>
-std::span<uint8_t, Extent == std::dynamic_extent ? std::dynamic_extent: Extent * sizeof(T)> asWritableBytes(std::span<T, Extent> span)
+std::span<uint8_t, Extent == std::dynamic_extent ? std::dynamic_extent: Extent * sizeof(T)> asWritableBytes(std::span<T, Extent> span LIFETIME_BOUND)
 {
     return std::span<uint8_t, Extent == std::dynamic_extent ? std::dynamic_extent: Extent * sizeof(T)> { reinterpret_cast<uint8_t*>(span.data()), span.size_bytes() };
 }
 
 template<typename T>
-std::span<T> singleElementSpan(T& object)
+std::span<T> singleElementSpan(T& object LIFETIME_BOUND)
 {
     return unsafeMakeSpan(std::addressof(object), 1);
 }
 
 template<typename T, std::size_t Extent = std::dynamic_extent>
-std::span<const uint8_t, Extent> asByteSpan(const T& input)
+std::span<const uint8_t, Extent> asByteSpan(const T& input LIFETIME_BOUND)
 {
     return unsafeMakeSpan<const uint8_t, Extent>(reinterpret_cast<const uint8_t*>(&input), sizeof(input));
 }
 
 template<typename T, std::size_t Extent>
-std::span<const uint8_t> asByteSpan(std::span<T, Extent> input)
+std::span<const uint8_t> asByteSpan(std::span<T, Extent> input LIFETIME_BOUND)
 {
     return unsafeMakeSpan(reinterpret_cast<const uint8_t*>(input.data()), input.size_bytes());
 }
 
 template<typename T, std::size_t Extent = std::dynamic_extent>
-std::span<uint8_t, Extent> asMutableByteSpan(T& input)
+std::span<uint8_t, Extent> asMutableByteSpan(T& input LIFETIME_BOUND)
 {
     static_assert(!std::is_const_v<T>);
     return unsafeMakeSpan<uint8_t, Extent>(reinterpret_cast<uint8_t*>(std::addressof(input)), sizeof(input));
 }
 
 template<typename T, std::size_t Extent>
-std::span<uint8_t> asMutableByteSpan(std::span<T, Extent> input)
+std::span<uint8_t> asMutableByteSpan(std::span<T, Extent> input LIFETIME_BOUND)
 {
     static_assert(!std::is_const_v<T>);
     return unsafeMakeSpan(reinterpret_cast<uint8_t*>(input.data()), input.size_bytes());
 }
 
 template<typename T, typename U, std::size_t Extent>
-const T& reinterpretCastSpanStartTo(std::span<const U, Extent> span)
+const T& reinterpretCastSpanStartTo(std::span<const U, Extent> span LIFETIME_BOUND)
 {
     return spanReinterpretCast<const T>(asByteSpan(span).first(sizeof(T)))[0];
 }
 
 template<typename T, typename U, std::size_t Extent>
-T& reinterpretCastSpanStartTo(std::span<U, Extent> span)
+T& reinterpretCastSpanStartTo(std::span<U, Extent> span LIFETIME_BOUND)
 {
     return spanReinterpretCast<T>(asMutableByteSpan(span).first(sizeof(T)))[0];
 }
@@ -1042,7 +1044,7 @@ T& reinterpretCastSpanStartTo(std::span<U, Extent> span)
 enum class IgnoreTypeChecks : bool { No, Yes };
 
 template<IgnoreTypeChecks ignoreTypeChecks = IgnoreTypeChecks::No, typename T, std::size_t TExtent, typename U, std::size_t UExtent>
-SUPPRESS_NODELETE bool LEGACY_NODELETE equalSpans(std::span<T, TExtent> a, std::span<U, UExtent> b)
+NODELETE SUPPRESS_NODELETE bool equalSpans(std::span<T, TExtent> a, std::span<U, UExtent> b)
 {
     static_assert(sizeof(T) == sizeof(U));
     static_assert(ignoreTypeChecks == IgnoreTypeChecks::Yes || std::has_unique_object_representations_v<T>);
@@ -1055,7 +1057,7 @@ SUPPRESS_NODELETE bool LEGACY_NODELETE equalSpans(std::span<T, TExtent> a, std::
 }
 
 template<typename T, std::size_t TExtent, typename U, std::size_t UExtent>
-SUPPRESS_NODELETE bool LEGACY_NODELETE spanHasPrefix(std::span<T, TExtent> span, std::span<U, UExtent> prefix)
+NODELETE SUPPRESS_NODELETE bool spanHasPrefix(std::span<T, TExtent> span, std::span<U, UExtent> prefix)
 {
     static_assert(sizeof(T) == sizeof(U));
     static_assert(std::has_unique_object_representations_v<T>);
@@ -1066,7 +1068,7 @@ SUPPRESS_NODELETE bool LEGACY_NODELETE spanHasPrefix(std::span<T, TExtent> span,
 }
 
 template<typename T, std::size_t TExtent, typename U, std::size_t UExtent>
-SUPPRESS_NODELETE bool LEGACY_NODELETE spanHasSuffix(std::span<T, TExtent> span, std::span<U, UExtent> suffix)
+NODELETE SUPPRESS_NODELETE bool spanHasSuffix(std::span<T, TExtent> span, std::span<U, UExtent> suffix)
 {
     static_assert(sizeof(T) == sizeof(U));
     static_assert(std::has_unique_object_representations_v<T>);
@@ -1077,7 +1079,7 @@ SUPPRESS_NODELETE bool LEGACY_NODELETE spanHasSuffix(std::span<T, TExtent> span,
 }
 
 template<typename T, std::size_t TExtent, typename U, std::size_t UExtent>
-SUPPRESS_NODELETE std::strong_ordering LEGACY_NODELETE compareSpans(std::span<T, TExtent> a, std::span<U, UExtent> b)
+NODELETE SUPPRESS_NODELETE std::strong_ordering compareSpans(std::span<T, TExtent> a, std::span<U, UExtent> b)
 {
     static_assert(sizeof(T) == sizeof(U));
     static_assert(std::has_unique_object_representations_v<T>);
@@ -1138,9 +1140,9 @@ bool contains(std::span<T, TExtent> haystack, std::span<U, UExtent> needle)
     return find(haystack, needle) != notFound;
 }
 
-// memcpy() is not annotated LEGACY_NODELETE, but it runs no destructors, so the suppression is safe.
+// memcpy() is not annotated NODELETE, but it runs no destructors, so the suppression is safe.
 template<typename T, std::size_t TExtent, typename U, std::size_t UExtent>
-SUPPRESS_NODELETE void LEGACY_NODELETE memcpySpan(std::span<T, TExtent> destination, std::span<U, UExtent> source)
+NODELETE SUPPRESS_NODELETE void memcpySpan(std::span<T, TExtent> destination, std::span<U, UExtent> source)
 {
     static_assert(sizeof(T) == sizeof(U));
     static_assert(std::is_trivially_copyable_v<T> || std::is_floating_point_v<T>);
@@ -1149,9 +1151,9 @@ SUPPRESS_NODELETE void LEGACY_NODELETE memcpySpan(std::span<T, TExtent> destinat
     memcpy(destination.data(), source.data(), source.size_bytes()); // NOLINT
 }
 
-// memmove() is not annotated LEGACY_NODELETE, but it runs no destructors, so the suppression is safe.
+// memmove() is not annotated NODELETE, but it runs no destructors, so the suppression is safe.
 template<typename T, std::size_t TExtent, typename U, std::size_t UExtent>
-SUPPRESS_NODELETE void LEGACY_NODELETE memmoveSpan(std::span<T, TExtent> destination, std::span<U, UExtent> source)
+NODELETE SUPPRESS_NODELETE void memmoveSpan(std::span<T, TExtent> destination, std::span<U, UExtent> source)
 {
     static_assert(sizeof(T) == sizeof(U));
     static_assert(std::is_trivially_copyable_v<T> || std::is_floating_point_v<T>);
@@ -1180,9 +1182,9 @@ void zeroBytes(T& object)
     zeroSpan(asMutableByteSpan(object));
 }
 
-// memset(), memset_s() and the compiler barrier are not annotated LEGACY_NODELETE, but they run no destructors, so the suppression is safe.
+// memset(), memset_s() and the compiler barrier are not annotated NODELETE, but they run no destructors, so the suppression is safe.
 template<typename T, std::size_t Extent>
-SUPPRESS_NODELETE void LEGACY_NODELETE secureZeroSpan(std::span<T, Extent> destination)
+NODELETE SUPPRESS_NODELETE void secureZeroSpan(std::span<T, Extent> destination)
 {
     static_assert(std::is_trivially_copyable_v<T>);
 #ifdef __STDC_LIB_EXT1__
@@ -1197,7 +1199,7 @@ SUPPRESS_NODELETE void LEGACY_NODELETE secureZeroSpan(std::span<T, Extent> desti
 }
 
 // Like zeroBytes, but guaranteed not to be optimized away by the compiler.
-template<typename T> void LEGACY_NODELETE secureZeroBytes(T& object)
+template<typename T> NODELETE void secureZeroBytes(T& object)
 {
     secureZeroSpan(asMutableByteSpan(object));
 }
@@ -1299,7 +1301,7 @@ template<typename T> concept ObjectiveCObjectPointer = false;
 
 template<ObjectiveCObjectPointer T> inline T CLANG_POINTER_CONVERSION safeNSStringPrintfType(T argument) { return argument; }
 template<typename T> requires (!ObjectiveCObjectPointer<std::decay_t<T>>)
-inline decltype(auto) LEGACY_NODELETE safeNSStringPrintfType(T&& argument) { return safePrintfType(std::forward<T>(argument)); }
+NODELETE inline decltype(auto) safeNSStringPrintfType(T&& argument) { return safePrintfType(std::forward<T>(argument)); }
 
 #define SAFE_NSSTRING_PRINTF_TYPE(...) WTF_FOR_EACH(WTF::safeNSStringPrintfType, __VA_ARGS__)
 
@@ -1629,7 +1631,7 @@ template<typename Object, typename Allocator = FastMalloc> void destroyWithTrail
 }
 
 template<typename T, typename TDeleter, typename U, typename UDeleter>
-SUPPRESS_NODELETE ALWAYS_INLINE void LEGACY_NODELETE lazyInitialize(const std::unique_ptr<T, TDeleter>& ptr, const std::unique_ptr<U, UDeleter>&& obj)
+NODELETE SUPPRESS_NODELETE ALWAYS_INLINE void lazyInitialize(const std::unique_ptr<T, TDeleter>& ptr, const std::unique_ptr<U, UDeleter>&& obj)
 {
     RELEASE_ASSERT(!ptr);
     const_cast<std::unique_ptr<T, TDeleter>&>(ptr) = std::move(const_cast<std::unique_ptr<U, UDeleter>&&>(obj)); // NOLINT.
@@ -1788,6 +1790,7 @@ using WTF::IntegralOrEnum;
 using WTF::Invocable;
 using WTF::SameSizeUnsignedInteger;
 using WTF::SizedUnsignedTrait;
+using WTF::SpecializationOf;
 using WTF::VariantWrapper;
 using WTF::VariantOrSingle;
 

@@ -54,7 +54,7 @@ public:
     void logSubresourceLoadingForTesting(const WebCore::RegistrableDomain& firstPartyDomain, const WebCore::RegistrableDomain& thirdPartyDomain, bool shouldScheduleNotification);
 
 #if !RELEASE_LOG_DISABLED
-    static void LEGACY_NODELETE setShouldLogUserInteraction(bool);
+    NODELETE static void setShouldLogUserInteraction(bool);
 #endif
 
     String statisticsForURL(const URL&) final;
@@ -69,7 +69,7 @@ public:
     bool hasCrossPageStorageAccess(const SubFrameDomain&, const TopFrameDomain&) const final;
 
 private:
-    WebCore::ResourceLoadStatistics& ensureResourceStatisticsForRegistrableDomain(const WebCore::RegistrableDomain&);
+    WebCore::ResourceLoadStatistics& ensureResourceStatisticsForRegistrableDomain(const WebCore::RegistrableDomain&) LIFETIME_BOUND;
     void scheduleNotificationIfNeeded();
 
     Vector<WebCore::ResourceLoadStatistics> takeStatistics();

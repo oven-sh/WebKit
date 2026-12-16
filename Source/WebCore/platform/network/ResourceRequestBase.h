@@ -75,7 +75,7 @@ public:
     struct RequestData {
         RequestData() { }
 
-        RequestData(URL&& url, URL&& firstPartyForCookies, double timeoutInterval, String&& httpMethod, HTTPHeaderMap&& httpHeaderFields, Vector<String>&& responseContentDispositionEncodingFallbackArray, ResourceRequestCachePolicy cachePolicy, SameSiteDisposition sameSiteDisposition, ResourceLoadPriority priority, ResourceRequestRequester requester, bool allowCookies, bool isTopSite, bool isAppInitiated = true, bool privacyProxyFailClosedForUnreachableNonMainHosts = false, bool useAdvancedPrivacyProtections = false, bool didFilterLinkDecoration = false, bool isPrivateTokenUsageByThirdPartyAllowed = false, bool wasSchemeOptimisticallyUpgraded = false, IPAddressSpace targetAddressSpace = IPAddressSpace::Public, ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision = ThirdPartyCookieBlockingDecision::None)
+        RequestData(URL&& url, URL&& firstPartyForCookies, double timeoutInterval, String&& httpMethod, HTTPHeaderMap&& httpHeaderFields, Vector<String>&& responseContentDispositionEncodingFallbackArray, ResourceRequestCachePolicy cachePolicy, SameSiteDisposition sameSiteDisposition, ResourceLoadPriority internalPriority, ResourceRequestRequester requester, bool allowCookies, bool isTopSite, bool isAppInitiated = true, bool privacyProxyFailClosedForUnreachableNonMainHosts = false, bool useAdvancedPrivacyProtections = false, bool didFilterLinkDecoration = false, bool isPrivateTokenUsageByThirdPartyAllowed = false, bool wasSchemeOptimisticallyUpgraded = false, IPAddressSpace targetAddressSpace = IPAddressSpace::Public, ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision = ThirdPartyCookieBlockingDecision::None)
             : m_url(WTF::move(url))
             , m_firstPartyForCookies(WTF::move(firstPartyForCookies))
             , m_timeoutInterval(timeoutInterval)
@@ -84,7 +84,7 @@ public:
             , m_responseContentDispositionEncodingFallbackArray(WTF::move(responseContentDispositionEncodingFallbackArray))
             , m_cachePolicy(cachePolicy)
             , m_sameSiteDisposition(sameSiteDisposition)
-            , m_priority(priority)
+            , m_internalPriority(internalPriority)
             , m_requester(requester)
             , m_isTopSite(isTopSite)
             , m_allowCookies(allowCookies)
@@ -113,7 +113,7 @@ public:
         Vector<String> m_responseContentDispositionEncodingFallbackArray;
         ResourceRequestCachePolicy m_cachePolicy { ResourceRequestCachePolicy::UseProtocolCachePolicy };
         SameSiteDisposition m_sameSiteDisposition { SameSiteDisposition::Unspecified };
-        ResourceLoadPriority m_priority { ResourceLoadPriority::Low };
+        ResourceLoadPriority m_internalPriority { ResourceLoadPriority::Low };
         ResourceRequestRequester m_requester { ResourceRequestRequester::Unspecified };
         bool m_isTopSite : 1 { false };
         bool m_allowCookies : 1 { false };
@@ -191,7 +191,7 @@ public:
     WEBCORE_EXPORT void addHTTPHeaderField(const String& name, const String& value);
     WEBCORE_EXPORT void addHTTPHeaderFieldIfNotPresent(HTTPHeaderName, const String&);
     void removeHTTPHeaderField(const String& name);
-    void removeHTTPHeaderField(HTTPHeaderName);
+    WEBCORE_EXPORT void removeHTTPHeaderField(HTTPHeaderName);
 
     WEBCORE_EXPORT bool hasHTTPHeaderField(HTTPHeaderName) const;
 
@@ -240,8 +240,9 @@ public:
     WEBCORE_EXPORT bool allowCookies() const;
     WEBCORE_EXPORT void setAllowCookies(bool);
 
-    WEBCORE_EXPORT ResourceLoadPriority priority() const;
-    WEBCORE_EXPORT void setPriority(ResourceLoadPriority);
+    // https://fetch.spec.whatwg.org/#request-internal-priority
+    WEBCORE_EXPORT ResourceLoadPriority internalPriority() const;
+    WEBCORE_EXPORT void setInternalPriority(ResourceLoadPriority);
 
     WEBCORE_EXPORT String cachePartition() const;
     bool shouldBlockThirdPartyStorage() const { return m_shouldBlockThirdPartyStorage; }
@@ -277,8 +278,8 @@ public:
     void upgradeInsecureRequest();
     void upgradeInsecureRequestIfNeeded(ShouldUpgradeLocalhostAndIPAddress, const std::optional<uint16_t>&);
 
-    WEBCORE_EXPORT static double LEGACY_NODELETE defaultTimeoutInterval(); // May return 0 when using platform default.
-    WEBCORE_EXPORT static void LEGACY_NODELETE setDefaultTimeoutInterval(double);
+    NODELETE WEBCORE_EXPORT static double defaultTimeoutInterval(); // May return 0 when using platform default.
+    NODELETE WEBCORE_EXPORT static void setDefaultTimeoutInterval(double);
 
     WEBCORE_EXPORT static bool equal(const ResourceRequest&, const ResourceRequest&);
 
@@ -292,16 +293,16 @@ public:
     WEBCORE_EXPORT void setUseAdvancedPrivacyProtections(bool);
 
     bool didFilterLinkDecoration() const { return m_requestData.m_didFilterLinkDecoration; }
-    WEBCORE_EXPORT void LEGACY_NODELETE setDidFilterLinkDecoration(bool);
+    NODELETE WEBCORE_EXPORT void setDidFilterLinkDecoration(bool);
 
     bool isPrivateTokenUsageByThirdPartyAllowed() const { return m_requestData.m_isPrivateTokenUsageByThirdPartyAllowed; }
-    void LEGACY_NODELETE setIsPrivateTokenUsageByThirdPartyAllowed(bool);
+    NODELETE void setIsPrivateTokenUsageByThirdPartyAllowed(bool);
 
     bool wasSchemeOptimisticallyUpgraded() const { return m_requestData.m_wasSchemeOptimisticallyUpgraded; }
-    void LEGACY_NODELETE setWasSchemeOptimisticallyUpgraded(bool);
+    NODELETE void setWasSchemeOptimisticallyUpgraded(bool);
 
     ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision() const { return m_requestData.m_latchedThirdPartyCookieBlockingDecision; }
-    WEBCORE_EXPORT void LEGACY_NODELETE setLatchedThirdPartyCookieBlockingDecision(ThirdPartyCookieBlockingDecision);
+    NODELETE WEBCORE_EXPORT void setLatchedThirdPartyCookieBlockingDecision(ThirdPartyCookieBlockingDecision);
 
 protected:
     // Used when ResourceRequest is initialized from a platform representation of the request
@@ -344,7 +345,7 @@ protected:
     bool m_hiddenFromInspector : 1;
 
 private:
-    const ResourceRequest& LEGACY_NODELETE asResourceRequest() const;
+    NODELETE const ResourceRequest& asResourceRequest() const;
 
     WEBCORE_EXPORT static double s_defaultTimeoutInterval;
 };

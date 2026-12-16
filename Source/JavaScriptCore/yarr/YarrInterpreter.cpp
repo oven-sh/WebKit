@@ -43,7 +43,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodePattern);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ByteDisjunction);
@@ -90,14 +90,14 @@ public:
         ParenthesesDisjunctionContext* lastContext;
     };
 
-    static inline void LEGACY_NODELETE appendParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack, ParenthesesDisjunctionContext* context)
+    NODELETE static inline void appendParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack, ParenthesesDisjunctionContext* context)
     {
         context->next = backTrack->lastContext;
         backTrack->lastContext = context;
         ++backTrack->matchAmount;
     }
 
-    static inline void LEGACY_NODELETE popParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack)
+    NODELETE static inline void popParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack)
     {
         RELEASE_ASSERT(backTrack->matchAmount);
         RELEASE_ASSERT(backTrack->lastContext);
@@ -109,7 +109,7 @@ public:
     {
         DisjunctionContext() = default;
 
-        void* LEGACY_NODELETE operator new(size_t, void* where)
+        NODELETE void* operator new(size_t, void* where)
         {
             return where;
         }
@@ -143,7 +143,7 @@ public:
         return new (allocatorPool->alloc(size)) DisjunctionContext();
     }
 
-    void LEGACY_NODELETE freeDisjunctionContext(DisjunctionContext* context)
+    NODELETE void freeDisjunctionContext(DisjunctionContext* context)
     {
 #if ASSERT_ENABLED
         ASSERT(context->m_magicNumber == DisjunctionContext::magicNumber);
@@ -179,7 +179,7 @@ public:
             new (getDisjunctionContext()) DisjunctionContext();
         }
 
-        void* LEGACY_NODELETE operator new(size_t, void* where)
+        NODELETE void* operator new(size_t, void* where)
         {
             return where;
         }
@@ -201,7 +201,7 @@ public:
             return std::bit_cast<DisjunctionContext*>(std::bit_cast<uintptr_t>(this) + allocationSize(m_numBackupIds));
         }
 
-        unsigned LEGACY_NODELETE backupOffsetForDuplicateNamedGroup(unsigned duplicateNamedGroup)
+        NODELETE unsigned backupOffsetForDuplicateNamedGroup(unsigned duplicateNamedGroup)
         {
             unsigned offset = (m_numNestedSubpatterns << 1) + duplicateNamedGroup;
             ASSERT(offset < m_numBackupIds);
@@ -283,12 +283,12 @@ public:
 
         std::span<const CharType> span() const { return { input, length }; }
 
-        void LEGACY_NODELETE next()
+        NODELETE void next()
         {
             ++pos;
         }
 
-        void LEGACY_NODELETE rewind(unsigned amount)
+        NODELETE void rewind(unsigned amount)
         {
             // pos is unsigned: a rewind past the start wraps to a huge position, which
             // every read from then on treats as valid. Stop here instead.
@@ -296,7 +296,7 @@ public:
             pos -= amount;
         }
 
-        char32_t LEGACY_NODELETE read()
+        NODELETE char32_t read()
         {
             ASSERT(pos < length);
             if (pos < length)
@@ -304,7 +304,7 @@ public:
             return errorCodePoint;
         }
 
-        char32_t LEGACY_NODELETE readChecked(unsigned negativePositionOffest)
+        NODELETE char32_t readChecked(unsigned negativePositionOffest)
         {
             RELEASE_ASSERT(pos >= negativePositionOffest);
             unsigned p = pos - negativePositionOffest;
@@ -320,7 +320,7 @@ public:
             return result;
         }
 
-        char32_t LEGACY_NODELETE readCheckedDontAdvance(unsigned negativePositionOffest)
+        NODELETE char32_t readCheckedDontAdvance(unsigned negativePositionOffest)
         {
             RELEASE_ASSERT(pos >= negativePositionOffest);
             unsigned p = pos - negativePositionOffest;
@@ -335,7 +335,7 @@ public:
 
         // readForCharacterDump() is only for use by the DUMP_CURR_CHAR macro.
         // We don't want any side effects like the next() in readChecked() above.
-        char32_t LEGACY_NODELETE readForCharacterDump(unsigned negativePositionOffest)
+        NODELETE char32_t readForCharacterDump(unsigned negativePositionOffest)
         {
             RELEASE_ASSERT(pos >= negativePositionOffest);
             unsigned p = pos - negativePositionOffest;
@@ -363,7 +363,7 @@ public:
             return result;
         }
 
-        char32_t LEGACY_NODELETE readSurrogatePairChecked(unsigned negativePositionOffset)
+        NODELETE char32_t readSurrogatePairChecked(unsigned negativePositionOffset)
         {
             RELEASE_ASSERT(pos >= negativePositionOffset);
             unsigned p = pos - negativePositionOffset;
@@ -377,7 +377,7 @@ public:
             return errorCodePoint;
         }
 
-        char32_t LEGACY_NODELETE reread(unsigned from)
+        NODELETE char32_t reread(unsigned from)
         {
             ASSERT(from < length);
             auto result = input[from];
@@ -398,12 +398,12 @@ public:
             return errorCodePoint;
         }
 
-        unsigned LEGACY_NODELETE getPos()
+        NODELETE unsigned getPos()
         {
             return pos;
         }
 
-        void LEGACY_NODELETE setPos(unsigned p)
+        NODELETE void setPos(unsigned p)
         {
             pos = p;
         }
@@ -413,17 +413,17 @@ public:
             return pos == 0;
         }
 
-        bool LEGACY_NODELETE atEnd()
+        NODELETE bool atEnd()
         {
             return pos == length;
         }
 
-        unsigned LEGACY_NODELETE end()
+        NODELETE unsigned end()
         {
             return length;
         }
 
-        bool LEGACY_NODELETE checkInput(unsigned count)
+        NODELETE bool checkInput(unsigned count)
         {
             if (((pos + count) <= length) && ((pos + count) >= pos)) {
                 pos += count;
@@ -432,13 +432,13 @@ public:
             return false;
         }
 
-        void LEGACY_NODELETE uncheckInput(unsigned count)
+        NODELETE void uncheckInput(unsigned count)
         {
             RELEASE_ASSERT(pos >= count);
             pos -= count;
         }
 
-        bool LEGACY_NODELETE tryUncheckInput(unsigned count)
+        NODELETE bool tryUncheckInput(unsigned count)
         {
             if (count > pos)
                 return false;
@@ -446,23 +446,23 @@ public:
             return true;
         }
 
-        bool LEGACY_NODELETE atStart(unsigned negativePositionOffset)
+        NODELETE bool atStart(unsigned negativePositionOffset)
         {
             return pos == negativePositionOffset;
         }
 
-        bool LEGACY_NODELETE atEnd(unsigned negativePositionOffest)
+        NODELETE bool atEnd(unsigned negativePositionOffest)
         {
             RELEASE_ASSERT(pos >= negativePositionOffest);
             return (pos - negativePositionOffest) == length;
         }
 
-        bool LEGACY_NODELETE isAvailableInput(unsigned offset)
+        NODELETE bool isAvailableInput(unsigned offset)
         {
             return (((pos + offset) <= length) && ((pos + offset) >= pos));
         }
 
-        bool LEGACY_NODELETE isValidNegativeInputOffset(unsigned offset)
+        NODELETE bool isValidNegativeInputOffset(unsigned offset)
         {
             return (pos >= offset) && ((pos - offset) < length);
         }
@@ -595,7 +595,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE checkCharacter(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE bool checkCharacter(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterType());
         if (term.matchDirection() == Forward)
@@ -604,13 +604,13 @@ public:
         return term.atom.patternCharacter == static_cast<char32_t>(input.tryReadBackward(negativeInputOffset));
     }
 
-    bool LEGACY_NODELETE checkSurrogatePair(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE bool checkSurrogatePair(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterType());
         return term.atom.patternCharacter == static_cast<char32_t>(input.readSurrogatePairChecked(negativeInputOffset));
     }
 
-    bool LEGACY_NODELETE checkCasedCharacter(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE bool checkCasedCharacter(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCasedCharacterType());
         char32_t ch = term.matchDirection() == Forward ? input.readChecked(negativeInputOffset) : input.tryReadBackward(negativeInputOffset);
@@ -645,7 +645,7 @@ public:
         return testCharacterClass(characterClass, static_cast<char32_t>(readCharacter));
     }
 
-    bool LEGACY_NODELETE tryConsumeBackReference(int matchBegin, int matchEnd, ByteTerm& term)
+    NODELETE bool tryConsumeBackReference(int matchBegin, int matchEnd, ByteTerm& term)
     {
         unsigned matchSize = (unsigned)(matchEnd - matchBegin);
 
@@ -1082,7 +1082,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE backtrackBackReference(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackBackReference(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::BackReference);
         BackTrackInfoBackReference* backTrack = reinterpret_cast<BackTrackInfoBackReference*>(context->frame + term.frameLocation);
@@ -1188,7 +1188,7 @@ public:
         return JSRegExpResult::NoMatch;
     }
 
-    bool LEGACY_NODELETE matchParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1219,7 +1219,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE matchParenthesesOnceEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesOnceEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1315,7 +1315,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE matchParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalBegin);
         ASSERT(term.atom.quantityType == QuantifierType::Greedy);
@@ -1329,7 +1329,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE matchParenthesesTerminalEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesTerminalEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalEnd);
         ASSERT(!term.atom.quantityMinCount || term.atom.quantityMinCount == 1);
@@ -1354,7 +1354,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE backtrackParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalBegin);
         ASSERT(term.atom.quantityType == QuantifierType::Greedy);
@@ -1375,7 +1375,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE backtrackParenthesesTerminalEnd(ByteTerm&, DisjunctionContext*)
+    NODELETE bool backtrackParenthesesTerminalEnd(ByteTerm&, DisjunctionContext*)
     {
         // 'Terminal' parentheses are at the end of the regex, and as such a match past end
         // should always be returned as a successful match - we should never backtrack to here.
@@ -1383,7 +1383,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE matchParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1395,7 +1395,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE matchParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1419,7 +1419,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE backtrackParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1438,7 +1438,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE backtrackParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -2446,10 +2446,10 @@ public:
     }
 
 private:
-    inline bool LEGACY_NODELETE isLegacyCompilation() const { return compileMode == CompileMode::Legacy; }
-    inline bool LEGACY_NODELETE isUnicodeCompilation() const { return compileMode == CompileMode::Unicode; }
-    inline bool LEGACY_NODELETE isUnicodeSetsCompilation() const { return compileMode == CompileMode::UnicodeSets; }
-    inline bool LEGACY_NODELETE isEitherUnicodeCompilation() const { return isUnicodeCompilation() || isUnicodeSetsCompilation(); }
+    NODELETE inline bool isLegacyCompilation() const { return compileMode == CompileMode::Legacy; }
+    NODELETE inline bool isUnicodeCompilation() const { return compileMode == CompileMode::Unicode; }
+    NODELETE inline bool isUnicodeSetsCompilation() const { return compileMode == CompileMode::UnicodeSets; }
+    NODELETE inline bool isEitherUnicodeCompilation() const { return isUnicodeCompilation() || isUnicodeSetsCompilation(); }
 
     inline bool isSafeToRecurse() { return m_stackCheck.isSafeToRecurse(); }
 
@@ -2696,7 +2696,7 @@ public:
         m_bodyDisjunction->terms.append(ByteTerm::DotStarEnclosure(bolAnchored, eolAnchored, m_currentFlags));
     }
 
-    unsigned LEGACY_NODELETE popParenthesesStack()
+    NODELETE unsigned popParenthesesStack()
     {
         ASSERT(m_parenthesesStack.size());
         unsigned beginTerm = m_parenthesesStack.last().beginTerm;
@@ -3448,6 +3448,7 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
         return ByteCompiler(pattern).compile(allocator, lock, errorCode);
 
     RequiredTexts requiredTexts = findRequiredTexts(pattern);
+    std::optional<RequiredText> textOfEveryMatch = findTextOfEveryMatch(pattern);
     // This has to come first: the bytecode compiler takes m_userCharacterClasses out of the pattern.
     auto flatProgram = compileFlatProgram(pattern);
     if (!flatProgram) {
@@ -3463,13 +3464,30 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     }
     if (!requiredTexts.isEmpty()) {
         bool hasSelectiveStartScan = (*flatProgram)->hasSelectiveStartScan();
+        RequiredTexts textsBehindRuns;
         requiredTexts.removeAllMatching([&](const RequiredText& required) {
-            return !required.isAllThatMatchesAtEndHold && (hasSelectiveStartScan || (*flatProgram)->startScanCovers(required));
+            bool isLeftOut = !required.isAllThatMatchesAtEndHold && (hasSelectiveStartScan || (*flatProgram)->startScanCovers(required));
+            if (isLeftOut && !required.text.isEmpty() && required.greatestDistance == RequiredText::unbounded)
+                textsBehindRuns.append(required);
+            return isLeftOut;
         });
+        if (requiredTexts.isEmpty() && !textsBehindRuns.isEmpty()) {
+            dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", textsBehindRuns.size(), " texts that every match holds once its attempts have come far");
+            (*flatProgram)->setRequiredTextsAskedLate(textsBehindRuns);
+            if (auto& program = (*flatProgram)->programThatStepsBackwardByCharacter)
+                program->setRequiredTextsAskedLate(textsBehindRuns);
+        }
     }
     if (!requiredTexts.isEmpty()) {
         dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", requiredTexts.size(), " texts that every match holds");
         (*flatProgram)->setRequiredTexts(requiredTexts);
+        if (auto& program = (*flatProgram)->programThatStepsBackwardByCharacter)
+            program->setRequiredTexts(requiredTexts);
+    }
+    if (textOfEveryMatch && ((*flatProgram)->triesOnlyOnce || textOfEveryMatch->isForFirstAttemptOnly) && !(*flatProgram)->isEnteredOutOfLine && !(*flatProgram)->jitCountsTurns && textOfEveryMatch->greatestDistance == RequiredText::unbounded && !textOfEveryMatch->knowsUnitsInFront) {
+        // An attempt that comes to the text at a known place fails there sooner than a search ends.
+        dataLogLnIf(Options::verboseRegExpCompilation(), "Looks for a text that every match holds, first or once the attempt has gone back often");
+        (*flatProgram)->setTextOfEveryMatch(WTF::move(*textOfEveryMatch));
     }
 
     dataLogLnIf(Options::dumpCompiledRegExpPatterns() || Options::verboseRegExpCompilation(), "Runs on a flat program");
@@ -3545,6 +3563,35 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
     return result;
 }
 
+static bool hasGivenUp(JSRegExpResult);
+
+// Answers nothing where the pattern has no such program, or it has given up too.
+static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+{
+    FlatProgram* program { nullptr };
+    {
+        ConcurrentJSLocker locker(bytecode->m_lock);
+        if (!bytecode->m_triedFrameDroppingProgram) {
+            bytecode->m_triedFrameDroppingProgram = true;
+            if (bytecode->m_source.isNull())
+                return std::nullopt;
+            ErrorCode errorCode { ErrorCode::NoError };
+            YarrPattern pattern(bytecode->m_source, bytecode->m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Performed);
+            if (hasError(errorCode))
+                return std::nullopt;
+            if (auto made = compileFlatProgram(pattern, FlatProgramForm::DropsEmptyTurnFrames))
+                bytecode->m_frameDroppingProgram = WTF::move(*made);
+        }
+        program = bytecode->m_frameDroppingProgram.get();
+    }
+    if (!program)
+        return std::nullopt;
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
+    if (hasGivenUp(result))
+        return std::nullopt;
+    return result;
+}
+
 static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, JSRegExpResult flatResult, const unsigned* output)
 {
     JSRegExpResult bytecodeResult { JSRegExpResult::NoMatch };
@@ -3562,13 +3609,29 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     JSRegExpResult memoResult = matchFlatProgramWithSurrogates(program, input, start, memoOutput.mutableSpan().data(), FlatMatchPolicy::RemembersFromStart);
     validateFlatProgramResult(program, input, start, { memoResult, memoOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
+    Vector<unsigned, 32> droppingOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
+    if (auto droppingResult = matchDroppingFrames(bytecode, input, start, droppingOutput.mutableSpan().data()))
+        validateFlatProgramResult(program, input, start, { *droppingResult, droppingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
+
+    for (const FlatProgram* second : { program.programThatFindsEndsOfRuns.get(), program.programThatStepsBackwardByCharacter.get() }) {
+        if (!second)
+            continue;
+        for (FlatMatchPolicy policy : { FlatMatchPolicy::HandsOverEarly, FlatMatchPolicy::RemembersFromStart }) {
+            Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
+            JSRegExpResult secondResult = matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data(), policy);
+            validateFlatProgramResult(*second, input, start, { secondResult, secondOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
+        }
+    }
+
     unsigned remainingTurns { 0 };
     Vector<unsigned, 32> countingOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
     auto countingResult = matchCountingTurns(bytecode, input, start, countingOutput.mutableSpan().data(), remainingTurns);
     if (!countingResult || bytecodeResult == JSRegExpResult::ErrorNoMemory)
         return;
     validateFlatProgramResult(program, input, start, { *countingResult, countingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
-    if (remainingTurns != bytecodeRemainingTurns) {
+    // In a lookbehind the JIT and the flat program test whether an alternative has room before it begins, and so begin fewer turns than the bytecode, which finds out term by term.
+    bool hasLookbehind = bytecode->m_source.contains("(?<="_s) || bytecode->m_source.contains("(?<!"_s);
+    if (remainingTurns != bytecodeRemainingTurns && !hasLookbehind) {
         dataLogLn("validateRegExpFlatProgram: turns differ at start ", start, ": flat program ", matchLimit - remainingTurns, " interpreter ", matchLimit - bytecodeRemainingTurns);
         dataLogLn("  pattern: ", bytecode->m_source);
         dataLogLn("  subject: ", input);
@@ -3593,6 +3656,10 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
         if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns))
+            return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+    }
+    if (flatResult == JSRegExpResult::ErrorNoMemory) {
+        if (auto result = matchDroppingFrames(bytecode, input, start, output))
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
     if (!bytecode->m_body) {
@@ -3655,6 +3722,13 @@ static void validateRequiredTexts(BytecodePattern* bytecode, StringView input, u
     CRASH();
 }
 
+bool collectMatchesOfOneSetOrRun(BytecodePattern* bytecode, StringView input, Vector<unsigned, 128>& matches)
+{
+    // bytecode->m_body: the checking mode, which compares every match.
+    const FlatProgram* program = bytecode->m_flatProgram.get();
+    return program && program->isOneSetOrRun && !bytecode->m_body && collectMatchesOfOneSetOrRun(*program, input, matches);
+}
+
 NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpret);
@@ -3678,7 +3752,6 @@ static_assert(sizeof(BackTrackInfoParenthesesOnce) == (YarrStackSpaceForBackTrac
 static_assert(sizeof(BackTrackInfoParenthesesTerminal) == (YarrStackSpaceForBackTrackInfoParenthesesTerminal * sizeof(uintptr_t)));
 static_assert(sizeof(Interpreter<char16_t>::BackTrackInfoParentheses) <= (YarrStackSpaceForBackTrackInfoParentheses * sizeof(uintptr_t)));
 
-
-} }
+}
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

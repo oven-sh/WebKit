@@ -30,6 +30,7 @@
 
 #include "AXObjectCache.h"
 #include "AlternativeTextController.h"
+#include "ApplyBlockPresentationIntentCommand.h"
 #include "ApplyStyleCommand.h"
 #include "AttachmentAssociatedElement.h"
 #include "BoundaryPointInlines.h"
@@ -151,6 +152,7 @@
 #include "markup.h"
 #include <pal/FileSizeFormatter.h>
 #include <pal/text/KillRing.h>
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -1164,7 +1166,7 @@ static void notifyTextFromControls(Element* startRoot, Element* endRoot, bool wa
         endingTextControl->didEditInnerTextValue(wasUserEdit);
 }
 
-static inline bool LEGACY_NODELETE shouldRemoveAutocorrectionIndicator(bool shouldConsiderApplyingAutocorrection, bool autocorrectionWasApplied, bool isAutocompletion)
+NODELETE static inline bool shouldRemoveAutocorrectionIndicator(bool shouldConsiderApplyingAutocorrection, bool autocorrectionWasApplied, bool isAutocompletion)
 {
 #if HAVE(AUTOCORRECTION_ENHANCEMENTS)
     bool shouldRemoveIndicator = shouldConsiderApplyingAutocorrection && !autocorrectionWasApplied;
@@ -1210,7 +1212,7 @@ static inline bool didApplyAutocorrection(Document& document, AlternativeTextCon
 #endif
 }
 
-static inline void LEGACY_NODELETE adjustMarkerTypesToRemoveForWordsAffectedByEditing(OptionSet<DocumentMarkerType>& markerTypes)
+NODELETE static inline void adjustMarkerTypesToRemoveForWordsAffectedByEditing(OptionSet<DocumentMarkerType>& markerTypes)
 {
 #if HAVE(AUTOCORRECTION_ENHANCEMENTS) && PLATFORM(IOS_FAMILY)
     markerTypes.remove(DocumentMarkerType::CorrectionIndicator);
@@ -1772,6 +1774,19 @@ void Editor::changeSelectionListType()
         ChangeListTypeCommand::create(WTF::move(document), *type)->apply();
 }
 
+void Editor::applyBlockPresentationIntent(const BlockPresentationIntent& intent)
+{
+    if (!canEditRichly())
+        return;
+
+    // fromPresentationIntent() makes a list item its list, but a message from the UI process could still carry one.
+    if (intent.kind == BlockPresentationIntent::Kind::ListItem)
+        return;
+
+    ApplyBlockPresentationIntentCommand::create(protect(document()), intent)->apply();
+    revealSelectionAfterEditingOperation();
+}
+
 void Editor::simplifyMarkup(Node* startNode, Node* endNode)
 {
     if (!startNode)
@@ -2290,12 +2305,13 @@ WritingDirection Editor::baseWritingDirectionForSelectionStart() const
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
     CheckedPtr renderer = node->renderer();
-    if (renderer && !is<RenderBlock>(*renderer))
+    // The base writing direction is the direction of the nearest block in the containing block chain.
+    while (renderer && !is<RenderBlock>(*renderer))
         renderer = renderer->containingBlock();
     if (!renderer)
         return result;
 
-    switch (downcast<RenderBlock>(*renderer).writingMode().bidiDirection()) {
+    switch (renderer->writingMode().bidiDirection()) {
     case TextDirection::LTR:
         return WritingDirection::LeftToRight;
     case TextDirection::RTL:
@@ -2466,9 +2482,12 @@ public:
     UserTypingGestureIndicator m_typingGestureIndicator;
 };
 
-void Editor::setComposition(const String& text, SetCompositionMode mode)
+void Editor::setComposition(const String& passedText, SetCompositionMode mode)
 {
     ASSERT(mode == ConfirmComposition || mode == CancelComposition);
+
+    auto text = passedText;
+
     Ref document = this->document();
     SetCompositionScope setCompositionScope(document.copyRef());
 
@@ -3136,7 +3155,7 @@ void Editor::markMisspellingsAfterTypingToWord(const VisiblePosition& wordStart,
         // with spellcheck disabled. To fix this, we need to refactor markAllMisspellingsAndBadGrammarInRanges so that
         // it can handle a list of spelling ranges, alongside the grammar range.
         while (sentenceStart < spellCheckingStart) {
-            auto previousPosition = spellCheckingStart.previous(CannotCrossEditingBoundary);
+            auto previousPosition = spellCheckingStart.previous(EditingBoundaryCrossingRule::CannotCross);
             if (previousPosition.isNull() || previousPosition == spellCheckingStart)
                 break;
 
@@ -3151,7 +3170,7 @@ void Editor::markMisspellingsAfterTypingToWord(const VisiblePosition& wordStart,
         }
 
         while (spellCheckingEnd < sentenceEnd) {
-            auto nextPosition = spellCheckingEnd.next(CannotCrossEditingBoundary);
+            auto nextPosition = spellCheckingEnd.next(EditingBoundaryCrossingRule::CannotCross);
             if (nextPosition.isNull() || nextPosition == spellCheckingEnd)
                 break;
 
@@ -3335,7 +3354,7 @@ void Editor::markAllMisspellingsAndBadGrammarInRanges(OptionSet<TextCheckingType
 #endif
 }
 
-static bool LEGACY_NODELETE isAutomaticTextReplacementType(TextCheckingType type)
+NODELETE static bool isAutomaticTextReplacementType(TextCheckingType type)
 {
     switch (type) {
     case TextCheckingType::None:
@@ -3412,6 +3431,7 @@ void Editor::markAndReplaceFor(const SpellCheckRequest& request, const Vector<Te
     int offsetDueToReplacement = 0;
     Vector<CharacterRange> previousGrammarRanges;
 
+    Borrow borrowedResults = results;
     for (unsigned i = 0; i < results.size(); i++) {
         auto spellingRangeEndOffset = paragraph.checkingEnd() + offsetDueToReplacement;
         if (!results[i].type.hasExactlyOneBitSet()) {
@@ -3453,7 +3473,7 @@ void Editor::markAndReplaceFor(const SpellCheckRequest& request, const Vector<Te
             addMarker(misspellingRange, DocumentMarkerType::Spelling, replacement);
         } else if (shouldMarkGrammar && resultType == TextCheckingType::Grammar && paragraph.checkingRangeCovers({ resultLocation, resultLength })) {
             ASSERT(resultLength > 0);
-            for (auto& detail : results[i].details) {
+            for (auto& detail : borrow(borrowedResults[i].details)) {
                 ASSERT(detail.range.length > 0);
                 if (paragraph.checkingRangeCovers({ resultLocation + detail.range.location, detail.range.length })) {
                     auto badGrammarRange = paragraph.subrange({ resultLocation + detail.range.location, detail.range.length });
@@ -3483,7 +3503,7 @@ void Editor::markAndReplaceFor(const SpellCheckRequest& request, const Vector<Te
                 continue;
 
             String replacedString = plainText(rangeToReplace);
-            bool existingMarkersPermitReplacement = m_alternativeTextController->processMarkersOnTextToBeReplacedByResult(results[i], rangeToReplace, replacedString);
+            bool existingMarkersPermitReplacement = m_alternativeTextController->processMarkersOnTextToBeReplacedByResult(borrowedResults[i], rangeToReplace, replacedString);
 #if ENABLE(POST_EDITING_GRAMMAR_CHECKING)
             if (!existingMarkersPermitReplacement && shouldCheckForCorrection && resultType == TextCheckingType::Correction)
                 existingMarkersPermitReplacement = results[i].details.size() > 0;
@@ -4129,12 +4149,12 @@ std::optional<SimpleRange> Editor::findString(const String& target, FindOptions 
     return resultRange;
 }
 
-template<typename T> static auto& LEGACY_NODELETE start(T& range, FindOptions options)
+template<typename T> NODELETE static auto& start(T& range, FindOptions options)
 {
     return options.contains(FindOption::Backwards) ? range.end : range.start;
 }
 
-template<typename T> static auto& LEGACY_NODELETE end(T& range, FindOptions options)
+template<typename T> NODELETE static auto& end(T& range, FindOptions options)
 {
     return options.contains(FindOption::Backwards) ? range.start : range.end;
 }
@@ -4259,7 +4279,7 @@ unsigned Editor::countMatchesForText(const String& searchText, const std::option
         matches->appendVector(allMatches);
 
     if (markMatches) {
-        for (const auto& match : allMatches)
+        for (const auto& match : borrow(allMatches))
             addMarker(match, DocumentMarkerType::TextMatch);
     }
 
@@ -4283,7 +4303,7 @@ unsigned Editor::markAllMatchesForText(const String& searchText, FindOptions opt
 
     if (CheckedPtr markers = document->markersIfExists())
         markers->removeMarkers(DocumentMarkerType::TextMatch);
-    for (const auto& match : allMatches)
+    for (const auto& match : borrow(allMatches))
         addMarker(match, DocumentMarkerType::TextMatch);
 
     if (!m_matchFinder->matchesAreMarked(searchText, searchOptions, optionalLimit))
@@ -4753,10 +4773,8 @@ static Vector<TextList> editableTextListsAtPositionInDescendingOrder(const Posit
             enclosingLists.append(WTF::move(ancestor));
     }
 
-    Vector<TextList> textLists;
-    textLists.reserveInitialCapacity(enclosingLists.size());
-    for (auto iterator = enclosingLists.rbegin(); iterator != enclosingLists.rend(); ++iterator) {
-        Ref list = *iterator;
+    Vector<TextList> textLists(ReserveCapacityTag { }, enclosingLists.size());
+    for (Ref list : borrow(enclosingLists).get() | std::views::reverse) {
         RefPtr orderedList = dynamicDowncast<HTMLOListElement>(list);
         if (!list->renderer())
             continue;
@@ -5131,7 +5149,7 @@ RefPtr<Font> Editor::fontForSelection(bool& hasMultipleFonts)
             if (!style)
                 return nullptr;
             ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-            font = const_cast<Font*>(&protect(style->fontCascade())->primaryFont());
+            font = const_cast<Font*>(&style->fontCascade().primaryFont());
         }
 
         if (nodeToRemove)
@@ -5162,7 +5180,7 @@ RefPtr<Font> Editor::fontForSelection(bool& hasMultipleFonts)
         // A line break renders no text of its own, so its font must not make uniformly styled text report multiple fonts.
         if (renderer->isBR()) {
             if (!lineBreakFont) {
-                Ref primaryFont = protect(renderer->style().fontCascade())->primaryFont();
+                Ref primaryFont = renderer->style().fontCascade().primaryFont();
                 lineBreakFont = const_cast<Font*>(primaryFont.ptr());
             }
             continue;
@@ -5171,7 +5189,7 @@ RefPtr<Font> Editor::fontForSelection(bool& hasMultipleFonts)
         // The font of intermediate nodes that don't affect the rendering of text are not necessary to report, so limit to only such nodes.
         if (!node->isTextNode() && !TextNodeTraversal::firstChild(node))
             continue;
-        Ref primaryFont = protect(renderer->style().fontCascade())->primaryFont();
+        Ref primaryFont = renderer->style().fontCascade().primaryFont();
         if (!font) {
             font = const_cast<Font*>(primaryFont.ptr());
         } else if (font != primaryFont.ptr()) {

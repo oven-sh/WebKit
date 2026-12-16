@@ -26,6 +26,7 @@
 #pragma once
 
 #include "AlignedMemoryAllocator.h"
+#include <wtf/FastMalloc.h>
 
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
 #include <wtf/DebugHeap.h>
@@ -35,7 +36,10 @@ namespace JSC {
 
 class FastMallocAlignedMemoryAllocator final : public AlignedMemoryAllocator {
 public:
-    FastMallocAlignedMemoryAllocator();
+    // What the memory is for. Where the allocator keeps kinds of memory apart (see WTF::MallocDomain), cells and their storage have memory of their own.
+    enum class Purpose : uint8_t { Auxiliary, Cells };
+
+    explicit FastMallocAlignedMemoryAllocator(Purpose = Purpose::Auxiliary);
     ~FastMallocAlignedMemoryAllocator() final;
     
     void* tryAllocateAlignedMemory(size_t alignment, size_t size) final;
@@ -47,11 +51,16 @@ public:
     void freeMemory(void*) final;
     void* tryReallocateMemory(void*, size_t) final;
 
-#if ENABLE(MALLOC_HEAP_BREAKDOWN)
 private:
+    MallocDomain m_domainOfBlocks;
+    MallocDomain m_domainOfLargeCells;
+#if ENABLE(MALLOC_HEAP_BREAKDOWN)
     WTF::DebugHeap m_heap;
 #endif
 };
+
+// Hands libpas's prefault thread the options that govern it, so it runs once Options are final.
+void configurePrefaultSupply();
 
 // A process whose cells live in a cage asks this allocator for the blocks of array storage alone, and may end before it has asked for as many
 // as the supply waits for. The cage's allocator has counted that many blocks of its own: the heap is ramping up.

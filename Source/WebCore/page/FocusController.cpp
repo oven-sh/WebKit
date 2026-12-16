@@ -87,7 +87,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(FocusController);
 
 using namespace HTMLNames;
 
-static HTMLElement* LEGACY_NODELETE invokerForOpenPopoverIgnoringCycles(const HTMLElement& popover)
+NODELETE static HTMLElement* invokerForOpenPopoverIgnoringCycles(const HTMLElement& popover)
 {
     if (!popover.isPopoverShowing())
         return nullptr;
@@ -102,7 +102,7 @@ static HTMLElement* LEGACY_NODELETE invokerForOpenPopoverIgnoringCycles(const HT
     return invoker;
 }
 
-static bool LEGACY_NODELETE invokerChainReachesPopover(const HTMLElement& popover, const HTMLElement& invoker)
+NODELETE static bool invokerChainReachesPopover(const HTMLElement& popover, const HTMLElement& invoker)
 {
     auto remainingSteps = popover.document().topLayerElements().size();
     for (const HTMLElement* current = &invoker; current && remainingSteps; --remainingSteps) {
@@ -124,7 +124,7 @@ static bool LEGACY_NODELETE invokerChainReachesPopover(const HTMLElement& popove
     return false;
 }
 
-static HTMLElement* LEGACY_NODELETE invokerForOpenPopover(const Node* candidatePopover)
+NODELETE static HTMLElement* invokerForOpenPopover(const Node* candidatePopover)
 {
     auto* popover = dynamicDowncast<HTMLElement>(candidatePopover);
     if (!popover)
@@ -135,7 +135,7 @@ static HTMLElement* LEGACY_NODELETE invokerForOpenPopover(const Node* candidateP
     return invoker;
 }
 
-static RefPtr<Element> LEGACY_NODELETE openPopoverForInvoker(const Node* candidateInvoker)
+NODELETE static RefPtr<Element> openPopoverForInvoker(const Node* candidateInvoker)
 {
     auto* invoker = dynamicDowncast<HTMLElement>(candidateInvoker);
     if (!invoker)
@@ -146,13 +146,13 @@ static RefPtr<Element> LEGACY_NODELETE openPopoverForInvoker(const Node* candida
     return nullptr;
 }
 
-static inline bool LEGACY_NODELETE hasCustomFocusLogic(const Element& element)
+NODELETE static inline bool hasCustomFocusLogic(const Element& element)
 {
     auto* htmlElement = dynamicDowncast<HTMLElement>(element);
     return htmlElement && htmlElement->hasCustomFocusLogic();
 }
 
-static inline bool LEGACY_NODELETE isFocusScopeOwner(const Element& element)
+NODELETE static inline bool isFocusScopeOwner(const Element& element)
 {
     if (element.shadowRoot() && !hasCustomFocusLogic(element))
         return true;
@@ -211,27 +211,27 @@ public:
     Variant<RefPtr<Element>, RefPtr<Frame>> owner() const;
     WEBCORE_EXPORT static FocusNavigationScope scopeOf(Node&);
     static FocusNavigationScope scopeOwnedByScopeOwner(Element&);
-    static FocusNavigationScope LEGACY_NODELETE scopeOwnedByIFrame(HTMLFrameOwnerElement&);
+    NODELETE static FocusNavigationScope scopeOwnedByIFrame(HTMLFrameOwnerElement&);
 
     Node* firstNodeInScope() const;
     Node* lastNodeInScope() const;
-    Node* LEGACY_NODELETE nextInScope(const Node*) const;
+    NODELETE Node* nextInScope(const Node*) const;
     Node* previousInScope(const Node*) const;
-    Node* LEGACY_NODELETE lastChildInScope(const Node&) const;
+    NODELETE Node* lastChildInScope(const Node&) const;
 
 private:
     enum class SlotKind : uint8_t { Assigned, Fallback };
 
-    Node* LEGACY_NODELETE firstChildInScope(const Node&) const;
+    NODELETE Node* firstChildInScope(const Node&) const;
 
-    Node* LEGACY_NODELETE parentInScope(const Node&) const;
+    NODELETE Node* parentInScope(const Node&) const;
 
-    Node* LEGACY_NODELETE nextSiblingInScope(const Node&) const;
-    Node* LEGACY_NODELETE previousSiblingInScope(const Node&) const;
+    NODELETE Node* nextSiblingInScope(const Node&) const;
+    NODELETE Node* previousSiblingInScope(const Node&) const;
 
-    explicit FocusNavigationScope(TreeScope&);
-    explicit FocusNavigationScope(HTMLSlotElement&, SlotKind);
-    explicit FocusNavigationScope(Element&);
+    NODELETE explicit FocusNavigationScope(TreeScope&);
+    NODELETE explicit FocusNavigationScope(HTMLSlotElement&, SlotKind);
+    NODELETE explicit FocusNavigationScope(Element&);
 
     const RefPtr<ContainerNode> m_treeScopeRootNode;
     const RefPtr<HTMLSlotElement> m_slotElement;
@@ -480,11 +480,14 @@ static inline void dispatchEventsOnWindowAndFocusedElement(Document* document, b
         }
 
         focusedElement->dispatchBlurEvent(nullptr);
+        focusedElement->dispatchFocusOutEventIfNeeded(nullptr);
     }
 
     document->dispatchWindowEvent(Event::create(focused ? eventNames().focusEvent : eventNames().blurEvent, Event::CanBubble::No, Event::IsCancelable::No));
-    if (RefPtr focusedElement = document->focusedElement(); focused && focusedElement)
+    if (RefPtr focusedElement = document->focusedElement(); focused && focusedElement) {
         focusedElement->dispatchFocusEvent(nullptr, { });
+        focusedElement->dispatchFocusInEventIfNeeded(nullptr);
+    }
 }
 
 static inline bool isFocusableElementOrScopeOwner(Element& element, const FocusEventData& focusEventData)
@@ -832,6 +835,11 @@ FocusableElementSearchResult FocusController::findFocusableElementInDocumentOrde
     ASSERT(element);
 
     if (element == document->focusedElement()) {
+        // A backward search from inside the focused element finds the element itself if nothing focusable precedes the
+        // starting point within it. Continue past it so focus doesn't get stuck. See <https://github.com/whatwg/html/issues/12514>.
+        if (direction == FocusDirection::Backward && startingNode && startingNode->isDescendantOf(*element))
+            return findFocusableElementInDocumentOrderStartingWithFrame(frame, element, element, direction, focusEventData, initialFocus, continuingRemoteSearch, shouldFocusElement);
+
         // Focus wrapped around to the same element.
         return findResult;
     }
@@ -1033,14 +1041,14 @@ FocusableElementSearchResult FocusController::previousFocusableElementWithinScop
     }
 }
 
-Element* FocusController::findFocusableElementOrScopeOwner(FocusDirection direction, const FocusNavigationScope& scope, Node* node, const FocusEventData& focusEventData)
+RefPtr<Element> FocusController::findFocusableElementOrScopeOwner(FocusDirection direction, const FocusNavigationScope& scope, Node* node, const FocusEventData& focusEventData)
 {
     return (direction == FocusDirection::Forward)
         ? nextFocusableElementOrScopeOwner(scope, node, focusEventData)
         : previousFocusableElementOrScopeOwner(scope, node, focusEventData);
 }
 
-Element* FocusController::findElementWithExactTabIndex(const FocusNavigationScope& scope, Node* start, int tabIndex, const FocusEventData& focusEventData, FocusDirection direction)
+RefPtr<Element> FocusController::findElementWithExactTabIndex(const FocusNavigationScope& scope, Node* start, int tabIndex, const FocusEventData& focusEventData, FocusDirection direction)
 {
     // Search is inclusive of start
     for (RefPtr node = start; node; node = direction == FocusDirection::Forward ? scope.nextInScope(node.get()) : scope.previousInScope(node.get())) {
@@ -1048,7 +1056,7 @@ Element* FocusController::findElementWithExactTabIndex(const FocusNavigationScop
         if (!element)
             continue;
         if (isFocusableElementOrScopeOwner(*element, focusEventData) && shadowAdjustedTabIndex(*element, focusEventData) == tabIndex)
-            return element.unsafeGet();
+            return element;
     }
     return nullptr;
 }
@@ -1104,7 +1112,7 @@ FocusableElementSearchResult FocusController::previousFocusableElement(Node& sta
     return findFocusableElementAcrossFocusScope(FocusDirection::Backward, FocusNavigationScope::scopeOf(start), &start, { }, ShouldFocusElement::No);
 }
 
-Element* FocusController::nextFocusableElementOrScopeOwner(const FocusNavigationScope& scope, Node* start, const FocusEventData& focusEventData)
+RefPtr<Element> FocusController::nextFocusableElementOrScopeOwner(const FocusNavigationScope& scope, Node* start, const FocusEventData& focusEventData)
 {
     int startTabIndex = 0;
     if (RefPtr element = dynamicDowncast<Element>(start))
@@ -1118,11 +1126,11 @@ Element* FocusController::nextFocusableElementOrScopeOwner(const FocusNavigation
                 if (!element)
                     continue;
                 if (isFocusableElementOrScopeOwner(*element, focusEventData) && shadowAdjustedTabIndex(*element, focusEventData) >= 0)
-                    return element.unsafeGet();
+                    return element;
             }
         } else {
             // First try to find a node with the same tabindex as start that comes after start in the scope.
-            if (auto* winner = findElementWithExactTabIndex(scope, RefPtr { scope.nextInScope(start) }.get(), startTabIndex, focusEventData, FocusDirection::Forward))
+            if (RefPtr winner = findElementWithExactTabIndex(scope, RefPtr { scope.nextInScope(start) }.get(), startTabIndex, focusEventData, FocusDirection::Forward))
                 return winner;
 
             if (!startTabIndex)
@@ -1141,12 +1149,13 @@ Element* FocusController::nextFocusableElementOrScopeOwner(const FocusNavigation
     return findElementWithExactTabIndex(scope, protect(scope.firstNodeInScope()), 0, focusEventData, FocusDirection::Forward);
 }
 
-Element* FocusController::previousFocusableElementOrScopeOwner(const FocusNavigationScope& scope, Node* start, const FocusEventData& focusEventData)
+RefPtr<Element> FocusController::previousFocusableElementOrScopeOwner(const FocusNavigationScope& scope, Node* start, const FocusEventData& focusEventData)
 {
     RefPtr<Node> last = nullptr;
     for (RefPtr node = scope.lastNodeInScope(); node; node = scope.lastChildInScope(*node))
         last = node;
-    ASSERT(last);
+    if (!last)
+        return nullptr;
 
     // First try to find the last node in the scope that comes before start and has the same tabindex as start.
     // If start is null, find the last node in the scope with a tabindex of 0.
@@ -1166,10 +1175,10 @@ Element* FocusController::previousFocusableElementOrScopeOwner(const FocusNaviga
             if (!element)
                 continue;
             if (isFocusableElementOrScopeOwner(*element, focusEventData) && shadowAdjustedTabIndex(*element, focusEventData) >= 0)
-                return element.unsafeGet();
+                return element;
         }
     } else {
-        if (auto* winner = findElementWithExactTabIndex(scope, startingNode.get(), startingTabIndex, focusEventData, FocusDirection::Backward))
+        if (RefPtr winner = findElementWithExactTabIndex(scope, startingNode.get(), startingTabIndex, focusEventData, FocusDirection::Backward))
             return winner;
     }
 

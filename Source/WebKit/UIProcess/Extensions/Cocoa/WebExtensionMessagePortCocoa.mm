@@ -74,9 +74,9 @@ WebExtensionMessagePort::Error toWebExtensionMessagePortError(NSError *error)
     return { { WebExtensionMessagePort::ErrorType::Unknown, error.localizedDescription } };
 }
 
-WebExtensionMessagePort::WebExtensionMessagePort(WebExtensionContext& extensionContext, String applicationIdentifier, WebExtensionPortChannelIdentifier channelIdentifier)
+WebExtensionMessagePort::WebExtensionMessagePort(WebExtensionContext& extensionContext, String&& applicationIdentifier, WebExtensionPortChannelIdentifier channelIdentifier)
     : m_extensionContext(extensionContext)
-    , m_applicationIdentifier(applicationIdentifier)
+    , m_applicationIdentifier(WTF::move(applicationIdentifier))
     , m_channelIdentifier(channelIdentifier)
 {
 }
@@ -153,7 +153,7 @@ void WebExtensionMessagePort::sendMessage(id message, CompletionHandler<void(Err
         return;
     }
 
-    extensionContext->portPostMessage(WebExtensionContentWorldType::Native, WebExtensionContentWorldType::Main, std::nullopt, m_channelIdentifier, encodeJSONString(message, JSONOptions::FragmentsAllowed), false);
+    extensionContext->portPostMessage(WebExtensionContentWorldType::Native, WebExtensionContentWorldType::Main, std::nullopt, m_channelIdentifier, WebExtensionMessage { String { encodeJSONString(message, JSONOptions::FragmentsAllowed) } }, false);
 
     if (completionHandler)
         completionHandler(std::nullopt);

@@ -37,7 +37,7 @@
 #include <wtf/CommaPrinter.h>
 #include <wtf/HashSet.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 struct Prefix;
@@ -192,7 +192,7 @@ struct AdaptiveStructureWatchpointAdaptor {
 template<typename WatchpointSetType, typename Adaptor = SetPointerAdaptor<WatchpointSetType>>
 class GenericDesiredWatchpoints {
 #if ASSERT_ENABLED
-    typedef UncheckedKeyHashMap<WatchpointSetType, bool> StateMap;
+    typedef HashMap<WatchpointSetType, bool> StateMap;
 #endif
 public:
     GenericDesiredWatchpoints()
@@ -226,6 +226,15 @@ public:
         return m_sets.contains(set);
     }
 
+    bool hasBeenInvalidated() const
+    {
+        for (const WatchpointSetType& set : m_sets) {
+            if (Adaptor::hasBeenInvalidated(set, Concurrency::MainThread))
+                return true;
+        }
+        return false;
+    }
+
     void dumpInContext(PrintStream& out, DumpContext* context) const
     {
         CommaPrinter comma;
@@ -236,7 +245,7 @@ public:
     }
 
 private:
-    UncheckedKeyHashSet<WatchpointSetType> m_sets;
+    HashSet<WatchpointSetType> m_sets;
     bool m_reallyAdded;
 };
 
@@ -256,12 +265,17 @@ public:
     void addLazily(const ObjectPropertyCondition&);
 
     void addLazily(DesiredGlobalProperty&&);
+
+    // The caller keeps the object alive.
+    void addLoadedProperty(JSObject*, Structure*, PropertyOffset, JSValue);
     
     void countWatchpoints(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
     bool reallyAdd(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
     bool areStillValidOnMainThread(VM&, DesiredIdentifiers&);
+
+    bool hasInvalidatedSingleton() const;
     
     bool isWatched(WatchpointSet& set)
     {
@@ -311,9 +325,10 @@ private:
     GenericDesiredWatchpoints<JSArrayBufferView*, ArrayBufferViewWatchpointAdaptor> m_bufferViews;
     GenericDesiredWatchpoints<ObjectPropertyCondition, AdaptiveStructureWatchpointAdaptor> m_adaptiveStructureSets;
     DesiredGlobalProperties m_globalProperties;
-    UncheckedKeyHashSet<Structure*> m_registeredNotWatchedStructures;
+    HashSet<std::tuple<JSObject*, Structure*, PropertyOffset, EncodedJSValue>> m_loadedProperties;
+    HashSet<Structure*> m_registeredNotWatchedStructures;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

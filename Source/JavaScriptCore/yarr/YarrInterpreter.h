@@ -38,7 +38,7 @@ class BumpPointerAllocator;
 }
 using WTF::BumpPointerAllocator;
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 class ByteDisjunction;
 
@@ -539,6 +539,8 @@ public:
             size += m_bytecodeBehindFlatProgram->estimatedSizeInBytes();
         if (m_flatProgramThatCountsTurns)
             size += m_flatProgramThatCountsTurns->estimatedSizeInBytes();
+        if (m_frameDroppingProgram)
+            size += m_frameDroppingProgram->estimatedSizeInBytes();
         return size;
     }
 
@@ -566,9 +568,9 @@ public:
     bool multiline() const { return m_flags.contains(Flags::Multiline); }
     bool hasIndices() const { return m_flags.contains(Flags::HasIndices); }
     bool sticky() const { return m_flags.contains(Flags::Sticky); }
-    bool LEGACY_NODELETE unicode() const { return m_flags.contains(Flags::Unicode); }
-    bool LEGACY_NODELETE unicodeSets() const { return m_flags.contains(Flags::UnicodeSets); }
-    bool LEGACY_NODELETE eitherUnicode() const { return unicode() || unicodeSets(); }
+    NODELETE bool unicode() const { return m_flags.contains(Flags::Unicode); }
+    NODELETE bool unicodeSets() const { return m_flags.contains(Flags::UnicodeSets); }
+    NODELETE bool eitherUnicode() const { return unicode() || unicodeSets(); }
     bool dotAll() const { return m_flags.contains(Flags::DotAll); }
 
     std::unique_ptr<ByteDisjunction> m_body;
@@ -599,6 +601,9 @@ public:
     // Made out of the text on the day the flat program gives up at matchLimit.
     std::unique_ptr<FlatProgram> m_flatProgramThatCountsTurns;
     bool m_hasAskedForFlatProgramThatCountsTurns { false };
+    // Made out of the text on the day the flat program gives up for want of frames.
+    std::unique_ptr<FlatProgram> m_frameDroppingProgram;
+    bool m_triedFrameDroppingProgram { false };
     // Where no JIT stands in front of the bytecode: a match is given up where the JIT gives it up, not earlier. See Interpreter::countsTowardMatchLimit().
     bool m_countsWhatJITCounts { false };
 
@@ -609,5 +614,6 @@ private:
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { });
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr

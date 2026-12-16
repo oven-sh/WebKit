@@ -25,6 +25,7 @@
 #include <WebCore/CSSValue.h>
 #include <WebCore/IsImportant.h>
 #include <wtf/BitSet.h>
+#include <wtf/OptionSet.h>
 
 namespace WebCore {
 
@@ -34,6 +35,16 @@ class WritingMode;
 struct CSSParserContext;
 
 enum class IsImplicit : bool { No, Yes };
+
+// Builtin value types that a property's grammar can reference.
+enum class CSSPropertyValueType : uint8_t {
+    Color          = 1 << 0,
+    Image          = 1 << 1,
+    EasingFunction = 1 << 2,
+    BasicShape     = 1 << 3,
+    URL            = 1 << 4,
+    Calc           = 1 << 5,
+};
 
 struct StylePropertyMetadata {
     StylePropertyMetadata(CSSPropertyID propertyID, bool isSetFromShorthand, int indexInShorthandsVector, IsImportant important, IsImplicit implicit)
@@ -78,7 +89,7 @@ public:
     CSSPropertyID shorthandID() const { return m_metadata.shorthandID(); };
     bool isImportant() const { return m_metadata.m_important; }
 
-    CSSValue* value() const { return m_value.ptr(); }
+    CSSValue* value() const LIFETIME_BOUND { return m_value.ptr(); }
 
     static CSSPropertyID resolveDirectionAwareProperty(CSSPropertyID, WritingMode);
     static CSSPropertyID unresolvePhysicalProperty(CSSPropertyID, WritingMode);
@@ -141,7 +152,7 @@ public:
 
     // Properties that apply to the highlight pseudo-elements.
     // https://drafts.csswg.org/css-pseudo-4/#highlight-styling
-    static bool LEGACY_NODELETE appliesToHighlightPseudoElements(CSSPropertyID);
+    NODELETE static bool appliesToHighlightPseudoElements(CSSPropertyID);
 
     // Returns the valid keyword values for a property from CSSProperties.json.
     // This is used by the Inspector to provide completions for properties
@@ -151,6 +162,11 @@ public:
     // Checks if a keyword is valid for a property, taking settings flags into account.
     // This is used by the Inspector to filter keywords based on enabled settings.
     static bool isKeywordValidForPropertyValues(CSSPropertyID, CSSValueID, const CSSParserContext&);
+
+    // Returns the builtin value types referenced by a property's grammar (e.g. <color>, <image>, etc.).
+    // This is used by the Inspector to derive color/timing/etc. function existence and completions.
+    static OptionSet<CSSPropertyValueType> valueTypesForProperty(CSSPropertyID);
+    static Vector<String> functionsForProperty(CSSPropertyID, const CSSParserContext&);
 
     const StylePropertyMetadata& metadata() const LIFETIME_BOUND { return m_metadata; }
     static bool isColorProperty(CSSPropertyID propertyId)

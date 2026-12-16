@@ -29,11 +29,13 @@
 #include "JSGenerator.h"
 #include "JSInternalFieldObjectImpl.h"
 #include "ModuleMap.h"
+#include "ModulePhase.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "PrelinkedModuleGraph.h"
 #endif
 #include "ScriptFetchParameters.h"
 #include "ScriptFetcher.h"
+#include <ranges>
 #include <wtf/FixedVector.h>
 #include <wtf/Markable.h>
 #include <wtf/OrderedHashMap.h>
@@ -48,6 +50,11 @@ class JSModuleLoader;
 class JSModuleNamespaceObject;
 class JSMap;
 class JSPromise;
+#if ENABLE(AOT)
+namespace AOT {
+class ModuleRecord;
+}
+#endif
 
 enum class SourceProviderSourceType : uint8_t;
 
@@ -66,7 +73,16 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    using Argument = JSGenerator::Argument;
+    enum class Argument : int32_t {
+        ThisValue = static_cast<int32_t>(JSGenerator::Argument::ThisValue),
+        Generator = static_cast<int32_t>(JSGenerator::Argument::Generator),
+        State = static_cast<int32_t>(JSGenerator::Argument::State),
+        Value = static_cast<int32_t>(JSGenerator::Argument::Value),
+        ResumeMode = static_cast<int32_t>(JSGenerator::Argument::ResumeMode),
+        Frame,
+        NumberOfArguments = Frame,
+    };
+
     using State = JSGenerator::State;
     using ResumeMode = JSGenerator::ResumeMode;
 
@@ -90,11 +106,13 @@ public:
             Local,
             Indirect,
             Namespace,
+            Source,
         };
 
-        static ExportEntry LEGACY_NODELETE createLocal(const Identifier& exportName, const Identifier& localName);
-        static ExportEntry LEGACY_NODELETE createIndirect(const Identifier& exportName, const Identifier& importName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
-        static ExportEntry LEGACY_NODELETE createNamespace(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
+        NODELETE static ExportEntry createLocal(const Identifier& exportName, const Identifier& localName);
+        NODELETE static ExportEntry createIndirect(const Identifier& exportName, const Identifier& importName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
+        NODELETE static ExportEntry createNamespace(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
+        NODELETE static ExportEntry createSource(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
 
         Type type;
         ScriptFetchParameters::Type moduleRequestType { ScriptFetchParameters::Type::JavaScript };
@@ -104,8 +122,6 @@ public:
         Identifier localName;
     };
 
-    enum class ModulePhase : uint8_t { Evaluation, Defer };
-
     enum class ImportEntryType {
         Single,
 #if USE(BUN_JSC_ADDITIONS)
@@ -113,6 +129,7 @@ public:
         SingleTypeScript,
 #endif
         Namespace,
+        Source,
     };
     struct ImportEntry {
         ImportEntryType type;
@@ -204,9 +221,14 @@ public:
     JSModuleLoader* moduleLoader() const { return m_moduleLoader.get(); }
     ScriptFetchParameters::Type moduleType() const;
     const Vector<ModuleRequest>& requestedModules() const LIFETIME_BOUND { return m_requestedModules; }
+    auto requestedModulesToLink() const LIFETIME_BOUND { return m_requestedModules | std::views::filter([](const ModuleRequest& request) { return request.m_phase != ModulePhase::Source; }); }
     ModuleMap<LoadedModuleRequest>& loadedModules() LIFETIME_BOUND { return m_loadedModules; }
     const ModuleMap<LoadedModuleRequest>& loadedModules() const LIFETIME_BOUND { return m_loadedModules; }
 #if USE(BUN_JSC_ADDITIONS)
+    // Caches the key the host resolved each static import to while that import is still loading. See
+    // JSModuleLoader::hostLoadImportedModule(). The map's keys point into requestedModules(), which keeps them alive.
+    ModuleMap<RefPtr<UniquedStringImpl>>& resolvedRequests() LIFETIME_BOUND { return m_resolvedRequests; }
+    void removeResolvedRequest(const ModuleRequest& request) { m_resolvedRequests.remove(ModuleMapKey { request.m_specifier.impl(), request.type() }); }
     // A prelinked record keeps these in its PrelinkedModuleGraph and only builds the maps when asked for them here.
     const ExportEntries& exportEntries() const LIFETIME_BOUND { ensurePrelinkedEntriesMaterialized(); return m_exportEntries; }
     const ImportEntries& importEntries() const LIFETIME_BOUND { ensurePrelinkedEntriesMaterialized(); return m_importEntries; }
@@ -229,6 +251,7 @@ public:
 
     void appendAsyncParentModule(VM&, AbstractModuleRecord*);
     void setTopLevelCapability(VM&, JSPromise*);
+    void clearTopLevelCapability() { m_topLevelCapability.clear(); }
     void setHasTLA(bool);
 
     static size_t estimatedSize(JSCell*, VM&);
@@ -236,7 +259,7 @@ public:
     void dump();
 
     struct Resolution {
-        enum class Type { Resolved, NotFound, Ambiguous, Error };
+        enum class Type : uint8_t { Resolved, NotFound, Ambiguous, Error };
 
 #if ENABLE(AOT)
         Resolution() = default;
@@ -249,16 +272,25 @@ public:
         }
 #endif
 
-        static Resolution LEGACY_NODELETE notFound();
-        static Resolution LEGACY_NODELETE error();
-        static Resolution LEGACY_NODELETE ambiguous();
+        NODELETE static Resolution notFound();
+        NODELETE static Resolution error();
+        NODELETE static Resolution ambiguous();
 
         JS_EXPORT_PRIVATE bool isSameBinding(const Resolution& other) const;
         bool isEquivalentTo(const Resolution& other) const { return type == other.type && (type != Type::Resolved || isSameBinding(other)); }
+#if USE(BUN_JSC_ADDITIONS)
+        // True if this binding has to be read with moduleRecord->getLiveExport(localName) instead of from the module environment.
+        // `export * as ns` from a live record doesn't count: it resolves to the namespace object, which is an ordinary binding.
+        bool isLiveExport(VM&) const;
+        // `export * as ns` from a compiled original, which has no module environment. It is read with moduleRecord->getModuleNamespace().
+        bool isNamespaceOfCompiledOriginal(VM&) const;
+#endif
 
         Type type;
 #if ENABLE(AOT)
-        // In the padding in front of the pointer.
+        // In the padding before the pointer.
+        bool isFromRemovedMock { false };
+        bool cameFromStarExportEntry { false };
         Markable<unsigned> compiledExportIndex;
 #endif
         AbstractModuleRecord* moduleRecord;
@@ -266,10 +298,15 @@ public:
     };
 
     Resolution resolveExport(JSGlobalObject*, const Identifier& exportName);
-    Resolution resolveImport(JSGlobalObject*, const Identifier& localName);
+#if ENABLE(AOT)
+    static_assert(sizeof(Resolution) == 3 * sizeof(void*));
+    Resolution resolveExportViaReexporter(JSGlobalObject*, const Identifier& exportName, AOT::ModuleRecord* reexporter);
+#endif
+    // requestedModule is set to the module the import names. For a re-export, that isn't the resolution's moduleRecord.
+    Resolution resolveImport(JSGlobalObject*, const Identifier& localName, AbstractModuleRecord** requestedModule = nullptr);
     // The same over the by-name entry maps only, never answered from a PrelinkedModuleGraph (a prelinked record builds its maps first).
     Resolution resolveExportByName(JSGlobalObject*, const Identifier& exportName);
-    Resolution resolveImportByName(JSGlobalObject*, const Identifier& localName);
+    Resolution resolveImportByName(JSGlobalObject*, const Identifier& localName, AbstractModuleRecord** requestedModule = nullptr);
 
     AbstractModuleRecord* hostResolveImportedModule(JSGlobalObject*, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
     void setImportedModule(JSGlobalObject*, const ModuleRequest&, AbstractModuleRecord*);
@@ -283,9 +320,21 @@ public:
 #endif
     JS_EXPORT_PRIVATE JSObject* moduleNamespaceObject(JSGlobalObject*, ModulePhase = ModulePhase::Evaluation);
 
-    void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, UncheckedKeyHashSet<AbstractModuleRecord*>& seen);
+    // Returns nullptr if the module does not have a source representation.
+    // Bun: a record that is not a WebAssembly module gets its module source from the host
+    // (GlobalObjectMethodTable::moduleLoaderModuleSource), which can throw.
+    JSObject* moduleSource(JSGlobalObject*);
+
+    // A module that is imported only at the source phase is not linked, so it does not have a module environment.
+    // This creates the place where the binding "*source*" of a Resolution lives. It is called when a module that has
+    // a source phase import of this module is linked, which comes before any read of a re-export of that import.
+    void materializeSourceEnvironment(JSGlobalObject*);
+
+    JSModuleEnvironment* environmentForBinding(const Identifier& localName);
+
+    void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, HashSet<AbstractModuleRecord*>& seen);
     bool readyForSyncExecution();
-    bool readyForSyncExecution(UncheckedKeyHashSet<AbstractModuleRecord*>& seen);
+    bool readyForSyncExecution(HashSet<AbstractModuleRecord*>& seen);
     void evaluateSync(JSGlobalObject*);
 
     JSPromise* asyncCapability() const;
@@ -304,7 +353,7 @@ public:
 
     void link(JSGlobalObject*, RefPtr<ScriptFetcher> = nullptr);
 #if USE(BUN_JSC_ADDITIONS)
-    void generateDeferredSyntheticModules(JSGlobalObject*, UncheckedKeyHashSet<AbstractModuleRecord*>& visited);
+    void generateDeferredSyntheticModules(JSGlobalObject*, HashSet<AbstractModuleRecord*>& visited);
     static bool importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency);
 #endif
     JS_EXPORT_PRIVATE JSValue evaluate(JSGlobalObject*, JSValue sentValue, JSValue resumeMode);
@@ -330,6 +379,35 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     bool m_isTypeScript = false;
 
+    // Live exports, used for module mocks. Exports of a live record are never cached: every read, through an import binding or a
+    // namespace object, does liveExportsSource()->get(exportName).
+    // - Any export name resolves to (record, exportName), declared or not. A query that arrives through `export *` only matches
+    //   names the record declares or gets from its own `export *`, or that no other module exports. See resolveExportImpl().
+    // - A live export never makes a name ambiguous. The first `export *` that provides the name wins.
+    // - Imports of live exports get ResolveType Dynamic and never read the exporter's slot. See ModuleProgramExecutable::liveImports().
+    // Must be set before anything links against the record. It can't be unset.
+    bool hasLiveExports() const { return m_hasLiveExports; }
+    void setHasLiveExports();
+    // The original of a module mock whose body is AOT-compiled code. Its exports resolve as those of any module, and reads of them go to liveExportsSource(), which has their values.
+    bool isCompiledOriginal() const { return m_isCompiledOriginal; }
+    void setIsCompiledOriginal(VM&, JSObject* source);
+    bool hasExportsSource() const { return m_hasLiveExports || m_isCompiledOriginal; }
+    // The host said, with the source it gave the loader (SourceProvider::moduleHasHostSource), that it can make a module
+    // source object for this module. GlobalObjectMethodTable::moduleLoaderModuleSource makes it when a source phase
+    // import first asks, so a module that nothing imports at the source phase pays nothing.
+    bool hasHostModuleSource() const { return m_hasHostModuleSource; }
+    void setHasHostModuleSource() { m_hasHostModuleSource = true; }
+    const Identifier& bindingName(const ExportEntry& entry) const { return m_isCompiledOriginal ? entry.exportName : entry.localName; }
+    // Null until the embedder sets it. Reading an export before that throws a TDZ error.
+    JSObject* liveExportsSource() const { return m_liveExportsSource.get(); }
+    JS_EXPORT_PRIVATE void setLiveExportsSource(VM&, JSObject*);
+    // All three can run arbitrary JS and throw.
+    JSValue getLiveExport(JSGlobalObject*, PropertyName exportName);
+    bool hasLiveExport(JSGlobalObject*, PropertyName exportName);
+    // For a read through another module's `export { x } from` or `export *`. A name the source doesn't have is undefined, as in
+    // Vitest. The source's [[Get]] can then throw for such a name, and only an import from the live record itself sees that.
+    JSValue getReexportedLiveExport(JSGlobalObject*, PropertyName exportName);
+
     // Options::usePrelinkedModuleInfo(): this record is module `prelinkedIndex()` of an embedder-resolved graph. Its
     // requests, import and export entries live in the graph; a request that names a graph module is answered by the
     // loader's index table, any other request by [[LoadedModules]] as usual (the embedder calls setImportedModule);
@@ -352,6 +430,8 @@ public:
     JS_EXPORT_PRIVATE void convertPrelinkedToEager();
     // The record a pre-resolved binding's module index names, or null if index-based resolution must not be used for it.
     AbstractModuleRecord* prelinkedRecordForResolution(JSGlobalObject*, uint32_t moduleIndex) const;
+#else
+    const Identifier& bindingName(const ExportEntry& entry) const { return entry.localName; }
 #endif
 
     void setModuleEnvironment(JSGlobalObject*, JSModuleEnvironment*);
@@ -363,11 +443,20 @@ protected:
     // Before the record is visible to anyone: adopts the graph and fills requestedModules() from it.
     void initializePrelinked(VM&, Ref<PrelinkedModuleGraph>&&, uint32_t moduleIndex);
 #endif
+#if ENABLE(AOT)
+    void forgetCachedResolutions() { m_resolutionCache.clear(); }
+    void forgetRequests();
+    void recordLinkedImport(UniquedStringImpl* localName, const Resolution&);
+#endif
 
 private:
     struct ResolveQuery;
+#if ENABLE(AOT)
+    static Resolution resolveExportImpl(JSGlobalObject*, const ResolveQuery&, AOT::ModuleRecord* reexporter = nullptr);
+#else
     static Resolution resolveExportImpl(JSGlobalObject*, const ResolveQuery&);
-    std::optional<Resolution> LEGACY_NODELETE tryGetCachedResolution(UniquedStringImpl* exportName);
+#endif
+    NODELETE std::optional<Resolution> tryGetCachedResolution(UniquedStringImpl* exportName);
     void cacheResolution(UniquedStringImpl* exportName, const Resolution&);
 #if USE(BUN_JSC_ADDITIONS)
     void ensurePrelinkedEntriesMaterialized() const
@@ -412,13 +501,20 @@ private:
     // So here, we don't visit each object for GC. The resolution cache map caches the once
     // looked up correctly resolved resolution, since (1) we rarely looked up the non-resolved one,
     // and (2) if we cache all the attempts the size of the map becomes infinitely large.
-    typedef UncheckedKeyHashMap<RefPtr<UniquedStringImpl>, Resolution, IdentifierRepHash, HashTraits<RefPtr<UniquedStringImpl>>> Resolutions;
+    typedef HashMap<RefPtr<UniquedStringImpl>, Resolution, IdentifierRepHash, HashTraits<RefPtr<UniquedStringImpl>>> Resolutions;
     Resolutions m_resolutionCache;
+#if ENABLE(AOT)
+    Resolutions m_linkedImports;
+#endif
 
 protected:
     WriteBarrier<JSModuleEnvironment> m_moduleEnvironment;
+    WriteBarrier<JSModuleEnvironment> m_sourceEnvironment;
 
     ModuleMap<LoadedModuleRequest> m_loadedModules;
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleMap<RefPtr<UniquedStringImpl>> m_resolvedRequests;
+#endif
 
     Vector<WriteBarrier<AbstractModuleRecord>> m_asyncParentModules;
 
@@ -434,6 +530,10 @@ protected:
     SourceProviderSourceType m_sourceType;
 #if USE(BUN_JSC_ADDITIONS)
     bool m_prelinkedEntriesMaterialized { false };
+    bool m_hasLiveExports { false };
+    bool m_isCompiledOriginal { false };
+    bool m_hasHostModuleSource { false };
+    WriteBarrier<JSObject> m_liveExportsSource;
     uint32_t m_prelinkedIndex { 0 };
     RefPtr<PrelinkedModuleGraph> m_prelinked;
     // By import index, filled per import on its first resolveImport (at/after Link, so a memoized target is already

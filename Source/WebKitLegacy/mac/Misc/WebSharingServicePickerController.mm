@@ -161,8 +161,7 @@ RetainPtr<NSImage> WebSharingServicePickerClient::imageForCurrentSharingServiceP
         
     NSMutableArray *services = [NSMutableArray arrayWithCapacity:proposedServices.count];
     
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSSharingService *service in proposedServices) {
+    for (NSSharingService *service in proposedServices) {
         if (service.type != NSSharingServiceTypeEditor)
             [services addObject:service];
     }
@@ -244,12 +243,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (!_pickerClient)
         return nil;
 
-    return _pickerClient->imageForCurrentSharingServicePickerItem(*self).unsafeGet();
+    return _pickerClient->imageForCurrentSharingServicePickerItem(*self).autorelease();
 }
 
 - (NSWindow *)sharingService:(NSSharingService *)sharingService sourceWindowForShareItems:(NSArray *)items sharingContentScope:(NSSharingContentScope *)sharingContentScope
 {
-    return _pickerClient->windowForSharingServicePicker(*self).unsafeGet();
+    return _pickerClient->windowForSharingServicePicker(*self).autorelease();
 }
 
 @end

@@ -226,7 +226,7 @@ unsigned int ResourcesHLSL::assignUniformRegister(const TType &type,
         registerIndex = mUniformRegister;
     }
 
-    if (uniform->name == "angle_DrawID" && uniform->mappedName == "angle_DrawID")
+    if (uniform->name == "AngleInternal_DrawID" && uniform->mappedName == "AngleInternal_DrawID")
     {
         mUniformRegisterMap["gl_DrawID"] = registerIndex;
     }
@@ -235,7 +235,8 @@ unsigned int ResourcesHLSL::assignUniformRegister(const TType &type,
         mUniformRegisterMap[uniform->name] = registerIndex;
     }
 
-    if (uniform->name == "angle_BaseVertex" && uniform->mappedName == "angle_BaseVertex")
+    if (uniform->name == "AngleInternal_BaseVertex" &&
+        uniform->mappedName == "AngleInternal_BaseVertex")
     {
         mUniformRegisterMap["gl_BaseVertex"] = registerIndex;
     }
@@ -244,7 +245,8 @@ unsigned int ResourcesHLSL::assignUniformRegister(const TType &type,
         mUniformRegisterMap[uniform->name] = registerIndex;
     }
 
-    if (uniform->name == "angle_BaseInstance" && uniform->mappedName == "angle_BaseInstance")
+    if (uniform->name == "AngleInternal_BaseInstance" &&
+        uniform->mappedName == "AngleInternal_BaseInstance")
     {
         mUniformRegisterMap["gl_BaseInstance"] = registerIndex;
     }
@@ -325,15 +327,15 @@ void ResourcesHLSL::outputHLSLSamplerUniformGroup(
 
         if (type.isArray())
         {
-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << ArrayString(type)
-                << " = ";
+            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
+                << ArrayString(type) << " = ";
             OutputUniformIndexArrayInitializer(out, type, samplerArrayIndex);
             out << ";\n";
         }
         else
         {
-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << " = "
-                << samplerArrayIndex << ";\n";
+            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
+                << " = " << samplerArrayIndex << ";\n";
         }
     }
     TString suffix = TextureGroupSuffix(textureGroup);
@@ -368,15 +370,15 @@ void ResourcesHLSL::outputHLSLImageUniformIndices(TInfoSinkBase &out,
 
         if (type.isArray())
         {
-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << ArrayString(type)
-                << " = ";
+            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
+                << ArrayString(type) << " = ";
             OutputUniformIndexArrayInitializer(out, type, imageArrayIndex);
             out << ";\n";
         }
         else
         {
-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << " = "
-                << imageArrayIndex << ";\n";
+            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
+                << " = " << imageArrayIndex << ";\n";
         }
 
         imageArrayIndex += registerCount;
@@ -445,7 +447,7 @@ void ResourcesHLSL::outputUniform(TInfoSinkBase &out,
 
     out << "uniform " << typeName << " ";
 
-    out << DecorateVariableIfNeeded(variable);
+    out << DecorateVariableIfNeeded(variable, DebugNames::Retain);
 
     out << ArrayString(type) << " : " << registerString << ";\n";
 }
