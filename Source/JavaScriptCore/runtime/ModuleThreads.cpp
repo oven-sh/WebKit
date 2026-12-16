@@ -1650,6 +1650,16 @@ void expectHiddenCycles()
     ModuleThreadsInternal::mayHaveHiddenCycles.store(true);
 }
 
+#if ENABLE(AOT)
+void didLinkToCompiledModule(AbstractModuleRecord* record)
+{
+    AnyModule module = uncheckedDowncast<AOT::ModuleRecord>(record)->asAnyModule();
+    auto& data = module.compiled->data(AOT::ModuleID(module.index));
+    if (data.isESModuleOfProgram() && data.reachesUncompiledCode())
+        expectHiddenCycles();
+}
+#endif
+
 // Every member of such a cycle is asynchronous, so a compiled one is claimed by its record too.
 bool waitForThreadInCycle(VM& vm, AnyModule module)
 {

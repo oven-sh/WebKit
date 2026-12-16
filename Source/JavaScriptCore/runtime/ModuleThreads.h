@@ -230,6 +230,8 @@ struct AnyModule {
 
 // Until this is called, in any VM, waitForThreadInCycle() does nothing.
 void expectHiddenCycles();
+// Modules::keyOfCycle() does not know a cycle that code from disk closes either.
+void didLinkToCompiledModule(AbstractModuleRecord*);
 // `import defer` evaluates the modules with a top-level await behind it, so it can close a cycle. Before a module is evaluated,
 // this waits for a thread that has entered such a cycle of it. Returns whether it waited. May throw termination.
 bool waitForThreadInCycle(VM&, AnyModule);

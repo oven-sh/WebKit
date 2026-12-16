@@ -2590,6 +2590,10 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
     for (const ModuleRequest& request : module->requestedModulesToLink()) {
         // 9.a. Let requiredModule be GetImportedModule(module, request).
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
+#if ENABLE(AOT)
+        if (threadsEnabled() && requiredModule->inherits<AOT::ModuleRecord>()) [[unlikely]]
+            didLinkToCompiledModule(requiredModule);
+#endif
         checkSafeToRecurse(globalObject, scope);
         RETURN_IF_EXCEPTION(scope, invalid);
         // 9.b. Set index to ? InnerModuleLinking(requiredModule, stack, index).
