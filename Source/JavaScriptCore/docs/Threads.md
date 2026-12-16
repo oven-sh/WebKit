@@ -87,7 +87,9 @@ Outside of this section and the one above, "thread" means a carrier.
   A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
-  waited long although every core is busy, first on spare carriers.
+  waited long although every core is busy, first on spare carriers. While other Threads keep ending, that is one in 50 time slices.
+- **Overdue Threads.** While Threads are not kept apart, one that was started that way and ends in its first turn, without having started a Thread, is replaced by the next oldest of the same queue: at once
+  within one time slice, and otherwise when the carrier has had as much time for its own. Those that start Threads, await something or go on waiting are not replaced, so a crowd of them starts at ten a second for as long as no carrier runs out of work.
 
 ### Moving Threads
 

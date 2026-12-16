@@ -87,6 +87,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     ThreadStack* stack { nullptr };
     void* stackPointer { nullptr };
     JSThread* threadOfJob { nullptr };
+    // Where its Thread was overdue, until that starts another. See didEndOverdue().
+    ThreadCarrier* overdueAt { nullptr };
     uint8_t* copyOfFrames { nullptr };
     // Scanned like its frames.
     Vector<uint64_t, 0, CrashOnOverflow, 1> wordsSetAside;
@@ -281,6 +283,7 @@ public:
         End = 1 << 7,
         StartRequested = 1 << 8,
         ShareAtPoll = 1 << 9,
+        ReplaceOverdue = 1 << 10,
     };
     // From any thread.
     void request(uint32_t);
@@ -368,7 +371,10 @@ private:
     void didCallCompiledFunction(JSThread*, JSValue);
     bool runFunction(JSThread*);
     bool didRunFunction(JSThread*);
-    JSThread* takeThreadForSameFiber();
+    JSThread* takeThreadForSameFiber(ThreadFiber&);
+    JSThread* takeNextOverdue(ThreadFiber&);
+    ThreadFiber* startOverdue(ThreadCarrier& victim);
+    void didEndOverdue(ThreadFiber&);
     void waitUntilFinished(JSThread*, ThreadWait*);
     static uintptr_t endJoin(VM&, ThreadWait&);
     void giveUpJoin(JSThread*);
@@ -676,6 +682,13 @@ private:
     Sighting m_sightingOfSameThread;
     Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
+    struct {
+        ThreadCarrier* victim { nullptr };
+        unsigned numberToReplace { 0 };
+        MonotonicTime lastStart;
+        // All that the monitor reads.
+        Published<MonotonicTime> timeToReplace { MonotonicTime::infinity() };
+    } m_overdue;
 
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;

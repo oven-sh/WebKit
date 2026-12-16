@@ -174,6 +174,7 @@ ALWAYS_INLINE ThreadFiber& ThreadCarrier::createFiber(Job job, JSThread* thread)
     fiber.job = job;
     fiber.threadOfJob = thread;
     fiber.reluctance = 0;
+    fiber.overdueAt = nullptr;
     addFiber(fiber);
     return fiber;
 }
@@ -1479,7 +1480,17 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         }
         if (ThreadFiber* fiber = victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr)
             makeReady(*fiber);
-        if (ThreadFiber* fiber = takesThreads() ? fiberForNewThread(steal(victim, Share::Oldest)) : nullptr)
+        if (ThreadFiber* fiber = startOverdue(victim))
+            return fiber;
+    }
+    if ((requests & ReplaceOverdue) && MonotonicTime::now() >= m_overdue.timeToReplace.get()) {
+        if (m_current)
+            lookAtHost();
+        m_mayHaveThreads = true;
+        ThreadFiber* fiber = m_pool.m_keepsThreadsApart ? nullptr : startOverdue(*m_overdue.victim);
+        m_overdue.numberToReplace = fiber ? m_overdue.numberToReplace - 1 : 0;
+        m_overdue.timeToReplace = m_overdue.numberToReplace ? m_overdue.lastStart + Seconds::fromMicroseconds(Options::jsThreadTimeSlice()) : MonotonicTime::infinity();
+        if (fiber)
             return fiber;
     }
     return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
@@ -2722,9 +2733,42 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
     return true;
 }
 
-// A joiner that has lent its core usually joins its other Threads next, so those go first. If they take long, a worker finds it.
-ALWAYS_INLINE JSThread* ThreadCarrier::takeThreadForSameFiber()
+ThreadFiber* ThreadCarrier::startOverdue(ThreadCarrier& victim)
 {
+    ThreadFiber* fiber = takesThreads() ? fiberForNewThread(steal(victim, Share::Oldest)) : nullptr;
+    if (fiber) {
+        fiber->overdueAt = &victim;
+        m_overdue.lastStart = MonotonicTime::now();
+    }
+    return fiber;
+}
+
+// Overdue Threads start as rarely as ten a second, so that they do not pile up. One that has left nothing behind makes room for the next.
+NEVER_INLINE void ThreadCarrier::didEndOverdue(ThreadFiber& fiber)
+{
+    m_overdue.victim = fiber.overdueAt;
+    ++m_overdue.numberToReplace;
+    // The carrier's own Threads get as much time first.
+    MonotonicTime now = MonotonicTime::now();
+    m_overdue.timeToReplace = now + std::min(now - m_overdue.lastStart, 1_s);
+}
+
+// Short ones share a time slice, which those that were ready before it wait for.
+NEVER_INLINE JSThread* ThreadCarrier::takeNextOverdue(ThreadFiber& fiber)
+{
+    if (m_released.numberOfOffers || m_inbox.load() || m_requests.load() || !takesThreads() || m_pool.m_keepsThreadsApart || !m_currentStack->waitingForPinnedOccupant.isEmpty()
+        || MonotonicTime::now() - m_overdue.lastStart >= Seconds::fromMicroseconds(Options::jsThreadTimeSlice()))
+        return nullptr;
+    JSThread* thread = steal(*fiber.overdueAt, Share::Oldest);
+    ++m_numberOfSwitches;
+    return thread && mayRun(thread) ? thread : nullptr;
+}
+
+// A joiner that has lent its core usually joins its other Threads next, so those go first. If they take long, a worker finds it.
+ALWAYS_INLINE JSThread* ThreadCarrier::takeThreadForSameFiber(ThreadFiber& fiber)
+{
+    if (fiber.overdueAt) [[unlikely]]
+        return takeNextOverdue(fiber);
     if (hasReadyFiber() || m_inbox.load(std::memory_order_relaxed) || m_requests.load(std::memory_order_relaxed) || !takesThreads() || m_fibers.size() > m_quotaOfFibers + 1
         || !m_currentStack->waitingForPinnedOccupant.isEmpty() || (m_hasSharedFibers && m_pool.m_keepsThreadsApart))
         return nullptr;
@@ -2742,9 +2786,11 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
         fiber.job = Job::CallFunction;
         isFinished = didRunFunction(thread);
     } else {
-        while (fiber.job == Job::CallFunction && (isFinished = runFunction(thread)) && (thread = takeThreadForSameFiber()))
+        while (fiber.job == Job::CallFunction && (isFinished = runFunction(thread)) && (thread = takeThreadForSameFiber(fiber)))
             fiber.threadOfJob = thread;
     }
+    if (isFinished && fiber.overdueAt) [[unlikely]]
+        didEndOverdue(fiber);
     if (!isFinished) {
         if (fiber.job == Job::CallFunction) {
             fiber.job = Job::FinishTurn;

@@ -906,7 +906,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     if (requests & ThreadCarrier::ShareAtPoll)
         carrier.m_vm->traps().fireTrap(VMTraps::NeedSafepoint);
     bool othersWait = carrier.m_released.numberOfOffers || (carrier.hasOtherThreads() && (carrier.m_firstReady || (inbox & ~ThreadCarrier::inboxBits) || (requests & ThreadCarrier::CheckTimers)));
-    if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested))) {
+    if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::ReplaceOverdue | ThreadCarrier::StartRequested))) {
         carrier.m_sightingOfWaiting.forget();
         return !isInEventLoop;
     }
@@ -930,6 +930,8 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     uint32_t finished = 0;
     for (ThreadCarrier* carrier : carriers()) {
         finished += carrier->m_numberOfFinishedThreads;
+        if (now >= carrier->m_overdue.timeToReplace.get() && carrier->takesThreads() && !carrier->m_isStuck && !isTerminating())
+            carrier->request(ThreadCarrier::ReplaceOverdue);
         if (!carrier->m_unstarted.size())
             continue;
         if (Seconds wait = carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now); wait > longestWait) {
