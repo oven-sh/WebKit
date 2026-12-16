@@ -347,6 +347,12 @@ static SUPPRESS_ASAN void testCallerOfSampledFunctionWithoutFrame()
     stack[frameRecord + static_cast<int>(CallFrameSlot::callee)] = callee.rawPtr();
     AOT_TEST_CHECK(findsCaller(frameRecord, frameRecord, returnAddress + 8));
 
+    SampledRegisters atEndOfStack { &stack[frameRecord], otherInstruction.data(), returnAddress + 8, &stack[frameRecord] };
+    for (size_t wordsAbove : { 2, 3, 4 }) {
+        CallFrame* found = findCallerOfFramelessWebAssembly(atEndOfStack, callee, Thread::currentSingleton().stack().withSoftOrigin(&stack[frameRecord + wordsAbove]));
+        AOT_TEST_CHECK(found == std::bit_cast<CallFrame*>(&stack[isX86_64() || wordsAbove == 4 ? frameOfCaller : frameRecord]));
+    }
+
     SampledRegisters withoutFramePointer { nullptr, otherInstruction.data(), nullptr, &stack[frameRecord] };
     AOT_TEST_CHECK(!findCallerOfFramelessWebAssembly(withoutFramePointer, callee, Thread::currentSingleton().stack()));
 }

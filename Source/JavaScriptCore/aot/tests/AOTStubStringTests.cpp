@@ -573,6 +573,7 @@ static void testIntegerKeys()
 
 static size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES appendWideStringOfLengthOne(void*, StackStringBuilder* builder, uint8_t* cursor, JSCell*)
 {
+    ++numberOfLeafCalls;
     return builder->isOnStack() ? std::bit_cast<size_t>(cursor + 1) : 0;
 }
 
@@ -591,8 +592,14 @@ static void testWideStringIsAppendedToBuilderByLeaf()
     StubRun run = runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() });
     AOT_TEST_CHECK(!run.calledOperation && run.result == 0x2001);
     AOT_TEST_CHECK(!vm.topCallFrame);
+
     builder.limit = builder.buffer;
-    AOT_TEST_CHECK(runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() }).calledOperation);
+    numberOfLeafCalls = 0;
+    runner.recordCallsOf(Entry::operationAOTStackStringBuilderAppend);
+    runner.setResultOfRecordedOperation(0x3000);
+    run = runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() });
+    AOT_TEST_CHECK(numberOfLeafCalls == 1 && run.numberOfRecordedCalls == 1 && run.result == 0x3000);
+    AOT_TEST_CHECK(run.recordedArguments[0] == std::bit_cast<uint64_t>(&builder) && run.recordedArguments[1] == 0x2000 && run.recordedArguments[2] == string.address());
 }
 
 std::span<const NativeTest> stubStringTests()

@@ -58,6 +58,7 @@
 #include <wtf/RefPtr.h>
 #include <wtf/StackTrace.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/UnalignedAccess.h>
 #include <wtf/WeakRandom.h>
 #include <wtf/text/MakeString.h>
 
@@ -947,6 +948,17 @@ static bool hasFramePointerOfCaller(void* pc)
     return std::ranges::contains(std::array { pacibsp, pushOfFPAndLR, moveOfSPToFP, autibsp, ret }, *(instruction - completesPreviousInstruction));
 }
 
+// Whoever throws leaves anything there for the invalidatePC() that a handler starts with.
+static bool isAtInvalidationOfPC(void* pc)
+{
+    constexpr std::array<uint8_t, 3> moveOfImmediateToR8 { 0x49, 0xc7, 0xc0 };
+    if (isX86_64())
+        return equalSpans(unsafeMakeSpan(static_cast<uint8_t*>(pc), moveOfImmediateToR8.size()), std::span { moveOfImmediateToR8 }) && WTF::unalignedLoad<int32_t>(static_cast<uint8_t*>(pc) + moveOfImmediateToR8.size()) == -1;
+    constexpr uint32_t moveOfMinusOneToX4 = 0x92800004;
+    auto* instruction = static_cast<uint32_t*>(pc);
+    return isARM64() && instruction[isBTI(instruction)] == moveOfMinusOneToX4;
+}
+
 static SUPPRESS_ASAN bool hasJustReturned(VM& vm, const PlatformRegisters& registers, void* pc)
 {
     if (!isX86_64()) {
@@ -964,6 +976,10 @@ std::optional<size_t> SamplingProfiler::findBytecodeOffsetInRegisters(CodeBlock*
         return std::nullopt;
     uintptr_t llintPC = std::bit_cast<uintptr_t>(MachineContext::llintInstructionPointer(registers));
     if (frameIsLLInt) {
+#if ENABLE(WEBASSEMBLY)
+        if (LLInt::isWasmIPIntPC(pc))
+            return std::nullopt;
+#endif
         size_t registersBelowFrame = static_cast<Register*>(MachineContext::framePointer(registers)) - static_cast<Register*>(MachineContext::stackPointer(registers));
         if (registersBelowFrame != LLInt::frameRegisterCountFor(codeBlock)) {
             bool isMakingCall = registersBelowFrame > WTF::roundUpToMultipleOf(stackAlignmentRegisters(), CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters());
@@ -972,7 +988,7 @@ std::optional<size_t> SamplingProfiler::findBytecodeOffsetInRegisters(CodeBlock*
             bool isReturning = isAtPopOfFrameRecord(pc) && llintPC < codeBlock->instructionsSize();
             return isReturning ? llintPC : 0;
         }
-        if (hasFramePointerOfCaller(pc) || hasJustReturned(codeBlock->vm(), registers, pc))
+        if (hasFramePointerOfCaller(pc) || isAtInvalidationOfPC(pc) || hasJustReturned(codeBlock->vm(), registers, pc))
             return std::nullopt;
         if (llintPC < codeBlock->instructionsSize())
             return llintPC;

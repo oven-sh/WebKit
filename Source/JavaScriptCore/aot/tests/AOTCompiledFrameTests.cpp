@@ -39,6 +39,7 @@
 #include "JSGlobalObjectInspectorController.h"
 #include "JSNativeStdFunction.h"
 #include "LLIntData.h"
+#include "LLIntEntrypoint.h"
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
 #include "SamplingProfiler.h"
@@ -465,6 +466,31 @@ static void testSamplerStopsAtFrameThatIsItsOwnCaller()
     }));
     realms.evaluate(realm, "host()"_s);
 }
+
+#if !USE(PLATFORM_REGISTERS_WITH_PROFILE)
+static void testHandlerIsEnteredWithoutBytecodeOffset()
+{
+    Realms realms;
+    JSValue function = realms.evaluate(realms.plain(), "function f() { } f(); f"_s);
+    CodeBlock* codeBlock = uncheckedDowncast<JSFunction>(function.asCell())->jsExecutable()->eitherCodeBlock();
+    alignas(stackAlignmentBytes()) std::array<void*, 64> stack { };
+    PlatformRegisters registers { };
+    MachineContext::framePointerImpl(registers) = &stack.back();
+    MachineContext::stackPointerImpl(registers) = &stack.back() - LLInt::frameRegisterCountFor(codeBlock);
+    MachineContext::llintInstructionPointer(registers) = std::bit_cast<void*>(static_cast<uintptr_t>(1));
+    auto findsOffsetAt = [&](const void* pc) {
+        return SamplingProfiler::findBytecodeOffsetInRegisters(codeBlock, registers, const_cast<void*>(pc), true).has_value();
+    };
+    AOT_TEST_CHECK(findsOffsetAt(LLInt::getOpcode(op_mov)));
+    AOT_TEST_CHECK(!findsOffsetAt(LLInt::getOpcode(op_catch)));
+    AOT_TEST_CHECK(!findsOffsetAt(LLInt::getOpcodeWide16(op_catch)));
+    AOT_TEST_CHECK(!findsOffsetAt(LLInt::getOpcodeWide32(op_catch)));
+    AOT_TEST_CHECK(!findsOffsetAt(LLInt::getCodePtr<NoPtrTag>(llint_handle_uncaught_exception).untaggedPtr()));
+#if ENABLE(WEBASSEMBLY)
+    AOT_TEST_CHECK(!findsOffsetAt(LLInt::getCodePtr<NoPtrTag>(ipint_catch_all_entry).untaggedPtr()));
+#endif
+}
+#endif
 
 static void testSamplerGoesOnToLowerStackOfAnotherThread()
 {
@@ -1532,12 +1558,6 @@ private:
             m_firstMistake = { m_image.locate(pc), pc };
     }
 
-    static void* skipBTI(void* pc)
-    {
-        auto* instruction = static_cast<uint32_t*>(pc);
-        return instruction + (isARM64() && (*instruction & 0xffffff3f) == 0xd503241f);
-    }
-
     SUPPRESS_ASAN void checkBytecodeOffsets(PlatformRegisters& platformRegisters, const SampledRegisters& registers)
     {
         auto* machineFrame = static_cast<CallFrame*>(registers.framePointer);
@@ -1547,9 +1567,8 @@ private:
             checkCallerOfSlowPath(platformRegisters, machineFrame);
         // Native code leaves anything there, and so does the baseline JIT, which calls no thunk of this interpreter.
         bool isCalledByBaselineJIT = isBehindCall && m_entrypoints.contains(registers.pc);
-        bool isBehindThrow = m_previousPC == skipBTI(LLInt::getCodePtr<NoPtrTag>(llint_handle_uncaught_exception).untaggedPtr()) && MachineContext::llintInstructionPointer(platformRegisters) == m_previousPCOfInterpreter;
-        m_previousPCOfInterpreter = MachineContext::llintInstructionPointer(platformRegisters);
-        if (isLLInt && (isCalledByBaselineJIT || isBehindThrow || (m_isBehindReturn && m_previousPC != m_lastPCInLLInt)))
+        bool isThrownTo = registers.pc == LLInt::getCodePtr<NoPtrTag>(llint_handle_uncaught_exception).untaggedPtr() || registers.pc == LLInt::getOpcode(op_catch);
+        if (isLLInt && (isCalledByBaselineJIT || isThrownTo || (m_isBehindReturn && m_previousPC != m_lastPCInLLInt)))
             MachineContext::llintInstructionPointer(platformRegisters) = std::bit_cast<void*>(offsetThatIsSkipped);
 #if OS(WINDOWS)
         // The system may have written over the return address.
@@ -1560,7 +1579,7 @@ private:
             if (InterpretedFrame frame = m_interpretedFrames.takeLast(); frame.pcAtNextOffset)
                 didFindMistake(frame.pcAtNextOffset);
         }
-        if (size_t offset = std::bit_cast<uintptr_t>(MachineContext::llintInstructionPointer(platformRegisters)); isLLInt && isInterpreted(machineFrame) && registers.pc == findHandlerOfBytecode(machineFrame, offset)) {
+        if (size_t offset = std::bit_cast<uintptr_t>(MachineContext::llintInstructionPointer(platformRegisters)); isLLInt && !isThrownTo && isInterpreted(machineFrame) && registers.pc == findHandlerOfBytecode(machineFrame, offset)) {
             if (m_interpretedFrames.isEmpty() || m_interpretedFrames.last().frame != machineFrame)
                 m_interpretedFrames.append({ machineFrame });
             InterpretedFrame& frame = m_interpretedFrames.last();
@@ -1787,7 +1806,6 @@ private:
     Vector<InterpretedFrame, 16> m_interpretedFrames;
     void* m_previousPC { nullptr };
     void* m_lastPCInLLInt { nullptr };
-    void* m_previousPCOfInterpreter { nullptr };
     Vector<void*> m_entrypoints;
     Vector<const void*> m_interpretedFunctions;
     Vector<void*> m_codeBlocks;
@@ -2012,6 +2030,9 @@ std::span<const NativeTest> compiledFrameTests()
         { "compiled-frames/inspector-takes-the-lock-to-start-sampling"_s, testInspectorTakesTheLockToStartSampling },
         { "compiled-frames/sampling-thread-is-gone-with-last-profiler"_s, testSamplingThreadIsGoneWithLastProfiler },
         { "compiled-frames/sampler-stops-at-frame-that-is-its-own-caller"_s, testSamplerStopsAtFrameThatIsItsOwnCaller },
+#if !USE(PLATFORM_REGISTERS_WITH_PROFILE)
+        { "compiled-frames/handler-is-entered-without-bytecode-offset"_s, testHandlerIsEnteredWithoutBytecodeOffset },
+#endif
         { "compiled-frames/sampler-goes-on-to-lower-stack-of-another-thread"_s, testSamplerGoesOnToLowerStackOfAnotherThread },
 #endif
         { "compiled-frames/which-frames-are-shown"_s, testWhichFramesAreShown },
