@@ -617,6 +617,10 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
     if (threadsEnabled() && (status() == Status::Unlinked || status() == Status::Linking)) [[unlikely]] {
         claim.acquireForLink(vm, this);
         RETURN_IF_EXCEPTION(scope, void());
+        if (status() == Status::Linking && ModuleClaim::isOwnedByOtherThread(vm, vm.group())) {
+            throwTypeError(globalObject, scope, "Cannot load a module that another thread is still linking"_s);
+            return;
+        }
     }
 
     // 1. Assert: module.[[Status]] is one of UNLINKED, LINKED, EVALUATING-ASYNC, or EVALUATED.

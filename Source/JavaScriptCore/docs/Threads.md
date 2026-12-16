@@ -448,7 +448,7 @@ threads. If their waits for claims then form a cycle, a thread that uses the def
 
 All calls of `CyclicModuleRecord::link()` share one claim, and can run getters and compiled CommonJS files. If such code waits for a module whose thread is waiting to link,
 that thread links without waiting, whichever of the two came first (`GivesWay`). If it would meet a record that is half linked, it goes on waiting, and that code gets
-the unfinished module instead.
+the unfinished module instead. A link that still comes to a record that another thread has half linked throws a `TypeError`.
 
 Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
 state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.

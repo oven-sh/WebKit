@@ -2564,6 +2564,11 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
     //    cyclic->status(Status::Linked) and downgrade the evaluating module, wiping its
     //    in-flight bindings.
     if (auto status = module->status(); status == Status::Linking || status == Status::Linked || status == Status::Evaluating || status == Status::EvaluatingAsync || status == Status::Evaluated) {
+        // Code that runs in two threads' links can wait for each other, and then one of the links goes on.
+        if (threadsEnabled() && status == Status::Linking && ModuleClaim::isOwnedByOtherThread(vm, vm.group()) && !stack.contains(module)) [[unlikely]] {
+            throwTypeError(globalObject, scope, "Cannot load a module that another thread is still linking"_s);
+            return invalid;
+        }
         // 2.a. Return index.
         return index;
     }
