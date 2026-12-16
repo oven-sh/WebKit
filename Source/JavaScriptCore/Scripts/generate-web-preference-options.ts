@@ -24,7 +24,7 @@
 // WTF/Scripts/GeneratePreferences.rb --frontend JavaScriptCore, together with PreferencesTemplates/JSCWebPreferenceOptions.h.erb.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 type Hash = Record<string, unknown>;
@@ -154,7 +154,7 @@ function validate(opts: Hash, reject: Reject): void {
 /** The checks of initializeParsedPreferences. */
 function validateExposure(opts: Hash, reject: Reject): void {
   if (isSet(opts.jscOptionName)) {
-    if (!isSet(opts.sharedPreferenceForWebProcess)) reject("has jscOptionName, so it must set sharedPreferenceForWebProcess: true.");
+    if (opts.sharedPreferenceForWebProcess !== true) reject("has jscOptionName, so it must set sharedPreferenceForWebProcess: true.");
     if (!frontendsFor(opts).includes("WebKit")) reject("has jscOptionName, so it must not be excluded from WebKit.");
     for (const key of ["jscOptionName", "humanReadableName", "humanReadableDescription"]) {
       if (isSet(opts[key]) && typeof opts[key] !== "string") reject(`"${key}" must be a string.`);
@@ -176,14 +176,28 @@ function validateExposure(opts: Hash, reject: Reject): void {
   }
 }
 
+/** Bun's errors have no position. */
+function firstPreferenceThatDoesNotParse(text: string): string | undefined {
+  for (const preference of text.split(/^(?=\w)/m)) {
+    try {
+      Bun.YAML.parse(preference);
+    } catch {
+      return /^\w+/.exec(preference)?.[0];
+    }
+  }
+}
+
 function load(path: string): Record<string, Hash> {
-  if (!Bun.YAML) fail(`This needs bun 1.3 or later. ${process.execPath} is ${Bun.version}.`);
+  if (Bun.semver.order(Bun.version, "1.4.0") < 0) fail(`This needs bun 1.4 or later. ${process.execPath} is ${Bun.version}.`);
   const text = readFileSync(path, "utf8");
+  // Ruby rejects `!A && B`. Bun takes `!A` for a tag and `&&` for an anchor, and leaves `B`.
+  const negation = text.search(/^ +(?:defaultValue|default|WebKit):(?: +#.*$)?\s+!\S+\s+&&/m);
+  if (negation >= 0) fail(`${path}:${text.slice(0, negation).split("\n").length}: a default that starts with "!" has to be quoted.`);
   let parsed: unknown;
   try {
     parsed = Bun.YAML.parse(text) ?? {};
   } catch (error) {
-    fail(`Could not parse input file ${path}: ${error}`);
+    fail(`Could not parse ${firstPreferenceThatDoesNotParse(text) ?? "the preferences"} in ${path}: ${error}`);
   }
   if (!isHash(parsed)) fail(`Input file ${path} is not a map of preferences.`);
 
@@ -195,12 +209,16 @@ function load(path: string): Record<string, Hash> {
 
     const opts = parsed[name];
     if (!isHash(opts)) fail(`${path}: ${name} is not a map.`);
+    // Only JSC options are checked, and what looks like a mistyped one: upstream keeps giving the others new keys.
+    if (!/(?:"jsc\w*|OptionName)":/i.test(JSON.stringify(opts))) continue;
     const reject: Reject = message => {
       console.error(`error: ${path}: ${name}: ${message}`);
       failed = true;
     };
     validate(opts, reject);
     validateExposure(opts, reject);
+    // These are booleans to Ruby, and strings to Bun.
+    if (/^(?:yes|no|on|off)$/i.test(String(defaultValueFor(opts)))) reject("write the default as true or false.");
   }
   if (failed) process.exit(1);
   return parsed as Record<string, Hash>;
@@ -282,9 +300,11 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: { o
 if (!positionals.length) fail(`usage: ${import.meta.file} [--outputDir <output>] <preferences> [<preferences>...]`);
 
 const output = renderTemplate(loadJSCOptions(positionals));
-const resultFile = join(values.outputDir, "JSCWebPreferenceOptions.h");
+// Absolute, because on Windows Bun's mkdirSync() throws for ".".
+const outputDir = resolve(values.outputDir);
+const resultFile = join(outputDir, "JSCWebPreferenceOptions.h");
 // Nearly all of JavaScriptCore includes the result, and few changes of the preferences reach it.
 if (!existsSync(resultFile) || readFileSync(resultFile, "utf8") !== output) {
-  mkdirSync(values.outputDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
   writeFileSync(resultFile, output);
 }

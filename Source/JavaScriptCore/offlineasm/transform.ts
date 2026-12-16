@@ -28,6 +28,8 @@
 // - A top-level `const` is looked up when an instruction is emitted. Until then an argument that names one is only that name.
 // - Names of macros and local labels are dynamic: they mean what the innermost macro being expanded that defines them says,
 //   wherever in its body, even if they came in as an argument.
+// - The operand of `aligned` is looked up in each macro that names the label as `aligned` does. Two results that are not written
+//   the same are an error here: Ruby goes by the order in which the macros happen to be written and called.
 
 import {
   AbsoluteAddress,
@@ -80,6 +82,8 @@ interface Concatenation {
   readonly template: Variable | ExtractedConstant | LabelReference;
   readonly parts: readonly (string | Node)[];
   readonly alignment: Node | undefined;
+  /** False if it stands in a `const` that nothing uses, and has a parameter of a nested macro in it: transform.rb has dropped it by then. */
+  isMade: boolean;
 }
 
 interface Call {
@@ -102,6 +106,8 @@ class CompiledMacro {
   readonly macros: { name: Variable; macro: CompiledMacro }[] = [];
   readonly localLabels: LocalLabel[] = [];
   readonly steps: Step[] = [];
+  /** A top-level macro is compiled by its first call: it need not make sense in a configuration that never calls it. */
+  compileBody: (() => void) | undefined;
 
   constructor(source: Macro, parent: CompiledMacro | undefined) {
     this.source = source;
@@ -114,16 +120,25 @@ interface Scope {
   readonly variable: Variable;
   readonly value: Node;
   readonly isParameter: boolean;
+  /** Those in the value of a `const`. */
+  readonly concatenations?: readonly Concatenation[];
   readonly outer: Scope | undefined;
 }
 
 function compile(body: Block, settings: Settings): CompiledMacro {
   let current = new CompiledMacro({ codeOrigin: body.codeOrigin, variables: [], body }, undefined);
   let scope: Scope | undefined;
+  let concatenationsOfConst: Concatenation[] | undefined;
+
+  function use(concatenation: Concatenation): void {
+    if (concatenationsOfConst) concatenationsOfConst.push(concatenation);
+    else concatenation.isMade = true;
+  }
 
   function lookUp(variable: Variable): Node | undefined {
     let entry = scope;
     while (entry !== undefined && entry.variable !== variable) entry = entry.outer;
+    entry?.concatenations?.forEach(use);
     return entry?.value;
   }
 
@@ -147,7 +162,9 @@ function compile(body: Block, settings: Settings): CompiledMacro {
     let owner = current;
     while (owner.level > level) owner = owner.parent!;
     const index = owner.source.variables.length + owner.concatenations.length;
-    owner.concatenations.push({ template, parts, alignment });
+    const concatenation = { template, parts, alignment, isMade: level === 1 || alignment !== undefined };
+    owner.concatenations.push(concatenation);
+    use(concatenation);
     return new Slot(template.codeOrigin, name, level, index);
   }
 
@@ -156,8 +173,9 @@ function compile(body: Block, settings: Settings): CompiledMacro {
     if (node instanceof Variable) return lookUp(node) ?? (node.name.includes("%") ? compileConcatenation(node, node.name) : node);
     if (node instanceof ExtractedConstant) return compileConcatenation(node, node.name);
     if (node instanceof LabelReference) {
-      const { name, alignment } = node.label;
-      return name.includes("%") || alignment ? compileConcatenation(node, name, alignment && compileOperand(alignment)) : node;
+      const label = node.label;
+      const alignment = label.alignment && compileOperand(label.alignment);
+      return label.name.includes("%") || alignment !== label.alignment ? compileConcatenation(node, label.name, alignment) : node;
     }
     return node.mapChildren(compileOperand);
   }
@@ -167,16 +185,30 @@ function compile(body: Block, settings: Settings): CompiledMacro {
   }
 
   function compileMacro(source: Macro): CompiledMacro {
+    const macro = new CompiledMacro(source, current);
+    if (macro.level === 1) macro.compileBody = () => compileBody(macro);
+    else compileBody(macro);
+    return macro;
+  }
+
+  function compileBody(macro: CompiledMacro): void {
+    const source = macro.source;
     const outerMacro = current;
     const outerScope = scope;
-    const macro = (current = new CompiledMacro(source, outerMacro));
+    current = macro;
+    macro.compileBody = undefined;
     source.variables.forEach((variable, index) => {
       scope = { variable, value: new Slot(source.codeOrigin, variable.name, macro.level, index), isParameter: true, outer: scope };
     });
     source.body.list.forEach(compileStatement);
     current = outerMacro;
     scope = outerScope;
-    return macro;
+  }
+
+  function compileConst(variable: Variable, value: Node): void {
+    concatenationsOfConst = [];
+    scope = { variable, value: compileOperand(value), isParameter: false, concatenations: concatenationsOfConst, outer: scope };
+    concatenationsOfConst = undefined;
   }
 
   function compileStatement(statement: Statement): void {
@@ -201,10 +233,14 @@ function compile(body: Block, settings: Settings): CompiledMacro {
       case "error":
         steps.push(statement);
         break;
-      case "const":
-        if (current.level === 0) steps.push(statement);
-        else scope = { variable: statement.variable, value: compileOperand(statement.value), isParameter: false, outer: scope };
+      case "const": {
+        // transform.rb concatenates such a name wherever it is used, and so never finds its `const`.
+        const { codeOrigin, name } = statement.variable;
+        const variable = name.match(CONCATENATION) ? new Variable(codeOrigin, name) : statement.variable;
+        if (current.level === 0) steps.push({ ...statement, variable });
+        else compileConst(variable, statement.value);
         break;
+      }
       case "if":
         (statement.predicate(settings) ? statement.thenCase : statement.elseCase).forEach(compileStatement);
         break;
@@ -274,7 +310,7 @@ export interface Expansion {
   /** The instructions that resolve() has to fold. They share their arrays of operands with no other. */
   readonly unfolded: readonly Instruction[];
   readonly labels: readonly Label[];
-  readonly alignedLabels: ReadonlySet<Label>;
+  readonly alignments: ReadonlyMap<Label, Node>;
   /** The local labels of macros, and for each call that emitted some their range, inner calls first. */
   readonly localLabels: readonly LocalLabel[];
   readonly renames: readonly Rename[];
@@ -294,27 +330,21 @@ function nameOf(node: Node, codeOrigin: CodeOrigin): string {
   throw new Error(`Cannot concatenate '${node.dump()}' at ${codeOrigin}`);
 }
 
-// As in transform.rb, `export` is not passed on.
-function labelWithName(template: Label, name: string, alignment: Node | undefined): Label {
-  const label = Label.forName(template.codeOrigin, name, !template.extern);
-  if (template.global) label.global = true;
-  if (!template.aligned) label.aligned = false;
-  else if (alignment) label.setAligned(alignment);
-  return label;
-}
-
 /** Resolves the settings, and expands all macros and constants. */
 export function demacroify(body: Block, settings: Settings): Expansion {
   const list: Node[] = [];
   const constants = new Set<ExtractedConstant>();
   const unfolded: Instruction[] = [];
   const labels: Label[] = [];
-  const alignedLabels = new Set<Label>();
+  const alignments = new Map<Label, Node>();
   const localLabels: LocalLabel[] = [];
   const renames: Rename[] = [];
   let error: CodeOrigin | undefined;
 
   const topLevelConstants = new Map<Variable, Node>();
+  const mentionedLabels = new Set<Label>();
+  /** Before the top-level constants are put in. */
+  const alignmentsFromMacros = new Map<Label, Node>();
   const macroScope = new DynamicScope<Node | undefined, Closure>();
   const labelScope = new DynamicScope<LocalLabel, LocalLabel>();
   const callStack: Call[] = [];
@@ -332,7 +362,28 @@ export function demacroify(body: Block, settings: Settings): Expansion {
     return node instanceof Slot ? frameOf(node).slots[node.index] : node.mapChildren(substitute);
   }
 
-  function concatenate({ template, parts, alignment }: Concatenation): Node {
+  // As in transform.rb, `export` is not passed on.
+  function labelWithName(template: Label, name: string, alignment: Node | undefined): Label {
+    const label = Label.forName(template.codeOrigin, name, !template.extern);
+    if (template.global) label.global = true;
+    if (!template.aligned) {
+      label.aligned = false;
+    } else if (alignment) {
+      label.aligned = true;
+      const first = alignmentsFromMacros.get(label);
+      if (first === undefined) {
+        alignmentsFromMacros.set(label, alignment);
+        label.alignTo = alignment;
+        if (mentionedLabels.has(label)) alignments.set(label, bind(alignment));
+      } else if (first.dump() !== alignment.dump()) {
+        throw new Error(`Ambiguous alignment of ${name} at ${template.codeOrigin}: both '${first.dump()}' and '${alignment.dump()}'`);
+      }
+    }
+    return label;
+  }
+
+  function concatenate({ template, parts, alignment, isMade }: Concatenation): Node {
+    if (!isMade) return template;
     let name = "";
     for (const part of parts) name += typeof part === "string" ? part : nameOf(substitute(part), template.codeOrigin);
     if (!(template instanceof LabelReference)) return template.withName(name);
@@ -362,12 +413,11 @@ export function demacroify(body: Block, settings: Settings): Expansion {
 
   function bindLabelReference(node: LabelReference): LabelReference {
     let label = node.label;
-    if (label.name.includes("%")) label = labelWithName(label, concatenateTopLevelConstants(label), label.alignment);
-    if (label.alignment && label.aligned && (!alignedLabels.has(label) || label.alignTo instanceof Variable)) {
-      alignedLabels.add(label);
-      label.alignTo = bind(label.alignment);
-      collectConstants(label.alignTo);
-    }
+    if (label.name.includes("%"))
+      label = labelWithName(label, concatenateTopLevelConstants(label), alignmentsFromMacros.get(label) ?? label.alignment);
+    const alignment = alignments.get(label) ?? alignmentsFromMacros.get(label) ?? label.alignment;
+    if (alignment && (!alignments.has(label) || alignment instanceof Variable)) alignments.set(label, bind(alignment));
+    mentionedLabels.add(label);
     return label === node.label ? node : new LabelReference(node.codeOrigin, label);
   }
 
@@ -443,6 +493,7 @@ export function demacroify(body: Block, settings: Settings): Expansion {
   }
 
   function expandBody(macro: CompiledMacro): void {
+    macro.compileBody?.();
     for (const concatenation of macro.concatenations) frame.slots.push(concatenate(concatenation));
     for (const nested of macro.macros) macroScope.define(nested.name, { macro: nested.macro, frame, macroNames: [] });
     for (const label of macro.localLabels) labelScope.define(label, new LocalLabel(label.codeOrigin, "_" + label.name.slice(1)));
@@ -488,7 +539,11 @@ export function demacroify(body: Block, settings: Settings): Expansion {
       thrown.message += innermostCalls.map(call => `\n  ${call.codeOrigin} in call to ${call.callee.name}`).join("");
     throw thrown;
   }
-  return { sequence: new Sequence(body.codeOrigin, list), error, constants, unfolded, labels, alignedLabels, localLabels, renames };
+  for (const [label, alignment] of alignments) {
+    if (label.aligned) collectConstants(alignment);
+    else alignments.delete(label);
+  }
+  return { sequence: new Sequence(body.codeOrigin, list), error, constants, unfolded, labels, alignments, localLabels, renames };
 }
 
 //
@@ -577,7 +632,7 @@ export function resolve(expansion: Expansion, constantsMap: ReadonlyMap<Extracte
     const operands = instruction.operands as Node[];
     for (let index = 0; index < operands.length; ++index) validate((operands[index] = fold(operands[index])), instruction.codeOrigin);
   }
-  for (const label of expansion.alignedLabels) label.alignTo = fold(label.alignTo!);
+  for (const [label, alignment] of expansion.alignments) label.alignTo = fold(alignment);
   for (const { name, codeOrigin } of expansion.labels) {
     if (name.includes("%")) throw new Error(`Unresolved substitution in Label ${name} at ${codeOrigin}`);
   }

@@ -70,4 +70,4 @@ for (const configIndex of configurationList) {
   if (!backends.includes(backend)) continue;
   output += `${cppSettingsTest(settings)}\n${extractorTable(configIndex, demacroify(program.body, settings))}#endif\n`;
 }
-writeOutput(commandLine, program, outputFile, output);
+writeOutput(commandLine, program, outputFile, output, "first");

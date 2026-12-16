@@ -469,7 +469,7 @@ export class Label extends Node {
   setAligned(alignment: Node): void {
     this.aligned = true;
     this.alignment = alignment;
-    this.alignTo ??= alignment;
+    this.alignTo = alignment;
     // You must use this from cpp for the alignment to work on all linkers
     this.global = true;
   }

@@ -26,7 +26,7 @@
 // 2. runs the ASM postprocessor on it to generate the final `.s` file
 // 3. assembles the `.s` file to a `.o` file
 
-import { rmSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import { resolveAsmFileConflicts } from "./resolve-asm-file-conflicts.ts";
 
 const args = process.argv.slice(2);
@@ -69,8 +69,11 @@ if (!objectPath.endsWith(".o")) fail(`Output file name not an object file: \`${o
 
 // The name of the .dwo file that the compiler embeds comes from this name, so only the extension may differ from the object's.
 const asmPath = `${objectPath.slice(0, -2)}.s`;
-process.on("exit", () => rmSync(asmPath, { force: true }));
+const unresolvedPath = `${objectPath.slice(0, -2)}.pre.s`;
+process.on("exit", () => [asmPath, unresolvedPath].forEach(path => rmSync(path, { force: true })));
 
 runCmd(args.with(compileIndex, "-S").with(outputIndex, asmPath));
-resolveAsmFileConflicts(asmPath, asmPath);
+// Not in place: what ccache leaves there can be a hard link into its cache.
+renameSync(asmPath, unresolvedPath);
+resolveAsmFileConflicts(unresolvedPath, asmPath);
 runCmd(args.with(inputIndex, asmPath));

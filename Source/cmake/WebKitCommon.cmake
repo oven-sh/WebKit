@@ -320,8 +320,9 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
 
     find_program(BUN_EXECUTABLE bun REQUIRED)
     execute_process(COMMAND "${BUN_EXECUTABLE}" --version OUTPUT_VARIABLE _bun_version OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if (NOT _bun_version VERSION_GREATER_EQUAL 1.3)
-        message(FATAL_ERROR "JavaScriptCore's generators need bun 1.3 or later. `${BUN_EXECUTABLE} --version` printed '${_bun_version}'. Upgrade it, or name another with -DBUN_EXECUTABLE=.")
+    # 1.3 obeys the JSC_* variables that are meant for the jsc under test.
+    if (NOT _bun_version VERSION_GREATER_EQUAL 1.4)
+        message(FATAL_ERROR "JavaScriptCore's generators need bun 1.4 or later. `${BUN_EXECUTABLE} --version` printed '${_bun_version}'. Upgrade it, or name another with -DBUN_EXECUTABLE=.")
     endif ()
 
     # -----------------------------------------------------------------------------

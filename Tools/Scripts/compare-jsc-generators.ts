@@ -12,12 +12,31 @@ const jsc = resolve(import.meta.dirname, "../../Source/JavaScriptCore");
 const wtfScripts = resolve(jsc, "../WTF/Scripts");
 const work = mkdtempSync(join(tmpdir(), "compare-jsc-generators-"));
 
+// Takes out what depends on the Ruby that happens to be installed.
+const rubyPrelude = writeWorkFile(
+  "prelude.rb",
+  `
+# Section.rb sorts opcodes that compare equal. glibc keeps them in order, as JavaScript does, and macOS does not.
+Array.prepend(Module.new do
+  def sort(&block)
+    block ? each_with_index.sort { |(a, i), (b, j)| block.(a, b).nonzero? || i <=> j }.map(&:first) : super
+  end
+end)
+
+# Gone since Ruby 3.2. parser.rb needs it for a // comment behind an instruction in a macro.
+class Object
+  def =~(other) end
+end
+`,
+);
+
 /** `settings` are those of llint/LLIntOfflineAsmConfig.h that are on. */
 type Configuration = { name: string; backend: string; settings: string[]; flags: string[]; program?: string };
 
 const noWebAssembly = ["ADDRESS64", "LARGE_TYPED_ARRAYS", "JIT", "AOT"];
 const release = [...noWebAssembly, "WEBASSEMBLY", "WEBASSEMBLY_BBQJIT"];
-const debug = [...release, "ASSERT_ENABLED", "GIGACAGE_ENABLED"];
+const assertions = [...release, "ASSERT_ENABLED"];
+const debug = [...assertions, "GIGACAGE_ENABLED"];
 const branchProtection = ["RETURN_ADDRESS_SIGNING", "BRANCH_TARGET_IDENTIFICATION"];
 const linux = ["--binary-format=ELF"];
 const windows = ["--platform=Windows"];
@@ -27,21 +46,30 @@ const boundaries = writeBoundariesProgram();
 const configurations: Configuration[] = [
   { name: "x64-linux", backend: "X86_64", settings: release, flags: linux },
   { name: "x64-linux-no-webassembly", backend: "X86_64", settings: noWebAssembly, flags: linux },
+  { name: "x64-linux-assertions", backend: "X86_64", settings: assertions, flags: linux },
   { name: "x64-macos-debug", backend: "X86_64", settings: debug, flags: [] },
   { name: "x64-windows", backend: "X86_64", settings: release, flags: windows },
   { name: "arm64-linux-hardened", backend: "ARM64", settings: [...release, ...branchProtection], flags: linux },
   { name: "arm64-linux-hardened-no-webassembly", backend: "ARM64", settings: [...noWebAssembly, ...branchProtection], flags: linux },
+  { name: "arm64-linux-assertions", backend: "ARM64", settings: assertions, flags: linux },
   { name: "arm64-macos-debug", backend: "ARM64", settings: debug, flags: [] },
   { name: "arm64-windows", backend: "ARM64", settings: release, flags: windows },
   { name: "x64-boundaries", backend: "X86_64", settings: ["ADDRESS64"], flags: [], program: boundaries },
   { name: "arm64-boundaries", backend: "ARM64", settings: ["ADDRESS64"], flags: [], program: boundaries },
+  { name: "x64-scopes", backend: "X86_64", settings: [], flags: [], program: writeScopesProgram() },
 ];
 const offInEveryLane = ["ARM64E", "RISCV64", "C_LOOP", "TRACING", "JIT_CAGE"];
 const offForBackend: Record<string, string[]> = { X86_64: ["ARM64", ...branchProtection], ARM64: ["X86_64"] };
 
+function writeWorkFile(name: string, contents: string | BigInt64Array): string {
+  const file = join(work, name);
+  writeFileSync(file, contents);
+  return file;
+}
+
 /**
  * LLInt only gets values that fit wherever it may use them (madeUpValue()). This program has the others: it uses the
- * numbers around every power of two, with both signs, as immediates and as offsets.
+ * numbers around every power of two, with both signs, in the places where LLInt has a number that comes from C++.
  */
 function writeBoundariesProgram(): string {
   const values = new Set([0x5555555555555555n, 0x00ff00ff00ff00ffn, 0x123456789abcdef1n]);
@@ -51,11 +79,16 @@ function writeBoundariesProgram(): string {
     }
   }
   const each = (opcodes: string, ...operands: string[]) => opcodes.split(" ").flatMap(opcode => operands.map(list => `${opcode} ${list}`));
+  const branchOperands = ["t0, value, .done", "[t0], value, .done", "value[t0], t1, .done", "t1, value[t0], .done"];
   const lines = [
     "macro use(value, int32, magnitude, pairvOffset)",
     ...each("move addi addp addq andi andp andq ori orp orq xori xorp xorq muli mulp mulq", "value, t0"),
     ...each("lshifti lshiftp lshiftq rshifti rshiftp rshiftq urshifti urshiftp urshiftq", "value & 63, t0"),
     ...each("addi addp addq andi andp andq", "int32, t0, t1", "value, t0, t0"),
+    ...each("addi addp andi andq ori xori subi", "value[t0], t1"),
+    ...each("addi addq orh", "int32, [t0]", "t1, value[t0]", "t2, value[t0, t1, 8]"),
+    "andp t0, int32, t1",
+    "mulp int32, t0, t1",
     // risc.rb crashes on the subtraction of a small negative number.
     ...each("subi subp subq", "magnitude, t0", "t0, value, t1"),
     ...each("storep storeq", "value, [t0]"),
@@ -65,10 +98,20 @@ function writeBoundariesProgram(): string {
     ...each("storef stored", "ft0, value[t0]"),
     "loadv value[t0], v0",
     "storev v0, value[t0]",
-    ...each("bbeq btbz", "t0, int32, .done", "[t0], int32, .done"),
-    ...each("bieq bilt bia bpneq bqeq bqb btiz btpnz btqz", "t0, value, .done", "[t0], value, .done"),
-    ...each("cieq cqneq tiz tqnz", "t0, value, t1"),
+    "transferp value[t0], value[t1]",
+    ...each("loadb loadp leap", "_label + value, t0"),
+    ...each("jmp call", "value[t0], value", "value[t0, t1, 8]"),
+    ...each("bbeq bbneq bba bbaeq bbb bbbeq btbz btbnz", "t0, int32, .done", "value[t0], int32, .done"),
+    ...each("bieq bineq bia biaeq bib bibeq bigt bigteq bilt btiz btinz", ...branchOperands),
+    ...each("bpeq bpneq bpa bpaeq bpb bpbeq bpgteq btpz btpnz", ...branchOperands),
+    ...each("bqeq bqneq bqa bqaeq bqb bqbeq btqz btqnz", ...branchOperands),
+    ...each("bbneq bineq bqneq", "value[t0, t1, 8], t2, .done", "t2, value[t0, t1, 8], .done"),
+    ...each("btbz btbnz btiz btinz btpz btpnz btqz btqnz", "value[t0], .done", "value[t0, t1, 8], .done"),
+    ...each("baddis baddiz", "1, value[t0], .done"),
+    ...each("cieq cqeq cqneq tiz tqnz", "t0, value, t1"),
+    ...each("cbeq cbaeq cpeq tinz", "value[t0], int32, t1"),
     "if ARM64 and ADDRESS64",
+    "addlshiftp t0, t1, value & 63, t2",
     ...each("loadpairi loadpairq", "value[t0], t1, t2"),
     ...each("storepairi storepairq", "t1, t2, value[t0]"),
     "loadpaird value[t0], ft0, ft1",
@@ -85,16 +128,70 @@ function writeBoundariesProgram(): string {
       return `use(constexpr (${value}), ${BigInt.asIntN(32, value)}, ${magnitude}, ${pairvOffset})`;
     }),
   ];
-  const file = join(work, "boundaries.asm");
-  writeFileSync(file, lines.join("\n") + "\n");
-  return file;
+  return writeWorkFile("boundaries.asm", lines.join("\n") + "\n");
 }
+
+/** transform.ts expands macros in another way than transform.rb. These are cases where that could show, and that LLInt does not have. */
+function writeScopesProgram(): string {
+  return writeWorkFile(
+    "scopes.asm",
+    `
+# A reference in front of the macro that aligns a label does not decide its alignment.
+const size = 16
+macro table(size)
+    aligned _table size
+_table:
+    ret // A comment.
+end
+macro slot(name, size)
+    aligned _slot_%name% size
+    pcrtoaddr _slot_%name%, t0
+end
+pcrtoaddr _table, t0
+table(256)
+slot(a, 64)
+_slot_a:
+
+# A name is concatenated before it is looked up.
+const fooSize = 8
+macro loadSize(name)
+    const %name%Size = 32
+    move %name%Size, t0
+end
+loadSize(foo)
+
+# An unused const of a nested macro does not declare its label.
+macro define(name)
+_slow_%name%:
+end
+macro outer()
+    macro inner(name)
+        const unused = _slow_%name%
+        const target = _fast_%name%
+        const used = target
+        call _slow_path
+        jmp used
+    end
+    inner(path)
+end
+outer()
+
+macro neverCalled()
+    const base = 0
+    loadp [base], t0
+end
+`,
+  );
+}
+
+// On Windows, Ruby hashes its inputs without their carriage returns.
+const hashesThatDiffer = process.platform === "win32" ? /(hash:) .*/i : /(SettingsExtractor input hash: \w+|input hash: \w+ \w+) \w+/;
 
 /** The lines of a generated file, less the name of its generator and the hash of its generator's sources. */
 function comparableLines(file: string): string[] {
   return readFileSync(file, "latin1")
     .replace(/(enerated by \S+)\.(?:rb|ts)\b/, "$1")
-    .replace(/ input hash: .*/, "")
+    .replace(hashesThatDiffer, "$1")
     .split(/\r?\n/);
 }
 
@@ -109,7 +206,7 @@ async function run(cmd: string[], cwd: string): Promise<void> {
 async function compare(name: string, rubyArguments: string[], bunArguments: string[]): Promise<string> {
   const ofRuby = join(work, "ruby", name);
   const ofBun = join(work, "bun", name);
-  await run(["ruby", ...rubyArguments], ofRuby);
+  await run(["ruby", "-r", rubyPrelude, ...rubyArguments], ofRuby);
   await run([process.execPath, ...bunArguments], ofBun);
   const files = new Set([...readdirSync(ofRuby), ...readdirSync(ofBun)]);
   if (files.size === 0) throw new Error(`${name}: nothing was written`);
@@ -149,9 +246,7 @@ function writeExtractor(name: string, source: string): string {
     const literal = /^(?:unsigned\()?(-?\d+)\)?$/.exec(expression);
     return literal ? BigInt(literal[1]!) : madeUpValue(expression);
   });
-  const file = join(work, name);
-  writeFileSync(file, table);
-  return file;
+  return writeWorkFile(name, table);
 }
 
 async function compareOfflineasm({ name, backend, settings, flags, program }: Configuration, bytecodes: string): Promise<void> {

@@ -23,7 +23,7 @@
 
 // What the three programs have in common: the command line, and how an output is written.
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncludeOptions, Program } from "./parser.ts";
 
 interface CommandLine extends IncludeOptions {
@@ -74,10 +74,24 @@ function shellEscape(word: string): string {
   return word.replace(/[^\w\-.,:+/@]/gu, "\\$&");
 }
 
-export function writeOutput({ depfile }: CommandLine, program: Program, outputFile: string, text: string | Buffer): void {
+export function writeOutput(
+  { depfile }: CommandLine,
+  program: Program,
+  outputFile: string,
+  text: string | Buffer,
+  hashLine: "first" | "last",
+): void {
   if (depfile !== undefined)
     writeFileSync(depfile, `${shellEscape(outputFile)}: ${[...program.sources].sort().map(shellEscape).join(" ")}\n`);
-  // Half an output could have its hash, and pass for a whole one.
-  writeFileSync(`${outputFile}.part`, text);
-  renameSync(`${outputFile}.part`, outputFile);
+  if (hashLine === "first") {
+    // Half an output would have its hash, and pass for a whole one.
+    writeFileSync(`${outputFile}.part`, text);
+    renameSync(`${outputFile}.part`, outputFile);
+    return;
+  }
+  // In place, because Windows does not rename over a file that something has open. Given a path, Bun's writeFileSync() truncates only
+  // afterwards, so an interrupted one would leave the old hash at the end.
+  const file = openSync(outputFile, "w");
+  writeFileSync(file, text);
+  closeSync(file);
 }

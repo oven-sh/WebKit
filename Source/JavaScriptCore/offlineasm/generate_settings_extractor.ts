@@ -38,4 +38,10 @@ if (isUpToDate(commandLine, outputFile, inputHash, "first")) process.exit(0);
 const length = numberOfConfigurations(program) * (1 + OFFSET_HEADER_MAGIC_NUMBERS.length);
 const headerMagic = cppMagicNumbers(OFFSET_HEADER_MAGIC_NUMBERS);
 const entries = codeInAllConfigurations(program, backends, index => `${headerMagic}${index},\n`);
-writeOutput(commandLine, program, outputFile, `${inputHash}static constexpr int64_t settingsExtractorTable[${length}] = {\n${entries}};\n`);
+writeOutput(
+  commandLine,
+  program,
+  outputFile,
+  `${inputHash}static constexpr int64_t settingsExtractorTable[${length}] = {\n${entries}};\n`,
+  "first",
+);

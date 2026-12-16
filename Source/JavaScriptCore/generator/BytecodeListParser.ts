@@ -24,6 +24,8 @@
 // DSL.rb evaluates bytecode/BytecodeList.rb. This reads it as data, and knows only the part of Ruby and of the DSL that the list uses.
 // Anything else is an error, an unknown option too: it means that the .rb files have learnt something that has to be carried over.
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { MetadataFields } from "./Metadata.ts";
 import type { OpcodeConfig } from "./Opcode.ts";
 import { Section, type SectionConfig } from "./Section.ts";
@@ -33,12 +35,20 @@ type Readers<Options> = { [Key in keyof Options]-?: () => Options[Key] };
 // A comment, `name`, `label:`, `label?:`, `Template[`, `:symbol`, a string without escapes or interpolation, `.*`, or one character.
 const tokenPattern = /#[^\n]*|[A-Za-z_]\w*(?:\??:(?!:)|\[)?|:[A-Za-z_]\w*|"[^"\\#\n]*"|\.\*|[^ \t\r]/g;
 
+/** Ruby cannot declare a type with a lower-case name in the list itself, so main.rb has those. */
+function lowerCaseTypes(): string[] {
+  const path = join(import.meta.dirname, "main.rb");
+  const types = /^DSL::types \[[^\]]*/m.exec(readFileSync(path, "utf8").replace(/#.*/g, ""))?.[0].match(/(?<=[\s[,]:)\w+/g);
+  if (!types) throw new Error(`${path} has no \`DSL::types [...]\``);
+  return types;
+}
+
 export class BytecodeListParser {
   readonly #path: string;
   readonly #tokens: string[];
   #index = 0;
 
-  readonly #types = new Set(["bool", "int", "unsigned", "uintptr_t", "uint8_t"]);
+  readonly #types = new Set(lowerCaseTypes());
   readonly #templates = new Set<string>();
 
   readonly #sectionOptions: Readers<SectionConfig> = {
@@ -97,7 +107,7 @@ export class BytecodeListParser {
         sections.push(current);
         section = undefined;
       } else if (this.#accept("types")) {
-        for (const name of this.#symbols()) this.#types.add(name);
+        for (const name of this.#symbols()) if (/^[A-Z]/.test(name)) this.#types.add(name);
       } else if (this.#accept("templates")) {
         for (const name of this.#symbols()) this.#templates.add(name);
       } else {
@@ -131,7 +141,7 @@ export class BytecodeListParser {
     if (type.endsWith("[") && this.#templates.has(type.slice(0, -1)))
       type = `${type.slice(0, -1)}<${this.#list(type, "]", () => this.#type()).join(",")}>`;
     else if (this.#types.has(type)) this.#index++;
-    else this.#unexpected("a type that `types` or `templates` has declared");
+    else this.#unexpected("a type that `types` or `templates` has declared (a lower-case one: `DSL::types` in generator/main.rb)");
     while (this.#accept(".*")) type += "*";
     return type;
   }

@@ -64,4 +64,4 @@ for (const { index, offsets } of configurationList) {
   const code = asm.inAsm(program.sourceFilePaths, () => lower(sequence));
   output.push(Buffer.from(`${cppSettingsTest(settings)}\n`), ...code, Buffer.from("#endif\n"));
 }
-writeOutput(commandLine, program, outputFile, Buffer.concat([...output, Buffer.from(inputHash)]));
+writeOutput(commandLine, program, outputFile, Buffer.concat([...output, Buffer.from(inputHash)]), "last");

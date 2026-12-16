@@ -365,6 +365,9 @@ jobs:
           echo "$sha256  bun.zip" | sha256sum -c -
           unzip -q bun.zip
           echo "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Check the syntax and imports of the backends and scripts that no lane runs
+        working-directory: Source/JavaScriptCore
+        run: bun build --target=bun --outdir="$RUNNER_TEMP/bundles" offlineasm/asm.ts Scripts/postprocess-asm.ts
       - run: bun Tools/Scripts/aot/test-offlineasm-signing.ts
       - run: bun Tools/Scripts/aot/test-offlineasm-bti.ts
       - run: bun Tools/Scripts/compare-jsc-generators.ts
