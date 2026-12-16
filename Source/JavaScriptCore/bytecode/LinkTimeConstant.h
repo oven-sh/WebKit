@@ -161,6 +161,7 @@ class JSGlobalObject;
     v(DisposableStack, nullptr) \
     v(AsyncDisposableStack, nullptr) \
     v(enqueueJob, nullptr) \
+    v(resizeAsyncFunctionGenerator, nullptr) \
     v(appendToDisposableStack, nullptr) \
     v(tryClaimDisposableStack, nullptr) \
 
