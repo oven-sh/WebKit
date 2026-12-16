@@ -40,7 +40,7 @@ for (let i = 0; i < 2; ++i)
 shouldBe(outcomeOf(asyncFunction(1)), 1);
 
 // The stack is mostly full at the first call. Later calls have room for the locals that live across an await.
-const body = `{ const b = a + 1, c = { a }; await 0; const d = [b]; await 0; return this.base + b + c.a + d[0]; a = ${deepExpression(mostTerms / 2)}; }`;
+const body = `{ const b = a + 1, c = { a }; await 0; const d = [b]; await 0; return this.base + b + c.a + d[0]; a = ${deepExpression(mostTerms / 3)}; }`;
 for (const source of [`async function (a) ${body}`, `({ async method(a = 0) ${body} }).method`, `async a => ${body}`]) {
     const object = { base: 10 };
     object.run = new Function(`return ${source}`).call(object);

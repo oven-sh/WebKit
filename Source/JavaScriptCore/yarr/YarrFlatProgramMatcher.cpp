@@ -183,11 +183,12 @@ struct StartCandidates {
 class UnguardedRunEnds {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(UnguardedRunEnds);
 public:
-    static constexpr unsigned unitsPerBlock = 16;
-    static constexpr unsigned leastLengthWorthKeeping = 2 * unitsPerBlock;
+    static constexpr unsigned leastBlockShift = 4;
+    static constexpr unsigned leastLengthWorthKeeping = 2 << leastBlockShift;
 
-    explicit UnguardedRunEnds(unsigned startOffset)
-        : m_startBlock(startOffset / unitsPerBlock)
+    UnguardedRunEnds(const FlatProgram& program, unsigned startOffset, unsigned length)
+        : m_blockShift(blockShiftFor(program.characterSets.size(), length - startOffset))
+        , m_startBlock(startOffset >> m_blockShift)
     {
     }
 
@@ -198,13 +199,14 @@ public:
     {
         const CharacterSetBits& members = program.characterSets[set];
         ASSERT(!members.wideRangeCount && !members.invertsWideRanges);
-        const unsigned firstBlock = position / unitsPerBlock + 1;
+        const unsigned firstBlock = (position >> m_blockShift) + 1;
         unsigned block = firstBlock;
         for (;; ++block) {
-            unsigned limit = std::min(block * unitsPerBlock, length);
+            unsigned beginOfBlock = block << m_blockShift;
+            unsigned limit = std::min(beginOfBlock, length);
             while (position < limit && input[position] <= 0xff && contains(members, { }, static_cast<Latin1Character>(input[position])))
                 ++position;
-            if (position < block * unitsPerBlock)
+            if (position < beginOfBlock)
                 break;
             if (unsigned end = knownEnd(set, block)) {
                 position = end;
@@ -217,6 +219,16 @@ public:
     }
 
 private:
+    // Blocks are as long as it takes for every set to have room: a run whose end could not be kept would be walked again from every place.
+    static unsigned blockShiftFor(uint64_t sets, unsigned units)
+    {
+        constexpr uint64_t maxEntries = 32 * MB / sizeof(uint32_t);
+        unsigned shift = leastBlockShift;
+        while (sets * (units >> shift) > maxEntries)
+            ++shift;
+        return shift;
+    }
+
     // From where the search starts, so that each match of a global search pays for its own part of the subject. No lookbehind holds such a run: its terms have no follow sets.
     size_t indexOf(unsigned block) const
     {
@@ -234,17 +246,16 @@ private:
         auto& ends = m_ends[set];
         size_t oldSize = ends.size();
         if (size_t size = indexOf(lastBlock) + 1; size > oldSize) {
-            if (size - oldSize > m_entriesLeft || !ends.tryGrow(size))
+            if (!ends.tryGrow(size))
                 return;
-            m_entriesLeft -= size - oldSize;
             zeroSpan(ends.mutableSpan().subspan(oldSize));
         }
         for (unsigned block = firstBlock; block <= lastBlock; ++block)
             ends[indexOf(block)] = end;
     }
 
+    const unsigned m_blockShift;
     const unsigned m_startBlock;
-    size_t m_entriesLeft { 32 * MB / sizeof(uint32_t) };
     Vector<Vector<uint32_t>> m_ends;
 };
 
@@ -1125,13 +1136,13 @@ struct Enclosure {
         return result;
     }
 
-    NEVER_INLINE void didWalkLongUnguardedRun(unsigned begin, unsigned end)
+    NEVER_INLINE void didWalkLongUnguardedRun(const FlatProgram& program, unsigned begin, unsigned end)
     {
         constexpr uint64_t walksBeforeKeepingEnds = 8;
         constexpr unsigned leastUnitsOfWalk = 256;
         unitsOfLongUnguardedRuns += end - begin;
         if (unitsOfLongUnguardedRuns > walksBeforeKeepingEnds * std::max(end - startOffset(), leastUnitsOfWalk))
-            unguardedRunEnds = makeUnique<UnguardedRunEnds>(startOffset());
+            unguardedRunEnds = makeUnique<UnguardedRunEnds>(program, startOffset(), length);
     }
 
     unsigned startOffset() const { return startSearch.startOffset; }
@@ -2107,7 +2118,7 @@ struct Machine {
         unsigned begin = position;
         consumeMembersUpTo(length);
         if (position - begin >= UnguardedRunEnds::leastLengthWorthKeeping)
-            enclosure.didWalkLongUnguardedRun(begin, position);
+            enclosure.didWalkLongUnguardedRun(program, begin, position);
         return Step::Next;
     }
 
