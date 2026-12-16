@@ -171,7 +171,7 @@ void Modules::waitForImportsOnOtherThreads(ModuleID start)
         RETURN_IF_EXCEPTION(scope, void());
         if (wasRunning) {
             if (AbstractModuleRecord* uncompiled = boundUncompiledRecord(module))
-                waitForEvaluationByOtherThreads(m_instance.globalObject, uncompiled);
+                waitForEvaluationByOtherThreads(m_instance.globalObject, uncompiled, WaitBefore::CheckOfReadiness);
             else if (CyclicModuleRecord* record = status(module) == ModuleStatus::EvaluatingAsync ? recordIfExists(module) : nullptr)
                 ModuleClaim::waitFor(*m_instance.vm, record);
             else
@@ -211,6 +211,24 @@ bool Modules::readyForSyncExecution(ModuleID start, VisitedModuleRecords& seen)
     });
 }
 
+void Modules::lookForDeferredImports()
+{
+    if (std::exchange(m_didLookForDeferredImports, true))
+        return;
+    for (uint32_t index = 0; index < m_table.size(); ++index) {
+        if (data(ModuleID(index)).hasDeferredRequest())
+            return expectHiddenCycles();
+    }
+}
+
+void Modules::waitForThreadInCycle(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    lookForDeferredImports();
+    while (JSC::waitForThreadInCycle(*m_instance.vm, { nullptr, this, module.index() }))
+        RETURN_IF_EXCEPTION(scope, void());
+}
+
 static void computeEvaluationList(Modules& modules, EvaluationFrame& frame)
 {
     auto scope = DECLARE_THROW_SCOPE(*modules.instance().vm);
@@ -231,6 +249,8 @@ static void computeEvaluationList(Modules& modules, EvaluationFrame& frame)
         modules.gatherAsynchronousTransitiveDependencies(request.targetModule(), found, seen);
         RETURN_IF_EXCEPTION(scope, void());
         for (AbstractModuleRecord* record : found) {
+            if (frame.claimOfRecord)
+                frame.claimOfRecord->didGather(record);
             if (auto* compiled = dynamicDowncast<ModuleRecord>(record))
                 appendOnce(compiled->module());
             else if (listedRecords.add(record).isNewEntry)
@@ -367,6 +387,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         std::unique_ptr<ModuleClaim> claimOfCycle;
         std::unique_ptr<ModuleClaim> claim;
         if (threadsEnabled()) [[unlikely]] {
+            if (!moduleData.isSynchronous()) {
+                waitForThreadInCycle(module);
+                RETURN_IF_EXCEPTION(scope, false);
+            }
             if (ModuleRecord* record = status(module) == ModuleStatus::EvaluatingAsync ? recordIfExists(module) : nullptr) {
                 waitForEvaluationByOtherThreads(realm, record);
                 RETURN_IF_EXCEPTION(scope, false);
@@ -5011,12 +5035,15 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         return;
     }
 
-    if (threadsEnabled()) [[unlikely]] {
+    if (threadsEnabled() && reason != SynchronousEvaluationReason::DeferredNamespace) [[unlikely]] {
         waitForOtherThreads(module);
         RETURN_IF_EXCEPTION(scope, void());
     }
     if (reason == SynchronousEvaluationReason::DeferredNamespace) {
         if (threadsEnabled() && m_instance.vm->group()->hasThreads()) [[unlikely]] {
+            DeferredUseScope deferredUse(*m_instance.vm, { nullptr, this, module.index() });
+            waitForOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
             waitForImportsOnOtherThreads(module);
             RETURN_IF_EXCEPTION(scope, void());
         }

@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 #include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
+#include "AOTModules.h"
 #endif
 #include "AsyncContextSwapScope.h"
 #include "CyclicModuleRecord.h"
@@ -56,10 +57,14 @@ static const void* ownerFor(VM& vm)
     return vm.groupMember()->thread;
 }
 
+static std::atomic<bool> mayHaveHiddenCycles;
+
 struct Wait {
     const void* owner;
     Record* claim;
     RefPtr<ThreadWaiter> waiter;
+    // See DeferredUseScope.
+    bool givesWay;
 };
 
 struct PostponedEnd {
@@ -83,6 +88,9 @@ struct Claims {
     }
 
     Record* innermostOwnedBy(VM&);
+    void didEndClaimOfRecord(VM&, Record&);
+    bool givesWay(VM&);
+    void wakeThreadThatGivesWayTo(VM&);
     bool waitsFor(const void* first, VM& last);
     void wake(Record*);
     Vector<Record*, 4> unfinishedOf(VM&, const void* key);
@@ -96,7 +104,11 @@ struct Claims {
     Vector<Ref<Record>> records;
     // Those that have ended before the rest of their cycle.
     HashMap<const void*, Vector<Ref<Record>, 1>> endedByKey;
+    // The same for the claims of records, with mayHaveHiddenCycles. Each module is in the earlierMembers of a claim that has not ended.
+    HashMap<CyclicModuleRecord*, Ref<Record>> endedBeforeCycle;
     Vector<Wait> waits;
+    // The owner and the innermost claim of each DeferredUseScope whose module leads back to its thread.
+    Vector<std::pair<const void*, Record*>> deferredUses;
     // By owner. Unlike a wait, which ends when it is woken, this lasts until the thread goes on.
     HashMap<const void*, Ref<Record>> awaitedBySleepers;
     Vector<PostponedEnd> postponedEnds;
@@ -199,15 +211,59 @@ Record* Claims::innermostOwnedBy(VM& vm)
     return nullptr;
 }
 
+void Claims::didEndClaimOfRecord(VM& vm, Record& ended)
+{
+    auto members = std::exchange(ended.earlierMembers, { });
+    Record* importer = ended.outer.get();
+    while (importer && importer->owner == ownerFor(vm) && !importer->beganModule)
+        importer = importer->outer.get();
+    if (ended.module->status() != Status::Evaluating || vm.exceptionForInspection() || !importer || importer->owner != ownerFor(vm)) {
+        for (CyclicModuleRecord* member : members)
+            endedBeforeCycle.remove(member);
+        return;
+    }
+    endedBeforeCycle.set(ended.module, Ref { ended });
+    importer->earlierMembers.appendVector(members);
+    importer->earlierMembers.append(ended.module);
+}
+
+static const void* threadJoinedBy(const void* owner, VM& root)
+{
+    return owner == &root ? ThreadCarrier::of(root).modules.joinedByRoot.get() : static_cast<const JSThread*>(owner)->joined();
+}
+
+// If this thread's wait has closed a cycle, that thread finds it when it looks again.
+void Claims::wakeThreadThatGivesWayTo(VM& vm)
+{
+    HashSet<const void*> seen;
+    size_t found = notFound;
+    const void* each = ownerFor(vm);
+    while (each && seen.add(each).isNewEntry) {
+        size_t index = waits.findIf([&](auto& wait) { return wait.owner == each; });
+        if (index != notFound && waits[index].givesWay)
+            found = index;
+        each = index == notFound ? threadJoinedBy(each, vm.rootVM()) : waits[index].claim->owner;
+    }
+    if (each != ownerFor(vm) || found == notFound)
+        return;
+    waits[found].waiter->wake();
+    waits.removeAt(found);
+}
+
+bool Claims::givesWay(VM& vm)
+{
+    return !deferredUses.isEmpty() && deferredUses.contains(std::pair { ownerFor(vm), innermostOwnedBy(vm) });
+}
+
 bool Claims::waitsFor(const void* first, VM& last)
 {
     HashSet<const void*> seen;
     VM& root = last.rootVM();
     for (const void* each = first; each && seen.add(each).isNewEntry;) {
         if (auto wait = std::ranges::find(waits, each, &Wait::owner); wait != waits.end())
-            each = wait->claim->owner;
+            each = wait->givesWay && !givesWay(last) ? nullptr : wait->claim->owner;
         else
-            each = each == &root ? ThreadCarrier::of(root).modules.joinedByRoot.get() : static_cast<const JSThread*>(each)->joined();
+            each = threadJoinedBy(each, root);
         if (each == ownerFor(last))
             return true;
     }
@@ -257,6 +313,9 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
             return canWaitFor(vm, claim);
         });
         if (awaited == unfinished.end()) {
+            // It throws without having seen the module, so its own does not join that one's cycle.
+            if (givesWay(vm))
+                return didWait;
             for (Record* claim : unfinished) {
                 if (claim->owner != ownerFor(vm))
                     claim->wasSeenByOtherThread.store(true);
@@ -270,7 +329,9 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
         }
 
         Ref waiter = ThreadWaiter::createSync(vm);
-        waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
+        waits.append({ ownerFor(vm), *awaited, waiter.ptr(), givesWay(vm) });
+        if (!deferredUses.isEmpty() && !waits.last().givesWay)
+            wakeThreadThatGivesWayTo(vm);
         if (mayHoldLoaderStep)
             awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
         ++ThreadCarrier::numberOfWaitsForModules;
@@ -425,6 +486,192 @@ static Vector<CyclicModuleRecord*, 16> modulesClaimedByOtherThreads(VM& vm, Whic
             modules.append(record->module);
     }
     return modules;
+}
+
+// The claim of a module whose status is Evaluating. It has ended if the module only waits for the rest of its cycle.
+static RefPtr<Record> claimOfEvaluation(CyclicModuleRecord* module)
+{
+    if (!module || module->status() != Status::Evaluating)
+        return nullptr;
+    Claims& claims = Claims::singleton();
+    Locker locker { claims.lock };
+    for (auto& record : claims.records) {
+        if (record->module == module && record->beganModule)
+            return record.ptr();
+    }
+    return claims.endedBeforeCycle.get(module);
+}
+
+// The module if it is claimed, or else the nearest one of its cycle that is.
+static CyclicModuleRecord* claimedMemberOfCycle(CyclicModuleRecord* module)
+{
+    RefPtr claim = claimOfEvaluation(module);
+    Locker locker { Claims::singleton().lock };
+    for (Record* each = claim.get(); each; each = each->outer.get()) {
+        if (each->module)
+            return each->module;
+    }
+    return nullptr;
+}
+
+class GraphNode {
+public:
+    GraphNode(AnyModule module)
+        : m_module(module)
+    {
+#if ENABLE(AOT)
+        if (m_module.compiled && data().isUncompiledCode())
+            m_module = { m_module.compiled->boundUncompiledRecord(id()) };
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(m_module.record))
+            m_module = compiled->asAnyModule();
+        if (m_module.compiled && !data().isESModuleOfProgram())
+            m_module = { };
+        if (m_module.compiled)
+            m_module.record = m_module.compiled->recordIfExists(id());
+#endif
+    }
+
+    CyclicModuleRecord* record() const { return dynamicDowncast<CyclicModuleRecord>(m_module.record); }
+
+    const void* key() const
+    {
+#if ENABLE(AOT)
+        if (m_module.compiled)
+            return &data();
+#endif
+        return m_module.record;
+    }
+
+    // Linked until it begins, and Evaluated once its cycle has ended.
+    Status status() const
+    {
+        Status status = record() ? record()->status() : Status::Evaluated;
+#if ENABLE(AOT)
+        if (m_module.compiled)
+            status = static_cast<Status>(std::min(m_module.compiled->status(id()), AOT::ModuleStatus::Evaluated));
+#endif
+        if (status >= Status::EvaluatingAsync && record() && record()->cycleRoot())
+            return record()->isSCCEvaluated() ? Status::Evaluated : Status::EvaluatingAsync;
+        return std::max(status, Status::Linked);
+    }
+
+    bool hasTopLevelAwait() const
+    {
+#if ENABLE(AOT)
+        if (m_module.compiled)
+            return data().hasTopLevelAwait();
+#endif
+        return record()->hasTLA();
+    }
+
+    bool isCycleToThisThread(VM& vm) const
+    {
+        if (status() == Status::EvaluatingAsync)
+            return record() && isClaimed(record()) && !ModuleClaim::wouldWaitFor(vm, record());
+        if (CyclicModuleRecord* claimed = claimedMemberOfCycle(record()))
+            return !ModuleClaim::wouldWaitFor(vm, claimed);
+#if ENABLE(AOT)
+        if (m_module.compiled && status() == Status::Evaluating)
+            return !m_module.compiled->wouldWaitForOtherThreads(id());
+#endif
+        return false;
+    }
+
+    // For the claim that evaluation would wait for, so that a deadlock has to be found only once.
+    bool waitForClaim(VM& vm) const
+    {
+        const void* key = record();
+#if ENABLE(AOT)
+        Identifier name = m_module.compiled ? m_module.compiled->nameOfClaim(id()) : Identifier();
+        if (m_module.compiled)
+            key = name.impl();
+#endif
+        return ModuleClaim::wouldWaitFor(vm, record()) && ModuleClaim::wouldWaitFor(vm, key) && ModuleClaim::waitFor(vm, key);
+    }
+
+    void forEachImport(const ScopedLambda<void(GraphNode, bool isDeferred)>& visit) const
+    {
+#if ENABLE(AOT)
+        if (m_module.compiled) {
+            if (status() == Status::Linked && m_module.compiled->isMocked(id()))
+                return;
+            for (auto& request : m_module.compiled->table().imports(id()))
+                visit(AnyModule { nullptr, m_module.compiled, request.targetModule().index() }, request.isDeferred);
+            return;
+        }
+#endif
+        for (auto& request : record()->requestedModulesToLink()) {
+            if (AbstractModuleRecord* prelinked = record()->isPrelinked() ? record()->prelinkedRequestedModule(request) : nullptr)
+                visit(AnyModule { prelinked }, request.m_phase == ModulePhase::Defer);
+            else if (auto iterator = record()->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iterator != record()->loadedModules().end())
+                visit(AnyModule { iterator->value.m_module.get() }, request.m_phase == ModulePhase::Defer);
+        }
+    }
+
+private:
+#if ENABLE(AOT)
+    AOT::ModuleID id() const { return AOT::ModuleID(m_module.index); }
+    const AOT::ModuleData& data() const { return m_module.compiled->data(id()); }
+#endif
+
+    AnyModule m_module;
+};
+
+enum class Walk : uint8_t { WhatWouldBegin, RestOfEvaluation, EveryImport };
+
+// Whether the function returns true for one of the unfinished modules that the walk comes to, which include those that it starts at.
+static bool leadsTo(const Vector<GraphNode, 16>& starts, Walk walk, const ScopedLambda<bool(GraphNode)>& function)
+{
+    // The flag is for the modules that GatherAsynchronousTransitiveDependencies only passes.
+    Vector<std::pair<GraphNode, bool>, 16> work;
+    std::array<HashSet<const void*>, 2> seen;
+    auto add = [&](GraphNode module, bool isPassed) {
+        Status status = module.status();
+        if (status == Status::Evaluated || (isPassed && status == Status::Evaluating))
+            return;
+        isPassed = isPassed && !module.hasTopLevelAwait();
+        if (seen[isPassed].add(module.key()).isNewEntry)
+            work.append({ module, isPassed });
+    };
+    for (GraphNode start : starts)
+        add(start, false);
+    while (!work.isEmpty()) {
+        auto [module, isPassed] = work.takeLast();
+        if (!isPassed && function(module))
+            return true;
+        bool hasBegun = !isPassed && module.status() != Status::Linked;
+        if (hasBegun && (walk == Walk::WhatWouldBegin || (walk == Walk::RestOfEvaluation && module.status() != Status::Evaluating)))
+            continue;
+        module.forEachImport([&](GraphNode imported, bool isDeferred) {
+            if (walk == Walk::EveryImport)
+                add(imported, false);
+            else if (!hasBegun || !isDeferred)
+                add(imported, isPassed || isDeferred);
+        });
+        if (RefPtr claim = claimOfEvaluation(module.record())) {
+            for (AbstractModuleRecord* gathered : claim->gathered)
+                add(AnyModule { gathered }, false);
+        }
+    }
+    return false;
+}
+
+static bool evaluationComesTo(std::span<CyclicModuleRecord* const> modules, GraphNode target)
+{
+    Vector<GraphNode, 16> starts;
+    for (CyclicModuleRecord* module : modules)
+        starts.append(AnyModule { module });
+    return leadsTo(starts, Walk::RestOfEvaluation, [&](GraphNode each) {
+        return each.key() == target.key();
+    });
+}
+
+// findUnfinished() follows the deferred imports of a member of a cycle that has run, and those of compiled modules to code from disk.
+static bool isOnlyDeferred(CyclicModuleRecord* start, CyclicModuleRecord* module)
+{
+    if (!mayHaveHiddenCycles.load() || module->status() != Status::Evaluating || GraphNode(AnyModule { start }).status() == Status::Evaluated)
+        return false;
+    return !evaluationComesTo(singleElementSpan(start), AnyModule { module });
 }
 
 static void postponeEnd(VM& vm, CyclicModuleRecord* module, JSPromise::Status status, JSValue result)
@@ -1014,6 +1261,7 @@ void ModuleClaim::takeSlow(VM& vm, CyclicModuleRecord* module)
     Locker locker { claims.lock };
     m_record = claims.add(vm, module, nullptr);
     m_record->module = module;
+    m_record->beganModule = module->status() == CyclicModuleRecord::Status::Evaluating && !module->asyncEvaluationOrder().hasOrder();
     ModuleThreadsInternal::noteAsyncOrder(*m_record, module);
 }
 
@@ -1026,6 +1274,8 @@ void ModuleClaim::releaseSlow()
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     const void* owner = std::exchange(ended->owner, nullptr);
+    if (ModuleThreadsInternal::mayHaveHiddenCycles.load() && ended->beganModule) [[unlikely]]
+        claims.didEndClaimOfRecord(*VMGroup::currentVM(), ended);
     ModuleThreadsInternal::noteAsyncOrder(ended, std::exchange(ended->module, nullptr));
     ended->unfinished.removeFirst(ended.ptr());
     ModuleThreadsInternal::leaveOuterClaimsToInnermost(ended, owner);
@@ -1332,7 +1582,7 @@ void letOtherThreadsUseModules(VM& vm)
 }
 
 // Every module of a cycle reaches every other, so two threads are never inside one cycle of static imports.
-void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModuleRecord* record)
+void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModuleRecord* record, WaitBefore before)
 {
     using namespace ModuleThreadsInternal;
     VM& vm = globalObject->vm();
@@ -1353,8 +1603,9 @@ void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModul
 #endif
         auto claimed = modulesClaimedByOtherThreads(vm, WhichClaims::NotStartedIn);
         bool didWait = !claimed.isEmpty() && findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
-            return claimed.contains(module) && ModuleClaim::waitFor(vm, module);
+            return claimed.contains(module) && (before == WaitBefore::CheckOfReadiness || !isOnlyDeferred(start, module)) && ModuleClaim::waitFor(vm, module);
         });
+        didWait = didWait || (before == WaitBefore::Evaluation && waitForThreadInCycle(vm, { start }));
         RETURN_IF_EXCEPTION(scope, void());
         if (didWait)
             continue;
@@ -1392,6 +1643,71 @@ bool isCyclicAcrossThreads(VM& vm, CyclicModuleRecord* start)
 #endif
     // Other claims may have been made since this thread last waited.
     return isHeldUpByOtherThread(vm, start, ModuleThreadsInternal::WhichClaims::CannotBeWaitedFor);
+}
+
+void expectHiddenCycles()
+{
+    ModuleThreadsInternal::mayHaveHiddenCycles.store(true);
+}
+
+#if ENABLE(AOT)
+void didLinkToCompiledModule(AbstractModuleRecord* record)
+{
+    AnyModule module = uncheckedDowncast<AOT::ModuleRecord>(record)->asAnyModule();
+    auto& data = module.compiled->data(AOT::ModuleID(module.index));
+    if (data.isESModuleOfProgram() && data.reachesUncompiledCode())
+        expectHiddenCycles();
+}
+#endif
+
+// Every member of such a cycle is asynchronous, so a compiled one is claimed by its record too.
+bool waitForThreadInCycle(VM& vm, AnyModule module)
+{
+    using namespace ModuleThreadsInternal;
+    if (!mayHaveHiddenCycles.load() || !vm.group()->hasThreads())
+        return false;
+    GraphNode start(module);
+    if (start.status() > Status::Evaluating)
+        return false;
+    auto claimed = modulesClaimedByOtherThreads(vm, WhichClaims::NotStartedIn);
+    bool hasBegun = start.status() == Status::Evaluating;
+    if (claimed.isEmpty())
+        return false;
+    // Either half of the way round can rule a cycle out, and usually one of them is short.
+    unsigned stepsLeft = 64;
+    bool mayComeToOtherThread = leadsTo({ start }, Walk::WhatWouldBegin, [&](GraphNode each) {
+        return !--stepsLeft || (each.status() == Status::Evaluating && claimed.contains(claimedMemberOfCycle(each.record())));
+    });
+    if (!mayComeToOtherThread || (!hasBegun && !evaluationComesTo(claimed.span(), start)))
+        return false;
+    return leadsTo({ start }, Walk::WhatWouldBegin, [&](GraphNode each) {
+        CyclicModuleRecord* member = each.status() == Status::Evaluating ? claimedMemberOfCycle(each.record()) : nullptr;
+        return member && claimed.removeAll(member) && (hasBegun || evaluationComesTo(singleElementSpan(member), start)) && GraphNode(AnyModule { member }).waitForClaim(vm);
+    });
+}
+
+DeferredUseScope::DeferredUseScope(VM& vm, AnyModule anyModule)
+{
+    using namespace ModuleThreadsInternal;
+    if (!vm.group()->hasThreads())
+        return;
+    if (!leadsTo({ GraphNode(anyModule) }, Walk::EveryImport, [&](GraphNode each) { return each.status() != Status::Linked && each.isCycleToThisThread(vm); }))
+        return;
+    Claims& claims = Claims::singleton();
+    Locker locker { claims.lock };
+    m_owner = ownerFor(vm);
+    claims.deferredUses.append({ m_owner, claims.innermostOwnedBy(vm) });
+}
+
+DeferredUseScope::~DeferredUseScope()
+{
+    if (!m_owner)
+        return;
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    claims.deferredUses.removeLastMatching([&](auto& use) {
+        return use.first == m_owner;
+    });
 }
 
 bool tryPostponeEndOfAsyncEvaluation(VM& vm, CyclicModuleRecord* module, uint8_t status, JSValue result)
@@ -1646,6 +1962,10 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
         return nullptr;
     record->link(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    if (!vm.isThreadVM() && mayHaveHiddenCycles.load()) {
+        waitForEvaluationByOtherThreads(globalObject, record, WaitBefore::CheckOfReadiness);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
     waitForEvaluationByOtherThreads(globalObject, record);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (auto* module = dynamicDowncast<CyclicModuleRecord>(record); module && module->status() == Status::Evaluating)

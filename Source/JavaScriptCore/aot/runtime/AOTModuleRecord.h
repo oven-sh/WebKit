@@ -16,6 +16,10 @@
 #include <wtf/OrderedHashSet.h>
 
 namespace JSC {
+struct AnyModule;
+}
+
+namespace JSC {
 
 class JSModuleRecord;
 class ModuleGraphLoadingState;
@@ -57,6 +61,7 @@ public:
     // Returns whether it waited. May throw termination.
     bool waitForOtherThreads();
     void waitForImportsOnOtherThreads();
+    AnyModule asAnyModule() const;
     // For DirectLoad in ModuleThreads.cpp. Taking a step runs a CommonJS file, captures the exports of a built-in module (of all of
     // them, if the step is this module), or gives the request for uncompiled code. One without a module throws the error of a
     // statement that the build could not resolve.

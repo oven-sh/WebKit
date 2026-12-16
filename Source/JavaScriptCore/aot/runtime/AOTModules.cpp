@@ -365,6 +365,11 @@ bool Modules::waitForOtherThreads(ModuleID module, bool mayHoldLoaderStep)
             if (each == module)
                 break;
         }
+        // The claim of a member that has run does not lead to those of members from disk.
+        if (data(module).reachesUncompiledCode() && status(module) == ModuleStatus::Evaluating) {
+            didWait |= JSC::waitForThreadInCycle(vm, { nullptr, this, module.index() });
+            RETURN_IF_EXCEPTION(scope, true);
+        }
     }
     return hasEverWaited;
 }
@@ -12079,6 +12084,11 @@ void ModuleRecord::bindUncompiledRecord(ModuleID external, AbstractModuleRecord*
     modules().bindUncompiledRecord(external, record);
 }
 
+AnyModule ModuleRecord::asAnyModule() const
+{
+    return { nullptr, &modules(), m_module.index() };
+}
+
 void ModuleRecord::waitForImportsOnOtherThreads()
 {
     modules().waitForImportsOnOtherThreads(m_module);
@@ -12086,6 +12096,7 @@ void ModuleRecord::waitForImportsOnOtherThreads()
 
 bool ModuleRecord::waitForOtherThreads()
 {
+    modules().lookForDeferredImports();
     if (!modules().waitForOtherThreads(m_module))
         return false;
     adoptStatusIfNeeded();

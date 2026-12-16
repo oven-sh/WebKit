@@ -28,6 +28,9 @@ class ScriptFetcher;
 class SyntheticSourceProvider;
 class ThreadWaiter;
 class VMGroup;
+namespace AOT {
+class Modules;
+}
 enum class InternalMicrotask : uint8_t;
 enum class ModulePhase : uint8_t;
 
@@ -63,6 +66,12 @@ public:
         Vector<Record*> unfinished;
         // The claims that have ended and have this one in that list.
         Vector<Record*> endedInCycle;
+        // What the deferred imports of the module evaluate. Good while its status is Evaluating.
+        Vector<AbstractModuleRecord*> gathered;
+        // The modules of its cycle that have had their turn inside it.
+        Vector<CyclicModuleRecord*> earlierMembers;
+        // The claim of InnerModuleEvaluation, and not one for a later step of the module.
+        bool beganModule { false };
         // The IDs of the threads whose wait for it was a deadlock.
         Vector<uint64_t> threadsThatGaveUp;
         std::atomic<bool> wasSeenByOtherThread { false };
@@ -94,6 +103,9 @@ public:
         if (threadsEnabled()) [[unlikely]]
             takeSlow(vm, module);
     }
+
+    // Under the ModuleLocker.
+    void didGather(AbstractModuleRecord* module) { m_record->gathered.append(module); }
 
     ALWAYS_INLINE ~ModuleClaim() { release(); }
     ALWAYS_INLINE void release()
@@ -202,10 +214,40 @@ SyntheticSourceProvider* syntheticProviderOf(JSValue moduleData);
 // Between two modules of a long load, which would otherwise hold up collections and the other threads' loads.
 void letOtherThreadsUseModules(VM&);
 
+// ReadyForSyncExecution also looks at modules that are only deferred.
+enum class WaitBefore : bool { Evaluation, CheckOfReadiness };
 // Returns when no other thread that can be waited for is evaluating the module or anything that it imports. May throw termination.
-JS_EXPORT_PRIVATE void waitForEvaluationByOtherThreads(JSGlobalObject*, AbstractModuleRecord*);
+JS_EXPORT_PRIVATE void waitForEvaluationByOtherThreads(JSGlobalObject*, AbstractModuleRecord*, WaitBefore = WaitBefore::Evaluation);
 // After that: whether the module's evaluation has begun on another thread, and may not end before this thread goes on.
 bool isCyclicAcrossThreads(VM&, CyclicModuleRecord*);
+
+// A record, or the index of a compiled module, which may have none.
+struct AnyModule {
+    AbstractModuleRecord* record { nullptr };
+    AOT::Modules* compiled { nullptr };
+    uint32_t index { 0 };
+};
+
+// Until this is called, in any VM, waitForThreadInCycle() does nothing.
+void expectHiddenCycles();
+// Modules::keyOfCycle() does not know a cycle that code from disk closes either.
+void didLinkToCompiledModule(AbstractModuleRecord*);
+// `import defer` evaluates the modules with a top-level await behind it, so it can close a cycle. Before a module is evaluated,
+// this waits for a thread that has entered such a cycle of it. Returns whether it waited. May throw termination.
+bool waitForThreadInCycle(VM&, AnyModule);
+
+// Around the waits for the first use of a deferred namespace. If its module leads back to this thread and the waits come to form a
+// cycle, this is the thread that stops waiting. It then throws, where another would go on with an import that has not run.
+class DeferredUseScope {
+    WTF_MAKE_NONCOPYABLE(DeferredUseScope);
+public:
+    DeferredUseScope(VM&, AnyModule);
+    ~DeferredUseScope();
+
+private:
+    const void* m_owner { nullptr };
+};
+
 
 // A top-level await can end on one thread while another is still in Evaluate() for the module or an importer.
 bool tryPostponeEndOfAsyncEvaluation(VM&, CyclicModuleRecord*, uint8_t status, JSValue result);

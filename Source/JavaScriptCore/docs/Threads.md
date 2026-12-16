@@ -443,6 +443,9 @@ sleep until the claim ends. A thread does not wait, and sees the module as a cyc
 One thread evaluates a whole cycle of static imports, because its members share their error and the end of their awaits. A cycle of
 `require()` can be spread over threads, and to the others none of its files is finished before all are.
 
+`import defer` is part of such a cycle where it evaluates a module with a top-level await (`waitForThreadInCycle()`). Other cycles that it closes can be spread over
+threads. If their waits for claims then form a cycle, a thread that uses the deferred namespace stops waiting and throws, as it would alone (`DeferredUseScope`).
+
 Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
 state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.
 
