@@ -101,4 +101,10 @@ asyncTest(async () => {
     const outcome = suspendOn(promise);
     new Thread(resolve, 1).join();
     shouldBe(await outcome, 1);
+
+    // Those of a Thread that has ended cannot follow the reaction to another.
+    const late = Promise.withResolvers();
+    const [refusal] = new Thread(() => [suspendOn(late.promise).catch(error => error)]).join();
+    late.resolve(1);
+    assert(await refusal instanceof ConcurrentAccessError);
 });

@@ -17,7 +17,6 @@
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
 #include "ThreadCarrierInlines.h"
-#include "ThreadReactions.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
 #include "VMEntryScopeInlines.h"
@@ -60,22 +59,13 @@ void resolveOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, JS
     }
 
     Ref waiter = ThreadWaiter::createAsync(vm, promise, { source }, WTF::move(settle));
-    bool concernsOthers = !!didSettle;
-    auto* reaction = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [waiter = WTF::move(waiter), didSettle = WTF::move(didSettle), hasRun = makeUniqueWithoutFastMallocCheck<std::atomic<bool>>(false)](JSGlobalObject*, CallFrame*) {
-        if (hasRun->exchange(true))
-            return encodedJSUndefined();
+    auto* reaction = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [waiter = WTF::move(waiter), didSettle = WTF::move(didSettle)](JSGlobalObject*, CallFrame*) {
         if (didSettle)
             didSettle();
         waiter->wake();
         return encodedJSUndefined();
     }, cell);
-    scope.release();
-    source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure()));
-    if (!concernsOthers)
-        return;
-    // Either of the two threads may be blocked then.
-    ThreadReactions::WhoeverSettlesScope anywhere { vm };
-    source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure()));
+    RELEASE_AND_RETURN(scope, source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure())));
 }
 
 void ThreadMailbox::add(ThreadWaiter& waiter)
@@ -130,10 +120,10 @@ bool ThreadMailbox::runTask(VM& vm)
     PassedOver passedOver = std::exchange(m_passedOver, PassedOver::Nothing);
     bool isTurnOfTask = passedOver == PassedOver::Task && !m_tasks.isEmpty();
     bool isTurnOfWaiter = passedOver == PassedOver::Waiter && !m_wokenWaiters.isEmpty();
-    if (!m_deliveries.isEmpty() && !m_ownerOfEventLoop && !isTurnOfTask && !isTurnOfWaiter) {
+    if (m_deliveries.areDue() && !m_ownerOfEventLoop && !isTurnOfTask && !isTurnOfWaiter) {
         m_passedOver = !m_wokenWaiters.isEmpty() ? PassedOver::Waiter : m_tasks.isEmpty() ? PassedOver::Nothing : PassedOver::Task;
         locker.unlockEarly();
-        takeDeliveries(vm);
+        m_deliveries.run(vm, !vm.groupMember()->thread->usesEventLoop());
         return true;
     }
     if (m_wokenWaiters.isEmpty() || isTurnOfTask) {
@@ -167,7 +157,7 @@ bool ThreadMailbox::runTask(VM& vm)
 auto ThreadMailbox::prepareToWait(ThreadParker& parker, ThreadCarrierPool* pool) -> Wait
 {
     Locker locker { m_lock };
-    if (!m_wokenWaiters.isEmpty() || !m_tasks.isEmpty() || !m_deliveries.isEmpty())
+    if (!m_wokenWaiters.isEmpty() || !m_tasks.isEmpty() || m_deliveries.areDue())
         return Wait::HasTask;
     if (m_waiters.isEmpty()) {
         if ((m_refusesDeliveries = !pool))
@@ -208,7 +198,7 @@ void ThreadMailbox::setVMToPostTo(VM* vm)
 {
     Locker locker { m_lock };
     m_vmInEventLoop = vm;
-    if (!m_tasks.isEmpty() || !m_deliveries.isEmpty())
+    if (!m_tasks.isEmpty() || m_deliveries.areDue())
         didGetTask(locker, VMGroup::currentVM());
 }
 
@@ -281,7 +271,7 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     }
     for (JSCell* task : mailbox->m_tasks)
         visitor.appendUnbarriered(task);
-    for (JSCell* delivery : mailbox->m_deliveries)
+    for (JSCell* delivery : mailbox->m_deliveries.cells())
         visitor.appendUnbarriered(delivery);
 }
 

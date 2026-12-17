@@ -89,16 +89,17 @@ for (const collect of [edenGC, fullGC]) {
     shouldBe(outcomeOf(thread.join()).value.join(), times(100, i => 2 * i + thread.id).join());
 }
 
-// A blocked thread runs no callbacks, but nobody needs it for a step without one.
-{
+// A blocked thread runs no reactions, with or without a callback.
+for (const derive of [promise => promise.then(value => [value]), promise => Promise.all([promise])]) {
     const { promise, resolve } = Promise.withResolvers();
-    const passedOn = Promise.all([Promise.race([promise.then()]), (async () => promise)()]);
-    const doubled = promise.then(value => 2 * value);
-    const results = new Thread(async () => (resolve(1), await passedOn)).join();
-    const thread = new Thread(async () => await doubled);
+    const derived = derive(promise);
+    let result = null;
+    const thread = new Thread(async () => { resolve(1); result = await derived; });
     assert(shouldThrow(() => thread.join(), Error).message.startsWith("Deadlock"));
-    shouldBe(outcomeOf(results).value.join(), "1,1");
-    shouldBe(outcomeOf(thread.join()).value, 2);
+    shouldBe(result, null);
+    drainMicrotasks();
+    thread.join();
+    shouldBe(result.join(), "1");
 }
 
 // A rejection that nobody handles is reported once, by the thread that rejected.

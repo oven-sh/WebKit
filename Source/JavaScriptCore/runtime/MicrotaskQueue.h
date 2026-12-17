@@ -203,6 +203,7 @@ public:
 
     size_t size() const { return m_queue.size(); }
 
+#if ENABLE(AOT)
     bool allOf(NOESCAPE const Invocable<bool(const QueuedTask&)> auto& functor) const
     {
         for (const QueuedTask& task : m_queue) {
@@ -212,7 +213,6 @@ public:
         return true;
     }
 
-#if ENABLE(AOT)
     bool endsWith(InternalMicrotask job, JSValue argument) const { return !m_queue.isEmpty() && m_queue.last().job() == job && m_queue.last().m_arguments[0] == argument; }
 
     // Keeps their order and appends them to the other queue.
@@ -291,10 +291,9 @@ public:
     }
 
     size_t size() const { return m_queue.size(); }
-    QueuedTask takeFirst() { return m_queue.dequeue(); }
-    bool allOf(NOESCAPE const Invocable<bool(const QueuedTask&)> auto& functor) const { return m_queue.allOf(functor); }
 
 #if ENABLE(AOT)
+    bool allOf(NOESCAPE const Invocable<bool(const QueuedTask&)> auto& functor) const { return m_queue.allOf(functor); }
     bool endsWith(InternalMicrotask job, JSValue argument) const { return m_queue.endsWith(job, argument); }
 
     void moveTasksAfter(size_t count, MicrotaskQueue& other)

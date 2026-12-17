@@ -1148,7 +1148,7 @@ void ThreadCarrierPool::runMonitor()
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
         if (!isBusy)
-            askRootToLookForDeadlock();
+            next = std::min(next, askRootToLookForDeadlock(now));
 
         if (isBusy)
             m_monitorIsAsleep.store(false);
@@ -1227,12 +1227,6 @@ COLD uint32_t ThreadCarrierPool::numberOfSwitchesOfThreads()
 
 COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool otherGroupsMayNotify)
 {
-    Locker locker { m_lock };
-    return areOtherThreadsBlockedUnderLock(own, otherGroupsMayNotify);
-}
-
-COLD bool ThreadCarrierPool::areOtherThreadsBlockedUnderLock(ThreadCarrier& own, bool otherGroupsMayNotify)
-{
     auto look = [&]() -> std::optional<uint64_t> {
         uint64_t entries = 0;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1240,12 +1234,13 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlockedUnderLock(ThreadCarrier& own,
             uintptr_t inbox = carrier->m_inbox.load();
             if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > (otherGroupsMayNotify ? 0 : carrier->numberOfWaitsOnBuffers.get()) || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
                 return std::nullopt;
-            if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested | ThreadCarrier::WakeHoldersOfSteps))))
+            if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested))))
                 return std::nullopt;
         }
         return entries;
     };
     // If the second look finds the same, all of them were asleep between the two.
+    Locker locker { m_lock };
     auto entries = look();
     return entries && entries == look();
 }

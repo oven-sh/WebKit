@@ -18,8 +18,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-class JSFullPromiseReaction;
-
 // See "Scheduling" in docs/Threads.md.
 
 class ThreadCarrierPool;
@@ -103,13 +101,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     bool isWoken { false };
     bool hasComeBack { false };
     bool ignoresTermination { false };
-    // It is blocked, and another thread may come to wait for a job in its queue.
-    bool holdsSteps { false };
     // A Condition's wait() must not return to script without the lock.
     Published<bool> takesLockBack;
-    // Waits can be many and looking for steps can take long, so that is put off by the length of the queue and by the cost of the last look.
-    MonotonicTime timeOfFirstWaitWithSteps;
-    MonotonicTime earliestTimeToTakeSteps;
 };
 
 struct ThreadStack : ThreadPlatform::Stack {
@@ -290,7 +283,6 @@ public:
         End = 1 << 7,
         StartRequested = 1 << 8,
         ShareAtPoll = 1 << 9,
-        WakeHoldersOfSteps = 1 << 10,
     };
     // From any thread.
     void request(uint32_t);
@@ -324,8 +316,6 @@ public:
     uint64_t enlistCurrentThread();
     void delist(ThreadMailbox&);
     void takeDeliveriesOfGuests();
-    JSFullPromiseReaction* currentStepOfReactions { nullptr };
-    JSFullPromiseReaction* lastStepOfReactions { nullptr };
 
     // For ModuleClaim.
     static inline constinit std::atomic<unsigned> numberOfWaitsForModules;
@@ -431,7 +421,6 @@ private:
     void tidy();
     // For the root, which has one fiber.
     bool mayBeToldOfDeadlock() const { return modules.joinedByRoot.get() || (__atomic_load_n(&m_current->waitsForLock, __ATOMIC_RELAXED) && !m_current->takesLockBack); }
-    bool findDeadlockOverReactions();
 
     // The arguments of jscSwitchStacks().
     struct Switch {
@@ -593,8 +582,6 @@ private:
     Lock m_registrantsLock;
     HashMap<uint64_t, JSThread*> m_registrants WTF_GUARDED_BY_LOCK(m_registrantsLock);
     uint64_t m_lastRegistrant { 0 };
-    std::atomic<bool> m_isAskedToLookForDeadlock { false };
-    std::atomic<unsigned> m_numberOfHoldersOfSteps { 0 };
 
     // What it has found while it was idle.
     ThreadCarrier* m_victim { nullptr };
@@ -747,7 +734,11 @@ public:
     void didBecomeDormant() { ++m_timesDormancyBegan; }
     void didEndDormancy();
     bool areAllDormant() const { return m_areAllDormant.load(); }
-    void wakeHoldersOfSteps();
+    void forEachRegistrant(const ScopedLambda<void(JSThread*, ThreadMailbox&)>&);
+    bool findThatAllAreDormant();
+    // Its ID, or 0.
+    uint64_t findDormantThreadWithBlockedJoiner();
+    bool throwIfRootIsInDeadlock(VM&);
     // Threads that are going to end a deadlock by themselves.
     std::atomic<unsigned> numberOfDeadlockFinders { 0 };
 
@@ -830,9 +821,9 @@ private:
     void deactivateIfNoThreadIsLeft();
     void letRootEndIfAllAreDormant();
     void keepRootAliveAgain();
-    bool areOtherThreadsBlockedUnderLock(ThreadCarrier&, bool otherGroupsMayNotify);
-    bool isRootInDeadlockOverReactions();
-    void askRootToLookForDeadlock();
+    bool canNoThreadGoOn();
+    MonotonicTime askRootToLookForDeadlock(MonotonicTime now);
+    static void reportIfIdleRootIsInDeadlock(VM&);
 
     VMGroup& m_group;
     ThreadScheduler& m_scheduler;
@@ -896,9 +887,21 @@ private:
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
 
-    alignas(64) std::atomic<uint64_t> m_timesDormancyBegan { 0 };
+public:
+    // The threads whose deliveries are due or running, and the promises that are being sent to several.
+    alignas(64) std::atomic<unsigned> numberOfUnfinishedDeliveries { 0 };
+    std::atomic<MonotonicTime> timeToWaitForDeliveriesAgain;
+
+private:
+    std::atomic<uint64_t> m_timesDormancyBegan { 0 };
     std::atomic<uint64_t> m_timesDormancyEnded { 0 };
     Lock m_dormancyLock;
+    ThreadCarrier::Sighting m_sightingOfSameThreads;
+    Seconds m_ageToLookForDeadlock;
+    std::atomic<bool> m_isRootAskedToLookForDeadlock { false };
+    std::atomic<bool> m_hasTaskToLookForDeadlock { false };
+    std::atomic<bool> m_wasStuckAtLastLook { false };
+    uint64_t m_threadOfReportedDeadlock { 0 };
 
     // Never held by a thread that is stopped for a collection.
     Lock m_lock;
