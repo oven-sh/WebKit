@@ -1596,6 +1596,7 @@ private:
     bool isUsedElsewhere(FunctionID surrogate);
     bool nothingRunsBetween(ValueID first, ValueID last) const;
     static bool constructsObjectOfStore(const BodyIndex&, ValueID construction, ValueID store);
+    bool storesPrimitiveAfterConstructions(const SummaryAccess&, FunctionID surrogate);
     bool isConstructionBySurrogate(const SummaryCall&);
     bool isCreation(const SummaryCall& call) const { return call.callee == SummaryCall::Callee::Builtin && m_program.builtins().canonicalID(call.builtin) == m_program.builtins().canonicalID(Builtins::ObjectCreate); }
     bool setsPrototype(const SummaryCall&) const;
@@ -1758,6 +1759,20 @@ bool LinkFlow::PrototypeHelperReader::constructsObjectOfStore(const BodyIndex& i
     auto construct = index.value(construction).as<Opcode::Construct>();
     ValueID newTarget = construct.newTargetOperand() ? construct.newTargetOperand() : construct.calleeOperand();
     return index.stripCasts(newTarget) == index.stripCasts(index.value(store).as<Opcode::PropSet>().objectOperand());
+}
+
+bool LinkFlow::PrototypeHelperReader::storesPrimitiveAfterConstructions(const SummaryAccess& store, FunctionID surrogate)
+{
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(m_id);
+    if (!index || !store.site || store.value == noSummaryNode)
+        return false;
+    const SummaryNode& stored = m_summary.nodes[store.value];
+    if (stored.kind != SummaryNode::Kind::Constant || !holdsOnlyPrimitives(TypeID::fromBits(stored.first)))
+        return false;
+    return std::ranges::all_of(m_constructionsLaid, [&](uint32_t place) {
+        const SummaryCall& call = m_summary.calls[place];
+        return functionNamedBy(call.subject) != surrogate || (call.site.index() < store.site.index() && index->blockOf(call.site) == index->blockOf(store.site));
+    });
 }
 
 bool LinkFlow::PrototypeHelperReader::isConstructionBySurrogate(const SummaryCall& call)
@@ -2392,7 +2407,8 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (!isConstructed && m_summary.nodes[index].kind != SummaryNode::Kind::Closure && isUsedElsewhere(named))
             return none;
         for (const SummaryAccess& access : m_summary.accesses) {
-            bool storesPrototype = access.subject == index && access.kind == SummaryAccess::Kind::Store && access.key == m_prototypeKey && access.site == m_parentsOfSurrogates.get(named.index()).site;
+            bool storesPrototype = access.subject == index && access.kind == SummaryAccess::Kind::Store && access.key == m_prototypeKey
+                && (access.site == m_parentsOfSurrogates.get(named.index()).site || storesPrimitiveAfterConstructions(access, named));
             if ((access.subject == index && !storesPrototype) || access.receiver == index || access.value == index || access.keyNode == index)
                 return none;
         }
