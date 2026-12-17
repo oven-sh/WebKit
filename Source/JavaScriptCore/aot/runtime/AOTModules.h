@@ -13,6 +13,7 @@
 #include "AOTModuleTable.h"
 #include "AOTModuleWords.h"
 #include "JSPromise.h"
+#include "MarkedVector.h"
 #include "MicrotaskQueue.h"
 #include "ModuleMap.h"
 #include "RememberedSlot.h"
@@ -2488,9 +2489,20 @@ private:
         JSValue capturedValue;
         JSObject* liveSource { nullptr };
     };
+    class DynamicExportList {
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        void append(const DynamicExport&);
+        void sortByName();
+        std::span<const DynamicExport> span() const LIFETIME_BOUND { return m_exports.span(); }
+
+    private:
+        Vector<DynamicExport> m_exports;
+        MarkedVector<JSValue> m_keptAlive;
+    };
     enum class NameBehindStars : uint8_t { HasOneFile, HasMore };
     HashMap<RefPtr<UniquedStringImpl>, NameBehindStars, IdentifierRepHash> namesOfFilesBehindStars(ModuleID);
-    Vector<DynamicExport> collectStarExports(ModuleID, Environment* instance);
+    DynamicExportList collectStarExports(ModuleID, Environment* instance);
 
     StoredModuleStatus storedStatus(ModuleID) const;
     bool isLinkedWithLeader(ModuleID) const;
@@ -2672,7 +2684,7 @@ private:
     bool isFoundInTextOfFile(const RequiredNameData& requiredName) const { return requiredName.mayBeAbsent && isCommonJSModuleOrFacade(requiredName.exporterModule()); }
     bool isDeferredExport(const LoadedModule&, const Identifier&) const;
     bool findsItsNamesInLibraryAlone(ModuleID) const;
-    Vector<DynamicExport> collectDynamicExports(ModuleID);
+    DynamicExportList collectDynamicExports(ModuleID);
 
     void evaluateWithOwnStack(ModuleID root);
     Vector<ModuleID, 1> m_modulesAskedForWhileTheyRan;

@@ -21,7 +21,6 @@
 #include "AOTRuntimeTable.h"
 #include "AOTSchemaRuntimeOperations.h"
 #include "AOTSlotAccess.h"
-#include "AOTSort.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
 #include "DeferGCInlines.h"
@@ -1581,19 +1580,19 @@ bool Modules::isNameOfReleasedLoad(ModuleID module, unsigned index, Environment*
     return resolved.mockWord && resolved.mockWord->isLoadWord() && resolved.mockWord->hasExport(identifier(resolved.nameInMock).impl());
 }
 
-auto Modules::collectStarExports(ModuleID module, Environment* instance) -> Vector<DynamicExport>
+auto Modules::collectStarExports(ModuleID module, Environment* instance) -> DynamicExportList
 {
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    Vector<DynamicExport> result;
+    DynamicExportList result;
     if (!vm.isSafeToRecurse()) [[unlikely]] {
         throwStackOverflowError(realm, scope);
         return result;
     }
     if (!isLinkedInstance(module, instance))
         return result;
-    Vector<std::pair<Identifier, JSObject*>> found;
+    DynamicExportList found;
     for (ModuleRequestData star : m_table.dynamicStars(module)) {
         const ModuleLinkData* link = findModuleLink(module, star.targetModule());
         ModuleNamespace* word = link ? mockWord(*link, instance) : nullptr;
@@ -1615,22 +1614,20 @@ auto Modules::collectStarExports(ModuleID module, Environment* instance) -> Vect
             std::optional<unsigned> own = m_table.findExport(module, name.impl());
             bool isOwn = own && !(m_table.exports(module)[*own].isHiddenUntilInitialized && isLeftOut(module, *own, TablesBehindStars::MayLackName) && !isNameOfReleasedLoad(module, *own, instance));
             if (!isOwn && !(link && reexportsNameOf(link->targetModule(), name, module)))
-                found.append({ name, source });
+                found.append({ name, JSValue(), source });
         }
     }
     IdentifierSet listed;
     BindingSearch search;
-    for (auto& [name, source] : found) {
-        if (!listed.add(name.impl()).isNewEntry)
+    for (const DynamicExport& entry : found.span()) {
+        if (!listed.add(entry.name.impl()).isNewEntry)
             continue;
-        bool isAmbiguous = isAmbiguousInLinks(module, name, instance, search);
+        bool isAmbiguous = isAmbiguousInLinks(module, entry.name, instance, search);
         RETURN_IF_EXCEPTION(scope, { });
         if (!isAmbiguous)
-            result.append({ name, JSValue(), source });
+            result.append(entry);
     }
-    AOT::sort(result, [](const DynamicExport& a, const DynamicExport& b) {
-        return codePointCompare(StringView(*a.name.impl()), StringView(*b.name.impl())) < 0;
-    });
+    result.sortByName();
     return result;
 }
 

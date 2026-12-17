@@ -4667,9 +4667,10 @@ void Modules::createDynamicExports(ModuleID module, JSCellButterfly*& names, JSO
             instance = currentInstance(module);
         isDecidedByLinks = hasOutdatedStarLink(module, instance);
     }
-    Vector<DynamicExport> dynamicExports = isDecidedByLinks ? collectStarExports(module, instance) : collectDynamicExports(module);
+    DynamicExportList collected = isDecidedByLinks ? collectStarExports(module, instance) : collectDynamicExports(module);
     RETURN_IF_EXCEPTION(scope, void());
-    if (!dynamicExports.isEmpty()) {
+    std::span<const DynamicExport> dynamicExports = collected.span();
+    if (!dynamicExports.empty()) {
         capturedValues = createTableOfExports();
         names = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, dynamicExports.size());
     }
