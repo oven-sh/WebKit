@@ -44,9 +44,8 @@ public:
     SourceCodeFlags(
         SourceCodeType codeType, LexicallyScopedFeatures lexicallyScopedFeatures, JSParserScriptMode scriptMode,
         DerivedContextType derivedContextType, EvalContextType evalContextType, bool isArrowFunctionContext,
-        OptionSet<CodeGenerationMode> codeGenerationMode, bool encodesCharacters)
+        OptionSet<CodeGenerationMode> codeGenerationMode)
         : m_flags(
-            (static_cast<unsigned>(encodesCharacters) << 31) |
             (static_cast<unsigned>(codeGenerationMode.toRaw()) << 6) |
             (static_cast<unsigned>(scriptMode) << 5) |
             (static_cast<unsigned>(isArrowFunctionContext) << 4) |
@@ -82,11 +81,7 @@ public:
         OptionSet<CodeGenerationMode> codeGenerationMode, std::optional<int> functionConstructorParametersEndPosition)
             : m_sourceCode(sourceCode)
             , m_name(name)
-#if USE(BUN_JSC_ADDITIONS)
-            , m_flags(codeType, lexicallyScopedFeatures, scriptMode, derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode, sourceCode.provider().encodesCharacters())
-#else
-            , m_flags(codeType, lexicallyScopedFeatures, scriptMode, derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode, false)
-#endif
+            , m_flags(codeType, lexicallyScopedFeatures, scriptMode, derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode)
             , m_functionConstructorParametersEndPosition(functionConstructorParametersEndPosition.value_or(-1))
             , m_hash(sourceCode.hash() ^ m_flags.bits())
     {
@@ -125,6 +120,9 @@ public:
             && m_functionConstructorParametersEndPosition == other.m_functionConstructorParametersEndPosition
             && m_name == other.m_name
             && host() == other.host()
+#if USE(BUN_JSC_ADDITIONS)
+            && m_sourceCode.provider().encodesCharacters() == other.m_sourceCode.provider().encodesCharacters()
+#endif
             && (m_sourceCode == other.m_sourceCode || string() == other.string());
     }
 
