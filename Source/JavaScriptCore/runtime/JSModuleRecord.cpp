@@ -273,7 +273,7 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
                 return IterationStatus::Continue;
 #endif
             if (resolution.type == Resolution::Type::Resolved)
-                environment->importSlot(index).set(vm, environment, resolution.moduleRecord->environmentForBinding(resolution.localName));
+                environment->importSlot(index).setMayBeNull(vm, environment, resolution.moduleRecord->environmentForBinding(resolution.localName));
             return IterationStatus::Continue;
         });
         if (scope.exception()) [[unlikely]] {
@@ -459,7 +459,10 @@ JSModuleEnvironment* JSModuleRecord::fillImportSlot(JSGlobalObject* globalObject
     RETURN_IF_EXCEPTION(scope, nullptr);
     RELEASE_ASSERT(resolution.type == Resolution::Type::Resolved);
     JSModuleEnvironment* environment = resolution.moduleRecord->environmentForBinding(resolution.localName);
-    ASSERT(environment);
+    if (!environment || !moduleEnvironmentMayBeNull()) [[unlikely]] {
+        throwException(globalObject, scope, createTDZError(globalObject, importSlotLocalName(index)));
+        return nullptr;
+    }
     moduleEnvironment()->importSlot(index).set(vm, moduleEnvironment(), environment);
     return environment;
 }

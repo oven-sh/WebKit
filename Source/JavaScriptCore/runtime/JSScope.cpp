@@ -119,6 +119,10 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
                 }
 #endif
                 JSModuleEnvironment* importedEnvironment = importedRecord->environmentForBinding(resolution.localName);
+                if (!importedEnvironment) [[unlikely]] {
+                    op = ResolveOp(Dynamic, 0, nullptr, nullptr, nullptr, 0);
+                    return true;
+                }
                 SymbolTable* symbolTable = importedEnvironment->symbolTable();
                 ConcurrentJSLocker locker(symbolTable->m_lock);
                 auto iter = symbolTable->find(locker, resolution.localName.impl());

@@ -1904,6 +1904,8 @@ bool AbstractModuleRecord::readyForSyncExecution(HashSet<AbstractModuleRecord*>&
         // 6. If module.[[Status]] is either EVALUATING or EVALUATING-ASYNC, return false.
         if (cyclic->status() == CyclicModuleRecord::Status::Evaluating || cyclic->status() == CyclicModuleRecord::Status::EvaluatingAsync)
             return false;
+        if (cyclic->status() < CyclicModuleRecord::Status::Linked) [[unlikely]]
+            return false;
         // 7. Assert: module.[[Status]] is LINKED or EVALUATED.
         // EVALUATED is reachable for a module whose own body has run inside a cycle that is still
         // awaiting; the walk below then reaches its EVALUATING-ASYNC cycle root and returns false.
@@ -2295,7 +2297,10 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
     if (module->status() == Status::Evaluating)
         RELEASE_AND_RETURN(scope, index);
     // 4. Assert: module.[[Status]] is LINKED.
-    ASSERT(module->status() == Status::Linked);
+    if (module->status() != Status::Linked) [[unlikely]] {
+        throwException(globalObject, scope, module->createNotLinkedError(globalObject));
+        return invalid;
+    }
     // 5. Set module.[[Status]] to EVALUATING.
     module->setStatus(Status::Evaluating);
     // 6. Let moduleIndex be index.
@@ -2516,6 +2521,10 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
         // 1.b. Return index.
         return index;
     }
+    if (module->status() == Status::Linking && !module->isOnLinkingStack(stack)) [[unlikely]] {
+        throwException(globalObject, scope, module->createNotLinkedError(globalObject));
+        return invalid;
+    }
     // 2. If module.[[Status]] is one of LINKING, LINKED, EVALUATING, EVALUATING-ASYNC, or EVALUATED, then
     //    Bun extension: EVALUATING is reachable when require(esm) re-enters an outer module
     //    that is currently mid-evaluation. Such a module is already linked, so re-link is a
@@ -2544,7 +2553,7 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
     // 7. Set index to index + 1.
     ++index;
     // 8. Append module to stack.
-    stack.append(module);
+    module->appendToLinkingStack(stack);
     // 9. For each ModuleRequest Record request of module.[[RequestedModules]], do
     for (const ModuleRequest& request : module->requestedModulesToLink()) {
         // 9.a. Let requiredModule be GetImportedModule(module, request).

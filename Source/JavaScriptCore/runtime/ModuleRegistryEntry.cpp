@@ -207,7 +207,7 @@ void ModuleRegistryEntry::setFetchError(JSGlobalObject* globalObject, JSValue er
 void ModuleRegistryEntry::setInstantiationError(JSGlobalObject* globalObject, JSValue error)
 {
     ASSERT(error);
-    if (m_status == Status::FetchFailed)
+    if (m_status == Status::FetchFailed || JSModuleLoader::isTemporaryFailure(record(), error))
         return;
     VM& vm = globalObject->vm();
     m_error.set(vm, this, error);
@@ -217,7 +217,7 @@ void ModuleRegistryEntry::setInstantiationError(JSGlobalObject* globalObject, JS
 void ModuleRegistryEntry::setEvaluationError(JSGlobalObject* globalObject, JSValue error)
 {
     ASSERT(error);
-    if (m_status == Status::FetchFailed)
+    if (m_status == Status::FetchFailed || JSModuleLoader::isTemporaryFailure(record(), error))
         return;
     VM& vm = globalObject->vm();
     m_error.set(vm, this, error);

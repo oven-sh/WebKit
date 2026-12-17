@@ -597,6 +597,13 @@ void CyclicModuleRecord::setEvaluationError(VM& vm, JSValue error)
 #endif
 }
 
+JSObject* CyclicModuleRecord::createNotLinkedError(JSGlobalObject* globalObject) const
+{
+    auto* error = uncheckedDowncast<ErrorInstance>(createTypeError(globalObject, makeString("Module '"_s, StringView(moduleKey().impl()), "' cannot be used before it has finished linking."_s)));
+    JSModuleLoader::attachErrorInfo(globalObject, error, nullptr, moduleKey(), moduleType(), JSModuleLoader::ModuleFailure::Kind::NotLinked);
+    return error;
+}
+
 void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
     // Link()
@@ -610,6 +617,10 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
     if (status() == Status::New && AOT::compiledModule(vm, this))
         setStatus(Status::Unlinked);
 #endif
+    if (status() == Status::Linking) [[unlikely]] {
+        throwException(globalObject, scope, createNotLinkedError(globalObject));
+        return;
+    }
     // 1. Assert: module.[[Status]] is one of UNLINKED, LINKED, EVALUATING-ASYNC, or EVALUATED.
 #if USE(BUN_JSC_ADDITIONS)
     // A record that is evaluating may be linked and evaluated again where require() of an ES module re-enters it.
@@ -661,6 +672,15 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (m_status < Status::Linked) [[unlikely]]
+        RELEASE_AND_RETURN(scope, JSPromise::rejectedPromise(globalObject, createNotLinkedError(globalObject)));
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode() && m_status == Status::Linked) {
+        if (CyclicModuleRecord* dependency = AOT::ModuleRecord::findLinkingDependency(globalObject, this)) [[unlikely]]
+            RELEASE_AND_RETURN(scope, JSPromise::rejectedPromise(globalObject, dependency->createNotLinkedError(globalObject)));
+    }
+#endif
 
     // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.
     // FIXME: is this needed?

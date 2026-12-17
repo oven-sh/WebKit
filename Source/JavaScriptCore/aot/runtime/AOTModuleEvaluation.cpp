@@ -160,6 +160,44 @@ bool Modules::readyForSyncExecution(ModuleID start, VisitedModuleRecords& seen)
     });
 }
 
+CyclicModuleRecord* Modules::findLinkingDependency(EvaluationTarget root) const
+{
+    if (m_modulesWithUncompiledRecord.isEmpty()) [[likely]]
+        return nullptr;
+    BitVector visitedModules;
+    VisitedModuleRecords visitedRecords;
+    Vector<EvaluationTarget, 8> work { root };
+    while (!work.isEmpty()) {
+        EvaluationTarget target = work.takeLast();
+        if (const ModuleID* module = std::get_if<ModuleID>(&target)) {
+            const ModuleData& moduleData = data(*module);
+            if (!moduleData.reachesUncompiledCode() || !visitedModules.add(module->index()))
+                continue;
+            if (moduleData.isUncompiledCode()) {
+                if (LoadedModule* loaded = loadedIfExists(*module); loaded && loaded->uncompiledRecord)
+                    work.append(loaded->uncompiledRecord.get());
+            } else if (moduleData.hasExportTable() && status(*module) <= ModuleStatus::Linked && !isReplacedByMock(*module)) {
+                for (const ModuleRequestData& request : m_table.imports(*module))
+                    work.append(request.targetModule());
+            }
+            continue;
+        }
+        auto* record = dynamicDowncast<CyclicModuleRecord>(std::get<AbstractModuleRecord*>(target));
+        if (!record || record->status() > CyclicModuleRecord::Status::Linked || !visitedRecords.add(record).isNewEntry)
+            continue;
+        if (auto* compiled = dynamicDowncast<ModuleRecord>(record)) {
+            if (compiled->isOf(m_instance))
+                work.append(compiled->module());
+        } else if (record->status() == CyclicModuleRecord::Status::Linking)
+            return record;
+        else if (record->status() != CyclicModuleRecord::Status::New) {
+            for (const auto& request : record->requestedModulesToLink())
+                work.append(JSModuleLoader::getImportedModule(record, request));
+        }
+    }
+    return nullptr;
+}
+
 static void computeEvaluationList(Modules& modules, EvaluationFrame& frame)
 {
     auto scope = DECLARE_THROW_SCOPE(*modules.instance().vm);
@@ -3601,6 +3639,11 @@ void Modules::evaluateWithOwnStack(ModuleID root)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (CyclicModuleRecord* dependency = data(root).reachesUncompiledCode() ? findLinkingDependency(root) : nullptr) [[unlikely]] {
+        throwException(m_instance.globalObject, scope, dependency->createNotLinkedError(m_instance.globalObject));
+        return;
+    }
 
     ModuleEvaluationStack stack;
     EvaluationContext context { stack };

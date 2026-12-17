@@ -80,6 +80,22 @@ bool JSModuleLoader::isFetchError(JSGlobalObject* globalObject, ErrorInstance* e
     return error->hasOwnProperty(globalObject, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName());
 }
 
+static bool isNotLinkedError(VM& vm, ErrorInstance* error)
+{
+    return error->getDirect(vm, vm.propertyNames->builtinNames().moduleFailureKindPrivateName()) == jsNumber(std::to_underlying(JSModuleLoader::ModuleFailure::Kind::NotLinked));
+}
+
+bool JSModuleLoader::isTemporaryFailure(AbstractModuleRecord* record, JSValue error)
+{
+    auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
+    if (!cyclic || cyclic->status() == CyclicModuleRecord::Status::New)
+        return false;
+    if (cyclic->status() == CyclicModuleRecord::Status::Linking)
+        return true;
+    auto* errorInstance = dynamicDowncast<ErrorInstance>(error);
+    return errorInstance && isNotLinkedError(cyclic->vm(), errorInstance) && cyclic->evaluationError() != error;
+}
+
 // Web Platform Tests requires that import() promises reject with difference error object instances for fetch errors.
 // It also requires that errors be cached. To satisfy both requirements, it's necessary to duplicate errors.
 ErrorInstance* JSModuleLoader::duplicateTypeError(JSGlobalObject* globalObject, ErrorInstance* error)
@@ -228,7 +244,7 @@ void JSModuleLoader::attachErrorInfo(JSGlobalObject* globalObject, ErrorInstance
         error->putDirect(vm, vm.propertyNames->builtinNames().moduleFailureModuleKeyPrivateName(), identifierToJSValue(vm, key));
     if (type != ScriptFetchParameters::Type::None)
         error->putDirect(vm, vm.propertyNames->builtinNames().moduleFailureModuleTypePrivateName(), jsNumber(std::to_underlying(type)));
-    if (kind != JSModuleLoader::ModuleFailure::Kind::Unknown)
+    if (kind != JSModuleLoader::ModuleFailure::Kind::Unknown && !isNotLinkedError(vm, error))
         error->putDirect(vm, vm.propertyNames->builtinNames().moduleFailureKindPrivateName(), jsNumber(std::to_underlying(kind)));
 }
 
@@ -501,7 +517,7 @@ JSPromise* JSModuleLoader::linkAndEvaluateModule(JSGlobalObject* globalObject, c
     if (Exception* exception = scope.exception()) {
         attachErrorInfo(globalObject, scope, record, entry->key(), entry->moduleType(), ModuleFailure::Kind::Instantiation);
         entry->setInstantiationError(globalObject, exception->value());
-        if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record))
+        if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record); cyclic && !isTemporaryFailure(cyclic, exception->value()))
             cyclic->setEvaluationError(vm, exception->value());
         return nullptr;
     }

@@ -12313,6 +12313,12 @@ bool ModuleRecord::readyForSyncExecution(VisitedModuleRecords& seen)
     return modules().readyForSyncExecution(m_module, seen);
 }
 
+CyclicModuleRecord* ModuleRecord::findLinkingDependency(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    Modules* modules = modulesOf(globalObject);
+    return modules ? modules->findLinkingDependency(root) : nullptr;
+}
+
 const ClassInfo ModuleNamespace::s_info = { "Module"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ModuleNamespace) };
 
 Structure* ModuleNamespace::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype, bool shouldPreventExtensions)
