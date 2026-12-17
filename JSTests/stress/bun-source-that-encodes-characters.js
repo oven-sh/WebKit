@@ -1,3 +1,6 @@
+//@ requireOptions("--forceDiskCache=0")
+// $vm doesn't have a source provider that can cache to disk. Skip that testing configuration.
+
 function shouldBe(actual, expected) {
     actual = JSON.stringify(actual);
     expected = JSON.stringify(expected);

@@ -585,6 +585,9 @@ static bool hasSameObservableSource(const SourceCode& a, const SourceCode& b)
     SourceProvider* providerB = b.provider();
     return providerA->sourceOrigin() == providerB->sourceOrigin()
         && providerA->taintedness() == providerB->taintedness()
+#if USE(BUN_JSC_ADDITIONS)
+        && providerA->encodesCharacters() == providerB->encodesCharacters()
+#endif
         && providerA->sourceURL() == providerB->sourceURL()
         && a.firstLine() == b.firstLine() && a.startColumn() == b.startColumn()
         && providerA->hash() == providerB->hash() && a.view() == b.view();

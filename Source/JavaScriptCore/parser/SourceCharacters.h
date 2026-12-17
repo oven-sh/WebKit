@@ -133,6 +133,7 @@ ALWAYS_INLINE char16_t convertUnicode(int c1, int c2, int c3, int c4)
 //     9: a backslash, then the character.
 //     10 or more: this escape, without its first three zeros.
 // A backslash that the one before it escapes starts none of them. Gives null if `text` has none.
+// A string literal or a name has ordinary escapes for what it holds, so the embedder writes neither 7 nor 9 digits there.
 JS_EXPORT_PRIVATE String decodeSourceCharacters(StringView text);
 constexpr size_t lengthOfEncodedCharacter = 11;
 constexpr size_t lengthOfEncodedEscapedCharacter = 13;
