@@ -1,9 +1,9 @@
-//@ runDefault("--alwaysUseShadowChicken=1")
+//@ runDefault("--forceDebuggerBytecodeGeneration=1")
 
 "use strict";
 
-// A native function logs no prologue, so this leaves a tail packet at the end of the log. Only native functions are
-// called between here and the second snapshot, so nothing is logged behind it.
+// Functions are compiled for a debugger and log their calls, but none is attached, as after a debugger has detached.
+// A native function logs no prologue, so this leaves a tail packet at the end of the log.
 function callNativeFunctionInTailPosition() {
     let captured = { };
     return (() => Array.isArray(captured))();
