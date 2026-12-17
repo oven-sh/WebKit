@@ -38,6 +38,7 @@
 #include "TypedArrays.h"
 #include <JavaScriptCore/JSGenericTypedArrayViewConstructor.h>
 #include <wtf/CheckedArithmetic.h>
+#include <wtf/HashFunctions.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/text/MakeString.h>
 
@@ -1253,10 +1254,12 @@ NEVER_INLINE void JSGenericTypedArrayView<Adaptor>::introSort(std::span<ElementT
             return;
         }
 
-        size_t quarter = elements.size() / 4;
-        SortKeyType a = sortKey(elements[quarter]);
-        SortKeyType b = sortKey(elements[2 * quarter]);
-        SortKeyType c = sortKey(elements[3 * quarter]);
+        auto sample = [&](uint64_t ordinal) {
+            return sortKey(elements[WTF::intHash(static_cast<uint64_t>(elements.size()) * 3 + ordinal) % elements.size()]);
+        };
+        SortKeyType a = sample(0);
+        SortKeyType b = sample(1);
+        SortKeyType c = sample(2);
         SortKeyType pivot = std::max(std::min(a, b), std::min(std::max(a, b), c));
 
         size_t count = moveToFront(elements, [pivot](SortKeyType key) { return key < pivot; });
@@ -1370,6 +1373,12 @@ inline bool JSGenericTypedArrayView<Adaptor>::radixSortWithCounters(std::span<El
         return false;
     auto destination = scratch.mutableSpan();
 
+    auto abandonPass = [&] {
+        if (destination.data() == elements.data())
+            WTF::copyElements(elements, spanConstCast<const ElementType>(source));
+        return false;
+    };
+
     std::array<CounterType, bucketCount> cursors;
     for (unsigned active = 0; active < activeDigitCount; ++active) {
         unsigned digit = activeDigits[active];
@@ -1388,7 +1397,7 @@ inline bool JSGenericTypedArrayView<Adaptor>::radixSortWithCounters(std::span<El
             ElementType value = source[cursor];
             size_t position = cursors[static_cast<uint8_t>(sortKey(value) >> shift)]++;
             if (position >= destination.size()) [[unlikely]]
-                return false;
+                return abandonPass();
             destination[position] = value;
         }
 
@@ -1396,7 +1405,7 @@ inline bool JSGenericTypedArrayView<Adaptor>::radixSortWithCounters(std::span<El
         for (size_t bucket = 0; bucket < bucketCount; ++bucket) {
             bucketEnd += counts[0][digit][bucket];
             if (cursors[bucket] != bucketEnd) [[unlikely]]
-                return false;
+                return abandonPass();
         }
 
         std::swap(source, destination);
