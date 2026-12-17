@@ -934,7 +934,7 @@ void VMGroup::noteSurvivors()
 {
     JSC::Heap& rootHeap = m_rootVM.heap;
     size_t size = rootHeap.m_sizeAfterLastCollect;
-    size_t sizeBefore = std::exchange(m_sizeAfterLastCollection, size);
+    size_t sizeBefore = m_sizeAfterLastCollection.exchange(size, std::memory_order_relaxed);
     if (rootHeap.lastCollectionScope() == CollectionScope::Eden) {
         m_bytesMarkedByLastEden = 0;
         for (VMGroupMember* member : m_members)
@@ -1237,6 +1237,7 @@ bool VMGroup::reportAllocation(VM& vm)
 #endif
     if (allowed && bytes >= std::min<size_t>(64 * KB, allowed / 8) && member.m_isRunning && !m_isBeingDestroyed) {
         member.m_bytesReported += bytes;
+        member.bytesEverReported.store(member.bytesEverReported.load(std::memory_order_relaxed) + bytes, std::memory_order_relaxed);
         if (member.memory)
             member.memory->postponeRelease();
         size_t total = m_bytesAllocated.fetch_add(bytes, std::memory_order_relaxed) + bytes;

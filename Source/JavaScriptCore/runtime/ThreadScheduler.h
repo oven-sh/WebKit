@@ -237,7 +237,8 @@ public:
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
     // Between turns it runs tasks of the engine. One that is terminated leaves the exception for the caller to take.
-    JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
+    // The work is what native threads of the client do for the Thread, such as reading a file. Few Threads start meanwhile.
+    JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout, bool awaitsWork = false);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);

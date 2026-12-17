@@ -32,8 +32,6 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 // A native thread allocates its VM some time after room has been found for it. That room is enough for only so many.
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
-static constexpr unsigned slicesUntilOverdue = 5;
-static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
 
 ThreadCarrierPool::ThreadCarrierPool(VMGroup& group, ThreadScheduler& scheduler)
     : m_group(group)
@@ -77,9 +75,15 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
             result.numberOfOffers += offers;
             result.hasOverdueOffer = result.hasOverdueOffer || carrier.hasOverdueOffer(now);
         }
+        isIdle = isIdle && !carrier.keepsCore();
         if (!carrier.takesThreads() || (carrier.m_isStuck && !isIdle)) {
             result.numberOfRunning += !isIdle && !carrier.m_isStuck && carrier.runsJoinedThreads();
-            result.numberOfLongRunning += !isIdle && carrier.m_isStuck && !carrier.isInBlockingCall();
+            if (!isIdle && carrier.m_isStuck) {
+                if (m_holdsThreadsBack)
+                    result.numberOfRunning += carrier.usesCore();
+                else
+                    result.numberOfLongRunning += !carrier.isInBlockingCall();
+            }
             result.numberBehindLocks += carrier.m_isPrivate && carrier.m_lastWaitWasForLock && (isIdle || !carrier.m_isStuck) && carrier.runsJoinedThreads();
             continue;
         }
@@ -113,7 +117,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
 // A Thread is stranded if its own carrier is not going to run it and no other is about to look. One at a time does not wait for a core.
 NEVER_INLINE ThreadCarrier* ThreadCarrierPool::findStranded(const Survey& survey, std::span<ThreadCarrier* const> all, MonotonicTime now)
 {
-    if (!m_keepsThreadsApart || survey.numberOfRunning < width())
+    if (!m_keepsThreadsApart || m_holdsThreadsBack || survey.numberOfRunning < width())
         return nullptr;
     ThreadCarrier* stranded = nullptr;
     Seconds longestWait = -Seconds::infinity();
@@ -537,6 +541,9 @@ static bool mallocHasRoomForCarriers([[maybe_unused]] VM& rootVM, unsigned numbe
 COLD void ThreadCarrierPool::didFailToGrow()
 {
     assertIsHeld(m_lock);
+    m_timeOfLastFailure = MonotonicTime::now();
+    if (!m_startOfShortage)
+        m_startOfShortage = m_timeOfLastFailure;
     if (m_numberOfStartingCarriers)
         return;
     for (ThreadCarrier* carrier : carriers())
@@ -657,6 +664,7 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
             carrier.m_realmToStartIn = nullptr;
             carrier.m_hasVM = true;
             carrier.m_isOpen = true;
+            m_startOfShortage = { };
             for (ThreadCarrier* each : carriers()) {
                 each->m_unstartedAtLastTryToGrow = 0;
                 each->m_unstartedToRefuse = 0;
@@ -906,7 +914,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     if (requests & ThreadCarrier::ShareAtPoll)
         carrier.m_vm->traps().fireTrap(VMTraps::NeedSafepoint);
     bool othersWait = carrier.m_released.numberOfOffers || (carrier.hasOtherThreads() && (carrier.m_firstReady || (inbox & ~ThreadCarrier::inboxBits) || (requests & ThreadCarrier::CheckTimers)));
-    if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested))) {
+    if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::StartOnTrial | ThreadCarrier::StartRequested))) {
         carrier.m_sightingOfWaiting.forget();
         return !isInEventLoop;
     }
@@ -927,18 +935,19 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     assertIsHeld(m_lock);
     ThreadCarrier* victim = nullptr;
     Seconds longestWait;
-    uint32_t finished = 0;
+    bool hurries = std::ranges::any_of(m_backlogs, &ThreadBacklog::hurries);
+    bool isAnyReleased = false;
     for (ThreadCarrier* carrier : carriers()) {
-        finished += carrier->m_numberOfFinishedThreads;
-        if (!carrier->m_unstarted.size())
+        if (!carrier->m_unstarted.size() || backlogOf(*carrier).isHeldBack)
             continue;
+        isAnyReleased = true;
         if (Seconds wait = carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now); wait > longestWait) {
             longestWait = wait;
             victim = carrier;
         }
     }
     Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
-    bool threadsEnd = m_sightingOfFinished.age(finished, now) < slicesUntilOverdue * slice;
+    bool threadsEnd = m_threadsEnd && !hurries;
     // Nobody is preempted for these.
     unsigned stalledOffers = 0;
     for (ThreadCarrier* carrier : m_keepsThreadsApart && survey.numberOfOffers ? carriers() : carriers().first(0)) {
@@ -946,7 +955,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
             stalledOffers += offers;
     }
     threadsEnd &= !stalledOffers;
-    if (threadsEnd || !(survey.numberOfUnstarted || stalledOffers))
+    if (threadsEnd || !(isAnyReleased || stalledOffers))
         m_numberOfOverdueStarts = 1;
     Seconds patience = (threadsEnd ? slicesUntilOverdueIfThreadsEnd : slicesUntilOverdue) * slice;
     bool canStartByItself = !isFull(survey) && survey.numberOfRunning < m_numberOfCores;
@@ -954,12 +963,8 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         return;
     if (longestWait < (canStartByItself ? 100 * slice : patience))
         victim = nullptr;
-    // One that cannot be preempted may be waiting in native code for a Thread that it has on offer.
-    auto isStalled = [&](ThreadCarrier* carrier) {
-        return carrier->m_released.numberOfOffers && (carrier->m_isPrivate || carrier->m_sightingOfWaiting.age(carrier->m_numberOfSwitches, now) >= patience);
-    };
     for (ThreadCarrier* carrier : carriers()) {
-        if (isStalled(carrier))
+        if (hasStalledOffers(*carrier, patience, now))
             victim = carrier;
     }
     if (!victim)
@@ -967,36 +972,62 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     m_timeOfLastOverdueStart = now;
     m_overdueVictim.store(victim);
 
-    unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
-    unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
-    for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
-        auto load = [&](ThreadCarrier* carrier) -> uint64_t {
-            if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
-                return UINT64_MAX;
-            return carrier->m_numberOfFibers + (carrier->m_inbox.load() & ThreadCarrier::isIdleBit ? 0 : 1ull << 32);
-        };
-        auto all = carriersInUse(m_root);
-        ThreadCarrier* host = *std::ranges::min_element(all, { }, load);
-        // An empty carrier that is not idle, or has been asked already, is sweeping or waits for a collection or a core. So would a new one.
-        if (m_keepsThreadsApart && survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
-            if (load(host) == UINT64_MAX || host->m_numberOfFibers)
-                break;
-            host->request(ThreadCarrier::StartOverdue);
-            continue;
-        }
-        if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(ThreadCarrier::StartOverdue))
-            continue;
-        if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
-            if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
-                break;
-            if (tryAddCarrier(ThreadCarrier::StartOverdue))
-                continue;
-            stopKeepingThreadsApart();
-        }
-        if (load(host) != UINT64_MAX)
-            host->request(ThreadCarrier::StartOverdue);
+    unsigned waiting = (backlogOf(*victim).isHeldBack ? 0 : victim->m_unstarted.size()) + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
+    for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count-- && tryAskToStart(ThreadCarrier::StartOverdue, survey, waiting, patience, now);) { }
+    m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, mostOpenCarriers());
+}
+
+// One that cannot be preempted may be waiting in native code for a Thread that it has on offer.
+bool ThreadCarrierPool::hasStalledOffers(ThreadCarrier& carrier, Seconds patience, MonotonicTime now)
+{
+    return carrier.m_released.numberOfOffers && (carrier.m_isPrivate || carrier.m_sightingOfWaiting.age(carrier.m_numberOfSwitches, now) >= patience);
+}
+
+unsigned ThreadCarrierPool::mostOpenCarriers() const
+{
+    return std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
+}
+
+// False if there is no use in asking for a further one now.
+COLD bool ThreadCarrierPool::tryAskToStart(uint32_t request, const Survey& survey, unsigned numberOfWaiting, Seconds patience, MonotonicTime now)
+{
+    assertIsHeld(m_lock);
+    bool isForTrial = request == ThreadCarrier::StartOnTrial;
+    auto load = [&](ThreadCarrier* carrier) -> uint64_t {
+        if (!carrier->takesThreads() || carrier->m_isStuck || hasStalledOffers(*carrier, patience, now) || (carrier->m_requests.load() & (ThreadCarrier::StartOverdue | ThreadCarrier::StartOnTrial)))
+            return UINT64_MAX;
+        bool isIdle = carrier->m_inbox.load() & ThreadCarrier::isIdleBit;
+        if (isForTrial && !isIdle && now < carrier->m_timeOfNextTrial.get())
+            return UINT64_MAX;
+        // Its last trial has just ended.
+        isIdle |= isForTrial && !carrier->m_numberOfFibers && !carrier->m_unstarted.size();
+        return carrier->m_numberOfFibers + (isIdle ? 0 : 1ull << 32);
+    };
+    auto all = carriersInUse(m_root);
+    ThreadCarrier* host = *std::ranges::min_element(all, { }, load);
+    // An empty carrier that is not idle, or has been asked already, is sweeping or waits for a collection or a core. So would a new one.
+    if (m_keepsThreadsApart && survey.numberOfEmpty >= numberOfWaiting && load(host) > UINT32_MAX) {
+        if (load(host) == UINT64_MAX || host->m_numberOfFibers)
+            return false;
+        host->request(request);
+        return true;
     }
-    m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
+    if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(request))
+        return true;
+    // A Thread may have to stay on a busy carrier for good, which matters most if a core is free.
+    bool hasGivenUp = m_cannotGrow && m_startOfShortage && load(host) != UINT64_MAX
+        && now - m_startOfShortage >= Seconds::fromMicroseconds(Options::jsThreadTimeSlice()) * (survey.numberOfRunning >= width() ? slicesUntilOverdueIfThreadsEnd : 1000);
+    unsigned limit = mostOpenCarriers() + (isForTrial && Options::jsThreadSpareCarriers() == UINT_MAX ? 4 : 0);
+    if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit && !hasGivenUp) {
+        if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
+            return false;
+        if (tryAddCarrier(request))
+            return true;
+        stopKeepingThreadsApart();
+    }
+    if (load(host) != UINT64_MAX)
+        host->request(request);
+    return true;
 }
 
 bool ThreadCarrierPool::updateWhetherToKeepThreadsApart()
@@ -1060,6 +1091,10 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime next = m_scheduler.askRootToLookAtFailures(now, m_isActive.load());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
+        Seconds sinceLastLook = now - std::exchange(timeOfLastLook, now);
+        if (now - m_timeOfLastFailure > 500_ms)
+            m_startOfShortage = { };
+        updateBacklogs(now, sinceLastLook);
         for (ThreadCarrier* carrier : carriers()) {
             isBusy |= carrier->m_hasVM && watch(*carrier, now, next);
             isAnyEngrossed |= carrier->m_engrossed != Engrossed::No;
@@ -1071,7 +1106,6 @@ void ThreadCarrierPool::runMonitor()
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
         // The new Threads may have nothing to do with those Locks, or be what a holder waits for. So that may take only a tenth of the time.
-        Seconds sinceLastLook = now - std::exchange(timeOfLastLook, now);
         Seconds mostTimeLost = 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
         timeLostBehindLocks = std::clamp(timeLostBehindLocks + sinceLastLook * rateOfLoss, 0_s, mostTimeLost);
         bool isHeldUp = found.numberBehindLocks && found.numberOfUnstarted && found.numberOfOpen < m_targetSize && isFull(found) && found.numberOfRunning < m_numberOfCores;
@@ -1142,6 +1176,7 @@ void ThreadCarrierPool::runMonitor()
                 found.stranded->m_sightingOfOldest.forget();
             }
         }
+        grantTrials(found, now);
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
 

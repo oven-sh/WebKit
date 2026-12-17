@@ -183,7 +183,14 @@ public:
 
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
-    JSThread* takeNewest();
+    // For the owner. The newest, unless older ones have been buried so many times.
+    JSThread* takeNext(unsigned mostBurials);
+    // Newcomers are what the owner has made since a batch.
+    static constexpr uint32_t mostNewcomersThatAreNoBatch = 16;
+    uint32_t numberOfNewcomers() const { return std::min<uint32_t>(std::max<int32_t>(m_end - m_startOfNewcomers, 0), size()); }
+    JSThread* takeNewcomer();
+    void didEndNewcomerSoon();
+    void didAddBatch() { m_startOfNewcomers = m_end.get(); }
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
     // Notes from which end the owner joins, given that it has to wait for this Thread.
@@ -206,6 +213,56 @@ private:
     uint32_t m_endOfScanned { 0 };
     Published<uint32_t> m_timesEmptied;
     std::atomic<bool> m_isLocked { false };
+    bool m_digs { false };
+    uint8_t m_numberOfFailedDigs { 0 };
+    uint32_t m_numberOfBurials { 0 };
+    uint32_t m_largestSize { 0 };
+    uint32_t m_endOfBuried { 0 };
+    Published<uint32_t> m_startOfNewcomers;
+    uint32_t m_startOfNewcomersIfBrief { 0 };
+};
+
+// Unstarted Threads that no free core comes for: the oldest of the root, the oldest of the other carriers, or newcomers.
+struct ThreadBacklog {
+    // Whoever takes it out starts a Thread of that carrier's queue on trial.
+    std::atomic<ThreadCarrier*> grant { nullptr };
+    // Since the monitor's last look.
+    std::atomic<unsigned> numberOfEndedTrials { 0 };
+    std::atomic<unsigned> numberOfUnusedGrants { 0 };
+    // Racing carriers can leave the shorter one.
+    Published<Seconds> longestTrial;
+    Published<MonotonicTime> startOfTiming;
+    Published<bool> isHeldBack;
+
+    // The rest is the monitor's.
+    struct Seen {
+        size_t numberOfUnstarted { 0 };
+        // Of the trials that have a place.
+        unsigned numberOfComputing { 0 };
+        bool isAnyGoingToWake { false };
+    } seen;
+    // Ends when no Thread has had to wait for a place for a while. Trials that are still going on then no longer count.
+    struct Episode {
+        MonotonicTime start { MonotonicTime::infinity() };
+        MonotonicTime timeOfLastNeed;
+        MonotonicTime timeOfLastPlace;
+        MonotonicTime timeOfLastRotation;
+        MonotonicTime endOfRelease;
+        // For how long the Threads have run with no trial ending.
+        Seconds stall;
+        size_t unstartedBeforeHurry { 0 };
+        unsigned numberOfFailedHurries { 0 };
+        unsigned numberOfPlaces { 0 };
+        unsigned numberOfFreePlaces { 0 };
+        // The places that were added for a stall, and not because all trials were waiting.
+        unsigned numberOfSteps { 0 };
+        bool isReleased { false };
+    } episode;
+    ThreadCarrier* queue { nullptr };
+    unsigned indexOfQueue { 0 };
+    MonotonicTime timeOfGrant;
+    bool wantsGrant { false };
+    bool hurries { false };
 };
 
 // A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
@@ -231,7 +288,7 @@ public:
     void countFinishedThread() { ++m_numberOfFinishedThreads; }
     void willUseEventLoop();
     void yieldInNativeCode();
-    bool waitForEvents(intptr_t descriptor, Seconds timeout);
+    bool waitForEvents(intptr_t descriptor, Seconds timeout, bool awaitsWork);
     bool hasOtherThreads() const { return numberOfFibers() > 1; }
     // As far as the state of the VM goes.
     bool mayBeInterruptedHere() const;
@@ -281,6 +338,7 @@ public:
         End = 1 << 7,
         StartRequested = 1 << 8,
         ShareAtPoll = 1 << 9,
+        StartOnTrial = 1 << 10,
     };
     // From any thread.
     void request(uint32_t);
@@ -347,6 +405,9 @@ private:
         uint8_t state = m_member->m_state.load();
         return (state & VMGroup::stoppedForAnyChange) && !(state & (VMGroup::wantedBits | VMGroup::waitsToRun));
     }
+    bool usesCore() const { return !isInBlockingCall() || m_member->computesWhileBlocked.load(std::memory_order_relaxed); }
+    // For Threads that are about to go on. It counts as running even if it is idle.
+    bool keepsCore() const { return m_numberAwaitingWork > (m_isPrivate ? 0 : 1); }
     unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
     bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
     bool runsJoinedThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
@@ -411,7 +472,24 @@ private:
     enum class Share : uint8_t { Oldest, One, Many };
     JSThread* steal(ThreadCarrier& victim, Share);
     JSThread* stealUpTo(ThreadCarrier&, size_t, bool runsOldestLast = false);
+    JSThread* takeOwnThread();
+    ThreadFiber* startFrom(ThreadCarrier& queue, bool takesNewcomer);
     void tidy();
+
+    // A Thread that has started although no core was free, until it and those that it has made have ended.
+    struct Trial {
+        ThreadBacklog* backlog;
+        ThreadCarrier* queue;
+        MonotonicTime start;
+        bool hasPlace;
+    };
+    int64_t balance() const { return m_numberOfStartedThreads - m_numberOfFinishedThreads; }
+    bool hasTrialEnded() const { return !m_trials.isEmpty() && (balance() < m_balanceBeforeTrial || (!numberOfFibers() && !m_unstarted.size())); }
+    void beginTrial(const Trial&);
+    void publishTrial();
+    ThreadFiber* tryStartOnTrial(const Trial&);
+    ThreadFiber* takeGrantedTrial();
+    ThreadFiber* endTrials();
 
     // The arguments of jscSwitchStacks().
     struct Switch {
@@ -567,6 +645,10 @@ private:
     Published<MonotonicTime> m_timeToTidy;
     PromisesOfTurns m_promises;
 
+    Vector<Trial> m_trials;
+    int64_t m_balanceBeforeTrial { 0 };
+    uint32_t m_mostUnstartedAfterTrial { 0 };
+
     // What it has found while it was idle.
     ThreadCarrier* m_victim { nullptr };
     bool m_victimIsStranded { false };
@@ -619,6 +701,7 @@ private:
     Published<uint32_t> m_numberOfEntries;
     Published<uint32_t> m_timesOutOfWork;
     Published<unsigned> m_numberOfFibers;
+    Published<unsigned> m_numberAwaitingWork;
     Published<unsigned> m_numberOfLoopUsers;
     Published<unsigned> m_numberOfReservations;
     Published<bool> m_isOpen;
@@ -676,6 +759,18 @@ private:
     Sighting m_sightingOfSameThread;
     Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
+    Sighting m_sightingOfOwner;
+    uint32_t m_timesEmptiedWhenStarved { 0 };
+
+    // Of its latest trial.
+    alignas(64) Published<ThreadBacklog*> m_backlogOfTrial;
+    Published<MonotonicTime> m_startOfTrial;
+    Published<size_t> m_bytesBeforeTrial;
+    Published<bool> m_trialHasPlace;
+    // Until then its own Threads have their turn.
+    Published<MonotonicTime> m_timeOfNextTrial;
+    // The oldest of its queue has been overdue, and no free core has come for one since.
+    Published<bool> m_isStarved;
 
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;
@@ -787,7 +882,23 @@ private:
     void wakeMonitor();
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
+    static constexpr unsigned slicesUntilOverdue = 5;
+    static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
     void startOverdueThreads(const Survey&, MonotonicTime);
+    static bool hasStalledOffers(ThreadCarrier&, Seconds patience, MonotonicTime);
+    unsigned mostOpenCarriers() const;
+    bool tryAskToStart(uint32_t request, const Survey&, unsigned numberOfWaiting, Seconds patience, MonotonicTime);
+
+    struct Load;
+    ThreadBacklog& backlogOf(const ThreadCarrier& carrier) { return m_backlogs[!carrier.isRoot()]; }
+    ThreadBacklog& newcomers() { return m_backlogs[2]; }
+    Seconds priceOfStarting(double count, unsigned numberOfBusy, bool isAnyInNativeWork);
+    void updateBacklogs(MonotonicTime, Seconds sinceLastLook);
+    bool updateBacklog(ThreadBacklog&, const Load&, MonotonicTime);
+    ThreadCarrier* findStarved(ThreadBacklog&, const Load&, MonotonicTime);
+    ThreadCarrier* findNewcomers(MonotonicTime);
+    void grantTrials(const Survey&, MonotonicTime);
+
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
 
@@ -801,6 +912,7 @@ private:
     Published<bool> m_keepsThreadsApart;
     Published<bool> m_growsDespiteLocks;
     Published<bool> m_isAnyEngrossed;
+    Published<bool> m_holdsThreadsBack;
     Published<unsigned> m_mostThreadsKeptApart;
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };
@@ -850,6 +962,15 @@ private:
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
+    bool m_threadsEnd { false };
+    std::array<ThreadBacklog, 3> m_backlogs;
+    double m_usualNumberOfBusy { 0 };
+    MonotonicTime m_timeWithoutFreeCore;
+    size_t m_bytesPerTrial { 0 };
+    unsigned m_collectionsBeforeTrials { 0 };
+    // While new carriers keep failing.
+    MonotonicTime m_startOfShortage;
+    MonotonicTime m_timeOfLastFailure;
 
     // Never held by a thread that is stopped for a collection.
     Lock m_lock;

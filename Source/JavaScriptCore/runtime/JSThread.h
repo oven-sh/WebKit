@@ -41,6 +41,8 @@ public:
     void setVMToPostTo(VM*);
 
     void* eventLoop { nullptr };
+    // One that goes on waiting for work of the client is not about to compute.
+    uint8_t waitsForWorkThatCount { 8 };
 
     // It is destroyed on the Thread's carrier.
     struct Attachment {

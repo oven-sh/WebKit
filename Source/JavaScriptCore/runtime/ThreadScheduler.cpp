@@ -332,9 +332,9 @@ bool ThreadScheduler::tryLeaveRejectionToMaker(VM& vm, JSPromise* promise)
     return ThreadCarrier::of(vm).tryLeaveRejectionToMaker(promise);
 }
 
-bool ThreadScheduler::waitForEvents(VM& vm, intptr_t descriptor, Seconds timeout)
+bool ThreadScheduler::waitForEvents(VM& vm, intptr_t descriptor, Seconds timeout, bool awaitsWork)
 {
-    return ThreadCarrier::of(vm).waitForEvents(descriptor, timeout);
+    return ThreadCarrier::of(vm).waitForEvents(descriptor, timeout, awaitsWork);
 }
 
 void ThreadScheduler::ring(ThreadMailbox& mailbox)

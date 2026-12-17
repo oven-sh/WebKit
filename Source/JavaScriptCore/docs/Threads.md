@@ -89,6 +89,25 @@ Outside of this section and the one above, "thread" means a carrier.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
 
+### Starting Threads while no core is free
+
+`ThreadAdmission.cpp`. A started Thread holds memory, so a batch of jobs should wait for cores. But the running Threads may never end, or be spinning for one that has not started.
+Nothing tells these apart except that jobs end.
+
+- **Trials.** A queue whose oldest Thread has waited for 5 time slices, or 50 while Threads end, is *starved* until it is empty or a free core comes for it. Its oldest then starts *on trial*.
+  When that and the Threads it has made have ended, its *place* goes to the next. So a starved queue moves at the speed of one core, and no more Threads run than before.
+  The root's queue has its own places, and the other carriers' take turns (`ThreadBacklog`). On a shared carrier the end of a trial is a guess, from the numbers of Threads made and ended there.
+- **More places** come only while no trial ends, each after four times as long as the last, and one at a time while all trials are waiting for something.
+- **The price.** Overdue Threads are *held back* until no trial has ended for a time that grows with what starting them all would take: their number, times what those on trial have allocated
+  (`priceOfStarting()`). That is nothing for up to 64 small Threads, about 10 ms for each further megabyte, and 30 s at most, or else twice the longest trial. Then they start at a doubling rate.
+  **So jobs that take longer than the price all start, and a spin barrier waits for the price.** While Threads are held back, a stuck carrier counts as running, and none is stranded.
+- **Hurry.** Unrelated Threads that keep ending would limit that rate to one in 50 slices. They are ignored after a stall of a second, unless a trial has a timer or I/O to wake it, or the queues grow as in a recursion.
+- **Newcomers** are what a queue's owner has made since a batch. They have a few places of their own, newest first, so a short job passes long ones and a job can spin for its child.
+- **Digging.** A carrier takes its own newest Thread. If its queue has reached a new largest size 32 times (8 under a limit on memory), it runs the buried ones, oldest first (`takeNext()`).
+- **Work of the client.** A Thread that awaits a file or the like is about to compute. A carrier with two of those, or one if it is private, counts as running and takes no other (`keepsCore()`).
+  That holds for a Thread's first 8 such waits, and half a second each. Threads that wait for anything else all start, and all run when they wake.
+- **Shortage.** Once new carriers have kept failing for 50 slices, or 1000 if a core is free, a busy one takes the Thread.
+
 ### Moving Threads
 
 Compiled code only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`, see [Platforms](#platforms)), and not under a limit on memory or once carriers can be of several realms. A Thread that cannot move stays, which is always correct.

@@ -108,6 +108,10 @@ public:
     // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
     uintptr_t* awaitedLazyProperty { nullptr };
 
+    // For the scheduler. The embedder sets the flag around a BlockingScope that keeps a core busy.
+    std::atomic<size_t> bytesEverReported { 0 };
+    std::atomic<bool> computesWhileBlocked { false };
+
     // For HelpingThreads. The offer is only a hint. Whoever takes the task out runs it.
     std::atomic<const HelpingThread*> taskInPause { nullptr };
     std::atomic<bool> offersHelpInPause { false };
@@ -170,6 +174,7 @@ public:
     JS_EXPORT_PRIVATE static VM* currentVM();
     // Each has stopped all threads.
     unsigned numberOfCollections() const { return m_numberOfCollections.load(); }
+    size_t sizeAfterLastCollection() const { return m_sizeAfterLastCollection.load(std::memory_order_relaxed); }
     static VM* exchangeCurrentVM(VM*);
     // No cell will be on this thread's stack beyond the address. With glibc, all its thread-local variables are there.
     static void setOriginOfCurrentStack(void*);
@@ -387,7 +392,7 @@ private:
 
     size_t m_limitOfEden { SIZE_MAX };
     std::atomic<size_t> m_bytesAllowedWithoutLimitOfEden { 0 };
-    size_t m_sizeAfterLastCollection { 0 };
+    std::atomic<size_t> m_sizeAfterLastCollection { 0 };
     size_t m_oldBytesFreedByLastFullCollection { 0 };
     double m_costOfEdenPausesInBytes { 0 };
     MonotonicTime m_endOfLastPause;
