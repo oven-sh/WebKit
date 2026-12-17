@@ -11464,7 +11464,12 @@ void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
 }
 
 LinkScope::LinkScope(JSGlobalObject* globalObject)
-    : m_modules(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
+    : LinkScope(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
+{
+}
+
+LinkScope::LinkScope(Modules* modules)
+    : m_modules(modules)
 {
     if (!m_modules)
         return;

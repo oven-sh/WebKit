@@ -98,13 +98,13 @@ private:
     RefPtr<LinkWalks> m_earlier;
     size_t m_numberOfEarlierRoots { 0 };
     unsigned m_linkEpoch;
+    mutable bool m_didReadDeferredExports { false };
     size_t m_numberOfModulesLinkedAlone { 0 };
     std::span<const LinkPlanStepData> m_plan;
     Vector<Step, 64> m_steps;
     Vector<uint32_t, 64> m_modulesThatOnlyBecomeLinked;
-    mutable Vector<ModuleID, 16> m_importers;
+    mutable Vector<ModuleID> m_importers; // Most walks have none, and each import() allocates one.
     mutable const AbstractModuleRecord::LinkPreparation* m_preparation { nullptr };
-    mutable bool m_didReadDeferredExports { false };
 };
 
 template<typename ShouldEnterFunctor, typename VisitLeafFunctor, typename DidLeaveFunctor>

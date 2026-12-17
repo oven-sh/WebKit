@@ -37,6 +37,7 @@ class LinkScope {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
     explicit LinkScope(JSGlobalObject*);
+    explicit LinkScope(Modules*);
     ~LinkScope();
 
 private:

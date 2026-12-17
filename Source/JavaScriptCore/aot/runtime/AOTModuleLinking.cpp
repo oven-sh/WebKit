@@ -813,13 +813,15 @@ void Modules::link(const ModuleLinkWalk& walk)
     AbstractModuleRecord::LinkPreparation preparation(loader());
     captureSyntheticExports(walk, preparation);
     RETURN_IF_EXCEPTION(scope, void());
-    AbstractModuleRecord::readLazyExports(m_instance.globalObject, preparation);
-    RETURN_IF_EXCEPTION(scope, void());
+    if (preparation.importers) {
+        AbstractModuleRecord::readLazyExports(m_instance.globalObject, preparation);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     readDeferredExportsOfImports(walk);
     RETURN_IF_EXCEPTION(scope, void());
 
     ModuleLinkingStack stack;
-    LinkScope linkScope(m_instance.globalObject);
+    LinkScope linkScope(this);
     LinkContext context { stack };
     finishLink(walk, context);
     if (scope.exception()) [[unlikely]] {
@@ -850,6 +852,8 @@ void Modules::captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkP
     RETURN_IF_EXCEPTION(scope, void());
     if (!walk->importers().empty())
         preparation.append(ensureRecord(root));
+    else
+        walk->setDidReadDeferredExports();
     keepLinkWalk(WTF::move(walk));
 }
 
@@ -865,7 +869,7 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
         walk->replay(scope, [&](ModuleID module) {
             return status(module) == ModuleStatus::Unlinked;
         }, [](ModuleLinkWalk::Leaf, ModuleID) { }, [&](ModuleID module, bool resolvesNames) {
-            if (resolvesNames)
+            if (resolvesNames && mayImportDeferredExports(module))
                 walk->addImporter(module);
         });
     }
@@ -876,6 +880,10 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
 
 void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk)
 {
+    if (walk.importers().empty()) {
+        walk.setDidReadDeferredExports();
+        return;
+    }
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     MocksInGraph mocks = mocksInGraph(walk.root());
     KeepsAnswers keepsAnswers(*this);
@@ -1006,7 +1014,7 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, AbstractModule
         }
         record->generateDeferredSyntheticModules(realm, preparation);
     }, [&](ModuleID module, bool moduleResolvesNames) {
-        if (moduleResolvesNames)
+        if (moduleResolvesNames && mayImportDeferredExports(module))
             walk.addImporter(module);
         if (!needsPath) [[likely]]
             return;
@@ -2245,6 +2253,15 @@ static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, Abstrac
         return;
     scope.release();
     compiled->readExport(realm, resolution.localName, std::nullopt);
+}
+
+// Whether fillDeferredExports() has anything to look at.
+bool Modules::mayImportDeferredExports(ModuleID importer) const
+{
+    return std::ranges::any_of(m_table.requiredNames(importer), [&](const RequiredNameData& requiredName) {
+        const ModuleData& exporter = data(requiredName.exporterModule());
+        return exporter.exportRule == SyntheticExportRule::RuntimeModule || findsNamesThroughRecords(exporter);
+    });
 }
 
 void Modules::fillDeferredExports(ModuleID importer)

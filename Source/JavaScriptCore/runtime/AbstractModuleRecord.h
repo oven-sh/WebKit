@@ -369,8 +369,6 @@ public:
         JSModuleLoader* const loader;
         LinkPreparation* const around;
         HashSet<AbstractModuleRecord*> visited;
-        // Dependencies first, as InnerModuleLinking finishes them. A getter may take a module out of the graph.
-        MarkedVector<JSValue, 8> modules;
         // The requests of each module whose imports can end at a lazy export, by where the last of them is: those of modules that
         // have such exports, and those of modules that hand on names of others.
         struct Request {
@@ -379,9 +377,14 @@ public:
             bool hasLazyExports;
             AbstractModuleRecord* module;
         };
-        Vector<Request, 8> requests;
-        Vector<unsigned, 8> endsOfRequests;
-        MarkedVector<JSValue, 8> requestedModules;
+        struct Importers {
+            // Dependencies first, as InnerModuleLinking finishes them. A getter may take a module out of the graph.
+            MarkedVector<JSValue, 8> modules;
+            Vector<Request, 8> requests;
+            Vector<unsigned, 8> endsOfRequests;
+            MarkedVector<JSValue, 8> requestedModules;
+        };
+        std::optional<Importers> importers; // Most links of compiled modules have none.
 
         void append(CyclicModuleRecord*, std::span<const Request> = { });
         CyclicModuleRecord* moduleAt(size_t) const;
