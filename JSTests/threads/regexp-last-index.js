@@ -74,6 +74,19 @@ function whatTheEngineDoes() {
         }
         (round & 1 ? fullGC : edenGC)();
     }
+
+    // Nor if the dead ones are few among many that are old.
+    const old = Array.from({ length: 8000 }, () => Object.assign(/a/g, { lastIndex: 7 }));
+    fullGC();
+    for (let round = 0; round < 8; ++round) {
+        for (let i = 0; i < 1000; ++i) {
+            const regExp = /a/g;
+            shouldBe(regExp.lastIndex, 0);
+            regExp.lastIndex = i & 1 ? 5 : "5";
+        }
+        edenGC();
+    }
+    assert(old.every(regExp => regExp.lastIndex === 7));
 }
 
 function readOnly() {

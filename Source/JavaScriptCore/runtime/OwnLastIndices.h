@@ -53,7 +53,7 @@ public:
     {
         ASSERT(number.isNumber());
         // Or the map would keep the old value alive.
-        if (m_map && m_map->numberOfCells) [[unlikely]]
+        if (m_map && !m_map->cells.isEmpty()) [[unlikely]]
             setInMap(regExp, jsNumber(0));
         Recent& place = m_recent[indexOf(regExp)];
         if (place.key == Recent::neverUsed)
@@ -73,9 +73,9 @@ public:
 
     template<typename Visitor> void visitValuesOfMarkedKeys(Visitor& visitor)
     {
-        if (!m_map || !m_map->numberOfCells)
+        if (!m_map)
             return;
-        for (auto& [regExp, value] : m_map->entries) {
+        for (auto& [regExp, value] : m_map->cells) {
             if (visitor.isMarked(regExp))
                 visitor.appendUnbarriered(JSValue::decode(value));
         }
@@ -89,13 +89,18 @@ private:
     // It belongs to a Thread, and holds no zeros.
     struct Map : DoublyLinkedListNode<Map> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Map);
+        size_t size() const { return cells.size() + others.size(); }
+        void remove(const JSCell*);
         void removeDeadKeys(JSC::Heap&);
 
         Map* m_prev { nullptr };
         Map* m_next { nullptr };
-        HashMap<const JSCell*, EncodedJSValue> entries;
-        unsigned numberOfCells { 0 };
-        bool hasNewKeys { false };
+        // By the kind of value. A key is in one of them at most.
+        HashMap<const JSCell*, EncodedJSValue> cells;
+        HashMap<const JSCell*, EncodedJSValue> others;
+        // Those added since the last collection, unless it is as cheap to look at all.
+        Vector<const JSCell*> newKeys;
+        bool hasManyNewKeys { false };
         bool isSetAside { false };
     };
     struct MapsOfGroup : ThreadSafeRefCounted<MapsOfGroup> {

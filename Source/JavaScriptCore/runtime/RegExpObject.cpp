@@ -92,8 +92,17 @@ OwnLastIndices::~OwnLastIndices()
 
 JSValue OwnLastIndices::getFromMap(const JSCell* regExp) const
 {
-    JSValue value = JSValue::decode(m_map->entries.get(regExp));
-    return value ? value : jsNumber(0);
+    for (auto* entries : { &m_map->others, &m_map->cells }) {
+        if (JSValue value = JSValue::decode(entries->get(regExp)))
+            return value;
+    }
+    return jsNumber(0);
+}
+
+NEVER_INLINE void OwnLastIndices::Map::remove(const JSCell* regExp)
+{
+    if (!others.remove(regExp))
+        cells.remove(regExp);
 }
 
 NEVER_INLINE void OwnLastIndices::setInMap(const JSCell* regExp, JSValue value)
@@ -108,10 +117,16 @@ NEVER_INLINE void OwnLastIndices::setInMap(const JSCell* regExp, JSValue value)
         Locker locker { m_mapsOfGroup->lock };
         m_mapsOfGroup->list.append(m_map.get());
     }
-    JSValue old = JSValue::decode(isZero ? m_map->entries.take(regExp) : std::exchange(m_map->entries.add(regExp, JSValue::encode(JSValue())).iterator->value, JSValue::encode(value)));
-    m_map->hasNewKeys |= !old && !isZero;
-    m_map->numberOfCells += value.isCell();
-    m_map->numberOfCells -= old && old.isCell();
+    Map& map = *m_map;
+    if (isZero)
+        return map.remove(regExp);
+    (value.isCell() ? map.others : map.cells).remove(regExp);
+    if (!(value.isCell() ? map.cells : map.others).set(regExp, JSValue::encode(value)).isNewEntry || map.hasManyNewKeys)
+        return;
+    if (map.newKeys.size() < map.size() / 4)
+        map.newKeys.append(regExp);
+    else
+        map.hasManyNewKeys = true;
 }
 
 NEVER_INLINE void OwnLastIndices::clear()
@@ -142,16 +157,12 @@ void OwnLastIndices::setAside(Words& words)
         ++numberOfEntries;
     }
     words.append(numberOfEntries);
-    Map* map = m_map && !m_map->entries.isEmpty() ? m_map.release() : nullptr;
+    Map* map = m_map && m_map->size() ? m_map.release() : nullptr;
     if (map) {
         map->isSetAside = true;
         size_t size = words.size();
-        if (map->numberOfCells) {
-            for (EncodedJSValue value : map->entries.values()) {
-                if (JSValue::decode(value).isCell())
-                    words.append(value);
-            }
-        }
+        for (EncodedJSValue value : map->cells.values())
+            words.append(value);
         words.append(size);
     }
     words.append(std::bit_cast<uint64_t>(map));
@@ -174,14 +185,16 @@ void OwnLastIndices::takeBack(Words& words)
 
 NEVER_INLINE void OwnLastIndices::Map::removeDeadKeys(JSC::Heap& heap)
 {
-    if (!std::exchange(hasNewKeys, false) && heap.collectionScope() == CollectionScope::Eden)
+    auto keys = std::exchange(newKeys, { });
+    if (!std::exchange(hasManyNewKeys, false) && heap.collectionScope() == CollectionScope::Eden) {
+        for (const JSCell* key : keys) {
+            if (!heap.isMarked(key))
+                remove(key);
+        }
         return;
-    entries.removeIf([&](auto& entry) {
-        if (heap.isMarked(entry.key))
-            return false;
-        numberOfCells -= JSValue::decode(entry.value).isCell();
-        return true;
-    });
+    }
+    for (auto* entries : { &others, &cells })
+        entries->removeIf([&](auto& entry) { return !heap.isMarked(entry.key); });
 }
 
 void OwnLastIndices::removeDeadKeys(JSC::Heap& heap)

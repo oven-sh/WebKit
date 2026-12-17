@@ -30,6 +30,7 @@
 #include "IteratorOperations.h"
 #include "JSCInlines.h"
 #include "JSCJSValue.h"
+#include "JSGlobalObjectFunctions.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSRegExpStringIteratorInlines.h"
 #include "OwnLastIndices.h"
@@ -80,7 +81,9 @@ NEVER_INLINE void JSRegExpStringIterator::leavePosition(VM& vm)
     if (!matcher || !matcher->isSharedByThreads())
         return;
     JSValue position = matcher->getLastIndex();
-    m_position = position.isNumber() && position.asNumber() > 0 ? clampTo<uint32_t>(position.asNumber()) : 0;
+    // Converting an object would show.
+    double number = position.isNumber() ? position.asNumber() : position.isString() ? jsToNumber(asString(position)->tryGetValue().data) : position.isTrue();
+    m_position = number > 0 ? clampTo<uint32_t>(number) : 0;
     m_lastThreadID = vm.groupMember()->threadID;
 }
 
