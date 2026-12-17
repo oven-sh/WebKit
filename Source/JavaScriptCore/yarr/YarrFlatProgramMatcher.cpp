@@ -732,7 +732,7 @@ static NEVER_INLINE char32_t characterAtSurrogate(const char16_t* input, unsigne
     return at && U16_IS_LEAD(input[at - 1]) ? noCharacter : unit;
 }
 
-// An open-addressing table for FlatProgram::captureKeyedMemoRows. A slot holds the key (the index of op and position, plus 1), the entry, and the live capture bounds. Dead bounds are stored as 0.
+// An open-addressing table for FlatProgram::captureKeyedMemoRows. A slot holds the key (the index of op and position, plus 1), the entry, and the live capture bounds, or the text between them: see keyOfCapturedText(). Dead bounds are stored as 0.
 // When every probed slot is taken, the first one is overwritten, which only costs a repeated search.
 struct CaptureKeyedMemoTable {
     static constexpr unsigned maxProbes = 8;
@@ -845,12 +845,44 @@ struct CaptureKeyedMemoTable {
     size_t used { 0 };
 };
 
-static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, CaptureKeyedMemoTable& slots, size_t index, const unsigned* output, unsigned liveCaptureBounds, bool shouldInsert)
+// A back reference reads the text of its group and not where it lies, so a short text stands for its bounds. Otherwise the table would not help (.)(?:.|b)+(?!\1)\s, which captures at another place in every attempt.
+// The highest bit is set in no bound. A group that has not matched is read as an empty one.
+template<typename CharType>
+static ALWAYS_INLINE std::array<uint32_t, 2> keyOfCapturedText(const CharType* input, unsigned begin, unsigned end)
+{
+    constexpr uint32_t isText = 1u << 31;
+    constexpr unsigned lengthShift = 24;
+    constexpr unsigned mostUnits = sizeof(CharType) == 1 ? 7 : 3;
+    if (begin == offsetNoMatch || end == offsetNoMatch)
+        return { 0, isText };
+    const unsigned count = end - begin;
+    if (count > mostUnits)
+        return { begin, end };
+    uint64_t units = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        CharType unit = input[begin + i];
+        // How one is read depends on the unit beside it: see characterAtSurrogate().
+        if (U16_IS_SURROGATE(unit))
+            return { begin, end };
+        units |= static_cast<uint64_t>(unit) << (i * 8 * sizeof(CharType));
+    }
+    return { static_cast<uint32_t>(units), static_cast<uint32_t>(units >> 32) | count << lengthShift | isText };
+}
+
+template<typename CharType>
+static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, CaptureKeyedMemoTable& slots, size_t index, const CharType* input, const unsigned* output, unsigned liveCaptureBounds, bool shouldInsert)
 {
     uint32_t key = static_cast<uint32_t>(index + 1);
     std::array<uint32_t, 2 * FlatProgram::maxReferencedGroups> bounds;
-    for (unsigned i = 0; i < slots.boundCount; ++i)
-        bounds[i] = liveCaptureBounds & (1u << i) ? output[program.referencedGroups[i >> 1] + (i & 1)] : 0;
+    for (unsigned i = 0; i < slots.boundCount; i += 2) {
+        const unsigned* group = output + program.referencedGroups[i >> 1];
+        const unsigned live = liveCaptureBounds >> i & 3;
+        std::array<uint32_t, 2> pair { live & 1 ? group[0] : 0, live & 2 ? group[1] : 0 };
+        if (live == 3)
+            pair = keyOfCapturedText(input, group[0], group[1]);
+        bounds[i] = pair[0];
+        bounds[i + 1] = pair[1];
+    }
     if (!shouldInsert) {
         uint32_t* slot = slots.find(slots.firstProbeIndex(key, bounds.data()), key, bounds.data());
         if (!slot || !slot[0]) {
@@ -1369,7 +1401,7 @@ struct Machine {
                     if (CaptureKeyedMemoTable::isSkippedInRest(row, at))
                         return parts.entersCaptureKeyedRowsByPosition ? 0 : isNotAsked;
                 }
-                uint32_t* slot = findCaptureKeyedSlot(program, slots, index, output, liveCaptureBounds, false);
+                uint32_t* slot = findCaptureKeyedSlot(program, slots, index, input, output, liveCaptureBounds, false);
                 if (isInRest) [[unlikely]] {
                     if (slot)
                         slots.endRest();
@@ -1392,7 +1424,7 @@ struct Machine {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
                 // Whoever enters 0 has just found nothing.
                 if (value)
-                    findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, true)[1] = value;
+                    findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, input, output, liveCaptureBounds, true)[1] = value;
                 return;
             }
         }
@@ -1406,12 +1438,14 @@ struct Machine {
             memoTableParts->depthOfReferenceReads = static_cast<uint32_t>(top - storage);
     }
 
-    // `frame` is the search's own, which may not have been pushed yet.
-    ALWAYS_INLINE void beginSearch(const FlatOp* from, unsigned row, unsigned at, const FlatFrame* frame)
+    // `frame` is the search's own, which may not have been pushed yet. Returns its extra: the turns that are left, for recordFailedSearch().
+    ALWAYS_INLINE uint32_t beginSearch(const FlatOp* from, unsigned row, unsigned at, const FlatFrame* frame)
     {
         memoTableParts->depthOfReferenceReads = std::min(memoTableParts->depthOfReferenceReads, static_cast<uint32_t>(frame - storage));
-        if (!isSkippedByCaptures(row, at))
-            enterSearch(row, at, !isInsideLookahead(from));
+        if (isSkippedByCaptures(row, at))
+            return program.remainingTurns | entersByPositionAlone;
+        enterSearch(row, at, !isInsideLookahead(from));
+        return program.remainingTurns;
     }
 
     // Whether the table keyed by captures rests and leaves this search out.
@@ -1444,20 +1478,22 @@ struct Machine {
 
     static constexpr uint32_t dependsOnWhereTurnBegan = Enclosure<CharType>::recordsNothing;
 
+    // Beside the turns in a frame's extra: the table keyed by captures rested when the search began.
+    static constexpr uint32_t entersByPositionAlone = 1u << 31;
+    static_assert(matchLimit < entersByPositionAlone);
+
     ALWAYS_INLINE void recordFailedSearch(unsigned row, const FlatFrame& frame)
     {
         if constexpr (isFull) {
             if (frame.extra == dependsOnWhereTurnBegan)
                 return;
-            uint32_t entry = 1 + (frame.extra - program.remainingTurns);
+            uint32_t entry = 1 + ((frame.extra & ~entersByPositionAlone) - program.remainingTurns);
             if (mayEnterByPosition(row) && static_cast<uint32_t>(&frame - storage) >= memoTableParts->depthOfReferenceReads) {
                 memo[memoIndex(row, frame.position)] = entry;
                 return;
             }
-            // Where turns are counted, the entry made when the search began has too few of them.
-            if (!program.countsTurns && isSkippedByCaptures(row, frame.position))
-                return;
-            enterSearch(row, frame.position, entry);
+            if (!(frame.extra & entersByPositionAlone))
+                enterSearch(row, frame.position, entry);
         } else {
             if (frame.extra != dependsOnWhereTurnBegan)
                 memoEntry(row, frame.position) = 1 + (frame.extra - program.remainingTurns);
@@ -1544,8 +1580,7 @@ struct Machine {
                     }
                     return takeTurnsOfFailedSearch(entry) ? Step::Failed : Step::HitLimit;
                 }
-                beginSearch(op, row, position, top);
-                push(position, limit, program.remainingTurns);
+                push(position, limit, beginSearch(op, row, position, top));
                 return Step::Next;
             }
             push(position, limit, 0);
@@ -1961,8 +1996,7 @@ struct Machine {
                     }
                     uint32_t entry = findFailedSearch(row, position);
                     if (!entry) {
-                        beginSearch(from, row, position, &frame);
-                        frame.extra = program.remainingTurns;
+                        frame.extra = beginSearch(from, row, position, &frame);
                         break;
                     }
                     if (entry == isNotAsked) [[unlikely]] {
@@ -2060,8 +2094,7 @@ struct Machine {
                         return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                     uint32_t entry = findFailedSearch(row, position);
                     if (!entry) {
-                        beginSearch(from, row, position, &frame);
-                        frame.extra = program.remainingTurns;
+                        frame.extra = beginSearch(from, row, position, &frame);
                         break;
                     }
                     if (entry == isNotAsked) [[unlikely]] {
