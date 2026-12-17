@@ -96,6 +96,7 @@ runtime UnlockForLibrary : size_t (EncodedJSValue object) ; reads(all) writes(Ru
 runtime WaitOnCondition : void (JSCell* condition, JSCell* lock) ; unknownCode
 runtime NotifyCondition : size_t (JSCell* condition, uint32_t count) ; reads(all) writes(RuntimeState)
 runtime BackOff : size_t () ; reads(all) writes(RuntimeState)
+runtime SetThreadLocal : size_t (JSCell* local, EncodedJSValue value) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime GetThreadLocal : EncodedJSValue (JSCell* local) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime TryNewSetFromIterable, TryNewMapFromEntries : JSCell* (EncodedJSValue iterable) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
 

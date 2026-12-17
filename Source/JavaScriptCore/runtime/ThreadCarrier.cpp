@@ -646,6 +646,8 @@ ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
 {
     if (!modules.marksOfThread.isEmpty() && thread != m_member->thread) [[unlikely]]
         clearModuleMarksOfThread();
+    // Also for the same thread, which may have been on another carrier since.
+    m_member->recentThreadLocals.clear();
     m_member->thread = thread;
     m_member->threadID = thread ? thread->id() : 0;
     m_vm->synchronizationState().setThreadID(m_member->threadID);

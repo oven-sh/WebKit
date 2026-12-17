@@ -260,7 +260,12 @@ JSWeakMap* JSThread::locals(VM& vm)
 {
     if (!mapOfLocals())
         mapOfLocals().set(vm, this, JSWeakMap::create(vm, realm()->weakMapStructure()));
-    return uncheckedDowncast<JSWeakMap>(mapOfLocals().get());
+    return localsIfAny();
+}
+
+JSWeakMap* JSThread::localsIfAny()
+{
+    return mapOfLocals() ? uncheckedDowncast<JSWeakMap>(mapOfLocals().get()) : nullptr;
 }
 
 ThreadMailbox* JSThread::mailboxUnlessFinished()

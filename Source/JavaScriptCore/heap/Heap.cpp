@@ -948,6 +948,8 @@ void Heap::reconcileWeakReferencesAtGCEnd()
         reconcileWeakReferencesInMarkedCells<JSWebAssemblyInstance>(*m_webAssemblyInstanceSpace, collectionScope);
 #endif
 
+    if (auto* member = vm().groupMember()) [[unlikely]]
+        member->recentThreadLocals.clear();
     if (!threadHasSleptThroughEden())
         vm().reconcileWeakReferencesAtGCEnd();
 
