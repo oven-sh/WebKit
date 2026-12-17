@@ -124,8 +124,7 @@ public:
     static inline std::optional<ElementType> toAdaptorNativeFromValueWithoutCoercion(JSValue);
 
     enum class SortResult { Success, OutOfMemory, Failed };
-    enum class IsVisibleToScript : bool { No, Yes };
-    inline SortResult sort(IsVisibleToScript = IsVisibleToScript::Yes);
+    inline SortResult sort();
 
     inline bool canAccessRangeQuickly(size_t offset, size_t length);
 
@@ -234,8 +233,6 @@ protected:
 
     NEVER_INLINE bool radixSort(std::span<ElementType>);
     template<typename CounterType> inline bool radixSortWithCounters(std::span<ElementType>);
-
-    static NEVER_INLINE void introSort(std::span<ElementType>, unsigned depthLimit);
 
     inline void countingSort(std::span<ElementType>);
     template<typename CounterType> inline void countingSortWithCounters(std::span<ElementType>);
