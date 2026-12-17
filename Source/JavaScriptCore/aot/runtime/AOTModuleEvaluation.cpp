@@ -303,6 +303,12 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
     };
 
     auto enter = [&](ModuleID module) {
+        if (ModuleRecord* record = recordIfExists(module); record && record->status() == CyclicModuleRecord::Status::Evaluated) [[unlikely]] {
+            // The rest of its cycle was reset because a require() of it was refused.
+            auto* cycleRoot = record->cycleRoot() ? dynamicDowncast<ModuleRecord>(record->cycleRoot()) : nullptr;
+            if (cycleRoot && cycleRoot->status() == CyclicModuleRecord::Status::Linked)
+                module = cycleRoot->module();
+        }
         if (isHidden(module)) [[unlikely]]
             return false;
         const ModuleData& moduleData = data(module);

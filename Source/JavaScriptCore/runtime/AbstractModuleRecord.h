@@ -253,6 +253,10 @@ public:
     void setPendingAsyncDependencies(std::optional<int> newDependencies) { m_pendingAsyncDependencies = newDependencies; }
 
     void appendAsyncParentModule(VM&, AbstractModuleRecord*);
+#if USE(BUN_JSC_ADDITIONS)
+    void shrinkAsyncParentModules(size_t);
+    void resetAsyncEvaluation();
+#endif
     void setTopLevelCapability(VM&, JSPromise*);
     void clearTopLevelCapability() { m_topLevelCapability.clear(); }
     void setHasTLA(bool);

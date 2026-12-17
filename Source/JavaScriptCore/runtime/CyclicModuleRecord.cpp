@@ -981,6 +981,51 @@ static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicMo
     // 2. Return UNUSED.
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// A require() in the body of `module` was refused because what it loads waits for `module`. Such modules go back to LINKED, so that they run
+// where they are loaded again.
+static void resetModulesOfRefusedRequires([[maybe_unused]] VM& vm, CyclicModuleRecord* module, size_t firstParent)
+{
+    HashMap<CyclicModuleRecord*, int> numberOfDependencies;
+    Vector<CyclicModuleRecord*, 8> modules;
+    auto add = [&](auto parents) {
+        for (const WriteBarrier<AbstractModuleRecord>& barrier : parents) {
+            auto* parent = uncheckedDowncast<CyclicModuleRecord>(barrier.get());
+            if (!numberOfDependencies.add(parent, 0).iterator->value++)
+                modules.append(parent);
+        }
+    };
+    add(module->asyncParentModules().subspan(firstParent));
+    for (size_t i = 0; i < modules.size(); ++i)
+        add(modules[i]->asyncParentModules().span());
+
+    auto wasRequireRefused = [&](CyclicModuleRecord* waiting) {
+#if ENABLE(AOT)
+        if (vm.hasCompiledCode() && !AOT::ModuleRecord::wasRequireRefused(waiting))
+            return false;
+#endif
+        return waiting->status() == CyclicModuleRecord::Status::EvaluatingAsync;
+    };
+    bool waitForNothingElse = std::ranges::all_of(modules, [&](CyclicModuleRecord* waiting) {
+        return wasRequireRefused(waiting) && waiting->pendingAsyncDependencies() == numberOfDependencies.get(waiting);
+    });
+    if (!waitForNothingElse)
+        return;
+
+    module->shrinkAsyncParentModules(firstParent);
+    for (CyclicModuleRecord* waiting : modules) {
+        waiting->resetAsyncEvaluation();
+        waiting->setStatus(CyclicModuleRecord::Status::Linked);
+#if ENABLE(AOT)
+        if (auto* compiled = AOT::compiledModule(vm, waiting)) {
+            compiled->setWasRequireRefused(false);
+            compiled->didChangeStatus();
+        }
+#endif
+    }
+}
+#endif
+
 void CyclicModuleRecord::asyncExecutionRejected(JSGlobalObject* globalObject, JSValue error)
 {
     // AsyncModuleExecutionRejected(module, error)
@@ -1089,12 +1134,12 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
     std::ranges::sort(execList, [](CyclicModuleRecord* left, CyclicModuleRecord* right) {
         return left->asyncEvaluationOrder().order() < right->asyncEvaluationOrder().order();
     });
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     // require(esm) in the body of one element evaluates modules while the list is being executed. One of them may start waiting for a later
     // element whose parents were already gathered, so the parents added since then are gathered after that element has run.
     Vector<size_t, 8> gatheredParents;
     auto noteGatheredParents = [&] {
-        while (vm.hasCompiledCode() && gatheredParents.size() < execList.size())
+        while (gatheredParents.size() < execList.size())
             gatheredParents.append(execList[gatheredParents.size()]->asyncParentModules().size());
     };
     noteGatheredParents();
@@ -1142,15 +1187,19 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
                     // 12.c.iii.3.b. Perform ! Call(m.[[TopLevelCapability]].[[Resolve]], undefined, « undefined »).
                     capability->fulfill(vm, jsUndefined());
                 }
+#if USE(BUN_JSC_ADDITIONS)
+                if (m->asyncParentModules().size() > gatheredParents[index]) [[unlikely]] {
 #if ENABLE(AOT)
-                if (vm.hasCompiledCode() && m->asyncParentModules().size() > gatheredParents[index]) [[unlikely]] {
                     // They started after everything in the list, so they sort after it.
                     size_t sorted = execList.size();
-                    gatherAvailableAncestors(m, execList, gatheredParents[index], true);
+                    if (vm.hasCompiledCode())
+                        gatherAvailableAncestors(m, execList, gatheredParents[index], true);
                     std::ranges::sort(execList.mutableSpan().subspan(sorted), [](CyclicModuleRecord* left, CyclicModuleRecord* right) {
                         return left->asyncEvaluationOrder().order() < right->asyncEvaluationOrder().order();
                     });
                     noteGatheredParents();
+#endif
+                    resetModulesOfRefusedRequires(vm, m, gatheredParents[index]);
                 }
 #endif
             }

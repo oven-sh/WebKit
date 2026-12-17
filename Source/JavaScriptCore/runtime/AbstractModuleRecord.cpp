@@ -2304,6 +2304,11 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
     if (auto status = module->status(); status == Status::EvaluatingAsync || status == Status::Evaluated) {
         // 2.a. If module.[[EvaluationError]] is EMPTY, return index.
         JSValue evaluationError = module->evaluationError();
+#if USE(BUN_JSC_ADDITIONS)
+        // The rest of its cycle was reset, see resetModulesOfRefusedRequires().
+        if (CyclicModuleRecord* root = module->cycleRoot(); root && root->status() == Status::Linked && !evaluationError) [[unlikely]]
+            RELEASE_AND_RETURN(scope, root->innerModuleEvaluation(globalObject, stack, index, referrerAsyncOrder, dynamicImportPromise));
+#endif
         if (!evaluationError)
             RELEASE_AND_RETURN(scope, index);
         // 2.b. Otherwise, return ? module.[[EvaluationError]].
@@ -2392,7 +2397,14 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
                 cyclic = requiredModule->cycleRoot();
                 requiredModule = cyclic;
                 // 12.b.iv.2. Assert: requiredModule.[[Status]] is either EVALUATING-ASYNC or EVALUATED.
+#if USE(BUN_JSC_ADDITIONS)
+                // A cycle that was reset runs again, and this module of it had run before, see resetModulesOfRefusedRequires().
+                if (cyclic->status() == Status::Evaluating && stack.contains(cyclic)) [[unlikely]]
+                    module->setDFSAncestorIndex(std::min(module->dfsAncestorIndex(), cyclic->dfsAncestorIndex()));
+                ASSERT(cyclic->status() == Status::Evaluating || cyclic->status() == Status::EvaluatingAsync || cyclic->status() == Status::Evaluated);
+#else
                 ASSERT(cyclic->status() == Status::EvaluatingAsync || cyclic->status() == Status::Evaluated);
+#endif
                 // 12.b.iv.3. If requiredModule.[[EvaluationError]] is not empty, return ? requiredModule.[[EvaluationError]].
                 if (JSValue error = cyclic->evaluationError()) {
                     scope.throwException(globalObject, error);
@@ -2819,6 +2831,23 @@ void AbstractModuleRecord::appendAsyncParentModule(VM& vm, AbstractModuleRecord*
     Locker locker { cellLock() };
     m_asyncParentModules.append({ vm, this, parentModule });
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+void AbstractModuleRecord::shrinkAsyncParentModules(size_t size)
+{
+    Locker locker { cellLock() };
+    m_asyncParentModules.shrink(size);
+}
+
+void AbstractModuleRecord::resetAsyncEvaluation()
+{
+    shrinkAsyncParentModules(0);
+    m_cycleRoot.clear();
+    m_asyncEvaluationOrder = { };
+    m_topLevelCapability.clear();
+    m_pendingAsyncDependencies = std::nullopt;
+}
+#endif
 
 void AbstractModuleRecord::dump()
 {

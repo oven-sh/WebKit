@@ -151,7 +151,7 @@ public:
     static void didEvaluateModulesInJob(JSGlobalObject*);
     static bool wasRequireRefused(CyclicModuleRecord*);
     bool wasRequireRefused() const { return m_wasRequireRefused; }
-    void setWasRequireRefused() { m_wasRequireRefused = true; }
+    void setWasRequireRefused(bool wasRefused = true) { m_wasRequireRefused = wasRefused; }
     static void didFailModulesInJob(JSGlobalObject*);
     static void didFailLink(JSGlobalObject*);
     void setExtraLoadSteps(uint32_t steps) { m_extraLoadSteps = steps; }
