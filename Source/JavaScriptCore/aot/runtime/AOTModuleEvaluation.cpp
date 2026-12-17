@@ -840,8 +840,10 @@ void Modules::saveFailedModuleObject(ModuleID file)
             continue;
         if (!moduleObject) {
             moduleObject = moduleObjectOrPlaceholder(file);
-            if (scope.exception()) [[unlikely]]
+            if (scope.exception()) [[unlikely]] {
+                static_cast<void>(scope.tryClearException());
                 return;
+            }
         }
         ensureLoaded(required).firstUncompiledRequirer.set(*this, moduleObject);
     }
@@ -871,7 +873,8 @@ void Modules::saveFailedModuleObject(ModuleID file)
         host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, false);
         ensureLoaded(file).failedModuleObject.set(*this, moduleObject);
     }
-    static_cast<void>(scope.exception());
+    if (scope.exception()) [[unlikely]]
+        static_cast<void>(scope.tryClearException());
 }
 
 void Modules::detachFailedModuleObject(ModuleID file)
