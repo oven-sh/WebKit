@@ -90,8 +90,6 @@ void ThreadReactions::queueEarlierReactions(VM& vm, JSPromise* promise)
 
 void ThreadReactions::send(VM& vm, Registrant registrant, JSPromise* promise, JSPromiseReaction* reactions)
 {
-    if (!reactions)
-        return;
     if (registrant == whoeverSettles)
         return JSPromise::triggerPromiseReactions(vm, promise->realm(), promise->status(), reactions, promise->settlementValue());
     ++undelivered(promise);
@@ -140,8 +138,9 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
         }
     }
 
-    JSPromiseReaction* run = nullptr;
-    Registrant takerOfRun = unknown;
+    // One delivery for each thread, or the jobs that follow from its first reactions could overtake its later ones.
+    Vector<std::pair<Registrant, JSPromiseReaction*>, 4> lists;
+    HashMap<Registrant, size_t> indicesAfterFirst;
     while (JSPromiseReaction* reaction = oldest) {
         oldest = reaction->next();
         if (reaction->internalMicrotask() == taskOfMarker) {
@@ -149,11 +148,16 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
             continue;
         }
         Registrant taker = registrant == current || isStepOfLoader(reaction->internalMicrotask()) ? whoeverSettles : registrant;
-        if (taker != takerOfRun)
-            send(vm, std::exchange(takerOfRun, taker), promise, std::exchange(run, nullptr));
-        reaction->setNext(vm, std::exchange(run, reaction));
+        size_t index = lists.isEmpty() || taker == lists[0].first ? 0 : indicesAfterFirst.add(taker, lists.size()).iterator->value;
+        if (index == lists.size())
+            lists.append({ taker, nullptr });
+        reaction->setNext(vm, std::exchange(lists[index].second, reaction));
     }
-    send(vm, takerOfRun, promise, run);
+    MarkedArgumentBuffer keepsAlive;
+    for (auto& list : lists)
+        keepsAlive.appendWithCrashOnOverflow(list.second);
+    for (size_t i = 0; i < lists.size(); ++i)
+        send(vm, lists[i].first, promise, uncheckedDowncast<JSPromiseReaction>(keepsAlive.at(i)));
     undelivered(promise) &= ~isBeingSent;
     if (unfinished)
         --*unfinished;
@@ -220,11 +224,12 @@ bool ThreadDeliveries::add(ThreadCarrierPool& pool, JSCell* delivery)
     return !areDue() && !m_areDue.exchange(true);
 }
 
-void ThreadDeliveries::stopCounting(ThreadCarrierPool& pool, bool unlessDue)
+bool ThreadDeliveries::stopCounting(ThreadCarrierPool& pool, bool unlessDue)
 {
     Locker locker { m_lock };
     if (!(unlessDue && areDue()) && std::exchange(m_areCounted, false))
         --pool.numberOfUnfinishedDeliveries;
+    return m_areCounted;
 }
 
 void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
@@ -362,9 +367,10 @@ COLD void ThreadScheduler::waitForDeliveries(VM& vm, JSPromise* rejected)
     if (start < pool.timeToWaitForDeliveriesAgain.load())
         return;
     for (Seconds waited; waited < limit; waited = MonotonicTime::now() - start) {
-        if (ThreadDeliveries* own = deliveriesOfCurrentThread(vm))
-            own->stopCounting(pool);
-        if (!pool.numberOfUnfinishedDeliveries.load() || rejected->isHandled())
+        // Other threads go on waiting for those that are due here.
+        ThreadDeliveries* own = deliveriesOfCurrentThread(vm);
+        unsigned numberOfOwn = own && own->stopCounting(pool, true);
+        if (pool.numberOfUnfinishedDeliveries.load() == numberOfOwn || rejected->isHandled())
             return;
         sleep(vm, 50_us + waited / 4);
         RETURN_IF_EXCEPTION(scope, void());
@@ -434,10 +440,13 @@ COLD void ThreadScheduler::endDormantThreads()
         return;
     MarkedArgumentBuffer threads;
     m_pool->forEachRegistrant([&](JSThread* thread, ThreadMailbox& mailbox) {
+        // Closing that would call its listeners.
+        if (mailbox.hasUnrefedWork)
+            return;
         threads.appendWithCrashOnOverflow(thread);
         mailbox.stopAwaiting();
     });
-    // A listener of what it closes can block.
+    // One that has been left out can wake up and keep their carrier.
     for (size_t i = 0; i < threads.size(); ++i) {
         Ref waiter = ThreadWaiter::createSync(m_group.rootVM());
         uncheckedDowncast<JSThread>(threads.at(i))->addJoiner(waiter.copyRef());
@@ -557,13 +566,14 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
     ThreadCarrierPool& pool = scheduler.pool();
     pool.m_hasTaskToLookForDeadlock.store(false);
     // In this order, since a Thread posts to the root before it blocks.
-    bool isStuck = !vm.entryScope && pool.canNoThreadGoOn() && scheduler.client().onlyWaitsForThreads(vm);
-    bool hasCollected = pool.m_wasStuckAtLastLook.exchange(isStuck);
-    if (!isStuck)
-        return;
+    auto isStuck = [&] { return !vm.entryScope && pool.canNoThreadGoOn() && scheduler.client().onlyWaitsForThreads(vm); };
+    if (!isStuck())
+        return pool.m_wasStuckAtLastLook.store(false);
     // An idle collection could still make a FinalizationRegistry call back.
-    if (!hasCollected)
-        return vm.heap.collectNow(Sync, CollectionScope::Full);
+    if (!pool.m_wasStuckAtLastLook.load()) {
+        vm.heap.collectNow(Sync, CollectionScope::Full);
+        return pool.m_wasStuckAtLastLook.store(isStuck());
+    }
     uint64_t id = pool.findDormantThreadWithBlockedJoiner();
     if (!id || std::exchange(pool.m_threadOfReportedDeadlock, id) == id)
         return;

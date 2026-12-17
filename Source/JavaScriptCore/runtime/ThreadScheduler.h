@@ -142,8 +142,8 @@ public:
     void run(VM&, bool performsCheckpoint = true);
     // Ahead of that task.
     void take(VM&, JSPromise* ifOneIsOf);
-    // See numberOfUnfinishedDeliveries.
-    void stopCounting(ThreadCarrierPool&, bool unlessDue = false);
+    // See numberOfUnfinishedDeliveries. True if they still count.
+    bool stopCounting(ThreadCarrierPool&, bool unlessDue = false);
 
 private:
     void queueJobs(VM&, Locker<Lock>&);
@@ -350,7 +350,7 @@ public:
     JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneIsOf = nullptr);
     // In front of reporting it as unhandled, since a reaction on its way to another thread may handle it. It can throw a termination.
     JS_EXPORT_PRIVATE static void waitForDeliveries(VM&, JSPromise* rejected);
-    // On the root VM's thread. If all are dormant, they end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
+    // On the root VM's thread. If all are dormant, those without unref'd work end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
     JS_EXPORT_PRIVATE void endDormantThreads();
     void warnOfFailuresBehindDeadlock(VM&);
 
