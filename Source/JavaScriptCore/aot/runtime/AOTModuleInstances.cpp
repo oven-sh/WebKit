@@ -3230,18 +3230,20 @@ void Modules::forgetLoad(ModuleID module)
         m_momentsLoadedAnew.remove(anew);
     }
     m_earlierMomentsLoadedAnew.remove(module);
-    auto forgetMomentsIn = [&](LinksBeforeLoad& before) {
+    auto forgetLinksIn = [&](LinksBeforeLoad& before) {
         before.moments.removeAllMatching([&](const auto& entry) {
             auto& [each, moment] = entry;
             if (each == module && moment)
                 didGiveUpMomentLinked(moment->moment);
             return each == module;
         });
+        before.modulesReleasedByLoader.clear(module.index());
+        before.importersOfMockThatEnded.clear(module.index());
     };
     for (LinksBeforeLoad* before = m_linksBeforeLoadInFlight; before; before = before->outer)
-        forgetMomentsIn(*before);
+        forgetLinksIn(*before);
     for (LinksOfLoadThatMayFail& links : m_linksOfLoadsThatMayFail)
-        forgetMomentsIn(links.before);
+        forgetLinksIn(links.before);
     auto isOfImporter = [&](uint64_t pair) {
         return static_cast<uint32_t>(pair) == module.index();
     };
