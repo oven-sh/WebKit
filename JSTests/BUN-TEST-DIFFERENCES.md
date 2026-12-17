@@ -326,6 +326,9 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-greedy-group-with-minimum-can-match-empty.js` | `YarrPattern` drops the minimum of a greedy group that has no maximum and whose body can match the empty string: the results are the same as with the minimum |
 | `stress/regexp-long-source.js` | the limit of 1 MiB on the source of a pattern does not include the text of character classes made only of characters and ranges, up to 4 MiB in all. Everything else is "too large" where it was before |
 | `stress/regexp-lookaround-releases-paren-contexts.js` | YarrJIT frees the state of the groups in a lookaround once the lookaround has matched: a search over a long input finds its match, where it used to run out of stack and report none |
+| `stress/regexp-jit-out-of-stack.js` | where the code of YarrJIT runs out of stack, the flat program or the bytecode that is run in its place finds the match |
+| `stress/regexp-ignore-case-agrees-with-to-upper-case.js` | without the `u` and `v` flags, `i` compares characters by what `toUpperCase()` makes of them (`yarr/YarrCanonicalizeUCS2.cpp`) |
+| `stress/regexp-group-names-are-identifiers.js` | the name of a group is made of the characters that an identifier is made of (`isIdentifierStart()` and `isIdentifierPart()` in `yarr/YarrParser.h`) |
 | `stress/regexp-failed-search-without-back-reference.js` | a search that has failed before it read a back reference is not made again for other captures, and one that has read it is (A15) |
 | `stress/regexp-match-behind-the-match-limit-again.js` | a regular expression that has reached the match limit once goes to the table of failed searches at once from then on (A15) |
 | `stress/regexp-match-behind-the-match-limit.js` | a match that takes the JIT more steps than `Yarr::matchLimit` is made again with a table of failed searches (A15): the listed searches find their matches |
