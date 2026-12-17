@@ -208,7 +208,6 @@ public:
 
     void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, VisitedModuleRecords& seen);
     bool readyForSyncExecution(VisitedModuleRecords& seen);
-    static CyclicModuleRecord* findLinkingDependency(JSGlobalObject*, AbstractModuleRecord*);
 
 private:
     ModuleRecord(Instance&, Structure*, JSModuleLoader*, const Identifier& moduleKey, ModuleID);

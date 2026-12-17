@@ -1438,6 +1438,7 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
             // setEntryRecord logic
             auto* entry = context->entry();
             if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(module); cyclic && cyclic->status() != CyclicModuleRecord::Status::Unlinked && !(cyclic->status() == CyclicModuleRecord::Status::New && vm.hasCompiledCode())) {
+                ASSERT(cyclic->status() != CyclicModuleRecord::Status::Linking);
                 loadPromise->fulfill(vm, entry->record());
             } else {
                 entry->setRecord(vm, module);

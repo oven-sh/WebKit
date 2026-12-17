@@ -90,21 +90,12 @@ public:
     void setEvaluationError(VM&, JSValue);
     void setDFSAncestorIndex(unsigned newIndex) { m_dfsAncestorIndex = newIndex; }
 
-    void appendToLinkingStack(Vector<CyclicModuleRecord*, 8>& stack)
-    {
-        m_positionOnLinkingStack = stack.size();
-        stack.append(this);
-    }
-    bool isOnLinkingStack(const Vector<CyclicModuleRecord*, 8>& stack) const { return m_positionOnLinkingStack < stack.size() && stack[m_positionOnLinkingStack] == this; }
-    JSObject* createNotLinkedError(JSGlobalObject*) const;
-
 protected:
     CyclicModuleRecord(VM&, Structure*, JSModuleLoader*, const Identifier&, SourceProviderSourceType);
     void finishCreation(JSGlobalObject*, VM&);
 
     WriteBarrier<Unknown> m_evaluationError;
     unsigned m_dfsAncestorIndex { 0 };
-    unsigned m_positionOnLinkingStack { 0 };
     Status m_status { Status::New };
     bool m_initialized { false };
 };

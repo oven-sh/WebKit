@@ -149,7 +149,6 @@ public:
             Unknown,
             Instantiation,
             Evaluation,
-            NotLinked,
         };
 
         ModuleFailure() = default;
@@ -197,7 +196,6 @@ public:
     static ErrorInstance* maybeDuplicateFetchError(JSGlobalObject*, ErrorInstance*);
     static ModuleFailure getErrorInfo(JSGlobalObject*, ErrorInstance*);
     static bool isFetchError(JSGlobalObject*, ErrorInstance*);
-    static bool isTemporaryFailure(AbstractModuleRecord*, JSValue error);
     static bool attachErrorInfo(JSGlobalObject*, Exception*, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
     static bool attachErrorInfo(JSGlobalObject*, ThrowScope&, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
     static void attachErrorInfo(JSGlobalObject*, ErrorInstance*, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);

@@ -238,10 +238,7 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
             RETURN_IF_EXCEPTION(scope, false);
         }
         JSModuleEnvironment* environment = exportEntry.moduleRecord->environmentForBinding(exportEntry.localName);
-        if (!environment) [[unlikely]] {
-            throwException(globalObject, scope, createTDZError(globalObject, StringView(*propertyName.uid())));
-            return false;
-        }
+        ASSERT(environment);
         ScopeOffset scopeOffset;
         JSValue value = getValue(environment, exportEntry.localName, scopeOffset);
         if (!value) [[unlikely]]
