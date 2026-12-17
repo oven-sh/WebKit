@@ -12,6 +12,7 @@
 #include "AOTModules.h"
 #include "AOTPropertyCaches.h"
 #include "AOTRemovableFeature.h"
+#include "AOTRuntimeHooks.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
@@ -681,11 +682,16 @@ ALWAYS_INLINE bool ThreadCarrier::hasRegExpStatics() const
     return data.cachedResult().m_lastRegExp || data.cachedResult().m_state != RegExpCachedResult::State::Lazy || data.multiline() || !data.substringGlobalAtomCache().isEmpty() || !m_earlierRealms.isEmpty();
 }
 
-// With the RegExp statics, all that can be there when JavaScript has called a function, and no native code is below it.
+ALWAYS_INLINE bool ThreadCarrier::hasRegExpState() const
+{
+    return hasRegExpStatics() || !m_member->ownLastIndices->isEmpty();
+}
+
+// With the RegExp state, all that can be there when JavaScript has called a function, and no native code is below it.
 ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
 {
     VM& vm = *m_vm;
-    if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
+    if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || !m_member->keptWeakRefTargets.isEmpty()
         || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims
         || vm.traps().isDeferringTermination()) [[unlikely]]
         return true;
@@ -781,10 +787,17 @@ void ThreadCarrier::didLeaveRealm(JSGlobalObject* realm)
         m_earlierRealms.append(realm);
 }
 
-NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber* fiber)
+NEVER_INLINE void ThreadCarrier::setRegExpStateAside(ThreadFiber* fiber)
 {
-    if (fiber)
-        WordsSetAside { *fiber }.push(0);
+    OwnLastIndices& lastIndices = *m_member->ownLastIndices;
+    if (fiber) {
+        bool hasLastIndices = !lastIndices.isEmpty();
+        if (hasLastIndices)
+            lastIndices.setAside(fiber->wordsSetAside);
+        // It also ends the list of realms.
+        WordsSetAside { *fiber }.push(hasLastIndices);
+    } else
+        lastIndices.clear();
     if (!hasRegExpStatics())
         return;
     ThreadRealmState& state = *m_member->realmState;
@@ -816,12 +829,16 @@ NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber* fiber)
 #endif
 }
 
-NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
+NEVER_INLINE void ThreadCarrier::takeBackRegExpState(ThreadFiber& fiber)
 {
     WordsSetAside words { fiber };
-    auto* realm = std::bit_cast<JSGlobalObject*>(words.pop());
-    if (!realm)
+    uint64_t realmOrHasLastIndices = words.pop();
+    if (realmOrHasLastIndices <= 1) {
+        if (realmOrHasLastIndices)
+            m_member->ownLastIndices->takeBack(fiber.wordsSetAside);
         return;
+    }
+    auto* realm = std::bit_cast<JSGlobalObject*>(realmOrHasLastIndices);
     RegExpGlobalData& data = m_member->realmState->regExpGlobalDataIn(realm);
     data.setMultiline(words.pop());
     RegExpCachedResult saved;
@@ -843,7 +860,7 @@ NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
     WTF::storeStoreFence();
     result.m_state = saved.m_state;
     m_vm->writeBarrier(realm);
-    takeBackRegExpStatics(fiber);
+    takeBackRegExpState(fiber);
 }
 
 #if ENABLE(AOT)
@@ -914,23 +931,15 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         auto weakRefTargets = std::exchange(m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()), { });
         for (JSCell* target : weakRefTargets)
             keep(target);
-        auto lastIndices = m_member->ownLastIndices->setAside();
-        for (auto& place : lastIndices.recent)
-            keep(place.regExp());
-        for (auto& [regExp, value] : lastIndices.others) {
-            keep(regExp);
-            keep(JSValue::decode(value));
-        }
         for (auto* each = vm.m_synchronousModuleQueue; each; each = each->prev) {
             for (auto& task : each->tasks) {
                 for (JSValue argument : { task.arg0, task.arg1, task.arg2, task.arg3 })
                     keep(argument);
             }
         }
-        bool hadOwnLastIndices = vm.hasOwnLastIndices();
-        bool changesQueueing = hadOwnLastIndices || vm.m_synchronousModuleQueue;
+        [[maybe_unused]] bool changesQueueing = vm.m_synchronousModuleQueue && vm.hasCompiledCode();
         intptr_t lockCount = std::exchange(vm.apiLock().m_lockCount, 1);
-        setRegExpStaticsAside(&fiber);
+        setRegExpStateAside(&fiber);
         words.take(fieldsOfVM());
 #if ENABLE(AOT)
         words.take(fieldsOfCompiledCode());
@@ -950,9 +959,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             words.push(matchOutput(sizeOfMatchOutput));
             words.push(asBytes(compiled.narrowSubject()));
         }
-#endif
         if (changesQueueing)
-            vm.setHasOwnLastIndices(false);
+            AOT::RuntimeHooks::didSwapSynchronousModuleQueue(vm);
+#endif
 
         size_t reservedZone = vm.softReservedZoneSize();
         bool handlesError = reservedZone != Options::softReservedZoneSize();
@@ -992,11 +1001,12 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.putBack(fieldsOfCompiledCode());
 #endif
         words.putBack(fieldsOfVM());
-        takeBackRegExpStatics(fiber);
+        takeBackRegExpState(fiber);
         vm.apiLock().m_lockCount = lockCount;
-        m_member->ownLastIndices->takeBack(WTF::move(lastIndices));
+#if ENABLE(AOT)
         if (changesQueueing)
-            vm.setHasOwnLastIndices(hadOwnLastIndices);
+            AOT::RuntimeHooks::didSwapSynchronousModuleQueue(vm);
+#endif
         m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()) = WTF::move(weakRefTargets);
         vm.stringRecursionCheckVisitedObjects = WTF::move(joinedObjects);
         vm.m_aboutToBeNotifiedRejectedPromises = WTF::move(rejectedPromises);
@@ -1048,7 +1058,7 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         vm.aotState().instanceOfRecentRun.entryFrame = nullptr;
 #endif
     };
-    if (hostHasState || hasRareState() || hasRegExpStatics() || hasNativeFrames()) [[unlikely]] {
+    if (hostHasState || hasRareState() || hasRegExpState() || hasNativeFrames()) [[unlikely]] {
         auto copy = swapCommonState;
         setRareStateAside(copy);
     } else
@@ -1787,8 +1797,8 @@ ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait
         return { };
     }
 
-    if ((wait.hasRegExpStatics = hasRegExpStatics()))
-        setRegExpStaticsAside(&fiber);
+    if ((wait.hasRegExpState = hasRegExpState()))
+        setRegExpStateAside(&fiber);
     wait.thread = m_member->thread;
     m_promises.charge(wait.thread);
     wait.topCallFrame = std::exchange(vm.topCallFrame, nullptr);
@@ -1836,8 +1846,8 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         InternalFieldTuple* context = m_member->realmState->asyncContextData;
         context->putInternalField(vm, 0, wait.asyncContext);
         context->putInternalField(vm, 1, wait.stateOfLibrary);
-        if (wait.hasRegExpStatics)
-            takeBackRegExpStatics(fiber);
+        if (wait.hasRegExpState)
+            takeBackRegExpState(fiber);
 #if ENABLE(AOT)
         vm.aotState().instanceOfRecentRun.entryFrame = nullptr;
 #endif
@@ -2192,8 +2202,8 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
 {
     VM& vm = *m_vm;
     ThreadRealmState& state = *m_member->realmState;
-    if (hasRegExpStatics())
-        setRegExpStaticsAside(nullptr);
+    if (hasRegExpState())
+        setRegExpStateAside(nullptr);
     state.asyncContextData->putInternalField(vm, 0, jsUndefined());
     state.asyncContextData->putInternalField(vm, 1, jsUndefined());
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
@@ -2365,7 +2375,6 @@ void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
 {
     LoopHolds::checkMayStop();
     assumeThreadsEnabledIs<true>();
-    m_vm->didReachSynchronizationPoint();
     uint32_t index = thread->m_indexOfQueue.load(std::memory_order_acquire);
     // Neither can move while one runs above the other, and a Thread of another starter is likely to wait for further ones.
     bool mayNest = !m_pool.m_movesThreads || thread->m_starter.get() == m_member->thread;
@@ -2662,7 +2671,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         setCurrentThread(thread);
         if (!fiber.wordsSetAside.isEmpty()) {
             context->putInternalField(vm, 1, JSValue::decode(words.pop()));
-            takeBackRegExpStatics(fiber);
+            takeBackRegExpState(fiber);
         }
         if (fiber.isWoken || !thread->mailbox()->cancelWait())
             fiber.consumeUnpark(vm);
@@ -2703,8 +2712,8 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
             break;
         if (wait == ThreadMailbox::Wait::HasTask)
             continue;
-        if (hasRegExpStatics() || context->getInternalField(1).isCell()) {
-            setRegExpStaticsAside(&fiber);
+        if (hasRegExpState() || context->getInternalField(1).isCell()) {
+            setRegExpStateAside(&fiber);
             words.push(JSValue::encode(context->getInternalField(1)));
         }
         context->putInternalField(vm, 0, jsUndefined());

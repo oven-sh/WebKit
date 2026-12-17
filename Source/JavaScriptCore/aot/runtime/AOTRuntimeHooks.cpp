@@ -304,14 +304,14 @@ static ALWAYS_INLINE void updateMicrotaskQueueingOfInstances(VM& vm)
 {
     for (Instance* instance : vm.aotState().instances) {
         instance->realm.microtaskQueue = &instance->globalObject->microtaskQueue();
-        instance->awaitMustSuspend = !instance->globalObject->canFastQueueMicrotask() || vm.hostObservesMicrotaskBoundaries() || vm.m_synchronousModuleQueue || vm.hasOwnLastIndices();
+        instance->awaitMustSuspend = !instance->globalObject->canFastQueueMicrotask() || vm.hostObservesMicrotaskBoundaries() || vm.m_synchronousModuleQueue;
         if (instance->awaitMustSuspend)
             takeAwayRightToContinue(*instance);
     }
 }
 
-// Leaf operations get here, so this must not allocate or go on with a load.
-void didChangeHasOwnLastIndices(VM& vm)
+// This is in the middle of a switch of Threads, so it must not allocate or go on with a load.
+void didSwapSynchronousModuleQueue(VM& vm)
 {
     updateMicrotaskQueueingOfInstances(vm);
 }

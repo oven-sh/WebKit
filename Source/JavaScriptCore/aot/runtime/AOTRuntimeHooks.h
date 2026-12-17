@@ -80,7 +80,7 @@ void finishFillingObjects(VM&);
 void transferEagerLoadsToLoader(VM&);
 void didStartWatchingReplacements(VM&);
 void didChangeMicrotaskQueueing(VM&);
-void didChangeHasOwnLastIndices(VM&);
+void didSwapSynchronousModuleQueue(VM&);
 void didMoveStorageOf(VM&, JSCell* view);
 void willRecompileRegExp(VM&);
 void didChangeGlobalLexicalBindings(JSGlobalObject*);

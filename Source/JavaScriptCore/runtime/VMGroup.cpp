@@ -132,7 +132,7 @@ extern "C" CodeBlock* SYSV_ABI llint_code_block_of_current_thread(CallFrame* cal
 }
 
 VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
-    : ownLastIndices(makeUnique<OwnLastIndices>(&vm == &group->rootVM() ? StripedLastIndices::create() : group->rootVM().groupMember()->ownLastIndices->striped.copyRef()))
+    : ownLastIndices(makeUnique<OwnLastIndices>(&vm == &group->rootVM() ? nullptr : group->rootVM().groupMember()->ownLastIndices.get()))
     , m_vm(vm)
     , m_group(WTF::move(group))
 {

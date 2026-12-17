@@ -606,7 +606,8 @@ void ResolvedCallEmitter::generateMatchHeldRegExpParts(const ValueContext& value
 void ResolvedCallEmitter::generateGetRegExpLastIndex(const ValueContext& value)
 {
     CellPointer regExpObject = in<CellPointer>(value->regExpOperand());
-    define(value, low32(Integer(m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), regExpObject.value(), RegExpObject::offsetOfLastIndex())))));
+    Boxed word(m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), regExpObject.value(), RegExpObject::offsetOfLastIndex())));
+    define(value, low32(Integer(SharedElementEmitter(m_generator).lastIndexUnlessMarked(regExpObject, word).value())));
 }
 
 void ResolvedCallEmitter::generateStringLengthWithoutMatches(const ValueContext& value)

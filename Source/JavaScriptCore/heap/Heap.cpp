@@ -101,6 +101,7 @@
 #include "ModuleProgramExecutable.h"
 #include "ModuleRegistryEntry.h"
 #include "NumberObject.h"
+#include "OwnLastIndices.h"
 #include "PinballCompletion.h"
 #include "PreventCollectionScope.h"
 #include "ProgramExecutable.h"
@@ -3953,6 +3954,8 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
             m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::WeakSets);
+            if (VMGroupMember* member = vm().groupMember())
+                member->ownLastIndices->visitValuesOfMarkedKeys(visitor);
             RefPtr<SharedTask<void(decltype(visitor)&)>> task = m_objectSpace.forEachWeakInParallel<decltype(visitor)>(visitor);
             visitor.addParallelConstraintTask(WTF::move(task));
         })),

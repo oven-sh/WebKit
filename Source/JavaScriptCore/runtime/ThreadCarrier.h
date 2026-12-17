@@ -476,12 +476,14 @@ private:
     bool hasNativeFrames() const;
     bool hasRareState() const;
     bool hasRegExpStatics() const;
+    // Those or OwnLastIndices.
+    bool hasRegExpState() const;
     bool lookAtHost();
     template<typename Function> void setThreadAside(bool hostHasState, const Function&);
     void setRareStateAside(const ScopedLambda<void()>&);
-    // Without a fiber they are dropped.
-    void setRegExpStaticsAside(ThreadFiber*);
-    void takeBackRegExpStatics(ThreadFiber&);
+    // Without a fiber it is dropped.
+    void setRegExpStateAside(ThreadFiber*);
+    void takeBackRegExpState(ThreadFiber&);
 
     ThreadFiber& createFiber(ThreadFiber::Job, JSThread*);
     void destroyFiber(ThreadFiber&);

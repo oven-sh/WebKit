@@ -710,6 +710,26 @@ bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) c
     return m_facts.sharing().sharesRegExpMadeAt(m_code.inlineFrames()[origin.inlineFrame].callee, origin.position);
 }
 
+Boxed SharedElementEmitter::lastIndexUnlessMarked(CellPointer regExpObject, Boxed wordInObject)
+{
+    if (!m_program.usesThreads)
+        return wordInObject;
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    LBasicBlock isPlain = newBlock();
+    LBasicBlock isMarked = newBlock();
+    LValue flags = m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), regExpObject.value(), RegExpObject::offsetOfRegExpAndFlags()));
+    m_out.branch(m_out.testIsZero64(flags, RegExpObject::sharedLiteralFlag), normalEdge(isPlain), rareEdge(isMarked));
+    Join<Boxed> join(m_out);
+    m_out.appendTo(isPlain);
+    join.add(wordInObject);
+    m_out.appendTo(isMarked);
+    LBasicBlock isNotRecent = newBlock();
+    join.add(loadRecentLastIndexOrElse(boxCell(regExpObject), isNotRecent));
+    m_out.appendTo(isNotRecent);
+    join.add(callWithoutSite<Boxed>(RuntimeOperation::LastIndexOfSharedRegExp, { regExpObject }, { .isOnRarePath = true }));
+    return join.finish();
+}
+
 Boxed SharedElementEmitter::loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise)
 {
     return Boxed(loadWithoutLock({ receiver.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
@@ -722,7 +742,7 @@ void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed numb
     LBasicBlock isNotRecent = newBlock();
     LBasicBlock done = newBlock();
     LValue store = loadWithoutLock({ receiver.value(), number.value() }, isNotRecent, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
+        failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr()));
     });
     m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
     m_out.jump(done);
@@ -744,23 +764,32 @@ Boxed SharedElementEmitter::loadLastIndexForMatchOrElse(CellPointer regExpObject
 
 void SharedElementEmitter::storeLastIndexBehindMatch(CellPointer regExpObject, Boxed number)
 {
-    LBasicBlock isContended = newBlock();
-    LBasicBlock done = newBlock();
-    LValue store = loadWithoutLock({ regExpObject.value(), number.value() }, isContended, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(tryStoreLastIndexBehindMatch(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    Machine::PatchOperation* store = m_out.patchpoint(Machine::Void);
+    store->effects = Machine::Effects::none();
+    m_heaps.decoratePatchpointRead(&m_heaps.root, store);
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store);
+    store->setRunsWithoutFrame(true);
+    store->appendSomeRegister(regExpObject.value());
+    store->appendSomeRegister(number.value());
+    store->numGPScratchRegisters = 1;
+    if (!isX86_64())
+        store->clobber(RegisterSet::macroClobberedGPRs());
+    store->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
+        if (!isX86_64())
+            allowScratch.emplace(jit);
+        AOT::storeLastIndexBehindMatch(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0));
     });
-    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
-    m_out.jump(done);
-
-    m_out.appendTo(isContended);
-    callLeaf<Integer>(RuntimeOperation::TryStoreSharedLastIndex, { regExpObject, number, Pointer(m_instance) });
-    m_out.jump(done);
-    m_out.appendTo(done);
 }
 
 void SharedElementEmitter::setRegExpIsShared(CellPointer unseen, bool isShared)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
+    if (!isShared) {
+        TypedPointer lastIndex = m_out.address(m_heaps.entire(AbstractHeap::RegExpState), unseen.value(), RegExpObject::offsetOfLastIndex());
+        m_out.store64(lastIndexUnlessMarked(unseen, Boxed(m_out.load64(lastIndex))).value(), lastIndex);
+    }
     TypedPointer word = m_out.address(m_heaps.entire(AbstractHeap::RegExpState), unseen.value(), RegExpObject::offsetOfRegExpAndFlags());
     LValue bits = m_out.load64(word);
     m_out.store64(isShared ? m_out.bitOr(bits, m_out.constInt64(RegExpObject::sharedByThreadsFlags)) : m_out.bitAnd(bits, m_out.constInt64(~RegExpObject::sharedByThreadsFlags)), word);
@@ -810,25 +839,8 @@ ValueID SharedElementEmitter::receiverThatAloneGetsPattern(ValueID made) const
     return std::ranges::find(values, call.calleeOperand()) < std::ranges::find(values, made) ? read.objectOperand() : ValueID();
 }
 
-void SharedElementEmitter::didReachSynchronizationPoint()
-{
-    if (m_facts.sharing().ofKind(SharedKind::RegExp) != Sharing::Shared)
-        return;
-    LBasicBlock forgets = newBlock();
-    LBasicBlock done = newBlock();
-    loadWithoutLock({ vm().value() }, forgets, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasOwnLastIndices))));
-    });
-    m_out.jump(done);
-    m_out.appendTo(forgets);
-    callWithoutSite<Condition>(RuntimeOperation::ForgetOwnLastIndices, { }, { .isOnRarePath = true });
-    m_out.jump(done);
-    m_out.appendTo(done);
-}
-
 void SharedElementEmitter::didSynchronizeWithOtherThreads()
 {
-    didReachSynchronizationPoint();
     LBasicBlock hasChanges = newBlock();
     LBasicBlock done = newBlock();
     loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {

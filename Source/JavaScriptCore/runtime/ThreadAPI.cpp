@@ -157,7 +157,6 @@ DEFINE_THREAD_FUNCTION(constructThread)
 #endif
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
         callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
-    vm.didReachSynchronizationPoint();
     bool didStart = ThreadCarrier::of(vm).tryStart(thread);
     RETURN_IF_EXCEPTION(scope, { });
     if (!didStart)
@@ -529,8 +528,6 @@ public:
     JSValue load(Intent intent)
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
-        // The property may be a lastIndex.
-        m_vm.didReachSynchronizationPoint();
         if (m_receiver != m_object) [[unlikely]] {
             checkProxiesOfContexts(intent);
             RETURN_IF_EXCEPTION(scope, { });
@@ -641,9 +638,7 @@ public:
     // The other properties that are stored to without the lock. Too rare for a compare-and-swap of their own.
     bool needsOtherThreadsStopped() const
     {
-        if (m_index)
-            return m_object->type() == DirectArgumentsType || m_object->type() == ScopedArgumentsType;
-        return m_object->type() == RegExpObjectType && m_name == m_vm.propertyNames->lastIndex.impl();
+        return m_index && (m_object->type() == DirectArgumentsType || m_object->type() == ScopedArgumentsType);
     }
 
 private:
@@ -813,7 +808,6 @@ static uintptr_t endWaitOnProperty(VM& vm, ThreadWait& wait)
 {
     Ref waiter = adoptRef(*std::bit_cast<ThreadWaiter*>(wait.words[1]));
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     if (wait.wasWoken) [[likely]]
         return JSValue::encode(vm.smallStrings.okString());
     waiter->tryStopSleeping(vm);
@@ -1095,7 +1089,6 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
     if (representation == AOT::SlotRepresentation::JSValue || representation == AOT::SlotRepresentation::OptionalInt32)
         rememberAtomicField(state, *object, key.asCell(), *field);
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     return result;
 }
 #endif
@@ -1104,7 +1097,6 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 {
     auto didSynchronize = makeScopeExit([&] {
         globalObject->vm().didSynchronizeWithOtherThreads();
-        globalObject->vm().didReachSynchronizationPoint();
     });
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

@@ -198,9 +198,6 @@ void generateStepAsyncGenerator(StubAssembler& jit)
     makeRequestAndRun(false);
     if (!isShared.empty()) {
         isShared.link(&jit);
-        // JSAsyncGenerator::stateForRequest() drops them.
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
-        stepsInEngine.append(jit.branchTest8(CCallHelpers::NonZero, Address(word, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasOwnLastIndices))));
         makeRequestAndRun(true);
     }
 

@@ -249,7 +249,6 @@ void SynchronizationEmitter::generateEndHold()
     callWithoutSite<Condition>(RuntimeOperation::DidReleaseLock, { CellPointer(lock) }, { .isOnRarePath = true });
     m_out.jump(isReleased);
     m_out.appendTo(isReleased);
-    SharedElementEmitter(generator()).didReachSynchronizationPoint();
 }
 
 struct SynchronizationEmitter::AtomicField {
@@ -443,7 +442,6 @@ bool SynchronizationEmitter::tryGenerateCall(const ValueContext& value)
         } else {
             LBasicBlock hasWaiters = newBlock();
             branchUnless(Condition(m_out.isZero64(atomicLoad(condition, JSThreadCondition::offsetOfFirstWaiter(), sizeof(void*)))), hasWaiters);
-            SharedElementEmitter(generator()).didReachSynchronizationPoint();
             join.add(boxedConstant(jsNumber(0)));
             m_out.appendTo(hasWaiters);
             join.add(boxInt32(low32(callWithoutSite<Integer>(RuntimeOperation::NotifyCondition, { condition, word32(builtin == Builtins::ConditionPrototypeNotify ? 1 : INT32_MAX) }, { .isOnRarePath = true }))));

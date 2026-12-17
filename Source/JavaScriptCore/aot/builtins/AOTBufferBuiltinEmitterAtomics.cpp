@@ -11,7 +11,6 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTConversionEmitter.h"
 #include "AOTResultRules.h"
-#include "AOTSharedElementEmitter.h"
 #include "AOTTypeArena.h"
 #include "AOTTypedArrayKinds.h"
 #include "AOTVector.h"
@@ -416,7 +415,6 @@ void BufferBuiltinEmitter::generateAtomics(const InlineCall& call)
 
     LValue access = emitAtomicAccess(operation, operands.span(), address, width);
     ensureStillAliveHere(view);
-    SharedElementEmitter(m_generator).didReachSynchronizationPoint();
     if (m_program.usesThreads && operation != AtomicsOperation::Store) {
         // VM::didSynchronizeWithOtherThreads(). The heap keeps the load behind the access.
         LBasicBlock hasChanges = newBlock();

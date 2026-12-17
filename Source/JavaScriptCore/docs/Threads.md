@@ -371,35 +371,24 @@ own until its job ends. A `FinalizationRegistry` calls back on the thread that m
 
 ## The `lastIndex` of a RegExp
 
-Libraries keep `/g` and `/y` RegExps in module variables and use `lastIndex` as an argument and a result of `exec()`. So between two
-*synchronization points* a thread reads what it has stored there, whatever other threads store. A store goes to the object and to a table of the
-thread (`VMGroupMember::ownLastIndices`), a read asks the table first, and `VM::didReachSynchronizationPoint()` empties it. A program in which
-those points order the accesses cannot tell. A value for each thread would not do, since an `await` can move a loop to another thread.
+Libraries keep `/g` and `/y` RegExps in module variables, use `lastIndex` as an argument and a result of `exec()`, and count on its being 0 when a loop begins.
+So each Thread, and the main thread, has its own `lastIndex` for every RegExp. It begins at 0, and no store of another thread changes it, whatever orders the two.
+That relies on an `await` going on in the Thread that awaited. A position that is only in a RegExp does not go along when a scanner or a generator is given to another Thread.
 
-- The points are the start of a job, the return to the event loop, `Lock`, `Condition`, `Atomics`, `new Thread`, `join()`, and a request to an async generator.
-  Settling a promise shows a thread nothing new, so that counts where the settlement is seen: in the job, or in the embedder's `peek()`.
-- Nothing else is one: no lock of the engine, collection, module load or step of a generator. Nor is what the engine cannot see, such as an atomic of
-  WebAssembly or a pipe. A thread that hands a RegExp over and takes it back by such means alone still reads its own value.
-- A thread that has stored nothing reads the object. So a loop that assumes that it starts at 0 still races. Preventing that would take holding stores
-  back until the next release, and a release that the engine does not see would then lose them.
-- The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
+- The values of the running Thread are in `VMGroupMember::ownLastIndices`: recent entries that are mapped directly, and a map for what they displace. A zero needs no entry.
+- They are set aside, taken back and dropped with the legacy statics (`ThreadCarrier::setRegExpStateAside()`), so they do not keep a Thread from changing carriers.
+  A few go among the words of the fiber, and the rest stay in the map, which goes along.
+- The keys are weak, but for those few. A value lives as long as its key, and while its Thread is set aside.
+- Making the property read-only fixes it for all threads, at what the thread that does so sees.
+- A `matchAll()` iterator has one position for all threads, if its matcher is a RegExp. Steps that overlap in an `exec()` of the program can repeat matches.
 
-Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
-analysis calls `Shared` (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
-So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads and stores, `replace()`, and matches in a stub or in line look for it among the recent entries of
-the table, which are mapped directly. A store or a match makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
-Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex` of a shared `/g` or `/y` RegExp read-only. The word of any other shared RegExp
-changes only under its lock. A compiled match that does not use the value only tests
-that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
+Only a RegExp that `isSharedByThreads()` from its birth uses the table: all that the interpreter and the runtime make for the program, and in compiled code those that the
+analysis calls `Shared` or sees written and handed over (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs stores and matches of other RegExps no test.
+So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads and stores, `replace()`, and matches in a stub or in line look for it among the recent entries.
+A store or a match makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it. Any other read tests the mark before it takes the word in the object.
 
-A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, and threads that step one RegExp would pass its cache line around.
-So in a compiled program, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. With a clock that is slow, or as coarse as that of Windows, it stays contended.
-
-- Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, on x86 even one
-  that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
-- The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
-  older than those. If it lands on a stamped word, it counts as the next after that one.
-- The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
+A store of a number takes no lock and does not write to the object. A compiled match that does not use the value only tests that the word in the object is a number,
+so the store of an object, a symbol or a BigInt leaves `undefined` there for good, under the lock.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
 
@@ -511,8 +500,8 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
 These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
-or a new prototype for it; a new prototype or an accessor for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
-transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
+or a new prototype for it; a new prototype or an accessor for an array; moving the static fields of a class to properties; recompiling a RegExp;
+transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
@@ -679,7 +668,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A field that moves under the lock.** There is a store fence between the new order word and structure and the emptying of the slot. `GetSharedAtSite` has a load fence between
   an empty slot and its look at those two. A cached read of an extra property ends with a load fence, so a later load of the slot finds it empty.
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
-- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing. One that has become read-only gets its value first, and has a load fence behind the test of the flag.
+- **A `lastIndex`** that has become read-only gets its value first, and has a load fence behind the test of the flag.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.
@@ -693,7 +682,6 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.
   Segments and directories are filled, fenced and then linked, and are reached by address dependencies.
 - **A stamp** (`StampClock::take()`) is read behind `dsb` and `isb`, since no `dmb` orders a read of the counter. Its writer waits for the next tick before it stores, so whoever has seen that store gets a greater stamp.
-  The stripes of a `lastIndex` are entered, fenced and then announced by the per-cell bit, which has a load fence behind it.
 - **The scheduler.** Where one side publishes work and then looks for a sleeper, while the other says that it sleeps and then looks for work, all four accesses are sequentially consistent. A load that
   only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread at a time, and by the collector while that is stopped.
 - **Moving Threads.** A fiber, its frames, a stack that is lent and all that the Thread has written change hands under the lock of a `ReleasedFibers`, after the carrier has left that stack.

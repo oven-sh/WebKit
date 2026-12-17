@@ -25,37 +25,25 @@ constexpr unsigned ticksToWait = 2;
 constexpr unsigned ticksToWait = 1;
 #endif
 
-enum class Quality : uint8_t {
-    Slow,
-    Coarse, // To wait for it costs less than a miss of the cache.
-    Fine, // It ticks faster than it can be read.
-};
-
-NEVER_INLINE inline Quality measure()
+NEVER_INLINE inline bool ticksFasterThanItIsRead()
 {
     uint64_t shortest = UINT64_MAX;
-    uint64_t shortestTick = UINT32_MAX;
     for (uint64_t last = read(), count = 0; count < 256; ++count) {
         uint64_t now = read();
-        uint64_t step = now - std::exchange(last, now);
-        shortest = std::min(shortest, step);
-        if (step)
-            shortestTick = std::min(shortestTick, step);
+        shortest = std::min(shortest, now - std::exchange(last, now));
     }
-    if (shortest >= 4 && shortest < 100)
-        return Quality::Fine;
-    return shortestTick * ticksToWait < 60 ? Quality::Coarse : Quality::Slow;
+    return shortest >= 4 && shortest < 100;
 }
 
-// For a write that follows. Any clock will do, since that write waits until the clock has left its stamp behind.
-ALWAYS_INLINE uint64_t take(Quality quality)
+// For a write that follows. The clock has left the stamp behind by then, if it ticksFasterThanItIsRead().
+ALWAYS_INLINE uint64_t take()
 {
 #if CPU(ARM64)
     // The counter is no memory, so no dmb keeps its read behind earlier loads.
     __asm__ volatile("dsb ishld\n isb" ::: "memory");
 #endif
     const uint64_t stamp = read();
-    if (isX86() && ticksToWait == 1 && quality == Quality::Fine) [[likely]]
+    if (isX86() && ticksToWait == 1)
         return stamp;
     for (uint64_t last = stamp, ticks = 0; ticks < ticksToWait;) {
         uint64_t now = read();

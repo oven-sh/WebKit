@@ -38,7 +38,7 @@ for (const giveWay of [sleep, joinChild, spinUntilAnotherHasRun]) {
         shouldBe(log.join(), "end,true");
 }
 
-// Being preempted is no synchronization point.
+// A Thread that is preempted keeps its lastIndex.
 const shared = /a/g;
 inParallel(4, index => {
     shared.lastIndex = index;

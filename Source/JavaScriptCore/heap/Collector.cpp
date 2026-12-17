@@ -1132,7 +1132,7 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
             heap.endMarking();
     });
     if (m_group) {
-        m_group->rootVM().groupMember()->ownLastIndices->striped->settle();
+        m_group->rootVM().groupMember()->ownLastIndices->removeDeadKeysOfMapsSetAside(m_group->rootVM().heap);
         m_helpingThreads->forEachHeapInParallel([&](Heap& heap) {
             assertIsConductorWithWorldStopped(conn);
             heap.willEndMarkingInGroup();

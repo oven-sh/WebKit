@@ -365,7 +365,6 @@ void JSThread::callFunction(VM& vm)
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     Values values = takeValues();
     JSObject* function = asObject(JSValue::decode(values[0]));
     ArgList arguments { &values[2], m_numberOfArguments };
@@ -424,7 +423,6 @@ bool JSThread::isFailureUnhandled()
 Exception* JSThread::uncaughtException(VM& vm)
 {
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     return exception() ? uncheckedDowncast<Exception>(exception().get()) : Exception::create(vm, thrownValue(realm(), vm), Exception::StackCaptureAction::DoNotCaptureStack);
 }
 
@@ -453,7 +451,6 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
 ALWAYS_INLINE JSValue JSThread::thrownValue(JSGlobalObject* globalObject, VM& vm)
 {
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     switch (m_ending) {
     case Ending::Completed:
         return m_didThrow ? result().get() : JSValue();

@@ -1,7 +1,7 @@
 //@ requireOptions("--useJSThreads=1")
 load("./resources/harness.js", "caller relative");
 
-// Runs a function on another thread and waits for it, without a synchronization point on this one.
+// Runs a function on another thread and waits for it, without setting this one aside.
 const mailbox = { work: null, isOpen: true };
 new Thread(() => {
     while (mailbox.isOpen) {
@@ -95,7 +95,7 @@ function readOnly() {
     }
 }
 
-async function synchronizationPoints() {
+async function synchronization() {
     const regExp = /\w+/g;
     const diverge = () => {
         regExp.lastIndex = 3;
@@ -104,31 +104,31 @@ async function synchronizationPoints() {
     };
     const lock = new Lock, ended = new Thread(() => { }), words = new Int32Array(new SharedArrayBuffer(4));
     const points = [
-        () => lock.hold(() => shouldBe(regExp.lastIndex, 1)),
+        () => lock.hold(() => shouldBe(regExp.lastIndex, 3)),
         () => lock.hold(diverge),
         () => new Condition().notify(),
         () => new Thread(() => { }),
         () => ended.join(),
-        () => shouldBe(Atomics.load(regExp, "lastIndex"), 1),
-        () => shouldBe(Atomics.add(regExp, "lastIndex", 0), 1),
+        () => shouldBe(Atomics.load(regExp, "lastIndex"), 3),
+        () => shouldBe(Atomics.add(regExp, "lastIndex", 0), 3),
     ];
     for (const name of ["load", "store", "add", "exchange", "compareExchange", "wait", "waitAsync", "notify"])
         points.push(() => Atomics[name](words, 0, 0, 0), () => Atomics[name]({ word: 0 }, "word", 0, 0));
     for (const point of points) {
         diverge();
         point();
-        shouldBe(regExp.lastIndex, 1);
+        shouldBe(regExp.lastIndex, 3);
     }
 
     for (let i = 0; i < 3; ++i) {
         diverge();
         await i;
-        shouldBe(regExp.lastIndex, 1);
+        shouldBe(regExp.lastIndex, 3);
     }
     shouldBe(await new Promise(resolve => setTimeout(() => {
         setTimeout(() => resolve(regExp.lastIndex));
         diverge();
-    })), 1);
+    })), 3);
 }
 
 function sharedIterator() {
@@ -140,29 +140,25 @@ function sharedIterator() {
     }
 }
 
-async function sharedAsyncGenerator() {
-    const regExp = /\w+/g, { promise, resolve } = Promise.withResolvers(), state = { mayResolve: false, isIdle: false };
+async function asyncGeneratorThatAwaitsAnotherThread() {
+    const regExp = /\w+/g, { promise, resolve } = Promise.withResolvers();
     const generator = (async function* () {
         regExp.test(text);
         await promise;
         yield regExp.exec(text)[0];
         yield regExp.exec(text)[0];
     })();
-    new Thread(() => {
-        while (!state.mayResolve) { }
-        resolve();
-    });
-    generator.next().then(() => { state.isIdle = true; });
-    state.mayResolve = true;
-    while (!state.isIdle) { }
+    const first = generator.next();
+    new Thread(resolve).join();
+    shouldBe((await first).value, "bb");
     shouldBe((await generator.next()).value, "cc");
 }
 
 const numbers = Array.from({ length: 40 }, (_, i) => i).join();
 
 // Two threads take turns to settle what the loop awaits. They use plain variables, so that only the awaits synchronize.
-async function migratingLoop() {
-    const regExp = /\d+/g, found = [], ids = [], next = [null, null];
+async function loopThatAwaitsOtherThreads() {
+    const regExp = /\d+/g, found = [], next = [null, null];
     let isDone = false;
     const threads = [0, 1].map(index => new Thread(async () => {
         while (!isDone) {
@@ -178,16 +174,14 @@ async function migratingLoop() {
         for (let match; found.length <= 40 && (match = regExp.exec(numbers));) {
             const index = found.push(match[0]) & 1;
             await new Promise(resolve => Promise.resolve().then(() => { next[index] = resolve; }));
-            ids.push(Thread.current.id);
         }
         isDone = true;
     })();
     await Promise.all(threads.map(thread => thread.asyncJoin()));
     shouldBe(found.join(), numbers);
-    assert(ids.every((id, i) => id !== ids[i - 1]));
 }
 
-function handOffUnderLock() {
+function turnsUnderLock() {
     for (const waits of [false, true]) {
         const regExp = /\d+/g, lock = new Lock, condition = new Condition, found = [];
         inParallel(2, index => {
@@ -205,7 +199,38 @@ function handOffUnderLock() {
                 });
             }
         });
-        shouldBe(found.join(), numbers);
+        shouldBe(found.join(), found.map((_, i) => i >> 1).join());
+    }
+}
+
+function loopsThatBeginAtZero() {
+    const regExp = /\d+/g;
+    regExp.test(numbers);
+    inParallel(4, () => {
+        for (let i = 0; i < 50; ++i) {
+            let count = 0;
+            while (regExp.exec(numbers))
+                ++count;
+            shouldBe(count, 40);
+        }
+    });
+    shouldBe(regExp.lastIndex, 1);
+}
+
+function threadsThatAreSetAside() {
+    for (const length of [1, 8, 9, 600]) {
+        const regExps = Array.from({ length }, () => /a/y);
+        const descend = depth => {
+            regExps.forEach((regExp, i) => {
+                shouldBe(regExp.lastIndex, 0);
+                regExp.lastIndex = i === 100 ? [depth + i] : depth + i;
+            });
+            for (let i = 0; i < 2; ++i) {
+                new Thread(depth > 1 ? descend : i ? fullGC : edenGC, depth - 1).join();
+                regExps.forEach((regExp, i) => shouldBe(+regExp.lastIndex, depth + i));
+            }
+        };
+        descend(3);
     }
 }
 
@@ -222,11 +247,11 @@ function tokenizers() {
 
 asyncTest(async () => {
     try {
-        for (const test of [ownStores, whatTheEngineDoes, readOnly, synchronizationPoints, sharedIterator])
+        for (const test of [ownStores, whatTheEngineDoes, readOnly, synchronization, sharedIterator])
             await test();
     } finally {
         mailbox.isOpen = false;
     }
-    for (const test of [sharedAsyncGenerator, migratingLoop, handOffUnderLock, tokenizers])
+    for (const test of [turnsUnderLock, loopsThatBeginAtZero, threadsThatAreSetAside, tokenizers, asyncGeneratorThatAwaitsAnotherThread, loopThatAwaitsOtherThreads])
         await test();
 });

@@ -82,14 +82,14 @@ public:
     // For the forms of Atomics that take an object and a key. Nothing if it has no stub for that call.
     std::optional<Boxed> tryCallAtomics(const ValueContext&, BuiltinID, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // That of the VM.
-    void didReachSynchronizationPoint();
-    // Also a synchronization point.
     void didSynchronizeWithOtherThreads();
 
     bool sharesRegExpMadeBy(const OperationContext&) const;
     // For a RegExp that the program has not been given.
     void setRegExpIsShared(CellPointer unseen, bool);
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
+    // For an access that is not shared. The RegExp may be marked anyway: by the runtime that made it, or since another thread uses it at another time.
+    Boxed lastIndexUnlessMarked(CellPointer regExpObject, Boxed wordInObject);
     Boxed loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise);
     void storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise);
     Boxed loadLastIndexForMatchOrElse(CellPointer regExpObject, LBasicBlock otherwise);

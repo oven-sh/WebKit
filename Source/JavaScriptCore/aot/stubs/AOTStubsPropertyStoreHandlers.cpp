@@ -20,6 +20,7 @@
 #include "AOTStubsKeyed.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "AOTStubsRegExp.h"
 #include "Butterfly.h"
 #include "IndexingType.h"
 #include "JSFunction.h"
@@ -630,9 +631,17 @@ void generateStoreSlot(StubAssembler& jit)
     }
     case Slot::Kind::ArrayLength: {
         Jump isLength = slot.branchUnlessFlag(jit, Slot::isLastIndexOfRegExp);
-        uncached.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+        Jump looksReadOnly = jit.branchTest8(CCallHelpers::NonZero, Address(receiver, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
         jit.store64(value, Address(receiver, RegExpObject::offsetOfLastIndex()));
         returnAfterStoring(jit, receiver, value);
+
+        if (jit.options().usesThreads) {
+            looksReadOnly.link(&jit);
+            uncached.append(jit.branchIfNotNumber(value));
+            uncached.append(tryStoreRecentLastIndex(jit, receiver, value, T10));
+            jit.returnToCaller();
+        } else
+            uncached.append(looksReadOnly);
 
         isLength.link(&jit);
         static constexpr unsigned maxElementsClearedInStub = 64;

@@ -367,12 +367,12 @@ static constinit thread_local uint32_t insertionsInRow;
 
 static ALWAYS_INLINE uint64_t takeStamp()
 {
-    static const bool usesClock = Options::useClockToOrderMapEntries() && StampClock::measure() == StampClock::Quality::Fine;
+    static const bool usesClock = Options::useClockToOrderMapEntries() && StampClock::ticksFasterThanItIsRead();
     struct alignas(128) Counter {
         std::atomic<uint64_t> count;
     };
     static constinit Counter counter { };
-    return firstNewStamp + (usesClock ? StampClock::take(StampClock::Quality::Fine) : counter.count.fetch_add(1));
+    return firstNewStamp + (usesClock ? StampClock::take() : counter.count.fetch_add(1));
 }
 
 // While this stays the same, an address is that of the same cell. Only a full collection frees a marked one.

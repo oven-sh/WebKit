@@ -24,6 +24,7 @@ struct SharingTables {
     struct OfValue {
         Sharing operation { Sharing::Confined };
         Sharing value { Sharing::Confined };
+        bool isRegExpThatChangesThreads { false };
     };
 
     struct OfFunction {
@@ -228,6 +229,8 @@ private:
     bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
+    BitVector findObjectsInResults();
+    BitVector findRegExpsThatChangeThreads();
     void publishWhatWakesJoinedThreads();
     void publishRejectionsOfJoins();
     void publishContents();
@@ -846,9 +849,7 @@ void Classifier::publishContents()
     }
 }
 
-// refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
-// So does the rejection of a promise that it has made, which is reported there.
-void Classifier::publishWhatWakesJoinedThreads()
+BitVector Classifier::findObjectsInResults()
 {
     BitVector reached;
     Vector<Object> pending;
@@ -864,6 +865,37 @@ void Classifier::publishWhatWakesJoinedThreads()
         if (data.kind == ObjectKind::Frame)
             std::ranges::for_each(m_flow.at(data.coroutine).values, reach);
     }
+    return reached;
+}
+
+// Each thread has its own lastIndex, also where nothing races.
+BitVector Classifier::findRegExpsThatChangeThreads()
+{
+    BitVector isInResult = findObjectsInResults();
+    BitVector isWritten;
+    BitVector isUsedOnThread;
+    for (const AccessData& access : m_flow.accesses) {
+        if (access.kind == AccessKind::Hold)
+            continue;
+        for (Object object : m_flow.objectsOf(access.base)) {
+            if (!m_flow.at(object).is(BuiltinClasses::RegExp) || (!at(object).publishedBy && !isInResult.get(object.index())))
+                continue;
+            if (access.kind != AccessKind::Read)
+                isWritten.set(object.index());
+            // The uses include reads through an heir.
+            if (m_offMainThread.contains(access.step) || at(object).all.contains(Use::ThreadReads))
+                isUsedOnThread.set(object.index());
+        }
+    }
+    isWritten.filter(isUsedOnThread);
+    return isWritten;
+}
+
+// refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
+// So does the rejection of a promise that it has made, which is reported there.
+void Classifier::publishWhatWakesJoinedThreads()
+{
+    BitVector reached = findObjectsInResults();
     for (auto [step, node] : m_flow.timers) {
         for (Object timer : m_flow.objectsOf(node)) {
             if (mayRunOnThread(step) && reached.get(timer.index()))
@@ -1753,6 +1785,9 @@ void Classifier::fill(SharingTables& tables)
             raise(tables.variables.last(), Sharing::ReadOnly);
     }
 
+    const BitVector regExpsThatChangeThreads = findRegExpsThatChangeThreads();
+    if (!regExpsThatChangeThreads.isEmpty())
+        tables.kinds[static_cast<size_t>(SharedKind::RegExp)] = Sharing::Shared;
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         const ObjectData& data = m_flow.objects[index];
         Sharing sharing = sharingOfObject(Object(index));
@@ -1816,8 +1851,10 @@ void Classifier::fill(SharingTables& tables)
         row.values.grow(activation.values.size());
         raise(row.call, ofCalls[index]);
         for (size_t value = 0; value < row.values.size(); ++value) {
-            for (Object object : m_flow.objectsOf(activation.values[value]))
+            for (Object object : m_flow.objectsOf(activation.values[value])) {
                 raise(row.values[value].value, sharingOfObject(object));
+                row.values[value].isRegExpThatChangesThreads |= regExpsThatChangeThreads.get(object.index());
+            }
         }
         for (Step step : activation.steps) {
             Sharing sharing = at(step).sharing;
@@ -1836,7 +1873,7 @@ void Classifier::fill(SharingTables& tables)
     for (SharingTables::OfFunction& row : tables.functions) {
         static constexpr OpcodeSet mayMakeRegExp { Opcode::NewRegExp, Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList };
         for (uint32_t index = 0; index < row.values.size(); ++index) {
-            if (ValueID id(index); row.values[index].value == Sharing::Shared && !row.body->isParameter(id) && mayMakeRegExp.contains(row.body->opcodeOf(id)))
+            if (ValueID id(index); (row.values[index].value == Sharing::Shared || row.values[index].isRegExpThatChangesThreads) && !row.body->isParameter(id) && mayMakeRegExp.contains(row.body->opcodeOf(id)))
                 row.positionsOfSharedRegExps.append(row.body->value(id).position());
         }
         std::ranges::sort(row.positionsOfSharedRegExps);

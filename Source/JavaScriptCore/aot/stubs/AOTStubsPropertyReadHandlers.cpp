@@ -21,6 +21,7 @@
 #include "AOTStubsKeyed.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "AOTStubsRegExp.h"
 #include "AOTStubsSharedProperties.h"
 #include "Butterfly.h"
 #include "JSArrayBufferView.h"
@@ -428,6 +429,13 @@ void generateReadSlot(StubAssembler& jit)
             returnInt32(T10);
 
             isLastIndex.link(&jit);
+            if (jit.options().usesThreads) {
+                Jump isInObject = jit.branchTest8(CCallHelpers::Zero, Address(R0, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::sharedLiteralFlag));
+                uncached.append(tryLoadRecentLastIndex(jit, R0, T10));
+                jit.move(T10, R0);
+                jit.returnToCaller();
+                isInObject.link(&jit);
+            }
             jit.load64(Address(R0, RegExpObject::offsetOfLastIndex()), R0);
             jit.returnToCaller();
             return;

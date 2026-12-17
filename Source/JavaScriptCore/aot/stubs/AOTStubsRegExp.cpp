@@ -323,13 +323,13 @@ static void loadPlaceOfRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg p
     jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.recentLastIndices)), place);
 }
 
-[[nodiscard]] static JumpList findRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg place, unsigned refusedFlags = 0)
+[[nodiscard]] static JumpList findRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg place)
 {
     loadPlaceOfRecentLastIndex(jit, value, place);
     JumpList isNotFound { jit.branchPtr(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(OwnLastIndices::Recent, key)), value) };
     isNotFound.append(jit.branchTest8(CCallHelpers::Zero, Address(value, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::sharedLiteralFlag)));
     // It may be restricted to a thread.
-    isNotFound.append(jit.branchTest8(CCallHelpers::NonZero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype | refusedFlags)));
+    isNotFound.append(jit.branchTest8(CCallHelpers::NonZero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
     return isNotFound;
 }
 
@@ -345,23 +345,9 @@ JumpList tryLoadRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg result)
     return failed;
 }
 
-// Jumps if another thread has stored since this one did, so that the runtime can count that.
-[[nodiscard]] static Jump loadLastIndexToOverwrite(CCallHelpers& jit, GPRReg regExpObject, GPRReg place, GPRReg result)
+JumpList tryStoreRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg number, GPRReg place)
 {
-    jit.load64(Address(regExpObject, RegExpObject::offsetOfLastIndex()), result);
-    return jit.branch64(CCallHelpers::NotEqual, recentLastIndexAt(place), result);
-}
-
-JumpList tryStoreRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg number, GPRReg place, GPRReg scratch)
-{
-    JumpList failed = findRecentLastIndex(jit, value, place, TypeInfoPerCellBit);
-    failed.append(loadLastIndexToOverwrite(jit, value, place, scratch));
-    Jump isThere = jit.branch64(CCallHelpers::Equal, scratch, number);
-    // lastIndexIsStoredWithoutLock()
-    loadRegExp(jit, value, scratch);
-    failed.append(jit.branchTest16(CCallHelpers::Zero, Address(scratch, RegExp::offsetOfFlags()), TrustedImm32(globalFlag | stickyFlag)));
-    jit.store64(number, Address(value, RegExpObject::offsetOfLastIndex()));
-    isThere.link(&jit);
+    JumpList failed = findRecentLastIndex(jit, value, place);
     jit.store64(number, recentLastIndexAt(place));
     return failed;
 }
@@ -375,8 +361,9 @@ JumpList tryLoadLastIndexForMatch(CCallHelpers& jit, GPRReg regExpObject, GPRReg
     return failed;
 }
 
-JumpList tryStoreLastIndexBehindMatch(CCallHelpers& jit, GPRReg regExpObject, GPRReg number, GPRReg place, GPRReg scratch)
+void storeLastIndexBehindMatch(CCallHelpers& jit, GPRReg regExpObject, GPRReg number, GPRReg place)
 {
+    RELEASE_ASSERT(noOverlap(regExpObject, number, place));
     Jump isPlain = branchIfPlainLastIndex(jit, regExpObject);
     loadPlaceOfRecentLastIndex(jit, regExpObject, place);
 #if ASSERT_ENABLED
@@ -384,14 +371,11 @@ JumpList tryStoreLastIndexBehindMatch(CCallHelpers& jit, GPRReg regExpObject, GP
     jit.breakpoint();
     isFound.link(&jit);
 #endif
-    JumpList failed { jit.branchTest8(CCallHelpers::NonZero, Address(regExpObject, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)) };
-    failed.append(loadLastIndexToOverwrite(jit, regExpObject, place, scratch));
     jit.store64(number, recentLastIndexAt(place));
-    Jump isThere = jit.branch64(CCallHelpers::Equal, scratch, number);
+    Jump isStored = jit.jump();
     isPlain.link(&jit);
     jit.store64(number, Address(regExpObject, RegExpObject::offsetOfLastIndex()));
-    isThere.link(&jit);
-    return failed;
+    isStored.link(&jit);
 }
 
 // The answer replaces the number.
@@ -405,16 +389,6 @@ static void callTryStoreSharedLastIndex(StubAssembler& jit, GPRReg regExpObject,
         jit.callLeaf(Entry::operationAOTTryStoreSharedLastIndex, WTF::roundUpToMultipleOf<stackAlignmentBytes()>(kept.size() * sizeof(CPURegister)));
         jit.move(GPRInfo::returnValueGPR, number);
     });
-}
-
-static void storeLastIndexBehindMatch(StubAssembler& jit, GPRReg regExpObject, GPRReg number, GPRReg place, GPRReg scratch, std::span<const GPRReg> kept = { })
-{
-    RELEASE_ASSERT(noOverlap(regExpObject, number, place, scratch) && !std::ranges::contains(kept, place) && !std::ranges::contains(kept, scratch));
-    JumpList failed = tryStoreLastIndexBehindMatch(jit, regExpObject, number, place, scratch);
-    Jump isStored = jit.jump();
-    failed.link(&jit);
-    callTryStoreSharedLastIndex(jit, regExpObject, number, kept);
-    isStored.link(&jit);
 }
 
 static void makeLastIndexRecentAndStartOver(StubAssembler& jit, JumpList& isNotRecent, GPRReg regExpObject, std::span<const GPRReg> operands, GPRReg scratch, Label begin, JumpList& slowCases)
@@ -458,7 +432,7 @@ static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registe
     restIsTooShort.link(&jit);
     if (usesThreads) {
         jit.move(TrustedImm64(JSValue::encode(jsNumber(0))), lastIndex);
-        storeLastIndexBehindMatch(jit, regExpObject, lastIndex, length, impl);
+        storeLastIndexBehindMatch(jit, regExpObject, lastIndex, length);
     } else
         resetLastIndex(jit, regExpObject);
     returnResult(jit, TrustedImm64(answers.miss));
@@ -738,7 +712,7 @@ static void recordBoundsOfMatch(StubAssembler& jit, const RecordedBoundsRegister
     finishRecordOfMatch(jit, globalObject, start);
 }
 
-static void advanceLastIndexAndRecordMatch(StubAssembler& jit, GPRReg regExpObject, GPRReg flags, const MatchRecordRegisters& registers, GPRReg alsoKept = InvalidGPRReg)
+static void advanceLastIndexAndRecordMatch(StubAssembler& jit, GPRReg regExpObject, GPRReg flags, const MatchRecordRegisters& registers)
 {
     loadRegExp(jit, regExpObject, registers.regExp);
     jit.load16(Address(registers.regExp, RegExp::offsetOfFlags()), flags);
@@ -748,8 +722,7 @@ static void advanceLastIndexAndRecordMatch(StubAssembler& jit, GPRReg regExpObje
         RELEASE_ASSERT(noOverlap(regExpObject, flags, registers.scratch, registers.offsets, registers.regExp, registers.string));
         jit.load32(matchOutputEntry(registers.offsets, 1), registers.scratch);
         boxInt32(jit, registers.scratch, registers.scratch);
-        const std::array kept { registers.regExp, registers.string, registers.offsets, alsoKept };
-        storeLastIndexBehindMatch(jit, regExpObject, registers.scratch, flags, registers.globalObject, std::span(kept).first(alsoKept == InvalidGPRReg ? 3 : 4));
+        storeLastIndexBehindMatch(jit, regExpObject, registers.scratch, flags);
     } else
         storeEndOfMatchInLastIndex(jit, regExpObject, registers.offsets, registers.scratch);
     keepsLastIndex.link(&jit);
@@ -949,7 +922,7 @@ void generateFinishRegExpExec(StubAssembler& jit)
     });
     needsOperation.append(jit.branchTest64(CCallHelpers::Zero, array));
     if (hasObject)
-        advanceLastIndexAndRecordMatch(jit, objectOrRecord, flags, { .regExp = regExp, .string = string, .offsets = jit.result(), .globalObject = globalObject, .scratch = scratch }, array);
+        advanceLastIndexAndRecordMatch(jit, objectOrRecord, flags, { .regExp = regExp, .string = string, .offsets = jit.result(), .globalObject = globalObject, .scratch = scratch });
     returnResult(jit, array);
 
     needsOperation.link(&jit);
@@ -1270,7 +1243,7 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     if (jit.options().usesThreads) {
         looksReadOnly.link(&jit);
         jit.move(TrustedImm64(JSValue::encode(jsNumber(0))), scratch);
-        JumpList isNotStored = tryStoreRecentLastIndex(jit, regExpObject, scratch, regExp, flags);
+        JumpList isNotStored = tryStoreRecentLastIndex(jit, regExpObject, scratch, regExp);
         Label isStored = jit.label();
         loadRegExpAndFlags(jit, registers, regExpObject);
         jit.jump().linkTo(mayReplace, &jit);

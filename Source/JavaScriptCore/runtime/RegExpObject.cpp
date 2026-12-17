@@ -23,9 +23,7 @@
 
 #include "OwnLastIndices.h"
 #include "RegExpObjectInlines.h"
-#include "StampClock.h"
 #include "VMGroup.h"
-#include <wtf/NumberOfCores.h>
 
 namespace JSC {
 
@@ -82,191 +80,127 @@ void RegExpObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(RegExpObject);
 
+OwnLastIndices::OwnLastIndices(OwnLastIndices* ofRoot)
+    : m_mapsOfGroup(ofRoot ? ofRoot->m_mapsOfGroup.copyRef() : adoptRef(*new MapsOfGroup))
+{
+}
+
+OwnLastIndices::~OwnLastIndices()
+{
+    clear();
+}
+
 JSValue OwnLastIndices::getFromMap(const JSCell* regExp) const
 {
-    return JSValue::decode(m_others.get(regExp));
+    JSValue value = JSValue::decode(m_map->entries.get(regExp));
+    return value ? value : jsNumber(0);
 }
 
 NEVER_INLINE void OwnLastIndices::setInMap(const JSCell* regExp, JSValue value)
 {
-    removeRecent(regExp);
-    m_others.set(regExp, JSValue::encode(value));
-    m_mayHoldCells |= value.isCell();
+    if (Recent& place = m_recent[indexOf(regExp)]; place.regExp() == regExp)
+        place.key = Recent::removed;
+    const bool isZero = value == jsNumber(0);
+    if (!m_map) {
+        if (isZero)
+            return;
+        m_map = makeUnique<Map>();
+        Locker locker { m_mapsOfGroup->lock };
+        m_mapsOfGroup->list.append(m_map.get());
+    }
+    JSValue old = JSValue::decode(isZero ? m_map->entries.take(regExp) : std::exchange(m_map->entries.add(regExp, JSValue::encode(JSValue())).iterator->value, JSValue::encode(value)));
+    m_map->hasNewKeys |= !old && !isZero;
+    m_map->numberOfCells += value.isCell();
+    m_map->numberOfCells -= old && old.isCell();
 }
 
-void OwnLastIndices::clear()
+NEVER_INLINE void OwnLastIndices::clear()
 {
     for (uint8_t index : usedIndices())
         m_recent[index].key = Recent::neverUsed;
     m_numberOfUsedIndices = 0;
-    m_mayHoldCells = false;
-    m_others.clear();
+    if (auto map = std::exchange(m_map, nullptr)) {
+        Locker locker { m_mapsOfGroup->lock };
+        m_mapsOfGroup->list.remove(map.get());
+    }
 }
 
-auto OwnLastIndices::setAside() -> SetAside
+void OwnLastIndices::setAside(Words& words)
 {
-    SetAside entries { { }, std::exchange(m_others, { }), m_mayHoldCells };
+    // Most Threads need no map. The words keep their keys alive and are copied at each switch, so they hold only a few.
+    constexpr size_t maxEntriesInWords = 8;
+    size_t numberOfEntries = 0;
     for (uint8_t index : usedIndices()) {
-        if (m_recent[index].regExp())
-            entries.recent.append(m_recent[index]);
-    }
-    clear();
-    return entries;
-}
-
-void OwnLastIndices::takeBack(SetAside&& entries)
-{
-    clear();
-    m_others = WTF::move(entries.others);
-    m_mayHoldCells = entries.mayHoldCells;
-    for (auto& place : entries.recent)
-        setRecent(place.regExp(), JSValue::decode(place.value));
-}
-
-// The stamp is also a sequence lock.
-struct StripedLastIndices::Stripe {
-    static constexpr uint64_t isBeingWritten = UINT64_MAX;
-
-    std::atomic<uint64_t> stamp { 0 };
-    std::atomic<EncodedJSValue> value { 0 };
-    [[maybe_unused]] std::array<uint8_t, 112> padding;
-};
-
-struct StripedLastIndices::Property {
-    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Property);
-
-    Property(RegExpObject& object, StampClock::Quality clock)
-        : object(object)
-        , clock(clock)
-        , stripes(std::min(2 * WTF::numberOfProcessorCores() + 2, 256))
-    {
-    }
-
-    std::atomic<EncodedJSValue>& word() const { return *std::bit_cast<std::atomic<EncodedJSValue>*>(std::bit_cast<uintptr_t>(&object) + RegExpObject::offsetOfLastIndex()); }
-
-    NEVER_INLINE JSValue newest() const
-    {
-        auto read = [](const std::atomic<uint64_t>& stamp, const std::atomic<EncodedJSValue>& value) {
-            for (;; Thread::yield()) {
-                std::pair result { stamp.load(), value.load() };
-                if (result.first != Stripe::isBeingWritten && result.first == stamp.load())
-                    return result;
-            }
-        };
-        auto result = read(stampOfWord, word());
-        for (auto& stripe : stripes) {
-            if (auto candidate = read(stripe.stamp, stripe.value); candidate.first > result.first)
-                result = candidate;
+        const Recent& place = m_recent[index];
+        if (!place.regExp())
+            continue;
+        if (JSValue::decode(place.value) == jsNumber(0) || numberOfEntries == maxEntriesInWords) {
+            setInMap(place.regExp(), JSValue::decode(place.value));
+            continue;
         }
-        return JSValue::decode(result.second);
+        words.appendList<uint64_t>({ static_cast<uint64_t>(place.value), place.key });
+        ++numberOfEntries;
     }
-
-    RegExpObject& object;
-    const StampClock::Quality clock;
-    // By VMGroupMember::index(). They hold numbers.
-    Vector<Stripe> stripes;
-    // The word in the object is the stripe of all other values and VMs.
-    std::atomic<uint64_t> stampOfWord { 0 };
-};
-
-StripedLastIndices::~StripedLastIndices()
-{
-    for (auto& place : m_properties)
-        delete place.load();
-}
-
-static ALWAYS_INLINE size_t firstPlaceOfStripes(const RegExpObject& object)
-{
-    return std::bit_cast<uintptr_t>(&object) / sizeof(RegExpObject);
-}
-
-ALWAYS_INLINE auto StripedLastIndices::find(const RegExpObject& object) const -> Property*
-{
-    // Behind the per-cell bit.
-    WTF::loadLoadFence();
-    for (size_t step = 0; step < m_properties.size(); ++step) {
-        Property* property = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()].load();
-        if (!property || &property->object == &object) [[likely]]
-            return property;
+    words.append(numberOfEntries);
+    Map* map = m_map && !m_map->entries.isEmpty() ? m_map.release() : nullptr;
+    if (map) {
+        map->isSetAside = true;
+        size_t size = words.size();
+        if (map->numberOfCells) {
+            for (EncodedJSValue value : map->entries.values()) {
+                if (JSValue::decode(value).isCell())
+                    words.append(value);
+            }
+        }
+        words.append(size);
     }
-    return nullptr;
+    words.append(std::bit_cast<uint64_t>(map));
+    clear();
 }
 
-NEVER_INLINE void StripedLastIndices::noteContention(VM& vm, RegExpObject& object, Contention& contention)
+void OwnLastIndices::takeBack(Words& words)
 {
-    const unsigned threshold = Options::contendedWritesToStripeMap();
-    if (!vm.hasCompiledCode() || !threshold || ++contention.count < threshold)
+    clear();
+    m_map.reset(std::bit_cast<Map*>(words.takeLast()));
+    if (m_map) {
+        m_map->isSetAside = false;
+        words.shrink(words.last());
+    }
+    for (size_t count = words.takeLast(); count--;) {
+        auto* regExp = std::bit_cast<const JSCell*>(words.takeLast());
+        setRecent(regExp, JSValue::decode(words.takeLast()));
+    }
+}
+
+NEVER_INLINE void OwnLastIndices::Map::removeDeadKeys(JSC::Heap& heap)
+{
+    if (!std::exchange(hasNewKeys, false) && heap.collectionScope() == CollectionScope::Eden)
         return;
-    static const StampClock::Quality clock = StampClock::measure();
-    // Rarer misses of the cache cost less than reading the clock at every store.
-    constexpr uint64_t longestMeanIntervalInNanoseconds = 10000;
-    const uint64_t now = StampClock::read();
-    const bool isFrequent = now - std::exchange(contention, { 0, now }).since < threshold * longestMeanIntervalInNanoseconds;
-    const bool pays = isFrequent && clock != StampClock::Quality::Slow;
-    if (!Options::useClockToOrderMapEntries() || (!pays && threshold > 1) || !ThreadLocks::tryLock(ThreadLocks::wordOf(&object), ThreadLocks::Kind::Cell))
-        return;
-
-    for (size_t step = 0; step < m_properties.size() && !object.perCellBit(); ++step) {
-        auto& place = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()];
-        if (place.load())
-            continue;
-        auto* property = new Property(object, clock);
-        if (Property* none = nullptr; place.compare_exchange_strong(none, property)) {
-            WTF::storeStoreFence();
-            object.setPerCellBit(true);
-        } else
-            delete property;
-    }
-    ThreadLocks::unlock(ThreadLocks::wordOf(&object));
-}
-
-NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSValue value)
-{
-    Property* property = find(object);
-    if (!property) [[unlikely]]
-        return false;
-    if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
-        Stripe& stripe = property->stripes[index];
-        const uint64_t now = StampClock::take(property->clock);
-        stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
-        stripe.value.store(JSValue::encode(value), std::memory_order_release);
-        stripe.stamp.store(now, std::memory_order_release);
+    entries.removeIf([&](auto& entry) {
+        if (heap.isMarked(entry.key))
+            return false;
+        numberOfCells -= JSValue::decode(entry.value).isCell();
         return true;
+    });
+}
+
+void OwnLastIndices::removeDeadKeys(JSC::Heap& heap)
+{
+    for (uint8_t index : usedIndices()) {
+        if (const JSCell* regExp = m_recent[index].regExp(); regExp && !heap.isMarked(regExp))
+            m_recent[index].key = Recent::removed;
     }
-    while (property->stampOfWord.exchange(Stripe::isBeingWritten) == Stripe::isBeingWritten)
-        Thread::yield();
-    property->word().store(JSValue::encode(value), std::memory_order_release);
-    property->stampOfWord.store(StampClock::take(property->clock), std::memory_order_release);
-    vm.writeBarrier(&object, value);
-    return true;
+    if (m_map)
+        m_map->removeDeadKeys(heap);
 }
 
-JSValue StripedLastIndices::tryLoad(const RegExpObject& object) const
+void OwnLastIndices::removeDeadKeysOfMapsSetAside(JSC::Heap& heap)
 {
-    Property* property = find(object);
-    return property ? property->newest() : JSValue();
-}
-
-void StripedLastIndices::settle()
-{
-    for (auto& place : m_properties) {
-        std::unique_ptr<Property> property { place.load() };
-        if (!property)
-            continue;
-        place.store(nullptr);
-        // Otherwise it has been made read-only.
-        if (property->object.isSharedByThreads())
-            property->word().store(JSValue::encode(property->newest()));
-        // JSObject::elementsMayMove()
-        if (!hasIndexedProperties(property->object.indexingType()))
-            property->object.setPerCellBit(false);
+    Locker locker { m_mapsOfGroup->lock };
+    for (Map* map = m_mapsOfGroup->list.head(); map; map = map->next()) {
+        if (map->isSetAside)
+            map->removeDeadKeys(heap);
     }
-}
-
-// Then it is made read-only with the other threads stopped.
-static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
-{
-    return vm.hasCompiledCode() && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
@@ -274,54 +208,45 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
     assumeThreadsEnabledIs<true>();
     VM& vm = globalObject->vm();
     OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
-    const JSValue found = m_lastIndex.get();
-    const bool mayBeStriped = StripedLastIndices::isSupported && perCellBit();
-    // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
-    if (!lastIndexIsWritable() || found != lastIndex || mayBeStriped) {
-        // It only has to keep out a thread that makes the property read-only. In a compiled program no other thread is given one that is not marked.
-        const bool needsLock = isSharedByThreads() ? !lastIndexIsStoredWithoutLock(vm, *this) : !vm.hasCompiledCode();
-        SharedCellLocker threadLocker { needsLock ? this : nullptr };
-        if (!lastIndexIsWritable()) [[unlikely]] {
-            auto scope = DECLARE_THROW_SCOPE(vm);
-            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
-        }
-        publicationFence();
-        if (!mayBeStriped || !own.striped->tryStore(vm, *this, lastIndex))
-            m_lastIndex.set(vm, this, lastIndex);
-    }
-    if (!isSharedByThreads())
-        return true;
-    if (!vm.hasOwnLastIndices()) [[unlikely]] {
-        // Compiled code needs the entry to stay out of here.
-        if (!vm.hasCompiledCode() && !vm.group()->hasThreads())
-            return true;
-        vm.setHasOwnLastIndices(true);
-    }
-    if (!lastIndex.isNumber()) [[unlikely]]
-        own.setInMap(this, lastIndex);
-    else if (auto* place = own.findRecent(this)) [[likely]] {
-        const bool wasOverwritten = std::exchange(place->value, JSValue::encode(lastIndex)) != JSValue::encode(found);
-        if (StripedLastIndices::isSupported && wasOverwritten && !mayBeStriped && storedRegExp()->globalOrSticky()) [[unlikely]]
-            own.striped->noteContention(vm, *this, own.contention);
-    } else
+    const bool wasShared = isSharedByThreads();
+    if (wasShared && lastIndex.isNumber()) [[likely]] {
         own.setRecent(this, lastIndex);
+        return true;
+    }
+    // It only has to keep out a thread that makes the property read-only. In a compiled program no other thread is given one that is not marked.
+    SharedCellLocker threadLocker { wasShared || !vm.hasCompiledCode() ? this : nullptr };
+    if (!lastIndexIsWritable()) [[unlikely]] {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    }
+    if (isSharedByThreads()) [[unlikely]] {
+        own.setInMap(this, lastIndex);
+        // Compiled code skips the conversion of a lastIndex that it does not use if the word is a number.
+        if (lastIndex.isObject() || lastIndex.isSymbol() || lastIndex.isBigInt())
+            m_lastIndex.setUndefined();
+        return true;
+    }
+    publicationFence();
+    m_lastIndex.set(vm, this, lastIndex);
     return true;
 }
 
 JSValue RegExpObject::lastIndexOfCurrentThread() const
 {
     assumeThreadsEnabledIs<true>();
-    if (VM& vm = this->vm(); vm.hasOwnLastIndices()) {
-        if (JSValue own = vm.groupMember()->ownLastIndices->get(this))
-            return own;
-    }
-    if (StripedLastIndices::isSupported && perCellBit()) [[unlikely]] {
-        // Out of line, or every path would save more registers.
-        auto tryLoad = [](const RegExpObject& object) JSC_THREADS_CALL { return object.vm().groupMember()->ownLastIndices->striped->tryLoad(object); };
-        if (JSValue newest = tryLoad(*this))
-            return newest;
-    }
-    return m_lastIndex.get();
+    return vm().groupMember()->ownLastIndices->get(this);
+}
+
+void RegExpObject::moveLastIndexIntoObject(uintptr_t flags)
+{
+    ASSERT(isSharedByThreads());
+    VM& vm = this->vm();
+    OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
+    publicationFence();
+    m_lastIndex.set(vm, this, own.get(this));
+    own.setInMap(this, jsNumber(0));
+    publicationFence();
+    m_regExpAndFlags = (m_regExpAndFlags & ~sharedByThreadsFlags) | flags;
 }
 
 // A property that cannot change has one value for all threads: the one that this thread sees.
@@ -329,7 +254,7 @@ void RegExpObject::setLastIndexIsNotWritableWithThreads()
 {
     CellLocker threadLocker { this };
     if (isSharedByThreads())
-        m_lastIndex.set(vm(), this, lastIndexOfCurrentThread());
+        return moveLastIndexIntoObject(lastIndexIsNotWritableFlag);
     publicationFence();
     m_regExpAndFlags = (m_regExpAndFlags & ~sharedLiteralFlag) | lastIndexIsNotWritableFlag;
 }
@@ -368,14 +293,6 @@ bool RegExpObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObj
 
     if (propertyName == vm.propertyNames->lastIndex) {
         RegExpObject* regExp = uncheckedDowncast<RegExpObject>(object);
-        if (threadsEnabled() && descriptor.writablePresent() && !descriptor.writable()) [[unlikely]] {
-            if (lastIndexIsStoredWithoutLock(vm, *regExp) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers()) {
-                bool result = false;
-                scope.release();
-                vm.group()->runWithOtherThreadsStopped(vm, [&] { result = defineOwnProperty(object, globalObject, propertyName, descriptor, shouldThrow); });
-                return result;
-            }
-        }
         CellLocker threadLocker { regExp };
         if (descriptor.configurablePresent() && descriptor.configurable())
             return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeConfigurabilityError);

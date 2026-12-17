@@ -44,8 +44,8 @@ public:
     // The object that one RegExp literal site hands out at every evaluation (op_new_reg_exp_shared). Its only reader is the
     // builtin test or exec it is the receiver of. Whatever is about to show it to anything else gives that a copy instead.
     static constexpr uintptr_t sharedLiteralFlag = 0b100;
-    // With threads, the two together say that lastIndex is writable and goes through OwnLastIndices. Machine code takes it for
-    // read-only, unless it is among the thread's recent ones: those it stores to without a lock (storeRecentLastIndex()).
+    // With threads, the two together say that lastIndex is writable and is in OwnLastIndices. m_lastIndex is then 0, or undefined once
+    // a thread has stored a value whose conversion shows. Machine code takes it for read-only, unless it is among the thread's recent ones.
     static constexpr uintptr_t sharedByThreadsFlags = lastIndexIsNotWritableFlag | sharedLiteralFlag;
     static constexpr uintptr_t flagsMask = lastIndexIsNotWritableFlag | legacyFeaturesDisabledFlag | sharedLiteralFlag;
     static constexpr uintptr_t regExpMask = ~flagsMask;
@@ -77,7 +77,7 @@ public:
     void markAsConfinedToThread()
     {
         if (isSharedByThreads())
-            m_regExpAndFlags &= ~sharedByThreadsFlags;
+            moveLastIndexIntoObject(0);
     }
 
     bool isSharedByThreads() const
@@ -241,6 +241,8 @@ private:
     MatchResult matchInline(JSGlobalObject*, JSString*);
     JS_EXPORT_PRIVATE bool setLastIndexWithThreads(JSGlobalObject*, JSValue, bool shouldThrow);
     JS_EXPORT_PRIVATE void setLastIndexIsNotWritableWithThreads();
+    // The flags replace sharedByThreadsFlags.
+    JS_EXPORT_PRIVATE void moveLastIndexIntoObject(uintptr_t flags);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue lastIndexOfCurrentThread() const;
 
     uintptr_t m_regExpAndFlags { 0 };

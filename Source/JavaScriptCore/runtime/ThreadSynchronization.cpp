@@ -415,7 +415,6 @@ void JSThreadLock::endCompiledHoldsBelow(VM& vm, const void* frame)
     for (CompiledHold*& hold = vm.synchronizationState().innermostHold; hold && hold < frame; hold = hold->previous) {
         if (hold->lock)
             hold->lock->release(vm, holderFor(vm));
-        vm.didReachSynchronizationPoint();
     }
 }
 
@@ -517,11 +516,9 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
     }
     scope.release();
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     MovableCallScope movable { vm, function, 0 };
     JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
     release(vm, holder);
-    vm.didReachSynchronizationPoint();
     return result;
 }
 
@@ -653,7 +650,6 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     VM& vm = globalObject->vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     Holder holder = request.holder;
 
     if (isLockRequestDropped(globalObject, request.asyncContext)) [[unlikely]] {
@@ -668,7 +664,6 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
             if (!release(globalObject->vm(), holder))
                 return throwVMError(globalObject, scope, "Lock has already been released"_s);
-            globalObject->vm().didReachSynchronizationPoint();
             return encodedJSUndefined();
         }, this);
         request.promise->fulfill(vm, releaseFunction);
@@ -761,7 +756,6 @@ uintptr_t JSThreadCondition::endWait(VM& vm, ThreadWait& wait)
         }
     }
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     if (JSThreadLock::isAsync(holder)) [[unlikely]] {
         Locker locker { lock->waiters()->sleepers };
         lock->waiters()->async->lastGrant = holder;
@@ -813,13 +807,11 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
     }
     didLoseLockInsideOfHold(vm, lock);
     lock->release(vm, holder);
-    vm.didReachSynchronizationPoint();
     return promise;
 }
 
 unsigned JSThreadCondition::notify(VM& vm, unsigned count)
 {
-    vm.didReachSynchronizationPoint();
     unsigned notified = 0;
     for (bool hasMore = m_waiters.first(); hasMore && notified < count;) {
         Vector<ThreadParker*, 8> toWake;

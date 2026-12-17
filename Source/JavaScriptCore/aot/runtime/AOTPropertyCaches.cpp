@@ -3450,7 +3450,7 @@ static std::optional<AnswersAtSites::AnswerByStructure> answerOfSlot(SiteUse use
         return words <= UINT32_MAX ? answer(Form::ValueInWordOfCage, static_cast<uint32_t>(words)) : std::nullopt;
     }
     case Slot::Kind::ArrayLength:
-        return isRead(use) && slot.has(Slot::isLastIndexOfRegExp) ? answer(Form::OwnValueInCell, static_cast<uint32_t>(RegExpObject::offsetOfLastIndex())) : std::nullopt;
+        return isRead(use) && slot.has(Slot::isLastIndexOfRegExp) && !threadsEnabled() ? answer(Form::OwnValueInCell, static_cast<uint32_t>(RegExpObject::offsetOfLastIndex())) : std::nullopt;
     case Slot::Kind::TypedArrayLength:
         return isRead(use) && !slot.has(Slot::readsByteOffset) ? answer(Form::LengthOfTypedArray, 0) : std::nullopt;
     case Slot::Kind::ExtraProperty:

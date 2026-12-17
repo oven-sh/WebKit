@@ -77,7 +77,8 @@ void RegExpBuiltinEmitter::generateRegExpGetLastIndex(const InlineCall& call)
         finish(call, join.finish());
         return;
     }
-    finish(call, Boxed(m_out.load64(fieldAt(regExpObject.value(), RegExpObject::offsetOfLastIndex()))));
+    Boxed word(m_out.load64(fieldAt(regExpObject.value(), RegExpObject::offsetOfLastIndex())));
+    finish(call, SharedElementEmitter(m_generator).lastIndexUnlessMarked(regExpObject, word));
 }
 
 void RegExpBuiltinEmitter::generateNewRegExp(const InlineCall& call)

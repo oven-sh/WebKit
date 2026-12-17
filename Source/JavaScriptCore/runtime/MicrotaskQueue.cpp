@@ -239,7 +239,6 @@ ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainImpl(JSGloba
 
     while (!m_queue.isEmpty()) {
         if (threadsEnabled()) [[unlikely]] {
-            vm.didReachSynchronizationPoint();
             // Without a global object there is no entry scope yet.
             if (vm.traps().maybeNeedHandling() && currentGlobalObject) [[unlikely]] {
                 pollBetweenJobs(vm);

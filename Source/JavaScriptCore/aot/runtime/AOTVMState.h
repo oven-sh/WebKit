@@ -189,7 +189,6 @@ public:
     std::unique_ptr<ChainReliance> chainReliance;
     std::atomic<bool> hasPostedChainChanges { false };
     JS_EXPORT_PRIVATE bool tryTakePostedChainChanges();
-    bool hasOwnLastIndices { false }; // A copy of the VM's.
     SharedStateLock tablesLock;
 
     JSGlobalObject* realmWhoseDatesAreWrittenInPlace { nullptr };

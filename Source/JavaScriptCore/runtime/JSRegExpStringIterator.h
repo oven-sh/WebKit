@@ -101,6 +101,10 @@ public:
         internalField(Field::Flags).setWithoutWriteBarrier(jsNumber(flagValue));
     }
 
+    // The position of an iterator is common to all threads, also if a species constructor has made a RegExp that isSharedByThreads().
+    void takePosition(VM&);
+    void leavePosition(VM&);
+
 private:
     uint8_t flags() const { return static_cast<uint8_t>(internalField(Field::Flags).get().asInt32()); }
     void setFlag(FlagBit bit, bool value)
@@ -120,6 +124,10 @@ private:
 
     void finishCreation(VM&);
     JSValue nextInline(JSGlobalObject*);
+
+    // These fill the rest of the cell. The JITs, which do not run with threads, leave them as they find them.
+    uint32_t m_position { 0 };
+    uint32_t m_lastThreadID { 0 };
 };
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSRegExpStringIterator);

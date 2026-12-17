@@ -66,11 +66,22 @@ void JSRegExpStringIterator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSRegExpStringIterator);
 
-// The position of an iterator is common to all threads, also if a species constructor has made its RegExp.
-static void forgetOwnLastIndexOfMatcher(VM& vm, JSObject* matcher)
+NEVER_INLINE void JSRegExpStringIterator::takePosition(VM& vm)
 {
-    if (vm.hasOwnLastIndices())
-        vm.groupMember()->ownLastIndices->remove(matcher);
+    auto* matcher = dynamicDowncast<RegExpObject>(regExp());
+    uint32_t threadID = vm.groupMember()->threadID;
+    if (matcher && matcher->isSharedByThreads() && std::exchange(m_lastThreadID, threadID) != threadID)
+        vm.groupMember()->ownLastIndices->setRecent(matcher, jsNumber(m_position));
+}
+
+NEVER_INLINE void JSRegExpStringIterator::leavePosition(VM& vm)
+{
+    auto* matcher = dynamicDowncast<RegExpObject>(regExp());
+    if (!matcher || !matcher->isSharedByThreads())
+        return;
+    JSValue position = matcher->getLastIndex();
+    m_position = position.isNumber() && position.asNumber() > 0 ? clampTo<uint32_t>(position.asNumber()) : 0;
+    m_lastThreadID = vm.groupMember()->threadID;
 }
 
 static NEVER_INLINE JSValue execForIteratorWithThreads(JSGlobalObject* globalObject, RegExpObject* regExp, JSString* string, MatchResult& result)
@@ -97,6 +108,7 @@ static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObje
         RETURN_IF_EXCEPTION(scope, { });
         if (iterator->isDone())
             return jsNull();
+        iterator->takePosition(vm);
         if (regExp->getLastIndex() == start) {
             scope.release();
             regExp->setLastIndex(globalObject, copy->getLastIndex(), true);
@@ -133,7 +145,7 @@ ALWAYS_INLINE JSValue JSRegExpStringIterator::nextInline(JSGlobalObject* globalO
         RETURN_IF_EXCEPTION(scope, { });
         if (isDone())
             return jsNull();
-        forgetOwnLastIndexOfMatcher(vm, regExp);
+        takePosition(vm);
     } else
         hasBuiltinExec = regExpObject && regExpExecWatchpointIsValid(vm, globalObject, regExpObject);
 
@@ -151,6 +163,8 @@ ALWAYS_INLINE JSValue JSRegExpStringIterator::nextInline(JSGlobalObject* globalO
         isEmptyMatch = !match.isNull() && result.empty();
     } else {
         match = regExpExec(globalObject, regExp, string);
+        if (threadsEnabled()) [[unlikely]]
+            leavePosition(vm);
         RETURN_IF_EXCEPTION(scope, { });
         // 11.a.i. ToString(Get(match, "0")) is only observed to detect an empty match.
         if (!match.isNull() && global) {
@@ -204,6 +218,8 @@ ALWAYS_INLINE JSValue JSRegExpStringIterator::nextInline(JSGlobalObject* globalO
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    if (threadsEnabled()) [[unlikely]]
+        leavePosition(vm);
     return match;
 }
 

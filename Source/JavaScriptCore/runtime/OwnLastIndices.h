@@ -6,24 +6,24 @@
 #pragma once
 
 #include "JSCJSValue.h"
-#include "StripedLastIndices.h"
 #include "ThreadsEnabled.h"
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/HashMap.h>
+#include <wtf/Lock.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/Vector.h>
 
 namespace JSC {
 
-// What a thread has stored in the lastIndex of each RegExpObject since VM::didReachSynchronizationPoint(). The keys are weak.
+class Heap;
+
+// The lastIndex that the running Thread has for each RegExpObject that isSharedByThreads(). Without an entry it is 0. The keys are weak.
 class OwnLastIndices {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(OwnLastIndices);
 public:
-    explicit OwnLastIndices(Ref<StripedLastIndices>&& ofGroup)
-        : striped(WTF::move(ofGroup))
-    {
-    }
-
-    const Ref<StripedLastIndices> striped;
-    StripedLastIndices::Contention contention;
+    // Null for the root itself.
+    explicit OwnLastIndices(OwnLastIndices* ofRoot);
+    ~OwnLastIndices();
 
     // These come before the map, and hold numbers. Compiled code reads and overwrites the value of one that it finds.
     struct Recent {
@@ -40,23 +40,21 @@ public:
     static constexpr unsigned maskOfOffset = (numberOfRecent - 1) * sizeof(Recent);
     Recent* recentEntries() LIFETIME_BOUND { return m_recent.data(); }
 
-    Recent* findRecent(const JSCell* regExp) LIFETIME_BOUND
-    {
-        Recent& place = m_recent[indexOf(regExp)];
-        return place.key == std::bit_cast<uintptr_t>(regExp) ? &place : nullptr;
-    }
+    bool isEmpty() const { return !m_numberOfUsedIndices && !m_map; }
 
-    // Empty if the thread has stored nothing.
-    JSValue get(const JSCell* regExp)
+    JSValue get(const JSCell* regExp) const
     {
-        if (Recent* place = findRecent(regExp))
-            return JSValue::decode(place->value);
-        return m_others.isEmpty() ? JSValue() : getFromMap(regExp);
+        if (const Recent& place = m_recent[indexOf(regExp)]; place.key == std::bit_cast<uintptr_t>(regExp))
+            return JSValue::decode(place.value);
+        return m_map ? getFromMap(regExp) : jsNumber(0);
     }
 
     void setRecent(const JSCell* regExp, JSValue number)
     {
         ASSERT(number.isNumber());
+        // Or the map would keep the old value alive.
+        if (m_map && m_map->numberOfCells) [[unlikely]]
+            setInMap(regExp, jsNumber(0));
         Recent& place = m_recent[indexOf(regExp)];
         if (place.key == Recent::neverUsed)
             m_usedIndices[m_numberOfUsedIndices++] = indexOf(regExp);
@@ -66,58 +64,55 @@ public:
     }
 
     void setInMap(const JSCell* regExp, JSValue);
-
-    void remove(const JSCell* regExp)
-    {
-        removeRecent(regExp);
-        m_others.remove(regExp);
-    }
-
-    void removeIf(NOESCAPE const Invocable<bool(const JSCell*)> auto& predicate)
-    {
-        for (uint8_t index : usedIndices()) {
-            if (const JSCell* regExp = m_recent[index].regExp(); regExp && predicate(regExp))
-                m_recent[index].key = Recent::removed;
-        }
-        m_others.removeIf([&](auto& entry) { return predicate(entry.key); });
-    }
-
     void clear();
 
-    template<typename Visitor> void visitValues(Visitor& visitor)
+    // ThreadFiber::wordsSetAside. Another VM of the group may take them back.
+    using Words = Vector<uint64_t, 0, CrashOnOverflow, 1>;
+    void setAside(Words&);
+    void takeBack(Words&);
+
+    template<typename Visitor> void visitValuesOfMarkedKeys(Visitor& visitor)
     {
-        if (!m_mayHoldCells)
+        if (!m_map || !m_map->numberOfCells)
             return;
-        for (EncodedJSValue value : m_others.values())
-            visitor.appendUnbarriered(JSValue::decode(value));
+        for (auto& [regExp, value] : m_map->entries) {
+            if (visitor.isMarked(regExp))
+                visitor.appendUnbarriered(JSValue::decode(value));
+        }
     }
 
-    // The entries of a Thread that is not running.
-    struct SetAside {
-        Vector<Recent> recent;
-        HashMap<const JSCell*, EncodedJSValue> others;
-        bool mayHoldCells;
-    };
-    SetAside setAside();
-    void takeBack(SetAside&&);
+    void removeDeadKeys(JSC::Heap&);
+    // Of the whole group.
+    void removeDeadKeysOfMapsSetAside(JSC::Heap&);
 
 private:
+    // It belongs to a Thread, and holds no zeros.
+    struct Map : DoublyLinkedListNode<Map> {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Map);
+        void removeDeadKeys(JSC::Heap&);
+
+        Map* m_prev { nullptr };
+        Map* m_next { nullptr };
+        HashMap<const JSCell*, EncodedJSValue> entries;
+        unsigned numberOfCells { 0 };
+        bool hasNewKeys { false };
+        bool isSetAside { false };
+    };
+    struct MapsOfGroup : ThreadSafeRefCounted<MapsOfGroup> {
+        Lock lock;
+        DoublyLinkedList<Map> list WTF_GUARDED_BY_LOCK(lock);
+    };
+
     static unsigned indexOf(const JSCell* regExp) { return (std::bit_cast<uintptr_t>(regExp) >> shiftOfAddress & maskOfOffset) / sizeof(Recent); }
     std::span<const uint8_t> usedIndices() const LIFETIME_BOUND { return std::span { m_usedIndices }.first(m_numberOfUsedIndices); }
     JSC_THREADS_CALL JSValue getFromMap(const JSCell*) const;
 
-    void removeRecent(const JSCell* regExp)
-    {
-        if (Recent* place = findRecent(regExp))
-            place->key = Recent::removed;
-    }
-
-    alignas(sizeof(Recent)) std::array<Recent, numberOfRecent> m_recent;
-    HashMap<const JSCell*, EncodedJSValue> m_others;
-    bool m_mayHoldCells { false };
+    const Ref<MapsOfGroup> m_mapsOfGroup;
+    std::unique_ptr<Map> m_map;
     unsigned m_numberOfUsedIndices { 0 };
     static_assert(numberOfRecent <= 256);
     std::array<uint8_t, numberOfRecent> m_usedIndices;
+    alignas(sizeof(Recent)) std::array<Recent, numberOfRecent> m_recent;
 };
 
 } // namespace JSC

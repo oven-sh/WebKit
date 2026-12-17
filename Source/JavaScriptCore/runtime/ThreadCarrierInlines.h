@@ -264,7 +264,6 @@ ALWAYS_INLINE JSValue JSThread::resultOfJoin(JSGlobalObject* globalObject, VM& v
     if (m_ending != Ending::Completed || m_didThrow || dynamicDowncast<JSPromise>(value)) [[unlikely]]
         return joinSlow(globalObject);
     vm.didSynchronizeWithOtherThreads();
-    vm.didReachSynchronizationPoint();
     return value;
 }
 

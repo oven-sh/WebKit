@@ -697,41 +697,28 @@ static ALWAYS_INLINE RegExpObject* regExpIfSharedAndNotRestricted(JSCell* cell)
     return object->isSharedByThreads() && !(object->inlineTypeFlags() & OverridesGetPrototype) ? object : nullptr;
 }
 
-static ALWAYS_INLINE void setRecentLastIndex(VM& vm, RegExpObject* object, JSValue number)
+static ALWAYS_INLINE void setRecentLastIndex(void* instance, RegExpObject* object, JSValue number)
 {
-    if (!vm.hasOwnLastIndices()) [[unlikely]]
-        vm.setHasOwnLastIndices(true);
-    vm.groupMember()->ownLastIndices->setRecent(object, number);
+    static_cast<Instance*>(instance)->vm->groupMember()->ownLastIndices->setRecent(object, number);
 }
 
-// Only for code that goes on to store, since the thread no longer sees what others store. If true, findRecentLastIndex() finds it.
+// If true, findRecentLastIndex() finds it.
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryMakeLastIndexRecent, size_t, (JSCell* regExp, void* instance))
 {
     RegExpObject* object = regExpIfSharedAndNotRestricted(regExp);
     JSValue lastIndex = object ? object->getLastIndex() : JSValue();
     if (!lastIndex.isNumber())
         return false;
-    setRecentLastIndex(*static_cast<Instance*>(instance)->vm, object, lastIndex);
+    setRecentLastIndex(instance, object, lastIndex);
     return true;
 }
 
-// It refuses a RegExp that is neither global nor sticky, whose stores may take its lock.
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryStoreSharedLastIndex, size_t, (JSCell* regExp, EncodedJSValue number, void* instance))
 {
     RegExpObject* object = regExpIfSharedAndNotRestricted(regExp);
-    if (!object || !object->storedRegExp()->globalOrSticky())
+    if (!object)
         return false;
-    VM& vm = *static_cast<Instance*>(instance)->vm;
-    if (!object->perCellBit() || !vm.groupMember()->ownLastIndices->striped->tryStore(vm, *object, JSValue::decode(number)))
-        return object->setLastIndex(static_cast<Instance*>(instance)->globalObject, JSValue::decode(number), false);
-    setRecentLastIndex(vm, object, JSValue::decode(number));
-    return true;
-}
-
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTForgetOwnLastIndices, size_t, (Instance* instance))
-{
-    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTForgetOwnLastIndices);
-    vm.didReachSynchronizationPoint();
+    setRecentLastIndex(instance, object, JSValue::decode(number));
     return true;
 }
 

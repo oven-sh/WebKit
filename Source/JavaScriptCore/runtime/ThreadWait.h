@@ -46,7 +46,7 @@ struct ThreadWait {
     // That of the VM that has let go of it.
     uint64_t movesOfEntriesInCollections;
     unsigned numberOfMovableCalls;
-    bool hasRegExpStatics;
+    bool hasRegExpState;
     // The frames are looked at once at most while it is parked, and before they leave their stack.
     bool knowsFreedom;
     bool mayChangeVM;
