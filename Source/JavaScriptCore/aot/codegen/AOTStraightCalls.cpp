@@ -71,20 +71,29 @@ static void requireForwardedCallCanBeMadeInStraightForm(StraightEmitter& emitter
     emitter.callStub(call, throwUnlessForwardedCallCanBeMade(), { call.calleeOperand(), call.thisValueOperand(), list }, options);
 }
 
-static void markResultIfConfinedRegExp(StraightEmitter& emitter, const BodyValue& call)
+static bool makesConfinedRegExp(StraightEmitter& emitter, const BodyValue& call)
 {
     if (!emitter.program().usesThreads)
-        return;
+        return false;
     const BodyIndex& index = emitter.index();
     ValueID callee = index.stripCasts(call.calleeOperand());
     if (index.isParameter(callee) || index.opcodeOf(callee) != Opcode::Builtin || emitter.program().builtins().canonicalID(index.value(callee).builtin()) != Builtins::RegExp)
-        return;
-    if (!emitter.facts().sharing().sharesRegExpMadeAt(emitter.function(), call.position()))
-        emitter.callOperation(call, RuntimeOperation::MarkRegExpAsConfined, { StraightArgument::inRegister(GPRInfo::returnValueGPR) });
+        return false;
+    return !emitter.facts().sharing().sharesRegExpMadeAt(emitter.function(), call.position());
+}
+
+static void markResultAsConfinedRegExp(StraightEmitter& emitter, const BodyValue& call, ValueID unlessItIs = { })
+{
+    StraightArgument pattern = unlessItIs ? StraightArgument(unlessItIs) : StraightArgument::boxed(jsUndefined());
+    emitter.callOperation(call, RuntimeOperation::MarkRegExpAsConfined, { StraightArgument::inRegister(GPRInfo::returnValueGPR), pattern });
 }
 
 static void generateCallByValue(StraightEmitter& emitter, const BodyValue& value)
 {
+    const bool marksRegExp = makesConfinedRegExp(emitter, value);
+    // The pattern is read again after the call, so it needs its slot.
+    if (marksRegExp)
+        emitter.takeResultRegister();
     if (mayForwardCallToReceiverInStraightForm(emitter, value))
         requireForwardedCallCanBeMadeInStraightForm(emitter, value, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
     std::span<const ValueID> arguments = value.argumentsOperands();
@@ -101,7 +110,8 @@ static void generateCallByValue(StraightEmitter& emitter, const BodyValue& value
         emitter.callByConvention(value, AOT::callValue(count, position), { }, StraightArgument(value.calleeOperand()), StraightArgument(thisValue), arguments, options);
     else
         emitter.callByConvention(value, callValueWithoutThis(count, position), { }, StraightArgument(value.calleeOperand()), std::nullopt, arguments, options);
-    markResultIfConfinedRegExp(emitter, value);
+    if (marksRegExp)
+        markResultAsConfinedRegExp(emitter, value, count ? arguments[0] : ValueID());
     emitter.define(value);
 }
 
@@ -137,7 +147,8 @@ static void generateConstructByValue(StraightEmitter& emitter, const BodyValue& 
     arguments.append(value.argumentsOperands());
     StraightArgument count = StraightArgument::word(arguments.size());
     emitter.callByConvention(value, AOT::constructValue(ConstructSyntax::NewExpression), { &count, 1 }, StraightArgument(callee), StraightArgument::boxed(jsUndefined()), arguments.span(), { .throwSite = siteThatNamesConstructorInStraightForm(emitter, value), .constructs = true });
-    markResultIfConfinedRegExp(emitter, value);
+    if (makesConfinedRegExp(emitter, value))
+        markResultAsConfinedRegExp(emitter, value);
     emitter.define(value);
 }
 

@@ -675,11 +675,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMarkRegExpAsShared, JSCell*, (Inst
     return cellArgument<RegExpObject>(object, Entry::operationAOTMarkRegExpAsShared)->markAsSharedByThreads();
 }
 
-// RegExp() without new can return any object.
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMarkRegExpAsConfined, JSCell*, (Instance* instance, JSCell* object))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMarkRegExpAsConfined, JSCell*, (Instance* instance, JSCell* object, EncodedJSValue pattern))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTMarkRegExpAsConfined);
-    if (auto* regExp = dynamicDowncast<RegExpObject>(object))
+    // Without `new`, RegExp() can return its argument, for which other threads may have a lastIndex.
+    if (auto* regExp = dynamicDowncast<RegExpObject>(object); regExp && JSValue::encode(regExp) != pattern)
         regExp->markAsConfinedToThread();
     return object;
 }
