@@ -518,7 +518,7 @@ end
 
 # Operation Calls
 
-# Few of the callees are given the frame. While the thread is in C code, the sampling profiler has nothing else to go by.
+# Few of the callees are given the frame. While the thread is in C code, the sampling profiler and ShadowChicken have nothing else to go by.
 macro storeTopCallFrame(scratch)
     loadp JSWebAssemblyInstance::m_vm[wasmInstance], scratch
     storep cfr, VM::topCallFrame[scratch]
