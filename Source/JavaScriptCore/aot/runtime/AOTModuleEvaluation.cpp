@@ -656,7 +656,7 @@ JSValue Modules::enterBody(ModuleID module, FunctionID body)
         for (const ModuleLinkData& link : m_table.moduleLinks(module))
             ASSERT(!link.hasMock || readField(instance, link.mock));
     }
-    ASSERT(m_mocks || data(module).kind != ModuleKind::SourceText || hasDeferredExportsOfImports(module));
+    ASSERT(m_mocks || m_rootWhoseFilesRun == std::optional(module) || data(module).kind != ModuleKind::SourceText || hasDeferredExportsOfImports(module)); // Ahead of the link, only the files that the module imports run.
 #endif
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
