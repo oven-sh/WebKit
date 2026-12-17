@@ -3649,6 +3649,7 @@ void BytecodeGenerator::pushPrivateAccessNames(const PrivateNameEnvironment* env
         return;
 
     m_privateNamesStack.append(*environment);
+    m_availablePrivateAccessNames = nullptr;
     invalidateLoadedPrivateNames();
 }
 
@@ -3656,6 +3657,7 @@ void BytecodeGenerator::popPrivateAccessNames()
 {
     ASSERT(m_privateNamesStack.size());
     m_privateNamesStack.removeLast();
+    m_availablePrivateAccessNames = nullptr;
     invalidateLoadedPrivateNames();
 }
 
@@ -3692,22 +3694,17 @@ Vector<Identifier> BytecodeGenerator::getParameterNames() const
     });
 }
 
-std::optional<PrivateNameEnvironment> BytecodeGenerator::getAvailablePrivateAccessNames()
+Box<PrivateNameEnvironment> BytecodeGenerator::getAvailablePrivateAccessNames()
 {
-    PrivateNameEnvironment result;
-    HashSet<UniquedStringImpl*> excludedNames;
-    for (unsigned i = m_privateNamesStack.size(); i--; ) {
-        auto& map = m_privateNamesStack[i];
-        for (auto& entry : map)  {
-            auto addResult = excludedNames.add(entry.key.get());
-            if (addResult.isNewEntry)
-                result.add(entry.key, entry.value);
-        }
-    }
+    if (m_availablePrivateAccessNames || m_privateNamesStack.isEmpty())
+        return m_availablePrivateAccessNames;
 
-    if (!result.size())
-        return std::nullopt;
-    return result;
+    m_availablePrivateAccessNames = Box<PrivateNameEnvironment>::create(m_privateNamesStack.last());
+    for (unsigned i = m_privateNamesStack.size() - 1; i--; ) {
+        for (auto& entry : m_privateNamesStack[i])
+            m_availablePrivateAccessNames->add(entry.key, entry.value);
+    }
+    return m_availablePrivateAccessNames;
 }
 
 RefPtr<DeclaredNamesLink> BytecodeGenerator::currentDeclaredNames()
@@ -4073,7 +4070,7 @@ RegisterID* BytecodeGenerator::emitNewClassFieldInitializerFunction(RegisterID* 
     }
 
     auto variablesUnderTDZ = getVariablesUnderTDZ();
-    std::optional<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
+    Box<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
     SourceParseMode parseMode = SourceParseMode::ClassFieldInitializerMode;
     ConstructAbility constructAbility = ConstructAbility::CannotConstruct;
 
