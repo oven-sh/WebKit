@@ -716,7 +716,7 @@ $runTimeArchs = {
     "ARM64_SHA3" => "ARM64",
     "X86_64_AVX" => "X86_64"
 }
-$archsOfTarget = [ "X86", "X86_64", "ARM64" ]
+$archsOfTarget = [ "X86_64", "ARM64" ]
 $runTimeArchFeatures = {
     "ARM64_LSE" => "LSE",
     "ARM64_SHA3" => "SHA3",
