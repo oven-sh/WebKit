@@ -57,6 +57,8 @@
 #include "VMInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "AsyncContextSwapScope.h"
+// Bun defines it. The jsc shell does not.
+extern "C" __attribute__((weak)) void Bun__attachAsyncStackFromPromise(JSC::JSGlobalObject*, JSC::EncodedJSValue, JSC::JSPromise*);
 #endif
 #include <wtf/HashSet.h>
 #include <wtf/Vector.h>
@@ -266,12 +268,28 @@ void JSPromise::rejectAsHandled(VM& vm, Exception* reason)
     rejectAsHandled(vm, reason->value());
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+void JSPromise::attachAsyncStackTraceToReason(JSValue reason)
+{
+    if (!Bun__attachAsyncStackFromPromise)
+        return;
+    // The parser gave this error the place of what it could not read (addErrorInfo). Frames would take that place
+    // where the error is printed.
+    if (auto* error = dynamicDowncast<ErrorInstance>(reason); error && !error->hasMaterializedErrorInfo() && !error->sourceURL().isEmpty())
+        return;
+    Bun__attachAsyncStackFromPromise(realm(), JSValue::encode(reason), this);
+}
+#endif
+
 JSPromise* JSPromise::rejectWithCaughtException(VM& vm, ThrowScope& scope)
 {
     Exception* exception = scope.exception();
     ASSERT(exception);
     TRY_CLEAR_EXCEPTION(scope, nullptr);
     scope.release();
+#if USE(BUN_JSC_ADDITIONS)
+    attachAsyncStackTraceToReason(exception->value());
+#endif
     reject(vm, exception->value());
     return this;
 }

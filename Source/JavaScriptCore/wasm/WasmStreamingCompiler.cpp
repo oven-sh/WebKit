@@ -251,6 +251,9 @@ void StreamingCompiler::fail(JSGlobalObject*, JSValue error)
     // pending work list.
     WTF::compilerFence();
     m_vm.deferredWorkTimer->cancelPendingWork(*ticket);
+#if USE(BUN_JSC_ADDITIONS)
+    promise->attachAsyncStackTraceToReason(error);
+#endif
     promise->reject(m_vm, error);
 }
 
