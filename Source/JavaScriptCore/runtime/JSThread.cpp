@@ -6,6 +6,7 @@
 #include "config.h"
 #include "JSThread.h"
 
+#include "AOTRemovableFeature.h"
 #include "AsyncContextSwapScope.h"
 #include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
@@ -130,6 +131,8 @@ bool ThreadMailbox::runTask(VM& vm)
         if (m_tasks.isEmpty())
             return false;
         JSCell* task = m_tasks.takeFirst();
+        if (m_tasks.isEmpty())
+            m_deliveries.takePartsOfTasks();
         locker.unlockEarly();
         if (auto* failed = dynamicDowncast<JSThread>(task))
             callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadScheduler::checkFailure>(vm, failed);
@@ -319,6 +322,8 @@ bool JSThread::tryLeaveFailureToStarter(VM& vm)
         return false;
     Locker mailboxLocker { mailbox->m_lock };
     mailbox->m_tasks.append(this);
+    if (auto* deliveries = ThreadDeliveries::ofCurrentThread(*VMGroup::currentVM()); deliveries && deliveries->turns.own())
+        mailbox->deliveries().addPartForTask(*deliveries->turns.own());
     locker.unlockEarly();
     mailbox->didGetTask(mailboxLocker, VMGroup::currentVM());
     vm.writeBarrier(starter);
@@ -368,7 +373,7 @@ void JSThread::didFail(VM& vm, Exception* exception)
         vm.group()->scheduler().watchUnfinishedFailure(this);
     if (tryLeaveFailureToJoiner())
         return;
-    DeferredErrors::willLeaveToOtherThread(vm, this);
+    callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::willLeaveToOtherThread>(vm, this);
     vm.group()->scheduler().threadDidFail(this);
 }
 

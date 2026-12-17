@@ -8,6 +8,7 @@
 
 #include "AOTImage.h"
 #include "AOTProgramTables.h"
+#include "AOTRemovableFeature.h"
 #include "ErrorInstance.h"
 #include "ExceptionHelpers.h"
 #include "GlobalObjectMethodTable.h"
@@ -258,7 +259,7 @@ void ThreadScheduler::Client::performCheckpoint(VM& vm)
 {
     if (!vm.hasPendingTermination())
         vm.drainMicrotasks();
-    DeferredErrors::endTurn(vm);
+    callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::endTurn>(vm);
 }
 
 void ThreadScheduler::Client::runEventLoop(VM& vm)
@@ -739,6 +740,7 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
     {
         Locker locker { m_lock };
         m_failures.append({ thread, isUncaught });
+        m_numberOfUncaughtFailures += isUncaught;
         replaceWatchedFailure(thread, { { thread, isUncaught }, nullptr });
     }
     m_pool->wakeWaitersForAllThreads();
@@ -786,8 +788,8 @@ COLD bool ThreadScheduler::checkUncaughtFailure(VM& vm)
 {
     Locker locker { m_lock };
     auto found = m_failures.findIf([](auto& failure) { return failure.isUncaught; });
-    if (found == m_failures.end() || vm.isThreadVM())
-        return found != m_failures.end();
+    if (found == m_failures.end())
+        return false;
     Failure failure = *found;
     m_failures.remove(found);
     replaceWatchedFailure(failure.thread, { });
@@ -798,6 +800,7 @@ COLD bool ThreadScheduler::checkUncaughtFailure(VM& vm)
 
 void ThreadScheduler::judgeFailureOnRoot(VM& vm, Failure failure)
 {
+    auto uncount = makeScopeExit([&] { m_numberOfUncaughtFailures -= failure.isUncaught; });
     if (vm.hasPendingTermination() || vm.executionForbidden())
         return;
     if (!failure.isUncaught && !failure.thread->tryMakeFailureUncaught())

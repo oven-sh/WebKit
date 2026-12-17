@@ -2711,7 +2711,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
     };
     for (;;) {
         m_promises.didEndTurn(thread);
-        DeferredErrors::endTurn(vm);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::endTurn>(vm);
         lookAtHost();
         if (m_requestsToResume.load() && m_fibers.size() == 1)
             willUseEventLoop();
@@ -2754,9 +2754,8 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         vm.m_defaultMicrotaskQueue->clear();
         vm.clearException();
     }
-    // For the failures of those that it has started.
     if (thread->isStarter())
-        DeferredErrors::willLeaveToOtherThread(vm, thread);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::starterWillEnd>(vm, thread);
     m_mailboxesForCleanup.remove((thread->id() & UINT32_MAX) + 1);
     finish(thread);
     return true;

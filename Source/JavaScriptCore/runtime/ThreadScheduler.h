@@ -147,6 +147,10 @@ public:
     // Ahead of that task.
     void take(VM&, JSPromise* ifOneIsOf);
 
+    // Under the lock, for the checks of failures among the tasks of its mailbox. The second is for when the last task is taken.
+    void addPartForTask(ThreadTurn&);
+    void takePartsOfTasks();
+
     // Meanwhile its thread has no part in any ThreadTurn.
     void willWait();
     void didWait() { m_isWaiting.store(false, std::memory_order_relaxed); }
@@ -160,11 +164,13 @@ private:
     Deque<JSCell*> m_cells;
     // A part in the turns that have sent them.
     ThreadTurns m_parts;
+    ThreadTurns m_partsOfTasks;
     // The promises of the first ones. Only take() adds to it.
     HashSet<JSPromise*> m_index;
     unsigned m_numberIndexed { 0 };
     std::atomic<bool> m_areDue { false };
     std::atomic<bool> m_isWaiting { false };
+    std::atomic<bool> m_mayHavePartsOfTasks { false };
 };
 
 // Runs the JSThreads of a VMGroup, many on each ThreadCarrier.
@@ -200,6 +206,13 @@ public:
         // In a task. Nothing but a Thread can make it run script again.
         virtual bool onlyWaitsForThreads(VM&) { return false; }
         virtual void reportDeadlock(VM&, const String&) { }
+
+        // See DeferredErrors. Whether a report now would end the process, or whatever else the group is.
+        virtual bool wouldErrorBeFatal(JSGlobalObject*, bool /* isRejection */) { return false; }
+        // These two are called by the monitor. Has the root, or else a new Thread of that VM, raise what takeOverdue() returns.
+        virtual void postFatalErrors(VM&) { }
+        // No thread has got to that either.
+        virtual void exitForFatalErrors() { }
 
         // The client's own copy, which is kept up to date when the stack changes.
         virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }
@@ -331,8 +344,10 @@ public:
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
     JS_EXPORT_PRIVATE bool checkFailedThread(VM&, bool mayDefer = true);
-    // The same for one that its starter has found uncaught. Another thread only learns whether there is one.
+    // The same for one that its starter has found uncaught.
     bool checkUncaughtFailure(VM&);
+    // From any thread. Such a one counts until the root has finished reporting it.
+    bool hasUncaughtFailure() const { return m_numberOfUncaughtFailures.load(); }
     // For Client::reportUncaughtException(): the thread that has failed.
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
@@ -411,11 +426,12 @@ private:
 
     Lock m_deliveriesLock;
     ThreadDeliveries m_deliveries { m_deliveriesLock };
-    DeferredErrors m_deferredErrors;
+    DeferredErrors m_deferredErrors { m_group };
     std::atomic<bool> m_isRootWaitingForAllThreads { false };
 
     Lock m_lock;
     Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);
+    std::atomic<unsigned> m_numberOfUncaughtFailures { 0 };
     JSThread* m_reportedThread { nullptr }; // Only for the root VM's thread.
 
     // Those that no event loop has come to, as far as there is room.

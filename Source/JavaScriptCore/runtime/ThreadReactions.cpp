@@ -228,15 +228,32 @@ bool ThreadDeliveries::add(JSCell* delivery, ThreadTurn* turn)
     return isFirst;
 }
 
+COLD void ThreadDeliveries::addPartForTask(ThreadTurn& turn)
+{
+    m_mayHavePartsOfTasks.store(true);
+    if (m_isWaiting.load())
+        return;
+    turn.addPart();
+    m_partsOfTasks.append(turn);
+}
+
+COLD void ThreadDeliveries::takePartsOfTasks()
+{
+    m_mayHavePartsOfTasks.store(false);
+    for (auto& turn : std::exchange(m_partsOfTasks, { }))
+        turns.adoptPart(WTF::move(turn));
+}
+
 void ThreadDeliveries::willWait()
 {
     m_isWaiting.store(true);
     if (turns.hasParts())
         turns.endParts();
-    if (!areDue())
+    if (!areDue() && !m_mayHavePartsOfTasks.load())
         return;
     Locker locker { m_lock };
     ThreadTurns parts = std::exchange(m_parts, { });
+    parts.appendVector(std::exchange(m_partsOfTasks, { }));
     locker.unlockEarly();
     for (auto& turn : parts)
         turn->endPart();
@@ -257,6 +274,7 @@ void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
     for (auto& turn : m_parts)
         taker->turns.adoptPart(WTF::move(turn));
     m_parts.shrink(0);
+    turns.didTakeDeliveries();
 }
 
 void ThreadDeliveries::take(VM& vm, JSPromise* ifOneIsOf)
