@@ -652,6 +652,76 @@ static void testFieldMovePlansOfDeadStructuresAreFreed(LoadedProgram& program)
     }
 }
 
+static void testEvictedDependentsAreDroppedSoonerWithThreads(LoadedProgram& program)
+{
+    AOT_TEST_CHECK(threadsEnabled());
+    VM& vm = program.vm();
+    ObjectBelowPrototype fixture(program);
+    ObjectBelowPrototype sibling = fixture;
+    sibling.object = constructEmptyObject(program.realm(), fixture.prototype);
+    sibling.object->putDirect(vm, fixture.label, jsNumber(1));
+    ChainDependents& dependents = *program.state().chainDependents;
+    constexpr unsigned numberOfNames = 96;
+    constexpr unsigned numberOfSharedNames = 64;
+    auto nameAt = [&](unsigned index) {
+        return Identifier::fromString(vm, makeString("absent"_s, index));
+    };
+    for (unsigned index = 0; index < numberOfSharedNames; ++index) {
+        fixture.file(nameAt(index));
+        sibling.file(nameAt(index));
+    }
+    vm.heap.collectNow(Sync, CollectionScope::Full);
+
+    for (unsigned index = 0; index < numberOfSharedNames; ++index)
+        fixture.caches.tables().remove(sibling.object->structureID(), fixture.caches.nameOf(nameAt(index).impl()), SlotAccess::Read);
+    for (unsigned index = numberOfSharedNames; index < numberOfNames; ++index)
+        fixture.file(nameAt(index));
+    size_t numberStillFiled = 0;
+    for (unsigned index = 0; index < numberOfNames; ++index)
+        numberStillFiled += fixture.isFiledAsAbsent(nameAt(index));
+    size_t numberBefore = dependents.numberOfDependents(fixture.prototype);
+    AOT_TEST_CHECK(numberStillFiled && numberBefore > numberStillFiled);
+    vm.heap.collectNow(Sync, CollectionScope::Full);
+    AOT_TEST_CHECK(dependents.numberOfDependents(fixture.prototype) == numberStillFiled);
+
+    for (unsigned index = 0; index < numberOfNames; ++index) {
+        fixture.prototype->putDirect(vm, nameAt(index), jsNumber(index));
+        AOT_TEST_CHECK(!fixture.find(nameAt(index)));
+    }
+}
+
+static void testDependentsThatAreLeftInAShrunkSetAreInvalidated(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    ObjectBelowPrototype fixture(program);
+    Identifier name = Identifier::fromString(vm, "absent"_s);
+    constexpr unsigned numberOfShapes = 40;
+    constexpr unsigned numberKept = 12;
+    MarkedArgumentBuffer objects;
+    for (unsigned index = 0; index < numberOfShapes; ++index) {
+        fixture.object = constructEmptyObject(program.realm(), fixture.prototype);
+        objects.append(fixture.object);
+        fixture.object->putDirect(vm, Identifier::fromString(vm, makeString("own"_s, index)), jsNumber(index));
+        fixture.file(name);
+    }
+    AOT_TEST_CHECK(!objects.hasOverflowed());
+    size_t numberStillFiled = 0;
+    for (unsigned index = 0; index < numberOfShapes; ++index) {
+        fixture.object = asObject(objects.at(index));
+        if (index >= numberKept)
+            fixture.caches.tables().remove(fixture.object->structureID(), fixture.caches.nameOf(name.impl()), SlotAccess::Read);
+        numberStillFiled += fixture.isFiledAsAbsent(name);
+    }
+    vm.heap.collectNow(Sync, CollectionScope::Full);
+    AOT_TEST_CHECK(numberStillFiled > 1 && program.state().chainDependents->numberOfDependents(fixture.prototype) == numberStillFiled);
+
+    fixture.prototype->putDirect(vm, name, jsNumber(1));
+    for (unsigned index = 0; index < numberKept; ++index) {
+        fixture.object = asObject(objects.at(index));
+        AOT_TEST_CHECK(!fixture.find(name));
+    }
+}
+
 static void testNamedChangesOfAnObjectWithManyDependents(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -1094,6 +1164,12 @@ std::span<const NativeTest> propertyLookupTests()
         { "property-lookup/evicted-dependents-are-dropped-when-the-table-has-doubled"_s, withProgram<testEvictedDependentsAreDroppedWhenTheTableHasDoubled> },
         { "property-lookup/assignment-plans-of-dead-structures-are-reused"_s, withProgram<testAssignmentPlansOfDeadStructuresAreReused> },
         { "property-lookup/field-move-plans-of-dead-structures-are-freed"_s, withProgram<testFieldMovePlansOfDeadStructuresAreFreed> },
+        { "property-lookup/evicted-dependents-are-dropped-sooner-with-threads"_s, [] {
+            runWithLoadedProgram("property-lookup/evicted-dependents-are-dropped-sooner-with-threads"_s, programText, testEvictedDependentsAreDroppedSoonerWithThreads, { "admit=Threads"_s });
+        } },
+        { "property-lookup/dependents-that-are-left-in-a-shrunk-set-are-invalidated"_s, [] {
+            runWithLoadedProgram("property-lookup/dependents-that-are-left-in-a-shrunk-set-are-invalidated"_s, programText, testDependentsThatAreLeftInAShrunkSetAreInvalidated, { "admit=Threads"_s });
+        } },
         { "property-lookup/names-of-evicted-dependents-are-not-read-behind-created-members"_s, withProgram<testNamesOfEvictedDependentsAreNotReadBehindCreatedMembers> },
         { "property-lookup/dependent-of-compiled-structure-leaves-other-structure-with-its-id-alone"_s, withProgram<testDependentOfCompiledStructureLeavesOtherStructureWithItsIDAlone> },
         { "property-lookup/named-changes-of-an-object-with-many-dependents"_s, withProgram<testNamedChangesOfAnObjectWithManyDependents> },

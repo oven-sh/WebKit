@@ -200,12 +200,30 @@ void ChainDependents::DependentSet::forEach(const Invocable<void(const ChainDepe
 
 void ChainDependents::DependentSet::removeIf(const Invocable<bool(const ChainDependent&)> auto& functor)
 {
-    if (Table* table = tableOrNull())
-        table->removeIf(functor);
-    else if (ChainDependent* only = onlyDependentOrNull(); only && functor(*only)) {
+    if (Table* table = tableOrNull()) {
+        if (table->removeIf(functor) && threadsEnabled()) [[unlikely]]
+            shrinkToFit();
+    } else if (ChainDependent* only = onlyDependentOrNull(); only && functor(*only)) {
         delete only;
         m_bits = 0;
     }
+}
+
+// Each native thread has a table, and gets only its share of the additions: all of them would grow for hours before they had doubled.
+static constexpr unsigned sharesOfGrowthWithThreads = 8;
+
+// It leaves room for the growth until the next sweep.
+void ChainDependents::DependentSet::shrinkToFit()
+{
+    const Table& table = *tableOrNull();
+    bool fitsInHalf = table.capacity() > HashTraits::minimumTableSize && !WTF::HashTableCapacityForSize<1>::shouldExpand(table.size() + table.size() / sharesOfGrowthWithThreads, table.capacity() / 2);
+    if (table.size() > 1 && !fitsInHalf)
+        return;
+    DependentSet smallest;
+    forEach([&](const ChainDependent& dependent) {
+        smallest.add(dependent);
+    });
+    *this = WTF::move(smallest);
 }
 
 size_t ChainDependents::ObjectDependents::size() const
@@ -356,7 +374,8 @@ size_t ChainDependents::numberOfDependents(JSObject* object) const
 size_t ChainDependents::removeDeadEntries(VM& vm, CollectionScope scope)
 {
     size_t numberOfDependentsOfDeadObjects = 0;
-    bool dropsEvictedDependents = scope == CollectionScope::Full && m_numberOfDependentsAddedSinceOwnersWereAsked >= m_numberOfDependentsLeftWhenOwnersWereAsked;
+    size_t weightOfAddition = threadsEnabled() && m_audience == Audience::OwnThread ? sharesOfGrowthWithThreads : 1;
+    bool dropsEvictedDependents = scope == CollectionScope::Full && m_numberOfDependentsAddedSinceOwnersWereAsked * weightOfAddition >= m_numberOfDependentsLeftWhenOwnersWereAsked;
     size_t numberOfDependentsLeft = 0;
     bool mayBeStale = m_state.instance.vm->aotState().hasPostedChainChanges;
     m_structuresWithState.removeIf([&](StructureID id) {

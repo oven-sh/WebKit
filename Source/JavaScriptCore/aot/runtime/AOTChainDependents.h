@@ -186,6 +186,7 @@ private:
         using Table = HashSet<ChainDependent, Hash, HashTraits>;
         static constexpr uintptr_t isTable = 1;
 
+        void shrinkToFit();
         Table* tableOrNull() const { return m_bits & isTable ? std::bit_cast<Table*>(m_bits & ~isTable) : nullptr; }
         ChainDependent* onlyDependentOrNull() const { return m_bits & isTable ? nullptr : std::bit_cast<ChainDependent*>(m_bits); }
 

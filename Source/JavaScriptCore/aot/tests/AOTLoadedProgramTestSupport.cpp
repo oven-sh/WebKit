@@ -159,10 +159,12 @@ bool isNamedInTextOfLoadedProgram(const LayoutData& layout, ASCIILiteral name)
     return false;
 }
 
-static void runInChildProcess(ASCIILiteral testName, const String& imagePath)
+static void runInChildProcess(ASCIILiteral testName, const String& imagePath, bool usesThreads)
 {
     ChildProcessLauncher launcher(String(programPath()), { });
     Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(testName), makeString("--aotImagePath="_s, imagePath) };
+    if (usesThreads)
+        arguments.append("--useJSThreads=1"_s);
     ChildProcessResult result = launcher.run(arguments.span());
     if (!result.exitedWith(0)) {
         dataLogLn(result.output);
@@ -183,7 +185,7 @@ void runWithLoadedProgram(ASCIILiteral testName, ASCIILiteral programText, Loade
     }
 
     TemporaryFile file(".image"_s, compileProgramText(programText, optionWords).span());
-    runInChildProcess(testName, file.path());
+    runInChildProcess(testName, file.path(), std::ranges::contains(optionWords, "admit=Threads"_s));
 }
 
 void runWithLoadedProgramThatStops(ASCIILiteral testName, ASCIILiteral programText, LoadedProgramTest body, ASCIILiteral lastWords, std::initializer_list<ASCIILiteral> optionWords)
