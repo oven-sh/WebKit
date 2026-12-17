@@ -99,6 +99,7 @@ public:
     void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
     void readDeferredExportsOfImports(const LinkPreparation&);
     static bool isReadingDeferredExport(const Resolution&);
+    static LazyExportState stateOfDeferredExport(AbstractModuleRecord*, const Identifier& name);
     void willLoadRequests(ModuleGraphLoadingState&);
     void countLoaderStep();
     void setMomentFetched(uint32_t moment) { m_momentFetched = moment; }
@@ -149,10 +150,7 @@ public:
     bool takeMainPromiseSplit();
     JSPromise* evaluateMainModule(JSPromise* evaluation);
     static void didEvaluateModulesInJob(JSGlobalObject*);
-    static bool wasRequireRefused(CyclicModuleRecord*);
     static Vector<CyclicModuleRecord*> recordsOfProgram(JSGlobalObject*);
-    bool wasRequireRefused() const { return m_wasRequireRefused; }
-    void setWasRequireRefused(bool wasRefused = true) { m_wasRequireRefused = wasRefused; }
     static void didFailModulesInJob(JSGlobalObject*);
     static void didFailLink(JSGlobalObject*);
     void setExtraLoadSteps(uint32_t steps) { m_extraLoadSteps = steps; }
@@ -259,7 +257,6 @@ private:
     bool m_isRequestedByWalkedModule { false };
     bool m_hasUnresolvableRequest { false };
     bool m_keepsToModule { false };
-    bool m_wasRequireRefused { false };
     bool m_isMadeAndNotStored { false };
     bool m_threwInUnsettledMakeStep { false };
     WriteBarrier<JSCell> m_moduleInstance;

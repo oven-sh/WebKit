@@ -125,7 +125,7 @@ void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, 
         size_t numberOfReads = synthetic->numberOfReadsUnderWay(name);
         if (numberOfReads > 1 || (numberOfReads && LinkPreparation::isPreparedByLinkAround(this))) [[unlikely]] {
             m_wasLinkedWithoutLazyExport = true;
-            synthetic->setHasImporterWithoutLazyExport();
+            moduleLoader()->didLinkWithoutLazyExport(this, synthetic, name);
             return;
         }
         synthetic->materializeLazyExport(globalObject, name);
@@ -149,7 +149,7 @@ void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, 
         if (vm.hasCompiledCode()) {
             if (AOT::ModuleRecord::isReadingDeferredExport(resolution) && LinkPreparation::isPreparedByLinkAround(this)) [[unlikely]] {
                 m_wasLinkedWithoutLazyExport = true;
-                moduleLoader()->setSomeModuleLacksLazyExport();
+                moduleLoader()->didLinkWithoutLazyExport(this, resolution.moduleRecord, resolution.localName);
                 return;
             }
             AOT::ModuleRecord::readDeferredExportForBinding(globalObject, resolution);
@@ -780,6 +780,11 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             ASSERT(m_evaluationError);
         }
     }
+#if USE(BUN_JSC_ADDITIONS)
+    ++m_numberOfEvaluateCalls;
+    module->m_wasRequireRefused = false;
+    module->m_wasEvaluatedByImport |= !!dynamicImportPromise;
+#endif
     // 4. If module.[[TopLevelCapability]] is not EMPTY, then
     if (JSPromise* promise = module->topLevelCapability()) {
         // 4.a. Return module.[[TopLevelCapability]].[[Promise]].
@@ -923,7 +928,7 @@ void CyclicModuleRecord::executeAsync(JSGlobalObject* globalObject)
     RELEASE_AND_RETURN(scope, void());
 }
 
-static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicModuleRecord*, 8>& execList, size_t firstParent = 0, [[maybe_unused]] bool skipsRefusedRequires = false)
+static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicModuleRecord*, 8>& execList, size_t firstParent = 0)
 {
     // GatherAvailableAncestors(module, execList)
     // https://tc39.es/ecma262/#sec-gather-available-ancestors
@@ -943,10 +948,6 @@ static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicMo
         // 1. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
         for (const WriteBarrier<AbstractModuleRecord>& barrier : record->asyncParentModules().subspan(std::exchange(firstParent, 0))) {
             auto* m = uncheckedDowncast<CyclicModuleRecord>(barrier.get());
-#if ENABLE(AOT)
-            if (skipsRefusedRequires && AOT::ModuleRecord::wasRequireRefused(m)) [[unlikely]]
-                continue;
-#endif
             // 1.a. If execList does not contain m and m.[[CycleRoot]].[[EvaluationError]] is empty, then
             // (Probable spec bug (https://github.com/tc39/ecma262/issues/3766). We need an additional check here that m.[[CycleRoot]] isn't empty.)
             ASSERT_IMPLIES(!m->cycleRoot(), m->evaluationError());
@@ -983,54 +984,86 @@ static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicMo
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-// A require() in the body of `module` was refused because what it loads waits for `module`. Such modules go back to LINKED, so that they run
-// where they are loaded again.
+// Modules began to wait for `module` while its body ran. Those that a refused require() has begun to evaluate, and that nobody else waits
+// for, go back to LINKED, so that they run where they are loaded again. The others go on when `module` is done.
 static void resetModulesOfRefusedRequires(JSGlobalObject* globalObject, CyclicModuleRecord* module, size_t firstParent)
 {
     [[maybe_unused]] VM& vm = globalObject->vm();
-    HashMap<CyclicModuleRecord*, int> numberOfDependencies;
-    Vector<CyclicModuleRecord*, 8> modules;
-    auto add = [&](auto parents) {
+    HashMap<CyclicModuleRecord*, Vector<CyclicModuleRecord*, 1>> dependenciesOf; // of those that wait, among themselves
+    Vector<CyclicModuleRecord*, 8> waiting;
+    auto addParents = [&](auto parents, CyclicModuleRecord* dependency) {
         for (const WriteBarrier<AbstractModuleRecord>& barrier : parents) {
             auto* parent = uncheckedDowncast<CyclicModuleRecord>(barrier.get());
-            if (!numberOfDependencies.add(parent, 0).iterator->value++)
-                modules.append(parent);
+            auto added = dependenciesOf.add(parent, Vector<CyclicModuleRecord*, 1>());
+            if (added.isNewEntry)
+                waiting.append(parent);
+            if (dependency)
+                added.iterator->value.append(dependency);
         }
     };
-    add(module->asyncParentModules().subspan(firstParent));
-    for (size_t i = 0; i < modules.size(); ++i)
-        add(modules[i]->asyncParentModules().span());
+    addParents(module->asyncParentModules().subspan(firstParent), nullptr);
+    for (size_t i = 0; i < waiting.size(); ++i)
+        addParents(waiting[i]->asyncParentModules().span(), waiting[i]);
 
-    auto wasRequireRefused = [&](CyclicModuleRecord* waiting) {
-#if ENABLE(AOT)
-        if (vm.hasCompiledCode() && !AOT::ModuleRecord::wasRequireRefused(waiting))
+    auto wasRequireRefused = [&](CyclicModuleRecord* parent) {
+        if (parent->status() != CyclicModuleRecord::Status::EvaluatingAsync)
             return false;
+#if ENABLE(AOT)
+        if (vm.hasCompiledCode() && !AOT::compiledModule(vm, parent))
+            return true;
 #endif
-        return waiting->status() == CyclicModuleRecord::Status::EvaluatingAsync;
+        return parent->wasRequireRefused();
     };
-    if (!std::ranges::all_of(modules, wasRequireRefused))
+    HashSet<CyclicModuleRecord*> wanted;
+    Vector<CyclicModuleRecord*, 8> work;
+    for (CyclicModuleRecord* parent : waiting) {
+        if (!wasRequireRefused(parent) && wanted.add(parent).isNewEntry)
+            work.append(parent);
+    }
+    while (!work.isEmpty()) {
+        for (CyclicModuleRecord* dependency : dependenciesOf.get(work.takeLast())) {
+            if (wanted.add(dependency).isNewEntry)
+                work.append(dependency);
+        }
+    }
+
+    HashMap<CyclicModuleRecord*, int> numberOfDependencies; // of those that go back
+    for (CyclicModuleRecord* parent : waiting) {
+        if (!wanted.contains(parent))
+            numberOfDependencies.add(parent, 0);
+    }
+    if (numberOfDependencies.isEmpty())
         return;
-    auto isEveryDependencyFound = [&] {
-        return std::ranges::all_of(modules, [&](CyclicModuleRecord* waiting) {
-            return waiting->pendingAsyncDependencies() == numberOfDependencies.get(waiting);
-        });
-    };
-    // They may also wait for modules that have nothing to do with `module`, and only those know of it.
-    Vector<CyclicModuleRecord*, 8> others;
-    if (!isEveryDependencyFound()) {
-        HashSet<CyclicModuleRecord*> seen { module };
-        auto look = [&](CyclicModuleRecord* other) {
-            if (!other || other->status() != CyclicModuleRecord::Status::EvaluatingAsync || numberOfDependencies.contains(other) || !seen.add(other).isNewEntry)
-                return;
-            bool isWaitedFor = false;
-            for (const WriteBarrier<AbstractModuleRecord>& parent : other->asyncParentModules()) {
-                if (auto waiting = numberOfDependencies.find(uncheckedDowncast<CyclicModuleRecord>(parent.get())); waiting != numberOfDependencies.end()) {
-                    ++waiting->value;
-                    isWaitedFor = true;
-                }
+    Vector<CyclicModuleRecord*, 8> dependencies;
+    auto countParents = [&](CyclicModuleRecord* dependency, auto parents) {
+        bool isWaitedFor = false;
+        for (const WriteBarrier<AbstractModuleRecord>& barrier : parents) {
+            if (auto parent = numberOfDependencies.find(uncheckedDowncast<CyclicModuleRecord>(barrier.get())); parent != numberOfDependencies.end()) {
+                ++parent->value;
+                isWaitedFor = true;
             }
-            if (isWaitedFor)
-                others.append(other);
+        }
+        if (isWaitedFor)
+            dependencies.append(dependency);
+    };
+    countParents(module, module->asyncParentModules().subspan(firstParent));
+    for (CyclicModuleRecord* dependency : waiting)
+        countParents(dependency, dependency->asyncParentModules().span());
+    auto isEveryDependencyFound = [&] {
+        for (auto& [parent, count] : numberOfDependencies) {
+            if (parent->pendingAsyncDependencies() != count)
+                return false;
+        }
+        return true;
+    };
+    if (!isEveryDependencyFound()) {
+        // They also wait for modules that have nothing to do with `module`, and only those know of it.
+        HashSet<CyclicModuleRecord*> seen { module };
+        for (CyclicModuleRecord* parent : waiting)
+            seen.add(parent);
+        auto look = [&](CyclicModuleRecord* dependency) {
+            if (dependency && dependency->status() == CyclicModuleRecord::Status::EvaluatingAsync && seen.add(dependency).isNewEntry)
+                countParents(dependency, dependency->asyncParentModules().span());
         };
         for (auto& entry : module->moduleLoader()->moduleMap().values())
             look(entry->record() ? dynamicDowncast<CyclicModuleRecord>(entry->record()) : nullptr);
@@ -1042,17 +1075,15 @@ static void resetModulesOfRefusedRequires(JSGlobalObject* globalObject, CyclicMo
             return;
     }
 
-    module->shrinkAsyncParentModules(firstParent);
-    for (CyclicModuleRecord* other : others)
-        other->removeAsyncParentModules(numberOfDependencies);
-    for (CyclicModuleRecord* waiting : modules) {
-        waiting->resetAsyncEvaluation();
-        waiting->setStatus(CyclicModuleRecord::Status::Linked);
+    for (CyclicModuleRecord* dependency : dependencies)
+        dependency->removeAsyncParentModules(numberOfDependencies);
+    for (CyclicModuleRecord* parent : numberOfDependencies.keys()) {
+        parent->resetAsyncEvaluation();
+        parent->setStatus(CyclicModuleRecord::Status::Linked);
+        parent->setWasRequireRefused(false);
 #if ENABLE(AOT)
-        if (auto* compiled = AOT::compiledModule(vm, waiting)) {
-            compiled->setWasRequireRefused(false);
+        if (auto* compiled = AOT::compiledModule(vm, parent))
             compiled->didChangeStatus();
-        }
 #endif
     }
 }
@@ -1221,17 +1252,14 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
                 }
 #if USE(BUN_JSC_ADDITIONS)
                 if (m->asyncParentModules().size() > gatheredParents[index]) [[unlikely]] {
-#if ENABLE(AOT)
+                    resetModulesOfRefusedRequires(globalObject, m, gatheredParents[index]);
                     // They started after everything in the list, so they sort after it.
                     size_t sorted = execList.size();
-                    if (vm.hasCompiledCode())
-                        gatherAvailableAncestors(m, execList, gatheredParents[index], true);
+                    gatherAvailableAncestors(m, execList, gatheredParents[index]);
                     std::ranges::sort(execList.mutableSpan().subspan(sorted), [](CyclicModuleRecord* left, CyclicModuleRecord* right) {
                         return left->asyncEvaluationOrder().order() < right->asyncEvaluationOrder().order();
                     });
                     noteGatheredParents();
-#endif
-                    resetModulesOfRefusedRequires(globalObject, m, gatheredParents[index]);
                 }
 #endif
             }

@@ -244,6 +244,19 @@ size_t SyntheticModuleRecord::numberOfReadsUnderWay(PropertyName localName) cons
     return std::ranges::count(m_lazyExportsBeingRead, localName.uid());
 }
 
+auto SyntheticModuleRecord::stateOfLazyExport(PropertyName localName) -> LazyExportState
+{
+    if (!m_lazyExportsSource)
+        return LazyExportState::HasValue;
+    JSModuleEnvironment* environment = moduleEnvironment();
+    SymbolTable* symbolTable = environment->symbolTable();
+    ConcurrentJSLocker locker(symbolTable->m_lock);
+    auto iter = symbolTable->find(locker, localName.uid());
+    if (iter == symbolTable->end(locker) || environment->variableAt(iter->value.scopeOffset()).get())
+        return LazyExportState::HasValue;
+    return numberOfReadsUnderWay(localName) ? LazyExportState::IsBeingRead : LazyExportState::HasNoValue;
+}
+
 void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, PropertyName localName)
 {
     JSObject* source = m_lazyExportsSource.get();
@@ -280,11 +293,7 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
     m_lazyExportsBeingRead.append(localName.uid());
     JSValue value = source->get(globalObject, localName);
     m_lazyExportsBeingRead.removeLast();
-    if (scope.exception()) [[unlikely]] {
-        if (m_hasImporterWithoutLazyExport)
-            moduleLoader()->setSomeModuleLacksLazyExport();
-        return;
-    }
+    RETURN_IF_EXCEPTION(scope, void());
 
     // The getter may have re-entered and filled this binding itself. Whatever got there first is what any binding
     // created in the meantime has observed, so keep it.

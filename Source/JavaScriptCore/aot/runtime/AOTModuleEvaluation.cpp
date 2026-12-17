@@ -4997,21 +4997,15 @@ void Modules::markRefusedEvaluation(ModuleID required, int64_t firstOrder)
     while (!work.isEmpty()) {
         ModuleID module = work.takeLast();
         ModuleRecord* record = recordIfExists(module);
-        if (!record || record->wasRequireRefused() || record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+        if (!record || record->wasRequireRefused() || record->wasEvaluatedByImport() || record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
             continue;
         auto order = record->asyncEvaluationOrder();
         if (!order.hasOrder() || order.order() < firstOrder)
             continue;
-        record->setWasRequireRefused();
+        record->setWasRequireRefused(true);
         for (const ModuleRequestData& request : m_table.imports(module))
             work.append(request.targetModule());
     }
-}
-
-bool ModuleRecord::wasRequireRefused(CyclicModuleRecord* module)
-{
-    auto* compiled = dynamicDowncast<ModuleRecord>(module);
-    return !compiled || compiled->m_wasRequireRefused;
 }
 
 void Modules::evaluateEagerLoadRoot(ModuleID root)

@@ -398,6 +398,7 @@ public:
     void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
     static void readLazyExports(JSGlobalObject*, const LinkPreparation&);
     void readLazyExportsOfLinkedModules(JSGlobalObject*);
+    enum class LazyExportState : uint8_t { HasValue, IsBeingRead, HasNoValue };
     bool reexportsNamesOfOtherModules() const;
     bool mayReexportLazyExports() const { return m_reexportsNames || isPrelinked(); }
     void setMayReexportLazyExports() { m_reexportsNames = true; }

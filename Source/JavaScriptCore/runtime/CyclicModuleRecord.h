@@ -62,6 +62,11 @@ public:
     // Linked while the getter of an export that it imports was running, so without the value of that.
     bool wasLinkedWithoutLazyExport() const { return m_wasLinkedWithoutLazyExport; }
     void setWasLinkedWithoutLazyExport(bool wasLinkedWithoutLazyExport) { m_wasLinkedWithoutLazyExport = wasLinkedWithoutLazyExport; }
+    // It is evaluating because of a require() that was refused, and nobody else has asked for it.
+    bool wasRequireRefused() const { return m_wasRequireRefused; }
+    void setWasRequireRefused(bool wasRequireRefused) { m_wasRequireRefused = wasRequireRefused; }
+    bool wasEvaluatedByImport() const { return m_wasEvaluatedByImport; }
+    unsigned numberOfEvaluateCalls() const { return m_numberOfEvaluateCalls; }
     JSPromise* evaluate(JSGlobalObject*, int64_t referrerAsyncOrder = -1, JSPromise* dynamicImportPromise = nullptr);
 #else
     JSPromise* evaluate(JSGlobalObject*);
@@ -105,6 +110,9 @@ protected:
     Status m_status { Status::New };
     bool m_initialized { false };
     bool m_wasLinkedWithoutLazyExport { false };
+    bool m_wasRequireRefused { false };
+    bool m_wasEvaluatedByImport { false };
+    unsigned m_numberOfEvaluateCalls { 0 };
 };
 
 } // namespace JSC

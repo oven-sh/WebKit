@@ -86,7 +86,7 @@ public:
     bool hasLazyExports() const { return !!m_lazyExportsSource; }
     // How often the getter of the export is running.
     size_t numberOfReadsUnderWay(PropertyName) const;
-    void setHasImporterWithoutLazyExport() { m_hasImporterWithoutLazyExport = true; }
+    LazyExportState stateOfLazyExport(PropertyName);
 
     // No-op unless this record has lazy exports and localName is one of them that nobody has materialized (or
     // overridden through JSModuleNamespaceObject::overrideExportValue) yet. May run arbitrary JS and throw.
@@ -112,7 +112,6 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     WriteBarrier<JSObject> m_lazyExportsSource;
     Vector<UniquedStringImpl*, 1> m_lazyExportsBeingRead;
-    bool m_hasImporterWithoutLazyExport { false };
     RefPtr<SyntheticSourceProvider> m_deferredGenerator;
     WriteBarrier<Unknown> m_deferredGeneratorError;
 #endif

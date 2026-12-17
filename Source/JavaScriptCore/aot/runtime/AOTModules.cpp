@@ -12240,6 +12240,18 @@ bool ModuleRecord::isReadingDeferredExport(const Resolution& resolution)
     return compiled->modules().isReadingDeferredExport(module, resolution.localName.impl()) && !compiled->modules().capturedValueIfInitialized(module, resolution.localName, { });
 }
 
+auto ModuleRecord::stateOfDeferredExport(AbstractModuleRecord* exporter, const Identifier& name) -> LazyExportState
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(exporter);
+    if (!compiled || compiled->isReplacedByMock())
+        return LazyExportState::HasValue;
+    Modules& modules = compiled->modules();
+    ModuleID module = modules.moduleWithNamesOf(compiled->m_module);
+    if (!modules.isDeferredExportOfBuiltinModule(module, name))
+        return LazyExportState::HasValue;
+    return modules.isReadingDeferredExport(module, name.impl()) ? LazyExportState::IsBeingRead : LazyExportState::HasNoValue;
+}
+
 void ModuleRecord::readDeferredExportForBinding(JSGlobalObject* globalObject, const Resolution& resolution)
 {
     auto* compiled = dynamicDowncast<ModuleRecord>(resolution.moduleRecord);

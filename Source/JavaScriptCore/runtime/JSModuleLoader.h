@@ -92,9 +92,9 @@ public:
     // Whether an import of any module can end at a lazy export, or only one of the module that has it.
     bool hasReexportedLazyExports() const { return m_hasReexportedLazyExports; }
     void setHasReexportedLazyExports() { m_hasReexportedLazyExports = true; }
-    // The getter may have thrown after such a module was linked: the next link that reaches the module calls it again.
-    bool someModuleLacksLazyExport() const { return m_someModuleLacksLazyExport; }
-    void setSomeModuleLacksLazyExport() { m_someModuleLacksLazyExport = true; }
+    // Whether a lazy export that a module imports still has no value.
+    bool someModuleLacksLazyExport() { return !m_missingLazyExports.isEmpty() && findMissingLazyExport(); }
+    void didLinkWithoutLazyExport(AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name);
     AbstractModuleRecord::LinkPreparation* innermostLinkPreparation() const { return m_innermostLinkPreparation; }
     void setInnermostLinkPreparation(AbstractModuleRecord::LinkPreparation* preparation) { m_innermostLinkPreparation = preparation; }
 #endif
@@ -345,7 +345,13 @@ private:
     UniquedStringImpl* m_rootBeingReloaded { nullptr };
     unsigned m_modulesBeingMade { 0 };
     bool m_hasReexportedLazyExports { false };
-    bool m_someModuleLacksLazyExport { false };
+    struct MissingLazyExport {
+        Weak<AbstractModuleRecord> exporter;
+        Identifier name;
+        Vector<Weak<AbstractModuleRecord>, 1> importers;
+    };
+    bool findMissingLazyExport();
+    Vector<MissingLazyExport> m_missingLazyExports; // some may have their value by now
     AbstractModuleRecord::LinkPreparation* m_innermostLinkPreparation { nullptr };
 #endif
 #if ENABLE(AOT)
