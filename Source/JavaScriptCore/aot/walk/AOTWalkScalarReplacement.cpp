@@ -476,6 +476,19 @@ private:
 
 } // anonymous namespace
 
+static bool pushKeepsListUnshared(const Walker& walker)
+{
+    const Program& program = walker.program();
+    const BuiltinTable& table = program.builtins();
+    PropertyKeyID key = program.keyOf(BuiltinNames::push);
+    if (!key)
+        return true;
+    BuiltinID member = findConstantMemberOnceForBuild(walker, table.at(BuiltinClasses::Array).prototype, key);
+    if (!member || table.canonicalID(member) != table.canonicalID(Builtins::ArrayPrototypePush))
+        return false;
+    return table.hasLockedPrototypeChain(BuiltinClasses::Array) && table.closesIndexKeys(Builtins::ArrayPrototype) && table.closesIndexKeys(Builtins::ObjectPrototype);
+}
+
 bool returnsUnsharedList(const Walker& walker, FunctionID callee)
 {
     const Program& program = walker.program();
@@ -487,7 +500,7 @@ bool returnsUnsharedList(const Walker& walker, FunctionID callee)
         return false;
     auto added = fatesKeptForBuild(walker).returnsUnsharedList.add(callee.index(), false);
     if (added.isNewEntry)
-        added.iterator->value = ReturnedLists(program, *body).areUnshared();
+        added.iterator->value = pushKeepsListUnshared(walker) && ReturnedLists(program, *body).areUnshared();
     return added.iterator->value;
 }
 
