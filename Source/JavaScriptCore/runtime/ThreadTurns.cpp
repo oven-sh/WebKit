@@ -62,6 +62,9 @@ public:
     unsigned numberOfSteps { 0 };
 
     bool isFatal { false };
+    bool hasOwner { false };
+    // Only for the root, once it is in the list.
+    bool lacksText { false };
     uint64_t threadID { 0 };
     Function<void()> function;
     // The waiter's ticket is cancelled if its realm is retired.
@@ -297,6 +300,12 @@ COLD bool DeferredErrors::shouldDefer(VM& vm, JSCell* error)
     return found != self->m_passedOn.end() && MonotonicTime::now() < found->value.second;
 }
 
+COLD bool DeferredErrors::isInReaction(VM& vm)
+{
+    ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm);
+    return deliveries && deliveries->turns.hasTakenAny();
+}
+
 COLD void DeferredErrors::defer(JSGlobalObject* realm, Vector<JSCell*>&& cells, Function<void()>&& judge)
 {
     VM& vm = realm->vm();
@@ -307,7 +316,9 @@ COLD void DeferredErrors::defer(JSGlobalObject* realm, Vector<JSCell*>&& cells, 
     MarkedArgumentBuffer keepsAlive;
     for (JSCell* cell : cells)
         keepsAlive.appendWithCrashOnOverflow(cell);
-    deferral->isFatal = vm.group()->scheduler().client().wouldErrorBeFatal(realm, cells[0]->type() == JSPromiseType);
+    deferral->lacksText = vm.isThreadVM() && cells[0]->inherits<JSThread>();
+    deferral->hasOwner = std::ranges::any_of(cells.subspan(1), [&](JSCell* cell) { return cell != realm && cell->type() != JSPromiseType; });
+    deferral->isFatal = !deferral->hasOwner && vm.group()->scheduler().client().wouldErrorBeFatal(realm, cells[0]->type() == JSPromiseType);
     // Compiled code may take the error for this thread's own, so no other may read it. Only the root may read a failure.
     for (JSCell* cell : cells) {
         bool hasFrames = deferral->warnings.size() < 4;
@@ -393,7 +404,7 @@ COLD void DeferredErrors::run(VM& vm, ThreadDeferral& deferral)
     if (vm.hasPendingTermination() || vm.executionForbidden() || deferral.hasBegun.exchange(true))
         return;
     std::exchange(deferral.function, nullptr)();
-    if (deferral.isFatal && vm.isThreadVM() && deferral.cells[0]->type() != JSPromiseType && m_group.scheduler().hasUncaughtFailure())
+    if (deferral.isFatal && vm.isThreadVM() && deferral.cells[0]->type() != JSPromiseType && m_group.scheduler().isFailureLeftToRoot(deferral.cells[0]))
         return deferral.isLeftToRoot.store(true);
     remove(deferral);
 }
@@ -411,7 +422,7 @@ static COLD Vector<String> textsOfUnhandled(ThreadDeferral& deferral)
 COLD bool DeferredErrors::hasUnhandled(ThreadDeferral& deferral)
 {
     if (deferral.isLeftToRoot.load())
-        return m_group.scheduler().hasUncaughtFailure();
+        return m_group.scheduler().isFailureLeftToRoot(deferral.cells[0]);
     Locker locker { m_lock };
     return deferral.isWatched.load() && std::ranges::any_of(deferral.warnings, [](auto& warning) { return isUnhandled(warning.first); });
 }
@@ -423,13 +434,13 @@ COLD void DeferredErrors::remove(ThreadDeferral& deferral)
     m_all.remove(deferral);
 }
 
-COLD void DeferredErrors::stopWatching(ThreadDeferral& deferral)
+COLD void DeferredErrors::stopWatching(ThreadDeferral& deferral, bool printsAnyway)
 {
     Locker locker { m_lock };
     if (!deferral.isWatched.exchange(false))
         return;
     --m_numberWatched;
-    Vector<String> texts = deferral.hasBegun.load() ? Vector<String> { } : textsOfUnhandled(deferral);
+    Vector<String> texts = deferral.hasBegun.load() && !printsAnyway ? Vector<String> { } : textsOfUnhandled(deferral);
     locker.unlockEarly();
     for (auto& text : texts) {
         if (deferral.isFatal || (m_numberOfWarningsLeft.load() > 0 && m_numberOfWarningsLeft--))
@@ -465,11 +476,11 @@ COLD Seconds DeferredErrors::escalate(ThreadDeferral& deferral)
     ThreadScheduler& scheduler = m_group.scheduler();
     bool isFatal = isStuck && deferral.isFatal;
     if (isFatal && step < 3) {
-        if (VM* vm = step == 1 ? &m_group.rootVM() : scheduler.pool().findVMForNewThread())
+        for (VM* vm : step == 1 ? Vector<VM*> { &m_group.rootVM() } : scheduler.pool().findVMsForNewThread())
             scheduler.client().postFatalErrors(*vm);
         return step == 1 ? 50_ms : 1_s;
     }
-    stopWatching(deferral);
+    stopWatching(deferral, isFatal);
     if (isFatal)
         scheduler.client().exitForFatalErrors();
     else if (deferral.isLeftToRoot.load())
@@ -523,7 +534,6 @@ COLD void DeferredErrors::judgeAllNow(VM& vm, bool runsReactions)
         turns.appendVector(copyToVector(std::exchange(self->m_takenByRoot, { })));
         for (auto& turn : turns)
             sleepWhile([&] { return turn->isOpen(); });
-        while (!turns.isEmpty() && !scope.exception() && scheduler.checkFailedThread(vm)) { }
         errors = self->errors();
         if (errors.isEmpty() && turns.isEmpty())
             return;
@@ -561,26 +571,44 @@ COLD void DeferredErrors::warnOfAll(VM& vm)
     }
 }
 
+COLD void DeferredErrors::describeFailures(VM& vm)
+{
+    vm.group()->scheduler().deferredErrors().addTextsOfFailures(vm);
+}
+
+COLD void DeferredErrors::addTextsOfFailures(VM& vm)
+{
+    for (auto& error : errors()) {
+        Locker locker { m_lock };
+        if (!m_all.contains(error) || !std::exchange(error->lacksText, false))
+            continue;
+        auto* failed = uncheckedDowncast<JSThread>(error->cells[0]);
+        EnsureStillAliveScope keepsFailed { failed };
+        locker.unlockEarly();
+        String text = ThreadScheduler::describeFailure(vm, failed).isolatedCopy();
+        Locker again { m_lock };
+        error->warnings[0].second = WTF::move(text);
+    }
+}
+
 COLD String DeferredErrors::takeOverdue(VM& vm, bool onlyFatal)
 {
     DeferredErrors* self = of(vm);
     if (!self)
         return { };
+    if (!vm.isThreadVM())
+        self->addTextsOfFailures(vm);
     Vector<String> texts;
     for (auto& error : self->errors()) {
-        if (!error->isOverdue.load() || (!error->isFatal && (onlyFatal || error->threadID == vm.groupMember()->threadID)))
+        if (!error->isOverdue.load() || (!error->isFatal && (onlyFatal || error->hasOwner || error->threadID == vm.groupMember()->threadID)))
             continue;
         // A fatal one that is being reported could still lose to an exit.
         if (error->hasBegun.exchange(true) && !error->isFatal)
             continue;
         self->stopWatching(error);
         Locker locker { self->m_lock };
-        if (!self->m_all.remove(error) || texts.size() >= 10)
-            continue;
-        Vector<String> own = textsOfUnhandled(error);
-        auto* failed = own.isEmpty() || vm.isThreadVM() ? nullptr : dynamicDowncast<JSThread>(error->cells[0]);
-        locker.unlockEarly();
-        texts.appendVector(failed ? Vector { ThreadScheduler::describeFailure(vm, failed) } : own);
+        if (self->m_all.remove(error) && texts.size() < 10)
+            texts.appendVector(textsOfUnhandled(error));
     }
     return texts.isEmpty() ? String() : makeStringByJoining(texts.span(), "\n"_s);
 }

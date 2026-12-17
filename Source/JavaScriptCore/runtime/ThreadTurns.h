@@ -52,6 +52,7 @@ class TurnsOfThread {
 public:
     ThreadTurn& ensureOwn();
     ThreadTurn* own() const { return m_own.get(); }
+    bool hasTakenAny() const { return m_current.size() > !!m_own; }
     void adoptPart(Ref<ThreadTurn>&& turn) { m_current.append(WTF::move(turn)); }
     bool hasParts() const { return m_numberEnded < m_current.size(); }
     void endParts();
@@ -95,7 +96,9 @@ public:
     static void starterWillEnd(VM&, JSCell*);
     void inheritTurns(JSCell* failed, JSCell* endedStarter);
     JS_EXPORT_PRIVATE static bool shouldDefer(VM&, JSCell* error);
-    // The cells are the errors and whatever else has to stay alive. The function is called on this thread, and can be destroyed on any.
+    // Whether the current turn has run reactions that another thread sent.
+    JS_EXPORT_PRIVATE static bool isInReaction(VM&);
+    // The cells are the errors and the realm, or else their owners, which report them in their own way. The function is called on this thread, and can be destroyed on any.
     JS_EXPORT_PRIVATE static void defer(JSGlobalObject*, Vector<JSCell*>&&, Function<void()>&& judge);
     // For the end of a test. False if there is nothing to wait for.
     JS_EXPORT_PRIVATE static bool tryCallWhenJudged(JSGlobalObject*, Function<void()>&&);
@@ -111,6 +114,8 @@ public:
     MonotonicTime timeToLook() const { return m_timeToLook.load(); }
     void look();
 
+    // On the root, also while it waits. Makes the texts that starters may not make.
+    static void describeFailures(VM&);
     void willDestroyVMs();
     void forEachCell(const ScopedLambda<void(JSCell*)>&);
     using Warnings = Vector<std::pair<JSCell*, String>>;
@@ -122,7 +127,8 @@ private:
     void start(JSGlobalObject*, ThreadDeferral&, const ThreadTurns&, Vector<JSCell*>&&);
     void run(VM&, ThreadDeferral&);
     // Prints its errors if its thread has not got to them. It may still do so.
-    void stopWatching(ThreadDeferral&);
+    void stopWatching(ThreadDeferral&, bool printsAnyway = false);
+    void addTextsOfFailures(VM&);
     void remove(ThreadDeferral&);
     bool hasUnhandled(ThreadDeferral&);
     // Returns the time until its next step, if it has one.

@@ -1250,13 +1250,16 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool oth
     return entries && !m_scheduler.deferredErrors().isAny() && entries == look();
 }
 
-COLD VM* ThreadCarrierPool::findVMForNewThread()
+COLD Vector<VM*> ThreadCarrierPool::findVMsForNewThread()
 {
     Locker locker { m_lock };
-    VM* found = nullptr;
+    Vector<VM*> found;
     for (ThreadCarrier* carrier : carriers().subspan(1)) {
-        if (carrier->m_isOpen && carrier->m_hasVM && (!found || (carrier->m_inbox.load() & ThreadCarrier::isIdleBit)))
-            found = &*carrier->m_vm;
+        if (!carrier->m_isOpen || !carrier->m_hasVM)
+            continue;
+        if (carrier->m_inbox.load() & ThreadCarrier::isIdleBit)
+            return { &*carrier->m_vm };
+        found.append(&*carrier->m_vm);
     }
     return found;
 }

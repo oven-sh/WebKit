@@ -661,6 +661,7 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     if (!m_isAskedToLookAtFailures.load() || ThreadLocks::holdsAny() || vm.hasPendingTermination() || vm.executionForbidden())
         return;
     m_isAskedToLookAtFailures.store(false);
+    callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::describeFailures>(vm);
     // While any Thread can go on, the program may yet join the failed one.
     bool isQuiet = m_pool->areOtherThreadsBlocked(ThreadCarrier::of(vm), s_numberOfThreadSchedulers.load() > 1);
     uint32_t switches = m_pool->numberOfSwitchesOfThreads();
@@ -782,6 +783,12 @@ bool ThreadScheduler::checkFailedThread(VM& vm, bool mayDefer)
     else
         judgeFailureOnRoot(vm, failure);
     return true;
+}
+
+COLD bool ThreadScheduler::isFailureLeftToRoot(JSCell* thread)
+{
+    Locker locker { m_lock };
+    return m_failures.findIf([&](auto& failure) { return failure.thread == thread; }) != m_failures.end();
 }
 
 COLD bool ThreadScheduler::checkUncaughtFailure(VM& vm)

@@ -348,6 +348,7 @@ public:
     bool checkUncaughtFailure(VM&);
     // From any thread. Such a one counts until the root has finished reporting it.
     bool hasUncaughtFailure() const { return m_numberOfUncaughtFailures.load(); }
+    bool isFailureLeftToRoot(JSCell*);
     // For Client::reportUncaughtException(): the thread that has failed.
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
