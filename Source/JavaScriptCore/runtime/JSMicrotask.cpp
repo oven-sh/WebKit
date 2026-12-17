@@ -2463,14 +2463,14 @@ IGNORE_WARNINGS_END
 // Bun: asyncContext is the job's argument2, the async context that was active where the job was queued.
 static NEVER_INLINE void promiseResolveThenableJobFastGeneric(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSPromise* promiseToResolve, JSValue asyncContext)
 {
-    if (!promiseSpeciesWatchpointIsValid(vm, promise) || vm.hasPromiseHooks()) [[unlikely]]
-        return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
-
 #if USE(BUN_JSC_ADDITIONS)
     AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
 #else
     UNUSED_PARAM(asyncContext);
 #endif
+
+    if (!promiseSpeciesWatchpointIsValid(vm, promise) || vm.hasPromiseHooks()) [[unlikely]]
+        return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
 
     promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promiseToResolve, jsUndefined());
 }

@@ -69,3 +69,16 @@ for (const iterable of [() => (async function* () { for (let i = 0; i < 8; ++i) 
         shouldBe(seen, "01234567");
     }
 }
+
+// A thenable job that was queued before the hooks were set runs in the async context of its resolve().
+{
+    $vm.setAsyncContext("resolver");
+    new Promise(resolve => resolve(new Promise(ignore)));
+    $vm.setAsyncContext(undefined);
+    const seen = [];
+    const record = () => { seen.push($vm.asyncContext()); };
+    $vm.setPromiseHooks(record, record, record, ignore);
+    drainMicrotasks();
+    $vm.setPromiseHooks();
+    shouldBe(seen.join(), "resolver,resolver,resolver");
+}
