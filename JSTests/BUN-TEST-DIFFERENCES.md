@@ -285,6 +285,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/proxy-call-throws-in-realm-of-caller.js` | a call of a proxy that cannot be made, and `new` of a host function that is no constructor, throw in the caller's realm |
 | `stress/for-of-and-for-in-check-tdz-of-assigned-variable.js` | `for (x of ...)` and `for (x in ...)` throw where `x` is not initialized yet |
 | `stress/object-literal-duplicate-accessors-keep-key-order.js` | two accessors of one kind and name in a literal or class keep the place of the first one |
+| `stress/accessor-pair-is-generated-once.js` | a getter and a setter of one name are each generated once (`PropertyListNode::emitBytecode`): in a bytecode cache, which holds every function of a program, such a pair takes no more than the same accessors under two names, in classes and object literals. What the accessors do, and what replaces one of them, is as before |
 | `stress/object-literal-computed-key-is-converted-before-value.js` | a computed key in a literal becomes a property key before its value is evaluated |
 | `stress/async-function-rejects-when-its-body-is-too-deep.js` | an async function whose body is too deep to generate rejects, and does not throw at its caller |
 | `stress/async-function-called-near-end-of-stack-compiles-later.js` | an async function whose body is too deep to compile where it is first called still compiles when it is called from an empty stack |

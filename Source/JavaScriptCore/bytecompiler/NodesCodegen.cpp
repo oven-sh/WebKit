@@ -1006,13 +1006,24 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
                 continue;
             }
 
+            ASSERT(node->m_type & (PropertyNode::Getter | PropertyNode::Setter));
+
+            // The second accessor of a get/set pair is generated with its partner, and only there.
+            GetterSetterPair* pair = nullptr;
+            if (!canOverrideProperties) {
+                GetterSetterMap& map = node->isStaticClassProperty() ? staticMap : instanceMap;
+                GetterSetterMap::iterator it = map.find(node->name());
+                ASSERT(it != map.end());
+                pair = &it->value;
+                if (pair->second == node)
+                    continue;
+            }
+
             RefPtr<RegisterID> value = generator.emitNode(node->m_assign);
             if (needsHomeObject(node->m_assign))
                 emitPutHomeObject(generator, value.get(), dst);
 
             unsigned attributes = node->isClassProperty() ? (PropertyAttribute::Accessor | PropertyAttribute::DontEnum) : static_cast<unsigned>(PropertyAttribute::Accessor);
-
-            ASSERT(node->m_type & (PropertyNode::Getter | PropertyNode::Setter));
 
             // This is a get/set property which may be overridden by a computed property or spread later.
             if (canOverrideProperties) {
@@ -1037,42 +1048,32 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
                 continue;
             }
 
-            // This is a get/set property pair.
-            GetterSetterMap& map = node->isStaticClassProperty() ? staticMap : instanceMap;
-            GetterSetterMap::iterator it = map.find(node->name());
-            ASSERT(it != map.end());
-            GetterSetterPair& pair = it->value;
-
-            // Was this already generated as a part of its partner?
-            if (pair.second == node)
-                continue;
-
-            // Generate the paired node now.
+            // This is a get/set property pair. Generate the paired node now.
             RefPtr<RegisterID> getterReg;
             RefPtr<RegisterID> setterReg;
             RegisterID* secondReg = nullptr;
 
             if (node->m_type & PropertyNode::Getter) {
                 getterReg = value;
-                if (pair.second) {
-                    ASSERT(pair.second->m_type & PropertyNode::Setter);
-                    setterReg = generator.emitNode(pair.second->m_assign);
+                if (pair->second) {
+                    ASSERT(pair->second->m_type & PropertyNode::Setter);
+                    setterReg = generator.emitNode(pair->second->m_assign);
                     secondReg = setterReg.get();
                 } else
                     setterReg = generator.emitLoad(nullptr, jsUndefined());
             } else {
                 ASSERT(node->m_type & PropertyNode::Setter);
                 setterReg = value;
-                if (pair.second) {
-                    ASSERT(pair.second->m_type & PropertyNode::Getter);
-                    getterReg = generator.emitNode(pair.second->m_assign);
+                if (pair->second) {
+                    ASSERT(pair->second->m_type & PropertyNode::Getter);
+                    getterReg = generator.emitNode(pair->second->m_assign);
                     secondReg = getterReg.get();
                 } else
                     getterReg = generator.emitLoad(nullptr, jsUndefined());
             }
 
-            if (pair.second) {
-                if (needsHomeObject(pair.second->m_assign))
+            if (pair->second) {
+                if (needsHomeObject(pair->second->m_assign))
                     emitPutHomeObject(generator, secondReg, dst);
             }
 
