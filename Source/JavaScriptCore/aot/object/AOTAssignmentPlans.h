@@ -338,6 +338,8 @@ private:
     State& m_state;
     ChainDependentOwnerID m_chainDependentOwner;
     MadeInArena<Sets> m_sets;
+    // Emptied plans, for any set: a Structure that dies comes back with another ID. Not freed, since a caller may point to one.
+    Vector<std::unique_ptr<AssignmentPlan>> m_sparePlans;
     std::array<AssignmentPlan*, numberOfRecentPlans> m_recentPlans { };
     static constexpr unsigned numberOfCopiesOfTwo = 64;
     static constexpr unsigned numberOfPlacesForCopyOfTwo = 4;

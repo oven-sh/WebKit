@@ -7,12 +7,14 @@
 
 #if ENABLE(AOT)
 
+#include "AOTAssignmentPlans.h"
 #include "AOTChainDependents.h"
 #include "AOTLoadedProgramTestSupport.h"
 #include "AOTObject.h"
 #include "AOTOperationCallScope.h"
 #include "AOTObjectInternal.h"
 #include "AOTObjectModel.h"
+#include "AOTObjectModelCaches.h"
 #include "AOTProgramIdentifiers.h"
 #include "AOTPropertyCaches.h"
 #include "AOTPropertyCachesKeys.h"
@@ -595,6 +597,37 @@ static void testEvictedDependentsAreDroppedWhenTheTableHasDoubled(LoadedProgram&
     AOT_TEST_CHECK(dependents.numberOfDependents(fixture.prototype) == numberStillFiled);
 }
 
+static void testAssignmentPlansOfDeadStructuresAreReused(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    AssignmentPlanCache& cache = program.state().objects->caches->assignmentPlans;
+    constexpr unsigned numberOfRounds = 16;
+    constexpr unsigned plansPerRound = 32;
+    // These stay alive, so that no round has the IDs of an earlier one.
+    MarkedArgumentBuffer sources;
+    HashSet<AssignmentPlan*> plans;
+    for (unsigned round = 0; round < numberOfRounds; ++round) {
+        for (unsigned index = 0; index < plansPerRound; ++index) {
+            DeferGC deferGC(vm);
+            auto objectWith = [&](ASCIILiteral prefix) {
+                JSObject* object = constructEmptyObject(program.realm());
+                object->putDirect(vm, Identifier::fromString(vm, makeString(prefix, round, '_', index)), jsNumber(index));
+                flattenOnce(vm, object);
+                return object;
+            };
+            JSObject* target = objectWith("target"_s);
+            JSObject* source = objectWith("source"_s);
+            sources.append(source);
+            AssignmentSource from { .object = source, .propertyStorage = source };
+            AssignmentPlan* plan = cache.planFor(vm, target, nullptr, from);
+            AOT_TEST_CHECK(plan->isUsable && plan == cache.planMadeFor(target->structureID(), StructureID(), from));
+            plans.add(plan);
+        }
+        vm.heap.collectNow(Sync, CollectionScope::Full);
+    }
+    AOT_TEST_CHECK(!sources.hasOverflowed() && plans.size() <= 2 * plansPerRound);
+}
+
 static void testNamedChangesOfAnObjectWithManyDependents(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -1035,6 +1068,7 @@ std::span<const NativeTest> propertyLookupTests()
         { "property-lookup/symbol-of-one-realm-is-filed-in-front"_s, withProgramCreatingSymbol<testSymbolOfOneRealmIsFiledInFront> },
         { "property-lookup/symbol-of-each-realm-is-never-filed-in-front"_s, runSymbolOfEachRealmIsNeverFiledInFront },
         { "property-lookup/evicted-dependents-are-dropped-when-the-table-has-doubled"_s, withProgram<testEvictedDependentsAreDroppedWhenTheTableHasDoubled> },
+        { "property-lookup/assignment-plans-of-dead-structures-are-reused"_s, withProgram<testAssignmentPlansOfDeadStructuresAreReused> },
         { "property-lookup/names-of-evicted-dependents-are-not-read-behind-created-members"_s, withProgram<testNamesOfEvictedDependentsAreNotReadBehindCreatedMembers> },
         { "property-lookup/dependent-of-compiled-structure-leaves-other-structure-with-its-id-alone"_s, withProgram<testDependentOfCompiledStructureLeavesOtherStructureWithItsIDAlone> },
         { "property-lookup/named-changes-of-an-object-with-many-dependents"_s, withProgram<testNamedChangesOfAnObjectWithManyDependents> },

@@ -81,7 +81,7 @@ NEVER_INLINE AssignmentPlan* AssignmentPlanCache::makePlan(VM& vm, JSObject* tar
     if (way == set.ways.end())
         way = set.ways.begin() + set.nextVictim++ % waysPerSet;
     if (!*way)
-        *way = makeUnique<AssignmentPlan>();
+        *way = m_sparePlans.isEmpty() ? makeUnique<AssignmentPlan>() : m_sparePlans.takeLast();
     AssignmentPlan& plan = **way;
     plan = { };
     plan.target = target->structureID();
@@ -159,9 +159,17 @@ size_t AssignmentPlanCache::removeDeadEntries(VM& vm, CollectionScope scope)
         }
         for (Set& set : *m_sets) {
             for (auto& plan : set.ways) {
-                if (plan && plan->target)
+                if (!plan)
+                    continue;
+                if (plan->target)
                     removeIfDead(*plan);
+                if (!plan->target)
+                    m_sparePlans.append(WTF::move(plan));
             }
+        }
+        for (AssignmentPlan*& plan : m_recentPlans) {
+            if (plan && !plan->target)
+                plan = nullptr;
         }
     });
     m_writtenPlans.shrink(0);
