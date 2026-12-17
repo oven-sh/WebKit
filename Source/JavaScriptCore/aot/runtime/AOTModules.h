@@ -1879,7 +1879,11 @@ public:
 
     bool loadRuntimeModules(ModuleID root);
     void link(ModuleID root);
-    void captureSyntheticExports(ModuleID root, VisitedModuleRecords&);
+    void captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(ModuleID root, const AbstractModuleRecord::LinkPreparation&);
+    JSValue readFromDeferredExportsSource(ModuleID, JSObject* source, const Identifier& name);
+    bool isReadingSomeDeferredExport() const { return !m_deferredExportsBeingRead.isEmpty(); }
+    bool isReadingDeferredExport(ModuleID module, UniquedStringImpl* name) const { return m_deferredExportsBeingRead.contains(std::pair { module, name }); }
     void finishLink(ModuleID root, LinkContext&);
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
@@ -2539,7 +2543,8 @@ private:
     void link(const ModuleLinkWalk&);
     bool hasFileCapturedAfterEvaluation(const ModuleLinkWalk&) const;
     bool resolvesNamesOutsideLibrary(const ModuleLinkWalk&, ThrowScope&) const;
-    void captureSyntheticExports(const ModuleLinkWalk&, VisitedModuleRecords&);
+    void captureSyntheticExports(const ModuleLinkWalk&, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(const ModuleLinkWalk&);
     BitVector modulesBelowPackageOriginals(const ModuleLinkWalk&, const MocksInGraph&);
     void finishLink(const ModuleLinkWalk&, LinkContext&);
     void didLinkEntryPoint(ModuleID, const MocksInGraph&);
@@ -2856,6 +2861,7 @@ private:
     HashMap<ModuleID, Vector<ModuleID, 1>> m_unlinkedRecordsBelowLeaders;
     void linkRecordsWithLeaders();
     RefPtr<LinkWalks> m_walksOfLink;
+    Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> m_deferredExportsBeingRead; // The getters that are running.
     bool checkIsSettledForLinks(ModuleID) const;
     mutable unsigned m_linkEpoch { 0 };
     mutable BitVector m_leadersWhoseLinkGoesByAllRequests;

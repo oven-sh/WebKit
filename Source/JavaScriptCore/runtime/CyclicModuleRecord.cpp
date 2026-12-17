@@ -106,6 +106,95 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
 }
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+// initializeEnvironment() binds an import to the slot of the exporting environment, so a lazy export of a SyntheticModuleRecord
+// has to have its value by then. See AbstractModuleRecord::readLazyExports().
+void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, std::span<const LinkPreparation::LazyRequest> lazyRequests, bool mayImportThroughOthers)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* jsModule = dynamicDowncast<JSModuleRecord>(this);
+    if (!jsModule)
+        return;
+
+    // Where the getter of an export loads a module that leads back to the one that the getter is called for, that one is linked
+    // with the export uninitialized: the value is what the getter is about to return.
+    auto readLazyExport = [&](SyntheticModuleRecord* synthetic, const Identifier& name) {
+        size_t numberOfReads = synthetic->numberOfReadsUnderWay(name);
+        if (numberOfReads > 1 || (numberOfReads && LinkPreparation::isPreparedByLinkAround(this))) [[unlikely]] {
+            m_wasLinkedWithoutLazyExport = true;
+            synthetic->setHasImporterWithoutLazyExport();
+            return;
+        }
+        synthetic->materializeLazyExport(globalObject, name);
+    };
+    auto readExport = [&](AbstractModuleRecord* importedModule, const Identifier& importName) {
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(importedModule)) {
+            if (synthetic->hasLazyExports())
+                readLazyExport(synthetic, importName);
+            return;
+        }
+        if (!mayImportThroughOthers)
+            return;
+        Resolution resolution = importedModule->resolveExport(globalObject, importName);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (resolution.type != Resolution::Type::Resolved || resolution.localName == vm.propertyNames->starNamespacePrivateName)
+            return;
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(resolution.moduleRecord); synthetic && synthetic->hasLazyExports())
+            readLazyExport(synthetic, resolution.localName);
+        RETURN_IF_EXCEPTION(scope, void());
+#if ENABLE(AOT)
+        if (vm.hasCompiledCode()) {
+            if (AOT::ModuleRecord::isReadingDeferredExport(resolution) && LinkPreparation::isPreparedByLinkAround(this)) [[unlikely]] {
+                m_wasLinkedWithoutLazyExport = true;
+                moduleLoader()->setSomeModuleLacksLazyExport();
+                return;
+            }
+            AOT::ModuleRecord::readDeferredExportForBinding(globalObject, resolution);
+        }
+#endif
+    };
+
+    // The getter of one import may load and link this module. Then every other import has been read too.
+    const bool isLinked = status() != Status::Unlinked;
+    if (isPrelinked()) {
+        using ResolutionKind = PrelinkedModuleGraph::ResolutionKind;
+        PrelinkedModuleGraph& graph = *prelinkedGraph();
+        for (const auto& import : graph.imports(prelinkedModule())) {
+            if (import.isNamespace() || import.resolution() == ResolutionKind::Binding || import.resolution() == ResolutionKind::Namespace)
+                continue;
+            AbstractModuleRecord* importedModule = prelinkedRequestedModule(import.request());
+            RELEASE_ASSERT(importedModule, import.localSid, import.request());
+            readExport(importedModule, graph.identifier(import.importNameSid));
+            RETURN_IF_EXCEPTION(scope, void());
+            if (!isLinked && status() != Status::Unlinked)
+                return;
+        }
+        return;
+    }
+    for (const auto& [key, in] : importEntries()) {
+        if (in.type != ImportEntryType::Single && in.type != ImportEntryType::SingleTypeScript)
+            continue;
+        AbstractModuleRecord* importedModule = nullptr;
+        for (const auto& request : lazyRequests) {
+            if (request.specifier == in.moduleRequest.impl() && request.type == in.moduleRequestType)
+                importedModule = request.module;
+        }
+        if (!importedModule) {
+            if (!mayImportThroughOthers)
+                continue;
+            importedModule = hostResolveImportedModule(globalObject, in.moduleRequest, in.moduleRequestType);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+        readExport(importedModule, in.importName);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (!isLinked && status() != Status::Unlinked)
+            return;
+    }
+}
+#endif
+
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
     // InitializeEnvironment
@@ -364,19 +453,9 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 } else {
                     // 7.c.iv.1. Perform CreateImportBinding(env, in.[[LocalName]], resolution.[[Module]], resolution.[[BindingName]]).
                     // (Already handled through lazy resolution.)
-#if USE(BUN_JSC_ADDITIONS)
-                    // Reads of the import binding go straight to the exporting environment's slot, so a lazy export of a
-                    // SyntheticModuleRecord has to be given its value now, while this module is being linked to it.
-                    SyntheticModuleRecord::materializeLazyExport(globalObject, resolution.moduleRecord, resolution.localName);
-                    RETURN_IF_EXCEPTION(scope, void());
-#endif
 #if ENABLE(AOT)
-                    if (vm.hasCompiledCode()) {
-                        if (importedModule->inherits<AOT::ModuleRecord>())
-                            recordLinkedImport(in.localName.impl(), resolution);
-                        AOT::ModuleRecord::readDeferredExportForBinding(globalObject, resolution);
-                        RETURN_IF_EXCEPTION(scope, void());
-                    }
+                    if (vm.hasCompiledCode() && importedModule->inherits<AOT::ModuleRecord>())
+                        recordLinkedImport(in.localName.impl(), resolution);
 #endif
                 }
                 break;

@@ -28,6 +28,7 @@
 #include "Identifier.h"
 #include "JSGenerator.h"
 #include "JSInternalFieldObjectImpl.h"
+#include "MarkedVector.h"
 #include "ModuleMap.h"
 #include "ModulePhase.h"
 #if USE(BUN_JSC_ADDITIONS)
@@ -36,6 +37,7 @@
 #include "ScriptFetchParameters.h"
 #include "ScriptFetcher.h"
 #include <ranges>
+#include <span>
 #include <wtf/FixedVector.h>
 #include <wtf/Markable.h>
 #include <wtf/OrderedHashMap.h>
@@ -45,6 +47,7 @@
 namespace JSC {
 
 class CyclicModuleRecord;
+class SyntheticModuleRecord;
 class JSModuleEnvironment;
 class JSModuleLoader;
 class JSModuleNamespaceObject;
@@ -353,7 +356,39 @@ public:
 
     void link(JSGlobalObject*, RefPtr<ScriptFetcher> = nullptr);
 #if USE(BUN_JSC_ADDITIONS)
-    void generateDeferredSyntheticModules(JSGlobalObject*, HashSet<AbstractModuleRecord*>& visited);
+    // What runs code of the program for a link, all of it before InnerModuleLinking: no module is LINKING while such code runs,
+    // so what that code loads and links itself finds every module either linked or not begun.
+    struct LinkPreparation {
+        // For the link that begins with this preparation, inside of which a getter may begin another one.
+        LinkPreparation(JSModuleLoader*);
+        ~LinkPreparation();
+        LinkPreparation(const LinkPreparation&) = delete;
+        LinkPreparation& operator=(const LinkPreparation&) = delete;
+        static bool isPreparedByLinkAround(AbstractModuleRecord*);
+
+        JSModuleLoader* const loader;
+        LinkPreparation* const around;
+        HashSet<AbstractModuleRecord*> visited;
+        // Dependencies first, as InnerModuleLinking finishes them. A getter may take a module out of the graph.
+        MarkedVector<JSValue, 8> modules;
+        // The requests of each module that a module with lazy exports answers, by where the last of them is.
+        struct LazyRequest {
+            UniquedStringImpl* specifier;
+            ScriptFetchParameters::Type type;
+            SyntheticModuleRecord* module;
+        };
+        Vector<LazyRequest, 8> lazyRequests;
+        Vector<unsigned, 8> endsOfLazyRequests;
+        MarkedVector<JSValue, 8> modulesWithLazyExports;
+
+        void append(CyclicModuleRecord*, std::span<const LazyRequest> = { });
+        CyclicModuleRecord* moduleAt(size_t) const;
+        std::span<const LazyRequest> lazyRequestsAt(size_t) const LIFETIME_BOUND;
+    };
+    void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
+    static void readLazyExports(JSGlobalObject*, const LinkPreparation&);
+    void readLazyExportsOfLinkedModules(JSGlobalObject*);
+    bool reexportsNamesOfOtherModules() const;
     static bool importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency);
 #endif
     JS_EXPORT_PRIVATE JSValue evaluate(JSGlobalObject*, JSValue sentValue, JSValue resumeMode);

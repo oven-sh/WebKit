@@ -53,6 +53,7 @@
 #endif
 #include "ObjectConstructor.h"
 #include "SyntheticModuleRecord.h"
+#include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/text/MakeString.h>
@@ -1985,9 +1986,19 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if USE(BUN_JSC_ADDITIONS)
     {
-        HashSet<AbstractModuleRecord*> visited;
-        generateDeferredSyntheticModules(globalObject, visited);
+        LinkPreparation preparation(moduleLoader());
+        generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
+        readLazyExports(globalObject, preparation);
+        if (moduleLoader()->someModuleLacksLazyExport() && !scope.exception()) [[unlikely]]
+            readLazyExportsOfLinkedModules(globalObject);
+        if (scope.exception()) [[unlikely]] {
+#if ENABLE(AOT)
+            if (globalObject->aotInstance())
+                AOT::ModuleRecord::didFailLink(globalObject);
+#endif
+            return;
+        }
     }
 #endif
 #if ENABLE(AOT)
@@ -2463,7 +2474,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 // This is its own pass ahead of InnerModuleLinking because a generator runs user code, and user code can require() an
 // ES module that imports back into this graph. Such a load links and evaluates; started from inside InnerModuleLinking
 // it would find the records on the outer linking stack in the LINKING state and treat them as linked.
-void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* globalObject, HashSet<AbstractModuleRecord*>& visited)
+void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* globalObject, LinkPreparation& preparation)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2472,22 +2483,162 @@ void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* glob
         RELEASE_AND_RETURN(scope, synthetic->runDeferredGenerator(globalObject));
 #if ENABLE(AOT)
     if (auto* compiled = AOT::compiledModule(vm, this))
-        RELEASE_AND_RETURN(scope, compiled->generateDeferredSyntheticModules(globalObject, visited));
+        RELEASE_AND_RETURN(scope, compiled->generateDeferredSyntheticModules(globalObject, preparation));
 #endif
 
     // Everything below a record that has been linked went through this pass when that link started.
     auto* module = dynamicDowncast<CyclicModuleRecord>(this);
     if (!module || module->status() != CyclicModuleRecord::Status::Unlinked)
         return;
-    if (!visited.add(this).isNewEntry)
+    if (!preparation.visited.add(this).isNewEntry)
         return;
 
+    Vector<LinkPreparation::LazyRequest, 4> lazyRequests;
     for (const ModuleRequest& request : module->requestedModulesToLink()) {
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
         checkSafeToRecurse(globalObject, scope);
         RETURN_IF_EXCEPTION(scope, void());
-        requiredModule->generateDeferredSyntheticModules(globalObject, visited);
+        requiredModule->generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(requiredModule); synthetic && synthetic->hasLazyExports())
+            lazyRequests.append({ request.m_specifier.impl(), request.type(), synthetic });
+    }
+    if (!lazyRequests.isEmpty() && !moduleLoader()->hasReexportedLazyExports() && reexportsNamesOfOtherModules())
+        moduleLoader()->setHasReexportedLazyExports();
+    preparation.append(module, lazyRequests.span());
+}
+
+AbstractModuleRecord::LinkPreparation::LinkPreparation(JSModuleLoader* loader)
+    : loader(loader)
+    , around(loader->innermostLinkPreparation())
+{
+    loader->setInnermostLinkPreparation(this);
+}
+
+AbstractModuleRecord::LinkPreparation::~LinkPreparation()
+{
+    loader->setInnermostLinkPreparation(around);
+}
+
+bool AbstractModuleRecord::LinkPreparation::isPreparedByLinkAround(AbstractModuleRecord* module)
+{
+    LinkPreparation* innermost = module->moduleLoader()->innermostLinkPreparation();
+    for (LinkPreparation* preparation = innermost ? innermost->around : nullptr; preparation; preparation = preparation->around) {
+        if (preparation->visited.contains(module))
+            return true;
+    }
+    return false;
+}
+
+void AbstractModuleRecord::LinkPreparation::append(CyclicModuleRecord* module, std::span<const LazyRequest> lazyRequestsOfModule)
+{
+    modules.append(module);
+    for (const LazyRequest& request : lazyRequestsOfModule)
+        modulesWithLazyExports.append(request.module);
+    lazyRequests.append(lazyRequestsOfModule);
+    endsOfLazyRequests.append(lazyRequests.size());
+}
+
+CyclicModuleRecord* AbstractModuleRecord::LinkPreparation::moduleAt(size_t index) const
+{
+    return uncheckedDowncast<CyclicModuleRecord>(modules.at(index));
+}
+
+auto AbstractModuleRecord::LinkPreparation::lazyRequestsAt(size_t index) const -> std::span<const LazyRequest>
+{
+    unsigned start = index ? endsOfLazyRequests[index - 1] : 0;
+    return lazyRequests.subspan(start, endsOfLazyRequests[index] - start);
+}
+
+bool AbstractModuleRecord::reexportsNamesOfOtherModules() const
+{
+    if (isPrelinked()) {
+        const PrelinkedModuleGraph& graph = *prelinkedGraph();
+        for (const auto& entry : graph.exports(prelinkedModule())) {
+            if (entry.kind() == PrelinkedModuleGraph::ExportKind::Indirect)
+                return true;
+        }
+        return !graph.starExports(prelinkedModule()).empty();
+    }
+    for (const auto& [name, entry] : exportEntries()) {
+        if (entry.type == ExportEntry::Type::Indirect)
+            return true;
+    }
+    return !starExportEntries().isEmpty();
+}
+
+// Reads the lazy exports that the modules of the graph import. That runs getters, which can be the program's own, so it comes
+// before InnerModuleLinking like the generators above, also in a graph whose link then fails. The generators come first: only
+// then is it known what a module exports.
+void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const LinkPreparation& preparation)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!preparation.modules.size())
+        return;
+    bool mayImportThroughOthers = vm.hasCompiledCode() || preparation.moduleAt(0)->moduleLoader()->hasReexportedLazyExports();
+    for (size_t index = 0; index < preparation.modules.size(); ++index) {
+        std::span<const LinkPreparation::LazyRequest> lazyRequests = preparation.lazyRequestsAt(index);
+        if (lazyRequests.empty() && !mayImportThroughOthers)
+            continue;
+        CyclicModuleRecord* module = preparation.moduleAt(index);
+#if ENABLE(AOT)
+        if (auto* compiled = AOT::compiledModule(vm, module)) {
+            compiled->readDeferredExportsOfImports(preparation);
+            RETURN_IF_EXCEPTION(scope, void());
+            continue;
+        }
+#endif
+        // A getter may have loaded and linked it.
+        if (module->status() != CyclicModuleRecord::Status::Unlinked)
+            continue;
+        module->readLazyExportsOfImports(globalObject, lazyRequests, mayImportThroughOthers);
+        JSModuleLoader::attachErrorInfo(globalObject, scope, module, module->moduleKey(), module->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
+// The pass above looks at modules that are to be linked. One that was linked without the value of an export, as the getter of that
+// was running, and has none since the getter threw, is linked already.
+void AbstractModuleRecord::readLazyExportsOfLinkedModules(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    MarkedArgumentBuffer modulesWithoutExport;
+    HashSet<AbstractModuleRecord*> visited { this };
+    Vector<AbstractModuleRecord*, 16> found { this };
+    while (!found.isEmpty()) {
+        auto* module = dynamicDowncast<CyclicModuleRecord>(found.takeLast());
+        if (!module)
+            continue;
+        if (module->wasLinkedWithoutLazyExport())
+            modulesWithoutExport.append(module);
+        for (const ModuleRequest& request : module->requestedModulesToLink()) {
+            AbstractModuleRecord* requested = module->prelinkedRequestedModule(request);
+            if (!requested) {
+                auto loaded = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
+                if (loaded == module->loadedModules().end())
+                    continue;
+                requested = loaded->value.m_module.get();
+            }
+            if (visited.add(requested).isNewEntry)
+                found.append(requested);
+        }
+    }
+    modulesWithoutExport.overflowCheckNotNeeded();
+    for (size_t index = 0; index < modulesWithoutExport.size(); ++index) {
+        auto* module = uncheckedDowncast<CyclicModuleRecord>(modulesWithoutExport.at(index));
+        // Set again where a getter that is running is passed by once more.
+        module->setWasLinkedWithoutLazyExport(false);
+        module->readLazyExportsOfImports(globalObject, { }, true);
+        if (!scope.exception()) [[likely]]
+            continue;
+        // The link under way doesn't need the export, and the next one asks again.
+        module->setWasLinkedWithoutLazyExport(true);
+        if (!scope.clearExceptionExceptTermination())
+            return;
     }
 }
 #endif

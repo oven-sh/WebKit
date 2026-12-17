@@ -79,7 +79,9 @@ public:
     void recordTerminationAfterEvaluation(VM&, Exception*);
     void setEvaluationError(VM&, JSValue);
     void didChangeStatus();
-    void generateDeferredSyntheticModules(JSGlobalObject*, VisitedModuleRecords&);
+    void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
+    void readDeferredExportsOfImports(const LinkPreparation&);
+    static bool isReadingDeferredExport(const Resolution&);
     void willLoadRequests(ModuleGraphLoadingState&);
     void countLoaderStep();
     void setMomentFetched(uint32_t moment) { m_momentFetched = moment; }

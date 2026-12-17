@@ -88,6 +88,16 @@ public:
     JS_EXPORT_PRIVATE static JSModuleLoader* create(JSGlobalObject*, VM&, JSScope* moduleScope);
 
     JSScope* moduleScope() const { return m_moduleScope.get(); }
+#if USE(BUN_JSC_ADDITIONS)
+    // Whether an import of any module can end at a lazy export, or only one of the module that has it.
+    bool hasReexportedLazyExports() const { return m_hasReexportedLazyExports; }
+    void setHasReexportedLazyExports() { m_hasReexportedLazyExports = true; }
+    // The getter may have thrown after such a module was linked: the next link that reaches the module calls it again.
+    bool someModuleLacksLazyExport() const { return m_someModuleLacksLazyExport; }
+    void setSomeModuleLacksLazyExport() { m_someModuleLacksLazyExport = true; }
+    AbstractModuleRecord::LinkPreparation* innermostLinkPreparation() const { return m_innermostLinkPreparation; }
+    void setInnermostLinkPreparation(AbstractModuleRecord::LinkPreparation* preparation) { m_innermostLinkPreparation = preparation; }
+#endif
 
 #if USE(BUN_JSC_ADDITIONS)
     // The async context (JSGlobalObject::m_asyncContextData field 0) the top-level code of
@@ -334,6 +344,9 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     UniquedStringImpl* m_rootBeingReloaded { nullptr };
     unsigned m_modulesBeingMade { 0 };
+    bool m_hasReexportedLazyExports { false };
+    bool m_someModuleLacksLazyExport { false };
+    AbstractModuleRecord::LinkPreparation* m_innermostLinkPreparation { nullptr };
 #endif
 #if ENABLE(AOT)
     bool m_hasAliasedLoadedModules { false };

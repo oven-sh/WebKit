@@ -58,6 +58,10 @@ public:
     void initializeEnvironment(JSGlobalObject*, RefPtr<ScriptFetcher>);
     void link(JSGlobalObject*, RefPtr<ScriptFetcher>);
 #if USE(BUN_JSC_ADDITIONS)
+    void readLazyExportsOfImports(JSGlobalObject*, std::span<const LinkPreparation::LazyRequest>, bool mayImportThroughOthers);
+    // Linked while the getter of an export that it imports was running, so without the value of that.
+    bool wasLinkedWithoutLazyExport() const { return m_wasLinkedWithoutLazyExport; }
+    void setWasLinkedWithoutLazyExport(bool wasLinkedWithoutLazyExport) { m_wasLinkedWithoutLazyExport = wasLinkedWithoutLazyExport; }
     JSPromise* evaluate(JSGlobalObject*, int64_t referrerAsyncOrder = -1, JSPromise* dynamicImportPromise = nullptr);
 #else
     JSPromise* evaluate(JSGlobalObject*);
@@ -98,6 +102,7 @@ protected:
     unsigned m_dfsAncestorIndex { 0 };
     Status m_status { Status::New };
     bool m_initialized { false };
+    bool m_wasLinkedWithoutLazyExport { false };
 };
 
 } // namespace JSC

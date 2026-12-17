@@ -4404,7 +4404,7 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
     RETURN_IF_EXCEPTION(scope, { });
     if (value != JSValue(captured))
         return value;
-    value = loaded.deferredExportsSource->get(realm, name);
+    value = readFromDeferredExportsSource(module, loaded.deferredExportsSource.get(), name);
     RETURN_IF_EXCEPTION(scope, { });
     JSValue filledMeanwhile = storedValue(realm, captured, name);
     if (filledMeanwhile != JSValue(captured))
@@ -4433,7 +4433,24 @@ JSValue Modules::readDeferredExport(ModuleID module, const Identifier& name)
     JSObject* source = loaded ? loaded->deferredExportsSource.get() : nullptr;
     if (!source)
         return { };
-    RELEASE_AND_RETURN(scope, source->get(m_instance.globalObject, name));
+    RELEASE_AND_RETURN(scope, readFromDeferredExportsSource(module, source, name));
+}
+
+// As in SyntheticModuleRecord::materializeLazyExport(): a getter that comes back to its export is called once more. After that there
+// is no value, and compiled code reads the variable of an export without a check, so nothing is linked to it.
+JSValue Modules::readFromDeferredExportsSource(ModuleID module, JSObject* source, const Identifier& name)
+{
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (std::ranges::count(m_deferredExportsBeingRead, std::pair { module, name.impl() }) > 1) [[unlikely]] {
+        throwException(realm, scope, createTDZError(realm, StringView(name.string())));
+        return { };
+    }
+    m_deferredExportsBeingRead.append({ module, name.impl() });
+    JSValue value = source->get(realm, name);
+    m_deferredExportsBeingRead.removeLast();
+    RETURN_IF_EXCEPTION(scope, { });
+    return value;
 }
 
 bool Modules::hasCapturedExport(ModuleID module, const Identifier& name)
@@ -11580,9 +11597,14 @@ bool ModuleRecord::tryDeferFetchFulfillment(JSPromise* fetched, AbstractModuleRe
     return compiled && modules().tryDeferFetchFulfillment(fetched, compiled, m_module);
 }
 
-void ModuleRecord::generateDeferredSyntheticModules(JSGlobalObject*, VisitedModuleRecords& visited)
+void ModuleRecord::generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation& preparation)
 {
-    modules().captureSyntheticExports(m_module, visited);
+    modules().captureSyntheticExports(m_module, preparation);
+}
+
+void ModuleRecord::readDeferredExportsOfImports(const LinkPreparation& preparation)
+{
+    modules().readDeferredExportsOfImports(m_module, preparation);
 }
 
 unsigned ModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, ModuleLinkingStack& stack, unsigned index, RefPtr<ScriptFetcher> scriptFetcher)
@@ -12156,6 +12178,16 @@ JSValue ModuleRecord::readDeferredExport(const Identifier& name)
 {
     auto scope = DECLARE_THROW_SCOPE(vm());
     RELEASE_AND_RETURN(scope, modules().readDeferredExport(modules().moduleWithNamesOf(m_module), name));
+}
+
+bool ModuleRecord::isReadingDeferredExport(const Resolution& resolution)
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(resolution.moduleRecord);
+    if (!compiled || !compiled->modules().isReadingSomeDeferredExport() || compiled->isReplacedByMock()) [[likely]]
+        return false;
+    ModuleID module = compiled->modules().moduleWithNamesOf(compiled->m_module);
+    // A getter that came back to its export was called once more and may have given the value.
+    return compiled->modules().isReadingDeferredExport(module, resolution.localName.impl()) && !compiled->modules().capturedValueIfInitialized(module, resolution.localName, { });
 }
 
 void ModuleRecord::readDeferredExportForBinding(JSGlobalObject* globalObject, const Resolution& resolution)

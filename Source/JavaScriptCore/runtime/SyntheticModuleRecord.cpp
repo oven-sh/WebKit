@@ -31,8 +31,10 @@
 #include "BuiltinNames.h"
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
+#include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
 #include "JSONObject.h"
+#include <algorithm>
 
 namespace JSC {
 
@@ -237,6 +239,11 @@ void SyntheticModuleRecord::initializeExports(JSGlobalObject* globalObject, cons
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+size_t SyntheticModuleRecord::numberOfReadsUnderWay(PropertyName localName) const
+{
+    return std::ranges::count(m_lazyExportsBeingRead, localName.uid());
+}
+
 void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, PropertyName localName)
 {
     JSObject* source = m_lazyExportsSource.get();
@@ -266,8 +273,18 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
     if (environment->variableAt(scopeOffset).get())
         return;
 
+    // A getter that replaces itself, or that ends its recursion in another way, is called again where it comes back to its export.
+    // One that doesn't is stopped by this.
+    if (numberOfReadsUnderWay(localName) > 1) [[unlikely]]
+        return;
+    m_lazyExportsBeingRead.append(localName.uid());
     JSValue value = source->get(globalObject, localName);
-    RETURN_IF_EXCEPTION(scope, void());
+    m_lazyExportsBeingRead.removeLast();
+    if (scope.exception()) [[unlikely]] {
+        if (m_hasImporterWithoutLazyExport)
+            moduleLoader()->setSomeModuleLacksLazyExport();
+        return;
+    }
 
     // The getter may have re-entered and filled this binding itself. Whatever got there first is what any binding
     // created in the meantime has observed, so keep it.
