@@ -74,7 +74,7 @@ ARG MSVC_CRT_ARM64_DEBUG_SHA256
 RUN apt-get update && apt-get install -y --no-install-recommends \
     wget unzip xz-utils ca-certificates curl \
     cmake ninja-build make git \
-    ruby ruby-getoptlong perl python3 rsync file \
+    perl python3 rsync file \
     autoconf automake \
     lsb-release software-properties-common gnupg \
     && rm -rf /var/lib/apt/lists/*
@@ -236,6 +236,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && \
     rm /tmp/node.tar.xz && \
     node --version
+
+# Bun runs offlineasm and JavaScriptCore's other generators. The one of Dockerfile.
+ARG BUN_VERSION=1.4.4
+ARG BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+RUN wget -q "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -O /tmp/bun.zip && \
+    echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - && \
+    unzip -qj /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin && \
+    rm /tmp/bun.zip && \
+    bun --version
 
 # Which ICU: icu/source.json, by way of lanes.mjs.
 ARG ICU_VERSION
