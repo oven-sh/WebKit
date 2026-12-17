@@ -825,6 +825,62 @@ static JSValue resumeValueOrUndefined(JSValue resumeValue)
     return resumeValue.isEmpty() ? jsUndefined() : resumeValue;
 }
 
+class DriverRequestScope {
+    WTF_FORBID_HEAP_ALLOCATION;
+    WTF_MAKE_NONCOPYABLE(DriverRequestScope);
+public:
+    explicit DriverRequestScope(JSObject* driver)
+        : m_driver(driver)
+        , m_enclosing(std::exchange(s_innermost, this))
+    {
+    }
+
+    ~DriverRequestScope()
+    {
+        s_innermost = m_enclosing;
+        if (m_deferredResume) [[unlikely]]
+            queueDeferredResume();
+    }
+
+    static NEVER_INLINE void deferResume(JSGlobalObject* globalObject, JSObject* driver, uint8_t status, JSValue resolution, JSValue asyncContext)
+    {
+        for (DriverRequestScope* request = s_innermost; request; request = request->m_enclosing) {
+            if (request->m_driver == driver) {
+                ASSERT(!request->m_deferredResume);
+                request->m_deferredResume = Resume { globalObject, resolution, asyncContext, status };
+                return;
+            }
+        }
+    }
+
+private:
+    struct Resume {
+        JSGlobalObject* globalObject;
+        JSValue resolution;
+        JSValue asyncContext;
+        uint8_t status;
+    };
+
+    NEVER_INLINE void queueDeferredResume()
+    {
+        const Resume& resume = *m_deferredResume;
+        VM& vm = resume.globalObject->vm();
+        if (vm.exceptionForInspection())
+            return;
+#if USE(BUN_JSC_ADDITIONS)
+        resume.globalObject->queueMicrotask(vm, InternalMicrotask::AsyncGeneratorDriverResume, resume.status, jsUndefined(), resume.resolution, m_driver, resume.asyncContext);
+#else
+        resume.globalObject->queueMicrotask(vm, InternalMicrotask::AsyncGeneratorDriverResume, resume.status, jsUndefined(), resume.resolution, m_driver);
+#endif
+    }
+
+    static inline thread_local DriverRequestScope* s_innermost { nullptr };
+
+    JSObject* const m_driver;
+    DriverRequestScope* const m_enclosing;
+    std::optional<Resume> m_deferredResume;
+};
+
 void enqueueAsyncGeneratorDriver(JSGlobalObject* globalObject, JSAsyncGenerator* iterator, JSObject* driver, JSValue resumeValue, MicrotaskCallCache* microtaskCallCache)
 {
     VM& vm = globalObject->vm();
@@ -841,8 +897,10 @@ void enqueueAsyncGeneratorDriver(JSGlobalObject* globalObject, JSAsyncGenerator*
     iterator->enqueue(vm, resumeValue, static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode), driver);
 
     // https://tc39.es/ecma262/#sec-asyncgeneratorenqueue step 6: a non-busy generator resumes immediately.
-    if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) || JSAsyncGenerator::isSuspendedYieldState(state))
+    if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) || JSAsyncGenerator::isSuspendedYieldState(state)) {
+        DriverRequestScope request(driver);
         asyncGeneratorResume(globalObject, iterator, microtaskCallCache);
+    }
 }
 
 // If the Promise species is tampered after the fused open, fall back to the real next() so the consumer's Await
@@ -2242,14 +2300,14 @@ static void runAsyncGeneratorDriverResume(JSGlobalObject* globalObject, VM& vm, 
     JSGenerator::ResumeMode resumeMode = resumeModeForStatus(status);
     if (auto* asyncFunctionGenerator = dynamicDowncast<JSAsyncFunctionGenerator>(context)) {
         if (asyncFunctionGenerator->state() <= 0) [[unlikely]]
-            return;
+            return DriverRequestScope::deferResume(globalObject, asyncFunctionGenerator, payload, resolution, argument3);
         asyncFunctionGeneratorBodyCall(asyncFunctionGenerator->realm(), vm, asyncFunctionGenerator, resolution, resumeMode, microtaskCallCache);
         return;
     }
 
     if (auto* generator = dynamicDowncast<JSAsyncGenerator>(context)) {
         if (generator->state() <= 0) [[unlikely]]
-            return;
+            return DriverRequestScope::deferResume(globalObject, generator, payload, resolution, argument3);
         asyncGeneratorBodyCall(generator->realm(), generator, resolution, static_cast<int32_t>(resumeMode), microtaskCallCache);
         return;
     }
@@ -2257,6 +2315,8 @@ static void runAsyncGeneratorDriverResume(JSGlobalObject* globalObject, VM& vm, 
     // The only remaining for-await driver kind is a top-level-await module. Any other context is a
     // driver of compiled code.
     if (auto* module = dynamicDowncast<JSModuleRecord>(context)) {
+        if (JSValue state = module->internalField(JSModuleRecord::Field::State).get(); !state.isNumber() || state.asNumber() <= 0) [[unlikely]]
+            return DriverRequestScope::deferResume(globalObject, module, payload, resolution, argument3);
         asyncModuleExecutionResume(module->realm(), vm, module, resolution, status);
         return;
     }
