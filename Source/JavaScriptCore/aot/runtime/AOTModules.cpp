@@ -768,6 +768,7 @@ void Modules::delegateToHostUnlessEvaluated(ModuleID module, DelegatedBy delegat
 void Modules::delegateToHost(ModuleID file)
 {
     m_evictedFiles.set(file.index());
+    releaseModuleFormOf(file);
     didChangeLinkState();
     m_filesAskedAbout.clear(file.index());
     m_filesWhoseGraphHasBegun.clear(file.index());
@@ -1076,6 +1077,9 @@ bool Modules::delegatesToHost(ModuleID module)
 
 void Modules::setStatus(ModuleID module, ModuleStatus status)
 {
+    // The next require() runs the file itself. It is not answered with the module.
+    if (status == ModuleStatus::Unlinked && !m_filesWhoseModuleFormIsDone.isEmpty()) [[unlikely]]
+        releaseModuleFormOf(module);
     if (ModuleRecord* record = recordIfExists(module)) {
         record->setStatus(recordStatusFor(status));
         didChangeStatusInRecord(module);
@@ -7971,6 +7975,42 @@ bool Modules::answersRequireOfFile(ModuleID form)
     // The loader lost the entry of the form to the mock.
     bool hasEntry = !m_codeFilesWhoseMockEnded.get(file->index());
     return wasRequired(form) || (hasEntry && hasNotBegun(*file) && status(form) == ModuleStatus::Evaluated);
+}
+
+void Modules::didRunCommonJSFile(ModuleID file)
+{
+    if (!m_moduleFormsOfFiles) {
+        m_moduleFormsOfFiles.emplace();
+        for (unsigned index = 0; index < m_table.size(); ++index) {
+            ModuleID form(index);
+            if (!data(form).hasTypeInPath()) [[likely]]
+                continue;
+            String path = m_table.fullPath(form);
+            size_t mark = path.reverseFind('?');
+            StringView pathOfFile = mark == notFound ? StringView() : StringView(path).left(mark);
+            if (!pathOfFile.endsWith(".cjs"_s) && !pathOfFile.endsWith(".cts"_s))
+                continue;
+            std::optional<ModuleID> fileOfForm = m_table.findByPath(pathOfFile);
+            if (fileOfForm && moduleFormOf(*fileOfForm) == form)
+                m_moduleFormsOfFiles->add(*fileOfForm, form);
+        }
+    }
+    auto found = m_moduleFormsOfFiles->find(file);
+    if (found == m_moduleFormsOfFiles->end()) [[likely]]
+        return;
+    ModuleStatus statusOfForm = status(found->value);
+    if (statusOfForm != ModuleStatus::Unlinked && statusOfForm != ModuleStatus::Linked)
+        return;
+    setStatus(found->value, ModuleStatus::Evaluated);
+    m_filesWhoseModuleFormIsDone.add(file);
+}
+
+void Modules::releaseModuleFormOf(ModuleID file)
+{
+    if (!m_filesWhoseModuleFormIsDone.remove(file)) [[likely]]
+        return;
+    if (ModuleID form = m_moduleFormsOfFiles->get(file); status(form) == ModuleStatus::Evaluated)
+        setStatus(form, ModuleStatus::Unlinked);
 }
 
 static bool wasRequiredInPlaceOfCode(const Modules& modules, ModuleID form)

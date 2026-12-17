@@ -763,6 +763,8 @@ JSValue Modules::callBodyUnderOwnMark(ModuleID module, bool bodyStoresStatus, bo
     Exception* exception = scope.exception();
     isInRecord = isInRecord && m_records.contains(module);
     if (!exception) [[likely]] {
+        if (m_mayHaveAttributeVariants && data(module).kind == ModuleKind::CommonJs) [[unlikely]]
+            didRunCommonJSFile(module);
         if (isInRecord)
             setStoredStatus(module, StoredModuleStatus::InRecord);
         return result;

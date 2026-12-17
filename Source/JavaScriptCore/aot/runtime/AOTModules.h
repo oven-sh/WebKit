@@ -2753,6 +2753,13 @@ private:
     uint32_t m_evaluationMark { static_cast<uint32_t>(StoredModuleStatus::Evaluating) };
     HashMap<ModuleID, uint32_t> m_marksOfOuterModules;
     void evaluateByCallingBody(ModuleID module) { callBodyUnderOwnMark(module, true); }
+    // A .cjs file without exports is an ES module where it is imported, with a status of its own. Once a require() has run the file, an import has
+    // nothing to run again: the module counts as evaluated, for compiled code too, until the file may run again. Not while the file runs: an import()
+    // of it waits then, and is rejected if the file throws.
+    void didRunCommonJSFile(ModuleID file);
+    void releaseModuleFormOf(ModuleID file);
+    std::optional<HashMap<ModuleID, ModuleID>> m_moduleFormsOfFiles;
+    HashSet<ModuleID> m_filesWhoseModuleFormIsDone;
     void didThrowInBody(ModuleID, JSValue error);
     void recordEvaluationIfNothingIsLeftToRun(ModuleID);
     bool isLeftToStartsOfImporters(ModuleID) const;
