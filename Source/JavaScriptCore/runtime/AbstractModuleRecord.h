@@ -444,7 +444,7 @@ protected:
     void initializePrelinked(VM&, Ref<PrelinkedModuleGraph>&&, uint32_t moduleIndex);
 #endif
 #if ENABLE(AOT)
-    void forgetCachedResolutions() { m_resolutionCache.clear(); }
+    void forgetCachedResolutions();
     void forgetRequests();
     void recordLinkedImport(UniquedStringImpl* localName, const Resolution&);
 #endif

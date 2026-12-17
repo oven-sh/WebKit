@@ -128,8 +128,6 @@ void AbstractModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         visitor.appendUnbarriered(resolution.moduleRecord);
 #endif
 #if ENABLE(AOT)
-    if (thisObject->inherits<AOT::ModuleRecord>())
-        return;
     for (const auto& resolution : thisObject->m_linkedImports.values())
         visitor.appendUnbarriered(resolution.moduleRecord);
 #endif
@@ -617,6 +615,12 @@ void AbstractModuleRecord::setImportedModule(JSGlobalObject* globalObject, const
 }
 
 #if ENABLE(AOT)
+void AbstractModuleRecord::forgetCachedResolutions()
+{
+    Locker locker { cellLock() };
+    m_resolutionCache.clear();
+}
+
 void AbstractModuleRecord::forgetRequests()
 {
     Locker locker { cellLock() };

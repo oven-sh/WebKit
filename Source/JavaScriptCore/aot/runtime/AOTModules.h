@@ -469,6 +469,7 @@ public:
         bool isShut { false };
         bool isPassedBy { false };
         HashMap<std::pair<AbstractModuleRecord*, RefPtr<UniquedStringImpl>>, AbstractModuleRecord::Resolution> resolutions { };
+        MarkedVector<AbstractModuleRecord*, 2> recordsOfResolutions { };
         HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> isLeftOut { };
         BitVector namesBehindStarsAreInTables { };
     };

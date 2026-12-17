@@ -11634,8 +11634,11 @@ auto ModuleRecord::storedResolution(UniquedStringImpl* exportName) -> const Reso
 
 void ModuleRecord::storeResolution(UniquedStringImpl* exportName, const Resolution& resolution)
 {
-    if (Modules::StoredResolutions* answers = modules().answersKept())
-        answers->resolutions.add({ this, exportName }, resolution);
+    Modules::StoredResolutions* answers = modules().answersKept();
+    if (!answers || !answers->resolutions.add({ this, exportName }, resolution).isNewEntry)
+        return;
+    answers->recordsOfResolutions.append(this);
+    answers->recordsOfResolutions.append(resolution.moduleRecord);
 }
 
 void ModuleRecord::appendDynamicStarTargets(StarExportTargets& targets)
