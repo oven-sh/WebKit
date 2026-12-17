@@ -20,6 +20,7 @@ function shouldThrowRangeError(func) {
 }
 
 const string = "a".repeat(2000) + "c";
+// Bun: upstream's pattern ends behind the repeated (x)?. Where the JIT runs out of stack, the flat program finds the match of that one. It takes no two groups of one name, so this one still runs out.
 const regExp = new RegExp("(?:(?!(?:a|b)*d)a)*c" + "(x)?".repeat(1600) + "(?:(?<n>y)|(?<n>z))?");
 
 if (regExp.test(string)) {
