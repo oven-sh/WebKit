@@ -149,6 +149,11 @@ public:
     JS_EXPORT_PRIVATE void performPromiseThenExported(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue);
 
     JS_EXPORT_PRIVATE JSPromise* rejectWithCaughtException(VM&, ThrowScope&);
+#if USE(BUN_JSC_ADDITIONS)
+    // For a reason that native code made. With no script on the stack it has no frames: the host gives it the
+    // frames of the async functions that await this promise. Call it while the promise is pending.
+    void attachAsyncStackTraceToReason(JSValue);
+#endif
 
     // https://webidl.spec.whatwg.org/#mark-a-promise-as-handled
     void markAsHandled() { m_packed.setType(flags() | isHandledFlag); }
