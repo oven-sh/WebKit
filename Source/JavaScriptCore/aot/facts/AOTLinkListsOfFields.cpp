@@ -284,9 +284,37 @@ private:
         });
     }
 
+    void dropListsOfHoldersInBuiltinInstances()
+    {
+        const BuiltinClassID plainContainers[] {
+            BuiltinClasses::Object, BuiltinClasses::Array, BuiltinClasses::Arguments, BuiltinClasses::Map, BuiltinClasses::Set, BuiltinClasses::WeakMap, BuiltinClasses::WeakSet,
+            BuiltinClasses::ArrayIterator, BuiltinClasses::MapIterator, BuiltinClasses::SetIterator, BuiltinClasses::Generator,
+        };
+        LinkFlow::ContainersVisited visited;
+        Vector<FlowNodeID, 16> toVisit;
+        auto addContentsOf = [&](const LinkType& type) {
+            m_flow.forEachContainedNode(type, visited, scopedLambda<void(LayoutID)>([](LayoutID) { }), scopedLambda<void(FlowNodeID)>([&](FlowNodeID node) {
+                if (node)
+                    toVisit.append(node);
+            }));
+        };
+        for (uint32_t number = 0; number < m_flow.numberOfSites(); ++number) {
+            SiteID site(number);
+            if (m_flow.classOf(site) && !m_flow.hasEscaped(site) && !std::ranges::contains(plainContainers, m_flow.classOf(site)))
+                addContentsOf(m_flow.typeOf(site));
+        }
+        while (!toVisit.isEmpty()) {
+            LinkType type = m_flow.typeAt(toVisit.takeLast());
+            if (mayBeHolder(type))
+                dropListsOfHolders(type);
+            addContentsOf(type);
+        }
+    }
+
     void checkHolderUses()
     {
         findHolders();
+        dropListsOfHoldersInBuiltinInstances();
         BitVector keys;
         for (const Record& record : m_records)
             keys.set(record.key.index());
