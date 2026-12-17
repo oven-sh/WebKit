@@ -738,8 +738,8 @@ bool CollectorRulesChecker::checkOperandsOfSuspension(const Safepoint& safepoint
         if (constraint.kind() != ValueRep::LateColdAny)
             continue;
         m_rootOfSuspension[operand->index()] = suspension->index();
-        if (suspension->effects.mayCollect && needsPointerBeside(operand) && !isPointerHeldAcross(operand, safepoint))
-            return fail(FailureKind::NarrowReferenceWithoutPointer, operand);
+        if (suspension->effects.mayCollect && needsPointerBeside(operand) && !checkAcross(operand, safepoint))
+            return false;
     }
     return true;
 }
