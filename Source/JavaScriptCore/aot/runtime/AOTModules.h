@@ -14,6 +14,7 @@
 #include "AOTModuleWords.h"
 #include "AsyncContextSwapScope.h"
 #include "JSPromise.h"
+#include "MarkedVector.h"
 #include "MicrotaskQueue.h"
 #include "ModuleMap.h"
 #include "RememberedSlot.h"
@@ -481,6 +482,7 @@ public:
         bool isShut { false };
         bool isPassedBy { false };
         HashMap<std::pair<AbstractModuleRecord*, RefPtr<UniquedStringImpl>>, AbstractModuleRecord::Resolution> resolutions { };
+        MarkedVector<AbstractModuleRecord*, 2> recordsOfResolutions { };
         HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> isLeftOut { };
         BitVector namesBehindStarsAreInTables { };
     };
@@ -552,7 +554,7 @@ public:
     size_t m_settledImportsReleaseThreshold { 0 };
     std::optional<std::pair<ModuleID, ModuleID>> m_importThatBodySetAsideCallsNow;
     bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed, bool isPatchedByPreload = false);
-    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->synchronousModuleQueue(); }
+    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->m_synchronousModuleQueue; }
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
     bool isRequestedBesideCommonJSModule(ModuleID);
     bool isInLoadThatRunsCommonJSModule(ModuleID);
@@ -2501,9 +2503,20 @@ private:
         JSValue capturedValue;
         JSObject* liveSource { nullptr };
     };
+    class DynamicExportList {
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        void append(const DynamicExport&);
+        void sortByName();
+        std::span<const DynamicExport> span() const LIFETIME_BOUND { return m_exports.span(); }
+
+    private:
+        Vector<DynamicExport> m_exports;
+        MarkedVector<JSValue> m_keptAlive;
+    };
     enum class NameBehindStars : uint8_t { HasOneFile, HasMore };
     HashMap<RefPtr<UniquedStringImpl>, NameBehindStars, IdentifierRepHash> namesOfFilesBehindStars(ModuleID);
-    Vector<DynamicExport> collectStarExports(ModuleID, Environment* instance);
+    DynamicExportList collectStarExports(ModuleID, Environment* instance);
 
     StoredModuleStatus storedStatus(ModuleID) const;
     bool isLinkedWithLeader(ModuleID) const;
@@ -2685,7 +2698,7 @@ private:
     bool isFoundInTextOfFile(const RequiredNameData& requiredName) const { return requiredName.mayBeAbsent && isCommonJSModuleOrFacade(requiredName.exporterModule()); }
     bool isDeferredExport(const LoadedModule&, const Identifier&) const;
     bool findsItsNamesInLibraryAlone(ModuleID) const;
-    Vector<DynamicExport> collectDynamicExports(ModuleID);
+    DynamicExportList collectDynamicExports(ModuleID);
 
     void evaluateWithOwnStack(ModuleID root);
     Vector<ModuleID, 1> m_modulesAskedForWhileTheyRan;
@@ -3202,6 +3215,8 @@ private:
     std::optional<ModuleID> m_rootLoadedByCompiledCode;
     bool m_isStatementHostRequest { false };
     bool m_isWalkingRequests { false };
+    bool m_isAppendingRequests { false };
+    bool isLoaderVisitingModule() const { return m_isAppendingRequests || !m_savedHostRequests.isEmpty(); }
     struct LoadInFlight : BasicRawSentinelNode<LoadInFlight> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadInFlight);
 

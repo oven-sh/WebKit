@@ -404,7 +404,7 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, Coun
     ASSERT(Options::useJIT());
 
     auto installSharedBaselineCode = [&] {
-        RefPtr<BaselineJITCode> baselineRef = codeBlock->unlinkedCodeBlock()->m_unlinkedBaselineCode;
+        RefPtr<BaselineJITCode> baselineRef = codeBlock->sharedBaselineCode();
         if (!baselineRef)
             return false;
         codeBlock->setupWithUnlinkedBaselineCode(baselineRef.releaseNonNull());
