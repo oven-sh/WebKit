@@ -2270,18 +2270,29 @@ auto Modules::namesOfFilesBehindStars(ModuleID module) -> HashMap<RefPtr<Uniqued
     return names;
 }
 
-auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
+void Modules::DynamicExportList::append(const DynamicExport& entry)
+{
+    if (entry.capturedValue)
+        m_keptAlive.append(entry.capturedValue);
+    if (entry.liveSource)
+        m_keptAlive.append(entry.liveSource);
+    m_exports.append(entry);
+}
+
+void Modules::DynamicExportList::sortByName()
+{
+    AOT::sort(m_exports, [](const DynamicExport& a, const DynamicExport& b) {
+        return codePointCompare(StringView(*a.name.impl()), StringView(*b.name.impl())) < 0;
+    });
+}
+
+auto Modules::collectDynamicExports(ModuleID module) -> DynamicExportList
 {
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
     const ModuleData& moduleData = data(module);
-    Vector<DynamicExport> result;
-    auto sortByName = [](Vector<DynamicExport>& exports) {
-        AOT::sort(exports, [](const DynamicExport& a, const DynamicExport& b) {
-            return codePointCompare(StringView(*a.name.impl()), StringView(*b.name.impl())) < 0;
-        });
-    };
+    DynamicExportList result;
 
     if (moduleData.capturesExports() || moduleData.kind == ModuleKind::CommonJs) {
         forEachCapturedExport(module, [&](const Identifier& name, JSValue value) {
@@ -2299,7 +2310,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
         }
         bool isOfModuleItself = ofThread().moduleWhoseOwnNamespaceIsMade == module;
         if (!moduleData.hasDynamicStarExport() || (standsForWholeModule(module) && !isOfModuleItself)) {
-            sortByName(result);
+            result.sortByName();
             return result;
         }
         if (!vm.isSafeToRecurse()) [[unlikely]] {
@@ -2410,6 +2421,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
         };
         HashMap<ModuleID, NamesInOrder> namesBehindStarsOfMocks;
         std::array<HashMap<JSObject*, NamesInOrder>, 2> namesOfObjects;
+        MarkedVector<JSObject*> objectsAsked;
         auto namesAskedOf = [&](JSObject* object, DontEnumPropertiesMode mode) -> std::span<const Identifier> {
             auto& known = namesOfObjects[mode == DontEnumPropertiesMode::Include];
             auto found = known.find(object);
@@ -2420,6 +2432,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                 NamesInOrder names;
                 for (const Identifier& name : own)
                     names.inOrder.append(name);
+                objectsAsked.append(object);
                 found = known.add(object, WTF::move(names)).iterator;
             }
             return namesAskedAmong(found->value);
@@ -2443,10 +2456,10 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
             return taken != filesThatTakeNameBack.end() && taken->value.contains(source);
         };
         auto listAskersBut = [&](ModuleRecord* recordOfMock) {
-            Vector<ModuleRecord*, 8> askers;
+            MarkedVector<ModuleRecord*> askers;
             auto appendAsker = [&](AbstractModuleRecord* asker) {
                 auto* compiled = dynamicDowncast<ModuleRecord>(asker);
-                if (compiled && compiled != recordOfMock && !askers.contains(compiled))
+                if (compiled && compiled != recordOfMock && !std::ranges::contains(askers.span(), compiled))
                     askers.append(compiled);
             };
             appendAsker(record);
@@ -2471,7 +2484,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                 isFound = mock && mock->hasProperty(realm, found.localName);
                 RETURN_IF_EXCEPTION(scope, false);
                 if (isFound && isMockedByFactoryThatTakesOriginal(provider->module())) {
-                    Vector<ModuleRecord*, 8> askers = listAskersBut(provider);
+                    MarkedVector<ModuleRecord*> askers = listAskersBut(provider);
                     RETURN_IF_EXCEPTION(scope, false);
                     isFound = provider->originalShows(realm, found.localName, askers.span());
                     RETURN_IF_EXCEPTION(scope, false);
@@ -2583,7 +2596,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                     WTF::Vector<Identifier> addedByMock;
                     if (seesMock && isMockedByFactoryThatTakesOriginal(source)) {
                         auto* recordOfMock = dynamicDowncast<ModuleRecord>(recordForResolution(source));
-                        Vector<ModuleRecord*, 8> askers = listAskersBut(recordOfMock);
+                        MarkedVector<ModuleRecord*> askers = listAskersBut(recordOfMock);
                         RETURN_IF_EXCEPTION(scope, { });
                         auto originalShows = [&](const Identifier& name) {
                             return recordOfMock ? recordOfMock->originalShows(realm, name, askers.span()) : ensureDisplacedRecord(source)->resolveExport(realm, name).type == StarExportResolution::Type::Resolved;
@@ -2659,7 +2672,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
         }
     }
 
-    sortByName(result);
+    result.sortByName();
     return result;
 }
 

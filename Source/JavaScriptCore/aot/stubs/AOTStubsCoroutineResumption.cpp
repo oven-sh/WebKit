@@ -804,6 +804,7 @@ void generateRestoreSavedFrameToStack(StubAssembler& jit)
         .scratch = jit.allocateScratch(StubRegister::T11),
     };
     Jump liesOnHeap = jit.branchTest8(CCallHelpers::NonZero, Address(frame.saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), TrustedImm32(SavedFrame::liesOnHeapBit));
+    Jump isNotSaved = jit.branchTest32(CCallHelpers::Zero, Address(frame.saved, SavedFrame::offsetOfLiveSlotMapOffsetPlusOne()));
     emitCopyFrameToStack(jit, frame);
 
     const GPRReg bits = frame.scratch;
@@ -852,6 +853,9 @@ void generateRestoreSavedFrameToStack(StubAssembler& jit)
 
     liesOnHeap.link(&jit);
     emitContinueAtEntrypoint(jit, frame);
+
+    isNotSaved.link(&jit);
+    jit.breakpoint();
 }
 
 } } // namespace JSC::AOT

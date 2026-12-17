@@ -2618,6 +2618,7 @@ void Modules::runSynchronousStepsInFrontOf(ModuleID file)
         vm.didEnterVM = true;
         scope.assertNoException();
     }
+    RELEASE_ASSERT(taken <= steps.size());
     steps.removeAt(0, taken);
     steps.insertVector(0, unfinishedModuleSteps);
 }
@@ -2725,8 +2726,8 @@ void Modules::resumeDeferredJobs()
         return;
     ofThread().moduleWithDeferredJobs = std::nullopt;
     if (VM::SynchronousModuleQueue* steps = std::exchange(ofThread().deferredLoaderSteps, nullptr)) {
-        if (steps != m_instance.vm->m_synchronousModuleQueue)
-            m_instance.vm->m_synchronousModuleQueue->tasks.appendVector(std::exchange(steps->tasks, { }));
+        if (auto* innermost = m_instance.vm->m_synchronousModuleQueue; innermost && innermost != steps)
+            innermost->tasks.appendVector(std::exchange(steps->tasks, { }));
         return;
     }
     m_deferredJobs->moveTasksAfter(0, m_instance.vm->defaultMicrotaskQueue());
@@ -5165,22 +5166,24 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     SetForScope activeSynchronousLoad(ofThread().activeSynchronousLoad, ++m_synchronousLoadCount);
     SetForScope innermostSyncLoadRoot(ofThread().innermostSyncLoadRoot, std::optional(module));
     SetForScope outermostSynchronousLoad(ofThread().outermostSynchronousLoad, ofThread().outermostSynchronousLoad ? ofThread().outermostSynchronousLoad : ofThread().activeSynchronousLoad);
+    auto stopHoldingSteps = [&] {
+        if (ofThread().deferredLoaderSteps == m_instance.vm->m_synchronousModuleQueue) {
+            ofThread().deferredLoaderSteps = nullptr;
+            ofThread().moduleWithDeferredJobs = std::nullopt;
+        }
+    };
     auto leaveLoad = [&] {
         if (!queue)
             return;
         if (m_rootAwaitingLoader == module)
             m_rootAwaitingLoader = std::nullopt;
-        VM::SynchronousModuleQueue* steps = m_instance.vm->m_synchronousModuleQueue;
-        if (ofThread().deferredLoaderSteps == steps) {
-            ofThread().deferredLoaderSteps = nullptr;
-            ofThread().moduleWithDeferredJobs = std::nullopt;
-        }
+        stopHoldingSteps();
         leaveStepsOfLoaderToJobs();
         queue.reset();
     };
     auto didLeaveLoad = makeScopeExit(leaveLoad);
     if (loaderForRequire != LoaderForRequire::IsNeeded) {
-        evaluateImportedCommonJSModules(module, m_instance.vm->synchronousModuleQueue() ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
+        evaluateImportedCommonJSModules(module, queue ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
         RETURN_IF_EXCEPTION(scope, void());
         needsLoader |= m_rootAwaitingLoader == module;
         if (!needsLoader && status(module) != statusAtStart)
@@ -5188,9 +5191,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     }
 
     JSPromise* promise = nullptr;
-    if (size_t handed = m_transferredSynchronousLoads.findIf([&](const TransferredLoad& load) { return load.root == module; }); handed != notFound) [[unlikely]] {
+    if (size_t handed = m_transferredSynchronousLoads.findIf([&](const TransferredLoad& load) { return load.root == module; }); queue && handed != notFound) [[unlikely]] {
         promise = m_transferredSynchronousLoads[handed].promise.get();
         m_transferredSynchronousLoads.removeAt(handed);
+        stopHoldingSteps();
         SetForScope isInHostRequest(ofThread().currentHostRequest, true);
         JSModuleLoader::drainSynchronousModuleQueue(realm);
     } else if (needsLoader) {

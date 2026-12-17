@@ -1165,8 +1165,10 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             continue;
         }
         const Request& request = module->requestedModules()[index];
-        auto findImported = [&] {
-            return module->hostResolveImportedModule(globalObject, request.m_specifier, request.type());
+        auto findImported = [&]() -> AbstractModuleRecord* {
+            if (auto found = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); found != module->loadedModules().end())
+                return found->value.m_module.get();
+            return module->isPrelinked() ? module->prelinkedRequestedModule(request) : nullptr;
         };
         if (!findImported()) {
             letOtherThreadsUseModules(vm);
