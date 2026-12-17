@@ -827,7 +827,7 @@ namespace JSC {
         // Returns the number of frame slots the body needs in its generator object.
         unsigned emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body);
         void emitCreateGeneratorObject(unsigned numberOfFrameSlots);
-        void emitThrowAsyncFunctionBodyErrorIfNeeded();
+        void emitResizeAsyncFunctionGeneratorIfNeeded(const JSTextPosition& divot);
         RegisterID* emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd);
         void emitTDZCheck(RegisterID* target);
         void emitTDZCheck(RegisterID* target, const Variable&);
@@ -1575,7 +1575,7 @@ namespace JSC {
         bool m_usesExceptions { false };
         bool m_expressionTooDeep { false };
         ParserError m_generatorBodyError;
-        ParserError m_asyncFunctionBodyError;
+        bool m_needsToResizeAsyncFunctionGenerator { false };
         bool m_isBuiltinFunction { false };
 #if USE(BUN_JSC_ADDITIONS)
         bool m_isPrivateBuiltinFunction { false };
