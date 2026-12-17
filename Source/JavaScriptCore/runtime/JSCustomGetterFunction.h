@@ -53,7 +53,6 @@ public:
 
     static constexpr ptrdiff_t offsetOfPropertyName() { return OBJECT_OFFSETOF(JSCustomGetterFunction, m_propertyName); }
     static constexpr ptrdiff_t offsetOfGetter() { return OBJECT_OFFSETOF(JSCustomGetterFunction, m_getter); }
-    static constexpr ptrdiff_t offsetOfReceiverClassInfo() { return OBJECT_OFFSETOF(JSCustomGetterFunction, m_receiverClassInfo); }
 
     const Identifier& propertyName() const { return m_propertyName; }
     CustomFunctionPointer getter() const { return m_getter; };
@@ -72,7 +71,6 @@ private:
     Identifier m_propertyName;
     CustomFunctionPointer m_getter;
     std::optional<DOMAttributeAnnotation> m_domAttribute;
-    const ClassInfo* m_receiverClassInfo { slotBaseClassInfoIfExists() };
 };
 
 } // namespace JSC
