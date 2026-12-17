@@ -194,6 +194,11 @@ public:
     JS_EXPORT_PRIVATE void runWithOtherThreadsStopped(VM&, const ScopedLambda<void()>&);
     // Also true on the thread that conducts a pause.
     JS_EXPORT_PRIVATE bool currentThreadHasStoppedOthers() const;
+    bool isStoppingAllThreads()
+    {
+        Locker locker { m_lock };
+        return m_numberOfStopsOfAll;
+    }
     // Calls the function as the thread of each VM. The other threads must be stopped.
     JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&);
 

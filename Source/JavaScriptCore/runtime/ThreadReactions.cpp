@@ -175,7 +175,6 @@ Registrant ThreadCarrier::enlistCurrentThread()
 
 void ThreadCarrier::delist(ThreadMailbox& mailbox)
 {
-    mailbox.deliveries().willWait();
     if (!mailbox.registrant)
         return;
     // A terminated Thread has not refused them yet.
@@ -197,8 +196,8 @@ bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delive
 {
     auto ownTurn = [&]() -> ThreadTurn* {
         if (JSThread* sender = vm.groupMember()->thread)
-            return &sender->ensureMailbox().deliveries().turns.ensureOwn();
-        return vm.isThreadVM() ? nullptr : &m_scheduler.deliveriesOfRoot().turns.ensureOwn();
+            return &sender->ensureMailbox().deliveries().turns.ensureOwn(m_scheduler.deferredErrors());
+        return vm.isThreadVM() ? nullptr : &m_scheduler.deliveriesOfRoot().turns.ensureOwn(m_scheduler.deferredErrors());
     };
     if (registrant == ThreadReactions::root) {
         m_scheduler.deliverToRoot(delivery, ownTurn());
@@ -263,6 +262,7 @@ void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
 {
     if (std::exchange(m_numberIndexed, 0))
         m_index.clear();
+    turns.isRootInReaction |= !m_cells.isEmpty() && !vm.isThreadVM();
     while (!m_cells.isEmpty()) {
         JSCell* delivery = m_cells.takeFirst();
         DropLockForScope dropLock { locker };

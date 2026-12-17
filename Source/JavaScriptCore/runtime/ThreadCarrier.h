@@ -728,8 +728,6 @@ public:
     void destroyVMs();
     void waitForDestroyedVMs();
     void forEachRealm(const ScopedLambda<void(JSGlobalObject*)>&);
-    // That of an idle carrier, or else of all that are open, since any can be in a system call.
-    Vector<VM*> findVMsForNewThread();
 
     // See ThreadReactions. False if that Thread has ended.
     bool tryDeliver(VM&, uint64_t registrant, JSCell*);

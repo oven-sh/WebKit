@@ -209,10 +209,11 @@ public:
 
         // See DeferredErrors. Whether a report now would end the process, or whatever else the group is.
         virtual bool wouldErrorBeFatal(JSGlobalObject*, bool /* isRejection */) { return false; }
-        // These two are called by the monitor. Has the root, or else a new Thread of that VM, raise what takeOverdue() returns.
+        virtual bool runsTests() { return false; }
+        // These two are called by the monitor. Has the root raise what takeOverdue() returns.
         virtual void postFatalErrors(VM&) { }
-        // No thread has got to that either.
-        virtual void exitForFatalErrors() { }
+        // The root has not got to that. No other thread may run script for it, which can be compiled for the root alone. False if the group is ending already.
+        virtual bool tryExitForFatalErrors(const String&) { return false; }
 
         // The client's own copy, which is kept up to date when the stack changes.
         virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }

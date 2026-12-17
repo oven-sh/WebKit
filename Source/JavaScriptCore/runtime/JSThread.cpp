@@ -316,14 +316,16 @@ bool JSThread::tryLeaveFailureToStarter(VM& vm)
     JSThread* starter = m_starter.get();
     if (!starter)
         return false;
+    auto* deliveries = ThreadDeliveries::ofCurrentThread(*VMGroup::currentVM());
+    ThreadTurn* turn = deliveries && deliveries->turns.hasParts() ? &deliveries->turns.ensureOwn(vm.group()->scheduler().deferredErrors()) : nullptr;
     Locker locker { starter->m_lock };
     RefPtr mailbox = starter->mailboxUnlessFinished();
     if (!mailbox)
         return false;
     Locker mailboxLocker { mailbox->m_lock };
     mailbox->m_tasks.append(this);
-    if (auto* deliveries = ThreadDeliveries::ofCurrentThread(*VMGroup::currentVM()); deliveries && deliveries->turns.own())
-        mailbox->deliveries().addPartForTask(*deliveries->turns.own());
+    if (turn)
+        mailbox->deliveries().addPartForTask(*turn);
     locker.unlockEarly();
     mailbox->didGetTask(mailboxLocker, VMGroup::currentVM());
     vm.writeBarrier(starter);
@@ -492,6 +494,8 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
             vm.group()->scheduler().leaveFailureToRoot(failed, false);
         }
     }
+    // Only now, so that whoever waits for its turns finds those failures.
+    mailbox->deliveries().willWait();
     for (auto& joiner : std::exchange(mailbox->m_joiners, { }))
         joiner->wake();
     // They are left by a termination.

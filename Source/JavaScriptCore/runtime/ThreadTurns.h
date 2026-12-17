@@ -18,6 +18,7 @@
 
 namespace JSC {
 
+class DeferredErrors;
 class JSCell;
 class JSGlobalObject;
 class ThreadDeferral;
@@ -40,6 +41,9 @@ public:
     void endPart();
     void holdUp(ThreadDeferral&);
 
+    // A wait of the test runner has timed out on it. A thread that polls has one turn for life.
+    std::atomic<bool> hasOutlastedWait { false };
+
 private:
     std::atomic<unsigned> m_numberOfParts { 1 };
     Lock m_lock;
@@ -50,21 +54,22 @@ using ThreadTurns = Vector<Ref<ThreadTurn>>;
 // Only its thread uses it.
 class TurnsOfThread {
 public:
-    ThreadTurn& ensureOwn();
-    ThreadTurn* own() const { return m_own.get(); }
-    bool hasTakenAny() const { return m_current.size() > !!m_own; }
+    ThreadTurn& ensureOwn(DeferredErrors&);
     void adoptPart(Ref<ThreadTurn>&& turn) { m_current.append(WTF::move(turn)); }
     bool hasParts() const { return m_numberEnded < m_current.size(); }
     void endParts();
-    // Those of other threads that are still open are added to the set.
-    void end(HashSet<Ref<ThreadTurn>>*);
+    void end();
 
     bool mayBringHandler(bool areDeliveriesDue);
     ThreadTurns open();
     void didTakeDeliveries();
     bool hasTakenDeliveriesSince(uint64_t wake) const { return m_wakesAtLastTake >= wake; }
 
+    // Until end(). The parts do not tell, because a wait ends them and a waiting thread gets none.
+    bool isRootInReaction { false };
+
 private:
+    void beginOwn();
     void pruneEarlier(MonotonicTime now);
 
     RefPtr<ThreadTurn> m_own;
@@ -93,10 +98,11 @@ public:
     // An event loop must not sleep before that.
     JS_EXPORT_PRIVATE static bool hasTurnToEnd(VM&);
     JS_EXPORT_PRIVATE static void willLeaveToOtherThread(VM&, JSCell* error);
+    void turnWillSend(ThreadTurn&);
     static void starterWillEnd(VM&, JSCell*);
     void inheritTurns(JSCell* failed, JSCell* endedStarter);
     JS_EXPORT_PRIVATE static bool shouldDefer(VM&, JSCell* error);
-    // Whether the current turn has run reactions that another thread sent.
+    // Whether the current turn is the root's, and has run reactions that another thread sent.
     JS_EXPORT_PRIVATE static bool isInReaction(VM&);
     // The cells are the errors and the realm, or else their owners, which report them in their own way. The function is called on this thread, and can be destroyed on any.
     JS_EXPORT_PRIVATE static void defer(JSGlobalObject*, Vector<JSCell*>&&, Function<void()>&& judge);
@@ -104,7 +110,8 @@ public:
     JS_EXPORT_PRIVATE static bool tryCallWhenJudged(JSGlobalObject*, Function<void()>&&);
     // For an exit, or wherever else a later task is too late. The first blocks and runs script, and the second only prints.
     // If it runs reactions it keeps to the deadlines, and otherwise it only waits for a moment.
-    JS_EXPORT_PRIVATE static void judgeAllNow(VM&, bool runsReactions);
+    // True if there was a turn or an error to wait for, which can have led to more.
+    JS_EXPORT_PRIVATE static bool judgeAllNow(VM&, bool runsReactions);
     JS_EXPORT_PRIVATE static void warnOfAll(VM&);
     // The texts of errors that their thread has not got to in time, and now never will. The caller reports that instead. Null if there are none.
     JS_EXPORT_PRIVATE static String takeOverdue(VM&, bool onlyFatal);
@@ -146,9 +153,9 @@ private:
     // The turns that an error had on the thread that it has left, and its deadline. An odd key stands for an ended starter, which can be dead.
     HashMap<uintptr_t, std::pair<ThreadTurns, MonotonicTime>> m_passedOn;
     unsigned m_sizeToPruneAt { 0 };
-    // Only for the root. The turns that it has run reactions of since the last test ended.
-    HashSet<Ref<ThreadTurn>> m_takenByRoot;
-    unsigned m_numberTakenToPruneAt { 0 };
+    // Only while tests run. The turns that have sent something since judgeAllNow() last ran reactions.
+    HashSet<Ref<ThreadTurn>> m_recentTurns;
+    unsigned m_numberOfTurnsToPruneAt { 0 };
 };
 
 } // namespace JSC
