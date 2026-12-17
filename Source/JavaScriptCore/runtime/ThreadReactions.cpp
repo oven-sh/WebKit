@@ -6,18 +6,12 @@
 #include "config.h"
 #include "ThreadReactions.h"
 
-#include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
-#include "JSMicrotask.h"
-#include "JSPromiseCombinatorsGlobalContext.h"
-#include "JSPromiseConstructor.h"
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
-#include "MicrotaskQueueInlines.h"
 #include "ThreadCarrierInlines.h"
-#include "TopExceptionScope.h"
-#include "VMTrapsInlines.h"
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -50,11 +44,7 @@ void ThreadReactions::willAdd(VM& vm, JSPromise* promise)
         promise->registrant() = current;
         return;
     }
-    if (promise->registrant() & isWatched) {
-        promise->registrant() &= ~isWatched;
-        vm.group()->scheduler().pool().wakeHoldersOfSteps();
-    }
-    Registrant previous = promise->registrant() & ~flags;
+    Registrant previous = promise->registrant() & ~followsOthers;
     if (previous == current)
         return;
     auto* marker = JSSlimPromiseReaction::create(vm, jsUndefined(), taskOfMarker, jsNumber(previous), promise->reactionHead(vm));
@@ -62,104 +52,23 @@ void ThreadReactions::willAdd(VM& vm, JSPromise* promise)
     promise->registrant() = current | followsOthers;
 }
 
-namespace {
-
-// A job that only passes a result on to another promise.
-struct Step {
-    static Step of(JSPromiseReaction* reaction, Status status, JSValue value)
-    {
-        Step passOn { InternalMicrotask::PromiseResolveWithoutHandlerJob, status, reaction->promise(), value, jsUndefined() };
-        if (auto* full = dynamicDowncast<JSFullPromiseReaction>(reaction))
-            return (status == Status::Fulfilled ? full->onFulfilled() : full->onRejected()).isUndefined() ? passOn : Step { };
-        auto* slim = uncheckedDowncast<JSSlimPromiseReaction>(reaction);
-        if (slim->internalMicrotask() == InternalMicrotask::None)
-            return slim->isFulfillHandler() != (status == Status::Fulfilled) ? passOn : Step { };
-        return { slim->internalMicrotask(), status, slim->promise(), value, slim->handlerOrContext() };
-    }
-
-    bool callsNoScript(JSGlobalObject* realm) const
-    {
-        // What has fulfilled one promise is not asked for its `then` again, or a later result could overtake it. Only native code fulfills with a promise.
-        auto isPlain = [](JSValue value) { return !value.inherits<JSPromise>(); };
-        switch (task) {
-        case InternalMicrotask::PromiseResolveWithoutHandlerJob:
-        case InternalMicrotask::PromiseRaceResolveJob:
-            return target.inherits<JSPromise>() && (status == Status::Rejected || isPlain(value));
-        case InternalMicrotask::PromiseAnyResolveJob:
-            return status == Status::Rejected || isPlain(value);
-        case InternalMicrotask::PromiseAllResolveJob:
-        case InternalMicrotask::PromiseAllSettledResolveJob:
-            return combinator()->mode() == PromiseCombinatorMode::Iterable && isDefinitelyNonThenable(asObject(combinator()->values()), realm);
-        default:
-            return false;
-        }
-    }
-
-    static Step of(const QueuedTask& job) { return { job.job(), static_cast<Status>(job.payload()), job.arguments()[0], job.arguments()[1], job.arguments()[2] }; }
-    bool adopts() const { return task == InternalMicrotask::PromiseResolveThenableJobFast && target.inherits<JSPromise>() && value.inherits<JSPromise>(); }
-    JSPromise* promiseToSettle() const { return uncheckedDowncast<JSPromise>(adopts() ? value : promiseReactionPacksGlobalContextAndIndex(task) ? combinator()->promise() : target); }
-
-    void take(VM& vm, JSGlobalObject* realm) const
-    {
-        DeferTraps deferTraps { vm };
-        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        JSPromise* promise = promiseToSettle();
-        if (status == Status::Rejected && task != InternalMicrotask::PromiseAllSettledResolveJob)
-            runInternalMicrotask(realm, vm, task, static_cast<uint8_t>(status), target, value, index, JSValue());
-        else if (task == InternalMicrotask::PromiseResolveWithoutHandlerJob)
-            promise->fulfillPromise(vm, value);
-        else if (task == InternalMicrotask::PromiseRaceResolveJob || task == InternalMicrotask::PromiseAnyResolveJob)
-            promise->fulfill(vm, value);
-        else {
-            JSValue element = value;
-            if (task == InternalMicrotask::PromiseAllSettledResolveJob)
-                element = (status == Status::Fulfilled ? createPromiseAllSettledFulfilledResult : createPromiseAllSettledRejectedResult)(vm, promise->realm(), value);
-            asObject(combinator()->values())->putDirectIndex(promise->realm(), index.asAnyInt(), element);
-            if (!scope.exception() && !combinator()->decrementRemainingElementsCount())
-                promise->fulfill(vm, combinator()->values());
-        }
-        if (Exception* outOfMemory = scope.exception(); outOfMemory && scope.clearExceptionExceptTermination())
-            promise->reject(vm, outOfMemory);
-    }
-
-    JSPromiseCombinatorsGlobalContext* combinator() const { return uncheckedDowncast<JSPromiseCombinatorsGlobalContext>(target); }
-
-    InternalMicrotask task { InternalMicrotask::None };
-    Status status { Status::Pending };
-    JSValue target;
-    JSValue value;
-    JSValue index;
-};
-
-} // anonymous namespace
-
-using Delivery = ThreadReactions::Delivery;
-
-static JSPromise* settledPromiseOf(Delivery* delivery) { return uncheckedDowncast<JSPromise>(delivery->promise()); }
-static JSPromiseReaction* reactionsOf(Delivery* delivery) { return uncheckedDowncast<JSPromiseReaction>(delivery->onFulfilled()); }
-static Delivery* causeOf(Delivery* delivery) { return dynamicDowncast<Delivery>(delivery->context()); }
-
-Delivery* ThreadReactions::createDelivery(VM& vm, JSPromise* promise, JSPromiseReaction* reactions, Delivery* cause)
+// A delivery is a cell with a settled promise and some of its reactions.
+static JSPromise* promiseOf(JSCell* delivery)
 {
-    ++undelivered(promise);
-    return Delivery::create(vm, promise, reactions, jsUndefined(), cause ? JSValue(cause) : jsUndefined(), nullptr);
+    return uncheckedDowncast<JSPromise>(uncheckedDowncast<JSPromiseReaction>(delivery)->promise());
 }
 
-void ThreadReactions::countDown(JSPromise* promise, Delivery* cause)
+void ThreadReactions::queueJobs(VM& vm, JSCell* delivery)
 {
-    for (; !(--undelivered(promise) & ~isBeingSent) && cause; cause = causeOf(cause))
-        promise = settledPromiseOf(cause);
+    JSPromise* promise = promiseOf(delivery);
+    JSPromise::triggerPromiseReactions(vm, promise->realm(), promise->status(), uncheckedDowncast<JSPromiseReaction>(delivery)->next(), promise->settlementValue());
+    --undelivered(promise);
 }
 
-void ThreadReactions::queueJobs(VM& vm, Delivery* delivery)
+void ThreadReactions::waitUntilSent(JSPromise* promise)
 {
-    JSPromise* promise = settledPromiseOf(delivery);
-    JSPromise::triggerPromiseReactions(vm, promise->realm(), promise->status(), reactionsOf(delivery), promise->settlementValue());
-    countDown(promise, causeOf(delivery));
-}
-
-void ThreadReactions::queueEarlierReactions(VM& vm, JSPromise* promise)
-{
+    if (!(promise->flags() & JSPromise::mayHaveUndeliveredReactionsFlag))
+        return;
     WTF::loadLoadFence();
     // The settler runs no script until it is done, but it can need a collection or a lock.
     if ((undelivered(promise).load() & isBeingSent) && !ThreadLocks::holdsAny()) {
@@ -168,19 +77,25 @@ void ThreadReactions::queueEarlierReactions(VM& vm, JSPromise* promise)
                 Thread::yield();
         });
     }
+}
+
+void ThreadReactions::queueEarlierReactions(VM& vm, JSPromise* promise)
+{
+    waitUntilSent(promise);
     if (undelivered(promise).load())
         return ThreadScheduler::takeDeliveries(vm, promise);
     CellLocker locker { promise };
     promise->setFlags(promise->flags() & ~JSPromise::mayHaveUndeliveredReactionsFlag);
 }
 
-void ThreadReactions::send(VM& vm, Registrant registrant, JSPromise* promise, JSPromiseReaction* reactions, Delivery* cause)
+void ThreadReactions::send(VM& vm, Registrant registrant, JSPromise* promise, JSPromiseReaction* reactions)
 {
     if (!reactions)
         return;
     if (registrant == whoeverSettles)
         return JSPromise::triggerPromiseReactions(vm, promise->realm(), promise->status(), reactions, promise->settlementValue());
-    Delivery* delivery = createDelivery(vm, promise, reactions, cause);
+    ++undelivered(promise);
+    JSCell* delivery = JSSlimPromiseReaction::create(vm, promise, taskOfMarker, jsUndefined(), reactions);
     if (!vm.group()->scheduler().pool().tryDeliver(vm, registrant, delivery))
         queueJobs(vm, delivery);
 }
@@ -200,14 +115,14 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
     Registrant current = registrantIfEnlisted(vm);
     if (promise->registrant() == current)
         return false;
-    Registrant registrant = promise->registrant() & ~flags;
+    Registrant registrant = promise->registrant() & ~followsOthers;
     JSPromiseReaction* newest = promise->reactionHead(vm);
     JSGlobalObject* realm = promise->realm();
-    ThreadCarrier& carrier = ThreadCarrier::of(vm);
-    Delivery* cause = carrier.currentStepOfReactions;
-    if (cause)
-        ++undelivered(settledPromiseOf(cause));
-    undelivered(promise).store(isBeingSent + 1, std::memory_order_relaxed);
+    // The first receiver can be done before the next has got its own.
+    auto* unfinished = promise->registrant() & followsOthers ? &vm.group()->scheduler().pool().numberOfUnfinishedDeliveries : nullptr;
+    if (unfinished)
+        ++*unfinished;
+    undelivered(promise).store(isBeingSent, std::memory_order_relaxed);
     promise->setSlot(vm, value);
     promise->setPackedCell(vm, promise->flags() | static_cast<uint16_t>(status) | JSPromise::mayHaveUndeliveredReactionsFlag, nullptr);
     if (status == Status::Rejected && !promise->isHandled())
@@ -225,11 +140,6 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
         }
     }
 
-    // Either thread may be blocked by the time of a job, so steps are taken here. They settle further promises, which only add to this list.
-    Delivery*& lastStep = carrier.lastStepOfReactions;
-    Delivery* lastStepOfOthers = lastStep;
-    Delivery* firstStep = nullptr;
-    bool mayTakeSteps = !ThreadLocks::holdsAny() && !vm.exceptionForInspection();
     JSPromiseReaction* run = nullptr;
     Registrant takerOfRun = unknown;
     while (JSPromiseReaction* reaction = oldest) {
@@ -239,173 +149,15 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
             continue;
         }
         Registrant taker = registrant == current || isStepOfLoader(reaction->internalMicrotask()) ? whoeverSettles : registrant;
-        if (taker != whoeverSettles && mayTakeSteps && Step::of(reaction, status, value).callsNoScript(realm)) {
-            Delivery* step = createDelivery(vm, promise, reaction, cause);
-            if (Delivery* before = std::exchange(lastStep, step))
-                before->setNext(vm, step);
-            else
-                firstStep = step;
-            continue;
-        }
         if (taker != takerOfRun)
-            send(vm, std::exchange(takerOfRun, taker), promise, std::exchange(run, nullptr), cause);
+            send(vm, std::exchange(takerOfRun, taker), promise, std::exchange(run, nullptr));
         reaction->setNext(vm, std::exchange(run, reaction));
     }
-    send(vm, takerOfRun, promise, run, cause);
-    if (lastStep == lastStepOfOthers)
-        undelivered(promise) &= ~isBeingSent;
-    countDown(promise, cause);
-
-    if (!firstStep)
-        return true;
-    for (Delivery* step = firstStep; step; step = uncheckedDowncast<Delivery>(step->next())) {
-        JSPromise* settled = settledPromiseOf(step);
-        carrier.currentStepOfReactions = step;
-        Step::of(reactionsOf(step), settled->status(), settled->settlementValue()).take(vm, settled->realm());
-    }
-    carrier.currentStepOfReactions = lastStep = nullptr;
-    for (Delivery* step = firstStep; step; step = uncheckedDowncast<Delivery>(step->next())) {
-        undelivered(settledPromiseOf(step)) &= ~isBeingSent;
-        countDown(settledPromiseOf(step), causeOf(step));
-    }
+    send(vm, takerOfRun, promise, run);
+    undelivered(promise) &= ~isBeingSent;
+    if (unfinished)
+        --*unfinished;
     return true;
-}
-
-static bool tryAdopt(VM& vm, JSPromise* promise, JSPromise* resolution)
-{
-    if (promise == resolution || !resolution->isThenFastAndNonObservable() || !promiseSpeciesWatchpointIsValid(vm, resolution))
-        return false;
-    JSGlobalObject* realm = resolution->realm();
-    CellLocker locker { resolution };
-    if (resolution->status() == Status::Pending) {
-        resolution->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promise, jsUndefined());
-        return true;
-    }
-    if (resolution->status() == Status::Rejected && !resolution->isHandled())
-        realm->globalObjectMethodTable()->promiseRejectionTracker(realm, resolution, JSPromiseRejectionOperation::Handle);
-    resolution->markAsHandled();
-    locker.unlockEarly();
-    Step step { InternalMicrotask::PromiseResolveWithoutHandlerJob, resolution->status(), promise, resolution->settlementValue(), jsUndefined() };
-    if (!step.callsNoScript(realm))
-        return false;
-    step.take(vm, realm);
-    return true;
-}
-
-bool ThreadReactions::tryAdoptAtOnce(VM& vm, JSPromise* promise, JSPromise* resolution)
-{
-    if (!vm.group()->hasThreads() || ThreadLocks::holdsAny() || vm.exceptionForInspection())
-        return false;
-    // Whoever has made it may be about to await it.
-    bool isOfOtherThread = (promise->isPreciseAllocation() ? &promise->preciseAllocation().weakSet() : &promise->markedBlock().weakSet())->heap() != &vm.heap;
-    if (promise->hasReaction()) {
-        CellLocker locker { promise };
-        isOfOtherThread = promise->registrant() != registrantIfEnlisted(vm);
-    }
-    return isOfOtherThread && tryAdopt(vm, promise, resolution);
-}
-
-// By way of steps only. If it does not, whoever adds a reaction on that way wakes this thread.
-bool ThreadReactions::leadsToOtherThread(VM& vm, JSPromise* first, const QueuedAdopters& adopters, HashMap<JSPromise*, bool>& known)
-{
-    MarkedArgumentBuffer reached;
-    Vector<size_t, 8> reachedFrom;
-    size_t current = notFound;
-    bool leads = false;
-    auto reach = [&](JSPromise* promise) {
-        auto result = known.add(promise, false);
-        leads |= result.iterator->value;
-        if (!result.isNewEntry)
-            return;
-        reached.appendWithCrashOnOverflow(promise);
-        reachedFrom.append(current);
-    };
-    reach(first);
-    for (size_t i = 0; i < reached.size() && !leads; ++i) {
-        current = i;
-        auto* promise = uncheckedDowncast<JSPromise>(reached.at(i));
-        JSGlobalObject* realm = promise->realm();
-        CellLocker locker { promise };
-        if (promise->status() != Status::Pending)
-            continue;
-        if (!promise->hasReaction()) {
-            // Compiled code adds the first one without a look at the word. With two handlers it is not inline, which an unhandled promise cannot have.
-            uint16_t flagToClear = ~promise->flags() & JSPromise::isHandledFlag;
-            promise->performPromiseThen(vm, realm, realm->functionPrototype(), realm->functionPrototype(), JSPromise::create(vm, realm->promiseStructure()));
-            promise->setFlags(promise->flags() & ~flagToClear);
-        }
-        leads |= (promise->registrant() & ~isWatched) != registrantIfEnlisted(vm);
-        promise->registrant() |= isWatched;
-        if (auto found = adopters.find(promise); found != adopters.end())
-            std::ranges::for_each(found->value, reach);
-        for (JSPromiseReaction* reaction = promise->reactionHead(vm); reaction; reaction = reaction->next()) {
-            for (Status status : { Status::Fulfilled, Status::Rejected }) {
-                if (Step step = Step::of(reaction, status, jsUndefined()); step.callsNoScript(realm))
-                    reach(step.promiseToSettle());
-            }
-        }
-    }
-    if (!leads)
-        return false;
-    for (size_t i = 0; i < reached.size(); ++i)
-        known.remove(uncheckedDowncast<JSPromise>(reached.at(i)));
-    for (; current != notFound; current = reachedFrom[current])
-        known.add(uncheckedDowncast<JSPromise>(reached.at(current)), true);
-    return true;
-}
-
-bool ThreadReactions::mayHaveQueuedSteps(VM& vm)
-{
-    if (!vm.entryScope || ThreadLocks::holdsAny() || vm.exceptionForInspection())
-        return false;
-    constexpr size_t mostJobsToLookAt = 1024;
-    MicrotaskQueue& queue = vm.defaultMicrotaskQueue();
-    return queue.size() > mostJobsToLookAt || !queue.allOf([](const QueuedTask& job) {
-        InternalMicrotask task = job.job();
-        return task != InternalMicrotask::PromiseResolveThenableJobFast && task != InternalMicrotask::PromiseResolveWithoutHandlerJob
-            && task != InternalMicrotask::PromiseRaceResolveJob && !promiseReactionPacksGlobalContextAndIndex(task);
-    });
-}
-
-bool ThreadReactions::takeQueuedSteps(VM& vm)
-{
-    MicrotaskQueue& queue = vm.defaultMicrotaskQueue();
-    QueuedAdopters adopters;
-    queue.allOf([&](const QueuedTask& job) {
-        if (Step step = Step::of(job); step.adopts())
-            adopters.add(uncheckedDowncast<JSPromise>(step.target), Vector<JSPromise*, 1> { }).iterator->value.append(step.promiseToSettle());
-        return true;
-    });
-    HashMap<JSPromise*, bool> known;
-    MarkedArgumentBuffer valuesOfJobs;
-    Vector<QueuedTask> otherJobs;
-    bool didTake = false;
-    while (!queue.isEmpty()) {
-        QueuedTask job = queue.takeFirst();
-        valuesOfJobs.appendWithCrashOnOverflow(job.dispatcher());
-        for (JSValue value : job.arguments())
-            valuesOfJobs.appendWithCrashOnOverflow(value ? value : jsUndefined());
-        Step step = Step::of(job);
-        bool takes = (step.adopts() || step.callsNoScript(job.globalObject())) && leadsToOtherThread(vm, step.promiseToSettle(), adopters, known);
-        if (takes && step.adopts())
-            takes = tryAdopt(vm, step.promiseToSettle(), uncheckedDowncast<JSPromise>(step.target));
-        else if (takes)
-            step.take(vm, job.globalObject());
-        didTake |= takes;
-        if (!takes)
-            otherJobs.append(WTF::move(job));
-    }
-    for (QueuedTask& job : otherJobs)
-        queue.enqueue(WTF::move(job));
-    return didTake;
-}
-
-void ThreadCarrierPool::wakeHoldersOfSteps()
-{
-    for (ThreadCarrier* carrier : carriers()) {
-        if (carrier->m_numberOfHoldersOfSteps.load())
-            carrier->request(ThreadCarrier::WakeHoldersOfSteps);
-    }
 }
 
 // Getting them to a thread.
@@ -426,8 +178,20 @@ void ThreadCarrier::delist(ThreadMailbox& mailbox)
 {
     if (!mailbox.registrant)
         return;
+    // A terminated Thread has not refused them yet.
+    mailbox.refuseDeliveries();
+    mailbox.deliveries().stopCounting(m_pool);
     Locker locker { m_registrantsLock };
     m_registrants.remove(mailbox.registrant);
+}
+
+COLD void ThreadCarrierPool::forEachRegistrant(const ScopedLambda<void(JSThread*, ThreadMailbox&)>& function)
+{
+    for (ThreadCarrier* carrier : carriers()) {
+        Locker locker { carrier->m_registrantsLock };
+        for (JSThread* thread : carrier->m_registrants.values())
+            function(thread, *thread->mailbox());
+    }
 }
 
 bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delivery)
@@ -448,75 +212,80 @@ bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delive
     return isDelivered;
 }
 
-// A promise in the list stands for the answer that none does.
-static bool doesOneStemFrom(JSPromise* promise, Deque<JSCell*>& deliveries)
+bool ThreadDeliveries::add(ThreadCarrierPool& pool, JSCell* delivery)
 {
-    for (JSCell* cell : deliveries) {
-        if (cell == promise)
-            return false;
-        for (auto* delivery = dynamicDowncast<Delivery>(cell); delivery; delivery = causeOf(delivery)) {
-            if (settledPromiseOf(delivery) == promise)
-                return true;
-        }
-    }
-    constexpr size_t mostAnswers = 8;
-    if (deliveries.size() > mostAnswers && !(*std::next(deliveries.begin(), mostAnswers))->inherits<JSPromise>())
-        deliveries.prepend(promise);
-    return false;
+    m_cells.append(delivery);
+    if (!std::exchange(m_areCounted, true))
+        ++pool.numberOfUnfinishedDeliveries;
+    return !areDue() && !m_areDue.exchange(true);
 }
 
-static void queueAllJobs(VM& vm, Lock& lock, Deque<JSCell*>& deliveries, JSPromise* ifOneStemsFrom)
+void ThreadDeliveries::stopCounting(ThreadCarrierPool& pool, bool unlessDue)
 {
-    Locker locker { lock };
-    // Otherwise results that keep coming would keep the thread in its microtask queue.
-    if (ifOneStemsFrom && !doesOneStemFrom(ifOneStemsFrom, deliveries))
-        return;
-    while (!deliveries.isEmpty()) {
-        auto* delivery = dynamicDowncast<Delivery>(deliveries.takeFirst());
-        if (!delivery)
-            continue;
+    Locker locker { m_lock };
+    if (!(unlessDue && areDue()) && std::exchange(m_areCounted, false))
+        --pool.numberOfUnfinishedDeliveries;
+}
+
+void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
+{
+    if (std::exchange(m_numberIndexed, 0))
+        m_index.clear();
+    while (!m_cells.isEmpty()) {
+        JSCell* delivery = m_cells.takeFirst();
         DropLockForScope dropLock { locker };
         vm.didSynchronizeWithOtherThreads();
         ThreadReactions::queueJobs(vm, delivery);
     }
 }
 
+void ThreadDeliveries::take(VM& vm, JSPromise* ifOneIsOf)
+{
+    Locker locker { m_lock };
+    for (auto newest = m_cells.rbegin(); m_numberIndexed < m_cells.size(); ++m_numberIndexed, ++newest)
+        m_index.add(promiseOf(*newest));
+    // Otherwise results that keep coming would keep the thread in its microtask queue.
+    if (!ifOneIsOf || m_index.contains(ifOneIsOf))
+        queueJobs(vm, locker);
+}
+
+void ThreadDeliveries::run(VM& vm, bool performsCheckpoint)
+{
+    Locker locker { m_lock };
+    queueJobs(vm, locker);
+    m_areDue.store(false, std::memory_order_release);
+    locker.unlockEarly();
+    ThreadScheduler& scheduler = vm.group()->scheduler();
+    if (performsCheckpoint)
+        scheduler.client().performCheckpoint(vm);
+    stopCounting(scheduler.pool(), true);
+}
+
 void ThreadScheduler::deliverToRoot(JSCell* delivery)
 {
-    {
-        Locker locker { m_deliveriesLock };
-        m_deliveries.append(delivery);
-        if (m_deliveries.size() > 1)
-            return;
-    }
+    if (Locker locker { m_deliveriesLock }; !m_deliveries.add(*m_pool, delivery))
+        return;
     if (m_isRootWaitingForAllThreads.load())
         m_pool->wakeWaitersForAllThreads();
     m_client->postTask(m_group.rootVM(), [](VM& vm) {
-        vm.group()->scheduler().takeDeliveriesOfRoot(vm);
+        vm.group()->scheduler().m_deliveries.run(vm);
     });
 }
 
-bool ThreadScheduler::hasDeliveriesForRoot()
+static ThreadDeliveries* deliveriesOfCurrentThread(VM& vm)
 {
-    Locker locker { m_deliveriesLock };
-    return !m_deliveries.isEmpty();
+    if (!vm.isThreadVM())
+        return &vm.group()->scheduler().deliveriesOfRoot();
+    JSThread* thread = vm.groupMember()->thread;
+    return thread && thread->mailbox() ? &thread->mailbox()->deliveries() : nullptr;
 }
 
-void ThreadScheduler::takeDeliveriesOfRoot(VM& vm, JSPromise* ifOneStemsFrom)
-{
-    queueAllJobs(vm, m_deliveriesLock, m_deliveries, ifOneStemsFrom);
-}
-
-void ThreadScheduler::takeDeliveries(VM& vm, JSPromise* ifOneStemsFrom)
+void ThreadScheduler::takeDeliveries(VM& vm, JSPromise* ifOneIsOf)
 {
     if (!vm.group() || !vm.group()->hasThreads())
         return;
-    if (!vm.isThreadVM())
-        vm.group()->scheduler().takeDeliveriesOfRoot(vm, ifOneStemsFrom);
-    else if (JSThread* thread = vm.groupMember()->thread; thread && thread->mailbox()) {
-        thread->mailbox()->takeDeliveries(vm, ifOneStemsFrom);
-        vm.writeBarrier(thread);
-    }
+    if (ThreadDeliveries* deliveries = deliveriesOfCurrentThread(vm))
+        deliveries->take(vm, ifOneIsOf);
 }
 
 bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery)
@@ -524,8 +293,7 @@ bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery)
     Locker locker { m_lock };
     if (m_refusesDeliveries)
         return false;
-    m_deliveries.append(delivery);
-    if (m_deliveries.size() > 1)
+    if (!m_deliveries.add(sender.group()->scheduler().pool(), delivery))
         return true;
     RefPtr waiter = std::exchange(m_waiterForDelivery, nullptr);
     if (m_ownerOfEventLoop)
@@ -537,10 +305,16 @@ bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery)
     return true;
 }
 
+void ThreadMailbox::refuseDeliveries()
+{
+    Locker locker { m_lock };
+    m_refusesDeliveries = true;
+}
+
 bool ThreadMailbox::tryWakeAtNextDelivery(ThreadWaiter& waiter)
 {
     Locker locker { m_lock };
-    if (!m_deliveries.isEmpty())
+    if (m_deliveries.areDue())
         return false;
     m_waiterForDelivery = &waiter;
     return true;
@@ -552,10 +326,10 @@ void ThreadMailbox::postTaskForDeliveries(Locker<Lock>& locker, VM& vm) WTF_IGNO
     locker.unlockEarly();
     vm.group()->scheduler().client().tryPostToOwner(vm, owner, [&vm, mailbox = Ref { *this }] {
         if (JSThread* thread = vm.groupMember()->thread; thread && thread->mailbox() == mailbox.ptr())
-            return mailbox->takeDeliveries(vm);
+            return mailbox->m_deliveries.run(vm);
         // A Thread and its heir are the same owner, and the other one has got the task.
         Locker locker { mailbox->m_lock };
-        if (mailbox->m_deliveries.isEmpty())
+        if (!mailbox->m_deliveries.areDue())
             return;
         mailbox->m_ownerOfEventLoop = 0;
         mailbox->didGetTask(locker, &vm);
@@ -565,19 +339,37 @@ void ThreadMailbox::postTaskForDeliveries(Locker<Lock>& locker, VM& vm) WTF_IGNO
 void ThreadMailbox::setOwnerOfEventLoop(VM& vm, uint64_t owner)
 {
     Locker locker { m_lock };
-    if (std::exchange(m_ownerOfEventLoop, owner) != owner && owner && !m_deliveries.isEmpty())
+    if (std::exchange(m_ownerOfEventLoop, owner) != owner && owner && m_deliveries.areDue())
         postTaskForDeliveries(locker, vm);
-}
-
-void ThreadMailbox::takeDeliveries(VM& vm, JSPromise* ifOneStemsFrom)
-{
-    queueAllJobs(vm, m_lock, m_deliveries, ifOneStemsFrom);
 }
 
 void ThreadCarrier::takeDeliveriesOfGuests()
 {
     for (ThreadFiber* guest : m_guestsOfEventLoop)
-        guest->threadOfJob->mailbox()->takeDeliveries(*m_vm);
+        guest->threadOfJob->mailbox()->deliveries().run(*m_vm, false);
+}
+
+// It blocks, so that no report is lost at an exit or at the end of a test. A reaction can block or spin for good, hence the limit.
+COLD void ThreadScheduler::waitForDeliveries(VM& vm, JSPromise* rejected)
+{
+    if (!vm.group() || !vm.group()->hasThreads() || (vm.isThreadVM() && !vm.groupMember()->thread))
+        return;
+    Seconds limit = Seconds::fromMilliseconds(Options::jsThreadWaitForHandlers());
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    ThreadCarrierPool& pool = vm.group()->scheduler().pool();
+    ThreadCarrier::PinScope pin { vm };
+    MonotonicTime start = MonotonicTime::now();
+    if (start < pool.timeToWaitForDeliveriesAgain.load())
+        return;
+    for (Seconds waited; waited < limit; waited = MonotonicTime::now() - start) {
+        if (ThreadDeliveries* own = deliveriesOfCurrentThread(vm))
+            own->stopCounting(pool);
+        if (!pool.numberOfUnfinishedDeliveries.load() || rejected->isHandled())
+            return;
+        sleep(vm, 50_us + waited / 4);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    pool.timeToWaitForDeliveriesAgain.store(start + 10 * limit);
 }
 
 // A Thread that has nothing left but to await what another may settle is dormant.
@@ -585,8 +377,13 @@ void ThreadCarrier::takeDeliveriesOfGuests()
 bool JSThread::isStillAwaiting()
 {
     auto* promise = !m_didThrow && result() ? dynamicDowncast<JSPromise>(result().get()) : nullptr;
+    if (!promise || !mailbox() || mailbox()->m_hasStoppedAwaiting.load())
+        return false;
     // One of a subclass may not start until the joiner calls its then().
-    return promise && promise->status() == Status::Pending && promise->getPrototypeDirect() == promise->realm()->promisePrototype();
+    if (promise->status() == Status::Pending)
+        return promise->getPrototypeDirect() == promise->realm()->promisePrototype();
+    ThreadReactions::waitUntilSent(promise);
+    return false;
 }
 
 void ThreadMailbox::becomeDormant(ThreadCarrierPool& pool)
@@ -618,10 +415,35 @@ void ThreadMailbox::setMayBecomeDormant(bool may)
     m_mayBecomeDormant = may;
 }
 
-bool ThreadMailbox::waitsForReactions()
+bool ThreadMailbox::isDormant()
 {
     Locker locker { m_lock };
-    return m_poolIfDormant || !m_deliveries.isEmpty();
+    return m_poolIfDormant;
+}
+
+void ThreadMailbox::stopAwaiting()
+{
+    m_hasStoppedAwaiting.store(true);
+    ring();
+}
+
+COLD void ThreadScheduler::endDormantThreads()
+{
+    // Another one could join them, and would take their work for done.
+    if (!m_pool->findThatAllAreDormant())
+        return;
+    MarkedArgumentBuffer threads;
+    m_pool->forEachRegistrant([&](JSThread* thread, ThreadMailbox& mailbox) {
+        threads.appendWithCrashOnOverflow(thread);
+        mailbox.stopAwaiting();
+    });
+    // A listener of what it closes can block.
+    for (size_t i = 0; i < threads.size(); ++i) {
+        Ref waiter = ThreadWaiter::createSync(m_group.rootVM());
+        uncheckedDowncast<JSThread>(threads.at(i))->addJoiner(waiter.copyRef());
+        if (waiter->sleep(MonotonicTime::now() + 250_ms) != ThreadWaiter::Result::Woken)
+            return;
+    }
 }
 
 void ThreadCarrierPool::didEndDormancy()
@@ -640,58 +462,113 @@ COLD void ThreadCarrierPool::keepRootAliveAgain()
     m_areAllDormant.store(false);
 }
 
+COLD bool ThreadCarrierPool::findThatAllAreDormant()
+{
+    uint64_t ended = m_timesDormancyEnded.load();
+    uint64_t count = m_timesDormancyBegan.load() - ended;
+    return count && count == numberOfLiveThreads() && ended == m_timesDormancyEnded.load();
+}
+
 // As little as a pending promise do they keep the process running.
 COLD void ThreadCarrierPool::letRootEndIfAllAreDormant()
 {
     assertIsHeld(m_lock);
-    auto areAllDormant = [&] {
-        uint64_t ended = m_timesDormancyEnded.load();
-        uint64_t count = m_timesDormancyBegan.load() - ended;
-        return count && count == numberOfLiveThreads() && ended == m_timesDormancyEnded.load();
-    };
-    if (m_areAllDormant.load() || !areAllDormant())
+    if (m_areAllDormant.load() || !findThatAllAreDormant())
         return;
     {
         // Whoever wakes or starts a Thread counts that, and then looks at this.
         Locker locker { m_dormancyLock };
         m_areAllDormant.store(true);
         WTF::storeLoadFence();
-        if (!areAllDormant())
+        if (!findThatAllAreDormant())
             return m_areAllDormant.store(false);
         m_scheduler.client().didFinishThreads();
     }
     m_waitersForAllThreads.wake();
 }
 
-COLD bool ThreadCarrierPool::isRootInDeadlockOverReactions()
+// Deadlocks over reactions. The monitor asks the root to look, less and less often while no Thread runs.
+
+COLD uint64_t ThreadCarrierPool::findDormantThreadWithBlockedJoiner()
 {
-    assertIsHeld(m_lock);
-    if (isTerminating() || numberOfDeadlockFinders.load() || m_scheduler.client().mayRequestThreadByItself() || !areOtherThreadsBlockedUnderLock(m_root, true))
-        return false;
-    return m_scheduler.hasDeliveriesForRoot() || std::ranges::any_of(carriers(), [](ThreadCarrier* carrier) {
-        Locker locker { carrier->m_registrantsLock };
-        return std::ranges::any_of(carrier->m_registrants.values(), [](JSThread* thread) { return thread->mailbox()->waitsForReactions(); });
+    uint64_t found = 0;
+    forEachRegistrant([&](JSThread* thread, ThreadMailbox& mailbox) {
+        if (thread->hasBlockedJoiner() && mailbox.isDormant())
+            found = std::max(found, thread->id());
     });
+    return found;
 }
 
-COLD void ThreadCarrierPool::askRootToLookForDeadlock()
+COLD MonotonicTime ThreadCarrierPool::askRootToLookForDeadlock(MonotonicTime now)
 {
     assertIsHeld(m_lock);
-    if (!(m_root.m_inbox.load() & ThreadCarrier::isIdleBit) || !m_root.mayBeToldOfDeadlock() || !isRootInDeadlockOverReactions())
-        return;
-    m_root.m_isAskedToLookForDeadlock.store(true);
-    m_root.request(ThreadCarrier::Interrupt);
+    bool isRootBlocked = (m_root.m_inbox.load() & ThreadCarrier::isIdleBit) && m_root.mayBeToldOfDeadlock();
+    if (isTerminating() || (!isRootBlocked && m_timesDormancyEnded.load() == m_timesDormancyBegan.load()))
+        return MonotonicTime::infinity();
+    Seconds age = m_sightingOfSameThreads.age(2 * numberOfSwitchesOfThreads() + isRootBlocked, now);
+    if (!age) {
+        m_ageToLookForDeadlock = isRootBlocked ? 4_ms : 50_ms;
+        m_wasStuckAtLastLook.store(false);
+    }
+    if (age < m_ageToLookForDeadlock)
+        return now + (m_ageToLookForDeadlock - age);
+
+    if (isRootBlocked) {
+        bool isOverReactions = m_scheduler.deliveriesOfRoot().areDue();
+        forEachRegistrant([&](JSThread*, ThreadMailbox& mailbox) {
+            isOverReactions = isOverReactions || mailbox.deliveries().areDue() || mailbox.isDormant();
+        });
+        if (!isOverReactions)
+            return MonotonicTime::infinity();
+        m_isRootAskedToLookForDeadlock.store(true);
+        m_root.request(ThreadCarrier::Interrupt);
+    } else if (!findDormantThreadWithBlockedJoiner())
+        return MonotonicTime::infinity();
+    else if (!m_hasTaskToLookForDeadlock.exchange(true))
+        m_scheduler.client().postTask(m_group.rootVM(), reportIfIdleRootIsInDeadlock);
+    m_ageToLookForDeadlock = age + std::min(age, 1_s);
+    return now + (m_ageToLookForDeadlock - age);
 }
 
-COLD bool ThreadCarrier::findDeadlockOverReactions()
+COLD bool ThreadCarrierPool::canNoThreadGoOn()
 {
-    ASSERT(isRoot());
-    {
-        Locker locker { m_pool.m_lock };
-        if (!m_pool.isRootInDeadlockOverReactions())
-            return false;
-    }
-    return !ThreadReactions::mayHaveQueuedSteps(*m_vm) || !ThreadReactions::takeQueuedSteps(*m_vm);
+    // What the client has can be left by a Thread, and starts one before it stops counting.
+    uint32_t switches = numberOfSwitchesOfThreads();
+    return areOtherThreadsBlocked(m_root) && !numberOfDeadlockFinders.load() && !m_scheduler.client().mayWakeThreadByItself()
+        && areOtherThreadsBlocked(m_root) && switches == numberOfSwitchesOfThreads() && !isTerminating();
+}
+
+static constexpr auto startOfDeadlockMessage = "Deadlock: every thread is blocked or awaiting, and a blocked thread runs no callbacks. Use "_s;
+
+bool ThreadCarrierPool::throwIfRootIsInDeadlock(VM& vm)
+{
+    if (!m_isRootAskedToLookForDeadlock.exchange(false) || !m_root.mayBeToldOfDeadlock() || !canNoThreadGoOn())
+        return false;
+    m_scheduler.warnOfFailuresBehindDeadlock(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSGlobalObject* globalObject = vm.entryScope->globalObject();
+    throwException(globalObject, scope, createError(globalObject, makeString(startOfDeadlockMessage, m_root.m_current->waitsForLock ? "asyncHold() instead of hold()"_s : "asyncJoin() instead of join()"_s)));
+    return true;
+}
+
+COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
+{
+    ThreadScheduler& scheduler = vm.group()->scheduler();
+    ThreadCarrierPool& pool = scheduler.pool();
+    pool.m_hasTaskToLookForDeadlock.store(false);
+    // In this order, since a Thread posts to the root before it blocks.
+    bool isStuck = !vm.entryScope && pool.canNoThreadGoOn() && scheduler.client().onlyWaitsForThreads(vm);
+    bool hasCollected = pool.m_wasStuckAtLastLook.exchange(isStuck);
+    if (!isStuck)
+        return;
+    // An idle collection could still make a FinalizationRegistry call back.
+    if (!hasCollected)
+        return vm.heap.collectNow(Sync, CollectionScope::Full);
+    uint64_t id = pool.findDormantThreadWithBlockedJoiner();
+    if (!id || std::exchange(pool.m_threadOfReportedDeadlock, id) == id)
+        return;
+    scheduler.warnOfFailuresBehindDeadlock(vm);
+    scheduler.client().reportDeadlock(vm, makeString(startOfDeadlockMessage, "asyncJoin() instead of join() to wait for Thread "_s, id));
 }
 
 } // namespace JSC

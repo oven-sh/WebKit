@@ -126,6 +126,37 @@ private:
     Deque<Ref<ThreadWaiter>> m_waiters;
 };
 
+// A thread's reactions to promises that other threads have settled. See ThreadReactions.
+class ThreadDeliveries {
+public:
+    explicit ThreadDeliveries(Lock& lock)
+        : m_lock(lock)
+    {
+    }
+
+    // These two are used under the lock. True if the caller has to see to a task for run().
+    bool add(ThreadCarrierPool&, JSCell*);
+    const Deque<JSCell*>& cells() const { return m_cells; }
+    bool areDue() const { return m_areDue.load(); }
+
+    void run(VM&, bool performsCheckpoint = true);
+    // Ahead of that task.
+    void take(VM&, JSPromise* ifOneIsOf);
+    // See numberOfUnfinishedDeliveries.
+    void stopCounting(ThreadCarrierPool&, bool unlessDue = false);
+
+private:
+    void queueJobs(VM&, Locker<Lock>&);
+
+    Lock& m_lock;
+    Deque<JSCell*> m_cells;
+    // The promises of the first ones. Only take() adds to it.
+    HashSet<JSPromise*> m_index;
+    unsigned m_numberIndexed { 0 };
+    std::atomic<bool> m_areDue { false };
+    bool m_areCounted { false };
+};
+
 // Runs the JSThreads of a VMGroup, many on each ThreadCarrier.
 class ThreadScheduler {
     WTF_MAKE_NONCOPYABLE(ThreadScheduler);
@@ -154,8 +185,11 @@ public:
         virtual void didFinishThreads() { }
         // That is also called when all Threads are dormant. This takes it back, on any thread and under locks.
         virtual void didWakeDormantThreads() { }
-        // For a timer or I/O that a Thread has left behind. Also on any thread and under locks.
-        virtual bool mayRequestThreadByItself() { return false; }
+        // These two are for the root VM's thread. The first is about what no Thread counts as its work, such as I/O that one has left behind.
+        virtual bool mayWakeThreadByItself() { return false; }
+        // In a task. Nothing but a Thread can make it run script again.
+        virtual bool onlyWaitsForThreads(VM&) { return false; }
+        virtual void reportDeadlock(VM&, const String&) { }
 
         // The client's own copy, which is kept up to date when the stack changes.
         virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }
@@ -311,10 +345,14 @@ public:
 
     // See ThreadReactions.
     void deliverToRoot(JSCell*);
-    bool hasDeliveriesForRoot();
-    void takeDeliveriesOfRoot(VM&, JSPromise* ifOneStemsFrom = nullptr);
+    ThreadDeliveries& deliveriesOfRoot() { return m_deliveries; }
     // Queues the jobs of the current thread's reactions now, and not in a task.
-    JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneStemsFrom = nullptr);
+    JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneIsOf = nullptr);
+    // In front of reporting it as unhandled, since a reaction on its way to another thread may handle it. It can throw a termination.
+    JS_EXPORT_PRIVATE static void waitForDeliveries(VM&, JSPromise* rejected);
+    // On the root VM's thread. If all are dormant, they end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
+    JS_EXPORT_PRIVATE void endDormantThreads();
+    void warnOfFailuresBehindDeadlock(VM&);
 
     void didLeaveGarbage();
     void destroyThreads();
@@ -354,7 +392,7 @@ private:
     std::atomic<unsigned> m_numberOfWakingHelpers { 0 };
 
     Lock m_deliveriesLock;
-    Deque<JSCell*> m_deliveries;
+    ThreadDeliveries m_deliveries { m_deliveriesLock };
     std::atomic<bool> m_isRootWaitingForAllThreads { false };
 
     Lock m_lock;

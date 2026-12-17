@@ -413,13 +413,15 @@ newest reaction. Where the registrant changes, the list has a marker. A thread t
 - **Delivery.** Reactions of another thread go to its mailbox, or to the root's list, and it queues their jobs in a task. So a thread that stays in its microtask queue gets none.
   A Thread refuses deliveries under the lock under which it finds that it has nothing left. Then the settler queues the jobs itself, so a frame can still change threads.
 - **Order.** Until its deliveries have been taken, a settled promise has `mayHaveUndeliveredReactionsFlag`, and the word counts them. No shortcut for a fulfilled promise applies then,
-  and a thread that adds a reaction takes its deliveries first. The count includes the promises that its steps have settled. The next reaction after that clears the flag.
-- **Steps.** A job that only passes a result on, to an adopting promise or a combinator, is done at once by the settler, since either thread may block before it gets to a job.
-  So is the adoption of a promise by another thread's promise. The loader's steps are jobs of the settler. So is what `leaveReactionsToSettler()` was called for, which is how an embedder hands work to a thread.
-  A thread that blocks takes those steps of its own queue that lead to another thread's reaction. It marks the promises that the rest lead to, and is woken when one gets a reaction.
-  With steps in its queue it does not run a joined Thread on its own stack.
+  and a thread that adds a reaction takes its deliveries first. The next reaction after that clears the flag.
+- **No job runs early.** The sharing analysis counts on that: a job publishes nothing before the current function has returned, even if that blocks.
+  Only the loader's own steps are jobs of the settler, and what `leaveReactionsToSettler()` was called for, which is how an embedder hands work to a thread.
 - **Dormancy.** A Thread that has nothing left but its function's pending promise is *dormant*. Once all are, they stop keeping the root alive, until one is woken or started.
-- **Deadlock.** If the root is in `join()` or `hold()`, no Thread can run, and one is dormant or something is undelivered, the monitor asks the root to look, which throws if it finds the same.
+  `join()` goes on waiting. If it returned, a program that joins a consumer and then its producer would find the consumer still running.
+- **Deadlock.** While no Thread runs, the monitor has the root look now and then. If nothing can go on, the root's `join()` or `hold()` throws. An idle root reports an uncaught error instead,
+  if a dormant Thread is being joined and the embedder has no work.
+- **Rejections.** Before it reports one as unhandled, an embedder blocks until no other thread has deliveries that are due or running, or the promise is handled (`waitForDeliveries()`).
+  It gives up after `jsThreadWaitForHandlers`, and then no thread waits for nine times as long.
 
 An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
 queued before that, so with threads the loop awaits a promise instead. It then goes on in the async context of its own `await`, which a driver

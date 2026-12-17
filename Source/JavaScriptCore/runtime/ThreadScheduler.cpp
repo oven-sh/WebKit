@@ -16,7 +16,6 @@
 #include "JSThread.h"
 #include "ThreadCarrier.h"
 #include "ThreadHelpers.h"
-#include "ThreadReactions.h"
 #include "TopExceptionScope.h"
 #include <wtf/DataLog.h>
 #include <wtf/ParkingLot.h>
@@ -133,8 +132,7 @@ bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
     Result result = sleep(MonotonicTime::now() + duration * (1 + m_vm.random().get() / 8));
     ++carrier.numberOfOpenWaits;
     --pool.numberOfDeadlockFinders;
-    return result == Result::TimedOut && pool.areOtherThreadsBlocked(carrier) && m_state.load() != State::Woken
-        && !(ThreadReactions::mayHaveQueuedSteps(m_vm) && ThreadReactions::takeQueuedSteps(m_vm));
+    return result == Result::TimedOut && pool.areOtherThreadsBlocked(carrier) && m_state.load() != State::Woken;
 }
 
 constinit std::atomic<unsigned> AwaitedAnswer::s_numberInUse { 0 };
@@ -652,6 +650,7 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     m_numberOfQuietLooks = std::exchange(m_switchesAtLastLook, switches) == switches && isQuiet ? m_numberOfQuietLooks + 1 : 0;
     // A root that can go on may be what they wait for.
     bool isOverdue = m_numberOfQuietLooks * periodOfLooksAtFailures >= (rootWaitsWithoutEnd ? 500_ms : 5_s);
+    bool mayJoinsEnd = !rootWaitsWithoutEnd && !(isOverdue && m_pool->findDormantThreadWithBlockedJoiner());
 
     JSThread* thread = nullptr;
     ASCIILiteral obstacle = "and the thread that would report it is blocked"_s;
@@ -663,7 +662,7 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
             m_numberOfQuietLooks = 0;
         }
         for (auto& failure : m_watchedFailures) {
-            if (isOverdue && !thread && (rootWaitsWithoutEnd || !failure.starter || !failure.starter->joined()))
+            if (isOverdue && !thread && (!mayJoinsEnd || !failure.starter || !failure.starter->joined()))
                 thread = std::exchange(failure, { }).thread;
         }
         for (auto& failure : m_unfinishedFailures) {
@@ -681,6 +680,20 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     }
     if (thread)
         warnOfFailedThread(vm, thread, obstacle);
+}
+
+COLD void ThreadScheduler::warnOfFailuresBehindDeadlock(VM& vm)
+{
+    for (;;) {
+        JSThread* thread;
+        {
+            Locker locker { m_lock };
+            if (!forgetHandledFailures())
+                return;
+            thread = std::exchange(*std::ranges::find_if(m_watchedFailures, &Failure::thread), { }).thread;
+        }
+        warnOfFailedThread(vm, thread, "and the thread that would report it is blocked"_s);
+    }
 }
 
 void ThreadScheduler::threadDidFail(JSThread* thread)
@@ -797,9 +810,8 @@ bool ThreadScheduler::waitUntilNoThreadRuns(bool runsReactions)
         bool threadsRun = m_pool->addWaiterForAllThreads(waiter);
         if (checkFailedThread(vm))
             continue;
-        if (runsReactions && (hasDeliveriesForRoot() || vm.deferredWorkTimer->hasAnyPendingWork())) {
-            takeDeliveriesOfRoot(vm);
-            m_client->performCheckpoint(vm);
+        if (runsReactions && (m_deliveries.areDue() || vm.deferredWorkTimer->hasAnyPendingWork())) {
+            m_deliveries.run(vm);
             m_client->runEventLoop(vm);
             continue;
         }
@@ -890,7 +902,7 @@ void ThreadScheduler::visitAggregateImpl(Visitor& visitor)
     });
     {
         Locker locker { m_deliveriesLock };
-        for (JSCell* delivery : m_deliveries)
+        for (JSCell* delivery : m_deliveries.cells())
             visitor.appendUnbarriered(delivery);
     }
     Locker locker { m_lock };

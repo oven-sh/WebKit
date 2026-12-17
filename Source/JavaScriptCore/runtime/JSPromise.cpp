@@ -268,15 +268,6 @@ public:
         return mayHaveReactionsOfOthers(promise, vm) && callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::trySettleForOthers>(vm, promise, status, value, locker);
     }
 
-    // False if there is nothing left to do.
-    JSC_THREADS_CALL static bool beginToResolve(JSPromise* promise, VM& vm, JSValue value)
-    {
-        if (!promise->trySetFlagUnderLock(JSPromise::isFirstResolvingFunctionCalledFlag))
-            return false;
-        auto* other = dynamicDowncast<JSPromise>(value);
-        return !other || !callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::tryAdoptAtOnce>(vm, promise, other);
-    }
-
     static NEVER_INLINE void reject(JSPromise*, VM&, JSValue);
     static NEVER_INLINE void then(JSPromise*, VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability);
 
@@ -378,13 +369,8 @@ static NEVER_INLINE void addReactionUnderLock(JSPromise* promise, VM& vm, Argume
 void JSPromise::resolve(JSGlobalObject* globalObject, VM& vm, JSValue value)
 {
     ASSERT(!value.inherits<Exception>());
-    if (isFirstResolvingFunctionCalled())
-        return;
-    if (!threadsEnabled()) [[likely]]
-        setFlags(flags() | isFirstResolvingFunctionCalledFlag);
-    else if (!PromiseWithThreads::beginToResolve(this, vm, value))
-        return;
-    resolvePromise(globalObject, vm, value);
+    if (trySetFirstResolvingFunctionCalled())
+        resolvePromise(globalObject, vm, value);
 }
 
 void JSPromise::reject(VM& vm, JSValue value)
@@ -406,7 +392,7 @@ void JSPromise::leaveReactionsToSettler()
     RELEASE_ASSERT(threadsEnabled());
     CellLocker threadLocker { this };
     if (status() == Status::Pending)
-        registrant() = ThreadReactions::whoeverSettles | (registrant() & ThreadReactions::flags);
+        registrant() = ThreadReactions::whoeverSettles | (registrant() & ThreadReactions::followsOthers);
 }
 
 JSPromise* JSPromise::ofResolveFunction(JSValue value)

@@ -28,7 +28,10 @@ public:
     // The same goes for this. False if the Thread is ending. See ThreadReactions.
     bool tryDeliver(VM& sender, VM& receiver, JSCell*);
     void willBeWoken();
-    bool waitsForReactions();
+    bool isDormant();
+    void stopAwaiting();
+    void refuseDeliveries();
+    ThreadDeliveries& deliveries() { return m_deliveries; }
 
     // For its own thread.
     void add(ThreadWaiter&);
@@ -42,7 +45,6 @@ public:
     // In the next such wait, unless willBeWoken() comes first.
     void setMayBecomeDormant(bool);
     bool isAboutToBeDormant() const { return m_mayBecomeDormant.load(std::memory_order_relaxed); }
-    void takeDeliveries(VM&, JSPromise* ifOneStemsFrom = nullptr);
     // For an event loop that sleeps where its tasks do not wake it. False if there is one already.
     bool tryWakeAtNextDelivery(ThreadWaiter&);
     // While it is not 0, the client is given a task for them.
@@ -78,12 +80,13 @@ private:
     VM* m_vmInEventLoop { nullptr };
     bool m_wasRung { false };
     bool m_refusesDeliveries { false };
+    std::atomic<bool> m_hasStoppedAwaiting { false };
     enum class PassedOver : uint8_t { Nothing, Waiter, Task };
     PassedOver m_passedOver { PassedOver::Nothing };
     std::atomic<bool> m_mayBecomeDormant { false };
     ThreadCarrierPool* m_poolIfDormant { nullptr };
     uint64_t m_ownerOfEventLoop { 0 };
-    Deque<JSCell*> m_deliveries;
+    ThreadDeliveries m_deliveries { m_lock };
     RefPtr<ThreadWaiter> m_waiterForDelivery;
     // Each has a reference.
     DoublyLinkedList<ThreadWaiter> m_waiters;
@@ -156,6 +159,7 @@ public:
     bool usesEventLoop() const { return m_usesEventLoop; }
     // Its function has returned a promise that is pending.
     bool isStillAwaiting();
+    bool hasBlockedJoiner() const { return m_state.load() & ~(isFinishedBit | hasMailboxBit); }
     void keepOnVM() { m_staysOnVM = true; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
