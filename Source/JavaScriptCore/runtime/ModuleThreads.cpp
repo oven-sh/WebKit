@@ -1255,6 +1255,34 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
     }, payload, loader, root, pending, kept);
 }
 
+static void continueLoadOfRecord(JSGlobalObject* globalObject, Ref<DirectLoad>&& load, JSPromise* result)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    ModuleLocker locker;
+    MarkedArgumentBuffer unboundRecords;
+    AbstractModuleRecord* record = load->run(globalObject, unboundRecords);
+    if (!scope.exception() && !record && !load->pending())
+        throwTypeError(globalObject, scope, "Cannot import a shared module while one of its imports is being loaded"_s);
+    if (scope.exception()) {
+        result->rejectWithCaughtException(vm, scope);
+        return;
+    }
+    scope.release();
+    if (record)
+        return result->fulfill(vm, record);
+    JSCell* loader = load->loader();
+    JSCell* root = load->root() ? static_cast<JSCell*>(load->root()) : loader;
+    JSPromise* pending = load->pending();
+    JSPromise* trigger = settleOnCurrentThread(globalObject, pending);
+    whenSettled(globalObject, trigger, [load = WTF::move(load), result, trigger](JSGlobalObject* globalObject) {
+        // The thread has given up waiting.
+        if (load->pending()->status() == JSPromise::Status::Pending)
+            return result->reject(globalObject->vm(), trigger->result());
+        continueLoadOfRecord(globalObject, load.copyRef(), result);
+    }, result, loader, root, pending);
+}
+
 } // namespace ModuleThreadsInternal
 
 Identifier ModuleClaim::pathIn(VM& vm, JSScope* moduleScope, const Identifier& key)
@@ -1989,6 +2017,18 @@ void provideFetchDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, 
     JSPromise* made = loader->makeModule(globalObject, key, moduleData);
     RETURN_IF_EXCEPTION(scope, void());
     registerOutcome(globalObject, loader, key, type, ModulePhase::Evaluation, made);
+}
+
+JSPromise* loadRecordDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters)
+{
+    using namespace ModuleThreadsInternal;
+    VM& vm = globalObject->vm();
+    // Nothing here keeps the records that compiled code has yet to be bound to.
+    RELEASE_ASSERT(!vm.hasCompiledCode());
+    JSPromise* result = JSPromise::create(vm, globalObject->promiseStructure());
+    result->markAsHandled();
+    continueLoadOfRecord(globalObject, adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), nullptr, ModulePhase::Evaluation, nullptr)), result);
+    return result;
 }
 
 AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, AbstractModuleRecord* root)

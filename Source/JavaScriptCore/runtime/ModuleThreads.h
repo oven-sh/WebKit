@@ -273,6 +273,8 @@ JS_EXPORT_PRIVATE bool loadsModulesDirectly(JSGlobalObject*, const Identifier& k
 JS_EXPORT_PRIVATE bool canLoadModuleDirectly(JSGlobalObject*, const Identifier& key);
 void importModuleDirectly(JSGlobalObject*, JSModuleLoader*, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, ModulePhase, int64_t referrerAsyncOrder, AbstractModuleRecord* root = nullptr);
 void provideFetchDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, ScriptFetchParameters::Type, JSValue moduleData);
+// A promise of the record, with all that it imports loaded and nothing linked. The fetch of another loader can answer with it.
+JS_EXPORT_PRIVATE JSPromise* loadRecordDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&);
 // Loads, links and evaluates. Null without an exception if that cannot be done synchronously.
 JS_EXPORT_PRIVATE AbstractModuleRecord* requireModuleDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, AbstractModuleRecord* root = nullptr);
 
