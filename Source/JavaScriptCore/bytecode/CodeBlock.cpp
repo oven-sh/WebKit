@@ -556,6 +556,11 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         return *entry.op;
     };
 
+    auto validateModuleFrameSlots = [&](uint64_t firstSlot, uint64_t numberOfSlots) {
+        if (moduleProgramExecutable)
+            RELEASE_ASSERT(firstSlot + numberOfSlots <= moduleProgramExecutable->moduleEnvironmentSymbolTable()->scopeSize());
+    };
+
     const auto& instructionStream = instructions();
     unsigned bytecodeCost = 0; // m_bytecodeCost, kept in a register while every instruction is walked
     for (const auto& instruction : instructionStream) {
@@ -883,12 +888,17 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         }
 
         case op_save_generator_locals: {
-            bytecodeCost += instruction->as<OpSaveGeneratorLocals>().m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
+            auto bytecode = instruction->as<OpSaveGeneratorLocals>();
+            validateModuleFrameSlots(bytecode.m_firstSlot, bytecode.m_numberOfSlots);
+            bytecodeCost += bytecode.m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
             break;
         }
 
         case op_restore_generator_locals: {
-            bytecodeCost += bitVector(instruction->as<OpRestoreGeneratorLocals>().m_liveLocals).bitCount() * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
+            auto bytecode = instruction->as<OpRestoreGeneratorLocals>();
+            size_t liveLocals = bitVector(bytecode.m_liveLocals).bitCount();
+            validateModuleFrameSlots(bytecode.m_firstSlot, liveLocals);
+            bytecodeCost += liveLocals * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
             break;
         }
 
@@ -1050,6 +1060,28 @@ void CodeBlock::setBaselineJITData(std::unique_ptr<BaselineJITData>&& jitData)
     checker().set(CrashChecker::PropertyInlineCacheCount, checker().hash(this, baselineJITData->propertyInlineCaches().size()));
 }
 
+static Vector<BaselineJITCode::LinkedImport, 16> linkedImportsOf(CodeBlock& codeBlock)
+{
+    Vector<BaselineJITCode::LinkedImport, 16> imports;
+    if (MetadataTable* table = codeBlock.metadataTable()) {
+        unsigned metadataID = 0;
+        table->forEach<OpResolveScope>([&](auto& metadata) {
+            if (metadata.m_resolveType == ModuleVar)
+                imports.append({ metadataID, metadata.m_localScopeDepth, metadata.m_moduleImportSlot });
+            ++metadataID;
+        });
+    }
+    return imports;
+}
+
+RefPtr<BaselineJITCode> CodeBlock::sharedBaselineCode()
+{
+    RefPtr jitCode = unlinkedCodeBlock()->m_unlinkedBaselineCode;
+    if (!jitCode || !std::ranges::equal(jitCode->m_linkedImports, linkedImportsOf(*this)))
+        return nullptr;
+    return jitCode;
+}
+
 NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> jitCode)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::setupWithUnlinkedBaselineCode);
@@ -1101,8 +1133,10 @@ NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> 
         optimizeAfterWarmUp();
     }
 
-    if (jitCode->m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing())
+    if (jitCode->m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
+        jitCode->m_linkedImports = linkedImportsOf(*this);
         unlinkedCodeBlock()->m_unlinkedBaselineCode = WTF::move(jitCode);
+    }
 }
 
 template<typename JITData>

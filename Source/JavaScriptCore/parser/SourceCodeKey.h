@@ -63,6 +63,7 @@ public:
 
     unsigned bits() { return m_flags; }
     bool countsCoverage() const { return m_flags & countsCoverageFlag; }
+    JSParserScriptMode scriptMode() const { return static_cast<JSParserScriptMode>((m_flags >> 5) & 1); }
 
 private:
     static constexpr unsigned countsCoverageFlag = 1 << (6 + 8 * sizeof(CodeGenerationMode));
@@ -99,6 +100,8 @@ public:
     bool isHashTableDeletedValue() const { return m_sourceCode.isHashTableDeletedValue(); }
 
     unsigned hash() const { return m_hash; }
+
+    JSParserScriptMode scriptMode() const { return m_flags.scriptMode(); }
 
     const UnlinkedSourceCode& source() const LIFETIME_BOUND { return m_sourceCode; }
 
