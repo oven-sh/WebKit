@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTRealmStartup.h"
+#include "MarkedVector.h"
 #include <atomic>
 
 namespace JSC {
@@ -30,11 +31,14 @@ enum class RejectedWrite : uint8_t { Store, Definition, Deletion, Prototype };
 
 void didChangeChainObject(VM&, JSObject* changed, UniquedStringImpl* uidOrNull);
 void didSetPrototypeOfChainObject(VM&, JSObject* changed);
+// False if it has thrown. It sees no fill(), splice() or other locked change of an array half done, but may see some of several single stores.
+bool appendArrayLike(JSGlobalObject*, VM&, MarkedArgumentBuffer&, JSValue list);
 
 } // namespace AOT
 
 namespace AOT::RuntimeHooks {
 
+using AOT::appendArrayLike;
 using AOT::didCreateClass;
 using AOT::didCreateStaticProperty;
 using AOT::didRejectWrite;

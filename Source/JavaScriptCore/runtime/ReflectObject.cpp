@@ -32,7 +32,6 @@
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
 #include "VMInlines.h"
-#include <wtf/StackPointer.h>
 
 namespace JSC {
 
@@ -139,17 +138,8 @@ JSC_DEFINE_HOST_FUNCTION(reflectObjectConstruct, (JSGlobalObject* globalObject, 
 #if ENABLE(AOT)
     // Bytecode spreads the argument list of `Reflect.construct(f, list)` itself and throws before it reads any element of a list that does not fit on the stack. Compiled code calls this function instead.
     if (vm.hasCompiledCode()) {
-        uint64_t length = toLength(globalObject, argumentsObject);
+        AOT::RuntimeHooks::appendArrayLike(globalObject, vm, arguments, argumentsObject);
         RETURN_IF_EXCEPTION(scope, (arguments.overflowCheckNotNeeded(), encodedJSValue()));
-        if (length > maxArguments || !vm.ensureJSStackCapacityFor(static_cast<Register*>(currentStackPointer()) - length)) [[unlikely]] {
-            arguments.overflowCheckNotNeeded();
-            throwStackOverflowError(globalObject, scope);
-            return encodedJSValue();
-        }
-        for (uint64_t index = 0; index < length; ++index) {
-            arguments.append(argumentsObject->getIndex(globalObject, index));
-            RETURN_IF_EXCEPTION(scope, (arguments.overflowCheckNotNeeded(), encodedJSValue()));
-        }
     } else
 #endif
     {
