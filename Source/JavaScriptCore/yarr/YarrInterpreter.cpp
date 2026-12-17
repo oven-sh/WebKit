@@ -2242,6 +2242,8 @@ public:
             }
 
             context->matchBegin = input.getPos();
+            // Nothing backtracks into a lookaround that has matched, so the contexts of the groups in it are still there.
+            allocatorPool = allocatorPool->dealloc(reinterpret_cast<char*>(context) + DisjunctionContext::allocationSize(disjunction->m_frameSize));
 
             while (currentTerm().alternative.onceThrough) {
                 int next = currentTerm().alternative.next;
