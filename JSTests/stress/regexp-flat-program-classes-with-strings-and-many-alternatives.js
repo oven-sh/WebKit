@@ -68,6 +68,34 @@ for (const alphabet of alphabets) {
     }
 }
 
+// What follows such a class: the start of a match is looked for by several characters in a row, on subjects of 8 and of 16 bits, and the text that every match has is searched for.
+const members = [
+    [["ab", "cd"], ["c", "\u{1f600}"]],
+    [["ab", "\u00e9a"], ["\u00e9", "\u00ff"]],
+    [["日本", "a\u{1f44d}"], ["本", "a", "\u00e9"]],
+    [["\u{1f44d}\u{1f3fd}", "ab"], ["\u{1f44d}", "\u{1f600}"]],
+    [["ab", "日本"], []],
+];
+for (const [strings, singles] of members) {
+    const source = "[\\q{" + strings.join("|") + "}" + singles.join("") + "]";
+    const all = [...strings, ...singles];
+    for (const rest of ["", "c", "xy", "日--", "-".repeat(6)]) {
+        const words = all.map(member => member + rest);
+        for (const others of [["x"], ["a", "b", "c", "é"], ["日", "本", "\u{1f600}", "\u{1f44d}", "\u{1f3fd}"]]) {
+            const pieces = [...all, ...words, ...others, ...others, "c", "y"];
+            for (const length of [5, 60]) {
+                const subject = Array.from({ length }, () => pieces[random(pieces.length)]).join("");
+                compareAllMatches(made(source + rest, "gv"), subject, words, JSON.stringify([source, rest, subject]));
+                compareAllMatches(made("(?:" + source + rest + "|zz|é!)", "gv"), subject + "zzé!", [...words, "zz", "é!"], JSON.stringify(["one of three", source, rest, subject]));
+            }
+        }
+        shouldBe("no such th1ng ".repeat(30).search(made(source + rest + "#", "v")), -1, source + " that is not there");
+        shouldBe("日 ".repeat(99).concat(all[0], rest, "#").search(made(source + rest + "#", "v")), 198, source + " at the end");
+    }
+}
+// More ranges than a table can have, next to many strings.
+shouldBe(String("東京한大阪x1那覇é".match(made("[\\p{L}\\q{" + ["東京", "大阪", "京都", "奈良", "神戸", "札幌", "仙台", "福岡", "那覇", "広島", "岡山", "高松", "松山", "長崎", "熊本", "宮崎", "金沢", "新潟"].join("|") + "}]", "gv"))), "東京,한,大阪,x,那覇,é", "letters and towns");
+
 // Alternatives of which it is not known what they begin with, that may take nothing, or that begin with a range.
 const kanji = ["東京", "大阪", "京都", "奈良", "神戸", "名古屋", "札幌", "仙台", "東北"];
 const mixed = [

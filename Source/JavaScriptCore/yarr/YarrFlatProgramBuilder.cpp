@@ -1037,6 +1037,39 @@ private:
         return result;
     }
 
+    // The analysis leaves out a class that holds strings: what it knows also decides which texts a search asks for first, and characters beyond ASCII count as rare there, which they are not
+    // where \p{RGI_Emoji} is of use. The parser has made alternatives of the strings, so this term takes the single characters alone.
+    static bool takesSingleCharactersOfClassWithStrings(const PatternTerm& term)
+    {
+        return term.type == PatternTerm::Type::CharacterClass && term.characterClass->hasStrings() && term.characterClass->hasSingleCharacters() && !term.characterClass->m_anyCharacter && !term.invert() && term.matchDirection() == Forward;
+    }
+
+    template<typename Functor>
+    static void forEachRangeOfClassWithStrings(const PatternTerm& term, const Functor& functor)
+    {
+        ASSERT(takesSingleCharactersOfClassWithStrings(term));
+        const CharacterClass& characterClass = *term.characterClass;
+        for (char32_t character : characterClass.m_matches8)
+            functor(character, character);
+        for (auto& range : characterClass.m_ranges8)
+            functor(static_cast<char32_t>(range.begin), static_cast<char32_t>(range.end));
+        for (char32_t character : characterClass.m_matches32)
+            functor(character, character);
+        for (auto& range : characterClass.m_ranges32)
+            functor(range.begin, range.end);
+    }
+
+    static FirstSetBits latin1BitsOfClassWithStrings(const PatternTerm& term, bool& hasWideMembers)
+    {
+        FirstSetBits result;
+        forEachRangeOfClassWithStrings(term, [&](char32_t begin, char32_t end) {
+            if (begin <= 0xff)
+                addLatin1Range(result.bits, begin, std::min<char32_t>(end, 0xff));
+            hasWideMembers |= end > 0xff;
+        });
+        return result;
+    }
+
     // The analysis gives up on a set that takes a walk over many terms, as the first set of a group of a hundred alternatives does. Each of those alternatives has its own.
     std::optional<FirstSetBits> firstBits(const PatternAlternative& alternative, bool& hasWideMembers, unsigned depth = 0) const
     {
@@ -1083,14 +1116,13 @@ private:
             else if (branch.begin < terms.size() && isAtom(terms[branch.begin]) && terms[branch.begin].quantityMinCount)
                 id = terms[branch.begin].m_matchedSet;
             if (id == CharacterSetID::Unknown) {
-                // The analysis leaves out a class that holds strings. Its strings are alternatives beside this one.
-                const PatternTerm* term = branch.begin < terms.size() ? &terms[branch.begin] : nullptr;
-                if (!term || term->type != PatternTerm::Type::CharacterClass || !term->characterClass->hasStrings() || term->invert() || term->characterClass->m_anyCharacter || term->matchDirection() != Forward || !term->quantityMinCount)
+                if (branch.begin >= terms.size() || !takesSingleCharactersOfClassWithStrings(terms[branch.begin]) || !terms[branch.begin].quantityMinCount)
                     return Unknown;
-                auto singles = term->characterClass->m_matches32.map([](char32_t character) {
-                    return CharacterRange(character, character);
+                WideRanges singles;
+                forEachRangeOfClassWithStrings(terms[branch.begin], [&](char32_t begin, char32_t end) {
+                    singles.append(CharacterRange(begin, end));
                 });
-                if (!append(singles) || !append(term->characterClass->m_ranges32))
+                if (!append(singles))
                     return TooMany;
                 continue;
             }
@@ -1452,6 +1484,7 @@ private:
         bool mayMatchOnlyAtInputEnd { false };
         std::optional<char32_t> onlyWideStart;
         bool hasSeveralWideStarts { false };
+        bool mayBeginWithClassWithStrings { false };
 
         void addWideStarts(char32_t begin, char32_t end)
         {
@@ -1518,15 +1551,19 @@ private:
             case PatternTerm::Type::PatternCharacter:
             case PatternTerm::Type::CharacterClass: {
                 bool hasWideMembers = false;
-                auto set = isAtom(term) ? latin1Bits(term.m_matchedSet, hasWideMembers) : std::nullopt;
+                bool isClassWithStrings = takesSingleCharactersOfClassWithStrings(term);
+                auto set = isClassWithStrings ? std::optional { latin1BitsOfClassWithStrings(term, hasWideMembers) } : isAtom(term) ? latin1Bits(term.m_matchedSet, hasWideMembers) : std::nullopt;
                 if (!set)
                     return start.allowAnythingFrom(place);
+                start.mayBeginWithClassWithStrings |= isClassWithStrings && !place;
                 for (unsigned count = 0; count < term.quantityMaxCount && place < start.depth; ++count, ++place) {
                     if (term.quantityType != QuantifierType::FixedCount)
                         collectStartOfMatch(start, alternative, i + 1, place, after);
                     addAll(start.at[place], *set);
                     start.mayBeWide[place] |= hasWideMembers;
-                    if (!place && hasWideMembers) {
+                    if (!place && isClassWithStrings)
+                        start.hasSeveralWideStarts |= hasWideMembers;
+                    else if (!place && hasWideMembers) {
                         for (auto [begin, end] : m_pattern.m_firstFollowSets.set(term.m_matchedSet).ranges) {
                             if (end > 0xff)
                                 start.addWideStarts(std::max<char32_t>(begin, 0x100), end);
@@ -1935,6 +1972,7 @@ private:
             return;
 
         m_program->startScan = FlatStartScan::Table;
+        m_program->mayBeginWithClassWithStrings = start.mayBeginWithClassWithStrings;
         m_program->startTableDepth = start.depth;
         m_program->mayMatchOnlyAtInputStart = start.mayMatchOnlyAtInputStart;
         m_program->mayMatchOnlyAtInputEnd = start.mayMatchOnlyAtInputEnd;
@@ -2021,17 +2059,17 @@ private:
 
     std::optional<FirstSetBits> firstBits(const Branch& branch, bool& hasWideMembers) const
     {
-        if (!branch.begin)
+        auto& terms = branch.alternative->m_terms;
+        if (!branch.begin && (terms.isEmpty() || !takesSingleCharactersOfClassWithStrings(terms[0])))
             return firstBits(*branch.alternative, hasWideMembers);
         FirstSetBits result;
-        auto& terms = branch.alternative->m_terms;
         for (unsigned i = branch.begin; i < terms.size(); ++i) {
             const PatternTerm& term = terms[i];
             if (!isAtom(term))
                 return std::nullopt;
             if (!term.quantityMaxCount)
                 continue;
-            auto set = latin1Bits(term.m_matchedSet, hasWideMembers);
+            auto set = takesSingleCharactersOfClassWithStrings(term) ? latin1BitsOfClassWithStrings(term, hasWideMembers) : latin1Bits(term.m_matchedSet, hasWideMembers);
             if (!set)
                 return std::nullopt;
             addAll(result, *set);
