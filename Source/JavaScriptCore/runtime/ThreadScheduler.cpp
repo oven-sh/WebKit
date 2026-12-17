@@ -317,6 +317,11 @@ void ThreadScheduler::requestThread(VM& vm)
     ThreadCarrier::of(vm).requestThread();
 }
 
+NEVER_INLINE VM* ThreadScheduler::tryEnsureServiceVM(VM& vm)
+{
+    return vm.group()->scheduler().pool().tryEnsureServiceVM();
+}
+
 void ThreadScheduler::callWhenReadable(int descriptor, Function<void()>&& function)
 {
     ThreadHelpers::tryWatch(descriptor, WTF::move(function));

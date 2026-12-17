@@ -403,7 +403,7 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
         bool isLast = !(m_lookouts -= oneSpinningWorker);
         found = look();
         if (!ThreadCarrier::hasNews(carrier.m_inbox.load()) && !(isLast && found.numberOfUnstarted)) {
-            if (isLast && m_isActive.load() && !numberOfLiveThreads())
+            if (isLast && m_isActive.load() && !hasThreadToWaitFor())
                 wakeMonitor();
             nap = std::clamp(nap * 1.25, 20_us, 200_us);
             worker.state.sleepIf(state, naps ? nap : Seconds::infinity());
@@ -592,6 +592,10 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         m_timeToTryGrowing = MonotonicTime::now() + 100_ms;
         m_cannotGrow = true;
         m_carriersThatFailedToStart.append(carrier);
+        if (m_service == carrier) {
+            m_service = nullptr;
+            --carrier->m_numberOfReservations;
+        }
         --m_numberOfStartingCarriers;
         didFailToGrow();
         ++m_numberOfRetiredCarriers;
@@ -705,6 +709,40 @@ uint64_t ThreadCarrierPool::numberOfLiveThreads() const
     return count;
 }
 
+bool ThreadCarrierPool::hasThreadToWaitFor() const
+{
+    // Its Thread is counted before it has a fiber, and terminate() forgets the carrier before that can end.
+    ThreadCarrier* service = m_service;
+    unsigned ofService = service && service->m_numberOfFibers;
+    return numberOfLiveThreads() > ofService;
+}
+
+VM* ThreadCarrierPool::tryEnsureServiceVM()
+{
+    if (ThreadCarrier* service = m_service; service && service->m_isOpen) [[likely]]
+        return service->m_vm;
+    BlockingScope blocking;
+    Locker locker { m_lock };
+    while (!m_service && m_numberOfStartingCarriers >= maxStartingCarriers)
+        m_didChangeState.wait(m_lock);
+    if (isTerminating())
+        return nullptr;
+    if (!m_service) {
+        // Not one that is out of use, whose Threads can still get heirs.
+        m_numberOfCarriersInUse = m_numberOfCarriers.get();
+        ThreadCarrier* retried = m_carriersThatFailedToStart.isEmpty() ? nullptr : m_carriersThatFailedToStart.last();
+        if (!tryAddCarrier())
+            return nullptr;
+        // It needs the lock to open.
+        ThreadCarrier* service = retried ?: carriers().back();
+        ++service->m_numberOfReservations;
+        m_service = service;
+    }
+    while (m_service && m_service.get()->m_realmToStartIn)
+        m_didChangeState.wait(m_lock);
+    return m_service ? m_service.get()->m_vm : nullptr;
+}
+
 // A Thread cannot fail to park. So under a limit on memory it is refused unless there is a stack for each that has none.
 NEVER_INLINE bool ThreadCarrierPool::tryReserveStack()
 {
@@ -791,7 +829,8 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
         ++starter.m_unstartedAtLastTryToGrow;
     }
     ++starter.m_numberOfStartedThreads;
-    didActivate = !m_isActive.exchange(true);
+    m_isActive.store(true);
+    didActivate = !std::exchange(m_keepsRootAlive, true);
     wakeMonitorIfAsleep();
     return true;
 }
@@ -799,11 +838,11 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
 COLD void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
 {
     assertIsHeld(m_lock);
-    if (!m_isActive.load() || numberOfLiveThreads())
+    if (!m_isActive.load() || hasThreadToWaitFor())
         return;
     // The root counts a new thread and then looks at this.
     m_isActive.store(false);
-    if (numberOfLiveThreads())
+    if (hasThreadToWaitFor())
         return m_isActive.store(true);
     m_realm = nullptr;
     m_reservedStacks.clear();
@@ -823,7 +862,8 @@ COLD void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
             sum(&Counts::resumedBursts), " bursts resumed, ", sum(&Counts::spins), " spins, ",
             sum(&Counts::waitsForPinned), " waits for a stack, ", sum(&Counts::eventLoops), " event loops, ", sum(&Counts::guests), " guests", ofOwners.toString(), "]");
     }
-    m_scheduler.client().didFinishThreads();
+    if (std::exchange(m_keepsRootAlive, false))
+        m_scheduler.client().didFinishThreads();
     m_waitersForAllThreads.wake();
     m_didChangeState.notifyAll();
 }
@@ -1190,6 +1230,10 @@ COLD void ThreadCarrierPool::terminate(ThreadCarrier& carrier)
     // A terminated thread leaves its event loop as it was, so its carrier gets no other.
     carrier.m_isOpen = false;
     ++m_numberOfRetiredCarriers;
+    if (m_service == &carrier) {
+        m_service = nullptr;
+        m_isActive.store(true);
+    }
     carrier.m_member->isTerminated.store(true);
     carrier.m_vm->notifyNeedTermination();
     carrier.request(ThreadCarrier::FailUnstarted);
@@ -1216,7 +1260,7 @@ COLD uint32_t ThreadCarrierPool::numberOfSwitchesOfThreads()
 {
     uint32_t switches = 0;
     for (ThreadCarrier* carrier : carriers().subspan(1))
-        switches += carrier->m_numberOfSwitches;
+        switches += m_service == carrier ? 0 : carrier->m_numberOfSwitches.get();
     return switches;
 }
 
@@ -1225,6 +1269,9 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool oth
     auto look = [&]() -> std::optional<uint64_t> {
         uint64_t entries = 0;
         for (ThreadCarrier* carrier : carriers()) {
+            // Whoever needs what it is waiting for has an open wait too.
+            if (m_service == carrier && carrier->m_hasVM && carrier->isInBlockingCall() && !carrier->m_unstarted.size())
+                continue;
             entries += carrier->m_numberOfEntries;
             uintptr_t inbox = carrier->m_inbox.load();
             if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > (otherGroupsMayNotify ? 0 : carrier->numberOfWaitsOnBuffers.get()) || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())

@@ -74,6 +74,9 @@ Outside of this section and the one above, "thread" means a carrier.
   block on their descriptor themselves, and keep the carrier. The shell has one loop for all Threads of a VM, and the first runs the callbacks of the others.
 - **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
+- **The service.** `tryEnsureServiceVM()` gives the embedder one carrier that is reserved for good, so no Thread of the program can hold it up. The first Thread that is requested there
+  has to stay in its event loop. That one does not keep the root alive, which the embedder does while it has work, and it counts as blocked while it waits. It is terminated
+  and waited for with the others, after which the next call makes a new carrier. Bun runs the SQL connections that Threads share on it. Compiled code only allows for that once a Thread has run unknown code.
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
   On Linux any read, write, open or close of a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
   It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.

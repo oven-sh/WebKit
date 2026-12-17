@@ -219,6 +219,9 @@ public:
     // From any thread. Starts a Thread on that VM, whatever its others are doing. The caller then wakes an event loop that blocks on its descriptor.
     // It is followed by Client::didFinishThreads() as resumeThread() is.
     JS_EXPORT_PRIVATE static void requestThread(VM&);
+    // The VM of a carrier that only runs requested Threads. The first of those must not end unless it is terminated. It does not keep
+    // the root alive, and counts as blocked while it waits. The first call blocks, and needs a live Thread. Null if there can be none.
+    JS_EXPORT_PRIVATE static VM* tryEnsureServiceVM(VM&);
     // Once, on a thread without a VM. Never, if the system refuses to watch the descriptor.
     JS_EXPORT_PRIVATE static void callWhenReadable(int descriptor, Function<void()>&&);
     // For what Client::state() does not show.

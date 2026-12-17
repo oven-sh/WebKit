@@ -698,6 +698,7 @@ public:
     ThreadCarrier& root() { return m_root; }
     bool isTerminating() const { return m_isTerminating.load(); }
     void setRefusesThreads(bool value) { m_refusesThreads.store(value); }
+    VM* tryEnsureServiceVM();
     void terminateThreads();
     // It has a Thread, so the termination cannot have ended.
     void includeInTermination(ThreadCarrier&);
@@ -783,6 +784,7 @@ private:
     bool tryAddCarrier(uint32_t requests = 0);
     void runNativeThread(ThreadCarrier&, const ScopedLambda<void(VM&, JSGlobalObject*)>& didCreateVM);
     uint64_t numberOfLiveThreads() const;
+    bool hasThreadToWaitFor() const;
 
     void wakeMonitor();
     void runMonitor();
@@ -825,7 +827,7 @@ private:
     unsigned m_targetSize { 0 };
     unsigned m_numberOfCores { 0 };
     std::atomic<bool> m_hasMonitor { false };
-    // The root's event loop is being kept alive.
+    // There may be a Thread to wait for.
     std::atomic<bool> m_isActive { false };
     std::atomic<bool> m_isTerminating { false };
     std::atomic<bool> m_refusesThreads { false };
@@ -865,6 +867,9 @@ private:
     Vector<ThreadCarrier*> m_carriersThatFailedToStart; // They count as retired and ended until they are tried again.
     bool m_isShuttingDown { false };
     bool m_destroysVMs { false };
+    // Client::didFinishThreads() is due. Not so if the pool is only active for the termination of the service.
+    bool m_keepsRootAlive { false };
+    Published<ThreadCarrier*> m_service;
     ThreadWaiterQueue m_waitersForAllThreads;
 
     ThreadCarrier m_root;
