@@ -3005,7 +3005,7 @@ static NEVER_INLINE JSRegExpResult matchForgetting(const FlatProgram& program, c
 }
 
 template<typename CharType, bool isFull = false>
-static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps = matchLimit, uint64_t placesLeftToPass = std::numeric_limits<uint64_t>::max())
+static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, FlatMatchPolicy policy, unsigned steps = matchLimit, uint64_t placesLeftToPass = std::numeric_limits<uint64_t>::max())
 {
     ASSERT(isFull || !program.captureKeyedMemoRows);
     constexpr uint64_t maxEntries = 32 * MB / sizeof(uint32_t);
@@ -3030,7 +3030,8 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     // The full machine treats a null pointer as no table.
     Vector<uint32_t> memo;
     if (!hasRoom || !memo.tryGrow(std::max<uint64_t>(entries, 1))) {
-        if (steps != matchLimit)
+        // Without a table this would be the search that the JIT has given up.
+        if (policy == FlatMatchPolicy::RemembersBehindMatchLimit)
             return JSRegExpResult::ErrorHitLimit;
         // The machine that keeps no table and is not the full one begins every attempt at the first op.
         if (program.laterAttemptsBeginAt)
@@ -3072,12 +3073,12 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
     if (enclosure.steps == matchLimit || program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
     if (program.programThatStepsBackwardByCharacter)
-        return matchRemembering<CharType, true>(*program.programThatStepsBackwardByCharacter, input, enclosure.length, enclosure.startOffset(), output);
+        return matchRemembering<CharType, true>(*program.programThatStepsBackwardByCharacter, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     if (program.programThatFindsEndsOfRuns)
         return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     if (isFull || program.captureKeyedMemoRows)
-        return matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output);
-    return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output);
+        return matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
+    return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
 }
 
 template<typename CharType, bool isFull>
@@ -3097,8 +3098,8 @@ static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const 
                 steps = static_cast<unsigned>(std::min<uint64_t>(matchLimit - 1, stepsPerEntry * program.memoRows * (static_cast<uint64_t>(length) + 32)));
         }
         if (isFull || program.captureKeyedMemoRows)
-            return matchRemembering<CharType, true>(program, input.data(), length, start, output, steps, placesLeftToPass);
-        return matchRemembering(program, input.data(), length, start, output, steps, placesLeftToPass);
+            return matchRemembering<CharType, true>(program, input.data(), length, start, output, policy, steps, placesLeftToPass);
+        return matchRemembering(program, input.data(), length, start, output, policy, steps, placesLeftToPass);
     }
     return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, matchLimit);
 }
