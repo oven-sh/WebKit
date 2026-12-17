@@ -551,7 +551,7 @@ public:
             return true;
 
         if (characterClass->m_table && ch < CharacterClass::tableSize)
-            return static_cast<bool>(characterClass->m_table[ch]);
+            return static_cast<bool>(characterClass->m_table[ch] & (1 << characterClass->m_tableBit));
 
         if (characterClass->m_latin1Table && isLatin1(ch))
             return static_cast<bool>(characterClass->m_latin1Table->data[ch]);
