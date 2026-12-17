@@ -1561,7 +1561,8 @@ RowLoopEmitter::Base RowLoopEmitter::requireKindAndLength(const ElementRead& rea
     if (m_code.at(read.access).admitsInt32Storage())
         leaveUnless((kind == ArrayStorage::Double ? m_elements.numericListHoldsDoubles(list) : m_elements.numericListHoldsInt32s(list)).value(), otherKind);
     ArrayElements elements = m_elements.elementsOf(list);
-    leaveUnless(m_out.aboveOrEqual(m_elements.publicLengthAsWord(elements).value(), length), tooShort);
+    LValue publicLength = length->type() == Machine::Int64 ? m_elements.publicLength(elements).value() : m_elements.publicLengthAsWord(elements).value();
+    leaveUnless(m_out.aboveOrEqual(publicLength, length), tooShort);
     return { elements.butterfly.value(), cell };
 }
 
@@ -2155,7 +2156,6 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
             m_out.upsilon(firstSum, sums.last());
         }
         LValue endOfColumns = m_out.add(counter, m_out.constantOfType(type, width));
-        LValue lengthNeeded = m_out.castToInt32(endOfColumns);
         m_out.upsilon(m_out.constInt64(0), index);
         m_out.jump(normalEdge(terms));
 
@@ -2163,7 +2163,7 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
         LValue cell = emitRowCell(guard, holder->second, index);
         Vector<Base, 6> bases = m_bases;
         size_t firstOfColumn = m_body->reads.findIf([](const ElementRead& read) { return read.isColumn; });
-        Base row = requireKindAndLength(m_body->reads[firstOfColumn], cell, kind, lengthNeeded, exitTo(otherKind, counter), written);
+        Base row = requireKindAndLength(m_body->reads[firstOfColumn], cell, kind, endOfColumns, exitTo(otherKind, counter), written);
         for (size_t read = 0; read < m_body->reads.size(); ++read) {
             if (m_body->reads[read].isColumn)
                 bases[read] = row;
@@ -2587,6 +2587,7 @@ void RowLoopEmitter::emitFrontOfNested(const RowLoop& nest, const Exit& front)
 
 void RowLoopEmitter::emitGatherOfNest(std::span<const Base> stores, std::pair<LValue, LValue> storedRows, const Exit& exit)
 {
+    RELEASE_ASSERT(exit.counter->type() == Machine::Int32);
     LValue column = counterIn64Bits(exit.counter);
     Vector<Base, 6> bases = m_bases;
     bool readsColumn = false;
@@ -2687,6 +2688,7 @@ LValue RowLoopEmitter::emitTermsOfRow(LValue place, LValue firstTerm, LValue num
     if (read.isColumn) {
         const RowGuard& guard = m_generator.m_rows->guards[*m_loop.innerGuard];
         LValue holder = std::ranges::find(m_storagesOfHolders, *m_loop.innerGuard, &std::pair<unsigned, LValue>::first)->second;
+        RELEASE_ASSERT(m_code.at(m_loop.counter).representation == Representation::Int32);
         LValue column = counterIn64Bits(valueOf(m_loop.counter, m_loop.head));
         LValue lengthNeeded = m_out.castToInt32(m_out.add(column, 1));
         emitLoop(numberOfTerms, [&](LValue index) {
