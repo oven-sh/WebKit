@@ -347,9 +347,7 @@ void VMGroup::helpWithPause(VMGroupMember& member)
         uint8_t state = member.m_state.load();
         if (!(state & wantedForCollection) || !(state & stoppedForCollection))
             break;
-        if (!(state & waitsToRun))
-            member.m_state.compareExchangeWeak(state, state | waitsToRun);
-        else if (HelpingThread::runTaskIfAny(member))
+        if (HelpingThread::runTaskIfAny(member))
             deadline = MonotonicTime::now() + longestWaitForTask;
         else if (MonotonicTime now = MonotonicTime::now(); now < deadline)
             spinInPause(now, lastYield);
@@ -379,7 +377,8 @@ void VMGroup::stopWhileWanted(VM& vm, uint8_t stopped)
     }
     member.offersHelpInPause.store(helps, std::memory_order_relaxed);
     sanitizeStackForVM(vm);
-    whileStopped(vm, stopped, [&] {
+    // In the same step, because waking the stopper can cost the thread its core. After the pause it would seem to be in a blocking call.
+    whileStopped(vm, stopped | waitsToRun, [&] {
         if (helps)
             helpWithPause(member);
     });
