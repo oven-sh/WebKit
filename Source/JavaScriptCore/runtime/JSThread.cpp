@@ -132,25 +132,26 @@ bool ThreadMailbox::runTask(VM& vm)
         JSCell* task = m_tasks.takeFirst();
         locker.unlockEarly();
         if (auto* failed = dynamicDowncast<JSThread>(task))
-            vm.group()->scheduler().checkFailure(vm, failed);
+            callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadScheduler::checkFailure>(vm, failed);
         else if (auto* promise = dynamicDowncast<JSPromise>(task))
             promise->realm()->globalObjectMethodTable()->promiseRejectionTracker(promise->realm(), promise, JSPromiseRejectionOperation::Reject);
         else
             uncheckedDowncast<JSFinalizationRegistry>(task)->runCleanupAsTaskOfThread(vm);
         return true;
     }
-    // It stays in the list, which keeps its cells alive.
-    Ref waiter = adoptRef(*m_wokenWaiters.head());
-    {
-        DropLockForScope dropLock { locker };
-        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        JSGlobalObject* realm = waiter->m_promise->realm();
-        vm.didSynchronizeWithOtherThreads();
-        std::exchange(waiter->m_continuation, nullptr)(realm, waiter->m_promise);
-        if (Exception* exception = scope.exception(); exception && scope.clearExceptionExceptTermination())
-            realm->globalObjectMethodTable()->reportUncaughtExceptionAtEventLoop(realm, exception);
-    }
-    m_wokenWaiters.remove(waiter.ptr());
+    // The continuation can get here again, so it leaves the list first.
+    Ref waiter = adoptRef(*m_wokenWaiters.removeHead());
+    locker.unlockEarly();
+    MarkedArgumentBuffer keepsAlive;
+    keepsAlive.appendWithCrashOnOverflow(waiter->m_promise);
+    for (JSCell* cell : waiter->m_cells)
+        keepsAlive.appendWithCrashOnOverflow(cell);
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    JSGlobalObject* realm = waiter->m_promise->realm();
+    vm.didSynchronizeWithOtherThreads();
+    std::exchange(waiter->m_continuation, nullptr)(realm, waiter->m_promise);
+    if (Exception* exception = scope.exception(); exception && scope.clearExceptionExceptTermination())
+        realm->globalObjectMethodTable()->reportUncaughtExceptionAtEventLoop(realm, exception);
     return true;
 }
 
@@ -476,8 +477,10 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
     locker.unlockEarly();
     mailbox->nativeCalls = nullptr;
     for (JSCell* task : mailbox->m_tasks) {
-        if (auto* failed = dynamicDowncast<JSThread>(task))
+        if (auto* failed = dynamicDowncast<JSThread>(task)) {
+            vm.group()->scheduler().deferredErrors().inheritTurns(failed, this);
             vm.group()->scheduler().leaveFailureToRoot(failed, false);
+        }
     }
     for (auto& joiner : std::exchange(mailbox->m_joiners, { }))
         joiner->wake();

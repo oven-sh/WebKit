@@ -1645,7 +1645,7 @@ bool ThreadCarrier::tryLeaveRejectionToMaker(JSPromise* promise)
     JSThread* maker = m_promises.findOtherThatMayHaveMade(promise, m_member->thread);
     if (!maker)
         return false;
-    DeferredErrors::willLeaveToOtherThread(*m_vm, promise);
+    callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::willLeaveToOtherThread>(*m_vm, promise);
     maker->ensureMailbox().addTask(promise);
     m_vm->writeBarrier(maker);
     return true;
@@ -2395,9 +2395,14 @@ void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
         bool hostHasState = lookAtHost();
         if (runsJoinedThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
             ASSERT(!ThreadLocks::holdsAny());
+            ThreadDeliveries* deliveries = deliveriesIfWaitEndsTurn(*m_vm, m_member->thread, *m_current);
+            if (deliveries)
+                deliveries->willWait();
             setThreadAside(hostHasState, [this, thread]() ALWAYS_INLINE_LAMBDA {
                 runNested(thread);
             });
+            if (deliveries)
+                deliveries->didWait();
             if (thread->isFinished()) [[likely]]
                 return;
         }
@@ -2746,6 +2751,9 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         vm.m_defaultMicrotaskQueue->clear();
         vm.clearException();
     }
+    // For the failures of those that it has started.
+    if (thread->isStarter())
+        DeferredErrors::willLeaveToOtherThread(vm, thread);
     m_mailboxesForCleanup.remove((thread->id() & UINT32_MAX) + 1);
     finish(thread);
     return true;

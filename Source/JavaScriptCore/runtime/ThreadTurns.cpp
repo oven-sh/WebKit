@@ -11,6 +11,8 @@
 #include "ThreadCarrierInlines.h"
 #include "TopExceptionScope.h"
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
+#include <wtf/text/MakeString.h>
 
 namespace JSC {
 
@@ -40,13 +42,16 @@ public:
     std::atomic<unsigned> numberOfOpenTurns { 1 };
     std::atomic<ThreadWaiter*> waiter { nullptr };
     std::atomic<bool> hasBegun { false };
+    std::atomic<bool> isWatched { true };
     // Only for the monitor, once it is in the list.
     MonotonicTime deadline;
     bool isOverdue { false };
 
     uint64_t threadID { 0 };
     Function<void()> function;
-    // Open while it is in the list. Null if it is not about errors.
+    // The waiter's ticket is cancelled if its realm is retired.
+    Vector<JSCell*> cells;
+    // Open while it is watched. Null if it is not about errors.
     RefPtr<ThreadTurn> judgement;
     // Under the lock of the list.
     DeferredErrors::Warnings warnings;
@@ -161,6 +166,12 @@ void DeferredErrors::endTurn(VM& vm)
         deliveries->turns.end();
 }
 
+bool DeferredErrors::hasTurnToEnd(VM& vm)
+{
+    ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm);
+    return deliveries && deliveries->turns.hasParts();
+}
+
 COLD void DeferredErrors::willLeaveToOtherThread(VM& vm, JSCell* error)
 {
     if (!mayHandlerCome(vm))
@@ -169,12 +180,28 @@ COLD void DeferredErrors::willLeaveToOtherThread(VM& vm, JSCell* error)
     DeferredErrors& self = *of(vm);
     MonotonicTime now = MonotonicTime::now();
     Locker locker { self.m_lock };
+    self.addPassedOn(error, turns, now + longestDeferral());
+}
+
+COLD void DeferredErrors::inheritTurns(JSCell* failed, JSCell* endedStarter)
+{
+    Locker locker { m_lock };
+    if (auto [turns, expiry] = m_passedOn.get(endedStarter); MonotonicTime::now() < expiry)
+        addPassedOn(failed, turns, expiry);
+}
+
+COLD void DeferredErrors::addPassedOn(JSCell* key, const ThreadTurns& turns, MonotonicTime expiry)
+{
     // Nobody takes that of an error that has been handled on its way.
-    if (self.m_passedOn.size() >= self.m_sizeToPruneAt) {
-        self.m_passedOn.removeIf([&](auto& entry) { return entry.value.second < now || std::ranges::none_of(entry.value.first, [](auto& turn) { return turn->isOpen(); }); });
-        self.m_sizeToPruneAt = 2 * self.m_passedOn.size() + 64;
+    if (m_passedOn.size() >= m_sizeToPruneAt) {
+        MonotonicTime now = MonotonicTime::now();
+        m_passedOn.removeIf([&](auto& entry) { return entry.value.second < now || std::ranges::none_of(entry.value.first, [](auto& turn) { return turn->isOpen(); }); });
+        m_sizeToPruneAt = 2 * m_passedOn.size() + 64;
     }
-    self.m_passedOn.set(error, std::pair { WTF::move(turns), now + longestDeferral() });
+    auto& entry = m_passedOn.add(key, std::pair<ThreadTurns, MonotonicTime> { }).iterator->value;
+    entry.first.removeAllMatching([](auto& turn) { return !turn->isOpen(); });
+    entry.first.appendVector(turns);
+    entry.second = std::max(entry.second, expiry);
 }
 
 COLD bool DeferredErrors::shouldDefer(VM& vm, JSCell* error)
@@ -202,27 +229,28 @@ COLD void DeferredErrors::defer(JSGlobalObject* realm, Vector<JSCell*>&& cells, 
         bool hasFrames = deferral->warnings.size() < 4;
         if (auto* promise = dynamicDowncast<JSPromise>(cell))
             deferral->warnings.append({ cell, ThreadScheduler::describeError(realm, promise->result(), { }, hasFrames).isolatedCopy() });
-        else if (auto* thread = dynamicDowncast<JSThread>(cell); thread && !vm.isThreadVM())
-            deferral->warnings.append({ cell, ThreadScheduler::describeFailure(vm, thread).isolatedCopy() });
+        else if (auto* thread = dynamicDowncast<JSThread>(cell))
+            deferral->warnings.append({ cell, vm.isThreadVM() ? makeString("Thread "_s, thread->id(), " has failed"_s) : ThreadScheduler::describeFailure(vm, thread).isolatedCopy() });
     }
     ThreadTurns turns = openTurns(vm);
     {
         Locker locker { self.m_lock };
+        // Those of a Thread are also for the Threads that it has started.
         for (JSCell* cell : cells)
-            turns.appendVector(self.m_passedOn.take(cell).first);
+            turns.appendVector((cell->inherits<JSThread>() ? self.m_passedOn.get(cell) : self.m_passedOn.take(cell)).first);
     }
     self.start(realm, deferral, turns, WTF::move(cells));
 }
 
-COLD bool DeferredErrors::tryCallWhenJudged(JSGlobalObject* realm, Seconds limit, Function<void()>&& function)
+COLD bool DeferredErrors::tryCallWhenJudged(JSGlobalObject* realm, Function<void()>&& function)
 {
     VM& vm = realm->vm();
     DeferredErrors* self = of(vm);
-    if (!self || (!mayHandlerCome(vm) && self->errors().isEmpty()))
+    if (!self || (!mayHandlerCome(vm) && std::ranges::none_of(self->errors(), [](auto& error) { return error->judgement->isOpen(); })))
         return false;
-    auto callAfter = [self, realm, latest = MonotonicTime::now() + limit](const ThreadTurns& turns, Seconds patience, Function<void()>&& function) {
+    auto callAfter = [self, realm](const ThreadTurns& turns, Seconds patience, Function<void()>&& function) {
         Ref deferral = adoptRef(*new ThreadDeferral);
-        deferral->deadline = std::min(latest, MonotonicTime::now() + patience);
+        deferral->deadline = MonotonicTime::now() + patience;
         deferral->function = WTF::move(function);
         self->start(realm, deferral, turns, { });
     };
@@ -232,23 +260,30 @@ COLD bool DeferredErrors::tryCallWhenJudged(JSGlobalObject* realm, Seconds limit
     return true;
 }
 
+static void runDueReactions(VM& vm)
+{
+    if (ThreadScheduler::hasDueDeliveries(vm)) {
+        ThreadDeliveries::ofCurrentThread(vm)->take(vm, nullptr);
+        vm.group()->scheduler().client().performCheckpoint(vm);
+    }
+}
+
 COLD void DeferredErrors::start(JSGlobalObject* realm, ThreadDeferral& deferral, const ThreadTurns& turns, Vector<JSCell*>&& cells)
 {
     VM& vm = realm->vm();
     deferral.threadID = vm.groupMember()->threadID;
+    deferral.cells = cells;
+    deferral.cells.append(realm);
     auto continuation = [this, deferral = Ref { deferral }](JSGlobalObject* realm, JSPromise*) {
         VM& vm = realm->vm();
         // The task for them is posted by their first sender, who can be slower than a later one.
-        if (ThreadScheduler::hasDueDeliveries(vm)) {
-            ThreadScheduler::takeDeliveries(vm);
-            vm.group()->scheduler().client().performCheckpoint(vm);
-        }
+        runDueReactions(vm);
         run(vm, deferral);
     };
     deferral.waiter.store(&ThreadWaiter::createAsync(vm, JSPromise::create(vm, realm->promiseStructure()), WTF::move(cells), WTF::move(continuation)).leakRef());
     Locker locker { m_lock };
     m_all.add(deferral);
-    m_isAny.store(true);
+    ++m_numberWatched;
     bool isNext = deferral.deadline < m_timeToLook.load();
     if (isNext)
         m_timeToLook.store(deferral.deadline);
@@ -268,20 +303,32 @@ COLD void DeferredErrors::run(VM& vm, ThreadDeferral& deferral)
     remove(deferral);
 }
 
-COLD void DeferredErrors::remove(ThreadDeferral& deferral)
+static bool isUnhandled(JSCell* error)
+{
+    return error->type() == JSPromiseType ? !static_cast<JSPromise*>(error)->isHandled() : static_cast<JSThread*>(error)->isFailureUnhandled();
+}
+
+COLD bool DeferredErrors::hasUnhandled(ThreadDeferral& deferral)
 {
     Locker locker { m_lock };
-    if (!m_all.remove(deferral))
+    return std::ranges::any_of(deferral.warnings, [](auto& warning) { return isUnhandled(warning.first); });
+}
+
+COLD void DeferredErrors::remove(ThreadDeferral& deferral)
+{
+    stopWatching(deferral);
+    Locker locker { m_lock };
+    m_all.remove(deferral);
+}
+
+COLD void DeferredErrors::stopWatching(ThreadDeferral& deferral)
+{
+    Locker locker { m_lock };
+    if (!deferral.isWatched.exchange(false))
         return;
-    m_isAny.store(!m_all.isEmpty());
+    --m_numberWatched;
     Warnings warnings = std::exchange(deferral.warnings, { });
-    warnings.removeAllMatching([&](auto& warning) {
-        if (deferral.hasBegun.load())
-            return true;
-        if (warning.first->type() == JSPromiseType)
-            return static_cast<JSPromise*>(warning.first)->isHandled();
-        return !static_cast<JSThread*>(warning.first)->isFailureUnhandled();
-    });
+    warnings.removeAllMatching([&](auto& warning) { return deferral.hasBegun.load() || !isUnhandled(warning.first); });
     locker.unlockEarly();
     for (auto& warning : warnings)
         dataLogLn("warn: An error is unhandled, and the thread that would report it is blocked or stopping:\n", warning.second);
@@ -309,7 +356,7 @@ COLD void DeferredErrors::look()
     MonotonicTime next = MonotonicTime::infinity();
     for (auto& deferral : all()) {
         if (deferral->deadline <= now && std::exchange(deferral->isOverdue, true)) {
-            remove(deferral);
+            stopWatching(deferral);
             continue;
         }
         if (deferral->deadline <= now) {
@@ -322,32 +369,56 @@ COLD void DeferredErrors::look()
     m_timeToLook.store(std::min(next, m_timeToLook.load()));
 }
 
-COLD void DeferredErrors::judgeAllNow(VM& vm)
+COLD void DeferredErrors::judgeAllNow(VM& vm, bool runsReactions)
 {
     DeferredErrors* self = of(vm);
     if (!self)
         return;
+    auto errors = self->errors();
+    auto isOwn = [&](auto& error) { return error->threadID == vm.groupMember()->threadID; };
+    // A listener that exits is not called again.
+    if (errors.isEmpty() || std::ranges::any_of(errors, [&](auto& error) { return isOwn(error) && error->hasBegun.load(); }))
+        return;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     ThreadCarrier::PinScope pin { vm };
-    auto errors = self->errors();
+    MonotonicTime deadline = MonotonicTime::now() + (runsReactions ? longestDeferral() : timeToRespond);
+    ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm);
+    SetForScope staysInTurn { static_cast<ThreadFiber&>(ThreadParker::current(vm)).staysInTurn, runsReactions };
+    auto sleepWhile = [&](const ScopedLambda<bool()>& condition) {
+        while (!scope.exception() && condition() && MonotonicTime::now() < deadline) {
+            if (runsReactions && deliveries) {
+                runDueReactions(vm);
+                deliveries->turns.endParts();
+            }
+            if (!scope.exception())
+                ThreadWaiter::createSync(vm)->sleep(MonotonicTime::now() + 1_ms);
+        }
+    };
     for (auto& error : errors) {
+        sleepWhile([&] { return error->waiter.load() && self->hasUnhandled(error); });
         error->wake();
-        if (error->threadID == vm.groupMember()->threadID && !scope.exception())
+    }
+    if (runsReactions && !scope.exception())
+        runDueReactions(vm);
+    for (auto& error : errors) {
+        if (isOwn(error) && !scope.exception())
             self->run(vm, error);
     }
-    MonotonicTime deadline = MonotonicTime::now() + timeToRespond;
-    for (auto& error : errors) {
-        while (!scope.exception() && error->threadID != vm.groupMember()->threadID && error->judgement->isOpen() && MonotonicTime::now() < deadline)
-            ThreadScheduler::sleep(vm, 1_ms);
-    }
+    deadline = MonotonicTime::now() + timeToRespond;
+    for (auto& error : errors)
+        sleepWhile([&] { return error->judgement->isOpen() && (error->hasBegun.load() || self->hasUnhandled(error)); });
+    auto checkFailure = [&] { return vm.group()->scheduler().checkUncaughtFailure(vm); };
+    if (vm.isThreadVM())
+        return sleepWhile(checkFailure);
+    while (!scope.exception() && checkFailure()) { }
 }
 
 COLD void DeferredErrors::warnOfAll(VM& vm)
 {
     if (DeferredErrors* self = of(vm)) {
-        for (auto& error : self->errors()) {
-            self->remove(error);
-            error->wake();
+        for (auto& deferral : self->all()) {
+            self->remove(deferral);
+            deferral->wake();
         }
     }
 }
@@ -365,8 +436,8 @@ void DeferredErrors::forEachCell(const ScopedLambda<void(JSCell*)>& function)
 {
     Locker locker { m_lock };
     for (auto& deferral : m_all) {
-        for (auto& warning : deferral->warnings)
-            function(warning.first);
+        for (JSCell* cell : deferral->cells)
+            function(cell);
     }
 }
 

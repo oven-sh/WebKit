@@ -327,10 +327,12 @@ public:
     void threadDidFail(JSThread*);
     // A joiner only hears of it when the thread ends, which one with a server never does.
     void watchUnfinishedFailure(JSThread*);
-    void checkFailure(VM&, JSThread*);
+    static void checkFailure(VM&, JSThread*);
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
     JS_EXPORT_PRIVATE bool checkFailedThread(VM&, bool mayDefer = true);
+    // The same for one that its starter has found uncaught. Another thread only learns whether there is one.
+    bool checkUncaughtFailure(VM&);
     // For Client::reportUncaughtException(): the thread that has failed.
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.

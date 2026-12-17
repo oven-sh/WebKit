@@ -76,7 +76,7 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     uint8_t reluctance { 0 };
     bool wakesNeighbors { false };
     bool waitsForLock { false };
-    // Like that for a Lock, this wait ends by itself, and soon. See ThreadTurn.
+    // Like that for a Lock, this wait does not end its part in a ThreadTurn: it is a short sleep, or for a module.
     bool staysInTurn { false };
     bool isOfferedToWaker { false };
     bool hasRunBriefly { false };

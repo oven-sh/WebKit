@@ -127,6 +127,7 @@ bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
     ThreadCarrier& carrier = ThreadCarrier::of(m_vm);
     ThreadCarrier::PinScope pin { m_vm };
     ThreadCarrierPool& pool = m_vm.group()->scheduler().pool();
+    SetForScope staysInTurn { static_cast<ThreadFiber&>(ThreadParker::current(m_vm)).staysInTurn, true };
     ++pool.numberOfDeadlockFinders;
     --carrier.numberOfOpenWaits;
     // Two that woke up together would each see the other running.
@@ -726,8 +727,11 @@ void ThreadScheduler::threadDidFail(JSThread* thread)
             m_timeToLookAtFailures.store(MonotonicTime::now() + periodOfLooksAtFailures);
     }
     m_pool->wakeMonitorIfAsleep();
-    if (!thread->tryLeaveFailureToStarter(thread->vm()))
-        leaveFailureToRoot(thread, false);
+    if (thread->tryLeaveFailureToStarter(thread->vm()))
+        return;
+    if (JSThread* starter = thread->starter())
+        m_deferredErrors.inheritTurns(thread, starter);
+    leaveFailureToRoot(thread, false);
 }
 
 void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
@@ -750,11 +754,11 @@ static bool shouldDeferFailure(VM& vm, JSThread* thread)
 
 void ThreadScheduler::checkFailure(VM& vm, JSThread* thread)
 {
-    auto judge = [this, &vm, thread] {
+    auto judge = [&self = vm.group()->scheduler(), &vm, thread] {
         if (!vm.hasPendingTermination() && !vm.executionForbidden() && thread->tryMakeFailureUncaught())
-            return leaveFailureToRoot(thread, true);
-        Locker locker { m_lock };
-        replaceWatchedFailure(thread, { });
+            return self.leaveFailureToRoot(thread, true);
+        Locker locker { self.m_lock };
+        self.replaceWatchedFailure(thread, { });
     };
     if (shouldDeferFailure(vm, thread))
         return DeferredErrors::defer(thread->realm(), { thread }, WTF::move(judge));
@@ -775,6 +779,20 @@ bool ThreadScheduler::checkFailedThread(VM& vm, bool mayDefer)
         DeferredErrors::defer(failure.thread->realm(), { failure.thread }, [this, &vm, failure] { judgeFailureOnRoot(vm, failure); });
     else
         judgeFailureOnRoot(vm, failure);
+    return true;
+}
+
+COLD bool ThreadScheduler::checkUncaughtFailure(VM& vm)
+{
+    Locker locker { m_lock };
+    auto found = m_failures.findIf([](auto& failure) { return failure.isUncaught; });
+    if (found == m_failures.end() || vm.isThreadVM())
+        return found != m_failures.end();
+    Failure failure = *found;
+    m_failures.remove(found);
+    replaceWatchedFailure(failure.thread, { });
+    locker.unlockEarly();
+    judgeFailureOnRoot(vm, failure);
     return true;
 }
 

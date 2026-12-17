@@ -77,18 +77,22 @@ public:
 
     // After the rejections of the current thread's turn have been reported or deferred.
     JS_EXPORT_PRIVATE static void endTurn(VM&);
+    // An event loop must not sleep before that.
+    JS_EXPORT_PRIVATE static bool hasTurnToEnd(VM&);
     JS_EXPORT_PRIVATE static void willLeaveToOtherThread(VM&, JSCell* error);
+    void inheritTurns(JSCell* failed, JSCell* endedStarter);
     JS_EXPORT_PRIVATE static bool shouldDefer(VM&, JSCell* error);
     // The cells are the errors and whatever else has to stay alive. The function is called on this thread, and can be destroyed on any.
     JS_EXPORT_PRIVATE static void defer(JSGlobalObject*, Vector<JSCell*>&&, Function<void()>&& judge);
     // For the end of a test. False if there is nothing to wait for.
-    JS_EXPORT_PRIVATE static bool tryCallWhenJudged(JSGlobalObject*, Seconds limit, Function<void()>&&);
-    // For an exit. The first runs script and blocks for a moment, and the second only prints.
-    JS_EXPORT_PRIVATE static void judgeAllNow(VM&);
+    JS_EXPORT_PRIVATE static bool tryCallWhenJudged(JSGlobalObject*, Function<void()>&&);
+    // For an exit, or wherever else a later task is too late. The first blocks and runs script, and the second only prints.
+    // If it runs reactions it keeps to the deadlines, and otherwise it only waits for a moment.
+    JS_EXPORT_PRIVATE static void judgeAllNow(VM&, bool runsReactions);
     JS_EXPORT_PRIVATE static void warnOfAll(VM&);
 
     // For the monitor, which keeps the deadlines. It looks without its lock.
-    bool isAny() const { return m_isAny.load(); }
+    bool isAny() const { return m_numberWatched.load(); }
     MonotonicTime timeToLook() const { return m_timeToLook.load(); }
     void look();
 
@@ -98,15 +102,18 @@ public:
 
 private:
     static DeferredErrors* of(VM&);
+    void addPassedOn(JSCell*, const ThreadTurns&, MonotonicTime expiry);
     void start(JSGlobalObject*, ThreadDeferral&, const ThreadTurns&, Vector<JSCell*>&&);
     void run(VM&, ThreadDeferral&);
     // Prints its errors if its thread has not got to them. It may still do so.
+    void stopWatching(ThreadDeferral&);
     void remove(ThreadDeferral&);
+    bool hasUnhandled(ThreadDeferral&);
     Vector<Ref<ThreadDeferral>> all();
     Vector<Ref<ThreadDeferral>> errors();
 
     Lock m_lock;
-    std::atomic<bool> m_isAny { false };
+    std::atomic<unsigned> m_numberWatched { 0 };
     std::atomic<MonotonicTime> m_timeToLook { MonotonicTime::infinity() };
     ListHashSet<Ref<ThreadDeferral>> m_all;
     // The turns that an error had on the thread that it has left. The keys can be dead.
