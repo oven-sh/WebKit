@@ -80,7 +80,7 @@ struct Record : ThreadSafeRefCounted<Record> {
         Time since;
     };
 
-    const VM* rootVM { nullptr };
+    std::optional<VMIdentifier> rootVM;
     ThreadID owner { mainThread };
     std::optional<ThreadID> formerOwner;
     Time takenOverAt { never };
@@ -249,9 +249,9 @@ private:
 Record& Checker::recordOf(VM& vm, JSCell* cell)
 {
     RefPtr<Record>& record = m_cells.add(cell, nullptr).iterator->value;
-    if (!record || record->rootVM != &vm.rootVM()) {
+    if (!record || record->rootVM != vm.rootVM().identifier()) {
         record = adoptRef(*new Record);
-        record->rootVM = &vm.rootVM();
+        record->rootVM = vm.rootVM().identifier();
         VM& maker = cell->owningVM();
         record->owner = &maker == &vm ? JSThread::currentID(vm) : &maker == &vm.rootVM() ? mainThread : someOtherThread;
     }
@@ -469,7 +469,7 @@ void Checker::didMark(VM& vm)
         return;
     Locker locker { m_lock };
     m_cells.removeIf([&](auto& entry) {
-        if (entry.value->rootVM != &vm || vm.heap.isMarked(entry.key))
+        if (entry.value->rootVM != vm.identifier() || vm.heap.isMarked(entry.key))
             return false;
         entry.value->holders.clear();
         return true;
