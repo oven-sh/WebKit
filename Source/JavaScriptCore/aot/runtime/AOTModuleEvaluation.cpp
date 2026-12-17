@@ -322,7 +322,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         }
 
         ModuleStatus moduleStatus = status(module);
-        if (moduleStatus == ModuleStatus::Unlinked && !frames.isEmpty())
+        auto mayLieBehindUncompiledCode = [&] {
+            return frames.last().evaluationList && data(frames.last().module).reachesUncompiledCode() && moduleData.hasTopLevelAwait() && !isReplacedByMock(module);
+        };
+        if (moduleStatus == ModuleStatus::Unlinked && !frames.isEmpty() && !mayLieBehindUncompiledCode())
             moduleStatus = ModuleStatus::Linked;
         else if (moduleStatus == ModuleStatus::Unlinked) {
             link(module);
