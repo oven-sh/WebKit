@@ -1651,6 +1651,7 @@ Vector<LValue, 6> RowLoopEmitter::emitScalarElements(ArrayStorage kind, std::spa
 
 LValue RowLoopEmitter::emitCountedRows(const RowGuard& guard, LValue needed, LValue array)
 {
+    leaveUnless(m_elements.hasShape(m_elements.indexingMode(CellPointer(array), arrayStorageTestMask), arrayStorageFormOf(ArrayStorage::Contiguous)).value(), m_front);
     LBasicBlock check = m_out.newBlock();
     LBasicBlock begins = m_out.newBlock();
     LBasicBlock fails = m_out.newBlock();
