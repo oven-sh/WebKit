@@ -811,12 +811,19 @@ void Modules::link(const ModuleLinkWalk& walk)
     }
 
     AbstractModuleRecord::LinkPreparation preparation(loader());
+    preparation.listsImportersOfWholeGraph = data(walk.root()).reachesUncompiledCode();
     captureSyntheticExports(walk, preparation);
     RETURN_IF_EXCEPTION(scope, void());
-    AbstractModuleRecord::readLazyExports(m_instance.globalObject, preparation);
-    RETURN_IF_EXCEPTION(scope, void());
-    readDeferredExportsOfImports(walk, preparation);
-    RETURN_IF_EXCEPTION(scope, void());
+    if (preparation.listsImportersOfWholeGraph) [[unlikely]] {
+        listImporters({ walk.root() }, preparation);
+        RETURN_IF_EXCEPTION(scope, void());
+        AbstractModuleRecord::readLazyExports(m_instance.globalObject, preparation);
+        RETURN_IF_EXCEPTION(scope, void());
+        willLinkListedModules();
+    } else {
+        readDeferredExportsOfImports(walk);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
 
     ModuleLinkingStack stack;
     LinkScope linkScope(m_instance.globalObject);
@@ -848,7 +855,7 @@ void Modules::captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkP
     }
     captureSyntheticExports(*walk, preparation);
     RETURN_IF_EXCEPTION(scope, void());
-    if (!walk->importers().empty() || walk->passedOverModules())
+    if (!preparation.listsImportersOfWholeGraph && !walk->importers().empty())
         preparation.append(ensureRecord(root));
     keepLinkWalk(WTF::move(walk));
 }
@@ -860,23 +867,147 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
         return;
     // A getter that loads a part of the graph may have outdated the walk that captured the exports, or have used it.
     std::unique_ptr<ModuleLinkWalk> walk = takeLinkWalk(root);
-    readDeferredExportsOfImports(*walk, preparation);
+    if (!walk->listsImportersFor(preparation)) {
+        walk->willListImporters(preparation);
+        walk->replay(scope, [&](ModuleID module) {
+            return status(module) == ModuleStatus::Unlinked;
+        }, [](ModuleLinkWalk::Leaf, ModuleID) { }, [&](ModuleID module, bool resolvesNames) {
+            if (resolvesNames)
+                walk->addImporter(module);
+        });
+    }
+    readDeferredExportsOfImports(*walk);
     RETURN_IF_EXCEPTION(scope, void());
     keepLinkWalk(WTF::move(walk));
 }
 
-void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk, const AbstractModuleRecord::LinkPreparation& preparation)
+// Lists the modules of a link that import names, compiled and not, dependencies first. The modules of such a graph are captured by
+// several walks, none of which comes to all of it. This goes over all of it once, by the imports of each module.
+void Modules::listImporters(RootOfLink root, AbstractModuleRecord::LinkPreparation& preparation)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    if (!walk.listsAllImportersFor(preparation)) [[unlikely]] {
-        walk.willListImporters(preparation);
-        walk.replay(scope, [&](ModuleID module) {
-            return status(module) == ModuleStatus::Unlinked;
-        }, [](ModuleLinkWalk::Leaf, ModuleID) { }, [&](ModuleID module, bool resolvesNames) {
-            if (resolvesNames)
-                walk.addImporter(module);
-        });
+    while (true) {
+        MarkedArgumentBuffer recordsToPrepare;
+        appendImporters(root, preparation, recordsToPrepare);
+        recordsToPrepare.overflowCheckNotNeeded();
+        RETURN_IF_EXCEPTION(scope, void());
+        if (recordsToPrepare.isEmpty()) [[likely]]
+            break;
+        // No walk came to these.
+        preparation.clearImporters();
+        for (size_t index = 0; index < recordsToPrepare.size(); ++index) {
+            uncheckedDowncast<AbstractModuleRecord>(recordsToPrepare.at(index))->generateDeferredSyntheticModules(m_instance.globalObject, preparation);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
     }
+#if ASSERT_ENABLED
+    m_numberOfLinksWhenListed = m_numberOfLinks;
+#endif
+}
+
+void Modules::appendImporters(RootOfLink root, AbstractModuleRecord::LinkPreparation& preparation, MarkedArgumentBuffer& recordsToPrepare)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+
+    struct Frame {
+        CyclicModuleRecord* record; // Of a module that isn't compiled.
+        uint32_t module;
+        uint32_t nextRequest;
+        uint32_t endOfRequests;
+    };
+    Vector<Frame, 32> path;
+    BitVector enteredModules(m_table.size());
+    HashSet<AbstractModuleRecord*> enteredRecords;
+
+    // Which modules a mock hides depends on the compiled module by which a load comes to them.
+    struct Part {
+        MocksInGraph mocks;
+        ModuleID root;
+        BitVector enteredModulesAround;
+        size_t lengthOfPath;
+    };
+    Vector<Part, 1> parts;
+    auto isHidden = [&](ModuleID module) {
+        return !parts.isEmpty() && parts.last().mocks.hides(module);
+    };
+    auto runsItself = [&](ModuleID module) {
+        return !isMocked(module) || (!parts.isEmpty() && module == parts.last().root && parts.last().mocks.loadsRootOriginal());
+    };
+
+    auto enterModule = [&](ModuleID module) -> AbstractModuleRecord* {
+        const ModuleData& moduleData = data(module);
+        if (moduleData.linkFollowsRequests() && status(module) == ModuleStatus::Unlinked && !enteredModules.quickSet(module.index()))
+            path.append({ nullptr, module.index(), moduleData.firstRequest, m_table.endOfRequests(module) });
+        return moduleData.isUncompiledCode() && !isHidden(module) ? linkUncompiledRecord(module) : nullptr;
+    };
+    auto enterPart = [&](ModuleID module) {
+        if (m_mocks) [[unlikely]]
+            parts.append({ mocksInGraph(module), module, std::exchange(enteredModules, BitVector(m_table.size())), path.size() });
+        return enterModule(module);
+    };
+    auto enterRecord = [&](AbstractModuleRecord* record) {
+        if (auto* compiled = dynamicDowncast<ModuleRecord>(record)) {
+            enterPart(compiled->module());
+            return;
+        }
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(record)) {
+            if (synthetic->hasDeferredGenerator())
+                recordsToPrepare.append(synthetic);
+            return;
+        }
+        auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
+        if (!cyclic || cyclic->status() != CyclicModuleRecord::Status::Unlinked || !enteredRecords.add(cyclic).isNewEntry)
+            return;
+        if (!preparation.visited.contains(cyclic)) [[unlikely]] {
+            recordsToPrepare.append(cyclic);
+            return;
+        }
+        path.append({ cyclic, 0, 0, static_cast<uint32_t>(cyclic->requestedModules().size()) });
+    };
+
+    AbstractModuleRecord* first = root.module ? enterPart(*root.module) : root.record;
+    RETURN_IF_EXCEPTION(scope, void());
+    if (first)
+        enterRecord(first);
+    while (true) {
+        while (!parts.isEmpty() && path.size() == parts.last().lengthOfPath) [[unlikely]]
+            enteredModules = parts.takeLast().enteredModulesAround;
+        if (path.isEmpty())
+            return;
+        Frame& frame = path.last();
+        if (frame.nextRequest < frame.endOfRequests) {
+            uint32_t place = frame.nextRequest++;
+            AbstractModuleRecord* requested = nullptr;
+            if (frame.record) {
+                const auto& request = frame.record->requestedModules()[place];
+                if (request.m_phase != ModulePhase::Source)
+                    requested = JSModuleLoader::getImportedModule(frame.record, request);
+            } else if (const ModuleRequestData& request = m_table.allRequests()[place]; !request.isRequire)
+                requested = enterModule(request.targetModule());
+            RETURN_IF_EXCEPTION(scope, void());
+            if (requested)
+                enterRecord(requested);
+            continue;
+        }
+        if (frame.record)
+            preparation.appendWithRequests(frame.record);
+        else if (ModuleID module(frame.module); m_table.resolvesNames(module) && runsItself(module) && !isHidden(module))
+            preparation.appendCompiledModule(frame.module);
+        path.removeLast();
+    }
+}
+
+void Modules::readDeferredExportsOfImporter(ModuleID module)
+{
+    if (status(module) != ModuleStatus::Unlinked)
+        return;
+    KeepsAnswers keepsAnswers(*this);
+    fillDeferredExports(module);
+}
+
+void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     MocksInGraph mocks = mocksInGraph(walk.root());
     KeepsAnswers keepsAnswers(*this);
     for (ModuleID module : walk.importers()) {
@@ -957,10 +1088,8 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, AbstractModule
         if (status(module) != ModuleStatus::Unlinked)
             return false;
         ModuleRecord* record = recordIfExists(module);
-        if (record && !visited.add(record).isNewEntry) {
-            walk.didPassOverModule();
+        if (record && !visited.add(record).isNewEntry)
             return false;
-        }
         if (needsPath) [[unlikely]]
             path.append(module);
         return true;
@@ -1008,7 +1137,7 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, AbstractModule
         }
         record->generateDeferredSyntheticModules(realm, preparation);
     }, [&](ModuleID module, bool moduleResolvesNames) {
-        if (moduleResolvesNames)
+        if (moduleResolvesNames && !preparation.listsImportersOfWholeGraph)
             walk.addImporter(module);
         if (!needsPath) [[likely]]
             return;
@@ -1131,9 +1260,12 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
         m_linkFailures.remove(walk.root());
 
     if (!walk.didReadDeferredExports()) [[unlikely]] {
+        // listImporters() has listed these, except where the graph has changed since.
+        SetForScope callsGettersOfBuiltinModulesAlone(m_callsGettersOfBuiltinModulesAlone, m_callsGettersOfBuiltinModulesAlone || m_isLinkListed);
         for (ModuleID module : modulesThatResolveNames) {
             if (!isUnlinked(module))
                 continue;
+            ASSERT(!isLinkListed() || hasDeferredExportsOfImports(module));
             fillDeferredExports(module);
             RETURN_IF_EXCEPTION(scope, void());
         }
@@ -2233,7 +2365,7 @@ bool Modules::findsItsNamesInLibraryAlone(ModuleID module) const
     });
 }
 
-static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, AbstractModuleRecord* exporter, const Identifier& name)
+static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, AbstractModuleRecord* exporter, const Identifier& name, bool callsGettersOfBuiltinModulesAlone)
 {
     VM& vm = realm->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2245,8 +2377,13 @@ static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, Abstrac
     if (resolution.isLiveExport(vm))
         return;
     auto* compiled = dynamicDowncast<ModuleRecord>(resolution.moduleRecord);
-    if (!compiled)
+    if (!compiled) {
+        if (auto* synthetic = callsGettersOfBuiltinModulesAlone ? dynamicDowncast<SyntheticModuleRecord>(resolution.moduleRecord) : nullptr; synthetic && synthetic->stateOfLazyExport(resolution.localName) != AbstractModuleRecord::LazyExportState::HasValue && !isReadByBuiltinCodeAlone(realm, synthetic->lazyExportsSource(), resolution.localName)) [[unlikely]] {
+            throwException(realm, scope, createTDZError(realm, StringView(resolution.localName.string())));
+            return;
+        }
         RELEASE_AND_RETURN(scope, SyntheticModuleRecord::materializeLazyExport(realm, resolution.moduleRecord, resolution.localName));
+    }
     if (resolution.compiledExportIndex || compiled->isReplacedByMock())
         return;
     scope.release();
@@ -2254,12 +2391,33 @@ static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, Abstrac
 }
 
 #if ASSERT_ENABLED
-// Compiled code reads the variables of these exports without a check.
-bool Modules::hasDeferredExportsOfImports(ModuleID importer) const
+bool Modules::hasDeferredExportsOfImports(ModuleID importer)
 {
+    VM& vm = *m_instance.vm;
+    auto hasExportFoundThroughRecords = [&](const RequiredNameData& requiredName) {
+        LoadedModule* loaded = loadedIfExists(requiredName.exporterModule());
+        if (data(requiredName.exporterModule()).isUncompiledCode() && (!loaded || !loaded->uncompiledRecord))
+            return true;
+        if (tryResolveRequiredNameInTables(requiredName))
+            return true;
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        AbstractModuleRecord* exporter = recordForResolution(requiredName.exporterModule());
+        AbstractModuleRecord::Resolution resolution = scope.exception() ? AbstractModuleRecord::Resolution::error() : exporter->resolveExport(m_instance.globalObject, identifier(requiredName.name));
+        if (scope.exception()) {
+            scope.clearExceptionExceptTermination();
+            return true;
+        }
+        if (resolution.type != AbstractModuleRecord::Resolution::Type::Resolved || resolution.compiledExportIndex || resolution.isLiveExport(vm))
+            return true;
+        auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(resolution.moduleRecord);
+        auto state = synthetic ? synthetic->stateOfLazyExport(resolution.localName) : ModuleRecord::stateOfDeferredExport(resolution.moduleRecord, resolution.localName);
+        return state != AbstractModuleRecord::LazyExportState::HasNoValue;
+    };
     return std::ranges::all_of(m_table.requiredNames(importer), [&](const RequiredNameData& requiredName) {
         const ModuleData& exporter = data(requiredName.exporterModule());
-        if (findsNamesThroughRecords(exporter) || exporter.exportRule != SyntheticExportRule::RuntimeModule)
+        if (findsNamesThroughRecords(exporter))
+            return hasExportFoundThroughRecords(requiredName);
+        if (exporter.exportRule != SyntheticExportRule::RuntimeModule)
             return true;
         return std::ranges::none_of(m_table.syntheticExports(requiredName.exporterModule()), [&](const SyntheticExportData& syntheticExport) {
             return syntheticExport.name == requiredName.name && syntheticExport.hasVariable && !ProgramStatics::readVariableWithoutAllocating(m_instance, syntheticExport.variable);
@@ -2282,7 +2440,7 @@ void Modules::fillDeferredExports(ModuleID importer)
                 continue;
             AbstractModuleRecord* record = recordForResolution(exporter);
             RETURN_IF_EXCEPTION(scope, void());
-            fillDeferredExportFoundThroughRecords(m_instance.globalObject, record, identifier(requiredName.name));
+            fillDeferredExportFoundThroughRecords(m_instance.globalObject, record, identifier(requiredName.name), m_callsGettersOfBuiltinModulesAlone);
             RETURN_IF_EXCEPTION(scope, void());
             continue;
         }

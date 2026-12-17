@@ -44,7 +44,11 @@ private:
     unsigned m_count { 0 };
     unsigned m_lowestIndex { 0 };
     bool m_wasLinking { false };
+    bool m_wasListed { false };
 };
+
+// Whether the member of an object that a built-in module exports is as that module has made it: a value, or a getter of its own.
+bool isReadByBuiltinCodeAlone(JSGlobalObject*, JSObject* source, PropertyName);
 
 class ModuleRecord final : public CyclicModuleRecord {
 public:
@@ -97,6 +101,14 @@ public:
     void finishLinkingWithCycle(Status);
     void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
     void readDeferredExportsOfImports(const LinkPreparation&);
+    static bool linksWithOtherModules(JSGlobalObject*, AbstractModuleRecord* root);
+    static void listImporters(JSGlobalObject*, AbstractModuleRecord* root, LinkPreparation&);
+    static void readDeferredExportsOfImporter(JSGlobalObject*, uint32_t module);
+    static void willLinkListedModules(JSGlobalObject*);
+#if ASSERT_ENABLED
+    static bool isLinkListed(JSGlobalObject*);
+#endif
+    static bool isDeferredExportReadByProgram(JSGlobalObject*, const Resolution&);
     static bool isReadingDeferredExport(const Resolution&);
     static LazyExportState stateOfDeferredExport(AbstractModuleRecord*, const Identifier& name);
     void willLoadRequests(ModuleGraphLoadingState&);

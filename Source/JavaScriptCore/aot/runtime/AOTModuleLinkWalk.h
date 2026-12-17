@@ -45,20 +45,16 @@ public:
     bool hasPlan() const { return !m_plan.empty(); }
     std::span<const uint32_t> modulesThatOnlyBecomeLinked() const LIFETIME_BOUND { return m_modulesThatOnlyBecomeLinked.span(); }
 
-    // The deferred exports that these modules import are read ahead of the link: that can run getters of the program's.
+    // Where all modules below the root are compiled, so that no other walk shares them: the modules whose deferred imports are read
+    // ahead of the link, which can run getters of the program's. For other graphs see Modules::listImporters().
     // A getter may begin a link that takes over a walk that is kept for the link around it, and lists only its own importers then.
     void willListImporters(const AbstractModuleRecord::LinkPreparation& preparation) const
     {
         m_importers.shrink(0);
         m_preparation = &preparation;
-        m_passedOverModules = false;
         m_didReadDeferredExports = false;
     }
-    // Another walk of the same preparation has entered a module, and this one doesn't see what is below it. That walk may in turn
-    // have passed over what this one entered, so neither needs to have seen all importers below the two.
-    void didPassOverModule() const { m_passedOverModules = true; }
-    bool passedOverModules() const { return m_passedOverModules; }
-    bool listsAllImportersFor(const AbstractModuleRecord::LinkPreparation& preparation) const { return m_preparation == &preparation && !m_passedOverModules; }
+    bool listsImportersFor(const AbstractModuleRecord::LinkPreparation& preparation) const { return m_preparation == &preparation; }
     void addImporter(ModuleID module) const { m_importers.append(module); }
     std::span<const ModuleID> importers() const LIFETIME_BOUND { return m_importers.span(); }
     void setDidReadDeferredExports() const { m_didReadDeferredExports = true; }
@@ -110,7 +106,6 @@ private:
     mutable Vector<ModuleID, 16> m_importers;
     mutable const AbstractModuleRecord::LinkPreparation* m_preparation { nullptr };
     mutable bool m_didReadDeferredExports { false };
-    mutable bool m_passedOverModules { false };
 };
 
 template<typename ShouldEnterFunctor, typename VisitLeafFunctor, typename DidLeaveFunctor>

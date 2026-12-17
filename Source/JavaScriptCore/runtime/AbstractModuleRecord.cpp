@@ -1993,8 +1993,17 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
 #if USE(BUN_JSC_ADDITIONS)
     {
         LinkPreparation preparation(moduleLoader());
+#if ENABLE(AOT)
+        preparation.listsImportersOfWholeGraph = vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
+#endif
         generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
+#if ENABLE(AOT)
+        if (preparation.listsImportersOfWholeGraph) {
+            AOT::ModuleRecord::listImporters(globalObject, this, preparation);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+#endif
         readLazyExports(globalObject, preparation);
         if (moduleLoader()->someModuleLacksLazyExport() && !scope.exception()) [[unlikely]]
             readLazyExportsOfLinkedModules(globalObject);
@@ -2005,6 +2014,10 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
 #endif
             return;
         }
+#if ENABLE(AOT)
+        if (preparation.listsImportersOfWholeGraph)
+            AOT::ModuleRecord::willLinkListedModules(globalObject);
+#endif
     }
 #endif
 #if ENABLE(AOT)
@@ -2530,7 +2543,8 @@ void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* glob
     }
     if (requestsLazyExports && !moduleLoader()->hasReexportedLazyExports() && reexportsNamesOfOtherModules())
         moduleLoader()->setHasReexportedLazyExports();
-    preparation.append(module, requests.span());
+    if (!preparation.listsImportersOfWholeGraph)
+        preparation.append(module, requests.span());
 }
 
 AbstractModuleRecord::LinkPreparation::LinkPreparation(JSModuleLoader* loader)
@@ -2562,6 +2576,42 @@ void AbstractModuleRecord::LinkPreparation::append(CyclicModuleRecord* module, s
         requestedModules.append(request.module);
     requests.append(requestsOfModule);
     endsOfRequests.append(requests.size());
+}
+
+void AbstractModuleRecord::LinkPreparation::appendWithRequests(CyclicModuleRecord* module)
+{
+    Vector<Request, 8> requestsOfModule;
+    for (const ModuleRequest& request : module->requestedModulesToLink()) {
+        AbstractModuleRecord* requestedModule = JSModuleLoader::getImportedModule(module, request);
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(requestedModule)) {
+            if (synthetic->hasLazyExports())
+                requestsOfModule.append({ request.m_specifier.impl(), request.type(), true, synthetic });
+        } else if (requestedModule->mayReexportLazyExports() && !module->isPrelinked())
+            requestsOfModule.append({ request.m_specifier.impl(), request.type(), false, requestedModule });
+    }
+    append(module, requestsOfModule.span());
+}
+
+void AbstractModuleRecord::LinkPreparation::appendCompiledModule(uint32_t number)
+{
+    modules.append(jsNumber(number));
+    endsOfRequests.append(requests.size());
+}
+
+void AbstractModuleRecord::LinkPreparation::clearImporters()
+{
+    modules.overflowCheckNotNeeded();
+    modules.clear();
+    requestedModules.overflowCheckNotNeeded();
+    requestedModules.clear();
+    requests.clear();
+    endsOfRequests.clear();
+}
+
+std::optional<uint32_t> AbstractModuleRecord::LinkPreparation::compiledModuleAt(size_t index) const
+{
+    JSValue module = modules.at(index);
+    return module.isUInt32() ? std::optional(module.asUInt32()) : std::nullopt;
 }
 
 CyclicModuleRecord* AbstractModuleRecord::LinkPreparation::moduleAt(size_t index) const
@@ -2598,8 +2648,15 @@ void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const L
 
     if (!preparation.modules.size())
         return;
-    bool mayImportThroughOthers = vm.hasCompiledCode() || preparation.moduleAt(0)->moduleLoader()->hasReexportedLazyExports();
+    bool mayImportThroughOthers = vm.hasCompiledCode() || preparation.loader->hasReexportedLazyExports();
     for (size_t index = 0; index < preparation.modules.size(); ++index) {
+#if ENABLE(AOT)
+        if (std::optional<uint32_t> number = preparation.compiledModuleAt(index)) {
+            AOT::ModuleRecord::readDeferredExportsOfImporter(globalObject, *number);
+            RETURN_IF_EXCEPTION(scope, void());
+            continue;
+        }
+#endif
         CyclicModuleRecord* module = preparation.moduleAt(index);
 #if ENABLE(AOT)
         if (auto* compiled = AOT::compiledModule(vm, module)) {
@@ -2608,6 +2665,7 @@ void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const L
             continue;
         }
 #endif
+        module->setDidReadLazyExportsOfImports();
         std::span<const LinkPreparation::Request> requests = preparation.requestsAt(index);
         if (!std::ranges::any_of(requests, &LinkPreparation::Request::hasLazyExports) && !(mayImportThroughOthers && (!requests.empty() || module->isPrelinked())))
             continue;
@@ -2741,6 +2799,14 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
             }
         }
     }
+#if ENABLE(AOT)
+    // The list that was made ahead of the link doesn't have this module.
+    if (vm.hasCompiledCode() && !module->didReadLazyExportsOfImports()) [[unlikely]] {
+        ASSERT(!AOT::ModuleRecord::isLinkListed(globalObject));
+        module->readLazyExportsOfImports(globalObject, { }, true);
+        RETURN_IF_EXCEPTION(scope, invalid);
+    }
+#endif
     // 10. Perform ? module.InitializeEnvironment().
     module->initializeEnvironment(globalObject, scriptFetcher);
     JSModuleLoader::attachErrorInfo(globalObject, scope, module, module->moduleKey(), module->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);

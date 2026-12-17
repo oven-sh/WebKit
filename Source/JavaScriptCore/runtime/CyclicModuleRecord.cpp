@@ -46,6 +46,7 @@
 #include "SymbolTableInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
+#include "TopExceptionScope.h"
 #endif
 #include "UnlinkedModuleProgramCodeBlock.h"
 #include "WebAssemblyModuleRecord.h"
@@ -128,6 +129,14 @@ void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, 
             moduleLoader()->didLinkWithoutLazyExport(this, synthetic, name);
             return;
         }
+#if ENABLE(AOT)
+        // InnerModuleLinking reads exports of built-in modules alone.
+        if (status() == Status::Linking && synthetic->stateOfLazyExport(name) != LazyExportState::HasValue && !AOT::isReadByBuiltinCodeAlone(globalObject, synthetic->lazyExportsSource(), name)) [[unlikely]] {
+            m_wasLinkedWithoutLazyExport = true;
+            moduleLoader()->didLinkWithoutLazyExport(this, synthetic, name);
+            return;
+        }
+#endif
         synthetic->materializeLazyExport(globalObject, name);
     };
     auto readExport = [&](AbstractModuleRecord* importedModule, const Identifier& importName) {
@@ -147,7 +156,7 @@ void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, 
         RETURN_IF_EXCEPTION(scope, void());
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) {
-            if (AOT::ModuleRecord::isReadingDeferredExport(resolution) && LinkPreparation::isPreparedByLinkAround(this)) [[unlikely]] {
+            if ((AOT::ModuleRecord::isReadingDeferredExport(resolution) && LinkPreparation::isPreparedByLinkAround(this)) || (status() == Status::Linking && AOT::ModuleRecord::isDeferredExportReadByProgram(globalObject, resolution))) [[unlikely]] {
                 m_wasLinkedWithoutLazyExport = true;
                 moduleLoader()->didLinkWithoutLazyExport(this, resolution.moduleRecord, resolution.localName);
                 return;
@@ -194,6 +203,39 @@ void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, 
             return;
     }
 }
+
+#if ASSERT_ENABLED
+// For a module whose body starts.
+bool CyclicModuleRecord::hasLazyExportsOfImports(JSGlobalObject* globalObject)
+{
+    if (m_wasLinkedWithoutLazyExport || isPrelinked())
+        return true;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    for (const auto& [key, in] : importEntries()) {
+        if (in.type != ImportEntryType::Single && in.type != ImportEntryType::SingleTypeScript)
+            continue;
+        AbstractModuleRecord* importedModule = hostResolveImportedModule(globalObject, in.moduleRequest, in.moduleRequestType);
+        Resolution resolution = scope.exception() ? Resolution::error() : importedModule->resolveExport(globalObject, in.importName);
+        if (scope.exception()) {
+            if (!scope.clearExceptionExceptTermination())
+                return true;
+            continue;
+        }
+        if (resolution.type != Resolution::Type::Resolved)
+            continue;
+        LazyExportState state = LazyExportState::HasValue;
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(resolution.moduleRecord))
+            state = synthetic->stateOfLazyExport(resolution.localName);
+#if ENABLE(AOT)
+        else
+            state = AOT::ModuleRecord::stateOfDeferredExport(resolution.moduleRecord, resolution.localName);
+#endif
+        if (state == LazyExportState::HasNoValue)
+            return false;
+    }
+    return true;
+}
+#endif
 #endif
 
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)

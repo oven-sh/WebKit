@@ -46,6 +46,7 @@
 #include "ExceptionHelpers.h"
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
+#include "AOTClosure.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "JSMicrotask.h"
@@ -4380,6 +4381,12 @@ JSObject* Modules::capturedExports(ModuleID module)
     return loaded.capturedExports;
 }
 
+JSObject* Modules::deferredExportsSource(ModuleID module) const
+{
+    const LoadedModule* loaded = loadedIfExists(module);
+    return loaded ? loaded->deferredExportsSource.get() : nullptr;
+}
+
 bool Modules::isDeferredExportOfBuiltinModule(ModuleID module, const Identifier& name) const
 {
     const LoadedModule* loaded = loadedIfExists(module);
@@ -4443,6 +4450,10 @@ JSValue Modules::readFromDeferredExportsSource(ModuleID module, JSObject* source
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     if (std::ranges::count(m_deferredExportsBeingRead, std::pair { module, name.impl() }) > 1) [[unlikely]] {
+        throwException(realm, scope, createTDZError(realm, StringView(name.string())));
+        return { };
+    }
+    if (m_callsGettersOfBuiltinModulesAlone && !isReadByBuiltinCodeAlone(realm, source, name)) [[unlikely]] {
         throwException(realm, scope, createTDZError(realm, StringView(name.string())));
         return { };
     }
@@ -11487,6 +11498,12 @@ LinkScope::LinkScope(JSGlobalObject* globalObject)
     m_count = around.count;
     m_lowestIndex = around.lowestIndex;
     m_wasLinking = std::exchange(m_modules->m_isLinking, true);
+    m_wasListed = std::exchange(m_modules->m_isLinkListed, std::exchange(m_modules->m_isNextLinkListed, false));
+#if ASSERT_ENABLED
+    unsigned number = ++m_modules->m_numberOfLinks;
+    if (m_modules->m_isLinkListed && m_modules->m_numberOfLinksWhenListed + 1 == number)
+        m_modules->m_numberOfListedLink = number;
+#endif
 }
 
 LinkScope::~LinkScope()
@@ -11496,6 +11513,7 @@ LinkScope::~LinkScope()
     ASSERT(!m_modules->m_modulesLinkingWithCycle.count);
     m_modules->m_modulesLinkingWithCycle = { m_count, m_lowestIndex };
     m_modules->m_isLinking = m_wasLinking;
+    m_modules->m_isLinkListed = m_wasListed;
 }
 
 void ModuleRecord::didFailLink(JSGlobalObject* globalObject)
@@ -11650,6 +11668,81 @@ void ModuleRecord::generateDeferredSyntheticModules(JSGlobalObject*, LinkPrepara
 void ModuleRecord::readDeferredExportsOfImports(const LinkPreparation& preparation)
 {
     modules().readDeferredExportsOfImports(m_module, preparation);
+}
+
+bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    Modules* modules = modulesOf(globalObject);
+    if (!modules || !dynamicDowncast<CyclicModuleRecord>(root))
+        return false;
+    auto* compiled = dynamicDowncast<ModuleRecord>(root);
+    return !compiled || modules->data(compiled->module()).reachesUncompiledCode();
+}
+
+void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(root);
+    modulesOf(globalObject)->listImporters({ compiled ? std::optional(compiled->module()) : std::nullopt, root }, preparation);
+}
+
+void ModuleRecord::readDeferredExportsOfImporter(JSGlobalObject* globalObject, uint32_t module)
+{
+    modulesOf(globalObject)->readDeferredExportsOfImporter(ModuleID(module));
+}
+
+void ModuleRecord::willLinkListedModules(JSGlobalObject* globalObject)
+{
+    modulesOf(globalObject)->willLinkListedModules();
+}
+
+#if ASSERT_ENABLED
+bool ModuleRecord::isLinkListed(JSGlobalObject* globalObject)
+{
+    Modules* modules = modulesOf(globalObject);
+    return modules && modules->isLinkListed();
+}
+#endif
+
+// Whether listImporters() has listed all that the link under way comes to.
+bool Modules::isLinkListed() const
+{
+#if ASSERT_ENABLED
+    return m_isLinkListed && m_numberOfListedLink == m_numberOfLinks;
+#else
+    return m_isLinkListed;
+#endif
+}
+
+bool isReadByBuiltinCodeAlone(JSGlobalObject* globalObject, JSObject* source, PropertyName name)
+{
+    if (!source || source->type() == ProxyObjectType)
+        return false;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    PropertySlot slot(source, PropertySlot::InternalMethodType::GetOwnProperty);
+    bool isOwnMember = source->methodTable()->getOwnPropertySlot(source, globalObject, name, slot);
+    if (scope.exception()) [[unlikely]] {
+        scope.clearExceptionExceptTermination();
+        return false;
+    }
+    if (!isOwnMember || !slot.isAccessor())
+        return isOwnMember && (slot.isValue() || slot.isCustom());
+    auto* getter = dynamicDowncast<JSFunction>(slot.getterSetter()->getter());
+    if (!getter)
+        return false;
+    if (auto* closure = dynamicDowncast<Closure>(getter))
+        return closure->isOfBuiltinModule();
+    return getter->isBuiltinFunction();
+}
+
+bool ModuleRecord::isDeferredExportReadByProgram(JSGlobalObject* globalObject, const Resolution& resolution)
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(resolution.moduleRecord);
+    if (!compiled || resolution.compiledExportIndex || compiled->isReplacedByMock())
+        return false;
+    Modules& modules = compiled->modules();
+    ModuleID module = modules.moduleWithNamesOf(compiled->m_module);
+    return modules.isDeferredExportOfBuiltinModule(module, resolution.localName) && !isReadByBuiltinCodeAlone(globalObject, modules.deferredExportsSource(module), resolution.localName);
 }
 
 unsigned ModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, ModuleLinkingStack& stack, unsigned index, RefPtr<ScriptFetcher> scriptFetcher)

@@ -84,6 +84,8 @@ public:
     void runDeferredGenerator(JSGlobalObject*);
 
     bool hasLazyExports() const { return !!m_lazyExportsSource; }
+    JSObject* lazyExportsSource() const { return m_lazyExportsSource.get(); }
+    bool hasDeferredGenerator() const { return !!m_deferredGenerator; }
     // How often the getter of the export is running.
     size_t numberOfReadsUnderWay(PropertyName) const;
     LazyExportState stateOfLazyExport(PropertyName);

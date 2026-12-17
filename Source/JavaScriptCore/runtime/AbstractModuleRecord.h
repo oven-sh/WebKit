@@ -387,9 +387,15 @@ public:
         Vector<Request, 8> requests;
         Vector<unsigned, 8> endsOfRequests;
         MarkedVector<JSValue, 8> requestedModules;
+        // For a graph of compiled modules and others: AOT::Modules::listImporters() goes over all of it once and lists them.
+        bool listsImportersOfWholeGraph { false };
 
         void append(CyclicModuleRecord*, std::span<const Request> = { });
+        void appendWithRequests(CyclicModuleRecord*);
+        void appendCompiledModule(uint32_t number);
+        void clearImporters();
         CyclicModuleRecord* moduleAt(size_t) const;
+        std::optional<uint32_t> compiledModuleAt(size_t) const;
         std::span<const Request> requestsAt(size_t) const LIFETIME_BOUND;
     };
     void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);

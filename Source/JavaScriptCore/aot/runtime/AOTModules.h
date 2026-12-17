@@ -1308,6 +1308,7 @@ public:
     JSValue capturedValueIfInitialized(ModuleID, const Identifier&, JSValue ifDeferred) const;
     JSValue readDeferredExport(ModuleID, const Identifier&);
     bool isDeferredExportOfBuiltinModule(ModuleID, const Identifier&) const;
+    JSObject* deferredExportsSource(ModuleID) const;
     static uint64_t bitOfHash(const Identifier& name) { return 1ULL << (name.impl()->symbolAwareHash() & 63); }
     bool mayNameDeferredExport(const Identifier& name) const { return m_hashesOfDeferredExports & bitOfHash(name); }
     bool hasCapturedExport(ModuleID, const Identifier&);
@@ -1887,6 +1888,14 @@ public:
     bool isReadingDeferredExport(ModuleID module, UniquedStringImpl* name) const { return m_deferredExportsBeingRead.contains(std::pair { module, name }); }
     void finishLink(ModuleID root, LinkContext&);
     void finishLinkingWithCycle(ModuleID, ModuleStatus);
+    struct RootOfLink {
+        std::optional<ModuleID> module;
+        AbstractModuleRecord* record { nullptr };
+    };
+    void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImporter(ModuleID);
+    void willLinkListedModules() { m_isNextLinkListed = true; }
+    bool isLinkListed() const;
     friend class LinkScope;
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
@@ -2547,7 +2556,8 @@ private:
     bool hasFileCapturedAfterEvaluation(const ModuleLinkWalk&) const;
     bool resolvesNamesOutsideLibrary(const ModuleLinkWalk&, ThrowScope&) const;
     void captureSyntheticExports(const ModuleLinkWalk&, AbstractModuleRecord::LinkPreparation&);
-    void readDeferredExportsOfImports(const ModuleLinkWalk&, const AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(const ModuleLinkWalk&);
+    void appendImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&, MarkedArgumentBuffer& recordsToPrepare);
     BitVector modulesBelowPackageOriginals(const ModuleLinkWalk&, const MocksInGraph&);
     void finishLink(const ModuleLinkWalk&, LinkContext&);
     void didLinkEntryPoint(ModuleID, const MocksInGraph&);
@@ -2569,7 +2579,7 @@ private:
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
 #if ASSERT_ENABLED
-    bool hasDeferredExportsOfImports(ModuleID importer) const;
+    bool hasDeferredExportsOfImports(ModuleID importer);
 #endif
     AbstractModuleRecord::Resolution::Type resolveRequiredName(ModuleID exporter, const Identifier&);
     std::optional<AbstractModuleRecord::Resolution::Type> tryResolveRequiredNameInTables(const RequiredNameData&);
@@ -2874,6 +2884,14 @@ private:
     };
     ModulesLinkingWithCycle m_modulesLinkingWithCycle;
     bool m_isLinking { false };
+    bool m_isLinkListed { false };
+    bool m_isNextLinkListed { false };
+    bool m_callsGettersOfBuiltinModulesAlone { false };
+#if ASSERT_ENABLED
+    unsigned m_numberOfLinks { 0 };
+    unsigned m_numberOfLinksWhenListed { 0 };
+    unsigned m_numberOfListedLink { 0 };
+#endif
     Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> m_deferredExportsBeingRead; // The getters that are running.
     bool checkIsSettledForLinks(ModuleID) const;
     mutable unsigned m_linkEpoch { 0 };
