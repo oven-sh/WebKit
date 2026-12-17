@@ -226,7 +226,10 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
         own.setRecent(this, lastIndex);
         return true;
     }
-    // It only has to keep out a thread that makes the property read-only. In a compiled program no other thread is given one that is not marked.
+    // match() and replace() store the zero that is there. In a compiled program, all threads call them with one unmarked object for a literal.
+    if (!wasShared && lastIndexIsWritable() && m_lastIndex.get() == lastIndex)
+        return true;
+    // It only has to keep out a thread that makes the property read-only. In a compiled program no other thread can do that to one that is not marked.
     SharedCellLocker threadLocker { wasShared || !vm.hasCompiledCode() ? this : nullptr };
     if (!lastIndexIsWritable()) [[unlikely]] {
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -235,7 +238,7 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
     if (isSharedByThreads()) [[unlikely]] {
         own.setInMap(this, lastIndex);
         // Compiled code skips the conversion of a lastIndex that it does not use if the word is a number.
-        if (lastIndex.isObject() || lastIndex.isSymbol() || lastIndex.isBigInt())
+        if ((lastIndex.isObject() || lastIndex.isSymbol() || lastIndex.isBigInt()) && !m_lastIndex.get().isUndefined())
             m_lastIndex.setUndefined();
         return true;
     }
