@@ -49,7 +49,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC::LLInt {
 
 #if !HAVE(OS_SCRIPT_CONFIG_SPI)
-#if COMPILER(CLANG)
+#if COMPILER(CLANG) && OS(LINUX) && !defined(__GLIBC__) && !defined(__BIONIC__)
+// See WTF_CONFIG_SECTION.
+#define LLINT_OPCODE_CONFIG_SECTION __attribute__((used, section(".sbss.jsc_opcodes")))
+#elif COMPILER(CLANG)
 // The purpose of applying this attribute is to move the os_script_config_storage away from other
 // global variables, and allow the linker to pack them in more efficiently. Without this, the
 // linker currently leaves multiple KBs of unused padding before this page though there are many
