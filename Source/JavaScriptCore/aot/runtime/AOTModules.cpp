@@ -1225,7 +1225,7 @@ void Modules::retireRecordsOfSettledLoads()
     m_levelsOfLoads.removeIf([&](auto& entry) {
         return hasGraphRun(*entry.value);
     });
-    if (m_instance.vm->synchronousModuleQueue() || m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
+    if (isGraphRunning() || isLoaderVisitingModule() || m_moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
         return;
     if (!m_firstModuleRequestedByHost || status(*m_firstModuleRequestedByHost) < ModuleStatus::Evaluating)
         return;
@@ -6497,13 +6497,16 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         bool isCalledByProgram = caller == ImportCaller::CompiledCode;
         bool hasBegun = status(module) >= ModuleStatus::Evaluating || status(fileOf(module)) >= ModuleStatus::Evaluating;
         bool isNoPartOfLoad = isCalledByProgram && !m_loadsModulesIndividually && !(isCommonJSModuleOrFacade(module) && (hasBegun || data(fileOf(module)).isImportableDuringEvaluation()));
-        SetForScope noSynchronousLoad(vm.m_suspendedSynchronousModuleQueue, isNoPartOfLoad ? vm.m_synchronousModuleQueue : vm.m_suspendedSynchronousModuleQueue);
+        std::optional<SetForScope<VM::SynchronousModuleQueue*>> noSynchronousLoad;
+        if (isNoPartOfLoad)
+            noSynchronousLoad.emplace(vm.m_suspendedSynchronousModuleQueue, vm.m_synchronousModuleQueue);
         if (isCalledByProgram && (!isBuiltinModule || isBuiltinModuleThatLoaderHas) && loaderOnlyHandsOverNamespace(module)) {
             JSPromise* promise = promiseForCaller();
             if (promise->isThenFastAndNonObservable()) [[likely]] {
                 if (activeMock(module)) [[unlikely]]
                     recordMockedImport(promise, module);
                 if (wasHeldForBody) [[unlikely]] {
+                    noSynchronousLoad.reset();
                     didRunFirstImportStep(promise);
                     finishImportOfEvaluatedModule(promise, module, { });
                     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
@@ -6530,6 +6533,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         bool isFetchedByCall = isCalledByProgram && text == ImportSourceState::MayArriveLater && isNotLoaded(module) && isTestRun() && !loader()->registryEntry(moduleKey(module));
         std::optional<ModuleID> refetchedFile = isRefetchedByImport(module) ? std::optional(fileOf(module)) : std::nullopt;
         JSPromise* loaded = askLoaderForImport(module, referrerAsyncOrder, isCalledByProgram || refetchedFile ? nullptr : promiseOfCaller);
+        noSynchronousLoad.reset();
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         if (ModuleRecord* record = isFetchedByCall ? recordIfExists(module) : nullptr)
             record->setMomentFetched(vm.aotState().momentOfLoads);
@@ -7381,6 +7385,7 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
     countLoaderStep();
     if (!isLoadedWithRequests(module) || !record->requestedModules().isEmpty())
         return;
+    SetForScope isAppendingRequests(m_isAppendingRequests, true);
     if (m_loadsWithoutCells->hasRequests(module)) {
         scope.release();
         m_loadsWithoutCells->tryLoadRequests(module, record, load);

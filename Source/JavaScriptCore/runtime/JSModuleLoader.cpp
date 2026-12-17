@@ -1288,7 +1288,12 @@ ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGrap
         // 2.c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
         state->setPendingModulesCount(state->pendingModulesCount() + requestedModulesCount);
         // 2.d. For each ModuleRequest Record request of module.[[RequestedModules]], do
-        for (const AbstractModuleRecord::ModuleRequest& request : module->requestedModules()) {
+        for (unsigned index = 0; index < requestedModulesCount; ++index) {
+            if (index >= module->requestedModules().size()) [[unlikely]] {
+                state->setPendingModulesCount(state->pendingModulesCount() - (requestedModulesCount - index));
+                break;
+            }
+            const AbstractModuleRecord::ModuleRequest request = module->requestedModules()[index];
             // 2.d.i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
             // 2.d.i.1. Let error be ThrowCompletion(a newly created SyntaxError object).
             // 2.d.i.2. Perform ContinueModuleLoading(state, error).
@@ -1296,7 +1301,7 @@ ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGrap
             // 2.d.ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record record such that ModuleRequestsEqual(record, request) is true, then
             AbstractModuleRecord* loaded = nullptr;
 #if USE(BUN_JSC_ADDITIONS)
-            loaded = module->prelinkedRequestedModule(request);
+            loaded = module->prelinkedRequestedModule(index);
 #endif
             if (!loaded) {
                 if (auto iter = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iter != module->loadedModules().end())

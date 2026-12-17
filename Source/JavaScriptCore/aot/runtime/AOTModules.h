@@ -541,7 +541,7 @@ public:
     size_t m_settledImportsReleaseThreshold { 0 };
     std::optional<std::pair<ModuleID, ModuleID>> m_importThatBodySetAsideCallsNow;
     bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed, bool isPatchedByPreload = false);
-    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->synchronousModuleQueue(); }
+    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->m_synchronousModuleQueue; }
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
     bool isRequestedBesideCommonJSModule(ModuleID);
     bool isInLoadThatRunsCommonJSModule(ModuleID);
@@ -3197,6 +3197,8 @@ private:
     std::optional<ModuleID> m_rootLoadedByCompiledCode;
     bool m_isStatementHostRequest { false };
     bool m_isWalkingRequests { false };
+    bool m_isAppendingRequests { false };
+    bool isLoaderVisitingModule() const { return m_isAppendingRequests || !m_savedHostRequests.isEmpty(); }
     struct LoadInFlight : BasicRawSentinelNode<LoadInFlight> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadInFlight);
 
