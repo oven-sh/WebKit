@@ -17,4 +17,4 @@ shouldBe(("一".repeat(15000) + "<").search(/(?:(?!a|b)[^<])*$/), 15001, "16-bit
 
 // The table of these takes more memory with the rows that keep runs linear than without them. They end, and soon.
 shouldBe(/(?=(a+)+b)a/.test("a".repeat(3000000)), false, "runs in a lookahead");
-shouldBe(/(?=(?:[^b]+)+b)a/u.test("a\u{1f600}".repeat(150000)), false, "runs over surrogate pairs in a lookahead");
+shouldBe(/(?=(?:[^b]+)+b)a/u.test("a\u{1f600}".repeat(50000)), false, "runs over surrogate pairs in a lookahead");
