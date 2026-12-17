@@ -447,7 +447,7 @@ void ScriptExecutable::createCodeBlock(VM& vm, JSFunction* function, JSScope* sc
 
     bool installedUnlinkedBaselineCode = false;
 #if ENABLE(JIT)
-    if (RefPtr<BaselineJITCode> baselineRef = codeBlock->unlinkedCodeBlock()->m_unlinkedBaselineCode) {
+    if (RefPtr<BaselineJITCode> baselineRef = codeBlock->sharedBaselineCode()) {
         codeBlock->setupWithUnlinkedBaselineCode(baselineRef.releaseNonNull());
         installedUnlinkedBaselineCode = true;
     }

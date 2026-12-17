@@ -1039,6 +1039,28 @@ void CodeBlock::setBaselineJITData(std::unique_ptr<BaselineJITData>&& jitData)
     checker().set(CrashChecker::PropertyInlineCacheCount, checker().hash(this, baselineJITData->propertyInlineCaches().size()));
 }
 
+static Vector<BaselineJITCode::LinkedImport, 16> linkedImportsOf(CodeBlock& codeBlock)
+{
+    Vector<BaselineJITCode::LinkedImport, 16> imports;
+    if (MetadataTable* table = codeBlock.metadataTable()) {
+        unsigned metadataID = 0;
+        table->forEach<OpResolveScope>([&](auto& metadata) {
+            if (metadata.m_resolveType == ModuleVar)
+                imports.append({ metadataID, metadata.m_localScopeDepth, metadata.m_moduleImportSlot });
+            ++metadataID;
+        });
+    }
+    return imports;
+}
+
+RefPtr<BaselineJITCode> CodeBlock::sharedBaselineCode()
+{
+    RefPtr jitCode = unlinkedCodeBlock()->m_unlinkedBaselineCode;
+    if (!jitCode || !std::ranges::equal(jitCode->m_linkedImports, linkedImportsOf(*this)))
+        return nullptr;
+    return jitCode;
+}
+
 NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> jitCode)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::setupWithUnlinkedBaselineCode);
@@ -1090,8 +1112,10 @@ NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> 
         optimizeAfterWarmUp();
     }
 
-    if (jitCode->m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing())
+    if (jitCode->m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
+        jitCode->m_linkedImports = linkedImportsOf(*this);
         unlinkedCodeBlock()->m_unlinkedBaselineCode = WTF::move(jitCode);
+    }
 }
 
 template<typename JITData>
