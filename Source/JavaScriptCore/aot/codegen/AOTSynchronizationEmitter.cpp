@@ -422,6 +422,7 @@ auto SynchronizationEmitter::findThreadLocal(CellPointer local, LBasicBlock isNo
 
 Boxed SynchronizationEmitter::getThreadLocal(const ValueContext& value, CellPointer local)
 {
+    build().statistics().count(StatisticID::ThreadLocalsReadInLine);
     LBasicBlock isNotFound = newBlock();
     Join<Boxed> join(m_out);
     join.add(Boxed(m_out.load64(findThreadLocal(local, isNotFound).value)));
@@ -432,6 +433,7 @@ Boxed SynchronizationEmitter::getThreadLocal(const ValueContext& value, CellPoin
 
 void SynchronizationEmitter::setThreadLocal(const ValueContext& value, CellPointer local, ValueID operand)
 {
+    build().statistics().count(StatisticID::ThreadLocalsWrittenInLine);
     LBasicBlock isNotFound = newBlock();
     LBasicBlock isDone = newBlock();
     Boxed stored = boxedOperand(value, operand);

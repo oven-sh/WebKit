@@ -896,14 +896,12 @@ JSValue JSThreadLocal::valueSlow(VM& vm)
         recent.add(this, nullptr, m_valueOfMainThread);
         return m_valueOfMainThread.get();
     }
-    JSWeakMap* map = thread->locals(vm);
-    if (auto* place = map->findPlaceOfValue(this)) {
-        recent.add(this, map, *place);
-        return place->get();
-    }
-    // So that the next reads find it.
-    setValueSlow(vm, jsUndefined());
-    return jsUndefined();
+    JSWeakMap* map = thread->localsIfAny();
+    auto* place = map ? map->findPlaceOfValue(this) : nullptr;
+    if (!place)
+        return jsUndefined();
+    recent.add(this, map, *place);
+    return place->get();
 }
 
 void JSThreadLocal::setValueSlow(VM& vm, JSValue value)
