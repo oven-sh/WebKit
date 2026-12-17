@@ -3443,7 +3443,7 @@ void ByteTermDumper::dumpDisjunction(ByteDisjunction* disjunction, unsigned nest
     m_lineIndent = savedLineIndent;
 }
 
-NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source)
+NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source, bool countsWhatJITCounts)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, byteCompile);
     if (pattern.m_analysis != PatternAnalysis::Performed)
@@ -3455,7 +3455,7 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     auto flatProgram = compileFlatProgram(pattern);
     if (!flatProgram) {
         dataLogLnIf(Options::dumpCompiledRegExpPatterns() || Options::verboseRegExpCompilation(), "Runs in the bytecode interpreter: ", description(flatProgram.error()));
-        auto bytecode = ByteCompiler(pattern, ByteCompiler::Counts::WhatJITCounts).compile(allocator, lock, errorCode);
+        auto bytecode = ByteCompiler(pattern, countsWhatJITCounts ? ByteCompiler::Counts::WhatJITCounts : ByteCompiler::Counts::WhatBytecodeCounts).compile(allocator, lock, errorCode);
         if (bytecode) {
             bytecode->m_flatProgramDecline = flatProgram.error();
             if (!requiredTexts.isEmpty())

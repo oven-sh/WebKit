@@ -439,20 +439,24 @@ std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
 }
 
 
-static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+static bool matchesAsCompiledProgram(VM& vm)
 {
     // validateRegExpFlatProgram lets a shell that runs no compiled program test the flat program.
-    bool isPerformed = vm.hasCompiledCode() || !Options::useRegExpJIT() || Options::validateRegExpFlatProgram();
+    bool result = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
 #if ENABLE(AOT)
-    // The analysis is needed only where patterns are compiled for an image.
-    isPerformed |= Options::useRegExpImageMode();
+    result |= Options::useRegExpImageMode();
 #endif
-    return isPerformed ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
+    return result;
+}
+
+static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+{
+    return matchesAsCompiledProgram(vm) || !Options::useRegExpJIT() ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
 }
 
 static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yarr::YarrPattern& pattern, const String& source, Yarr::ErrorCode& errorCode)
 {
-    auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source);
+    auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source, matchesAsCompiledProgram(*vm));
 #if ENABLE(AOT)
     if (bytecode && bytecode->m_flatProgram && bytecode->m_flatProgram->precedingUnits)
         AOT::countEvent(*vm, AOT::RuntimeCounterID::RegExpsSearchedByPrecedingUnit);
