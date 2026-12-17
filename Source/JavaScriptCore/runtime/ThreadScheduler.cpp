@@ -656,6 +656,8 @@ void ThreadScheduler::threadDidFail(JSThread* thread)
         Locker locker { m_lock };
         forgetHandledFailures();
         replaceWatchedFailure(nullptr, { { thread, false }, thread->starter() });
+        if (m_client->checksAllFailedThreads())
+            m_failuresOfStarters.add(thread, FailureState::WaitsForStarter);
         if (!m_timeToLookAtFailures.load())
             m_timeToLookAtFailures.store(MonotonicTime::now() + periodOfLooksAtFailures);
     }
@@ -668,6 +670,8 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
 {
     {
         Locker locker { m_lock };
+        if (m_failuresOfStarters.take(thread) == FailureState::TakenByRoot)
+            return;
         m_failures.append({ thread, isUncaught });
         replaceWatchedFailure(thread, { { thread, isUncaught }, nullptr });
     }
@@ -679,9 +683,12 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
 
 void ThreadScheduler::checkFailure(VM& vm, JSThread* thread)
 {
+    if (!tryClaimFailureForStarter(thread))
+        return;
     if (!vm.hasPendingTermination() && !vm.executionForbidden() && thread->tryMakeFailureUncaught())
         return leaveFailureToRoot(thread, true);
     Locker locker { m_lock };
+    m_failuresOfStarters.remove(thread);
     replaceWatchedFailure(thread, { });
 }
 
@@ -707,6 +714,57 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
     SetForScope reportedThread { m_reportedThread, failure.thread };
     m_client->reportUncaughtException(failure.thread->realm(), failure.thread->uncaughtException(vm));
     return true;
+}
+
+COLD bool ThreadScheduler::tryClaimFailureForStarter(JSThread* thread)
+{
+    Locker locker { m_lock };
+    auto found = m_failuresOfStarters.find(thread);
+    if (found == m_failuresOfStarters.end() || std::exchange(found->value, FailureState::TakenByStarter) != FailureState::TakenByRoot)
+        return true;
+    m_failuresOfStarters.remove(found);
+    return false;
+}
+
+COLD void ThreadScheduler::checkAllFailedThreads(VM& vm)
+{
+    constexpr Seconds timeToJoin = 250_ms;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    Locker locker { m_lock };
+    auto& states = m_failuresOfStarters;
+    auto isUnjoined = [&](JSThread* thread) { return states.get(thread) == FailureState::WaitsForStarter && thread->isFailureUnhandled(); };
+    auto isOpen = [&](JSThread* thread) { return isUnjoined(thread) || states.get(thread) == FailureState::TakenByStarter; };
+
+    // A starter can be on its way to join(). The second round is for those that have then failed with the same error.
+    MarkedVector<JSThread*, 8, CrashOnOverflow> threads;
+    for (bool isFirstRound : { true, false }) {
+        HashSet<JSObject*> errors;
+        for (JSThread* thread : threads) {
+            if (JSObject* error = thread->errorObject())
+                errors.add(error);
+        }
+        for (JSThread* thread : states.keys()) {
+            JSObject* error = thread->errorObject();
+            if (isOpen(thread) && (isFirstRound || (error && errors.contains(error))))
+                threads.append(thread);
+        }
+        MonotonicTime end = MonotonicTime::now() + timeToJoin;
+        while ((isFirstRound ? !threads.isEmpty() : std::ranges::any_of(threads, isOpen)) && !scope.exception() && MonotonicTime::now() < end) {
+            DropLockForScope dropLock { locker };
+            sleep(vm, 1_ms);
+        }
+        std::ranges::sort(threads, { }, &JSThread::id);
+        for (JSThread* thread : threads) {
+            if (isUnjoined(thread)) {
+                states.set(thread, FailureState::TakenByRoot);
+                m_failures.append({ thread, false });
+            }
+        }
+    }
+    // Threads may fail faster than they are reported.
+    size_t count = m_failures.size();
+    locker.unlockEarly();
+    while (!scope.exception() && count-- && checkFailedThread(vm)) { }
 }
 
 // An error of the library can lead to any object that the thread has handed to it. Under TellLibraryApart those are written without a lock.
@@ -848,6 +906,8 @@ void ThreadScheduler::visitAggregateImpl(Visitor& visitor)
     Locker locker { m_lock };
     for (auto& failure : m_failures)
         visitor.appendUnbarriered(failure.thread);
+    for (JSThread* thread : m_failuresOfStarters.keys())
+        visitor.appendUnbarriered(thread);
 #pragma clang loop unroll(disable)
     for (auto& failure : m_watchedFailures) {
         visitor.appendUnbarriered(failure.thread);

@@ -139,6 +139,8 @@ public:
     bool tryMakeFailureUncaught();
     // The same, without a lock or a change.
     bool isFailureUnhandled();
+    // What it has thrown or rejected with. Null for a primitive, or if it could not be started.
+    JSObject* errorObject();
     bool hasJoiner() const { return m_hasJoiner.load(); }
     JSThread* starter() const { return m_starter.get(); }
     void addJoiner(Ref<ThreadWaiter>&&);

@@ -200,6 +200,8 @@ public:
         // join() returns the promise, whose rejection the current thread has just tracked as unhandled.
         // Also for one from asyncJoin() on the root that has no handler, and may be about to reject.
         virtual void didJoinRejectedPromise(VM&, JSPromise*) { }
+        // Whether it calls checkAllFailedThreads().
+        virtual bool checksAllFailedThreads() { return false; }
         // Whether the client drops the work of a ticket that the current thread has taken in this async context.
         virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
     };
@@ -280,6 +282,8 @@ public:
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
+    // On the root VM's thread. Reports the failures so far. A starter that is a blocked or busy Thread gets a moment to join and catch first.
+    JS_EXPORT_PRIVATE void checkAllFailedThreads(VM&);
     // For the monitor. Returns when to call it again.
     MonotonicTime askRootToLookAtFailures(MonotonicTime now, bool threadsKeepRootAlive);
     // On the root VM's thread, also in the middle of a wait. Warns of those that a blocked thread keeps from being reported.
@@ -324,6 +328,9 @@ private:
     bool forgetHandledFailures() WTF_REQUIRES_LOCK(m_lock);
     void replaceWatchedFailure(JSThread*, const WatchedFailure&) WTF_REQUIRES_LOCK(m_lock);
 
+    enum class FailureState : uint8_t { None, WaitsForStarter, TakenByStarter, TakenByRoot };
+    bool tryClaimFailureForStarter(JSThread*);
+
     struct UnfinishedFailure {
         JSThread* thread;
         MonotonicTime timeToWarn;
@@ -340,6 +347,8 @@ private:
     Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);
     JSThread* m_reportedThread { nullptr }; // Only for the root VM's thread.
 
+    // For checkAllFailedThreads(). Each stays until its starter has checked it or passed it on.
+    HashMap<JSThread*, FailureState> m_failuresOfStarters WTF_GUARDED_BY_LOCK(m_lock);
     // Those that no event loop has come to, as far as there is room.
     std::array<WatchedFailure, 16> m_watchedFailures WTF_GUARDED_BY_LOCK(m_lock) { };
     std::array<UnfinishedFailure, 16> m_unfinishedFailures WTF_GUARDED_BY_LOCK(m_lock) { };

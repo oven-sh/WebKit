@@ -426,6 +426,11 @@ bool JSThread::isFailureUnhandled()
     return !m_hasJoiner.load() && (m_didThrow || !result() || isOnlyKeptForJoiner(uncheckedDowncast<JSPromise>(result().get())));
 }
 
+JSObject* JSThread::errorObject()
+{
+    return exception() ? uncheckedDowncast<Exception>(exception().get())->value().getObject() : nullptr;
+}
+
 Exception* JSThread::uncaughtException(VM& vm)
 {
     vm.didSynchronizeWithOtherThreads();
