@@ -505,7 +505,7 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
   literals that have escaped, but not for instances. An unknown `this` counts for the class of its constructor or method, and those below.
 - A field that a definition may give other attributes is accessed by name too (`fieldIsMovedUnderLock`). It moves under the lock, and its slot is emptied last. No cache takes that empty
   slot for an absent property, so reads of one that is absent are slower, and `Atomics` lock. A definition on an unknown object counts for every field of that name, unless it looks like the setup of a function,
-  an error, a prototype or exports, or the field is used by `Atomics` or in arithmetic loops. Under a computed key, only a descriptor of flags alone counts.
+  an error, a prototype or exports, or the field is used by `Atomics` or in arithmetic loops. Under a computed key, a descriptor of flags alone counts for every field. Any other that is written in a call of `defineProperty()` counts for the keys that known plain calls pass as literals, on the few layouts that are known to get there, except for those that `Atomics` name. Keys are not paired with objects, so each counts for all of those layouts.
 - A slot of a shared layout is held to a type that is proven or, [with a way out](#typed-slots), to one that is declared. A slot without a type is not narrow.
   The first store of another value to the field of a function declared in a `Container` stops the others.
 - A field of a shared layout that has left its slot does not go back, whatever is stored or defined there.
