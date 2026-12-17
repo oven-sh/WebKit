@@ -792,6 +792,7 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
     }
     ++starter.m_numberOfStartedThreads;
     didActivate = !m_isActive.exchange(true);
+    keepRootAliveAgain();
     wakeMonitorIfAsleep();
     return true;
 }
@@ -799,8 +800,10 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
 COLD void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
 {
     assertIsHeld(m_lock);
-    if (!m_isActive.load() || numberOfLiveThreads())
+    if (!m_isActive.load())
         return;
+    if (numberOfLiveThreads())
+        return letRootEndIfAllAreDormant();
     // The root counts a new thread and then looks at this.
     m_isActive.store(false);
     if (numberOfLiveThreads())
@@ -1144,6 +1147,8 @@ void ThreadCarrierPool::runMonitor()
         }
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
+        if (!isBusy)
+            askRootToLookForDeadlock();
 
         if (isBusy)
             m_monitorIsAsleep.store(false);
@@ -1200,7 +1205,7 @@ bool ThreadCarrierPool::addWaiterForAllThreads(ThreadWaiter& waiter)
 {
     Locker locker { m_lock };
     deactivateIfNoThreadIsLeft();
-    if (!m_isActive.load())
+    if (!m_isActive.load() || (m_areAllDormant.load() && !isTerminating()))
         return false;
     m_waitersForAllThreads.append(waiter);
     return true;
@@ -1222,6 +1227,12 @@ COLD uint32_t ThreadCarrierPool::numberOfSwitchesOfThreads()
 
 COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool otherGroupsMayNotify)
 {
+    Locker locker { m_lock };
+    return areOtherThreadsBlockedUnderLock(own, otherGroupsMayNotify);
+}
+
+COLD bool ThreadCarrierPool::areOtherThreadsBlockedUnderLock(ThreadCarrier& own, bool otherGroupsMayNotify)
+{
     auto look = [&]() -> std::optional<uint64_t> {
         uint64_t entries = 0;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1229,13 +1240,12 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool oth
             uintptr_t inbox = carrier->m_inbox.load();
             if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > (otherGroupsMayNotify ? 0 : carrier->numberOfWaitsOnBuffers.get()) || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
                 return std::nullopt;
-            if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested))))
+            if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested | ThreadCarrier::WakeHoldersOfSteps))))
                 return std::nullopt;
         }
         return entries;
     };
     // If the second look finds the same, all of them were asleep between the two.
-    Locker locker { m_lock };
     auto entries = look();
     return entries && entries == look();
 }

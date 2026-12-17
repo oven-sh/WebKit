@@ -152,12 +152,13 @@ class LockedStretch {
     WTF_MAKE_NONCOPYABLE(LockedStretch);
 public:
     LockedStretch(StubAssembler&, bool isShared, GPRReg cell, GPRReg scratch, GPRReg otherScratch, JumpList& slowCases);
-    // Goes on only for a promise that takes an inline reaction, and leaves its packed word in registers.word.
+    // Goes on only for a promise that takes an inline reaction, and leaves its packed word in registers.word. It notes the registrant.
     LockedStretch(StubAssembler&, const AwaitRegisters&, JumpList& takesNoInlineReaction, JumpList& slowCases);
     ~LockedStretch() { ASSERT(m_failures.empty()); }
 
     // These unlock on their way to the slow cases.
     JumpList& failures() { return m_isShared ? m_failures : m_slowCases; }
+    void failUnlessReactionsAreOwn(GPRReg scratch);
     void unlock();
     void emitFailures();
     void end();

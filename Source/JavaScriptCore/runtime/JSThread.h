@@ -25,15 +25,28 @@ public:
     void ring();
     // The caller sees to the write barrier of the Thread.
     void addTask(JSCell*);
+    // The same goes for this. False if the Thread is ending. See ThreadReactions.
+    bool tryDeliver(VM& sender, VM& receiver, JSCell*);
+    void willBeWoken();
+    bool waitsForReactions();
 
     // For its own thread.
     void add(ThreadWaiter&);
     // False if there was none.
     bool runTask(VM&);
     enum class Wait : uint8_t { NothingLeft, HasTask, WillUnpark };
-    Wait prepareToWait(ThreadParker&);
+    // The pool is given if the Thread is still awaiting.
+    Wait prepareToWait(ThreadParker&, ThreadCarrierPool*);
     // False if it has been rung since the last call.
-    bool prepareToWaitForRing(ThreadParker&);
+    bool prepareToWaitForRing(ThreadParker&, ThreadCarrierPool*);
+    // In the next such wait, unless willBeWoken() comes first.
+    void setMayBecomeDormant(bool);
+    bool isAboutToBeDormant() const { return m_mayBecomeDormant.load(std::memory_order_relaxed); }
+    void takeDeliveries(VM&, JSPromise* ifOneStemsFrom = nullptr);
+    // For an event loop that sleeps where its tasks do not wake it. False if there is one already.
+    bool tryWakeAtNextDelivery(ThreadWaiter&);
+    // While it is not 0, the client is given a task for them.
+    void setOwnerOfEventLoop(VM&, uint64_t);
     // False if it has been unparked, or is about to be.
     bool cancelWait();
     void takeTickets();
@@ -41,6 +54,9 @@ public:
     void setVMToPostTo(VM*);
 
     void* eventLoop { nullptr };
+    uint64_t registrant { 0 };
+    // While it is dormant. That may be what it awaits.
+    bool hasUnrefedWork { false };
 
     // It is destroyed on the Thread's carrier.
     struct Attachment {
@@ -53,11 +69,22 @@ private:
     friend class JSThread;
 
     void didGetTask(Locker<Lock>&, VM* waker);
+    void postTaskForDeliveries(Locker<Lock>&, VM&);
+    void becomeDormant(ThreadCarrierPool&);
+    void endDormancy();
 
     Lock m_lock;
     ThreadParker* m_sleeper { nullptr };
     VM* m_vmInEventLoop { nullptr };
     bool m_wasRung { false };
+    bool m_refusesDeliveries { false };
+    enum class PassedOver : uint8_t { Nothing, Waiter, Task };
+    PassedOver m_passedOver { PassedOver::Nothing };
+    std::atomic<bool> m_mayBecomeDormant { false };
+    ThreadCarrierPool* m_poolIfDormant { nullptr };
+    uint64_t m_ownerOfEventLoop { 0 };
+    Deque<JSCell*> m_deliveries;
+    RefPtr<ThreadWaiter> m_waiterForDelivery;
     // Each has a reference.
     DoublyLinkedList<ThreadWaiter> m_waiters;
     DoublyLinkedList<ThreadWaiter> m_wokenWaiters;
@@ -127,6 +154,8 @@ public:
     ThreadMailbox& ensureMailbox();
     RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }
     bool usesEventLoop() const { return m_usesEventLoop; }
+    // Its function has returned a promise that is pending.
+    bool isStillAwaiting();
     void keepOnVM() { m_staysOnVM = true; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
@@ -181,6 +210,9 @@ private:
     inline Values takeValues();
     inline void didReturn(VM&, JSValue);
 
+    bool tryLeaveFailureToJoiner();
+    bool tryTakeFailureBack() { return m_joinerBits.fetch_and(~hasLeftFailureToJoinerBit) & hasLeftFailureToJoinerBit; }
+
     // The rest of m_state is the ThreadParker of a joiner.
     static constexpr uintptr_t isFinishedBit = 1;
     static constexpr uintptr_t hasMailboxBit = 2;
@@ -204,7 +236,9 @@ private:
     Ending m_ending { Ending::Completed };
     std::atomic<bool> m_isRunning { false };
     std::atomic<bool> m_hasJoiner { false };
-    std::atomic<bool> m_hasAsyncJoiner { false };
+    static constexpr uint8_t hasAsyncJoinerBit = 1;
+    static constexpr uint8_t hasLeftFailureToJoinerBit = 2;
+    std::atomic<uint8_t> m_joinerBits { 0 };
     Lock m_lock;
 };
 

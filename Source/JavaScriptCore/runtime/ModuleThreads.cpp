@@ -29,6 +29,7 @@
 #include "StrongInlines.h"
 #include "SyntheticModuleRecord.h"
 #include "ThreadCarrier.h"
+#include "ThreadReactions.h"
 #include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
@@ -825,6 +826,7 @@ static void whenSettled(JSGlobalObject* globalObject, JSPromise* promise, Functi
 {
     VM& vm = globalObject->vm();
     JSFunction* handler = createHandler(globalObject, WTF::move(function), promise, cells...);
+    ThreadReactions::WhoeverSettlesScope anywhere { vm };
     promise->performPromiseThen(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()));
 }
 
@@ -835,6 +837,7 @@ static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* prom
     JSFunction* handler = createHandler(globalObject, WTF::move(function), promise, follower);
     JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 1);
     box->setIndex(vm, 0, follower);
+    ThreadReactions::WhoeverSettlesScope anywhere { vm };
     promise->performPromiseThenWithContext(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()), box);
 }
 
@@ -1854,7 +1857,7 @@ bool AwaitedImports::sleepAndFindDeadlock(VM& vm, unsigned count)
             return false;
         own.m_waiter = waiter.ptr();
     }
-    return waiter->sleepAndFindDeadlock(ModuleThreadsInternal::periodOfDeadlockCheckForImports);
+    return vm.groupMember()->thread->mailbox()->tryWakeAtNextDelivery(waiter) && waiter->sleepAndFindDeadlock(ModuleThreadsInternal::periodOfDeadlockCheckForImports);
 }
 
 void AwaitedImports::giveUpLatest(VM& vm)

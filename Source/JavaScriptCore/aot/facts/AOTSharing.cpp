@@ -702,7 +702,7 @@ void Classifier::findWhetherLocalCodeIsShared()
     }
 }
 
-// A reaction runs on the thread that settles its promise.
+// A reaction runs on the thread that added it or, once that has ended, on the one that settles its promise. This allows for either.
 void Classifier::findMigrations()
 {
     for (size_t index = 0; index < m_flow.reactions.size(); ++index) {

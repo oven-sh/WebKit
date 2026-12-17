@@ -11,7 +11,7 @@ right by default, and so that the places which do have to know can be found by a
 
 `JSTests/threads/api-*.js` test it. To run all of that directory: `run-jsc-stress-tests --jsc <jsc> JSTests/threads.yaml`.
 
-- **`Thread`.** It ends when its function has returned and its event loop has nothing left. `ThreadScheduler::Client` is how an
+- **`Thread`.** It ends when its function has returned, a plain promise that it returned has settled, and its event loop has nothing left. `ThreadScheduler::Client` is how an
   embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
   event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
   it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
@@ -394,8 +394,21 @@ Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`).
 
 ## Promises and generators
 
-A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
-microtask queue. A fulfilled promise is read without the lock. Combinators count their elements atomically.
+A promise changes under its lock. A fulfilled promise is read without the lock. Combinators count their elements atomically.
+
+A reaction runs on the thread that added it, its *registrant* (`ThreadReactions.h`). With `useJSThreads` a promise has one more word, for the registrant of its
+newest reaction. Where the registrant changes, the list has a marker. A thread that settles a promise compares that word with its own, and all else is out of line:
+
+- **Delivery.** Reactions of another thread go to its mailbox, or to the root's list, and it queues their jobs in a task. So a thread that stays in its microtask queue gets none.
+  A Thread refuses deliveries under the lock under which it finds that it has nothing left. Then the settler queues the jobs itself, so a frame can still change threads.
+- **Order.** Until its deliveries have been taken, a settled promise has `mayHaveUndeliveredReactionsFlag`, and the word counts them. No shortcut for a fulfilled promise applies then,
+  and a thread that adds a reaction takes its deliveries first. The count includes the promises that its steps have settled. The next reaction after that clears the flag.
+- **Steps.** A job that only passes a result on, to an adopting promise or a combinator, is done at once by the settler, since either thread may block before it gets to a job.
+  So is the adoption of a promise by another thread's promise. The loader's steps are jobs of the settler. So is what `leaveReactionsToSettler()` was called for, which is how an embedder hands work to a thread.
+  A thread that blocks takes those steps of its own queue that lead to another thread's reaction. It marks the promises that the rest lead to, and is woken when one gets a reaction.
+  With steps in its queue it does not run a joined Thread on its own stack.
+- **Dormancy.** A Thread that has nothing left but its function's pending promise is *dormant*. Once all are, they stop keeping the root alive, until one is woken or started.
+- **Deadlock.** If the root is in `join()` or `hold()`, no Thread can run, and one is dormant or something is undelivered, the monitor asks the root to look, which throws if it finds the same.
 
 An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
 queued before that, so with threads the loop awaits a promise instead. It then goes on in the async context of its own `await`, which a driver
@@ -1076,7 +1089,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 `Classifier` then asks three things of each access. It can race only if all three allow it.
 
-- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section. The `Side` of an activation does not answer this: threads run callbacks, reactions, generators and modules that were followed for the main thread.
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. That is more than can happen: only a reaction of a Thread that has ended moves. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section. The `Side` of an activation does not answer this: threads run callbacks, reactions, generators and modules that were followed for the main thread.
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 

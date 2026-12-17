@@ -47,6 +47,7 @@ public:
     void* allocate(Heap&, size_t cellSize, GCDeferralContext*, AllocationFailureMode);
     
     unsigned cellSize() const { return m_freeList.cellSize(); }
+    bool hasCellInInterval() const { return m_freeList.hasCellInInterval(); }
 
     void stopAllocating(MarkedBlock::Handle::StopAllocatingMode = MarkedBlock::Handle::StopAllocatingMode::Resumable);
     void prepareForAllocation();

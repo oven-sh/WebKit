@@ -25,15 +25,19 @@ const ways = [
 ];
 
 // A reaction has the context in which it was added, even if that is none, and leaves that of the settling thread alone.
-for (const how of ["resolve", "reject"]) {
+for (const [how, adderHasEnded] of [["resolve", false], ["reject", false], ["resolve", true], ["reject", true]]) {
     for (const context of [["added"], undefined]) {
         for (const way of ways) {
             const deferred = Promise.withResolvers();
             const seen = [];
-            inContext(context, () => way(deferred.promise, () => {
+            const add = () => void inContext(context, () => way(deferred.promise, () => {
                 seen.push(Thread.current, $vm.asyncContext());
                 $vm.setAsyncContext(["residue"]);
             }));
+            if (adderHasEnded)
+                new Thread(add).join();
+            else
+                add();
             drainMicrotasks();
             const thread = new Thread(() => {
                 const own = ["settler"];
@@ -43,8 +47,9 @@ for (const how of ["resolve", "reject"]) {
                 shouldBe($vm.asyncContext(), own);
             });
             thread.join();
+            drainMicrotasks();
             shouldBe(seen.length, 2);
-            shouldBe(seen[0], thread);
+            shouldBe(seen[0], adderHasEnded ? thread : Thread.current);
             shouldBe(seen[1], context);
             shouldBe($vm.asyncContext(), undefined);
         }

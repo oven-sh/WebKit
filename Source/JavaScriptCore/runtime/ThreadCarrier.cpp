@@ -26,6 +26,7 @@
 #include "MicrotaskQueue.h"
 #include "OwnLastIndices.h"
 #include "ThreadCarrierInlines.h"
+#include "ThreadReactions.h"
 #include "ThreadMemory.h"
 #include "ThreadWait.h"
 #include "TopExceptionScope.h"
@@ -1090,6 +1091,7 @@ void ThreadCarrier::willUseEventLoop()
     m_eventLoop = mailbox.eventLoop = m_client->claimEventLoop(*m_vm, mailbox);
     if (m_eventLoop) {
         ++m_numberOfOwnLoops;
+        mailbox.setOwnerOfEventLoop(*m_vm, thread->id());
         return;
     }
     ++m_numberOfLoopUsers;
@@ -1458,6 +1460,14 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
     }
     if ((requests & Interrupt) && m_current && m_current->isParked)
         makeReady(*m_current);
+    if (requests & WakeHoldersOfSteps) {
+        auto wake = [&](ThreadFiber* fiber) {
+            if (fiber && fiber->holdsSteps && fiber->isParked)
+                makeReady(*fiber);
+        };
+        wake(m_current);
+        std::ranges::for_each(m_fibers, wake);
+    }
     if (requests & FailUnstarted) {
         failUnstarted();
         claimAllReleased();
@@ -1695,7 +1705,7 @@ ALWAYS_INLINE bool ThreadCarrier::mayParkAtOnce(ThreadFiber& fiber) const
 {
     LoopHolds::checkMayStop();
     return !fiber.isWoken && !m_vm->traps().needHandling(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck | VMTraps::NeedExceptionHandling)
-        && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load();
+        && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load() && m_vm->m_defaultMicrotaskQueue->isEmpty();
 }
 
 ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime deadline)
@@ -1735,6 +1745,12 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
         }
         if (MonotonicTime::now() >= deadline)
             return ParkResult::TimedOut;
+        if (m_isAskedToLookForDeadlock.load(std::memory_order_relaxed) && m_isAskedToLookForDeadlock.exchange(false) && deadline.isInfinity() && mayBeToldOfDeadlock() && findDeadlockOverReactions()) [[unlikely]] {
+            JSGlobalObject* globalObject = vm.entryScope->globalObject();
+            throwException(globalObject, scope, createError(globalObject, makeString("Deadlock: every thread is blocked or awaiting, and a blocked thread runs no callbacks. Use "_s,
+                fiber.waitsForLock ? "asyncHold() instead of hold()"_s : "asyncJoin() instead of join()"_s)));
+            return ParkResult::Terminated;
+        }
 
         if (!m_pool.m_hasMonitor.load()) {
             ThreadPlatform::KeepLastErrorScope keepLastError;
@@ -1743,13 +1759,41 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
             });
             continue;
         }
-        bool isTimed = !deadline.isInfinity();
+        MonotonicTime timeToWake = deadline;
+        bool putsOffSteps = false;
+        if (ThreadReactions::mayHaveQueuedSteps(vm)) [[unlikely]] {
+            MonotonicTime start = MonotonicTime::now();
+            if (!fiber.timeOfFirstWaitWithSteps)
+                fiber.timeOfFirstWaitWithSteps = start;
+            MonotonicTime time = std::max(fiber.earliestTimeToTakeSteps, fiber.timeOfFirstWaitWithSteps + 1_ms * (vm.defaultMicrotaskQueue().size() / 256));
+            if ((putsOffSteps = start < time)) {
+                timeToWake = std::min(deadline, time);
+                // One more, because sleepAndFindDeadlock() cancels that of the timer.
+                ++numberOfOpenWaits;
+            } else {
+                ++m_numberOfHoldersOfSteps;
+                ThreadReactions::takeQueuedSteps(vm);
+                MonotonicTime end = MonotonicTime::now();
+                fiber.earliestTimeToTakeSteps = end + std::min(100_ms, (end - start) * 20);
+                fiber.timeOfFirstWaitWithSteps = { };
+                if (fiber.isWoken) {
+                    --m_numberOfHoldersOfSteps;
+                    continue;
+                }
+                fiber.holdsSteps = true;
+            }
+        }
+        bool isTimed = !timeToWake.isInfinity();
         if (isTimed) {
-            addTimer(fiber, deadline);
+            addTimer(fiber, timeToWake);
             ++numberOfOpenWaits;
         }
         fiber.isParked = true;
         suspend(fiber);
+        if (putsOffSteps)
+            --numberOfOpenWaits;
+        if (std::exchange(fiber.holdsSteps, false))
+            --m_numberOfHoldersOfSteps;
         if (isTimed) {
             removeTimer(fiber);
             --numberOfOpenWaits;
@@ -2378,6 +2422,9 @@ void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
     uint32_t index = thread->m_indexOfQueue.load(std::memory_order_acquire);
     // Neither can move while one runs above the other, and a Thread of another starter is likely to wait for further ones.
     bool mayNest = !m_pool.m_movesThreads || thread->m_starter.get() == m_member->thread;
+    // Nor could this one take the steps that the other may wait for.
+    if (!m_vm->m_defaultMicrotaskQueue->isEmpty()) [[unlikely]]
+        mayNest &= !ThreadReactions::mayHaveQueuedSteps(*m_vm);
     if (index != JSThread::notQueued && mayNest && currentStackPointer() > m_currentStack->limitOfNesting) [[likely]] {
         bool hostHasState = lookAtHost();
         if (runsJoinedThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
@@ -2545,7 +2592,8 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
         if (takeRequestsToResume())
             timeout = 0_s;
     }
-    if (descriptor >= 0 && timeout && !hasOtherThreads() && !m_requestedThreads.load()) {
+    bool isDormant = isBetweenTurns && mailbox.isAboutToBeDormant();
+    if (descriptor >= 0 && timeout && !isDormant && !hasOtherThreads() && !m_requestedThreads.load()) {
         // Going through the watcher would add a wake-up to each event of a server.
         if (isBetweenTurns && !m_isDedicated && m_pool.m_numberOfDedicatedCarriers.load() < std::min(m_pool.m_targetSize, Options::jsThreadSpareCarriers())) {
             ++m_pool.m_numberOfDedicatedCarriers;
@@ -2568,7 +2616,7 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
     }
     if (descriptor >= 0 && !m_client->tryWatch(descriptor, mailbox))
         timeout = std::min(timeout, 1_ms);
-    if (mailbox.prepareToWaitForRing(fiber)) {
+    if (mailbox.prepareToWaitForRing(fiber, isDormant ? &m_pool : nullptr)) {
         if (!timeout.isInfinity())
             addTimer(fiber, MonotonicTime::now() + timeout);
         if (isBetweenTurns) {
@@ -2576,10 +2624,13 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
             if ((fiber.next = std::exchange(m_firstWaiterForEvents, &fiber)))
                 fiber.next->previous = &fiber;
         }
-        ++numberOfOpenWaits;
+        bool isOpen = !isDormant || mailbox.hasUnrefedWork;
+        if (isOpen)
+            ++numberOfOpenWaits;
         fiber.isParked = true;
         suspend(fiber);
-        --numberOfOpenWaits;
+        if (isOpen)
+            --numberOfOpenWaits;
         removeTimer(fiber);
         if (!mailbox.cancelWait())
             fiber.consumeUnpark(vm);
@@ -2599,7 +2650,9 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
 ALWAYS_INLINE void ThreadCarrier::runOwnEventLoop(JSThread* thread)
 {
     takeRequestsToResume();
+    thread->mailbox()->setOwnerOfEventLoop(*m_vm, m_client->inheritedOwner(*m_vm) ?: thread->id());
     m_client->runEventLoop(*m_vm);
+    thread->mailbox()->setOwnerOfEventLoop(*m_vm, 0);
     m_stateOfEventLoop = m_client->state(*m_vm).ofEventLoop;
     m_eventLoop = nullptr;
     --m_numberOfOwnLoops;
@@ -2707,7 +2760,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
             m_client->performCheckpoint(vm);
             continue;
         }
-        auto wait = mailbox->prepareToWait(fiber);
+        auto wait = mailbox->prepareToWait(fiber, thread->isStillAwaiting() ? &m_pool : nullptr);
         if (wait == ThreadMailbox::Wait::NothingLeft)
             break;
         if (wait == ThreadMailbox::Wait::HasTask)

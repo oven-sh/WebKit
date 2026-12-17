@@ -3848,6 +3848,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDumpTypesForAllVariables, (JSGlobalObject* glob
 JSC_DEFINE_HOST_FUNCTION(functionDrainMicrotasks, (JSGlobalObject* globalObject, CallFrame*))
 {
     VM& vm = globalObject->vm();
+    ThreadScheduler::takeDeliveries(vm);
     vm.drainMicrotasks();
     return JSValue::encode(jsUndefined());
 }

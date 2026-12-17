@@ -167,6 +167,8 @@ ALWAYS_INLINE bool ThreadCarrier::tryStart(JSThread* thread)
         if (!m_pool.tryActivate(*this, thread->realm()))
             return false;
     }
+    if (m_pool.m_areAllDormant.load()) [[unlikely]]
+        m_pool.keepRootAliveAgain();
     m_unstarted.add(thread, m_index);
     m_pool.ensureLookout();
     return true;

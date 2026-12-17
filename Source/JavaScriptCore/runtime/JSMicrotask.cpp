@@ -2194,7 +2194,7 @@ static void asyncFunctionArrangeAwaitResume(JSGlobalObject* globalObject, VM& vm
 #else
 #define BUN_ASYNC_CONTEXT
 #endif
-        if (promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
+        if (promise->isFulfilledAndDelivered()) [[likely]] {
             globalObject->queueMicrotask(vm, InternalMicrotask::AsyncFunctionResume, static_cast<uint8_t>(JSPromise::Status::Fulfilled), jsUndefined(), promise->settlementValue(), generator BUN_ASYNC_CONTEXT);
             return;
         }
@@ -2369,7 +2369,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
     auto* promiseToResolve = uncheckedDowncast<JSPromise>(argument1);
 #endif
 
-    if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
+    if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->isFulfilledAndDelivered()) [[likely]] {
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
         return;
     }

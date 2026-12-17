@@ -289,7 +289,7 @@ static void setResumeReaction(VM& vm, JSPromise* promise, SavedFrame* waiter)
 
 static JSValue settledValueOf(JSGlobalObject* globalObject, JSPromise* promise)
 {
-    if (promise->status() != JSPromise::Status::Fulfilled)
+    if (!promise->isFulfilledAndDelivered())
         return { };
     JSValue value = promise->settlementValue();
     return value.isObject() && !isDefinitelyNonThenable(asObject(value), globalObject) ? JSValue() : value;
@@ -310,8 +310,7 @@ static void resumeWhenResolutionSettles(Instance& instance, VM& vm, ThrowScope& 
         uncheckedDowncast<JSPromise>(resolution)->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promise, jsUndefined());
     else
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolution, promise, asyncContext);
-    CellLocker locker { promise };
-    if (promise->status() == JSPromise::Status::Pending && !vm.isAsyncContextTrackingEnabled()) [[likely]]
+    if (!threadsEnabled() && promise->status() == JSPromise::Status::Pending && !vm.isAsyncContextTrackingEnabled()) [[likely]]
         setResumeReaction(vm, promise, waiter);
     else
         promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledAsyncFunctionResume, nullptr, waiter, asyncContext);
@@ -417,7 +416,7 @@ JSValue tryAwaitInCurrentStep(JSGlobalObject* globalObject, JSValue settlementTa
     JSObject* object = asObject(awaited);
     if (object->structureID() == globalObject->promiseStructure()->id()) {
         auto* promise = uncheckedDowncast<JSPromise>(object);
-        if (promise->status() != JSPromise::Status::Fulfilled)
+        if (!promise->isFulfilledAndDelivered())
             return { };
         promise->markAsHandled();
         return promise->settlementValue();
@@ -1142,7 +1141,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSettleAwaitedPromise, size_t, (uin
             return false;
     }
     auto* settled = uncheckedDowncast<JSPromise>(resolved);
-    if (settled->status() != JSPromise::Status::Fulfilled)
+    if (!settled->isFulfilledAndDelivered())
         return false;
     JSValue value = settled->settlementValue();
     if (value.isObject()) {

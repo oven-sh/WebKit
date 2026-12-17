@@ -76,6 +76,7 @@ public:
     //               the task's cell argument (only when kind == InternalMicrotask,
     //               USE(BUN_JSC_ADDITIONS))
     //   bit 15:     isKeptForJoiner
+    //   bit 6:      mayHaveUndeliveredReactions (only when settled)
 
     enum class Status : uint16_t {
         Pending = 0, // Making this as 0, so that, we can change the status from Pending to others without masking.
@@ -97,15 +98,21 @@ public:
     static constexpr uint16_t inlineReactionMicrotaskMask        = 0b0011111111000000;
     static constexpr uint16_t inlineReactionAsyncContextFlag     = 0b0100000000000000;
     static constexpr uint16_t isKeptForJoinerFlag                = 0b1000000000000000;
+    static constexpr uint16_t mayHaveUndeliveredReactionsFlag    = 0b0000000001000000;
     static constexpr unsigned inlineReactionKindShift = 4;
     static constexpr unsigned inlineReactionMicrotaskShift = 6;
 
     static constexpr ptrdiff_t offsetOfPacked() { return OBJECT_OFFSETOF(JSPromise, m_packed); }
     static constexpr ptrdiff_t offsetOfSlot() { return OBJECT_OFFSETOF(JSPromise, m_slot); }
+    // Only with useJSThreads is there room for this word. It means nothing until there is a reaction. See ThreadReactions.
+    static constexpr ptrdiff_t offsetOfRegistrant() { return sizeof(JSPromise); }
+    static size_t sizeOfCell() { return sizeof(JSPromise) + (Options::useJSThreads() ? MarkedBlock::atomSize : 0); }
 
     inline uint16_t flags() const { return m_packed.type(); }
 
     inline Status status() const { return static_cast<Status>(flags() & stateMask); }
+    // For a shortcut past adding a reaction, which must not overtake this thread's earlier ones. See ThreadReactions.
+    inline bool isFulfilledAndDelivered() const { return (flags() & (stateMask | mayHaveUndeliveredReactionsFlag)) == static_cast<uint16_t>(Status::Fulfilled); }
     inline bool isHandled() const { return flags() & (isHandledFlag | isKeptForJoinerFlag); }
 
     // Value accessors — meaningful only after settlement.
@@ -170,6 +177,11 @@ public:
         m_packed.setType(flags() & ~isHandledFlag);
     }
 #endif
+
+    // With useJSThreads, for handing work to another thread. Only one thread has added reactions.
+    JS_EXPORT_PRIVATE void leaveReactionsToSettler();
+    // Null for any other value.
+    JS_EXPORT_PRIVATE static JSPromise* ofResolveFunction(JSValue);
 
     struct DeferredData {
         WTF_FORBID_HEAP_ALLOCATION;
@@ -244,6 +256,10 @@ protected:
 
 private:
     friend class PromiseWithThreads;
+    friend class ThreadReactions;
+
+    uint64_t& registrant() { return *std::bit_cast<uint64_t*>(std::bit_cast<uintptr_t>(this) + offsetOfRegistrant()); }
+    bool hasReaction() const { return hasInlineReaction() || payloadCell(); }
 
     inline bool isFirstResolvingFunctionCalled() const { return flags() & isFirstResolvingFunctionCalledFlag; }
     bool trySetFirstResolvingFunctionCalled();
@@ -319,8 +335,10 @@ private:
     void fulfillPromiseImpl(VM&, JSValue);
     void fulfillPromiseWithCell(VM&, JSCell*);
     void fulfillPromiseUnderLock(VM&, JSValue);
+    void rejectPromiseImpl(VM&, JSValue);
     void performPromiseThenImpl(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue);
 #if USE(BUN_JSC_ADDITIONS)
+    void performPromiseThenWithContextImpl(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue, JSValue context);
     void performPromiseThenWithInternalMicrotaskImpl(VM&, InternalMicrotask, JSCell*, JSValue context, JSValue asyncContext);
 #endif
     static void triggerPromiseReactions(VM&, JSGlobalObject*, JSPromise::Status, JSPromiseReaction* head, JSValue argument);

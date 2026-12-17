@@ -152,6 +152,10 @@ public:
         virtual void willStartThreads(VM&, JSGlobalObject*) { }
         // On any thread.
         virtual void didFinishThreads() { }
+        // That is also called when all Threads are dormant. This takes it back, on any thread and under locks.
+        virtual void didWakeDormantThreads() { }
+        // For a timer or I/O that a Thread has left behind. Also on any thread and under locks.
+        virtual bool mayRequestThreadByItself() { return false; }
 
         // The client's own copy, which is kept up to date when the stack changes.
         virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }
@@ -240,6 +244,12 @@ public:
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
+    // For an event loop that has nothing left. If the Thread's function is still awaiting, it has to wait all the same, and keeps nothing alive meanwhile.
+    JS_EXPORT_PRIVATE static bool isStillAwaiting(VM&);
+    JS_EXPORT_PRIVATE static void waitWhileDormant(VM&, bool hasUnrefedWork, const ScopedLambda<void()>& wait);
+    JS_EXPORT_PRIVATE bool areAllThreadsDormant() const;
+    // From any thread, in front of waking the Thread through its descriptor.
+    JS_EXPORT_PRIVATE static void willWake(ThreadMailbox&);
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
     // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.
     JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
@@ -291,13 +301,20 @@ public:
     // From before the first of them is interrupted until the last has ended.
     JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
-    JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
+    JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns(bool runsReactions = true);
     // No Thread starts until it returns. One that the client has requested would not be terminated, and might never end.
     JS_EXPORT_PRIVATE void terminateThreadsAndWait();
 
     // On the root VM's thread. Terminates the threads and returns when each has been through Client::willDestroyVM().
     // The root VM's destructor does it too.
     JS_EXPORT_PRIVATE void shutDownThreads();
+
+    // See ThreadReactions.
+    void deliverToRoot(JSCell*);
+    bool hasDeliveriesForRoot();
+    void takeDeliveriesOfRoot(VM&, JSPromise* ifOneStemsFrom = nullptr);
+    // Queues the jobs of the current thread's reactions now, and not in a task.
+    JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneStemsFrom = nullptr);
 
     void didLeaveGarbage();
     void destroyThreads();
@@ -335,6 +352,10 @@ private:
     const std::unique_ptr<ThreadCarrierPool> m_pool;
     // destroyThreads() waits until there is none.
     std::atomic<unsigned> m_numberOfWakingHelpers { 0 };
+
+    Lock m_deliveriesLock;
+    Deque<JSCell*> m_deliveries;
+    std::atomic<bool> m_isRootWaitingForAllThreads { false };
 
     Lock m_lock;
     Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);

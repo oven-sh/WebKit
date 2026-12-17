@@ -381,6 +381,7 @@ static void emitFulfillPromiseWithoutBarrier(StubAssembler& jit, GPRReg promise,
     isFulfilled.append(jit.jump());
 
     hasReaction.link(&jit);
+    locked.failUnlessReactionsAreOwn(other);
     jit.urshift64(word, TrustedImm32(promiseFlagsShift), other);
     jit.and32(TrustedImm32(~static_cast<int32_t>(JSPromise::isFirstResolvingFunctionCalledFlag)), other);
     Jump hasNoFulfillHandler = jit.branch32(CCallHelpers::NotEqual, other, TrustedImm32(flagsOfReaction(JSPromise::InlineReactionKind::FulfillHandler)));
@@ -865,6 +866,7 @@ static void emitReturnAsyncResult(StubAssembler& jit, std::optional<RegistersSav
         jit.jump().linkTo(isFulfilled, &jit);
     };
     isTouched.link(&jit);
+    locked.failUnlessReactionsAreOwn(structure);
     jit.move(TrustedImm64(static_cast<int64_t>(resumeReactionBits)), structure);
     Jump hasOtherBits = jit.branch64(CCallHelpers::NotEqual, scratch, structure);
     emitHandOverToWaiterOfPromise([&](GPRReg asyncContext) {

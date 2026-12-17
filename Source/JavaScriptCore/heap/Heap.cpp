@@ -302,7 +302,7 @@ private:
 } // anonymous namespace
 
 #define INIT_SERVER_ISO_SUBSPACE(name, heapCellType, type) \
-    , name ISO_SUBSPACE_INIT(*this, heapCellType, type)
+    , name(#type ""_s, *this, heapCellType, std::is_same_v<type, JSPromise> ? JSPromise::sizeOfCell() : sizeof(type), type::numberOfLowerTierPreciseCells)
 
 #define INIT_SERVER_STRUCTURE_ISO_SUBSPACE(name, heapCellType, type) \
     , name(#name ""_s, *this, heapCellType, WTF::roundUpToMultipleOf<type::atomSize>(sizeof(type)), type::numberOfLowerTierPreciseCells, structureAllocator.get())

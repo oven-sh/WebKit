@@ -235,7 +235,7 @@ void StreamingCompiler::finalize(JSGlobalObject* globalObject)
     }
 }
 
-// What reads the stream goes on on the thread that settles the read.
+// What reads the stream can go on on the thread that settles the read.
 static void giveUpStreamingTicket(VM& owner, DeferredWorkTimer::Ticket& ticket)
 {
     if (&vmOfCurrentThread(owner) == &owner) [[likely]]
