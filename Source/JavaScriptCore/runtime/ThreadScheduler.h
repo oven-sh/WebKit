@@ -248,7 +248,7 @@ public:
     JS_EXPORT_PRIVATE static bool isStillAwaiting(VM&);
     JS_EXPORT_PRIVATE static void waitWhileDormant(VM&, bool hasUnrefedWork, const ScopedLambda<void()>& wait);
     JS_EXPORT_PRIVATE bool areAllThreadsDormant() const;
-    // From any thread, in front of waking the Thread through its descriptor.
+    // From any thread, between queuing the Thread's work and waking it through its descriptor. It ends the waitForEvents() of a dormant one.
     JS_EXPORT_PRIVATE static void willWake(ThreadMailbox&);
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
     // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.

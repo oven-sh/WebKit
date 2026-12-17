@@ -605,7 +605,11 @@ void ThreadMailbox::willBeWoken()
 {
     Locker locker { m_lock };
     m_mayBecomeDormant = false;
+    // Until the watcher has seen its descriptor, a dormant Thread would pass for one that nothing is going to wake.
+    ThreadParker* sleeper = m_poolIfDormant ? std::exchange(m_sleeper, nullptr) : nullptr;
     endDormancy();
+    if (sleeper)
+        sleeper->unpark(nullptr);
 }
 
 void ThreadMailbox::setMayBecomeDormant(bool may)
