@@ -22,7 +22,6 @@
 #include "config.h"
 #include "JSLock.h"
 
-#include "ExecutableAllocator.h"
 #include "HeapInlines.h"
 #include "JSGlobalObject.h"
 #include "MachineStackMarker.h"
@@ -142,7 +141,6 @@ void JSLock::didAcquireLock()
 
     if (thread.uid() != m_lastOwnerThread) {
         m_lastOwnerThread = thread.uid();
-        ensureJITMemoryIsReadable();
         if (m_vm->heap.machineThreads().addCurrentThread()) {
             if (isKernTCSMAvailable())
                 enableKernTCSM();
