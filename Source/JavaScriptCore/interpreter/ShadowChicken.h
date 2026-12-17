@@ -202,7 +202,6 @@ private:
     unsigned m_logSize { 0 };
     Packet* m_logCursor { nullptr };
     Packet* m_logEnd { nullptr };
-    bool m_keepsTail { false }; // Whether m_log[0] is a tail marker that the last update kept.
     
     Vector<Frame> m_stack;
 };

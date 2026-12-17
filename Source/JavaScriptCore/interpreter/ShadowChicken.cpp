@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ShadowChicken.h"
 
+#include "BytecodeStructs.h"
 #include "CodeBlock.h"
 #include "ShadowChickenInlines.h"
 #include "VMTrapsInlines.h"
@@ -93,8 +94,9 @@ ShadowChicken::ShadowChicken()
     // log a packet when the log is full and force an update. At that moment the packet
     // that is being logged should be included in the update because it may be
     // a critical prologue needed to rationalize the current machine stack with the
-    // shadow stack.
-    m_log = static_cast<Packet*>(StorageMalloc::zeroedMalloc(sizeof(Packet) * (m_logSize + 1)));
+    // shadow stack. Allow a second one for the prologue that a full log ending in a tail
+    // marker is still waiting for, see update().
+    m_log = static_cast<Packet*>(StorageMalloc::zeroedMalloc(sizeof(Packet) * (m_logSize + 2)));
     m_logCursor = m_log;
     m_logEnd = m_log + m_logSize;
 }
@@ -106,7 +108,7 @@ ShadowChicken::~ShadowChicken()
 
 void ShadowChicken::log(VM& vm, CallFrame* callFrame, const Packet& packet)
 {
-    // This write is allowed because we construct the log with space for 1 additional packet.
+    // This write is allowed because we construct the log with space for additional packets.
     *m_logCursor++ = packet;
     update(vm, callFrame);
 }
@@ -118,14 +120,36 @@ void ShadowChicken::update(VM& vm, CallFrame* callFrame)
         WTFReportBacktrace();
     }
     
-    // The previous update may have kept a tail marker so that the callee's prologue could follow it. If
-    // nothing was logged since, then the callee is a native function, which logs no prologue, or the debugger
-    // has detached. Drop the marker: another frame may now be where its frame was.
-    if (m_keepsTail && m_logCursor == m_log + 1)
-        m_logCursor = m_log;
-    m_keepsTail = false;
+    // A tail marker at the end of the log only means something together with the prologue of its callee.
+    // Whether that is still to come depends on the top frame:
+    // - It has not logged its prologue yet: it is the callee, so leave everything as it is until it has.
+    // - It is the frame that logged the marker: the call has not happened yet, so keep the marker for later.
+    // - Anything else: the callee is a native function, which logs no prologue, or has returned. This is the
+    //   last update that sees the marker.
+    bool isTailCallPending = false;
+    if (m_logCursor != m_log && m_logCursor[-1].isTail()) {
+        bool isProloguePending = false;
+        StackVisitor::visit(
+            callFrame, vm, [&] (StackVisitor& visitor) -> IterationStatus {
+                CodeBlock* codeBlock = visitor->codeBlock();
+                if (!codeBlock)
+                    return IterationStatus::Done;
+                for (const auto& instruction : codeBlock->instructions()) {
+                    if (!instruction->is<OpLogShadowChickenPrologue>())
+                        continue;
+                    if (visitor->bytecodeIndex().offset() <= instruction.offset())
+                        isProloguePending = true;
+                    else
+                        isTailCallPending = visitor->callFrame() == m_logCursor[-1].frame;
+                    break;
+                }
+                return IterationStatus::Done;
+            });
+        if (isProloguePending)
+            return;
+    }
 
-    const unsigned logCursorIndex = m_logCursor - m_log;
+    const unsigned logCursorIndex = m_logCursor - m_log - isTailCallPending;
     
     // We need to figure out how to reconcile the current machine stack with our shadow stack. We do
     // that by figuring out how much of the shadow stack to pop. We apply three different rules. The
@@ -414,13 +438,13 @@ void ShadowChicken::update(VM& vm, CallFrame* callFrame)
         m_stack.append(toPush[i]);
     
     // We want to reset the log. There is a fun corner-case: there could be a tail marker at the end
-    // of this log. We could make that work by setting isTailDeleted on the top of stack, but that
-    // would require more corner cases in the complicated reconciliation code above. That code
-    // already knows how to handle a tail packet at the beginning, so we just leverage that here.
-    if (logCursorIndex && m_log[logCursorIndex - 1].isTail()) {
-        m_log[0] = m_log[logCursorIndex - 1];
+    // of this log whose call is still to come. We could make that work by setting isTailDeleted on
+    // the top of stack, but that would require more corner cases in the complicated reconciliation
+    // code above. That code already knows how to handle a tail packet at the beginning, so we just
+    // leverage that here.
+    if (isTailCallPending) {
+        m_log[0] = m_log[logCursorIndex];
         m_logCursor = m_log + 1;
-        m_keepsTail = true;
     } else
         m_logCursor = m_log;
 
@@ -484,7 +508,6 @@ void ShadowChicken::visitChildren(AbstractSlotVisitor& visitor)
 void ShadowChicken::reset()
 {
     m_logCursor = m_log;
-    m_keepsTail = false;
     m_stack.clear();
 }
 
