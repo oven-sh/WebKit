@@ -238,7 +238,16 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
             RETURN_IF_EXCEPTION(scope, false);
         }
         JSModuleEnvironment* environment = exportEntry.moduleRecord->environmentForBinding(exportEntry.localName);
-        ASSERT(environment);
+        if (!environment) [[unlikely]] {
+            if (exportEntry.localName != vm.propertyNames->starNamespacePrivateName) {
+                throwException(globalObject, scope, createTDZError(globalObject, StringView(*propertyName.uid())));
+                return false;
+            }
+            JSValue value = exportEntry.moduleRecord->getModuleNamespace(globalObject);
+            RETURN_IF_EXCEPTION(scope, false);
+            slot.setValue(this, static_cast<unsigned>(PropertyAttribute::DontDelete), value);
+            return true;
+        }
         ScopeOffset scopeOffset;
         JSValue value = getValue(environment, exportEntry.localName, scopeOffset);
         if (!value) [[unlikely]]

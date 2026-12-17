@@ -255,6 +255,13 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
         return jsUndefined();
     }
 
+    JSValue state = internalField(Field::State).get();
+    bool isSuspended = state.isNumber() && state.asNumber() > 0;
+    if (!moduleEnvironmentMayBeNull() || (isSuspended && internalField(Field::Frame).get() != JSValue(moduleEnvironment()))) [[unlikely]] {
+        throwTypeError(globalObject, scope, "Cannot evaluate a module that failed to link."_s);
+        return { };
+    }
+
     // Every module this one imports from has its environment now. Filling the import
     // slots here rather than on first use (JSModuleEnvironment::fillImportSlot) keeps
     // optimized code shared with other records from meeting an empty slot per record;
@@ -273,7 +280,7 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
                 return IterationStatus::Continue;
 #endif
             if (resolution.type == Resolution::Type::Resolved)
-                environment->importSlot(index).set(vm, environment, resolution.moduleRecord->environmentForBinding(resolution.localName));
+                environment->importSlot(index).setMayBeNull(vm, environment, resolution.moduleRecord->environmentForBinding(resolution.localName));
             return IterationStatus::Continue;
         });
         if (scope.exception()) [[unlikely]] {
@@ -459,7 +466,10 @@ JSModuleEnvironment* JSModuleRecord::fillImportSlot(JSGlobalObject* globalObject
     RETURN_IF_EXCEPTION(scope, nullptr);
     RELEASE_ASSERT(resolution.type == Resolution::Type::Resolved);
     JSModuleEnvironment* environment = resolution.moduleRecord->environmentForBinding(resolution.localName);
-    ASSERT(environment);
+    if (!environment || !moduleEnvironmentMayBeNull()) [[unlikely]] {
+        throwException(globalObject, scope, createTDZError(globalObject, importSlotLocalName(index)));
+        return nullptr;
+    }
     moduleEnvironment()->importSlot(index).set(vm, moduleEnvironment(), environment);
     return environment;
 }
