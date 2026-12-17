@@ -173,19 +173,6 @@ bool JSModuleEnvironment::getOwnPropertySlot(JSObject* cell, JSGlobalObject* glo
 #endif
         // When resolveImport resolves the resolution, the imported module environment must have the binding.
         JSModuleEnvironment* importedModuleEnvironment = resolution.moduleRecord->environmentForBinding(resolution.localName);
-        if (!importedModuleEnvironment) [[unlikely]] {
-            JSValue value = jsUndefined();
-            if (slot.internalMethodType() == PropertySlot::InternalMethodType::Get || slot.internalMethodType() == PropertySlot::InternalMethodType::GetOwnProperty) {
-                if (resolution.localName != vm.propertyNames->starNamespacePrivateName) {
-                    throwException(globalObject, scope, createTDZError(globalObject, StringView(*propertyName.uid())));
-                    return false;
-                }
-                value = resolution.moduleRecord->getModuleNamespace(globalObject);
-                RETURN_IF_EXCEPTION(scope, false);
-            }
-            slot.setValue(thisObject, PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly, value);
-            return true;
-        }
         PropertySlot redirectSlot(importedModuleEnvironment, PropertySlot::InternalMethodType::Get);
         bool result = importedModuleEnvironment->methodTable()->getOwnPropertySlot(importedModuleEnvironment, globalObject, resolution.localName, redirectSlot);
         ASSERT_UNUSED(result, result);

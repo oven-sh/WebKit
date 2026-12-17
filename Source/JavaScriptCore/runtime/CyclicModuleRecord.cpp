@@ -244,16 +244,14 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         symbolTable = moduleProgramExecutable->moduleEnvironmentSymbolTable();
         env = JSModuleEnvironment::create(vm, globalObject, moduleLoader()->moduleScope(), symbolTable, jsTDZValue(), this);
         RETURN_IF_EXCEPTION(scope, void());
+        // 6. Set module.[[Environment]] to env.
+        setModuleEnvironment(globalObject, env);
+        RETURN_IF_EXCEPTION(scope, void());
     }
 
     auto cleanup = WTF::makeScopeExit([&] {
-        if (m_initialized)
-            return;
-        if (symbolTable && m_moduleEnvironment.get() == env) {
-            for (unsigned offset = 0; offset < symbolTable->scopeSize(); ++offset)
-                env->readVariable(vm, ScopeOffset(offset));
-        }
-        m_moduleEnvironment.clear();
+        if (!m_initialized)
+            m_moduleEnvironment.clear();
     });
 
     // 7. For each ImportEntry Record in of module.[[ImportEntries]], do
@@ -385,7 +383,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             }
         }
     };
-    auto linkImportEntries = [&] {
+    if (jsModule) {
 #if USE(BUN_JSC_ADDITIONS)
         if (prelinked) {
             // The bundler resolved each import to (module, binding). A plain binding in another module of the graph is
@@ -459,7 +457,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             linkImportEntry(in, importedModule);
             RETURN_IF_EXCEPTION(scope, void());
         }
-    };
+    }
 
     // 8. Let moduleContext be a new ECMAScript code execution context.
     // 9. Set the Function of moduleContext to null.
@@ -494,8 +492,6 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
 
 #if ENABLE(AOT)
     if (isCompiled) {
-        linkImportEntries();
-        RETURN_IF_EXCEPTION(scope, void());
         AOT::linkOriginal(globalObject, jsModule);
         RETURN_IF_EXCEPTION(scope, void());
         m_initialized = true;
@@ -505,10 +501,6 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
 
     // 18. Let code be module.[[ECMAScriptCode]].
     UnlinkedModuleProgramCodeBlock* unlinkedCodeBlock = moduleProgramExecutable->unlinkedCodeBlock();
-    if (!unlinkedCodeBlock) [[unlikely]] {
-        throwTypeError(globalObject, scope, "Cannot link a module whose code has been released."_s);
-        return;
-    }
     // 19. Let varDeclarations be the VarScopedDeclarations of code.
     // 20. Let declaredVarNames be a new empty List.
     // 21. For each element d of varDeclarations, do
@@ -587,12 +579,6 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         symbolTablePutTouchWatchpointSet(env, globalObject, vm.propertyNames->builtinNames().metaPrivateName(), metaProperties, /* shouldThrowReadOnlyError */ false, /* ignoreReadOnlyErrors */ true, putResult);
         RETURN_IF_EXCEPTION(scope, void());
     }
-
-    // 6. Set module.[[Environment]] to env.
-    setModuleEnvironment(globalObject, env);
-    RETURN_IF_EXCEPTION(scope, void());
-    linkImportEntries();
-    RETURN_IF_EXCEPTION(scope, void());
 
     // 25. Remove moduleContext from the execution context stack.
     // 26. Return UNUSED.
