@@ -3657,6 +3657,11 @@ static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& p
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
 }
 
+bool remembersFailedSearches(const BytecodePattern& bytecode)
+{
+    return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
+}
+
 unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output) : offsetNoMatch;

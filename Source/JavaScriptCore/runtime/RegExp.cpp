@@ -627,6 +627,12 @@ void RegExp::countInterpretedMatch(VM& vm)
 #if ENABLE(YARR_JIT)
 NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
+    // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
+    if (Yarr::remembersFailedSearches(*m_regExpBytecode)) {
+        Locker locker { cellLock() };
+        if (m_state == JITCode)
+            m_state = ByteCode;
+    }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
 }
