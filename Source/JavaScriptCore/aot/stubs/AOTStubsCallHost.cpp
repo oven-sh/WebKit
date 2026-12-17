@@ -254,6 +254,21 @@ void generateCallHostGetter(StubAssembler& jit)
     jit.loadRuntimePointer(Entry::CustomGetterClassInfo, registers.scratch);
     jit.linkToStub(jit.branchPtr(CCallHelpers::NotEqual, registers.word, registers.scratch), callHostFunctionWithoutBoxedCall(0));
 
+    jit.loadPtr(Address(calleeGPR, JSCustomGetterFunction::offsetOfReceiverClassInfo()), registers.scratch);
+    Jump takesAnyReceiver = jit.branchTestPtr(CCallHelpers::Zero, registers.scratch);
+    jit.linkToStub(jit.branchIfNotCell(thisGPR), callHostFunctionWithoutBoxedCall(0));
+    loadStructure(jit, thisGPR, registers.word);
+    jit.loadPtr(Address(registers.word, Structure::classInfoOffset()), registers.word);
+    Label comparesClass = jit.label();
+    Jump isOtherClass = jit.branchPtr(CCallHelpers::NotEqual, registers.word, registers.scratch);
+    jit.addOutOfLinePart([isOtherClass, comparesClass, classInfo = registers.word](StubAssembler& jit) {
+        isOtherClass.link(&jit);
+        jit.loadPtr(Address(classInfo, ClassInfo::offsetOfParentClass()), classInfo);
+        jit.branchTestPtr(CCallHelpers::NonZero, classInfo).linkTo(comparesClass, &jit);
+        jit.jumpToStub(callHostFunctionWithoutBoxedCall(0));
+    });
+    takesAnyReceiver.link(&jit);
+
     jit.emitFunctionPrologue();
     static_assert(stackAlignmentBytes() == 2 * sizeof(CPURegister));
     jit.pushPair(calleeGPR, thisGPR);
