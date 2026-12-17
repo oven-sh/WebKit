@@ -442,7 +442,7 @@ std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
 static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
 {
     // validateRegExpFlatProgram lets a shell that runs no compiled program test the flat program.
-    bool isPerformed = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
+    bool isPerformed = vm.hasCompiledCode() || !Options::useRegExpJIT() || Options::validateRegExpFlatProgram();
 #if ENABLE(AOT)
     // The analysis is needed only where patterns are compiled for an image.
     isPerformed |= Options::useRegExpImageMode();
@@ -458,6 +458,14 @@ static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yar
         AOT::countEvent(*vm, AOT::RuntimeCounterID::RegExpsSearchedByPrecedingUnit);
 #endif
     return bytecode;
+}
+
+static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompileAnalyzedPattern(VM* vm, const String& source, OptionSet<Yarr::Flags> flags, Yarr::ErrorCode& errorCode)
+{
+    Yarr::YarrPattern pattern(source, flags, errorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
+    if (hasError(errorCode))
+        return nullptr;
+    return byteCodeCompilePattern(vm, pattern, source, errorCode);
 }
 
 #if ENABLE(AOT)
@@ -498,13 +506,14 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
         return;
 
     countParsedPattern(*vm);
-    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(*vm));
+    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
     if (hasError(m_constructionErrorCode)) {
         m_state = ParseError;
         return;
     }
     RELEASE_ASSERT(m_numSubpatterns == pattern.m_numSubpatterns); // came from the bytecode cache or Yarr::checkSyntax, not from a YarrPattern
-    updateMetadataFromPattern(pattern);
+    if (m_state != JITCode)
+        updateMetadataFromPattern(pattern);
 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, purpose);
@@ -689,7 +698,10 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
-    m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
+    if (pattern.m_analysis == Yarr::PatternAnalysis::Performed)
+        m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
+    else
+        m_regExpBytecode = byteCodeCompileAnalyzedPattern(vm, m_patternString, m_flags, m_constructionErrorCode);
     if (!m_regExpBytecode) {
         m_state = ParseError;
         return;
@@ -730,6 +742,8 @@ bool RegExp::matchConcurrently(
         return false;
 #endif
     if (!hasCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
+        return false;
+    if (m_state == ByteCode && m_regExpBytecode && m_regExpBytecode->m_flatProgram)
         return false;
 
     position = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset, ovector);
@@ -804,7 +818,7 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
         return;
     }
     countParsedPattern(*vm);
-    Yarr::YarrPattern bytecodePattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(*vm));
+    Yarr::YarrPattern bytecodePattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
     if (hasError(m_constructionErrorCode)) {
         m_state = ParseError;
         return;
@@ -834,6 +848,8 @@ bool RegExp::matchConcurrently(VM& vm, StringView s, unsigned startOffset, Match
         return false;
 #endif
     if (!hasMatchOnlyCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
+        return false;
+    if (m_state == ByteCode && m_regExpBytecode && m_regExpBytecode->m_flatProgram)
         return false;
 
     result = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset);

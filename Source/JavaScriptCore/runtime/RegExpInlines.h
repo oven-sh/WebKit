@@ -209,15 +209,15 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
         if (result == static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure)) {
             // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
             // thread must use the bytecode that already exists, and bails out if there is no
-            // bytecode.
+            // bytecode, or a flat program, which only the mutator runs.
             if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
                 byteCodeCompileIfNecessary(&vm);
                 if (m_state == ParseError)
                     return throwError();
             }
-            if (!m_regExpBytecode) {
-                ASSERT(matchFrom == Yarr::MatchFrom::CompilerThread);
-                return result;
+            if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
+                if (!m_regExpBytecode || m_regExpBytecode->m_flatProgram)
+                    return result;
             }
             {
                 Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
@@ -377,15 +377,15 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
 
         // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
         // thread must use the bytecode that already exists, and bails out if there is no
-        // bytecode.
+        // bytecode, or a flat program, which only the mutator runs.
         if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
             byteCodeCompileIfNecessary(&vm);
             if (m_state == ParseError)
                 return throwError();
         }
-        if (!m_regExpBytecode) {
-            ASSERT(matchFrom == Yarr::MatchFrom::CompilerThread);
-            return result;
+        if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
+            if (!m_regExpBytecode || m_regExpBytecode->m_flatProgram)
+                return result;
         }
     }
 #endif
