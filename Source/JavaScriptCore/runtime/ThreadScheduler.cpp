@@ -16,10 +16,12 @@
 #include "JSThread.h"
 #include "ThreadCarrier.h"
 #include "ThreadHelpers.h"
+#include "ThreadReactions.h"
 #include "TopExceptionScope.h"
 #include <wtf/DataLog.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/RunLoop.h>
+#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -124,11 +126,15 @@ bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(m_vm);
     ThreadCarrier::PinScope pin { m_vm };
+    ThreadCarrierPool& pool = m_vm.group()->scheduler().pool();
+    ++pool.numberOfDeadlockFinders;
     --carrier.numberOfOpenWaits;
     // Two that woke up together would each see the other running.
     Result result = sleep(MonotonicTime::now() + duration * (1 + m_vm.random().get() / 8));
     ++carrier.numberOfOpenWaits;
-    return result == Result::TimedOut && m_vm.group()->scheduler().pool().areOtherThreadsBlocked(carrier) && m_state.load() != State::Woken;
+    --pool.numberOfDeadlockFinders;
+    return result == Result::TimedOut && pool.areOtherThreadsBlocked(carrier) && m_state.load() != State::Woken
+        && !(ThreadReactions::mayHaveQueuedSteps(m_vm) && ThreadReactions::takeQueuedSteps(m_vm));
 }
 
 constinit std::atomic<unsigned> AwaitedAnswer::s_numberInUse { 0 };
@@ -282,8 +288,12 @@ void ThreadScheduler::Client::postTask(VM& vm, void (*function)(VM&))
 {
     vm.runLoop().dispatch([apiLock = Ref { vm.apiLock() }, function] {
         Locker locker { apiLock.get() };
-        if (RefPtr vm = apiLock->vm())
-            function(*vm);
+        RefPtr vm = apiLock->vm();
+        if (!vm)
+            return;
+        function(*vm);
+        // Letting go of the lock does not do that inside runEventLoop().
+        vm->group()->scheduler().client().performCheckpoint(*vm);
     });
 }
 
@@ -335,6 +345,31 @@ bool ThreadScheduler::tryLeaveRejectionToMaker(VM& vm, JSPromise* promise)
 bool ThreadScheduler::waitForEvents(VM& vm, intptr_t descriptor, Seconds timeout)
 {
     return ThreadCarrier::of(vm).waitForEvents(descriptor, timeout);
+}
+
+bool ThreadScheduler::isStillAwaiting(VM& vm)
+{
+    JSThread* thread = vm.groupMember()->thread;
+    return thread && thread->isStillAwaiting();
+}
+
+void ThreadScheduler::waitWhileDormant(VM& vm, bool hasUnrefedWork, const ScopedLambda<void()>& wait)
+{
+    ThreadMailbox& mailbox = vm.groupMember()->thread->ensureMailbox();
+    mailbox.hasUnrefedWork = hasUnrefedWork;
+    mailbox.setMayBecomeDormant(true);
+    wait();
+    mailbox.setMayBecomeDormant(false);
+}
+
+bool ThreadScheduler::areAllThreadsDormant() const
+{
+    return m_pool->areAllDormant();
+}
+
+void ThreadScheduler::willWake(ThreadMailbox& mailbox)
+{
+    mailbox.willBeWoken();
 }
 
 void ThreadScheduler::ring(ThreadMailbox& mailbox)
@@ -747,19 +782,27 @@ void ThreadScheduler::terminateThreadsAndWait()
 {
     m_pool->setRefusesThreads(true);
     terminateThreads();
-    waitUntilNoThreadRuns();
+    waitUntilNoThreadRuns(false);
     m_pool->setRefusesThreads(false);
 }
 
-bool ThreadScheduler::waitUntilNoThreadRuns()
+bool ThreadScheduler::waitUntilNoThreadRuns(bool runsReactions)
 {
     VM& vm = m_group.rootVM();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    m_isRootWaitingForAllThreads.store(true);
+    auto reset = makeScopeExit([&] { m_isRootWaitingForAllThreads.store(false); });
     while (!scope.exception() && !vm.hasPendingTermination() && !vm.executionForbidden()) {
         Ref waiter = ThreadWaiter::createSync(vm);
         bool threadsRun = m_pool->addWaiterForAllThreads(waiter);
         if (checkFailedThread(vm))
             continue;
+        if (runsReactions && (hasDeliveriesForRoot() || vm.deferredWorkTimer->hasAnyPendingWork())) {
+            takeDeliveriesOfRoot(vm);
+            m_client->performCheckpoint(vm);
+            m_client->runEventLoop(vm);
+            continue;
+        }
         if (!threadsRun)
             return true;
         waiter->sleep();
@@ -845,6 +888,11 @@ void ThreadScheduler::visitAggregateImpl(Visitor& visitor)
     m_pool->forEachRealm([&](JSGlobalObject* realm) {
         visitor.appendUnbarriered(realm);
     });
+    {
+        Locker locker { m_deliveriesLock };
+        for (JSCell* delivery : m_deliveries)
+            visitor.appendUnbarriered(delivery);
+    }
     Locker locker { m_lock };
     for (auto& failure : m_failures)
         visitor.appendUnbarriered(failure.thread);

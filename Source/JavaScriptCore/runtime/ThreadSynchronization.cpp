@@ -753,7 +753,10 @@ uintptr_t JSThreadCondition::endWait(VM& vm, ThreadWait& wait)
     }
 
     if (bool isWaking = lock->waiters()->waking.load(std::memory_order_relaxed) == &parker; isWaking || !lock->tryAcquire(holder)) {
+        auto& fiber = static_cast<ThreadFiber&>(parker);
+        fiber.takesLockBack = true;
         lock->acquire(vm, holder, isWaking);
+        fiber.takesLockBack = false;
         if (scope.exception()) [[unlikely]] {
             didLoseLockInsideOfHold(vm, lock);
             condition->notify(vm, 1);

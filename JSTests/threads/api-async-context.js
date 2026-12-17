@@ -26,7 +26,7 @@ shouldBe(run("creator", () => new Thread(() => $vm.asyncContext())).join(), "cre
 new Thread(() => setTimeout(() => $vm.setAsyncContext("left"))).join();
 shouldBe(new Thread(() => $vm.asyncContext()).join(), undefined);
 
-// A reaction that moves to the settling thread has the context in which it was registered.
+// A reaction has the context in which it was registered, whichever thread runs it.
 for (const how of ["resolve", "reject"]) {
     const deferred = Promise.withResolvers();
     const seen = [];
@@ -53,9 +53,9 @@ for (const how of ["resolve", "reject"]) {
         return $vm.asyncContext();
     }));
     shouldBe(settler.join(), "settler");
+    drainMicrotasks();
     shouldBe(seen.length, 18);
-    for (const { name, expected, actual, thread } of seen)
-        assert(actual === expected && thread === settler, name);
+    seen.forEach(({ name, expected, actual, thread }, i) => assert(actual === expected && thread === (i < 6 ? settler : Thread.current), name));
 }
 
 asyncTest(() => run("requester", async () => {

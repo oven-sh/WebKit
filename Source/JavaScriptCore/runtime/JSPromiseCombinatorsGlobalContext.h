@@ -60,7 +60,7 @@ public:
     void setPromise(VM& vm, JSValue promise) { m_promise.set(vm, this, promise); }
     void setValues(VM& vm, JSValue values) { m_values.set(vm, this, values); }
 
-    // Each element is counted down by the thread that settles it.
+    // An element can be counted down by the thread that settles it.
     void incrementRemainingElementsCount()
     {
         if (threadsEnabled()) [[unlikely]]

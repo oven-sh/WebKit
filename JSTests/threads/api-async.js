@@ -37,7 +37,7 @@ load("./resources/harness.js", "caller relative");
     assert(!didRunOnMain);
 }
 
-// Reactions run on the thread that settles the promise.
+// Reactions run on the thread that adds them or, if that has ended, on the one that settles the promise.
 for (const how of ["resolve", "reject"]) {
     const deferred = Promise.withResolvers();
     const ranOn = [];
@@ -51,8 +51,9 @@ for (const how of ["resolve", "reject"]) {
     shouldBe(ranOn.length, 0);
     const settler = new Thread(deferred[how]);
     settler.join();
-    shouldBe(ranOn.length, 4);
-    assert(ranOn.every(thread => thread === settler));
+    shouldBe(ranOn.length, 2);
+    drainMicrotasks();
+    shouldBe(ranOn.map(thread => thread.id).join(), [settler.id, settler.id, 0, 0].join());
 
     // On one that has settled, they run where they are registered.
     const late = new Thread(register);
@@ -120,14 +121,11 @@ asyncTest(async () => {
         }
     }
 
-    // The function's promise outlives its thread and is settled by a third one.
+    // The thread stays for what its function awaits, which a third one settles.
     const deferred = Promise.withResolvers();
-    const migrant = new Thread(async () => { await deferred.promise; return Thread.current; });
-    migrant.join();
-    const joined = migrant.asyncJoin();
-    let settler;
-    setTimeout(() => { settler = new Thread(deferred.resolve); }, 1);
-    shouldBe(await joined, settler);
+    const waiting = new Thread(async () => { await deferred.promise; return Thread.current; });
+    setTimeout(() => new Thread(deferred.resolve), 1);
+    shouldBe(await waiting.asyncJoin(), waiting);
     shouldBe(Thread.current.id, 0);
 });
 

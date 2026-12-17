@@ -8,8 +8,8 @@ function collectAndReuse(collect) {
     drainMicrotasks();
 }
 
-// The queue of a blocked thread is all that refers to the jobs, whose cells are in the heap of the thread that collects.
-for (const collect of [edenGC, fullGC]) {
+// The queue of a blocked thread is all that refers to the jobs of one that has ended. For the others, it is the list of what the root was sent.
+for (const [collect, adderHasEnded] of [[edenGC, false], [fullGC, false], [edenGC, true], [fullGC, true]]) {
     const seen = [];
     const rounds = times(3, () => ({ start: new Latch, queued: new Latch, settle: null }));
     const finish = new Latch;
@@ -22,11 +22,12 @@ for (const collect of [edenGC, fullGC]) {
         finish.wait();
     });
     rounds.forEach((round, index) => {
-        round.settle = times(100, i => {
+        const add = () => times(100, i => {
             const { promise, resolve } = Promise.withResolvers();
             (async local => { const value = await promise; seen.push(local.list[0] + value.list[0]); })({ list: [index * 100] });
             return resolve.bind(null, { list: [i] });
         });
+        round.settle = adderHasEnded ? new Thread(add).join() : add();
         round.start.open();
         round.queued.wait();
         collectAndReuse(collect);
@@ -61,6 +62,7 @@ for (const collect of [edenGC, fullGC]) {
         inParallel(2, () => collectAndReuse(() => { }));
     }
     new Thread(resolve).join();
+    drainMicrotasks();
     shouldBe(total, 800 * 1001);
 }
 

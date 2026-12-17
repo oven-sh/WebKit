@@ -143,7 +143,6 @@ function sharedIterator() {
 async function sharedAsyncGenerator() {
     const regExp = /\w+/g, { promise, resolve } = Promise.withResolvers(), state = { mayResolve: false, isIdle: false };
     const generator = (async function* () {
-        regExp.test(text);
         await promise;
         yield regExp.exec(text)[0];
         yield regExp.exec(text)[0];
@@ -152,7 +151,8 @@ async function sharedAsyncGenerator() {
         while (!state.mayResolve) { }
         resolve();
     });
-    generator.next().then(() => { state.isIdle = true; });
+    new Thread(() => void generator.next().then(() => { state.isIdle = true; })).join();
+    regExp.test(text);
     state.mayResolve = true;
     while (!state.isIdle) { }
     shouldBe((await generator.next()).value, "cc");
@@ -160,8 +160,8 @@ async function sharedAsyncGenerator() {
 
 const numbers = Array.from({ length: 40 }, (_, i) => i).join();
 
-// Two threads take turns to settle what the loop awaits. They use plain variables, so that only the awaits synchronize.
-async function migratingLoop() {
+// Two threads take turns to match, and to settle what the loop awaits. They use plain variables, so that only the awaits synchronize.
+async function handOffByPromise() {
     const regExp = /\d+/g, found = [], ids = [], next = [null, null];
     let isDone = false;
     const threads = [0, 1].map(index => new Thread(async () => {
@@ -169,6 +169,8 @@ async function migratingLoop() {
             const resolve = next[index];
             if (resolve) {
                 next[index] = null;
+                await null;
+                found.push(regExp.exec(numbers)[0]);
                 resolve();
             }
             await null;
@@ -176,7 +178,7 @@ async function migratingLoop() {
     }));
     (async () => {
         for (let match; found.length <= 40 && (match = regExp.exec(numbers));) {
-            const index = found.push(match[0]) & 1;
+            const index = (found.push(match[0]) >> 1) & 1;
             await new Promise(resolve => Promise.resolve().then(() => { next[index] = resolve; }));
             ids.push(Thread.current.id);
         }
@@ -184,7 +186,7 @@ async function migratingLoop() {
     })();
     await Promise.all(threads.map(thread => thread.asyncJoin()));
     shouldBe(found.join(), numbers);
-    assert(ids.every((id, i) => id !== ids[i - 1]));
+    assert(ids.every(id => !id));
 }
 
 function handOffUnderLock() {
@@ -227,6 +229,6 @@ asyncTest(async () => {
     } finally {
         mailbox.isOpen = false;
     }
-    for (const test of [sharedAsyncGenerator, migratingLoop, handOffUnderLock, tokenizers])
+    for (const test of [sharedAsyncGenerator, handOffByPromise, handOffUnderLock, tokenizers])
         await test();
 });

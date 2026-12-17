@@ -1227,6 +1227,7 @@ runtime/ThreadMemory.cpp
 runtime/ThreadMigration.cpp
 runtime/ThreadPlatform.cpp @no-unify
 runtime/ThreadRestriction.cpp
+runtime/ThreadReactions.cpp @no-unify
 runtime/ThreadScheduler.cpp
 runtime/ThreadSynchronization.cpp
 runtime/ThrowScope.cpp

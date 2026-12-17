@@ -105,8 +105,11 @@ void emitBranchUnlessHolds(StubAssembler& jit, const AwaitCondition& condition, 
         emitLoadWord(jit, emitAddressOf(jit, condition.word, registers), sizeInBytes, word);
         jit.move(TrustedImm64(static_cast<int64_t>(condition.bits)), other);
         doesNotHold.append(jit.branchTest64(wantsBit ? CCallHelpers::Zero : CCallHelpers::NonZero, word, other));
-        if (wantsBit && condition.word.base == AwaitConditionBase::AwaitedPromise && jit.options().sharesPromises)
+        if (condition == awaitedIsFulfilled && jit.options().sharesPromises) {
+            jit.move(TrustedImm64(static_cast<int64_t>(JSPromise::mayHaveUndeliveredReactionsFlag) << promiseFlagsShift), other);
+            doesNotHold.append(jit.branchTest64(CCallHelpers::NonZero, word, other));
             Ordering::fenceLoads(jit);
+        }
         return;
     }
     case AwaitConditionTest::IsZero:
@@ -126,6 +129,12 @@ void emitBranchUnlessHolds(StubAssembler& jit, const AwaitCondition& condition, 
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
+}
+
+static void emitLoadCurrentRegistrant(StubAssembler& jit, GPRReg result)
+{
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), result);
+    jit.load64(Address(result, VM::offsetOfSynchronizationState() + OBJECT_OFFSETOF(ThreadSynchronizationState, registrant)), result);
 }
 
 LockedStretch::LockedStretch(StubAssembler& jit, bool isShared, GPRReg cell, GPRReg scratch, GPRReg otherScratch, JumpList& slowCases)
@@ -149,11 +158,24 @@ LockedStretch::LockedStretch(StubAssembler& jit, const AwaitRegisters& registers
     , m_slowCases(slowCases)
 {
     emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, takesNoInlineReaction);
-    if (!m_isShared)
-        return;
     RELEASE_ASSERT(noOverlap(m_cell, registers.word, registers.other));
-    slowCases.append(Ownership::tryEnterOrLock(jit, m_cell, registers.word, registers.other));
-    emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, m_failures);
+    if (m_isShared) {
+        slowCases.append(Ownership::tryEnterOrLock(jit, m_cell, registers.word, registers.other));
+        emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, m_failures);
+    }
+    if (!jit.options().usesThreads)
+        return;
+    emitLoadCurrentRegistrant(jit, registers.other);
+    failures().append(jit.branchTest64(CCallHelpers::Zero, registers.other));
+    jit.store64(registers.other, Address(m_cell, JSPromise::offsetOfRegistrant()));
+}
+
+void LockedStretch::failUnlessReactionsAreOwn(GPRReg scratch)
+{
+    if (!m_isShared || !m_jit.options().usesThreads)
+        return;
+    emitLoadCurrentRegistrant(m_jit, scratch);
+    m_failures.append(m_jit.branch64(CCallHelpers::NotEqual, scratch, Address(m_cell, JSPromise::offsetOfRegistrant())));
 }
 
 void LockedStretch::unlock()
@@ -850,6 +872,8 @@ static void emitAwaitSettledValueInJob(StubAssembler& jit, const AwaitRegisters&
     constexpr unsigned bitsPerByte = 8;
     static_assert(!(promiseFlagsShift % bitsPerByte) && awaitedIsFulfilled.bits == static_cast<uint64_t>(JSPromise::Status::Fulfilled) << promiseFlagsShift);
     otherwise.append(jit.branchTest8(CCallHelpers::Zero, Address(awaited, JSPromise::offsetOfPacked() + promiseFlagsShift / bitsPerByte), TrustedImm32(static_cast<int32_t>(JSPromise::Status::Fulfilled))));
+    if (jit.options().sharesPromises)
+        otherwise.append(jit.branchTest8(CCallHelpers::NonZero, Address(awaited, JSPromise::offsetOfPacked() + promiseFlagsShift / bitsPerByte), TrustedImm32(JSPromise::mayHaveUndeliveredReactionsFlag)));
     jit.load64(Address(awaited, JSPromise::offsetOfSlot()), value);
     isNotCell.link(&jit);
 

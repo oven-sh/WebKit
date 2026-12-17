@@ -96,9 +96,9 @@ asyncTest(async () => {
         (await Promise.all(results)).forEach((object, i) => shouldBe(weakRefs[i].deref(), object));
     }).asyncJoin();
 
-    // The frames cannot follow the reaction to the thread that settles the promise.
+    // The frames go on on their own thread, whichever settles the promise.
     const { promise, resolve } = Promise.withResolvers();
-    const outcome = suspendOn(promise).catch(error => error);
+    const outcome = suspendOn(promise);
     new Thread(resolve, 1).join();
-    assert(await outcome instanceof ConcurrentAccessError);
+    shouldBe(await outcome, 1);
 });

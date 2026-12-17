@@ -17,8 +17,10 @@ function terminateIn(func) {
 // What the thread has settled stays settled. The jobs that it had queued never run, not on a later thread either.
 {
     const { promise, resolve, reject } = Promise.withResolvers();
-    const derived = promise.then(() => { });
+    const ofMainThread = promise.then(() => { });
+    let derived;
     terminateIn(stop => {
+        derived = promise.then(() => { });
         resolve({ kept: true });
         stop();
     });
@@ -26,6 +28,7 @@ function terminateIn(func) {
     inParallel(2, () => reject());
     shouldBe(outcomeOf(promise).value.kept, true);
     shouldBe(outcomeOf(derived).status, "pending");
+    shouldBe(outcomeOf(ofMainThread).status, "fulfilled");
 }
 
 // It leaves no lock behind when it ends in the middle of resolving.

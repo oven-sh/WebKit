@@ -127,7 +127,7 @@ static JSFunctionWithFields* createHandler(VM& vm, JSGlobalObject* globalObject,
     return handler;
 }
 
-// A reaction runs on the thread that settles the promise, and the suspended frames can only run on their own.
+// The reaction of a Thread that has ended runs on the thread that settles the promise, and the suspended frames can only run on their own.
 static EncodedJSValue resumeOnOwnThread(JSGlobalObject* globalObject, CallFrame* callFrame, NativeFunction resume)
 {
     VM& vm = globalObject->vm();
@@ -137,6 +137,7 @@ static EncodedJSValue resumeOnOwnThread(JSGlobalObject* globalObject, CallFrame*
         // This handler is called again there. As a reaction it keeps the async context.
         auto* arrival = JSPromise::create(vm, globalObject->promiseStructure());
         arrival->performPromiseThen(vm, globalObject, callFrame->jsCallee(), jsUndefined(), jsUndefined());
+        arrival->leaveReactionsToSettler();
         bool didPost = ThreadScheduler::tryPostToOwner(pinball->owningVM(), pinball->ownerThread(), [arrival = Strong<JSPromise>(vm, arrival), result = Strong<Unknown>(vm, callFrame->argument(0))] {
             arrival.get()->fulfill(arrival->vm(), result.get());
         });

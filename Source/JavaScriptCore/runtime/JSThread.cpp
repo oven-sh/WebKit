@@ -17,6 +17,7 @@
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
 #include "ThreadCarrierInlines.h"
+#include "ThreadReactions.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
 #include "VMEntryScopeInlines.h"
@@ -59,13 +60,22 @@ void resolveOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, JS
     }
 
     Ref waiter = ThreadWaiter::createAsync(vm, promise, { source }, WTF::move(settle));
-    auto* reaction = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [waiter = WTF::move(waiter), didSettle = WTF::move(didSettle)](JSGlobalObject*, CallFrame*) {
+    bool concernsOthers = !!didSettle;
+    auto* reaction = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [waiter = WTF::move(waiter), didSettle = WTF::move(didSettle), hasRun = makeUniqueWithoutFastMallocCheck<std::atomic<bool>>(false)](JSGlobalObject*, CallFrame*) {
+        if (hasRun->exchange(true))
+            return encodedJSUndefined();
         if (didSettle)
             didSettle();
         waiter->wake();
         return encodedJSUndefined();
     }, cell);
-    RELEASE_AND_RETURN(scope, source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure())));
+    scope.release();
+    source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure()));
+    if (!concernsOthers)
+        return;
+    // Either of the two threads may be blocked then.
+    ThreadReactions::WhoeverSettlesScope anywhere { vm };
+    source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure()));
 }
 
 void ThreadMailbox::add(ThreadWaiter& waiter)
@@ -97,6 +107,7 @@ void ThreadMailbox::didGetTask(Locker<Lock>& locker, VM* waker) WTF_IGNORES_THRE
     ThreadParker* sleeper = std::exchange(m_sleeper, nullptr);
     VM* vmInEventLoop = m_vmInEventLoop;
     m_wasRung |= !sleeper;
+    endDormancy();
     locker.unlockEarly();
     if (sleeper)
         sleeper->unpark(waker);
@@ -105,6 +116,7 @@ void ThreadMailbox::didGetTask(Locker<Lock>& locker, VM* waker) WTF_IGNORES_THRE
     vmInEventLoop->group()->scheduler().client().postTask(*vmInEventLoop, [](VM& vm) {
         JSThread* thread = vm.groupMember()->thread;
         while (thread && thread->ensureMailbox().runTask(vm)) { }
+        ThreadCarrier::of(vm).takeDeliveriesOfGuests();
     });
 }
 
@@ -114,7 +126,17 @@ bool ThreadMailbox::runTask(VM& vm)
     if (vm.hasPendingTerminationException() || vm.executionForbidden() || vm.groupMember()->isTerminated.load()) [[unlikely]]
         return false;
     Locker locker { m_lock };
-    if (m_wokenWaiters.isEmpty()) {
+    // They take turns with the other tasks, since each turn can bring more of them.
+    PassedOver passedOver = std::exchange(m_passedOver, PassedOver::Nothing);
+    bool isTurnOfTask = passedOver == PassedOver::Task && !m_tasks.isEmpty();
+    bool isTurnOfWaiter = passedOver == PassedOver::Waiter && !m_wokenWaiters.isEmpty();
+    if (!m_deliveries.isEmpty() && !m_ownerOfEventLoop && !isTurnOfTask && !isTurnOfWaiter) {
+        m_passedOver = !m_wokenWaiters.isEmpty() ? PassedOver::Waiter : m_tasks.isEmpty() ? PassedOver::Nothing : PassedOver::Task;
+        locker.unlockEarly();
+        takeDeliveries(vm);
+        return true;
+    }
+    if (m_wokenWaiters.isEmpty() || isTurnOfTask) {
         if (m_tasks.isEmpty())
             return false;
         JSCell* task = m_tasks.takeFirst();
@@ -142,13 +164,16 @@ bool ThreadMailbox::runTask(VM& vm)
     return true;
 }
 
-auto ThreadMailbox::prepareToWait(ThreadParker& parker) -> Wait
+auto ThreadMailbox::prepareToWait(ThreadParker& parker, ThreadCarrierPool* pool) -> Wait
 {
     Locker locker { m_lock };
-    if (!m_wokenWaiters.isEmpty() || !m_tasks.isEmpty())
+    if (!m_wokenWaiters.isEmpty() || !m_tasks.isEmpty() || !m_deliveries.isEmpty())
         return Wait::HasTask;
-    if (m_waiters.isEmpty())
-        return Wait::NothingLeft;
+    if (m_waiters.isEmpty()) {
+        if ((m_refusesDeliveries = !pool))
+            return Wait::NothingLeft;
+        becomeDormant(*pool);
+    }
     m_sleeper = &parker;
     return Wait::WillUnpark;
 }
@@ -156,6 +181,7 @@ auto ThreadMailbox::prepareToWait(ThreadParker& parker) -> Wait
 bool ThreadMailbox::cancelWait()
 {
     Locker locker { m_lock };
+    endDormancy();
     return std::exchange(m_sleeper, nullptr);
 }
 
@@ -182,7 +208,7 @@ void ThreadMailbox::setVMToPostTo(VM* vm)
 {
     Locker locker { m_lock };
     m_vmInEventLoop = vm;
-    if (!m_tasks.isEmpty())
+    if (!m_tasks.isEmpty() || !m_deliveries.isEmpty())
         didGetTask(locker, VMGroup::currentVM());
 }
 
@@ -196,17 +222,20 @@ void ThreadMailbox::addTask(JSCell* task)
 void ThreadMailbox::ring()
 {
     Locker locker { m_lock };
+    endDormancy();
     if (ThreadParker* sleeper = std::exchange(m_sleeper, nullptr))
         sleeper->unpark(nullptr);
     else
         m_wasRung = true;
 }
 
-bool ThreadMailbox::prepareToWaitForRing(ThreadParker& parker)
+bool ThreadMailbox::prepareToWaitForRing(ThreadParker& parker, ThreadCarrierPool* pool)
 {
     Locker locker { m_lock };
-    if (std::exchange(m_wasRung, false))
+    if (std::exchange(m_wasRung, false) || (pool && !m_mayBecomeDormant))
         return false;
+    if (pool)
+        becomeDormant(*pool);
     m_sleeper = &parker;
     return true;
 }
@@ -252,6 +281,8 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     }
     for (JSCell* task : mailbox->m_tasks)
         visitor.appendUnbarriered(task);
+    for (JSCell* delivery : mailbox->m_deliveries)
+        visitor.appendUnbarriered(delivery);
 }
 
 DEFINE_VISIT_CHILDREN(JSThread);
@@ -306,16 +337,23 @@ void JSThread::keepPromiseForJoiner(VM& vm, JSPromise* promise)
         return encodedJSUndefined();
     }, this);
     CellLocker locker { promise };
-    if (promise->isHandled() || promise->status() == JSPromise::Status::Fulfilled)
+    if (promise->status() == JSPromise::Status::Fulfilled)
         return;
-    promise->setFlags(promise->flags() | JSPromise::isKeptForJoinerFlag);
+    bool keeps = !promise->isHandled();
+    if (keeps)
+        promise->setFlags(promise->flags() | JSPromise::isKeptForJoinerFlag);
     if (promise->status() == JSPromise::Status::Rejected) {
         locker.unlockEarly();
-        return didReject(vm, promise->result());
+        if (keeps)
+            didReject(vm, promise->result());
+        return;
     }
+    // This reaction also wakes the Thread if it is dormant.
+    uint16_t flagToClear = ~promise->flags() & JSPromise::isHandledFlag;
     // With two handlers it is not an inline reaction, which an unhandled promise cannot have.
-    promise->performPromiseThen(vm, realm(), realm()->functionPrototype(), onRejected, JSPromise::create(vm, realm()->promiseStructure()));
-    promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+    JSValue doNothing = realm()->functionPrototype();
+    promise->performPromiseThen(vm, realm(), doNothing, keeps ? JSValue(onRejected) : doNothing, JSPromise::create(vm, realm()->promiseStructure()));
+    promise->setFlags(promise->flags() & ~flagToClear);
 }
 
 void JSThread::didReject(VM& vm, JSValue reason)
@@ -332,8 +370,17 @@ void JSThread::didFail(VM& vm, Exception* exception)
     this->exception().set(vm, this, exception);
     if (!isFinished())
         vm.group()->scheduler().watchUnfinishedFailure(this);
-    if (!m_hasJoiner.load())
+    if (!tryLeaveFailureToJoiner())
         vm.group()->scheduler().threadDidFail(this);
+}
+
+// The root can give up its join meanwhile.
+bool JSThread::tryLeaveFailureToJoiner()
+{
+    if (!m_hasJoiner.load())
+        return false;
+    m_joinerBits.fetch_or(hasLeftFailureToJoinerBit);
+    return m_hasJoiner.load() || !tryTakeFailureBack();
 }
 
 static void givePromiseToJoiner(VM& vm, JSPromise* promise)
@@ -404,7 +451,7 @@ static bool isOnlyKeptForJoiner(JSPromise* promise)
 
 bool JSThread::tryMakeFailureUncaught()
 {
-    if (m_hasJoiner.load())
+    if (tryLeaveFailureToJoiner())
         return false;
     if (m_didThrow || !result())
         return true;
@@ -430,6 +477,8 @@ Exception* JSThread::uncaughtException(VM& vm)
 
 NEVER_INLINE void JSThread::closeMailbox(VM& vm)
 {
+    if (ThreadMailbox* own = this->mailbox())
+        ThreadCarrier::of(vm).delist(*own);
     Locker locker { m_lock };
     Ref mailbox = adoptRef(*m_mailbox.exchange(nullptr));
     locker.unlockEarly();
@@ -490,10 +539,20 @@ JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
         checkThreadMayBlock(globalObject, "Thread.prototype.join"_s);
         RETURN_IF_EXCEPTION(scope, { });
     }
-    m_hasJoiner.store(true, std::memory_order_release);
+    bool hadJoiner = m_hasJoiner.exchange(true);
     if (!isFinished()) {
         ModuleClaim::JoinScope joinScope { vm, *this };
         ThreadCarrier::of(vm).join(this);
+        if (scope.exception() && !hadJoiner && !vm.isThreadVM() && !vm.hasPendingTerminationException()) [[unlikely]] {
+            // The root has been told of a deadlock, so nobody is going to see a failure.
+            Locker locker { m_lock };
+            ThreadMailbox* mailbox = mailboxUnlessFinished();
+            bool hasOtherJoiner = mailbox && !mailbox->m_joiners.isEmpty();
+            m_hasJoiner.store(hasOtherJoiner);
+            locker.unlockEarly();
+            if (!hasOtherJoiner && tryTakeFailureBack())
+                vm.group()->scheduler().threadDidFail(this);
+        }
         RETURN_IF_EXCEPTION(scope, { });
     }
     if (JSValue thrown = thrownValue(globalObject, vm)) {
@@ -501,7 +560,7 @@ JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
         return { };
     }
     scope.release();
-    if (auto* promise = dynamicDowncast<JSPromise>(result().get()); promise && !m_hasAsyncJoiner.load())
+    if (auto* promise = dynamicDowncast<JSPromise>(result().get()); promise && !(m_joinerBits.load() & hasAsyncJoinerBit))
         givePromiseToJoiner(vm, promise);
     return result().get();
 }
@@ -538,7 +597,7 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
             resolveOnCurrentThread(globalObject, promise, result().get(), this);
     };
     m_hasJoiner.store(true);
-    m_hasAsyncJoiner.store(true);
+    m_joinerBits.fetch_or(hasAsyncJoinerBit);
     if (isFinished())
         settle(globalObject, promise);
     else
