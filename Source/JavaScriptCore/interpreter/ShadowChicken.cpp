@@ -118,6 +118,13 @@ void ShadowChicken::update(VM& vm, CallFrame* callFrame)
         WTFReportBacktrace();
     }
     
+    // The previous update may have kept a tail marker so that the callee's prologue could follow it. If
+    // nothing was logged since, then the callee is a native function, which logs no prologue, or the debugger
+    // has detached. Drop the marker: another frame may now be where its frame was.
+    if (m_keepsTail && m_logCursor == m_log + 1)
+        m_logCursor = m_log;
+    m_keepsTail = false;
+
     const unsigned logCursorIndex = m_logCursor - m_log;
     
     // We need to figure out how to reconcile the current machine stack with our shadow stack. We do
@@ -413,6 +420,7 @@ void ShadowChicken::update(VM& vm, CallFrame* callFrame)
     if (logCursorIndex && m_log[logCursorIndex - 1].isTail()) {
         m_log[0] = m_log[logCursorIndex - 1];
         m_logCursor = m_log + 1;
+        m_keepsTail = true;
     } else
         m_logCursor = m_log;
 
@@ -476,6 +484,7 @@ void ShadowChicken::visitChildren(AbstractSlotVisitor& visitor)
 void ShadowChicken::reset()
 {
     m_logCursor = m_log;
+    m_keepsTail = false;
     m_stack.clear();
 }
 
