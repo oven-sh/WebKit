@@ -593,7 +593,7 @@ static bool hasSameObservableSource(const SourceCode& a, const SourceCode& b)
 ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* globalObject)
 {
     ModuleProgramExecutable* executable = m_moduleProgramExecutable.get();
-    if (executable)
+    if (executable && executable->unlinkedCodeBlock())
         return executable;
 
     VM& vm = globalObject->vm();
