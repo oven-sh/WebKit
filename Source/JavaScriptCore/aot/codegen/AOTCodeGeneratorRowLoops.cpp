@@ -1687,7 +1687,6 @@ Vector<LValue, 6> RowLoopEmitter::emitScalarElements(ArrayStorage kind, std::spa
 
 LValue RowLoopEmitter::emitCountedRows(const RowGuard& guard, LValue needed, LValue array)
 {
-    leaveUnless(m_elements.hasShape(m_elements.indexingMode(CellPointer(array), arrayStorageTestMask), arrayStorageFormOf(ArrayStorage::Contiguous)).value(), m_front);
     LBasicBlock check = m_out.newBlock();
     LBasicBlock begins = m_out.newBlock();
     LBasicBlock fails = m_out.newBlock();
@@ -1699,13 +1698,14 @@ LValue RowLoopEmitter::emitCountedRows(const RowGuard& guard, LValue needed, LVa
     LValue known = m_out.load32(m_generator.rowCountAddress(guard.count));
     if (needed->type() == Machine::Int64)
         needed = m_out.castToInt32(needed);
-    ArrayElements holder = m_elements.elementsOf(CellPointer(array));
     LBasicBlock isKnown = m_out.newBlock();
     m_out.branch(m_out.lessThan(known, needed), normalEdge(begins), normalEdge(isKnown));
     m_out.appendTo(isKnown);
     m_out.upsilon(known, result);
     m_out.jump(normalEdge(done));
     m_out.appendTo(begins);
+    leaveUnless(m_elements.hasShape(m_elements.indexingMode(CellPointer(array), arrayStorageTestMask), arrayStorageFormOf(ArrayStorage::Contiguous)).value(), m_front);
+    ArrayElements holder = m_elements.elementsOf(CellPointer(array));
     LValue length = m_elements.publicLengthAsWord(holder).value();
     LValue end = m_out.select(m_out.below(length, needed), length, needed);
     LBasicBlock hasSome = m_out.newBlock();
