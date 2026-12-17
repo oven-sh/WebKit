@@ -169,6 +169,16 @@ NEVER_INLINE bool isRegExpWithBuiltinExec(VM& vm, JSGlobalObject* globalObject, 
     RELEASE_AND_RETURN(scope, slot.getValue(globalObject, vm.propertyNames->exec) == globalObject->regExpProtoExecFunction());
 }
 
+// The loops of @@match and @@replace take lastIndex from zero back to zero. If they run no JavaScript, they do that to a copy,
+// because a literal of a compiled program can be one object with one lastIndex for all threads.
+static NEVER_INLINE RegExpObject* tryCopyForLoopOverMatches(VM& vm, JSGlobalObject* globalObject, JSObject* object)
+{
+    if (!isRegExpWithBuiltinExec(vm, globalObject, object))
+        return nullptr;
+    RegExp* regExp = uncheckedDowncast<RegExpObject>(object)->regExp();
+    return regExp->global() ? RegExpObject::create(vm, globalObject->regExpStructure(), regExp) : nullptr;
+}
+
 JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncTest, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -249,6 +259,14 @@ static JSValue regExpMatchSlow(JSGlobalObject* globalObject, JSObject* thisObjec
     thisObject->methodTable()->put(thisObject, globalObject, vm.propertyNames->lastIndex, jsNumber(0), lastIndexSlot);
     RETURN_IF_EXCEPTION(scope, { });
 
+    RegExpObject* copy = nullptr;
+    if (threadsEnabled()) [[unlikely]] {
+        copy = tryCopyForLoopOverMatches(vm, globalObject, thisObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (copy)
+            thisObject = copy;
+    }
+
     // 8. Let array be ! ArrayCreate(0).
     JSArray* resultArray = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
@@ -263,7 +281,7 @@ static JSValue regExpMatchSlow(JSGlobalObject* globalObject, JSObject* thisObjec
     // 10. Repeat,
     while (true) {
         // 10.a. Let result be ? RegExpExec(regexp, string).
-        JSValue result = regExpExec(globalObject, thisObject, string);
+        JSValue result = copy ? copy->exec(globalObject, string) : regExpExec(globalObject, thisObject, string);
         RETURN_IF_EXCEPTION(scope, { });
 
         // 10.b. If result is null, then
@@ -1680,6 +1698,14 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    RegExpObject* copy = nullptr;
+    if (threadsEnabled() && global) [[unlikely]] {
+        copy = tryCopyForLoopOverMatches(vm, globalObject, thisObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (copy)
+            thisObject = copy;
+    }
+
     // 10. Let results be a new empty List.
     MarkedArgumentBuffer results;
 
@@ -1687,7 +1713,7 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
     // 12. Repeat, while done is false,
     while (true) {
         // a. Let result be ? RegExpExec(rx, S).
-        JSValue result = regExpExec(globalObject, thisObject, string);
+        JSValue result = copy ? copy->exec(globalObject, string) : regExpExec(globalObject, thisObject, string);
         RETURN_IF_EXCEPTION(scope, { });
 
         // b. If result is null, then
