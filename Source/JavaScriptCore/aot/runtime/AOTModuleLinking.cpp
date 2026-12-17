@@ -815,7 +815,7 @@ void Modules::link(const ModuleLinkWalk& walk)
     RETURN_IF_EXCEPTION(scope, void());
     AbstractModuleRecord::readLazyExports(m_instance.globalObject, preparation);
     RETURN_IF_EXCEPTION(scope, void());
-    readDeferredExportsOfImports(walk);
+    readDeferredExportsOfImports(walk, preparation);
     RETURN_IF_EXCEPTION(scope, void());
 
     ModuleLinkingStack stack;
@@ -848,7 +848,7 @@ void Modules::captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkP
     }
     captureSyntheticExports(*walk, preparation);
     RETURN_IF_EXCEPTION(scope, void());
-    if (!walk->importers().empty())
+    if (!walk->importers().empty() || walk->passedOverModules())
         preparation.append(ensureRecord(root));
     keepLinkWalk(WTF::move(walk));
 }
@@ -860,23 +860,23 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
         return;
     // A getter that loads a part of the graph may have outdated the walk that captured the exports, or have used it.
     std::unique_ptr<ModuleLinkWalk> walk = takeLinkWalk(root);
-    if (!walk->listsImportersFor(preparation)) {
-        walk->willListImporters(preparation);
-        walk->replay(scope, [&](ModuleID module) {
-            return status(module) == ModuleStatus::Unlinked;
-        }, [](ModuleLinkWalk::Leaf, ModuleID) { }, [&](ModuleID module, bool resolvesNames) {
-            if (resolvesNames)
-                walk->addImporter(module);
-        });
-    }
-    readDeferredExportsOfImports(*walk);
+    readDeferredExportsOfImports(*walk, preparation);
     RETURN_IF_EXCEPTION(scope, void());
     keepLinkWalk(WTF::move(walk));
 }
 
-void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk)
+void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk, const AbstractModuleRecord::LinkPreparation& preparation)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (!walk.listsAllImportersFor(preparation)) [[unlikely]] {
+        walk.willListImporters(preparation);
+        walk.replay(scope, [&](ModuleID module) {
+            return status(module) == ModuleStatus::Unlinked;
+        }, [](ModuleLinkWalk::Leaf, ModuleID) { }, [&](ModuleID module, bool resolvesNames) {
+            if (resolvesNames)
+                walk.addImporter(module);
+        });
+    }
     MocksInGraph mocks = mocksInGraph(walk.root());
     KeepsAnswers keepsAnswers(*this);
     for (ModuleID module : walk.importers()) {
@@ -957,8 +957,10 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, AbstractModule
         if (status(module) != ModuleStatus::Unlinked)
             return false;
         ModuleRecord* record = recordIfExists(module);
-        if (record && !visited.add(record).isNewEntry)
+        if (record && !visited.add(record).isNewEntry) {
+            walk.didPassOverModule();
             return false;
+        }
         if (needsPath) [[unlikely]]
             path.append(module);
         return true;

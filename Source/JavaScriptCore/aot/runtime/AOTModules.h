@@ -2547,7 +2547,7 @@ private:
     bool hasFileCapturedAfterEvaluation(const ModuleLinkWalk&) const;
     bool resolvesNamesOutsideLibrary(const ModuleLinkWalk&, ThrowScope&) const;
     void captureSyntheticExports(const ModuleLinkWalk&, AbstractModuleRecord::LinkPreparation&);
-    void readDeferredExportsOfImports(const ModuleLinkWalk&);
+    void readDeferredExportsOfImports(const ModuleLinkWalk&, const AbstractModuleRecord::LinkPreparation&);
     BitVector modulesBelowPackageOriginals(const ModuleLinkWalk&, const MocksInGraph&);
     void finishLink(const ModuleLinkWalk&, LinkContext&);
     void didLinkEntryPoint(ModuleID, const MocksInGraph&);
