@@ -1738,6 +1738,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/PutDirectIndexMode.h
     runtime/PutPropertySlot.h
     runtime/RandomizingFuzzerAgent.h
+    runtime/RecentThreadLocals.h
     runtime/ReflectObject.h
     runtime/ReflectObjectInlines.h
     runtime/RegExp.h

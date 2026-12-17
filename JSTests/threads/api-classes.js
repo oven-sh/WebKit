@@ -1,9 +1,9 @@
 //@ requireOptions("--useJSThreads=1")
 load("./resources/harness.js", "caller relative");
 
-function shouldBeHidden(holder, name) {
+function shouldBeHidden(holder, name, configurable = true) {
     const descriptor = Object.getOwnPropertyDescriptor(holder, name);
-    assert(descriptor && descriptor.configurable && !descriptor.enumerable, name);
+    assert(descriptor && descriptor.configurable === configurable && !descriptor.enumerable, name);
     return descriptor;
 }
 
@@ -35,7 +35,7 @@ for (const [name, names] of Object.entries(members)) {
     shouldBe(derived.field, 1);
 
     for (const member of names) {
-        const { value, get, set } = shouldBeHidden(constructor.prototype, member);
+        const { value, get, set } = shouldBeHidden(constructor.prototype, member, member !== "value");
         for (const func of [value, get, set].filter(Boolean)) {
             for (const receiver of [undefined, 1, {}, constructor.prototype, Object.create(instance), new Proxy(instance, {})])
                 shouldThrow(() => func.call(receiver, () => {}), TypeError);

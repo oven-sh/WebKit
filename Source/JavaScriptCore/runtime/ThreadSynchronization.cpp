@@ -874,17 +874,53 @@ DEFINE_VISIT_CHILDREN(JSThreadLocal);
 
 JSValue JSThreadLocal::value(VM& vm)
 {
-    if (JSThread* thread = vm.groupMember()->thread)
-        return thread->locals(vm)->get(this);
-    return m_valueOfMainThread.get();
+    if (auto* place = vm.groupMember()->recentThreadLocals.find(this)) [[likely]]
+        return place->get();
+    return valueSlow(vm);
 }
 
 void JSThreadLocal::setValue(VM& vm, JSValue value)
 {
-    if (JSThread* thread = vm.groupMember()->thread)
-        thread->locals(vm)->set(vm, this, value);
+    auto& recent = vm.groupMember()->recentThreadLocals;
+    if (auto* place = recent.find(this)) [[likely]]
+        place->set(vm, recent.map() ? recent.map() : this, value);
     else
+        setValueSlow(vm, value);
+}
+
+JSValue JSThreadLocal::valueSlow(VM& vm)
+{
+    RecentThreadLocals& recent = vm.groupMember()->recentThreadLocals;
+    JSThread* thread = vm.groupMember()->thread;
+    if (!thread) {
+        recent.add(this, nullptr, m_valueOfMainThread);
+        return m_valueOfMainThread.get();
+    }
+    JSWeakMap* map = thread->locals(vm);
+    if (auto* place = map->findPlaceOfValue(this)) {
+        recent.add(this, map, *place);
+        return place->get();
+    }
+    // So that the next reads find it.
+    setValueSlow(vm, jsUndefined());
+    return jsUndefined();
+}
+
+void JSThreadLocal::setValueSlow(VM& vm, JSValue value)
+{
+    RecentThreadLocals& recent = vm.groupMember()->recentThreadLocals;
+    JSThread* thread = vm.groupMember()->thread;
+    if (!thread) {
         m_valueOfMainThread.set(vm, this, value);
+        recent.add(this, nullptr, m_valueOfMainThread);
+        return;
+    }
+    JSWeakMap* map = thread->locals(vm);
+    uint64_t version = map->version();
+    map->set(vm, this, value);
+    if (map->version() != version)
+        recent.clear();
+    recent.add(this, map, *map->findPlaceOfValue(this));
 }
 
 namespace LibraryLock {

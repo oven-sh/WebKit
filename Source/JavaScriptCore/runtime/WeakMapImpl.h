@@ -95,6 +95,9 @@ public:
     ALWAYS_INLINE JSValue value() const { return JSValue(); }
 
     template<WeakMapBucketSameAsDataKeyValue T = Data>
+    WriteBarrier<Unknown>& placeOfValue() { return m_data.value; }
+
+    template<WeakMapBucketSameAsDataKeyValue T = Data>
     ALWAYS_INLINE void copyFrom(const WeakMapBucket& from)
     {
         m_data.key.copyFrom(from.m_data.key);
@@ -319,6 +322,16 @@ public:
         SharedCellLocker threadLocker { this };
         WeakMapBucketType* bucket = findBucket(key);
         return !bucket ? JSValue() : isWeakMap() ? bucket->value() : JSValue(key);
+    }
+
+    // For a map that only the calling thread uses. The place is good until the version changes, or a collection ends.
+    uint64_t version() const { return m_version; }
+    template<typename T = WeakMapBucketType>
+        requires std::same_as<T, WeakMapBucket<WeakMapBucketDataKeyValue>>
+    WriteBarrier<Unknown>* findPlaceOfValue(JSCell* key)
+    {
+        WeakMapBucketType* bucket = findBucket(key);
+        return bucket ? &bucket->placeOfValue() : nullptr;
     }
 
     ALWAYS_INLINE void add(VM&, JSCell* key, JSValue = JSValue());

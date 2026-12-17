@@ -19,6 +19,7 @@
 #include "AOTTypedArrayKinds.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "OrderingAssembler.h"
+#include "RecentThreadLocals.h"
 #include "ThreadSynchronization.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -409,6 +410,45 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
     return true;
 }
 
+auto SynchronizationEmitter::findThreadLocal(CellPointer local, LBasicBlock isNotFound) -> PlaceOfThreadLocal
+{
+    LValue recent = loadImmutablePointer(AOT_INSTANCE_OFFSET(thread.recentThreadLocals)).value();
+    LValue offset = m_out.bitAnd(m_out.lShr(local.value(), m_out.constInt32(RecentThreadLocals::shiftOfAddress)), m_out.constInt64(RecentThreadLocals::maskOfOffset));
+    LValue entry = m_out.add(recent, offset);
+    auto load = [&](ptrdiff_t offsetInEntry) { return m_out.loadPtr(m_out.address(m_heaps.recentThreadLocals, entry, RecentThreadLocals::offsetOfEntries() + offsetInEntry)); };
+    branchUnless(Condition(m_out.equal(load(OBJECT_OFFSETOF(RecentThreadLocals::Entry, key)), local.value())), isNotFound);
+    return { recent, m_out.address(m_heaps.recentThreadLocals, load(OBJECT_OFFSETOF(RecentThreadLocals::Entry, value)), 0) };
+}
+
+Boxed SynchronizationEmitter::getThreadLocal(const ValueContext& value, CellPointer local)
+{
+    LBasicBlock isNotFound = newBlock();
+    Join<Boxed> join(m_out);
+    join.add(Boxed(m_out.load64(findThreadLocal(local, isNotFound).value)));
+    m_out.appendTo(isNotFound);
+    join.add(callOperation<Boxed>(value, RuntimeOperation::GetThreadLocal, { local }, { .isOnRarePath = true }));
+    return join.finish();
+}
+
+void SynchronizationEmitter::setThreadLocal(const ValueContext& value, CellPointer local, ValueID operand)
+{
+    LBasicBlock isNotFound = newBlock();
+    LBasicBlock isDone = newBlock();
+    Boxed stored = boxedOperand(value, operand);
+    PlaceOfThreadLocal place = findThreadLocal(local, isNotFound);
+    if (typeOf(operand).hasCells()) {
+        emitter<BarrierEmitter>().storeRelease(stored.value(), place.value);
+        LValue map = m_out.loadPtr(m_out.address(m_heaps.recentThreadLocals, place.recent, RecentThreadLocals::offsetOfMap()));
+        emitter<BarrierEmitter>().barrier(value, CellPointer(m_out.select(m_out.isNull(map), local.value(), map)));
+    } else
+        m_out.store64(stored.value(), place.value);
+    m_out.jump(isDone);
+    m_out.appendTo(isNotFound);
+    callOperation<Integer>(value, RuntimeOperation::SetThreadLocal, { local, stored }, { .isOnRarePath = true });
+    m_out.jump(isDone);
+    m_out.appendTo(isDone);
+}
+
 bool SynchronizationEmitter::tryGenerateCall(const ValueContext& value)
 {
     const BuiltinOverload& overload = m_builtins.at(value->overload());
@@ -422,8 +462,13 @@ bool SynchronizationEmitter::tryGenerateCall(const ValueContext& value)
     };
 
     const BuiltinID builtin = m_builtins.canonicalID(overload.builtin);
-    if (builtin == Builtins::ThreadLocalPrototypeValue && overload.mode == BuiltinCallMode::Get && isInstanceOf(receiver, BuiltinClasses::ThreadLocal))
-        return finishWith(callOperation<Boxed>(value, RuntimeOperation::GetThreadLocal, { cellOf(receiver) }));
+    if (builtin == Builtins::ThreadLocalPrototypeValue && isInstanceOf(receiver, BuiltinClasses::ThreadLocal)) {
+        if (overload.mode == BuiltinCallMode::Set) {
+            setThreadLocal(value, cellOf(receiver), arguments[0]);
+            return finishWith(undefined());
+        }
+        return finishWith(getThreadLocal(value, cellOf(receiver)));
+    }
     if (overload.mode != BuiltinCallMode::Call)
         return false;
 

@@ -635,9 +635,17 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - No operation declares that it settles, since another reader can do so at any moment. All that code can keep of a striped table is the pointer to it. Each user of that tests
   `keysAreInImage`, or that the table is not `Live`, and settling changes neither. A place is found only in a live table, and its user loads the pointer anew (`storageWithPlaces()`).
 
+## `ThreadLocal` in compiled code
+
+A thread's values are in a `WeakMap` of its `JSThread`, and the main thread's in the `JSThreadLocal`. `RecentThreadLocals` remembers where 32 of them are. Compiled code finds the place in that and reads or
+writes it without a call. The table is one for each VM, and is emptied whenever a place in it can go stale: when the VM goes on with another thread, when the map gets a new table and at the end of each
+collection. A thread can go on on another VM after any call, so the table's address is loaded again behind each.
+
+`ThreadLocal.prototype.value` is not configurable. Otherwise a program's `box.value = x`, where the compiler does not know the box, would cost every `ThreadLocal` its fast path.
+
 ## `Lock` in compiled code
 
-`hold()` is a function of the prelude, which the walk copies into the caller together with its callback. The methods of `Lock`, `Condition` and `ThreadLocal` are constants unless the program writes them.
+`hold()` is a function of the prelude, which the walk copies into the caller together with its callback. The methods of `Lock` and `Condition` are constants unless the program writes them.
 Where the receiver is not proven, the names `hold`, `wait`, `notify` and `notifyAll` open a guess at the callee.
 
 Each hold has a `CompiledHold` in its frame. They are chained from the VM, so that a termination can end them, and so that `asyncWait()` can say that one has lost its lock.

@@ -34,6 +34,9 @@ const newError = {
   implementation: b.generic,
 } satisfies b.FunctionField;
 
+// Not configurable. A box of the program also has a `value`, and a store to one that the compiler knows nothing about would open this one.
+const unreplaceableMembers = ["ThreadLocal.value"];
+
 const threadClass = (name: string, options: b.ClassOptions) => {
   const proto = options.extends ? { ...options.proto } : { ...options.proto, "@@toStringTag": b.property(b.string) };
   return [
@@ -46,7 +49,9 @@ const threadClass = (name: string, options: b.ClassOptions) => {
       ...Object.keys(proto).map(member => `prototype.${member}`),
     ].flatMap(member => b.extend(`${name}.${member}`, { marks: ["NeedsThreads"] })),
     ...(options.lockedMembers ? ["constructor", ...Object.keys(options.proto!)] : []).flatMap(member =>
-      b.extend(`${name}.prototype.${member}`, { mutability: "ConstantUnlessWritten" }),
+      b.extend(`${name}.prototype.${member}`, {
+        mutability: unreplaceableMembers.includes(`${name}.${member}`) ? "AlwaysLocked" : "ConstantUnlessWritten",
+      }),
     ),
   ];
 };
@@ -139,7 +144,7 @@ export default b.declarations(
           value: b.any,
           capability: "js",
           uses: { this: b.inspected, value: [b.everything] },
-          implementation: b.generic,
+          implementation: b.hostCall,
         },
       },
     },
