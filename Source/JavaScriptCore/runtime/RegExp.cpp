@@ -625,6 +625,20 @@ void RegExp::countInterpretedMatch(VM& vm)
 #endif
 
 #if ENABLE(YARR_JIT)
+NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+}
+
+NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset)
+{
+    Vector<int, 32> offsetVector;
+    offsetVector.grow(offsetVectorSize());
+    int result = matchBehindMatchLimit(vm, s, startOffset, offsetVector.mutableSpan().data());
+    return result >= 0 ? MatchResult(result, offsetVector[1]) : MatchResult::failed();
+}
+
 bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize charSize, std::optional<StringView> sampleString, Yarr::ExecutionMode mode)
 {
 #if ENABLE(JIT)

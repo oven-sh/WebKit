@@ -444,7 +444,8 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Steps
 // A program that counts turns keeps the table from the start: it takes the turns of a search that it leaves out off matchLimit, and so gives up exactly where it would without the table.
 // A fast program of a pattern whose turns the JIT does not count starts over with the table. Any other fast program gives up, since with the table its steps would say nothing about the JIT's turns:
 // HandsOverEarly. RemembersFromStart is for the checking mode.
-enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart };
+// RemembersBehindMatchLimit: the JIT has given the match up, so this gives up soon where the table does not keep it in linear time.
+enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart, RemembersBehindMatchLimit };
 
 enum class FlatProgramDecline : uint8_t {
     ClassWithStrings,

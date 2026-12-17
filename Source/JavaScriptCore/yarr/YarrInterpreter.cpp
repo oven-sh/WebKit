@@ -3649,6 +3649,20 @@ static bool hasGivenUp(JSRegExpResult flatResult)
     return flatResult == JSRegExpResult::ErrorNoMemory || flatResult == JSRegExpResult::ErrorHitLimit || flatResult == JSRegExpResult::JITCodeFailure;
 }
 
+// The steps of a program that keeps a table are no measure of those of the JIT, so they are not counted against its limit. Keyed by captures, the table does not keep a match in linear time.
+static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output)
+{
+    if (!program.memoRows || program.captureKeyedMemoRows)
+        return offsetNoMatch;
+    JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersBehindMatchLimit);
+    return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+}
+
+unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+{
+    return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output) : offsetNoMatch;
+}
+
 static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
@@ -3658,8 +3672,11 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
-        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns))
+        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns)) {
+            if (*result == JSRegExpResult::ErrorHitLimit)
+                return matchRememberingFailedSearches(program, input, start, output);
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+        }
     }
     if (flatResult == JSRegExpResult::ErrorNoMemory) {
         if (auto result = matchDroppingFrames(bytecode, input, start, output))
@@ -3682,7 +3699,10 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    if (result == JSRegExpResult::ErrorHitLimit)
+        return matchRememberingFailedSearches(program, input, start, output);
+    return matchStart;
 }
 
 static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)

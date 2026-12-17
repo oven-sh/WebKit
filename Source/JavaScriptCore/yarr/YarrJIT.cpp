@@ -2956,7 +2956,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (!m_hitMatchLimit.empty()) {
             m_hitMatchLimit.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorNoMatch)), m_regs.returnRegister);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
 #else
             moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
 #endif
