@@ -26,6 +26,7 @@
 
 namespace JSC {
 
+class DeferGC;
 class JSFinalObject;
 class JSGlobalObject;
 class JSObject;
@@ -95,7 +96,6 @@ struct ExcludedRun {
 JSFinalObject* tryCopyAsOrdinaryObject(VM&, JSGlobalObject*, JSObject* source, ExcludedRun);
 
 struct FieldMovePlanKey {
-    bool isForgotten { false };
     uint64_t sourceWords { 0 };
     uint64_t targetWords { 0 };
     Structure* sourceStructure { nullptr };
@@ -109,8 +109,10 @@ public:
     explicit FieldMovePlanCache(State&);
     ~FieldMovePlanCache();
 
-    const FieldMovePlan* find(const FieldMovePlanKey&);
-    const FieldMovePlan& add(FieldMovePlanKey&&, std::unique_ptr<FieldMovePlan>&&);
+    // A collection may free the plan.
+    const FieldMovePlan* find(const DeferGC&, const FieldMovePlanKey&);
+    const FieldMovePlan& add(const DeferGC&, FieldMovePlanKey&&, std::unique_ptr<FieldMovePlan>&&);
+    size_t numberOfPlansForTesting() const;
     size_t removeDeadEntries(VM&, CollectionScope);
 
 private:

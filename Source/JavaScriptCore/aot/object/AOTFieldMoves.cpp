@@ -252,9 +252,8 @@ FieldMovePlanCache::Set& FieldMovePlanCache::setFor(const FieldMovePlanKey& key)
     return (*m_sets)[hashOfFieldMovePlanKey(key) % numberOfSets];
 }
 
-const FieldMovePlan* FieldMovePlanCache::find(const FieldMovePlanKey& key)
+const FieldMovePlan* FieldMovePlanCache::find(const DeferGC&, const FieldMovePlanKey& key)
 {
-    ASSERT(!key.isForgotten);
     if (m_lastFound && m_lastFound->key == key)
         return m_lastFound->plan.get();
     if (!m_sets)
@@ -268,7 +267,7 @@ const FieldMovePlan* FieldMovePlanCache::find(const FieldMovePlanKey& key)
     return nullptr;
 }
 
-const FieldMovePlan& FieldMovePlanCache::add(FieldMovePlanKey&& key, std::unique_ptr<FieldMovePlan>&& plan)
+const FieldMovePlan& FieldMovePlanCache::add(const DeferGC&, FieldMovePlanKey&& key, std::unique_ptr<FieldMovePlan>&& plan)
 {
     ASSERT(plan);
     if (!m_sets)
@@ -276,13 +275,25 @@ const FieldMovePlan& FieldMovePlanCache::add(FieldMovePlanKey&& key, std::unique
     m_lastFound = nullptr;
     Set& set = setFor(key);
     auto way = std::ranges::find_if(set.ways, [](auto& candidate) {
-        return !candidate || candidate->key.isForgotten;
+        return !candidate;
     });
     if (way == set.ways.end())
         way = set.ways.begin() + set.nextVictim++ % waysPerSet;
     *way = makeUnique<Entry>(WTF::move(key), WTF::move(plan));
     m_writes.recordAll();
     return *(*way)->plan;
+}
+
+size_t FieldMovePlanCache::numberOfPlansForTesting() const
+{
+    if (!m_sets)
+        return 0;
+    size_t number = 0;
+    for (const Set& set : *m_sets) {
+        for (auto& way : set.ways)
+            number += !!way;
+    }
+    return number;
 }
 
 size_t FieldMovePlanCache::removeDeadEntries(VM& vm, CollectionScope scope)
@@ -297,9 +308,7 @@ size_t FieldMovePlanCache::removeDeadEntries(VM& vm, CollectionScope scope)
             for (auto& way : set.ways) {
                 if (!way || (!isDead(way->key.sourceStructure) && !isDead(way->plan->structure)))
                     continue;
-                way->key.isForgotten = true;
-                way->key.sourceStructure = nullptr;
-                way->plan->structure = nullptr;
+                way = nullptr;
                 ++removed;
             }
         }
@@ -437,9 +446,9 @@ JSFinalObject* tryCopyAsOrdinaryObject(VM& vm, JSGlobalObject* realm, JSObject* 
         return tryCopyDictionary(vm, source);
     }
     FieldMovePlanCache& plans = state.objects->caches->movePlans;
-    const FieldMovePlan* plan = plans.find(key);
+    const FieldMovePlan* plan = plans.find(deferGC, key);
     if (!plan) {
-        plan = &plans.add(WTF::move(key), createPlanForOrdinaryCopy(vm, state, realm, source, excluded));
+        plan = &plans.add(deferGC, WTF::move(key), createPlanForOrdinaryCopy(vm, state, realm, source, excluded));
         countEvent(vm, RuntimeCounterID::FieldMovePlansCreated);
     }
     if (!plan->isUsable())

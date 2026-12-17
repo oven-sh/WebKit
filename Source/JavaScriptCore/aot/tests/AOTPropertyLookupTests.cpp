@@ -9,6 +9,7 @@
 
 #include "AOTAssignmentPlans.h"
 #include "AOTChainDependents.h"
+#include "AOTFieldMoves.h"
 #include "AOTLoadedProgramTestSupport.h"
 #include "AOTObject.h"
 #include "AOTOperationCallScope.h"
@@ -628,6 +629,29 @@ static void testAssignmentPlansOfDeadStructuresAreReused(LoadedProgram& program)
     AOT_TEST_CHECK(!sources.hasOverflowed() && plans.size() <= 2 * plansPerRound);
 }
 
+static void testFieldMovePlansOfDeadStructuresAreFreed(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    FieldMovePlanCache& cache = program.state().objects->caches->movePlans;
+    constexpr unsigned numberOfCopies = 128;
+    for (unsigned round = 0; round < 2; ++round) {
+        {
+            DeferGC deferGC(vm);
+            for (unsigned index = 0; index < numberOfCopies; ++index) {
+                Identifier name = Identifier::fromString(vm, makeString("copied"_s, index));
+                JSObject* source = constructEmptyObject(program.realm());
+                source->putDirect(vm, name, jsNumber(index));
+                flattenOnce(vm, source);
+                JSFinalObject* copy = tryCopyAsOrdinaryObject(vm, program.realm(), source, { });
+                AOT_TEST_CHECK(copy && copy->getDirect(vm, name) == jsNumber(index));
+            }
+            AOT_TEST_CHECK(cache.numberOfPlansForTesting() > numberOfCopies / 2);
+        }
+        vm.heap.collectNow(Sync, CollectionScope::Full);
+        AOT_TEST_CHECK(cache.numberOfPlansForTesting() < numberOfCopies / 8);
+    }
+}
+
 static void testNamedChangesOfAnObjectWithManyDependents(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -1069,6 +1093,7 @@ std::span<const NativeTest> propertyLookupTests()
         { "property-lookup/symbol-of-each-realm-is-never-filed-in-front"_s, runSymbolOfEachRealmIsNeverFiledInFront },
         { "property-lookup/evicted-dependents-are-dropped-when-the-table-has-doubled"_s, withProgram<testEvictedDependentsAreDroppedWhenTheTableHasDoubled> },
         { "property-lookup/assignment-plans-of-dead-structures-are-reused"_s, withProgram<testAssignmentPlansOfDeadStructuresAreReused> },
+        { "property-lookup/field-move-plans-of-dead-structures-are-freed"_s, withProgram<testFieldMovePlansOfDeadStructuresAreFreed> },
         { "property-lookup/names-of-evicted-dependents-are-not-read-behind-created-members"_s, withProgram<testNamesOfEvictedDependentsAreNotReadBehindCreatedMembers> },
         { "property-lookup/dependent-of-compiled-structure-leaves-other-structure-with-its-id-alone"_s, withProgram<testDependentOfCompiledStructureLeavesOtherStructureWithItsIDAlone> },
         { "property-lookup/named-changes-of-an-object-with-many-dependents"_s, withProgram<testNamedChangesOfAnObjectWithManyDependents> },
