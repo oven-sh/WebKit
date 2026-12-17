@@ -380,7 +380,7 @@ That relies on an `await` going on in the Thread that awaited. A position that i
   A few go among the words of the fiber, and the rest stay in the map, which goes along.
 - The keys are weak, but for those few. A value lives as long as its key, and while its Thread is set aside.
 - Making the property read-only fixes it for all threads, at what the thread that does so sees.
-- A `matchAll()` iterator has one position for all threads, if its matcher is a RegExp whose `lastIndex` is no object, symbol or BigInt. Steps that overlap in an `exec()` of the program can repeat matches.
+- A `matchAll()` iterator has one position for all threads, if its matcher is a RegExp. The next thread gets `lastIndex` as an integer from 0 to 2^32 - 1, not the value that an `exec()` of the program stored: anything that is no positive number once converted, and any object, symbol or BigInt, becomes 0. Steps that overlap in an `exec()` of the program can repeat matches.
 
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: all that the interpreter and the runtime make for the program, and in compiled code those that the
 analysis calls `Shared` or sees written and handed over (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs stores and matches of other RegExps no test.

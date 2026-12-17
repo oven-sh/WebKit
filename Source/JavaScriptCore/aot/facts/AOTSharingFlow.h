@@ -251,6 +251,7 @@ struct AccessData {
     Node stored;
     bool isToOtherReceiver { false }; // The name was looked up in another object, so it is defined whatever this one inherits.
     bool makesPrototype { false }; // The base becomes one. Its own link is not what is read, so it does not help that that is locked.
+    bool leavesOutLastIndex { false }; // For a read of the object as a whole.
 };
 
 struct Reaction {

@@ -875,13 +875,9 @@ BitVector Classifier::findRegExpsThatChangeThreads()
     for (uint32_t index = 0; index < m_objects.size(); ++index)
         changesHands.set(index, m_flow.objects[index].is(BuiltinClasses::RegExp) && (changesHands.get(index) || m_objects[index].publishedBy));
     auto mayUseLastIndex = [&](const AccessData& access) {
-        if (access.kind == AccessKind::Hold)
+        if (access.kind == AccessKind::Hold || access.leavesOutLastIndex || (access.kind == AccessKind::Read && access.key == Slot::Prototype))
             return false;
-        if (access.key)
-            return m_flow.mayOverlap(access.key, m_flow.keyOf(BuiltinNames::lastIndex));
-        // A built-in getter, such as `source`, reads the object as a whole.
-        const auto& step = m_flow.at(access.step);
-        return access.kind != AccessKind::Read || !step.isOperation || m_flow.facts.bodies().at(m_flow.at(step.activation).function).opcodeOf(ValueID(step.position)) != Opcode::PropGet;
+        return m_flow.mayOverlap(access.key, m_flow.keyOf(BuiltinNames::lastIndex));
     };
     BitVector isWritten;
     BitVector isUsedOnThread;

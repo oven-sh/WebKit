@@ -283,6 +283,8 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
     Protocols protocols = parameter.protocols;
     BuiltinID holder = flow.builtins.at(m_builtin).holder;
     bool fillsOnlyViews = holder && flow.builtins.has(BuiltinMark::FillsOnlyViews, holder);
+    bool getsSourceOrFlags = holder == Builtins::RegExpPrototype && flow.builtins.at(m_builtin).kind == BuiltinKind::Accessor;
+    bool leavesOutLastIndex = getsSourceOrFlags || m_builtin == Builtins::RegExpPrototypeToString || m_builtin == Builtins::String;
     bool goesDeep = parameter.uses.containsAny({ OperandUse::AppliesTransitively, OperandUse::AppliesToContents }) || parameter.conversion == BuiltinConversion::Dictionary;
     Node reached = flow.join(step, { given });
     Node objects = flow.select(step, reached, [](auto& data) { return !data.isPrimitive(); });
@@ -299,7 +301,9 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
         Node promise = protocols ? flow.select(step, result, [](auto& data) { return data.is(BuiltinClasses::Promise); }) : Node();
         if (parameter.operand.isReceiver())
             flow.whenFilled(promise, [=, &flow] { flow.reject(step, promise, flow.at(step).thrown); });
-        flow.touch(step, objects, AccessKind::Read);
+        AccessData read { step, objects, { }, AccessKind::Read, false, { }, { } };
+        read.leavesOutLastIndex = leavesOutLastIndex;
+        flow.access(read);
         if (parameter.uses.contains(OperandUse::WritesContents))
             flow.touch(step, fillsOnlyViews ? flow.select(step, objects, [](auto& data) { return data.kind != ObjectKind::Plain; }) : objects, AccessKind::Write);
         if (overload.effects.writes.contains(AbstractHeap::ExternalState) && !goesDeep)
