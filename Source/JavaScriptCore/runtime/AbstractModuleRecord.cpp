@@ -1995,8 +1995,7 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
         LinkPreparation preparation(moduleLoader());
         generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
-        if (preparation.importers)
-            readLazyExports(globalObject, preparation);
+        readLazyExports(globalObject, preparation);
         if (moduleLoader()->someModuleLacksLazyExport() && !scope.exception()) [[unlikely]]
             readLazyExportsOfLinkedModules(globalObject);
         if (scope.exception()) [[unlikely]] {
@@ -2558,24 +2557,22 @@ bool AbstractModuleRecord::LinkPreparation::isPreparedByLinkAround(AbstractModul
 
 void AbstractModuleRecord::LinkPreparation::append(CyclicModuleRecord* module, std::span<const Request> requestsOfModule)
 {
-    if (!importers)
-        importers.emplace();
-    importers->modules.append(module);
+    modules.append(module);
     for (const Request& request : requestsOfModule)
-        importers->requestedModules.append(request.module);
-    importers->requests.append(requestsOfModule);
-    importers->endsOfRequests.append(importers->requests.size());
+        requestedModules.append(request.module);
+    requests.append(requestsOfModule);
+    endsOfRequests.append(requests.size());
 }
 
 CyclicModuleRecord* AbstractModuleRecord::LinkPreparation::moduleAt(size_t index) const
 {
-    return uncheckedDowncast<CyclicModuleRecord>(importers->modules.at(index));
+    return uncheckedDowncast<CyclicModuleRecord>(modules.at(index));
 }
 
 auto AbstractModuleRecord::LinkPreparation::requestsAt(size_t index) const -> std::span<const Request>
 {
-    unsigned start = index ? importers->endsOfRequests[index - 1] : 0;
-    return importers->requests.subspan(start, importers->endsOfRequests[index] - start);
+    unsigned start = index ? endsOfRequests[index - 1] : 0;
+    return requests.subspan(start, endsOfRequests[index] - start);
 }
 
 bool AbstractModuleRecord::reexportsNamesOfOtherModules() const
@@ -2599,10 +2596,10 @@ void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const L
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!preparation.importers)
+    if (!preparation.modules.size())
         return;
     bool mayImportThroughOthers = vm.hasCompiledCode() || preparation.moduleAt(0)->moduleLoader()->hasReexportedLazyExports();
-    for (size_t index = 0; index < preparation.importers->modules.size(); ++index) {
+    for (size_t index = 0; index < preparation.modules.size(); ++index) {
         CyclicModuleRecord* module = preparation.moduleAt(index);
 #if ENABLE(AOT)
         if (auto* compiled = AOT::compiledModule(vm, module)) {

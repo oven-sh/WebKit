@@ -11479,12 +11479,7 @@ Vector<CyclicModuleRecord*> ModuleRecord::recordsOfProgram(JSGlobalObject* globa
 }
 
 LinkScope::LinkScope(JSGlobalObject* globalObject)
-    : LinkScope(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
-{
-}
-
-LinkScope::LinkScope(Modules* modules)
-    : m_modules(modules)
+    : m_modules(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
 {
     if (!m_modules)
         return;
