@@ -205,7 +205,7 @@ Rules for an edit to an upstream test:
 
 - Fork code: `interpretBehindMatchLimit()` and `matchRememberingFailedSearches()` in `yarr/YarrInterpreter.cpp`.
 - Why: upstream gives a match up after `Yarr::matchLimit` steps (100,000,000) and reports no match, also where there is one. The
-  fork still does where its flat program has no such table, or keys it by captures (a pattern with back references).
+  fork still does where its flat program has no such table, or where the search reads a back reference over and over.
 - How to recognize it: a pattern that upstream takes a second over and does not match, matches.
 - Files (1): `stress/regexp-fixedcount-zero-length-content-backtrack.js` (one assertion).
 
@@ -326,6 +326,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-greedy-group-with-minimum-can-match-empty.js` | `YarrPattern` drops the minimum of a greedy group that has no maximum and whose body can match the empty string: the results are the same as with the minimum |
 | `stress/regexp-long-source.js` | the limit of 1 MiB on the source of a pattern does not include the text of character classes made only of characters and ranges, up to 4 MiB in all. Everything else is "too large" where it was before |
 | `stress/regexp-lookaround-releases-paren-contexts.js` | YarrJIT frees the state of the groups in a lookaround once the lookaround has matched: a search over a long input finds its match, where it used to run out of stack and report none |
+| `stress/regexp-failed-search-without-back-reference.js` | a search that has failed before it read a back reference is not made again for other captures, and one that has read it is (A15) |
 | `stress/regexp-match-behind-the-match-limit.js` | a match that takes the JIT more steps than `Yarr::matchLimit` is made again with a table of failed searches (A15): the listed searches find their matches |
 | `stress/regexp-many-single-character-alternatives.js` | a long run of neighbouring one-character alternatives becomes several character classes: matches are right at the sizes around each split, and at 50,000 alternatives, where finishing one class was quadratic |
 | `stress/regexp-repeated-group-saves-the-alternative-that-matched.js` | before each iteration of a repeated group YarrJIT saves only the frame slots of the alternative that matched the iteration before: patterns that backtrack into earlier iterations give the listed results |

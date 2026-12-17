@@ -3534,7 +3534,7 @@ static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program,
     return matchFlatProgramBehindSurrogate(program, input, start, output, policy);
 }
 
-// Answers nothing where the pattern has no such program, or the program has given up for want of frames.
+// Answers nothing where the pattern has no such program, or the program has given up before the turns ran out.
 static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns)
 {
     ConcurrentJSLocker locker(bytecode->m_lock);
@@ -3560,9 +3560,8 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
     program->remainingTurns = matchLimit;
     JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
     remainingTurns = program->remainingTurns;
-    if (result == JSRegExpResult::ErrorNoMemory || result == JSRegExpResult::JITCodeFailure)
+    if (result == JSRegExpResult::ErrorNoMemory || result == JSRegExpResult::JITCodeFailure || (result == JSRegExpResult::ErrorHitLimit && remainingTurns))
         return std::nullopt;
-    ASSERT(result != JSRegExpResult::ErrorHitLimit || !remainingTurns);
     return result;
 }
 
@@ -3649,10 +3648,10 @@ static bool hasGivenUp(JSRegExpResult flatResult)
     return flatResult == JSRegExpResult::ErrorNoMemory || flatResult == JSRegExpResult::ErrorHitLimit || flatResult == JSRegExpResult::JITCodeFailure;
 }
 
-// The steps of a program that keeps a table are no measure of those of the JIT, so they are not counted against its limit. Keyed by captures, the table does not keep a match in linear time.
+// The steps of a program that keeps a table are no measure of those of the JIT, so they are not counted against its limit.
 static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output)
 {
-    if (!program.memoRows || program.captureKeyedMemoRows)
+    if (!program.memoRows)
         return offsetNoMatch;
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersBehindMatchLimit);
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
