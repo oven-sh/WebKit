@@ -17,6 +17,7 @@
 #include "AOTOperationContext.h"
 #include "AOTStubsArrays.h"
 #include "AOTThrowEmitter.h"
+#include "AOTTypeTestEmitter.h"
 #include "AOTVectorOutput.h"
 #include "CompleteSubspace.h"
 #include <algorithm>
@@ -28,7 +29,7 @@ namespace JSC { namespace AOT { namespace Typed {
 struct RowLoop {
     enum class Form : uint8_t { Sum, ColumnSum, Map, Gather, Nest };
     struct Step {
-        enum class Kind : uint8_t { Value, Name, OwnTest, Test, Row, Element };
+        enum class Kind : uint8_t { Value, Name, OwnTest, Test, Row, Element, Check };
         Kind kind { Kind::Value };
         BlockID block;
         ValueID value;
@@ -197,6 +198,7 @@ private:
     bool exploreBody(const Edge&, const Body& before);
     bool isPartOf(const Body&, ValueID access, ValueID term) const;
     bool addOperation(BlockID, ValueID);
+    bool isBoxed(ValueID value) const { return at(value).representation == Representation::Cell || at(value).representation == Representation::JSValue; }
     bool isPointer(ValueID value) const { return at(value).representation == Representation::Cell || (at(value).representation == Representation::JSValue && m_generator.typeOf(value).isObject()); }
     bool isPosition(ValueID value) const { return at(value).representation == Representation::Int32 || (at(value).representation == Representation::Int64 && m_generator.typeOf(value).integers.minimum >= 0); }
     bool addInnerOperation(Body&, BlockID, ValueID);
@@ -480,8 +482,14 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         m_found.stepsAfter.append({ Step::Kind::Value, block, value, { }, true, 0 });
         return true;
     }
-    if (operation.opcode == Opcode::CheckProof)
+    if (operation.opcode == Opcode::CheckProof) {
+        if (operation.isLeftToTestBehind())
+            return true;
+        if (m_found.store || isBehindNested() || !isBoxed(operation.valueOperand()))
+            return false;
+        steps().append({ Step::Kind::Check, block, value, { }, true, 0 });
         return true;
+    }
     if (operation.opcode == Opcode::RequireObjectCoercible && !m_found.store) {
         if (isBehindNested() || m_isNest || at(operation.valueOperand()).representation != Representation::JSValue || operation.representation != Representation::JSValue || !m_generator.typeOf(value).isObject())
             return false;
@@ -528,6 +536,14 @@ bool RowLoopFinder::addInnerOperation(Body& body, BlockID block, ValueID value)
 {
     static constexpr OpcodeSet looksAtRows { Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::HasArrayStorage, Opcode::Narrowed, Opcode::Unbox, Opcode::WidenInteger, Opcode::NarrowInteger };
     const Operation& operation = at(value);
+    if (operation.opcode == Opcode::CheckProof) {
+        if (operation.isLeftToTestBehind())
+            return true;
+        if (m_found.sum || !body.stores.isEmpty() || !isInvariant(value) || !isBoxed(operation.valueOperand()))
+            return false;
+        body.decisions.append({ Step::Kind::Check, block, value, { }, true, 0 });
+        return true;
+    }
     if (operation.opcode == Opcode::PutDoubleIndex) {
         if (m_found.sum || !operation.isInBounds() || passed(operation.positionOperand()) != m_found.innerCounter || !isInvariant(operation.arrayOperand()) || at(operation.arrayOperand()).representation != Representation::Cell || body.stores.size() == 2)
             return false;
@@ -1328,6 +1344,7 @@ private:
     void leave(const Exit&);
     void emitExits();
     void emitSteps(std::span<const Step>, const Exit&);
+    void emitCheck(BlockID, ValueID check, LBasicBlock fails);
     void emitRowElement(const Step&, const Exit&);
     void emitElementStore(const Step&, const Exit&);
     void emitPoll();
@@ -1449,6 +1466,19 @@ LValue RowLoopEmitter::emitRowCell(const RowGuard& guard, LValue storage, LValue
     return row;
 }
 
+void RowLoopEmitter::emitCheck(BlockID block, ValueID check, LBasicBlock fails)
+{
+    const Operation& operation = m_code.at(check);
+    Operand checked { Representation::JSValue, valueOf(operation.valueOperand(), block) };
+    ValueContext context = m_generator.contextOf(block, check);
+    SetForScope<const OperationContext*> whileChecking(m_generator.m_operation, &context);
+    TypeTestEmitter& tests = m_generator.emitter<TypeTestEmitter>();
+    LBasicBlock passes = m_out.newBlock();
+    ScopeFork fork = m_out.forkScope();
+    tests.emitPerFunctionBranch(checked, tests.planFor(operation.typeWithoutProof(), Representation::JSValue, operation.checkedType()), { normalEdge(passes), unlikelyEdge(fails) });
+    m_out.appendToJoin(passes, fork);
+}
+
 void RowLoopEmitter::emitRowElement(const Step& step, const Exit& exit)
 {
     const Operation& operation = m_code.at(step.value);
@@ -1485,6 +1515,12 @@ void RowLoopEmitter::emitSteps(std::span<const Step> steps, const Exit& exit)
 {
     for (const Step& step : steps) {
         switch (step.kind) {
+        case Step::Kind::Check: {
+            LBasicBlock fails = m_out.newBlock();
+            m_exits.append({ fails, exit });
+            emitCheck(step.block, step.value, fails);
+            break;
+        }
         case Step::Kind::Element:
             emitRowElement(step, exit);
             break;
@@ -1690,6 +1726,10 @@ LValue RowLoopEmitter::emitCountedRows(const RowGuard& guard, LValue needed, LVa
     m_out.branch(m_out.notZero64(row), normalEdge(isPresent), unlikelyEdge(fails));
     m_out.appendTo(isPresent);
     for (BlockID block : guard.checkBlocks) {
+        for (ValueID value : m_code.valuesOf(block)) {
+            if (m_generator.opcodeOf(value) == Opcode::CheckProof && !m_code.at(value).isLeftToTestBehind())
+                emitCheck(block, value, fails);
+        }
         ValueID test = m_generator.testReadByBranchAlone(block, m_code.at(block).terminator);
         LBasicBlock passes = m_out.newBlock();
         name(test, nullptr);
@@ -2388,7 +2428,7 @@ void RowLoopEmitter::emitBodies()
         }
         for (size_t place = entries[index].place; place < body.decisions.size(); ++place) {
             const Step& step = body.decisions[place];
-            if (step.kind == Step::Kind::Value) {
+            if (step.kind == Step::Kind::Value || step.kind == Step::Kind::Check) {
                 emitSteps(std::span(&step, 1), m_front);
                 if (m_generator.m_hasFailed)
                     return;
