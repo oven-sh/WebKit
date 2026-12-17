@@ -1,6 +1,6 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 138 of them and
+`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 139 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
@@ -207,7 +207,8 @@ Rules for an edit to an upstream test:
 - Why: upstream gives a match up after `Yarr::matchLimit` steps (100,000,000) and reports no match, also where there is one. The
   fork still does where its flat program has no such table, or where the search reads a back reference over and over.
 - How to recognize it: a pattern that upstream takes a second over and does not match, matches.
-- Files (1): `stress/regexp-fixedcount-zero-length-content-backtrack.js` (one assertion).
+- Files (2): `stress/regexp-fixedcount-zero-length-content-backtrack.js` (one assertion),
+  `LayoutTests/fast/regex/script-tests/slow.js` with `slow-expected.txt` (one assertion).
 
 ---
 
