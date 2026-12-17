@@ -223,6 +223,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBackOff, size_t, (Instance* instan
     return true;
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSetThreadLocal, size_t, (Instance* instance, JSCell* local, EncodedJSValue value))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTSetThreadLocal);
+    uncheckedDowncast<JSThreadLocal>(local)->setValue(vm, JSValue::decode(value));
+    OPERATION_RETURN(scope, true);
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetThreadLocal, EncodedJSValue, (Instance* instance, JSCell* local))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetThreadLocal);

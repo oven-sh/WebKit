@@ -9203,6 +9203,11 @@ LinkType LinkFlow::typeOf(SiteID site, BuiltinClassID builtinClass)
     return type;
 }
 
+static bool instancesBeginEscapedInLinkFlow(const Program& program, BuiltinClassID builtinClass)
+{
+    return program.builtins().isSameOrSubclassOf(builtinClass, BuiltinClasses::Error);
+}
+
 SiteID LinkFlow::siteOf(MakerOfSite maker, uint32_t number, uint32_t part, BuiltinClassID builtinClass, bool onlyWaitRightBehindSeesIt, bool isOfClassItself, bool isCreatedWithoutHoles, bool isCreatedWithoutEngineNames)
 {
     RELEASE_ASSERT(builtinClass && part < 1u << 16);
@@ -9221,6 +9226,8 @@ SiteID LinkFlow::siteOf(MakerOfSite maker, uint32_t number, uint32_t part, Built
         if (isNewEntry) {
             Site site;
             site.builtinClass = builtinClass;
+            site.hasEscaped = instancesBeginEscapedInLinkFlow(program, builtinClass);
+            site.isToldToEscape = site.hasEscaped;
             site.onlyWaitRightBehindSeesIt = onlyWaitRightBehindSeesIt;
             site.isOfClassItself = isOfClassItself;
             site.holdsFunctionsAlone = builtinClass == BuiltinClasses::Function;

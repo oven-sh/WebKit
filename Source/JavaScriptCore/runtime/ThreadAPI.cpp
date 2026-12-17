@@ -396,10 +396,10 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     auto method = [&](JSObject* holder, ASCIILiteral name, unsigned length, NativeFunction function) {
         holder->putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, name), length, function, ImplementationVisibility::Public, NoIntrinsic, dontEnum);
     };
-    auto accessor = [&](JSObject* holder, ASCIILiteral name, NativeFunction getter, NativeFunction setter) {
+    auto accessor = [&](JSObject* holder, ASCIILiteral name, NativeFunction getter, NativeFunction setter, unsigned attributes = 0) {
         JSObject* getterFunction = JSFunction::create(vm, globalObject, 0, makeString("get "_s, name), getter, ImplementationVisibility::Public);
         JSObject* setterFunction = setter ? JSFunction::create(vm, globalObject, 1, makeString("set "_s, name), setter, ImplementationVisibility::Public) : nullptr;
-        holder->putDirectNonIndexAccessor(vm, Identifier::fromString(vm, name), GetterSetter::create(vm, globalObject, getterFunction, setterFunction), dontEnum | PropertyAttribute::Accessor);
+        holder->putDirectNonIndexAccessor(vm, Identifier::fromString(vm, name), GetterSetter::create(vm, globalObject, getterFunction, setterFunction), dontEnum | PropertyAttribute::Accessor | attributes);
     };
 
     beginClass(ThreadClass::Thread, JSThread::info(), 1, constructThread);
@@ -421,7 +421,7 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     method(prototype, "notifyAll"_s, 0, threadConditionProtoFuncNotifyAll);
 
     beginClass(ThreadClass::ThreadLocal, JSThreadLocal::info(), 0, constructThreadLocal);
-    accessor(prototype, "value"_s, threadLocalProtoGetterValue, threadLocalProtoSetterValue);
+    accessor(prototype, "value"_s, threadLocalProtoGetterValue, threadLocalProtoSetterValue, static_cast<unsigned>(PropertyAttribute::DontDelete));
     threadPrototypeOf(globalObject)->putDirect(vm, threadStandInsName(), JSThreadLocal::create(vm, globalObject->threadClassStructure(ThreadClass::ThreadLocal)), dontEnum);
 
     constexpr auto errorName = "ConcurrentAccessError"_s;

@@ -37,6 +37,14 @@ private:
     void compareAndSwapOrElse(CellPointer, ptrdiff_t offset, unsigned width, LValue expected, LValue bits, LBasicBlock);
     void requireType(ValueID, TypeID, LBasicBlock otherwise);
     void didSynchronize();
+
+    struct PlaceOfThreadLocal {
+        LValue recent;
+        TypedPointer value;
+    };
+    PlaceOfThreadLocal findThreadLocal(CellPointer local, LBasicBlock isNotFound);
+    Boxed getThreadLocal(const ValueContext&, CellPointer local);
+    void setThreadLocal(const ValueContext&, CellPointer local, ValueID operand);
 };
 
 } } } // namespace JSC::AOT::Typed

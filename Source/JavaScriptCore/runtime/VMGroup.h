@@ -6,6 +6,7 @@
 #pragma once
 
 #include <JavaScriptCore/JSCJSValue.h>
+#include <JavaScriptCore/RecentThreadLocals.h>
 #include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/Condition.h>
 #include <wtf/HashMap.h>
@@ -101,6 +102,7 @@ public:
     KeptWeakRefTargets keptWeakRefTargets;
 
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
+    RecentThreadLocals recentThreadLocals;
 
     // For Symbol.for, by the hash of the key. The registry keeps them alive.
     std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };

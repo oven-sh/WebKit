@@ -256,6 +256,7 @@ enum StatisticID (stage: StatisticStage) {
     ArraysExpectedOfSplits
     LooseEqualitiesOpened
     SearchLoops
+    ThreadLocalsReadInLine ThreadLocalsWrittenInLine
     NarrowReferencesCompared
     ShapesTestedOfNarrowReferences
     ReusedLoadsVerified

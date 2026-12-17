@@ -39,6 +39,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+class RecentThreadLocals;
+
 struct ClassInfo;
 class LoopHolds;
 class MarkStackArray;
@@ -343,6 +345,7 @@ struct ThreadWords {
     RegExpGlobalData* regExpGlobalData;
     WeakRandom* weakRandom;
     void* recentLastIndices;
+    RecentThreadLocals* recentThreadLocals;
     uint32_t indexInGroup;
 };
 

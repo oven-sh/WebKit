@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadCarrier.h"
 
+#include "AOTAsyncResumption.h"
 #include "AOTCompiledCall.h"
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
@@ -646,6 +647,8 @@ ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
 {
     if (!modules.marksOfThread.isEmpty() && thread != m_member->thread) [[unlikely]]
         clearModuleMarksOfThread();
+    // Also for the same thread, which may have been on another carrier since.
+    m_member->recentThreadLocals.clear();
     m_member->thread = thread;
     m_member->threadID = thread ? thread->id() : 0;
     m_vm->synchronizationState().setThreadID(m_member->threadID);
@@ -888,7 +891,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         return std::tie(compiled.parentOfSuperCall, compiled.newTargetOfSuperCall, compiled.classPrototypeBeingDefined, compiled.unobservedClassHolder, compiled.modulesWithEagerLoads,
             compiled.classCalledWithoutNew, compiled.stackPointerOfImport, compiled.importFrameInLoader, compiled.requesterRejectsUncompiledCode, compiled.isResolvingImportCall,
             compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table, vm.m_suspendedSynchronousModuleQueue,
-            compiled.exceptionCatcherStackPointer, compiled.literalBeingDefined, compiled.spreadTarget);
+            compiled.exceptionCatcherStackPointer, compiled.literalBeingDefined, compiled.spreadTarget, AOT::innermostDroppedResumeWatch());
     };
     auto fieldsOf = [](AOT::CoroutineWords& steps, AOT::ExceptionWords& exceptions) ALWAYS_INLINE_LAMBDA {
         return std::tie(steps.waiterToResume, steps.lastPromiseResolvedWithSettled, steps.waiterResolution, steps.waiterAsyncContext, steps.delegatedResult, steps.stepInProgress,

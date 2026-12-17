@@ -1435,7 +1435,6 @@ public:
         , m_handler(handler)
         , m_seenRemoteFunction(seenRemoteFunction)
 #if ENABLE(WEBASSEMBLY)
-        , m_exception(exception)
     {
 
         if (!m_isTermination) {
@@ -1444,7 +1443,7 @@ public:
                 callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, void>(nullptr, [&] {
                     m_wasmTag = &wasmException->tag();
                     if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
-                        m_exception->tryUnwrapValueForJSTag(m_vm);
+                        exception->tryUnwrapValueForJSTag(m_vm);
                 });
             } else if (ErrorInstance* error = dynamicDowncast<ErrorInstance>(thrownValue))
                 m_catchableFromWasm = error->isCatchableFromWasm();
@@ -1457,6 +1456,10 @@ public:
     {
         UNUSED_PARAM(thrownValue);
     }
+#endif
+
+#if ENABLE(WEBASSEMBLY)
+    JSGlobalObject* realmOfJSTagHandler() const { return m_realmOfJSTagHandler; }
 #endif
 
 #if ENABLE(AOT)
@@ -1523,7 +1526,7 @@ public:
                         m_handler = { wasmHandler, wasmCallee };
                         if (m_handler.m_valid) {
                             if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
-                                m_exception->wrapValueForJSTag(instance->realm());
+                                m_realmOfJSTagHandler = instance->realm();
                             m_callFrame->setCallSiteIndex(visitor->wasmCallSiteIndex());
                             return true;
                         }
@@ -1545,6 +1548,10 @@ public:
             // Continue searching for a handler, but mark that a marshalling function was on the stack so that we can
             // translate the exception before jumping to the handler.
             m_seenRemoteFunction = uncheckedDowncast<JSRemoteFunction>(m_callFrame->jsCallee());
+#if ENABLE(WEBASSEMBLY)
+            m_wasmTag = nullptr;
+            m_catchableFromWasm = true;
+#endif
         }
 
         JSGlobalObject* globalObject = m_callFrame->lexicalGlobalObject(m_vm);
@@ -1567,10 +1574,10 @@ private:
     JSRemoteFunction*& m_seenRemoteFunction;
 
 #if ENABLE(WEBASSEMBLY)
-    Exception* m_exception;
+    mutable JSGlobalObject* m_realmOfJSTagHandler { nullptr };
     // Kept alive by the exception, or by the process if it is the tag of JavaScript exceptions.
     mutable const Wasm::Tag* m_wasmTag { nullptr };
-    bool m_catchableFromWasm { false };
+    mutable bool m_catchableFromWasm { false };
 #endif
 #if ENABLE(AOT)
     mutable std::optional<AOT::CompiledFrameIterator::Exit> m_exitFromCompiledCode;
@@ -1596,7 +1603,7 @@ static void sanitizeRemoteFunctionException(VM& vm, JSRemoteFunction* remoteFunc
     else if (exceptionValue.asCell()->inherits<ErrorInstance>())
         exceptionString = static_cast<ErrorInstance*>(exceptionValue.asCell())->sanitizedMessageString(globalObject);
 
-    EXCEPTION_ASSERT(!scope.exception()); // We must not have entered JS at this point
+    TRY_CLEAR_EXCEPTION(scope, void());
 
     if (exceptionString.length()) {
         throwVMTypeError(globalObject, scope, exceptionString);
@@ -1663,6 +1670,14 @@ NEVER_INLINE CatchInfo Interpreter::unwind(VM& vm, CallFrame*& callFrame, Except
         sanitizeRemoteFunctionException(vm, seenRemoteFunction, exception);
         exception = scope.exception(); // clear m_needExceptionCheck
     }
+
+#if ENABLE(WEBASSEMBLY)
+    if (JSGlobalObject* realm = functor.realmOfJSTagHandler()) {
+        callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, void>(nullptr, [&] {
+            exception->wrapValueForJSTag(realm);
+        });
+    }
+#endif
 
     if (vm.hasCheckpointOSRSideState())
         vm.popAllCheckpointOSRSideStateUntil(callFrame);
@@ -2432,6 +2447,8 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
 
     if (scope->structure()->isUncacheableDictionary())
         scope->flattenDictionaryObject(vm);
+
+    RELEASE_ASSERT(scope->symbolTable() == executable->moduleEnvironmentSymbolTable());
 
     const unsigned numberOfArguments = static_cast<unsigned>(AbstractModuleRecord::Argument::NumberOfArguments);
     JSCallee* callee = JSCallee::create(vm, globalObject, scope);

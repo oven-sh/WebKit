@@ -162,6 +162,9 @@ public:
     void setValue(VM&, JSValue);
 
 private:
+    JSC_THREADS_CALL JSValue valueSlow(VM&);
+    JSC_THREADS_CALL void setValueSlow(VM&, JSValue);
+
     JSThreadLocal(VM& vm, Structure* structure)
         : Base(vm, structure)
     {

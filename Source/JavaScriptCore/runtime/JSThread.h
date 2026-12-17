@@ -153,6 +153,7 @@ public:
 
     // On its own thread.
     JSWeakMap* locals(VM&);
+    JSWeakMap* localsIfAny();
     ThreadMailbox* mailbox() const { return m_mailbox.load(std::memory_order_acquire); }
     ThreadMailbox& ensureMailbox();
     RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }

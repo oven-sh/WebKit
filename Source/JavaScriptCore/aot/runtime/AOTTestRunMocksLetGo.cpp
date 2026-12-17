@@ -27,7 +27,7 @@ bool Modules::isSomeLoadUnderWay() const
 
 bool Modules::isLoaderBusy() const
 {
-    if (m_instance.vm->synchronousModuleQueue() || ofThread().rootWhoseFilesRun || m_rootAwaitingLoader || ofThread().moduleWithDeferredJobs || !m_queuedFetches.isEmpty())
+    if (m_instance.vm->m_synchronousModuleQueue || ofThread().rootWhoseFilesRun || m_rootAwaitingLoader || ofThread().moduleWithDeferredJobs || !m_queuedFetches.isEmpty())
         return true;
     if (std::ranges::any_of(m_levelsOfLoads.values(), [&](auto& level) { return !hasGraphRun(*level); }))
         return true;

@@ -1385,10 +1385,12 @@ void Modules::takeOutRecord(ModuleID module)
     dropAnswersKept();
     Locker locker { m_state.caches->lock() };
     ModuleRecord* record = m_records.take(module);
+    locker.unlockEarly();
     if (record)
         forgetAnswersThatName(record);
 }
 
+// It takes the locks of cells, so not under that of the caches.
 void Modules::forgetAnswersThatName(ModuleRecord* record)
 {
     record->forgetCachedResolutions();
@@ -1447,7 +1449,7 @@ void Modules::retireRecordsOfSettledLoads()
     m_levelsOfLoads.removeIf([&](auto& entry) {
         return hasGraphRun(*entry.value);
     });
-    if (m_instance.vm->synchronousModuleQueue() || ofThread().innermostEvaluation || ofThread().rootWhoseFilesRun || m_rootAwaitingLoader || ofThread().moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
+    if (isGraphRunning() || isLoaderVisitingModule() || ofThread().moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
         return;
     if (!m_firstModuleRequestedByHost || status(*m_firstModuleRequestedByHost) < ModuleStatus::Evaluating)
         return;
@@ -2340,8 +2342,8 @@ void Modules::displaceLibraryOriginal(ModuleID module, LibraryMock mode)
     loaded.recordBeforeMockInPlace.set(*this, record);
     record->setKeepsToModule();
     dropAnswersKept();
-    Locker locker { m_state.caches->lock() };
     forgetAnswersThatName(record);
+    Locker locker { m_state.caches->lock() };
     m_records.remove(module);
 }
 
@@ -4137,10 +4139,10 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
         if (!isFile && record->status() != CyclicModuleRecord::Status::Evaluating && record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
             record->setKeepsToModule();
         dropAnswersKept();
-        Locker locker { m_state.caches->lock() };
         if (madeForModuleItself && madeForModuleItself != record)
             forgetAnswersThatName(uncheckedDowncast<ModuleRecord>(madeForModuleItself));
         forgetAnswersThatName(record);
+        Locker locker { m_state.caches->lock() };
         m_records.remove(each);
     };
     setAsideRecord(module);
@@ -4904,9 +4906,10 @@ void Modules::createDynamicExports(ModuleID module, JSCellButterfly*& names, JSO
             instance = currentInstance(module);
         isDecidedByLinks = hasOutdatedStarLink(module, instance);
     }
-    Vector<DynamicExport> dynamicExports = isDecidedByLinks ? collectStarExports(module, instance) : collectDynamicExports(module);
+    DynamicExportList collected = isDecidedByLinks ? collectStarExports(module, instance) : collectDynamicExports(module);
     RETURN_IF_EXCEPTION(scope, void());
-    if (!dynamicExports.isEmpty()) {
+    std::span<const DynamicExport> dynamicExports = collected.span();
+    if (!dynamicExports.empty()) {
         capturedValues = createTableOfExports();
         names = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, dynamicExports.size());
     }
@@ -6776,13 +6779,16 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         bool isCalledByProgram = caller == ImportCaller::CompiledCode;
         bool hasBegun = status(module) >= ModuleStatus::Evaluating || status(fileOf(module)) >= ModuleStatus::Evaluating;
         bool isNoPartOfLoad = isCalledByProgram && !m_loadsModulesIndividually && !(isCommonJSModuleOrFacade(module) && (hasBegun || data(fileOf(module)).isImportableDuringEvaluation()));
-        SetForScope noSynchronousLoad(vm.m_suspendedSynchronousModuleQueue, isNoPartOfLoad ? vm.m_synchronousModuleQueue : vm.m_suspendedSynchronousModuleQueue);
+        std::optional<SetForScope<VM::SynchronousModuleQueue*>> noSynchronousLoad;
+        if (isNoPartOfLoad)
+            noSynchronousLoad.emplace(vm.m_suspendedSynchronousModuleQueue, vm.m_synchronousModuleQueue);
         if (isCalledByProgram && (!isBuiltinModule || isBuiltinModuleThatLoaderHas) && loaderOnlyHandsOverNamespace(module)) {
             JSPromise* promise = promiseForCaller();
             if (promise->isThenFastAndNonObservable()) [[likely]] {
                 if (activeMock(module)) [[unlikely]]
                     recordMockedImport(promise, module);
                 if (wasHeldForBody) [[unlikely]] {
+                    noSynchronousLoad.reset();
                     didRunFirstImportStep(promise);
                     finishImportOfEvaluatedModule(promise, module, { });
                     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
@@ -6810,6 +6816,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         std::optional<ModuleID> refetchedFile = isRefetchedByImport(module) ? std::optional(fileOf(module)) : std::nullopt;
         uint64_t numberOfEarlierLoad = earlierLoad ? earlierLoad->number : 0;
         JSPromise* loaded = askLoaderForImport(module, referrerAsyncOrder, isCalledByProgram || refetchedFile ? nullptr : promiseOfCaller);
+        noSynchronousLoad.reset();
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         // Loads that have settled meanwhile are gone.
         if (earlierLoad)
@@ -7688,6 +7695,8 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
     countLoaderStep();
     if (!isLoadedWithRequests(module) || !record->requestedModules().isEmpty())
         return;
+    ++m_callsAppendingRequests;
+    auto stopsAppendingRequests = makeScopeExit([&] { --m_callsAppendingRequests; });
     if (m_loadsWithoutCells->hasRequests(module)) {
         scope.release();
         m_loadsWithoutCells->tryLoadRequests(module, record, load);
@@ -12232,8 +12241,11 @@ auto ModuleRecord::storedResolution(UniquedStringImpl* exportName) -> const Reso
 
 void ModuleRecord::storeResolution(UniquedStringImpl* exportName, const Resolution& resolution)
 {
-    if (Modules::StoredResolutions* answers = modules().answersKept())
-        answers->resolutions.add({ this, exportName }, resolution);
+    Modules::StoredResolutions* answers = modules().answersKept();
+    if (!answers || !answers->resolutions.add({ this, exportName }, resolution).isNewEntry)
+        return;
+    answers->recordsOfResolutions.append(this);
+    answers->recordsOfResolutions.append(resolution.moduleRecord);
 }
 
 void ModuleRecord::appendDynamicStarTargets(StarExportTargets& targets)
