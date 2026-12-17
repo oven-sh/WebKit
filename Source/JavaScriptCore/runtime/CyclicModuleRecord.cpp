@@ -109,7 +109,7 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
 #if USE(BUN_JSC_ADDITIONS)
 // initializeEnvironment() binds an import to the slot of the exporting environment, so a lazy export of a SyntheticModuleRecord
 // has to have its value by then. See AbstractModuleRecord::readLazyExports().
-void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, std::span<const LinkPreparation::LazyRequest> lazyRequests, bool mayImportThroughOthers)
+void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, std::span<const LinkPreparation::Request> requests, bool mayImportThroughOthers)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -177,12 +177,12 @@ void CyclicModuleRecord::readLazyExportsOfImports(JSGlobalObject* globalObject, 
         if (in.type != ImportEntryType::Single && in.type != ImportEntryType::SingleTypeScript)
             continue;
         AbstractModuleRecord* importedModule = nullptr;
-        for (const auto& request : lazyRequests) {
+        for (const auto& request : requests) {
             if (request.specifier == in.moduleRequest.impl() && request.type == in.moduleRequestType)
                 importedModule = request.module;
         }
         if (!importedModule) {
-            if (!mayImportThroughOthers)
+            if (!requests.empty())
                 continue;
             importedModule = hostResolveImportedModule(globalObject, in.moduleRequest, in.moduleRequestType);
             RETURN_IF_EXCEPTION(scope, void());

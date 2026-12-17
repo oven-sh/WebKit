@@ -191,6 +191,9 @@ void AbstractModuleRecord::appendRequestedModule(const Identifier& moduleName, R
 void AbstractModuleRecord::addStarExportEntry(const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType)
 {
     m_starExportEntries.add({ moduleName.impl(), moduleRequestType });
+#if USE(BUN_JSC_ADDITIONS)
+    m_reexportsNames = true;
+#endif
 }
 
 void AbstractModuleRecord::addImportEntry(const ImportEntry& entry)
@@ -203,6 +206,9 @@ void AbstractModuleRecord::addImportEntry(const ImportEntry& entry)
 
 void AbstractModuleRecord::addExportEntry(const ExportEntry& entry)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    m_reexportsNames |= entry.type == ExportEntry::Type::Indirect;
+#endif
     bool isNewEntry = m_exportEntries.add(entry.exportName.impl(), entry).isNewEntry;
     UNUSED_PARAM(isNewEntry);
     // This is guaranteed by the parser.
@@ -2494,19 +2500,25 @@ void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* glob
     if (!preparation.visited.add(this).isNewEntry)
         return;
 
-    Vector<LinkPreparation::LazyRequest, 4> lazyRequests;
+    Vector<LinkPreparation::Request, 8> requests;
+    bool requestsLazyExports = false;
     for (const ModuleRequest& request : module->requestedModulesToLink()) {
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
         checkSafeToRecurse(globalObject, scope);
         RETURN_IF_EXCEPTION(scope, void());
         requiredModule->generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
-        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(requiredModule); synthetic && synthetic->hasLazyExports())
-            lazyRequests.append({ request.m_specifier.impl(), request.type(), synthetic });
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(requiredModule)) {
+            if (synthetic->hasLazyExports()) {
+                requestsLazyExports = true;
+                requests.append({ request.m_specifier.impl(), request.type(), true, synthetic });
+            }
+        } else if (requiredModule->mayReexportLazyExports() && !isPrelinked())
+            requests.append({ request.m_specifier.impl(), request.type(), false, requiredModule });
     }
-    if (!lazyRequests.isEmpty() && !moduleLoader()->hasReexportedLazyExports() && reexportsNamesOfOtherModules())
+    if (requestsLazyExports && !moduleLoader()->hasReexportedLazyExports() && reexportsNamesOfOtherModules())
         moduleLoader()->setHasReexportedLazyExports();
-    preparation.append(module, lazyRequests.span());
+    preparation.append(module, requests.span());
 }
 
 AbstractModuleRecord::LinkPreparation::LinkPreparation(JSModuleLoader* loader)
@@ -2531,13 +2543,13 @@ bool AbstractModuleRecord::LinkPreparation::isPreparedByLinkAround(AbstractModul
     return false;
 }
 
-void AbstractModuleRecord::LinkPreparation::append(CyclicModuleRecord* module, std::span<const LazyRequest> lazyRequestsOfModule)
+void AbstractModuleRecord::LinkPreparation::append(CyclicModuleRecord* module, std::span<const Request> requestsOfModule)
 {
     modules.append(module);
-    for (const LazyRequest& request : lazyRequestsOfModule)
-        modulesWithLazyExports.append(request.module);
-    lazyRequests.append(lazyRequestsOfModule);
-    endsOfLazyRequests.append(lazyRequests.size());
+    for (const Request& request : requestsOfModule)
+        requestedModules.append(request.module);
+    requests.append(requestsOfModule);
+    endsOfRequests.append(requests.size());
 }
 
 CyclicModuleRecord* AbstractModuleRecord::LinkPreparation::moduleAt(size_t index) const
@@ -2545,10 +2557,10 @@ CyclicModuleRecord* AbstractModuleRecord::LinkPreparation::moduleAt(size_t index
     return uncheckedDowncast<CyclicModuleRecord>(modules.at(index));
 }
 
-auto AbstractModuleRecord::LinkPreparation::lazyRequestsAt(size_t index) const -> std::span<const LazyRequest>
+auto AbstractModuleRecord::LinkPreparation::requestsAt(size_t index) const -> std::span<const Request>
 {
-    unsigned start = index ? endsOfLazyRequests[index - 1] : 0;
-    return lazyRequests.subspan(start, endsOfLazyRequests[index] - start);
+    unsigned start = index ? endsOfRequests[index - 1] : 0;
+    return requests.subspan(start, endsOfRequests[index] - start);
 }
 
 bool AbstractModuleRecord::reexportsNamesOfOtherModules() const
@@ -2561,11 +2573,7 @@ bool AbstractModuleRecord::reexportsNamesOfOtherModules() const
         }
         return !graph.starExports(prelinkedModule()).empty();
     }
-    for (const auto& [name, entry] : exportEntries()) {
-        if (entry.type == ExportEntry::Type::Indirect)
-            return true;
-    }
-    return !starExportEntries().isEmpty();
+    return m_reexportsNames;
 }
 
 // Reads the lazy exports that the modules of the graph import. That runs getters, which can be the program's own, so it comes
@@ -2580,9 +2588,6 @@ void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const L
         return;
     bool mayImportThroughOthers = vm.hasCompiledCode() || preparation.moduleAt(0)->moduleLoader()->hasReexportedLazyExports();
     for (size_t index = 0; index < preparation.modules.size(); ++index) {
-        std::span<const LinkPreparation::LazyRequest> lazyRequests = preparation.lazyRequestsAt(index);
-        if (lazyRequests.empty() && !mayImportThroughOthers)
-            continue;
         CyclicModuleRecord* module = preparation.moduleAt(index);
 #if ENABLE(AOT)
         if (auto* compiled = AOT::compiledModule(vm, module)) {
@@ -2591,10 +2596,13 @@ void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const L
             continue;
         }
 #endif
+        std::span<const LinkPreparation::Request> requests = preparation.requestsAt(index);
+        if (!std::ranges::any_of(requests, &LinkPreparation::Request::hasLazyExports) && !(mayImportThroughOthers && (!requests.empty() || module->isPrelinked())))
+            continue;
         // A getter may have loaded and linked it.
         if (module->status() != CyclicModuleRecord::Status::Unlinked)
             continue;
-        module->readLazyExportsOfImports(globalObject, lazyRequests, mayImportThroughOthers);
+        module->readLazyExportsOfImports(globalObject, requests, mayImportThroughOthers);
         JSModuleLoader::attachErrorInfo(globalObject, scope, module, module->moduleKey(), module->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);
         RETURN_IF_EXCEPTION(scope, void());
     }

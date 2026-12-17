@@ -11060,6 +11060,7 @@ ModuleRecord::ModuleRecord(Instance& instance, Structure* structure, JSModuleLoa
     , m_instance(instance)
     , m_module(module)
 {
+    setMayReexportLazyExports();
 }
 
 ModuleRecord* ModuleRecord::create(Instance& instance, Structure* structure, JSModuleLoader* loader, const Identifier& moduleKey, ModuleID module)
