@@ -5635,16 +5635,11 @@ ModuleID Modules::textRequiredInPlaceOf(ModuleID module)
         if (required && moduleFormOf(*required) == file)
             path = m_table.fullPath(*required);
     }
-    // It leaves a path in the require cache, where only the import of a CommonJS module looks.
-    bool looksInRequireCache = data(file).kind == ModuleKind::CommonJs && !data(file).isImportedAsESModule();
-    for (ASCIILiteral mark : { "?text"_s, "?file"_s }) {
-        std::optional<ModuleID> form = m_table.findForm(path, mark);
-        bool sharesEntry = form && data(*form).kind == ModuleKind::Data && data(*form).requireResult == RequireResult::NamespaceIfImported;
-        // What an import has loaded under a type has an entry of its own in the loader, also where a require() is answered with it.
-        if (sharesEntry && wasRequired(*form) && loadedIfExists(*form)->isKeptByRequire)
-            return looksInRequireCache || mark == "?text"_s ? *form : module;
-    }
-    return module;
+    // The path that require(file, { type: "file" }) leaves in the require cache answers no import.
+    std::optional<ModuleID> form = m_table.findForm(path, "?text"_s);
+    bool sharesEntry = form && data(*form).kind == ModuleKind::Data && data(*form).requireResult == RequireResult::NamespaceIfImported;
+    // What an import has loaded under a type has an entry of its own in the loader, also where a require() is answered with it.
+    return sharesEntry && wasRequired(*form) && loadedIfExists(*form)->isKeptByRequire ? *form : module;
 }
 
 JSPromise* Modules::importModuleItselfWithoutLoader(ModuleID module)
