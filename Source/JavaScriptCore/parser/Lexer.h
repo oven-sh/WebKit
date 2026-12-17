@@ -157,6 +157,9 @@ private:
     ALWAYS_INLINE UniquedStringImpl* makeLatin1Identifier(std::span<const Latin1Character>);
     ALWAYS_INLINE UniquedStringImpl* makeLatin1Identifier(std::span<const char16_t>);
     ALWAYS_INLINE UniquedStringImpl* makeRightSizedIdentifier(std::span<const char16_t>, char16_t orAllChars);
+#if USE(BUN_JSC_ADDITIONS)
+    NEVER_INLINE UniquedStringImpl* makeDecodedIdentifier(StringView);
+#endif
 
     ALWAYS_INLINE void skipWhitespace();
 
