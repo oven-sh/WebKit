@@ -245,6 +245,7 @@ public:
     Identifier identifier(uint32_t number) const;
     ModuleStatus status(ModuleID) const;
     ModuleRecord* recordIfExists(ModuleID) const;
+    Vector<CyclicModuleRecord*> allRecords() const;
     ModuleRecord* ensureRecord(ModuleID);
     JSValue value(ModuleID) const;
     bool hasInstances(ModuleID module) const { return m_table.anyModuleHasInstances() && m_table.instanceVariable(module); }

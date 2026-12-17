@@ -2839,6 +2839,14 @@ void AbstractModuleRecord::shrinkAsyncParentModules(size_t size)
     m_asyncParentModules.shrink(size);
 }
 
+void AbstractModuleRecord::removeAsyncParentModules(const HashMap<CyclicModuleRecord*, int>& parents)
+{
+    Locker locker { cellLock() };
+    m_asyncParentModules.removeAllMatching([&](const WriteBarrier<AbstractModuleRecord>& parent) {
+        return parents.contains(uncheckedDowncast<CyclicModuleRecord>(parent.get()));
+    });
+}
+
 void AbstractModuleRecord::resetAsyncEvaluation()
 {
     shrinkAsyncParentModules(0);

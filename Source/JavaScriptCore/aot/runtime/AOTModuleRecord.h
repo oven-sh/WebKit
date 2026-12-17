@@ -150,6 +150,7 @@ public:
     JSPromise* evaluateMainModule(JSPromise* evaluation);
     static void didEvaluateModulesInJob(JSGlobalObject*);
     static bool wasRequireRefused(CyclicModuleRecord*);
+    static Vector<CyclicModuleRecord*> recordsOfProgram(JSGlobalObject*);
     bool wasRequireRefused() const { return m_wasRequireRefused; }
     void setWasRequireRefused(bool wasRefused = true) { m_wasRequireRefused = wasRefused; }
     static void didFailModulesInJob(JSGlobalObject*);

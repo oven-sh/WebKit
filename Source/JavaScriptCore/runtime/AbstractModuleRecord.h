@@ -255,6 +255,7 @@ public:
     void appendAsyncParentModule(VM&, AbstractModuleRecord*);
 #if USE(BUN_JSC_ADDITIONS)
     void shrinkAsyncParentModules(size_t);
+    void removeAsyncParentModules(const HashMap<CyclicModuleRecord*, int>&);
     void resetAsyncEvaluation();
 #endif
     void setTopLevelCapability(VM&, JSPromise*);

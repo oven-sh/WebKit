@@ -11463,6 +11463,21 @@ void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
         modules->failMainModuleThatWaited();
 }
 
+Vector<CyclicModuleRecord*> Modules::allRecords() const
+{
+    Vector<CyclicModuleRecord*> records;
+    records.reserveInitialCapacity(m_records.size());
+    for (ModuleRecord* record : m_records.values())
+        records.append(record);
+    return records;
+}
+
+Vector<CyclicModuleRecord*> ModuleRecord::recordsOfProgram(JSGlobalObject* globalObject)
+{
+    Modules* modules = globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr;
+    return modules ? modules->allRecords() : Vector<CyclicModuleRecord*>();
+}
+
 LinkScope::LinkScope(JSGlobalObject* globalObject)
     : LinkScope(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
 {
