@@ -200,6 +200,7 @@ ALWAYS_INLINE JSThread* JSThread::create(VM& vm, Structure* structure, const Arg
     thread->m_numberOfArguments = std::min<size_t>(numberOfArguments, numberOfInlineArguments + 1);
     thread->m_starter.setWithoutWriteBarrier(member.thread);
     thread->m_moduleClaim = claim;
+    thread->m_tag = member.thread ? member.thread->m_tag : (member.tagOfLastThread = member.tagForNewThreads);
     thread->finishCreation(vm);
     return thread;
 }

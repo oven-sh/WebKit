@@ -89,6 +89,9 @@ public:
     void setThreadBehind(VM& vm, JSThread* thread) { result().set(vm, this, thread); }
     JSValue threadBehind() { return m_isStandIn && result() ? result().get() : JSValue(this); }
     static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
+    // See VMGroupMember::tagForNewThreads. It begins as zero if the program has not started this Thread. On its own thread.
+    uint16_t tag() const { return m_tag; }
+    void setTag(uint16_t tag) { m_tag = tag; }
 
     // See ErrorSettings. Also for the main thread.
     static JSCell* errorSettingsOfTurn(VM& vm)
@@ -175,6 +178,7 @@ private:
         m_values[1].setUndefined();
         m_starter.clear();
         m_moduleClaim = nullptr;
+        m_tag = 0;
     }
 
     using Values = std::array<EncodedJSValue, 2 + numberOfInlineArguments>;
@@ -195,18 +199,23 @@ private:
     // Hints. The queue has the last word.
     std::atomic<uint32_t> m_positionInQueue { 0 };
     std::atomic<uint16_t> m_indexOfQueue { notQueued };
-    uint8_t m_numberOfArguments { 0 };
-    bool m_isStandIn { false };
-    bool m_didThrow : 1 { false };
+    uint16_t m_tag { 0 };
+    // These two are fixed before the Thread starts.
+    uint8_t m_numberOfArguments : 7 { 0 };
+    bool m_isStandIn : 1 { false };
+    bool m_didThrow { false };
+    // Only its carrier uses these three.
     bool m_isOnVMOfJoiner : 1 { false };
-    bool m_staysOnVM { false };
-    bool m_usesEventLoop { false };
+    bool m_staysOnVM : 1 { false };
+    bool m_usesEventLoop : 1 { false };
     Ending m_ending { Ending::Completed };
     std::atomic<bool> m_isRunning { false };
     std::atomic<bool> m_hasJoiner { false };
     std::atomic<bool> m_hasAsyncJoiner { false };
     Lock m_lock;
 };
+
+static_assert(sizeof(JSThread) <= 7 * MarkedBlock::atomSize);
 
 // Throws if the embedder does not let this thread block.
 bool checkThreadMayBlock(JSGlobalObject*, ASCIILiteral functionName);

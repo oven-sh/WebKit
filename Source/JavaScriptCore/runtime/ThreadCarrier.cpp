@@ -1074,8 +1074,9 @@ ALWAYS_INLINE bool ThreadCarrier::lookAtHost()
 void ThreadCarrier::willUseEventLoop()
 {
     JSThread* thread = m_member->thread;
-    if (!thread || std::exchange(thread->m_usesEventLoop, true))
+    if (!thread || thread->m_usesEventLoop)
         return;
+    thread->m_usesEventLoop = true;
     ThreadMailbox& mailbox = thread->ensureMailbox();
     m_eventLoop = mailbox.eventLoop = m_client->claimEventLoop(*m_vm, mailbox);
     if (m_eventLoop) {
@@ -1512,6 +1513,7 @@ ThreadFiber* ThreadCarrier::resumeForLateTasks()
     function.append(realm->functionPrototype());
     ASSERT(!function.hasOverflowed());
     JSThread* thread = JSThread::create(*m_vm, realm->threadClassStructure(ThreadClass::Thread), function);
+    thread->setTag(0);
     m_mayHaveThreads = true;
     bool mayRun = !m_member->isTerminated.load() && m_pool.tryActivate(*this, realm);
     for (unsigned count = m_requestsToResume.exchange(0); count--;)

@@ -102,6 +102,10 @@ public:
 
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
 
+    // The embedder may set it in the root VM. Each Thread that the root starts keeps it, and passes it on to those that it starts.
+    uint16_t tagForNewThreads { 0 };
+    uint16_t tagOfLastThread { 0 };
+
     // For Symbol.for, by the hash of the key. The registry keeps them alive.
     std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };
 
