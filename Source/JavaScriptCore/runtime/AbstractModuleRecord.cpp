@@ -2007,6 +2007,7 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
             AOT::ModuleLinkingStack stack;
+            AOT::LinkScope linkScope(globalObject);
             scope.release();
             compiled->innerModuleLinking(globalObject, stack, 0, WTF::move(scriptFetcher));
             return;
@@ -2741,7 +2742,7 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
             // 13.b.iii. Assert: requiredModule is a Cyclic Module Record.
             auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(requiredModule);
             // 13.b.iv. Set requiredModule.[[Status]] to LINKED.
-            cyclic->setStatus(Status::Linked);
+            cyclic->finishLinking(vm, Status::Linked);
             // 13.b.v. If requiredModule and module are the same Module Record, set done to true.
             done = requiredModule == module;
         } while (!done);

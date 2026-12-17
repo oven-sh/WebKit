@@ -4582,12 +4582,16 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     }
 
     bool ranCode = false;
-    if (status(module) == ModuleStatus::Unlinked) {
+    // A module that isn't compiled gets the namespace while it is linked itself. The link under way then links this module too, or
+    // has begun to, and a link of its own would leave it LINKED where that one fails.
+    if (status(module) == ModuleStatus::Unlinked && !m_isLinking) {
         link(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
         ranCode = true;
     }
     if ((moduleData.capturesExports() || moduleData.kind == ModuleKind::CommonJs) && !didCaptureExports(module)) {
+        // This can run a file, and what that asks for has nothing to do with the link under way.
+        SetForScope isLinking(m_isLinking, false);
         captureExports(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
         ranCode = true;
@@ -11132,6 +11136,11 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
     return invalidIndex;
 }
 
+void ModuleRecord::finishLinkingWithCycle(Status status)
+{
+    modules().finishLinkingWithCycle(m_module, static_cast<ModuleStatus>(status));
+}
+
 void ModuleRecord::didChangeStatus()
 {
     modules().didChangeStatusInRecord(m_module);
@@ -11451,6 +11460,26 @@ void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
     modules->didFailRecordsInJob();
     if (modules->mainModuleWaitsForItsImport()) [[unlikely]]
         modules->failMainModuleThatWaited();
+}
+
+LinkScope::LinkScope(JSGlobalObject* globalObject)
+    : m_modules(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
+{
+    if (!m_modules)
+        return;
+    auto around = std::exchange(m_modules->m_modulesLinkingWithCycle, { });
+    m_count = around.count;
+    m_lowestIndex = around.lowestIndex;
+    m_wasLinking = std::exchange(m_modules->m_isLinking, true);
+}
+
+LinkScope::~LinkScope()
+{
+    if (!m_modules)
+        return;
+    ASSERT(!m_modules->m_modulesLinkingWithCycle.count);
+    m_modules->m_modulesLinkingWithCycle = { m_count, m_lowestIndex };
+    m_modules->m_isLinking = m_wasLinking;
 }
 
 void ModuleRecord::didFailLink(JSGlobalObject* globalObject)

@@ -676,6 +676,19 @@ void CyclicModuleRecord::setEvaluationError(VM& vm, JSValue error)
 #endif
 }
 
+void CyclicModuleRecord::finishLinking([[maybe_unused]] VM& vm, Status status)
+{
+    ASSERT(m_status == Status::Linking);
+    ASSERT(status == Status::Linked || status == Status::Unlinked);
+#if ENABLE(AOT)
+    if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(this) : nullptr) {
+        compiled->finishLinkingWithCycle(status);
+        return;
+    }
+#endif
+    setStatus(status);
+}
+
 void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
     // Link()
@@ -698,6 +711,9 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
 #endif
     // 2. Let stack be a new empty List.
     Vector<CyclicModuleRecord*, 8> stack;
+#if ENABLE(AOT)
+    AOT::LinkScope linkScope(globalObject);
+#endif
     // 3. Let result be Completion(InnerModuleLinking(module, stack, 0)).
     innerModuleLinking(globalObject, stack, 0, WTF::move(scriptFetcher));
     // 4. If result is an abrupt completion, then
@@ -707,7 +723,7 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
             // 4.a.i. Assert: m.[[Status]] is LINKING.
             ASSERT(m->status() == Status::Linking);
             // 4.a.ii. Set m.[[Status]] to UNLINKED.
-            m->setStatus(Status::Unlinked);
+            m->finishLinking(vm, Status::Unlinked);
         }
 #if ENABLE(AOT)
         if (globalObject->aotInstance())

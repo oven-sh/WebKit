@@ -91,6 +91,8 @@ public:
     }
 
     void setStatus(Status newStatus) { m_status = newStatus; }
+    // For a module that is taken off the stack of InnerModuleLinking.
+    void finishLinking(VM&, Status);
     void setEvaluationError(VM&, JSValue);
     void setDFSAncestorIndex(unsigned newIndex) { m_dfsAncestorIndex = newIndex; }
 

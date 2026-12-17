@@ -819,11 +819,12 @@ void Modules::link(const ModuleLinkWalk& walk)
     RETURN_IF_EXCEPTION(scope, void());
 
     ModuleLinkingStack stack;
+    LinkScope linkScope(m_instance.globalObject);
     LinkContext context { stack };
     finishLink(walk, context);
     if (scope.exception()) [[unlikely]] {
         for (CyclicModuleRecord* record : stack)
-            record->setStatus(CyclicModuleRecord::Status::Unlinked);
+            record->finishLinking(*m_instance.vm, CyclicModuleRecord::Status::Unlinked);
         return;
     }
     ASSERT(stack.isEmpty());
@@ -1049,6 +1050,17 @@ void Modules::finishLink(ModuleID root, LinkContext& context)
     finishLink(*takeLinkWalk(root), context);
 }
 
+void Modules::finishLinkingWithCycle(ModuleID module, ModuleStatus status)
+{
+    setStatus(module, status);
+    ASSERT(m_modulesLinkingWithCycle.count);
+    if (--m_modulesLinkingWithCycle.count)
+        return;
+    m_modulesLinkingWithCycle = { };
+    if (status == ModuleStatus::Linked)
+        linkRecordsWithLeaders();
+}
+
 void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
 {
     JSGlobalObject* realm = m_instance.globalObject;
@@ -1060,6 +1072,8 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
 
     Vector<ModuleID, 16> modulesThatResolveNames;
     MocksInGraph mocks = mocksInGraph(walk.root());
+    const unsigned firstIndex = context.index;
+    unsigned lowestIndex = firstIndex;
     bool didEnterRoot = walk.replay(scope, isUnlinked, [&](ModuleLinkWalk::Leaf leaf, ModuleID module) {
         if (mocks.hides(module)) [[unlikely]]
             return;
@@ -1079,6 +1093,8 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
         unsigned index = record->innerModuleLinking(realm, context.stack, context.index, context.scriptFetcher);
         RETURN_IF_EXCEPTION(scope, void());
         context.index = index;
+        if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record); cyclic && cyclic->status() == CyclicModuleRecord::Status::Linking)
+            lowestIndex = std::min(lowestIndex, cyclic->dfsAncestorIndex());
         JSObject* namespaceObject = uncompiledNamespace(module, ModulePhase::Evaluation, data(module).isUncompiledCodeImportedAsNamespace() ? NamespaceUse::IsShownToProgram : NamespaceUse::CarriesBindings);
         RETURN_IF_EXCEPTION(scope, void());
         setValue(module, namespaceObject);
@@ -1128,14 +1144,41 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
         didLinkEntryPoint(walk.root(), mocks);
         return;
     }
+    // With a module below that is still LINKING, these modules are part of its cycle or only reach it. They become LINKED when it
+    // does, and go back to UNLINKED with it if the link fails. The walk doesn't show an import of a compiled module that waits
+    // already, so any of those counts as reached.
+    lowestIndex = std::min(lowestIndex, m_modulesLinkingWithCycle.lowestIndex);
+    const bool waitsForCycle = lowestIndex < firstIndex;
+    auto waitForCycle = [&](ModuleID module) {
+        ModuleRecord* record = ensureRecord(module);
+        setStatus(module, ModuleStatus::Linking);
+        record->setDFSAncestorIndex(lowestIndex);
+        context.stack.append(record);
+        ++m_modulesLinkingWithCycle.count;
+        m_modulesLinkingWithCycle.lowestIndex = lowestIndex;
+    };
+    // A walk inside this one may have made the root wait already, and may have seen less of the cycle.
+    if (waitsForCycle && status(walk.root()) == ModuleStatus::Linking) [[unlikely]] {
+        ModuleRecord* record = ensureRecord(walk.root());
+        record->setDFSAncestorIndex(std::min(record->dfsAncestorIndex(), lowestIndex));
+        m_modulesLinkingWithCycle.lowestIndex = lowestIndex;
+    }
     walk.replay(scope, isUnlinked, [](ModuleLinkWalk::Leaf, ModuleID) { }, [&](ModuleID module, bool) {
-        if (!mocks.hides(module))
+        if (mocks.hides(module))
+            return;
+        if (waitsForCycle) [[unlikely]]
+            waitForCycle(module);
+        else
             setStatus(module, ModuleStatus::Linked);
     });
     for (uint32_t index : walk.modulesThatOnlyBecomeLinked()) {
         ModuleID module(index);
         if (!isUnlinked(module) || mocks.hides(module))
             continue;
+        if (waitsForCycle) [[unlikely]] {
+            waitForCycle(module);
+            continue;
+        }
         if (storedStatus(module) == StoredModuleStatus::InRecord)
             setStatus(module, ModuleStatus::Linked);
         else

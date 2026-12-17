@@ -31,6 +31,21 @@ using ModuleLinkingStack = WTF::Vector<CyclicModuleRecord*, 8>;
 using StarExportTargets = WTF::Vector<AbstractModuleRecord*, 8>;
 using VisitedModuleRecords = HashSet<AbstractModuleRecord*>;
 
+// Around each link that has a stack of its own: the modules that wait on the stack of a link around it are not this link's.
+class LinkScope {
+    WTF_MAKE_NONCOPYABLE(LinkScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    explicit LinkScope(JSGlobalObject*);
+    ~LinkScope();
+
+private:
+    Modules* m_modules;
+    unsigned m_count { 0 };
+    unsigned m_lowestIndex { 0 };
+    bool m_wasLinking { false };
+};
+
 class ModuleRecord final : public CyclicModuleRecord {
 public:
     using Base = CyclicModuleRecord;
@@ -79,6 +94,7 @@ public:
     void recordTerminationAfterEvaluation(VM&, Exception*);
     void setEvaluationError(VM&, JSValue);
     void didChangeStatus();
+    void finishLinkingWithCycle(Status);
     void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
     void readDeferredExportsOfImports(const LinkPreparation&);
     static bool isReadingDeferredExport(const Resolution&);

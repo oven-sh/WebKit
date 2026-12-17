@@ -1885,6 +1885,8 @@ public:
     bool isReadingSomeDeferredExport() const { return !m_deferredExportsBeingRead.isEmpty(); }
     bool isReadingDeferredExport(ModuleID module, UniquedStringImpl* name) const { return m_deferredExportsBeingRead.contains(std::pair { module, name }); }
     void finishLink(ModuleID root, LinkContext&);
+    void finishLinkingWithCycle(ModuleID, ModuleStatus);
+    friend class LinkScope;
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
     void evaluateSynchronously(ModuleID, SynchronousEvaluationReason);
@@ -2861,6 +2863,13 @@ private:
     HashMap<ModuleID, Vector<ModuleID, 1>> m_unlinkedRecordsBelowLeaders;
     void linkRecordsWithLeaders();
     RefPtr<LinkWalks> m_walksOfLink;
+    // Modules on the stack of the link under way: a cycle that they are in goes through a module that isn't compiled and is LINKING.
+    struct ModulesLinkingWithCycle {
+        unsigned count { 0 };
+        unsigned lowestIndex { std::numeric_limits<unsigned>::max() };
+    };
+    ModulesLinkingWithCycle m_modulesLinkingWithCycle;
+    bool m_isLinking { false };
     Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> m_deferredExportsBeingRead; // The getters that are running.
     bool checkIsSettledForLinks(ModuleID) const;
     mutable unsigned m_linkEpoch { 0 };
