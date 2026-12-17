@@ -23,6 +23,7 @@
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/MakeString.h>
 
 namespace JSC {
 
@@ -256,6 +257,7 @@ void ThreadScheduler::Client::performCheckpoint(VM& vm)
 {
     if (!vm.hasPendingTermination())
         vm.drainMicrotasks();
+    DeferredErrors::endTurn(vm);
 }
 
 void ThreadScheduler::Client::runEventLoop(VM& vm)
@@ -351,10 +353,10 @@ bool ThreadScheduler::isStillAwaiting(VM& vm)
     return thread && thread->isStillAwaiting();
 }
 
-void ThreadScheduler::waitWhileDormant(VM& vm, bool hasUnrefedWork, const ScopedLambda<void()>& wait)
+void ThreadScheduler::waitWhileDormant(VM& vm, UnrefedWork unrefedWork, const ScopedLambda<void()>& wait)
 {
     ThreadMailbox& mailbox = vm.groupMember()->thread->ensureMailbox();
-    mailbox.hasUnrefedWork = hasUnrefedWork;
+    mailbox.unrefedWork.store(unrefedWork);
     mailbox.setMayBecomeDormant(true);
     wait();
     mailbox.setMayBecomeDormant(false);
@@ -535,7 +537,9 @@ void ThreadScheduler::waitWithLocksSetAside(VM& vm, const ScopedLambda<void()>& 
 
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
-    ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);
+    auto& fiber = static_cast<ThreadFiber&>(ThreadParker::current(vm));
+    SetForScope staysInTurn { fiber.staysInTurn, duration < 1_s };
+    fiber.park(vm, MonotonicTime::now() + duration);
 }
 
 static constexpr Seconds periodOfLooksAtFailures = 250_ms;
@@ -613,30 +617,41 @@ MonotonicTime ThreadScheduler::askRootToLookAtFailures(MonotonicTime now, bool t
     return now + periodOfLooksAtFailures;
 }
 
-// Runs no JavaScript, and leaves `stack` to be made by whoever reads it. Compiled code allows for the root to read a failure while threads run.
-static COLD void warnOfFailedThread(VM& vm, JSThread* thread, ASCIILiteral obstacle)
+COLD String ThreadScheduler::describeError(JSGlobalObject* realm, JSValue value, const Vector<StackFrame>& otherFrames, bool hasFrames)
 {
+    VM& vm = realm->vm();
     DeferTerminationForAWhile deferTermination(vm);
     DeferGCForAWhile deferGC(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    Exception* exception = thread->uncaughtException(vm);
-    auto* error = dynamicDowncast<ErrorInstance>(exception->value());
+    auto* error = dynamicDowncast<ErrorInstance>(value);
     CellLocker locker { error };
     JSValue stack = error ? error->getDirect(vm, vm.propertyNames->stack) : JSValue();
     bool hasStack = stack && stack.isString();
-    String text = hasStack ? stack.toWTFString(thread->realm()) : error ? error->sanitizedToString(thread->realm()) : errorDescriptionForValue(thread->realm(), exception->value());
+    String text = hasStack ? stack.toWTFString(realm) : error ? error->sanitizedToString(realm) : errorDescriptionForValue(realm, value);
     scope.clearException();
     String frames;
 #if USE(BUN_JSC_ADDITIONS)
-    if (!hasStack && vm.onComputeErrorInfo()) {
-        Vector<StackFrame> copy = error && error->stackTrace() ? *error->stackTrace() : exception->stack();
+    if (hasFrames && !hasStack && vm.onComputeErrorInfo()) {
+        Vector<StackFrame> copy = error && error->stackTrace() ? *error->stackTrace() : otherFrames;
         LineColumn position;
         String sourceURL;
         frames = vm.onComputeErrorInfo()(vm, copy, position.line, position.column, sourceURL);
     }
 #endif
-    locker.unlockEarly();
-    dataLogLn("warn: Thread ", thread->id(), " has failed, ", obstacle, ":\n", text, frames);
+    return tryMakeString(text, frames);
+}
+
+// Compiled code allows for the root to read a failure while threads run.
+COLD String ThreadScheduler::describeFailure(VM& vm, JSThread* thread)
+{
+    Exception* exception = thread->uncaughtException(vm);
+    EnsureStillAliveScope keepsFrames { exception };
+    return describeError(thread->realm(), exception->value(), exception->stack());
+}
+
+static COLD void warnOfFailedThread(VM& vm, JSThread* thread, ASCIILiteral obstacle)
+{
+    dataLogLn("warn: Thread ", thread->id(), " has failed, ", obstacle, ":\n", ThreadScheduler::describeFailure(vm, thread));
 }
 
 COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEnd)
@@ -648,9 +663,12 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     bool isQuiet = m_pool->areOtherThreadsBlocked(ThreadCarrier::of(vm), s_numberOfThreadSchedulers.load() > 1);
     uint32_t switches = m_pool->numberOfSwitchesOfThreads();
     m_numberOfQuietLooks = std::exchange(m_switchesAtLastLook, switches) == switches && isQuiet ? m_numberOfQuietLooks + 1 : 0;
+    // It may await the failed one, and any timer or server keeps that from being found as a deadlock.
+    m_numberOfLooksAtJoinOfDormantThread = m_pool->findDormantThreadWithBlockedJoiner() ? m_numberOfLooksAtJoinOfDormantThread + 1 : 0;
+    bool isJoinOverdue = m_numberOfLooksAtJoinOfDormantThread * periodOfLooksAtFailures >= 5_s;
     // A root that can go on may be what they wait for.
-    bool isOverdue = m_numberOfQuietLooks * periodOfLooksAtFailures >= (rootWaitsWithoutEnd ? 500_ms : 5_s);
-    bool mayJoinsEnd = !rootWaitsWithoutEnd && !(isOverdue && m_pool->findDormantThreadWithBlockedJoiner());
+    bool isOverdue = isJoinOverdue || m_numberOfQuietLooks * periodOfLooksAtFailures >= (rootWaitsWithoutEnd ? 500_ms : 5_s);
+    bool mayJoinsEnd = !rootWaitsWithoutEnd && !isJoinOverdue;
 
     JSThread* thread = nullptr;
     ASCIILiteral obstacle = "and the thread that would report it is blocked"_s;
@@ -659,7 +677,7 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
         bool isAnyUnfinished = forgetFinishedFailures();
         if (!forgetHandledFailures() && !isAnyUnfinished) {
             m_timeToLookAtFailures.store({ });
-            m_numberOfQuietLooks = 0;
+            m_numberOfQuietLooks = m_numberOfLooksAtJoinOfDormantThread = 0;
         }
         for (auto& failure : m_watchedFailures) {
             if (isOverdue && !thread && (!mayJoinsEnd || !failure.starter || !failure.starter->joined()))
@@ -725,15 +743,25 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
     });
 }
 
-void ThreadScheduler::checkFailure(VM& vm, JSThread* thread)
+static bool shouldDeferFailure(VM& vm, JSThread* thread)
 {
-    if (!vm.hasPendingTermination() && !vm.executionForbidden() && thread->tryMakeFailureUncaught())
-        return leaveFailureToRoot(thread, true);
-    Locker locker { m_lock };
-    replaceWatchedFailure(thread, { });
+    return !vm.hasPendingTermination() && !vm.executionForbidden() && thread->isFailureUnhandled() && DeferredErrors::shouldDefer(vm, thread);
 }
 
-bool ThreadScheduler::checkFailedThread(VM& vm)
+void ThreadScheduler::checkFailure(VM& vm, JSThread* thread)
+{
+    auto judge = [this, &vm, thread] {
+        if (!vm.hasPendingTermination() && !vm.executionForbidden() && thread->tryMakeFailureUncaught())
+            return leaveFailureToRoot(thread, true);
+        Locker locker { m_lock };
+        replaceWatchedFailure(thread, { });
+    };
+    if (shouldDeferFailure(vm, thread))
+        return DeferredErrors::defer(thread->realm(), { thread }, WTF::move(judge));
+    judge();
+}
+
+bool ThreadScheduler::checkFailedThread(VM& vm, bool mayDefer)
 {
     Failure failure;
     {
@@ -743,10 +771,19 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
         failure = m_failures.takeFirst();
         replaceWatchedFailure(failure.thread, { });
     }
+    if (mayDefer && !failure.isUncaught && shouldDeferFailure(vm, failure.thread))
+        DeferredErrors::defer(failure.thread->realm(), { failure.thread }, [this, &vm, failure] { judgeFailureOnRoot(vm, failure); });
+    else
+        judgeFailureOnRoot(vm, failure);
+    return true;
+}
+
+void ThreadScheduler::judgeFailureOnRoot(VM& vm, Failure failure)
+{
     if (vm.hasPendingTermination() || vm.executionForbidden())
-        return true;
+        return;
     if (!failure.isUncaught && !failure.thread->tryMakeFailureUncaught())
-        return true;
+        return;
     EnsureStillAliveScope keepsThread { failure.thread };
     {
         Locker locker { m_lock };
@@ -754,7 +791,6 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
     }
     SetForScope reportedThread { m_reportedThread, failure.thread };
     m_client->reportUncaughtException(failure.thread->realm(), failure.thread->uncaughtException(vm));
-    return true;
 }
 
 // An error of the library can lead to any object that the thread has handed to it. Under TellLibraryApart those are written without a lock.
@@ -808,7 +844,7 @@ bool ThreadScheduler::waitUntilNoThreadRuns(bool runsReactions)
     while (!scope.exception() && !vm.hasPendingTermination() && !vm.executionForbidden()) {
         Ref waiter = ThreadWaiter::createSync(vm);
         bool threadsRun = m_pool->addWaiterForAllThreads(waiter);
-        if (checkFailedThread(vm))
+        if (checkFailedThread(vm, runsReactions))
             continue;
         if (runsReactions && (m_deliveries.areDue() || vm.deferredWorkTimer->hasAnyPendingWork())) {
             m_deliveries.run(vm);
@@ -838,6 +874,7 @@ void ThreadScheduler::destroyThreads()
     // Their Threads have ended, so none of them is in a native function any more.
     while (m_numberOfWakingHelpers.load())
         Thread::yield();
+    m_deferredErrors.willDestroyVMs();
     m_group.willDestroyAllVMs();
     for (auto& waiters : m_propertyWaiters) {
         Locker locker { waiters.lock };
@@ -905,6 +942,9 @@ void ThreadScheduler::visitAggregateImpl(Visitor& visitor)
         for (JSCell* delivery : m_deliveries.cells())
             visitor.appendUnbarriered(delivery);
     }
+    m_deferredErrors.forEachCell([&](JSCell* cell) {
+        visitor.appendUnbarriered(cell);
+    });
     Locker locker { m_lock };
     for (auto& failure : m_failures)
         visitor.appendUnbarriered(failure.thread);

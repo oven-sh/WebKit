@@ -11,6 +11,7 @@
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
 #include "ThreadCarrierInlines.h"
+#include "TopExceptionScope.h"
 #include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -116,10 +117,6 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
     Registrant registrant = promise->registrant() & ~followsOthers;
     JSPromiseReaction* newest = promise->reactionHead(vm);
     JSGlobalObject* realm = promise->realm();
-    // The first receiver can be done before the next has got its own.
-    auto* unfinished = promise->registrant() & followsOthers ? &vm.group()->scheduler().pool().numberOfUnfinishedDeliveries : nullptr;
-    if (unfinished)
-        ++*unfinished;
     undelivered(promise).store(isBeingSent, std::memory_order_relaxed);
     promise->setSlot(vm, value);
     promise->setPackedCell(vm, promise->flags() | static_cast<uint16_t>(status) | JSPromise::mayHaveUndeliveredReactionsFlag, nullptr);
@@ -159,8 +156,6 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
     for (size_t i = 0; i < lists.size(); ++i)
         send(vm, lists[i].first, promise, uncheckedDowncast<JSPromiseReaction>(keepsAlive.at(i)));
     undelivered(promise) &= ~isBeingSent;
-    if (unfinished)
-        --*unfinished;
     return true;
 }
 
@@ -180,11 +175,11 @@ Registrant ThreadCarrier::enlistCurrentThread()
 
 void ThreadCarrier::delist(ThreadMailbox& mailbox)
 {
+    mailbox.deliveries().willWait();
     if (!mailbox.registrant)
         return;
     // A terminated Thread has not refused them yet.
     mailbox.refuseDeliveries();
-    mailbox.deliveries().stopCounting(m_pool);
     Locker locker { m_registrantsLock };
     m_registrants.remove(mailbox.registrant);
 }
@@ -200,8 +195,13 @@ COLD void ThreadCarrierPool::forEachRegistrant(const ScopedLambda<void(JSThread*
 
 bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delivery)
 {
+    auto ownTurn = [&]() -> ThreadTurn* {
+        if (JSThread* sender = vm.groupMember()->thread)
+            return &sender->ensureMailbox().deliveries().turns.ensureOwn();
+        return vm.isThreadVM() ? nullptr : &m_scheduler.deliveriesOfRoot().turns.ensureOwn();
+    };
     if (registrant == ThreadReactions::root) {
-        m_scheduler.deliverToRoot(delivery);
+        m_scheduler.deliverToRoot(delivery, ownTurn());
         return true;
     }
     ThreadCarrier& carrier = *carriers()[registrant >> ThreadReactions::bitsOfSerialNumber];
@@ -211,25 +211,35 @@ bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delive
         return false;
     Ref mailbox = *thread->mailbox();
     locker.unlockEarly();
-    bool isDelivered = mailbox->tryDeliver(vm, *carrier.m_vm, delivery);
+    bool isDelivered = mailbox->tryDeliver(vm, *carrier.m_vm, delivery, ownTurn());
     vm.writeBarrier(thread);
     return isDelivered;
 }
 
-bool ThreadDeliveries::add(ThreadCarrierPool& pool, JSCell* delivery)
+bool ThreadDeliveries::add(JSCell* delivery, ThreadTurn* turn)
 {
     m_cells.append(delivery);
-    if (!std::exchange(m_areCounted, true))
-        ++pool.numberOfUnfinishedDeliveries;
-    return !areDue() && !m_areDue.exchange(true);
+    bool isFirst = !areDue() && !m_areDue.exchange(true);
+    // Either this or willWait() sees the other.
+    if (turn && !m_isWaiting.load() && (m_parts.isEmpty() || m_parts.last().ptr() != turn)) {
+        turn->addPart();
+        m_parts.append(*turn);
+    }
+    return isFirst;
 }
 
-bool ThreadDeliveries::stopCounting(ThreadCarrierPool& pool, bool unlessDue)
+void ThreadDeliveries::willWait()
 {
+    m_isWaiting.store(true);
+    if (turns.hasParts())
+        turns.endParts();
+    if (!areDue())
+        return;
     Locker locker { m_lock };
-    if (!(unlessDue && areDue()) && std::exchange(m_areCounted, false))
-        --pool.numberOfUnfinishedDeliveries;
-    return m_areCounted;
+    ThreadTurns parts = std::exchange(m_parts, { });
+    locker.unlockEarly();
+    for (auto& turn : parts)
+        turn->endPart();
 }
 
 void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
@@ -242,6 +252,11 @@ void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
         vm.didSynchronizeWithOtherThreads();
         ThreadReactions::queueJobs(vm, delivery);
     }
+    // Those of a guest run in the turn of its host.
+    ThreadDeliveries* taker = ofCurrentThread(vm) ?: this;
+    for (auto& turn : m_parts)
+        taker->turns.adoptPart(WTF::move(turn));
+    m_parts.shrink(0);
 }
 
 void ThreadDeliveries::take(VM& vm, JSPromise* ifOneIsOf)
@@ -260,15 +275,13 @@ void ThreadDeliveries::run(VM& vm, bool performsCheckpoint)
     queueJobs(vm, locker);
     m_areDue.store(false, std::memory_order_release);
     locker.unlockEarly();
-    ThreadScheduler& scheduler = vm.group()->scheduler();
     if (performsCheckpoint)
-        scheduler.client().performCheckpoint(vm);
-    stopCounting(scheduler.pool(), true);
+        vm.group()->scheduler().client().performCheckpoint(vm);
 }
 
-void ThreadScheduler::deliverToRoot(JSCell* delivery)
+void ThreadScheduler::deliverToRoot(JSCell* delivery, ThreadTurn* turn)
 {
-    if (Locker locker { m_deliveriesLock }; !m_deliveries.add(*m_pool, delivery))
+    if (Locker locker { m_deliveriesLock }; !m_deliveries.add(delivery, turn))
         return;
     if (m_isRootWaitingForAllThreads.load())
         m_pool->wakeWaitersForAllThreads();
@@ -277,28 +290,32 @@ void ThreadScheduler::deliverToRoot(JSCell* delivery)
     });
 }
 
-static ThreadDeliveries* deliveriesOfCurrentThread(VM& vm)
+ThreadDeliveries* ThreadDeliveries::ofCurrentThread(VM& vm)
 {
     if (!vm.isThreadVM())
-        return &vm.group()->scheduler().deliveriesOfRoot();
+        return vm.group() && vm.group()->hasThreads() ? &vm.group()->scheduler().deliveriesOfRoot() : nullptr;
     JSThread* thread = vm.groupMember()->thread;
     return thread && thread->mailbox() ? &thread->mailbox()->deliveries() : nullptr;
 }
 
 void ThreadScheduler::takeDeliveries(VM& vm, JSPromise* ifOneIsOf)
 {
-    if (!vm.group() || !vm.group()->hasThreads())
-        return;
-    if (ThreadDeliveries* deliveries = deliveriesOfCurrentThread(vm))
+    if (ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm))
         deliveries->take(vm, ifOneIsOf);
 }
 
-bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery)
+bool ThreadScheduler::hasDueDeliveries(VM& vm)
+{
+    ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm);
+    return deliveries && deliveries->areDue();
+}
+
+bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery, ThreadTurn* turn)
 {
     Locker locker { m_lock };
     if (m_refusesDeliveries)
         return false;
-    if (!m_deliveries.add(sender.group()->scheduler().pool(), delivery))
+    if (!m_deliveries.add(delivery, turn))
         return true;
     RefPtr waiter = std::exchange(m_waiterForDelivery, nullptr);
     if (m_ownerOfEventLoop)
@@ -352,30 +369,6 @@ void ThreadCarrier::takeDeliveriesOfGuests()
 {
     for (ThreadFiber* guest : m_guestsOfEventLoop)
         guest->threadOfJob->mailbox()->deliveries().run(*m_vm, false);
-}
-
-// It blocks, so that no report is lost at an exit or at the end of a test. A reaction can block or spin for good, hence the limit.
-COLD void ThreadScheduler::waitForDeliveries(VM& vm, JSPromise* rejected)
-{
-    if (!vm.group() || !vm.group()->hasThreads() || (vm.isThreadVM() && !vm.groupMember()->thread))
-        return;
-    Seconds limit = Seconds::fromMilliseconds(Options::jsThreadWaitForHandlers());
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    ThreadCarrierPool& pool = vm.group()->scheduler().pool();
-    ThreadCarrier::PinScope pin { vm };
-    MonotonicTime start = MonotonicTime::now();
-    if (start < pool.timeToWaitForDeliveriesAgain.load())
-        return;
-    for (Seconds waited; waited < limit; waited = MonotonicTime::now() - start) {
-        // Other threads go on waiting for those that are due here.
-        ThreadDeliveries* own = deliveriesOfCurrentThread(vm);
-        unsigned numberOfOwn = own && own->stopCounting(pool, true);
-        if (pool.numberOfUnfinishedDeliveries.load() == numberOfOwn || rejected->isHandled())
-            return;
-        sleep(vm, 50_us + waited / 4);
-        RETURN_IF_EXCEPTION(scope, void());
-    }
-    pool.timeToWaitForDeliveriesAgain.store(start + 10 * limit);
 }
 
 // A Thread that has nothing left but to await what another may settle is dormant.
@@ -435,22 +428,22 @@ void ThreadMailbox::stopAwaiting()
 
 COLD void ThreadScheduler::endDormantThreads()
 {
-    // Another one could join them, and would take their work for done.
-    if (!m_pool->findThatAllAreDormant())
-        return;
+    VM& vm = m_group.rootVM();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     MarkedArgumentBuffer threads;
     m_pool->forEachRegistrant([&](JSThread* thread, ThreadMailbox& mailbox) {
-        // Closing that would call its listeners.
-        if (mailbox.hasUnrefedWork)
+        // Closing a handle would call its listeners, and a joiner would take the work for done.
+        if (!mailbox.isDormant() || mailbox.unrefedWork.load() == UnrefedWork::OpenHandles || thread->hasBlockedJoiner())
             return;
         threads.appendWithCrashOnOverflow(thread);
         mailbox.stopAwaiting();
     });
-    // One that has been left out can wake up and keep their carrier.
+    // One that has been left out can wake them, or keep their carrier.
     for (size_t i = 0; i < threads.size(); ++i) {
-        Ref waiter = ThreadWaiter::createSync(m_group.rootVM());
+        Ref waiter = ThreadWaiter::createSync(vm);
         uncheckedDowncast<JSThread>(threads.at(i))->addJoiner(waiter.copyRef());
-        if (waiter->sleep(MonotonicTime::now() + 250_ms) != ThreadWaiter::Result::Woken)
+        auto result = waiter->sleep(MonotonicTime::now() + 250_ms);
+        if (scope.exception() || result != ThreadWaiter::Result::Woken)
             return;
     }
 }

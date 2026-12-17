@@ -420,8 +420,9 @@ newest reaction. Where the registrant changes, the list has a marker. A thread t
   `join()` goes on waiting. If it returned, a program that joins a consumer and then its producer would find the consumer still running.
 - **Deadlock.** While no Thread runs, the monitor has the root look now and then. If nothing can go on, the root's `join()` or `hold()` throws. An idle root reports an uncaught error instead,
   if a dormant Thread is being joined and the embedder has no work.
-- **Rejections.** Before it reports one as unhandled, an embedder blocks until no other thread has deliveries that are due or running, or the promise is handled (`waitForDeliveries()`).
-  It gives up after `jsThreadWaitForHandlers`, and then no thread waits for nine times as long.
+- **Errors.** A turn that sends deliveries has a `ThreadTurn`, which is open until it and the turns that take them have ended or begun to wait. Waits for a `Lock`, for a helper and short sleeps do not count.
+  `DeferredErrors` puts off judging a rejection or a failure until the turns that it belongs to have closed: those whose deliveries its turn took, its thread's own recent ones, and those of a thread that passed it on.
+  Nothing blocks. The monitor wakes the judge after `jsThreadErrorDeadline`, and prints a text that was made in advance if the judge does not respond. An embedder calls `endTurn()` behind its rejections.
 
 An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
 queued before that, so with threads the loop awaits a promise instead. It then goes on in the async context of its own `await`, which a driver

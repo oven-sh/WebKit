@@ -26,7 +26,7 @@ public:
     // The caller sees to the write barrier of the Thread.
     void addTask(JSCell*);
     // The same goes for this. False if the Thread is ending. See ThreadReactions.
-    bool tryDeliver(VM& sender, VM& receiver, JSCell*);
+    bool tryDeliver(VM& sender, VM& receiver, JSCell*, ThreadTurn*);
     void willBeWoken();
     bool isDormant();
     void stopAwaiting();
@@ -58,7 +58,7 @@ public:
     void* eventLoop { nullptr };
     uint64_t registrant { 0 };
     // While it is dormant. That may be what it awaits.
-    bool hasUnrefedWork { false };
+    std::atomic<ThreadScheduler::UnrefedWork> unrefedWork { };
 
     // It is destroyed on the Thread's carrier.
     struct Attachment {

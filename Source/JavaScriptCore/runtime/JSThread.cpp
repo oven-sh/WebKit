@@ -360,8 +360,10 @@ void JSThread::didFail(VM& vm, Exception* exception)
     this->exception().set(vm, this, exception);
     if (!isFinished())
         vm.group()->scheduler().watchUnfinishedFailure(this);
-    if (!tryLeaveFailureToJoiner())
-        vm.group()->scheduler().threadDidFail(this);
+    if (tryLeaveFailureToJoiner())
+        return;
+    DeferredErrors::willLeaveToOtherThread(vm, this);
+    vm.group()->scheduler().threadDidFail(this);
 }
 
 // The root can give up its join meanwhile.
@@ -588,7 +590,8 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
     };
     m_hasJoiner.store(true);
     m_joinerBits.fetch_or(hasAsyncJoinerBit);
-    if (isFinished())
+    // It must not overtake what the Thread has settled.
+    if (isFinished() && !ThreadScheduler::hasDueDeliveries(vm))
         settle(globalObject, promise);
     else
         addJoiner(ThreadWaiter::createAsync(vm, promise, { this }, WTF::move(settle)));

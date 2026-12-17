@@ -8,6 +8,7 @@
 #include <JavaScriptCore/DeferredWorkTimer.h>
 #include <JavaScriptCore/SlotVisitorMacros.h>
 #include <JavaScriptCore/ThreadParker.h>
+#include <JavaScriptCore/ThreadTurns.h>
 #include <JavaScriptCore/VMGroup.h>
 #include <wtf/Deque.h>
 #include <wtf/DoublyLinkedList.h>
@@ -18,6 +19,7 @@ namespace JSC {
 
 class Exception;
 class JSPromise;
+class StackFrame;
 class ThreadCarrierPool;
 class ThreadMailbox;
 
@@ -134,27 +136,35 @@ public:
     {
     }
 
+    static ThreadDeliveries* ofCurrentThread(VM&);
+
     // These two are used under the lock. True if the caller has to see to a task for run().
-    bool add(ThreadCarrierPool&, JSCell*);
+    bool add(JSCell*, ThreadTurn*);
     const Deque<JSCell*>& cells() const { return m_cells; }
     bool areDue() const { return m_areDue.load(); }
 
     void run(VM&, bool performsCheckpoint = true);
     // Ahead of that task.
     void take(VM&, JSPromise* ifOneIsOf);
-    // See numberOfUnfinishedDeliveries. True if they still count.
-    bool stopCounting(ThreadCarrierPool&, bool unlessDue = false);
+
+    // Meanwhile its thread has no part in any ThreadTurn.
+    void willWait();
+    void didWait() { m_isWaiting.store(false, std::memory_order_relaxed); }
+
+    TurnsOfThread turns;
 
 private:
     void queueJobs(VM&, Locker<Lock>&);
 
     Lock& m_lock;
     Deque<JSCell*> m_cells;
+    // A part in the turns that have sent them.
+    ThreadTurns m_parts;
     // The promises of the first ones. Only take() adds to it.
     HashSet<JSPromise*> m_index;
     unsigned m_numberIndexed { 0 };
     std::atomic<bool> m_areDue { false };
-    bool m_areCounted { false };
+    std::atomic<bool> m_isWaiting { false };
 };
 
 // Runs the JSThreads of a VMGroup, many on each ThreadCarrier.
@@ -280,7 +290,8 @@ public:
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
     // For an event loop that has nothing left. If the Thread's function is still awaiting, it has to wait all the same, and keeps nothing alive meanwhile.
     JS_EXPORT_PRIVATE static bool isStillAwaiting(VM&);
-    JS_EXPORT_PRIVATE static void waitWhileDormant(VM&, bool hasUnrefedWork, const ScopedLambda<void()>& wait);
+    enum class UnrefedWork : uint8_t { None, Some, OpenHandles };
+    JS_EXPORT_PRIVATE static void waitWhileDormant(VM&, UnrefedWork, const ScopedLambda<void()>& wait);
     JS_EXPORT_PRIVATE bool areAllThreadsDormant() const;
     // From any thread, between queuing the Thread's work and waking it through its descriptor. It ends the waitForEvents() of a dormant one.
     JS_EXPORT_PRIVATE static void willWake(ThreadMailbox&);
@@ -319,7 +330,7 @@ public:
     void checkFailure(VM&, JSThread*);
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
-    JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
+    JS_EXPORT_PRIVATE bool checkFailedThread(VM&, bool mayDefer = true);
     // For Client::reportUncaughtException(): the thread that has failed.
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
@@ -344,13 +355,16 @@ public:
     JS_EXPORT_PRIVATE void shutDownThreads();
 
     // See ThreadReactions.
-    void deliverToRoot(JSCell*);
+    void deliverToRoot(JSCell*, ThreadTurn*);
     ThreadDeliveries& deliveriesOfRoot() { return m_deliveries; }
+    DeferredErrors& deferredErrors() { return m_deferredErrors; }
+    // They run no JavaScript, and leave `stack` to be made by whoever reads it.
+    static String describeError(JSGlobalObject*, JSValue, const Vector<StackFrame>& otherFrames, bool hasFrames = true);
+    static String describeFailure(VM&, JSThread*);
     // Queues the jobs of the current thread's reactions now, and not in a task.
     JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneIsOf = nullptr);
-    // In front of reporting it as unhandled, since a reaction on its way to another thread may handle it. It can throw a termination.
-    JS_EXPORT_PRIVATE static void waitForDeliveries(VM&, JSPromise* rejected);
-    // On the root VM's thread. If all are dormant, those without unref'd work end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
+    static bool hasDueDeliveries(VM&);
+    // On the root VM's thread. Those without open handles or a blocked joiner end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
     JS_EXPORT_PRIVATE void endDormantThreads();
     void warnOfFailuresBehindDeadlock(VM&);
 
@@ -371,6 +385,8 @@ private:
         JSThread* thread;
         bool isUncaught;
     };
+
+    void judgeFailureOnRoot(VM&, Failure);
 
     struct WatchedFailure : Failure {
         // Null once it is up to the root.
@@ -393,6 +409,7 @@ private:
 
     Lock m_deliveriesLock;
     ThreadDeliveries m_deliveries { m_deliveriesLock };
+    DeferredErrors m_deferredErrors;
     std::atomic<bool> m_isRootWaitingForAllThreads { false };
 
     Lock m_lock;
@@ -408,6 +425,7 @@ private:
     std::atomic<bool> m_hasTaskToLookAtFailures { false };
     // Only for the root VM's thread. The looks in a row between which no Thread has run.
     unsigned m_numberOfQuietLooks { 0 };
+    unsigned m_numberOfLooksAtJoinOfDormantThread { 0 };
     uint32_t m_switchesAtLastLook { 0 };
 
     struct PropertyWaiters {

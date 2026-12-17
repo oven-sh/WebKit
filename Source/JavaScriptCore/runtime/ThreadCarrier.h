@@ -76,6 +76,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     uint8_t reluctance { 0 };
     bool wakesNeighbors { false };
     bool waitsForLock { false };
+    // Like that for a Lock, this wait ends by itself, and soon. See ThreadTurn.
+    bool staysInTurn { false };
     bool isOfferedToWaker { false };
     bool hasRunBriefly { false };
     // During its first run on the carrier of its waker.
@@ -885,13 +887,7 @@ private:
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
 
-public:
-    // The threads whose deliveries are due or running, and the promises that are being sent to several.
-    alignas(64) std::atomic<unsigned> numberOfUnfinishedDeliveries { 0 };
-    std::atomic<MonotonicTime> timeToWaitForDeliveriesAgain;
-
-private:
-    std::atomic<uint64_t> m_timesDormancyBegan { 0 };
+    alignas(64) std::atomic<uint64_t> m_timesDormancyBegan { 0 };
     std::atomic<uint64_t> m_timesDormancyEnded { 0 };
     Lock m_dormancyLock;
     ThreadCarrier::Sighting m_sightingOfSameThreads;
