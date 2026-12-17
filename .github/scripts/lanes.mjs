@@ -443,6 +443,11 @@ function dockerUnlessSlow(lane, argv) {
   });
 }
 
+function stagesBeforeBase(lane) {
+  const stages = [...readFileSync(join(root, lane.dockerfile), "utf8").matchAll(/^FROM\s.*\sAS\s+(\S+)\s*$/gim)].map(match => match[1]);
+  return stages.slice(0, stages.indexOf("base"));
+}
+
 function option(args, name) {
   const i = args.indexOf(name);
   return i === -1 ? undefined : (args[i + 1] ?? fail(`${name} takes a value`));
@@ -461,8 +466,9 @@ if (command === "build") {
   docker(
     lane,
     [
-      // In place of building the Dockerfile's `base` stage.
-      ...(baseImage ? ["--build-context", `base=docker-image://${baseImage}`] : []),
+      // In place of building the Dockerfile's `base` stage. The stages `base` copies from are not needed then, but
+      // BuildKit would still ask Docker Hub for their images, so they become a directory that nothing reads.
+      ...(baseImage ? ["--build-context", `base=docker-image://${baseImage}`, ...stagesBeforeBase(lane).flatMap(stage => ["--build-context", `${stage}=icu`])] : []),
       "--target=artifact",
       "--output",
       `type=local,dest=${resolve(output)}`,
