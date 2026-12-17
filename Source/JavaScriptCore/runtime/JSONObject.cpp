@@ -4411,8 +4411,10 @@ private:
         }
         JSObject* context = constructEmptyObject(m_globalObject);
         context->putDirect(vm, vm.propertyNames->source, source);
-        m_structureOfContext = context->structure();
-        m_offsetOfSource = context->getDirectOffset(vm, vm.propertyNames->source);
+        if (Structure* structure = context->structure(); !structure->isDictionary()) {
+            m_structureOfContext = structure;
+            m_offsetOfSource = context->getDirectOffset(vm, vm.propertyNames->source);
+        }
         return context;
     }
 
