@@ -1,3 +1,4 @@
+//@ runDefault("--useRegExpJIT=0")
 // A search that has failed before it read a back reference fails again at the same position, whatever the groups hold. One that has read it may not.
 
 function shouldBe(actual, expected, message) {

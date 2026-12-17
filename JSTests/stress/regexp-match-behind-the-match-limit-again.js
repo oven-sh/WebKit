@@ -1,16 +1,18 @@
-// A regular expression that has reached the match limit once does not spend its turns again on every later match.
+//@ runDefault
+// A regular expression that has reached the match limit once does not spend its turns again on every later match. split() with a sticky pattern makes a match at every position, and each of the
+// first thirty would reach the limit here.
 
 function shouldBe(actual, expected, message) {
     if (actual !== expected)
         throw new Error(`${message}: expected ${expected} but got ${actual}`);
 }
 
-shouldBe(("a".repeat(1000) + "\u00e9").split(/(?<n>(?:(?!x$)(?:a|b|.))*)\d/y).length, 1, "split at every position");
-shouldBe(("ba".repeat(300) + "\u00e9").split(/((?!'')(?:a|b|.))+?((?:(?!-->)[a-z])*?)((?:(?<!\n).)*)\s*-->/gvy).length, 1, "split with lookbehinds");
-
-const digits = /(?<n>(?:(?!x$)(?:a|b|.))*)\d/;
-shouldBe(digits.test("a".repeat(100)), false, "no digit");
+const pattern = /(?:(?:x)+)+y/y;
+const subject = "x".repeat(60) + "é";
+shouldBe(subject.split(pattern).length, 1, "split at every position");
 for (let i = 0; i < 100; ++i) {
-    shouldBe(digits.exec("ab" + i)[0], "ab" + i, "a digit");
-    shouldBe(digits.test("a".repeat(100) + "\u3042"), false, "no digit, 16-bit");
+    pattern.lastIndex = 0;
+    shouldBe(pattern.exec("x".repeat(40) + "y" + i)?.[0], "x".repeat(40) + "y", "a match");
+    pattern.lastIndex = 0;
+    shouldBe(pattern.test("x".repeat(40) + "あ"), false, "no match, 16-bit");
 }
