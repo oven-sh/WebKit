@@ -1230,7 +1230,6 @@ runtime/ThreadRestriction.cpp
 runtime/ThreadReactions.cpp @no-unify
 runtime/ThreadScheduler.cpp
 runtime/ThreadSynchronization.cpp
-runtime/ThreadTurns.cpp @no-unify
 runtime/ThrowScope.cpp
 runtime/TypeLocationCache.cpp
 runtime/TypeProfiler.cpp

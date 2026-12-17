@@ -8,7 +8,6 @@
 #include <JavaScriptCore/DeferredWorkTimer.h>
 #include <JavaScriptCore/SlotVisitorMacros.h>
 #include <JavaScriptCore/ThreadParker.h>
-#include <JavaScriptCore/ThreadTurns.h>
 #include <JavaScriptCore/VMGroup.h>
 #include <wtf/Deque.h>
 #include <wtf/DoublyLinkedList.h>
@@ -19,7 +18,6 @@ namespace JSC {
 
 class Exception;
 class JSPromise;
-class StackFrame;
 class ThreadCarrierPool;
 class ThreadMailbox;
 
@@ -139,7 +137,7 @@ public:
     static ThreadDeliveries* ofCurrentThread(VM&);
 
     // These two are used under the lock. True if the caller has to see to a task for run().
-    bool add(JSCell*, ThreadTurn*);
+    bool add(JSCell*);
     const Deque<JSCell*>& cells() const { return m_cells; }
     bool areDue() const { return m_areDue.load(); }
 
@@ -147,24 +145,15 @@ public:
     // Ahead of that task.
     void take(VM&, JSPromise* ifOneIsOf);
 
-    // Meanwhile its thread has no part in any ThreadTurn.
-    void willWait();
-    void didWait() { m_isWaiting.store(false, std::memory_order_relaxed); }
-
-    TurnsOfThread turns;
-
 private:
     void queueJobs(VM&, Locker<Lock>&);
 
     Lock& m_lock;
     Deque<JSCell*> m_cells;
-    // A part in the turns that have sent them.
-    ThreadTurns m_parts;
     // The promises of the first ones. Only take() adds to it.
     HashSet<JSPromise*> m_index;
     unsigned m_numberIndexed { 0 };
     std::atomic<bool> m_areDue { false };
-    std::atomic<bool> m_isWaiting { false };
 };
 
 // Runs the JSThreads of a VMGroup, many on each ThreadCarrier.
@@ -327,12 +316,10 @@ public:
     void threadDidFail(JSThread*);
     // A joiner only hears of it when the thread ends, which one with a server never does.
     void watchUnfinishedFailure(JSThread*);
-    static void checkFailure(VM&, JSThread*);
+    void checkFailure(VM&, JSThread*);
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
-    JS_EXPORT_PRIVATE bool checkFailedThread(VM&, bool mayDefer = true);
-    // The same for one that its starter has found uncaught. Another thread only learns whether there is one.
-    bool checkUncaughtFailure(VM&);
+    JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
     // For Client::reportUncaughtException(): the thread that has failed.
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
@@ -357,12 +344,8 @@ public:
     JS_EXPORT_PRIVATE void shutDownThreads();
 
     // See ThreadReactions.
-    void deliverToRoot(JSCell*, ThreadTurn*);
+    void deliverToRoot(JSCell*);
     ThreadDeliveries& deliveriesOfRoot() { return m_deliveries; }
-    DeferredErrors& deferredErrors() { return m_deferredErrors; }
-    // They run no JavaScript, and leave `stack` to be made by whoever reads it.
-    static String describeError(JSGlobalObject*, JSValue, const Vector<StackFrame>& otherFrames, bool hasFrames = true);
-    static String describeFailure(VM&, JSThread*);
     // Queues the jobs of the current thread's reactions now, and not in a task.
     JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneIsOf = nullptr);
     static bool hasDueDeliveries(VM&);
@@ -388,8 +371,6 @@ private:
         bool isUncaught;
     };
 
-    void judgeFailureOnRoot(VM&, Failure);
-
     struct WatchedFailure : Failure {
         // Null once it is up to the root.
         JSThread* starter;
@@ -411,7 +392,6 @@ private:
 
     Lock m_deliveriesLock;
     ThreadDeliveries m_deliveries { m_deliveriesLock };
-    DeferredErrors m_deferredErrors;
     std::atomic<bool> m_isRootWaitingForAllThreads { false };
 
     Lock m_lock;

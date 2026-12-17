@@ -1053,11 +1053,6 @@ void ThreadCarrierPool::runMonitor()
     Seconds timeLostBehindLocks;
     double rateOfLoss = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
-        if (m_scheduler.deferredErrors().timeToLook() <= MonotonicTime::now()) {
-            DropLockForScope dropLock { locker };
-            m_scheduler.deferredErrors().look();
-            continue;
-        }
         m_monitorIsWoken.store(0);
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
         if (!wasBusy) {
@@ -1065,7 +1060,7 @@ void ThreadCarrierPool::runMonitor()
             m_lookouts &= ~monitorLooksBit;
         }
         MonotonicTime now = MonotonicTime::now();
-        MonotonicTime next = std::min(m_scheduler.askRootToLookAtFailures(now, m_isActive.load()), m_scheduler.deferredErrors().timeToLook());
+        MonotonicTime next = m_scheduler.askRootToLookAtFailures(now, m_isActive.load());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1247,7 +1242,7 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool oth
     // If the second look finds the same, all of them were asleep between the two.
     Locker locker { m_lock };
     auto entries = look();
-    return entries && !m_scheduler.deferredErrors().isAny() && entries == look();
+    return entries && entries == look();
 }
 
 COLD void ThreadCarrierPool::shutDown()

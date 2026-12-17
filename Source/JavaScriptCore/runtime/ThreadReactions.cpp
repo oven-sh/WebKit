@@ -175,7 +175,6 @@ Registrant ThreadCarrier::enlistCurrentThread()
 
 void ThreadCarrier::delist(ThreadMailbox& mailbox)
 {
-    mailbox.deliveries().willWait();
     if (!mailbox.registrant)
         return;
     // A terminated Thread has not refused them yet.
@@ -195,13 +194,8 @@ COLD void ThreadCarrierPool::forEachRegistrant(const ScopedLambda<void(JSThread*
 
 bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delivery)
 {
-    auto ownTurn = [&]() -> ThreadTurn* {
-        if (JSThread* sender = vm.groupMember()->thread)
-            return &sender->ensureMailbox().deliveries().turns.ensureOwn();
-        return vm.isThreadVM() ? nullptr : &m_scheduler.deliveriesOfRoot().turns.ensureOwn();
-    };
     if (registrant == ThreadReactions::root) {
-        m_scheduler.deliverToRoot(delivery, ownTurn());
+        m_scheduler.deliverToRoot(delivery);
         return true;
     }
     ThreadCarrier& carrier = *carriers()[registrant >> ThreadReactions::bitsOfSerialNumber];
@@ -211,35 +205,15 @@ bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delive
         return false;
     Ref mailbox = *thread->mailbox();
     locker.unlockEarly();
-    bool isDelivered = mailbox->tryDeliver(vm, *carrier.m_vm, delivery, ownTurn());
+    bool isDelivered = mailbox->tryDeliver(vm, *carrier.m_vm, delivery);
     vm.writeBarrier(thread);
     return isDelivered;
 }
 
-bool ThreadDeliveries::add(JSCell* delivery, ThreadTurn* turn)
+bool ThreadDeliveries::add(JSCell* delivery)
 {
     m_cells.append(delivery);
-    bool isFirst = !areDue() && !m_areDue.exchange(true);
-    // Either this or willWait() sees the other.
-    if (turn && !m_isWaiting.load() && (m_parts.isEmpty() || m_parts.last().ptr() != turn)) {
-        turn->addPart();
-        m_parts.append(*turn);
-    }
-    return isFirst;
-}
-
-void ThreadDeliveries::willWait()
-{
-    m_isWaiting.store(true);
-    if (turns.hasParts())
-        turns.endParts();
-    if (!areDue())
-        return;
-    Locker locker { m_lock };
-    ThreadTurns parts = std::exchange(m_parts, { });
-    locker.unlockEarly();
-    for (auto& turn : parts)
-        turn->endPart();
+    return !areDue() && !m_areDue.exchange(true);
 }
 
 void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
@@ -252,11 +226,6 @@ void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
         vm.didSynchronizeWithOtherThreads();
         ThreadReactions::queueJobs(vm, delivery);
     }
-    // Those of a guest run in the turn of its host.
-    ThreadDeliveries* taker = ofCurrentThread(vm) ?: this;
-    for (auto& turn : m_parts)
-        taker->turns.adoptPart(WTF::move(turn));
-    m_parts.shrink(0);
 }
 
 void ThreadDeliveries::take(VM& vm, JSPromise* ifOneIsOf)
@@ -279,9 +248,9 @@ void ThreadDeliveries::run(VM& vm, bool performsCheckpoint)
         vm.group()->scheduler().client().performCheckpoint(vm);
 }
 
-void ThreadScheduler::deliverToRoot(JSCell* delivery, ThreadTurn* turn)
+void ThreadScheduler::deliverToRoot(JSCell* delivery)
 {
-    if (Locker locker { m_deliveriesLock }; !m_deliveries.add(delivery, turn))
+    if (Locker locker { m_deliveriesLock }; !m_deliveries.add(delivery))
         return;
     if (m_isRootWaitingForAllThreads.load())
         m_pool->wakeWaitersForAllThreads();
@@ -310,12 +279,12 @@ bool ThreadScheduler::hasDueDeliveries(VM& vm)
     return deliveries && deliveries->areDue();
 }
 
-bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery, ThreadTurn* turn)
+bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery)
 {
     Locker locker { m_lock };
     if (m_refusesDeliveries)
         return false;
-    if (!m_deliveries.add(delivery, turn))
+    if (!m_deliveries.add(delivery))
         return true;
     RefPtr waiter = std::exchange(m_waiterForDelivery, nullptr);
     if (m_ownerOfEventLoop)

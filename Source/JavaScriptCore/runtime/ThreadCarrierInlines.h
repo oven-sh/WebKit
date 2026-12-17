@@ -201,8 +201,6 @@ ALWAYS_INLINE JSThread* JSThread::create(VM& vm, Structure* structure, const Arg
     }
     thread->m_numberOfArguments = std::min<size_t>(numberOfArguments, numberOfInlineArguments + 1);
     thread->m_starter.setWithoutWriteBarrier(member.thread);
-    if (member.thread && !member.thread->isStarter())
-        member.thread->m_joinerBits.fetch_or(JSThread::isStarterBit, std::memory_order_relaxed);
     thread->m_moduleClaim = claim;
     thread->finishCreation(vm);
     return thread;

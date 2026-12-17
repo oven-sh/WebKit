@@ -1648,7 +1648,6 @@ bool ThreadCarrier::tryLeaveRejectionToMaker(JSPromise* promise)
     JSThread* maker = m_promises.findOtherThatMayHaveMade(promise, m_member->thread);
     if (!maker)
         return false;
-    callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::willLeaveToOtherThread>(*m_vm, promise);
     maker->ensureMailbox().addTask(promise);
     m_vm->writeBarrier(maker);
     return true;
@@ -1693,23 +1692,9 @@ ALWAYS_INLINE bool ThreadCarrier::mayParkAtOnce(ThreadFiber& fiber) const
         && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load();
 }
 
-static ALWAYS_INLINE ThreadDeliveries* deliveriesIfWaitEndsTurn(VM& vm, JSThread* thread, ThreadFiber& fiber)
-{
-    if ((thread && !thread->mailbox()) || fiber.waitsForLock || fiber.staysInTurn) [[likely]]
-        return nullptr;
-    return ThreadDeliveries::ofCurrentThread(vm);
-}
-
 ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime deadline)
 {
     ASSERT(&fiber == m_current);
-    ThreadDeliveries* deliveries = deliveriesIfWaitEndsTurn(*m_vm, m_member->thread, fiber);
-    if (deliveries)
-        deliveries->willWait();
-    auto didWait = makeScopeExit([&] {
-        if (deliveries)
-            deliveries->didWait();
-    });
     if (deadline.isInfinity() && mayParkAtOnce(fiber)) [[likely]] {
         fiber.isParked = true;
         suspend(fiber);
@@ -1781,8 +1766,6 @@ auto ThreadParker::park(VM&, MonotonicTime deadline) -> Result
 ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait) -> Switch
 {
     VM& vm = *m_vm;
-    if (ThreadDeliveries* deliveries = deliveriesIfWaitEndsTurn(vm, m_member->thread, fiber))
-        deliveries->willWait();
     if (!mayParkAtOnce(fiber) || hasNativeFrames() || !m_member->thread) [[unlikely]]
         return { };
     ASSERT(!ThreadLocks::holdsAny() && m_fiberInEventLoop != &fiber);
@@ -1867,8 +1850,6 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         if (m_member->isTerminated.load()) [[unlikely]]
             vm.notifyNeedTermination();
     }
-    if (ThreadDeliveries* deliveries = deliveriesIfWaitEndsTurn(vm, m_member->thread, fiber))
-        deliveries->didWait();
     if (!(wait.wasWoken = std::exchange(fiber.isWoken, false))) [[unlikely]] {
         wait.wasWoken = fiber.park(vm) == ParkResult::Woken;
         didCheckException(vm);
@@ -2398,14 +2379,9 @@ void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
         bool hostHasState = lookAtHost();
         if (runsJoinedThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
             ASSERT(!ThreadLocks::holdsAny());
-            ThreadDeliveries* deliveries = deliveriesIfWaitEndsTurn(*m_vm, m_member->thread, *m_current);
-            if (deliveries)
-                deliveries->willWait();
             setThreadAside(hostHasState, [this, thread]() ALWAYS_INLINE_LAMBDA {
                 runNested(thread);
             });
-            if (deliveries)
-                deliveries->didWait();
             if (thread->isFinished()) [[likely]]
                 return;
         }
@@ -2711,7 +2687,6 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
     };
     for (;;) {
         m_promises.didEndTurn(thread);
-        DeferredErrors::endTurn(vm);
         lookAtHost();
         if (m_requestsToResume.load() && m_fibers.size() == 1)
             willUseEventLoop();
@@ -2754,9 +2729,6 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         vm.m_defaultMicrotaskQueue->clear();
         vm.clearException();
     }
-    // For the failures of those that it has started.
-    if (thread->isStarter())
-        DeferredErrors::willLeaveToOtherThread(vm, thread);
     m_mailboxesForCleanup.remove((thread->id() & UINT32_MAX) + 1);
     finish(thread);
     return true;

@@ -26,7 +26,7 @@ public:
     // The caller sees to the write barrier of the Thread.
     void addTask(JSCell*);
     // The same goes for this. False if the Thread is ending. See ThreadReactions.
-    bool tryDeliver(VM& sender, VM& receiver, JSCell*, ThreadTurn*);
+    bool tryDeliver(VM& sender, VM& receiver, JSCell*);
     void willBeWoken();
     bool isDormant();
     void stopAwaiting();
@@ -243,8 +243,6 @@ private:
     std::atomic<bool> m_hasJoiner { false };
     static constexpr uint8_t hasAsyncJoinerBit = 1;
     static constexpr uint8_t hasLeftFailureToJoinerBit = 2;
-    static constexpr uint8_t isStarterBit = 4;
-    bool isStarter() const { return m_joinerBits.load(std::memory_order_relaxed) & isStarterBit; }
     std::atomic<uint8_t> m_joinerBits { 0 };
     Lock m_lock;
 };

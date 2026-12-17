@@ -132,7 +132,7 @@ bool ThreadMailbox::runTask(VM& vm)
         JSCell* task = m_tasks.takeFirst();
         locker.unlockEarly();
         if (auto* failed = dynamicDowncast<JSThread>(task))
-            callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadScheduler::checkFailure>(vm, failed);
+            vm.group()->scheduler().checkFailure(vm, failed);
         else if (auto* promise = dynamicDowncast<JSPromise>(task))
             promise->realm()->globalObjectMethodTable()->promiseRejectionTracker(promise->realm(), promise, JSPromiseRejectionOperation::Reject);
         else
@@ -366,10 +366,8 @@ void JSThread::didFail(VM& vm, Exception* exception)
     this->exception().set(vm, this, exception);
     if (!isFinished())
         vm.group()->scheduler().watchUnfinishedFailure(this);
-    if (tryLeaveFailureToJoiner())
-        return;
-    DeferredErrors::willLeaveToOtherThread(vm, this);
-    vm.group()->scheduler().threadDidFail(this);
+    if (!tryLeaveFailureToJoiner())
+        vm.group()->scheduler().threadDidFail(this);
 }
 
 // The root can give up its join meanwhile.
@@ -482,10 +480,8 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
     locker.unlockEarly();
     mailbox->nativeCalls = nullptr;
     for (JSCell* task : mailbox->m_tasks) {
-        if (auto* failed = dynamicDowncast<JSThread>(task)) {
-            vm.group()->scheduler().deferredErrors().inheritTurns(failed, this);
+        if (auto* failed = dynamicDowncast<JSThread>(task))
             vm.group()->scheduler().leaveFailureToRoot(failed, false);
-        }
     }
     for (auto& joiner : std::exchange(mailbox->m_joiners, { }))
         joiner->wake();
