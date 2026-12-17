@@ -5968,7 +5968,7 @@ bool cachedBytecodeHeaderMatches(std::span<const uint8_t> payload, const SourceC
     using Entry = CacheEntry<UnlinkedProgramCodeBlock>;
     static_assert(sizeof(Entry) == sizeof(CacheEntry<UnlinkedModuleProgramCodeBlock>));
     alignas(Entry) std::array<uint8_t, sizeof(Entry)> header;
-    if (payload.size() < entryOffset || payload.size() - entryOffset < header.size())
+    if (payload.size() < entryOffset || payload.size() - entryOffset < header.size() || entryOffset % alignof(Entry))
         return false;
     memcpySpan(std::span { header }, payload.subspan(entryOffset, header.size()));
     return std::bit_cast<const GenericCacheEntry*>(header.data())->headerMatches(payload.size(), key);
