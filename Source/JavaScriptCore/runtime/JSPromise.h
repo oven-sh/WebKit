@@ -149,6 +149,12 @@ public:
     JS_EXPORT_PRIVATE void performPromiseThenExported(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue);
 
     JS_EXPORT_PRIVATE JSPromise* rejectWithCaughtException(VM&, ThrowScope&);
+#if USE(BUN_JSC_ADDITIONS)
+    // For a reason that native code rejects with: an exception that it caught, or an error that it made. Such an
+    // error often has no frames, because no script was on the stack. The host can give it the frames of the
+    // async functions that await this promise. Call it while the promise is pending.
+    void attachAsyncStackTraceToReason(JSValue);
+#endif
 
     // https://webidl.spec.whatwg.org/#mark-a-promise-as-handled
     void markAsHandled() { m_packed.setType(flags() | isHandledFlag); }
