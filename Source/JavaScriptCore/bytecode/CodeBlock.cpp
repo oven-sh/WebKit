@@ -555,6 +555,11 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         return *entry.op;
     };
 
+    auto validateModuleFrameSlots = [&](uint64_t firstSlot, uint64_t numberOfSlots) {
+        if (moduleProgramExecutable)
+            RELEASE_ASSERT(firstSlot + numberOfSlots <= moduleProgramExecutable->moduleEnvironmentSymbolTable()->scopeSize());
+    };
+
     const auto& instructionStream = instructions();
     unsigned bytecodeCost = 0; // m_bytecodeCost, kept in a register while every instruction is walked
     for (const auto& instruction : instructionStream) {
@@ -872,12 +877,17 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         }
 
         case op_save_generator_locals: {
-            bytecodeCost += instruction->as<OpSaveGeneratorLocals>().m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
+            auto bytecode = instruction->as<OpSaveGeneratorLocals>();
+            validateModuleFrameSlots(bytecode.m_firstSlot, bytecode.m_numberOfSlots);
+            bytecodeCost += bytecode.m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
             break;
         }
 
         case op_restore_generator_locals: {
-            bytecodeCost += bitVector(instruction->as<OpRestoreGeneratorLocals>().m_liveLocals).bitCount() * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
+            auto bytecode = instruction->as<OpRestoreGeneratorLocals>();
+            size_t liveLocals = bitVector(bytecode.m_liveLocals).bitCount();
+            validateModuleFrameSlots(bytecode.m_firstSlot, liveLocals);
+            bytecodeCost += liveLocals * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
             break;
         }
 

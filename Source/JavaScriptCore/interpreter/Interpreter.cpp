@@ -2436,6 +2436,8 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
     if (scope->structure()->isUncacheableDictionary())
         scope->flattenDictionaryObject(vm);
 
+    RELEASE_ASSERT(scope->symbolTable() == executable->moduleEnvironmentSymbolTable());
+
     const unsigned numberOfArguments = static_cast<unsigned>(AbstractModuleRecord::Argument::NumberOfArguments);
     JSCallee* callee = JSCallee::create(vm, globalObject, scope);
     RefPtr<JSC::JITCode> jitCode;
