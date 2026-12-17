@@ -656,6 +656,7 @@ JSValue Modules::enterBody(ModuleID module, FunctionID body)
         for (const ModuleLinkData& link : m_table.moduleLinks(module))
             ASSERT(!link.hasMock || readField(instance, link.mock));
     }
+    ASSERT(m_mocks || data(module).kind != ModuleKind::SourceText || hasDeferredExportsOfImports(module));
 #endif
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;

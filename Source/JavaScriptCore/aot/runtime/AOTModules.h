@@ -2568,6 +2568,9 @@ private:
     void makeTableOfCapturedFields(LoadedModule&);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
+#if ASSERT_ENABLED
+    bool hasDeferredExportsOfImports(ModuleID importer) const;
+#endif
     AbstractModuleRecord::Resolution::Type resolveRequiredName(ModuleID exporter, const Identifier&);
     std::optional<AbstractModuleRecord::Resolution::Type> tryResolveRequiredNameInTables(const RequiredNameData&);
     bool reexportsFromMock(ModuleID);

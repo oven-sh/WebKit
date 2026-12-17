@@ -1138,6 +1138,10 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
             RETURN_IF_EXCEPTION(scope, void());
         }
     }
+#if ASSERT_ENABLED
+    for (ModuleID module : modulesThatResolveNames)
+        ASSERT(!isUnlinked(module) || hasDeferredExportsOfImports(module));
+#endif
     if (m_rootLinkedByLoader == walk.root()) {
         m_instancesLinkedByLoader.appendVector(linkInstances(walk.root()));
         RETURN_IF_EXCEPTION(scope, void());
@@ -2248,6 +2252,21 @@ static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, Abstrac
     scope.release();
     compiled->readExport(realm, resolution.localName, std::nullopt);
 }
+
+#if ASSERT_ENABLED
+// Compiled code reads the variables of these exports without a check.
+bool Modules::hasDeferredExportsOfImports(ModuleID importer) const
+{
+    return std::ranges::all_of(m_table.requiredNames(importer), [&](const RequiredNameData& requiredName) {
+        const ModuleData& exporter = data(requiredName.exporterModule());
+        if (findsNamesThroughRecords(exporter) || exporter.exportRule != SyntheticExportRule::RuntimeModule)
+            return true;
+        return std::ranges::none_of(m_table.syntheticExports(requiredName.exporterModule()), [&](const SyntheticExportData& syntheticExport) {
+            return syntheticExport.name == requiredName.name && syntheticExport.hasVariable && !ProgramStatics::readVariableWithoutAllocating(m_instance, syntheticExport.variable);
+        });
+    });
+}
+#endif
 
 void Modules::fillDeferredExports(ModuleID importer)
 {
