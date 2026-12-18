@@ -253,8 +253,8 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
         mapped = nullptr;
     JSArrayBufferView* view = numericViewOrNull(object);
     uint64_t length;
-    if (auto* array = dynamicDowncast<JSArray>(object)) [[likely]]
-        length = array->length();
+    if (isJSArray(object)) [[likely]]
+        length = asArray(object)->length();
     else if (mapped)
         length = mapped->internalLength();
     else if (view && hasOwnKindLength(vm, view))

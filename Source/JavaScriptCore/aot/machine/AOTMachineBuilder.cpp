@@ -627,6 +627,11 @@ Operation* Builder::duplicateInheritedFindIfFusable(Operation* operand)
     ASSERT(wasFoundInInheritedScope(operand));
     if (!machineBuilderMayBeFusedIntoItsUser(operand))
         return operand;
+    // The static tier inherits from all dominators, where a graph of sums can be deep.
+    constexpr uint8_t deepestFusion = 4;
+    if (m_depthOfDuplication >= deepestFusion && t_followsCConvention)
+        return operand;
+    SetForScope<uint8_t> depth(m_depthOfDuplication, m_depthOfDuplication + 1);
 
     Operation* copy;
     if (isLoad(operand->opcode())) {
