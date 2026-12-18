@@ -1551,7 +1551,7 @@ bool isKnownNotToBeIterable(JSObject* object)
     if (typed.getPrototypeDirect() != JSValue(prototype) || TypeInfo::overridesGetOwnPropertySlot(flags) || TypeInfo::hasStaticPropertyTable(flags))
         return false;
     VM& vm = realm->vm();
-    return !isValidOffset(prototype->structure()->get(vm, vm.propertyNames->iteratorSymbol));
+    return prototype->structure()->lacksPropertyInline(vm, vm.propertyNames->iteratorSymbol);
 }
 
 std::optional<size_t> tryListStringFields(JSObject* object, std::span<StringField> strings)

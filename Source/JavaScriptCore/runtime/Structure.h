@@ -700,6 +700,7 @@ public:
 
     PropertyOffset get(VM&, PropertyName);
     PropertyOffset get(VM&, PropertyName, unsigned& attributes);
+    bool lacksPropertyInline(VM&, PropertyName); // As get(), with the probe of the table inline.
     // Quicker than get() with threads. If this is a dictionary, the caller holds the lock of its object.
     PropertyOffset getForLockedObject(VM&, PropertyName, unsigned& attributes);
     PropertyOffset getWithoutReadingName(VM&, UniquedStringImpl*, unsigned hash, unsigned& attributes);

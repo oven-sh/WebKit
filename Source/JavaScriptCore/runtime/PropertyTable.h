@@ -113,6 +113,7 @@ public:
 
     // Find a value in the table.
     std::tuple<PropertyOffset, unsigned> get(const KeyType&);
+    std::tuple<PropertyOffset, unsigned> getInline(const KeyType&);
     // Looks at the address of the key alone, which may have been freed.
     std::tuple<PropertyOffset, unsigned> getWithoutReadingKey(const KeyType&, unsigned hash);
     // Add a value to the table
@@ -356,6 +357,11 @@ inline PropertyTable::FindResult PropertyTable::find(const KeyType& key)
 
 inline std::tuple<PropertyOffset, unsigned> PropertyTable::get(const KeyType& key)
 {
+    return getInline(key);
+}
+
+ALWAYS_INLINE std::tuple<PropertyOffset, unsigned> PropertyTable::getInline(const KeyType& key)
+{
     ASSERT(key);
     ASSERT(key->isAtom() || key->isSymbol());
     ASSERT(key != PROPERTY_MAP_DELETED_ENTRY_KEY);
@@ -363,7 +369,9 @@ inline std::tuple<PropertyOffset, unsigned> PropertyTable::get(const KeyType& ke
     if (!m_keyCount)
         return std::tuple { invalidOffset, 0 };
 
-    FindResult result = find(key);
+    FindResult result = withIndexVector([&](auto* vector) ALWAYS_INLINE_LAMBDA {
+        return findImpl(vector, tableFromIndexVector(vector), key, IdentifierRepHash::hash(key));
+    });
     return std::tuple { result.offset, result.attributes };
 }
 

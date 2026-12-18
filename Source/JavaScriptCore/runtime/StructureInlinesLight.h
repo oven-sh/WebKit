@@ -94,6 +94,19 @@ ALWAYS_INLINE PropertyOffset Structure::get(VM& vm, PropertyName propertyName, u
     return getForLockedObject(vm, propertyName, attributes);
 }
 
+ALWAYS_INLINE bool Structure::lacksPropertyInline(VM& vm, PropertyName propertyName)
+{
+    ASSERT(!isCompilationThread());
+    ASSERT(structure()->classInfoForCells() == info());
+
+    if (tableMayChangeConcurrently()) [[unlikely]]
+        return !isValidOffset(get(vm, propertyName));
+    if (m_seenProperties.ruleOut(CompactPtr<UniquedStringImpl>::encode(propertyName.uid())))
+        return true;
+    PropertyTable* table = ensurePropertyTableIfNotEmpty(vm);
+    return !table || !isValidOffset(std::get<0>(table->getInline(propertyName.uid())));
+}
+
 ALWAYS_INLINE PropertyOffset Structure::getForLockedObject(VM& vm, PropertyName propertyName, unsigned& attributes)
 {
     ASSERT(!isCompilationThread());
