@@ -270,6 +270,8 @@ public:
     ExportReplacement replaceExport(ModuleID, UniquedStringImpl* name, JSValue, BitVector& seenBehindStars, Environment* instance = nullptr, CapturedTable = CapturedTable::Current);
     ExportReplacement replaceExportBehindStars(ModuleID, UniquedStringImpl* name, JSValue, BitVector& seenBehindStars, Environment* instance);
     bool tryReplaceCapturedExport(ModuleID, UniquedStringImpl* name, JSValue, CapturedTable = CapturedTable::Current);
+    bool replaceCapturedExport(ModuleID, UniquedStringImpl* name, JSValue, const SyntheticExportData* listed, CapturedTable);
+    void syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue);
     bool tryReplaceBoundExport(ModuleID, UniquedStringImpl* name, JSValue, CapturedTable = CapturedTable::Current);
     JSObject* capturedExportsBesideMock(ModuleID) const;
     JSObject* mockBehindExport(ModuleID, const Identifier& name, Environment* instance);

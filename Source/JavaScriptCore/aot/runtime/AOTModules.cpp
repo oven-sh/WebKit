@@ -4340,9 +4340,7 @@ bool Modules::tryReplaceBoundExport(ModuleID module, UniquedStringImpl* name, JS
 
 bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name, JSValue value, CapturedTable table)
 {
-    VM& vm = *m_instance.vm;
-    JSGlobalObject* realm = m_instance.globalObject;
-    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     auto isNamed = [&](const SyntheticExportData& syntheticExport) {
         return identifier(syntheticExport.name).impl() == name;
     };
@@ -4353,7 +4351,14 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
         return false;
     if (!isListed && data(module).hasExportTable() && !m_table.moduleBehindFacade(module))
         RELEASE_AND_RETURN(scope, tryReplaceExportAddedByMock(module, name, value));
+    RELEASE_AND_RETURN(scope, replaceCapturedExport(module, name, value, isListed ? &*found : nullptr, table));
+}
 
+bool Modules::replaceCapturedExport(ModuleID module, UniquedStringImpl* name, JSValue value, const SyntheticExportData* listed, CapturedTable table)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
     Identifier key = Identifier::fromUid(vm, name);
     JSObject* capturedBesideMock = capturedExportsBesideMock(module);
     JSObject* capturedByOriginal = table == CapturedTable::OfOriginal ? capturedBesideMock : nullptr;
@@ -4389,9 +4394,48 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
     }
     // A later test file's mock of a module with stores shown is for every importer.
     bool isForEveryImporter = m_libraryModulesWithStoresShown.get(module.index()) && m_momentOfModuleReset <= vm.aotState().momentOfTestFile;
-    if (isListed && found->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
-        ProgramStatics::writeVariable(m_instance, found->variable, value);
+    if (listed && listed->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
+        ProgramStatics::writeVariable(m_instance, listed->variable, value);
     return true;
+}
+
+// The type that is proven of the variable holds what the program stores under the name, and a call of a function that nobody knows may write every variable.
+void Modules::syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (uint32_t index = 0; index < m_table.size(); ++index) {
+        ModuleID module(index);
+        if (data(module).exportRule != SyntheticExportRule::RuntimeModule || !didCaptureExports(module) || m_libraryModulesWithMock.get(index) || !modulePath(module).startsWith("node:"_s))
+            continue;
+        JSObject* captured = capturedExports(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        JSValue defaultExport = storedValue(realm, captured, vm.propertyNames->defaultKeyword);
+        JSObject* exports = defaultExport ? defaultExport.getObject() : nullptr;
+        if (!exports || exports == captured)
+            continue;
+
+        PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+        JSObject::getOwnPropertyNames(captured, realm, names, DontEnumPropertiesMode::Include);
+        RETURN_IF_EXCEPTION(scope, void());
+        for (const Identifier& name : names) {
+            JSValue current = name == vm.propertyNames->defaultKeyword ? JSValue() : storedValue(realm, captured, name);
+            // The first read of a deferred export finds what is there by then.
+            if (!current || current == JSValue(captured))
+                continue;
+            JSValue value = findChangedValue(exports, name, current);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (!value)
+                continue;
+            std::span<const SyntheticExportData> syntheticExports = m_table.syntheticExports(module);
+            auto listed = std::ranges::find_if(syntheticExports, [&](const SyntheticExportData& syntheticExport) {
+                return identifier(syntheticExport.name) == name;
+            });
+            replaceCapturedExport(module, name.impl(), value, listed == syntheticExports.end() ? nullptr : &*listed, CapturedTable::Current);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
 }
 
 JSObject* Modules::capturedExports(ModuleID module)
@@ -10110,6 +10154,12 @@ bool tryReplaceExport(JSCell* moduleNamespace, UniquedStringImpl* name, JSValue 
     Environment* instance = object->bindModuleInstance();
     RETURN_IF_EXCEPTION(scope, false);
     RELEASE_AND_RETURN(scope, modulesOf(object->realm())->tryReplaceExport(object, name, value, instance));
+}
+
+void syncBuiltinExports(JSGlobalObject* realm, const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->syncBuiltinExports(findChangedValue);
 }
 
 JSObject* mockBehindExport(JSCell* moduleNamespace, const Identifier& name)
