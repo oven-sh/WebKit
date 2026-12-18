@@ -2551,7 +2551,12 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
 void RuntimeHooks::transferEagerLoadsToLoader(VM& vm)
 {
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    vm.aotState().modulesWithEagerLoads->transferGraphsToLoader();
+    Modules* modules = vm.aotState().modulesWithEagerLoads;
+    // A built-in module may be the first to read process.nextTick. The loader could ask for that module before it is done. Ticks that the file
+    // around it queues are seen when the file returns.
+    if (modules->isEvaluatingBuiltinModule())
+        return;
+    modules->transferGraphsToLoader();
     static_cast<void>(scope.exception());
 }
 
@@ -5109,6 +5114,7 @@ JSValue Modules::execute(ModuleID module, ReadsExports readsExports)
     }
 
     JSValue value;
+    SetForScope isEvaluatingBuiltinModule(m_isEvaluatingBuiltinModule, !moduleData.isHostValue());
     if (moduleData.kind == ModuleKind::RuntimeSource) {
         size_t availableStack = std::bit_cast<uintptr_t>(currentStackPointer()) - std::bit_cast<uintptr_t>(vm.softStackLimit());
         if (!m_isStartingRuntimeModule && (availableStack < stackNeededToStartRuntimeModule || !vm.isSafeToRecurseSoft())) [[unlikely]] {
