@@ -196,23 +196,22 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     int result;
 #if ENABLE(YARR_JIT)
     if (m_state == JITCode) {
-        MatchResult resultOfCode;
         {
             ASSERT(m_regExpJITCode);
-            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+            Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
+            Yarr::MatchingContext regExpContext(vm, matchFrom);
 
             if (s.is8Bit())
-                resultOfCode = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext);
+                result = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext).start;
             else
-                resultOfCode = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
+                result = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext).start;
         }
-        result = resultOfCode.start;
 
         if (result < static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) {
             if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) {
                 if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
-                result = static_cast<int>(continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, resultOfCode).start);
+                result = static_cast<int>(continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, interruptedResult(offsetVector)).start);
                 if (result >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
                     return result;
             }
@@ -387,7 +386,8 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         MatchResult result;
         {
             ASSERT(m_regExpJITCode);
-            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+            Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
+            Yarr::MatchingContext regExpContext(vm, matchFrom);
 
             if (s.is8Bit())
                 result = m_regExpJITCode->execute(s.span8(), startOffset, &regExpContext);

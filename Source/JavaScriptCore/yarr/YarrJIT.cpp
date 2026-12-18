@@ -1076,9 +1076,9 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.move(m_regs.freelistRegister, result);
             m_jit.loadPtr(MacroAssembler::Address(m_regs.freelistRegister, ParenContext::nextOffset()), m_regs.freelistRegister);
         } else {
-            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()), result);
+            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()), result);
             allocateFromStack = m_jit.branchTestPtr(MacroAssembler::Zero, result);
-            m_jit.transferPtr(MacroAssembler::Address(result, ParenContext::nextOffset()), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.transferPtr(MacroAssembler::Address(result, ParenContext::nextOffset()), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
         auto done = m_jit.jump();
 
@@ -1087,7 +1087,7 @@ class YarrGenerator final : public YarrJITInfo {
         size_t parenContextSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(ParenContext::sizeFor(m_parenContextSizes));
         m_jit.subPtr(MacroAssembler::stackPointerRegister, MacroAssembler::TrustedImm32(static_cast<int32_t>(parenContextSize)), result);
 
-        m_abortExecution.append(m_jit.branchPtr(MacroAssembler::Above, MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfStackLimit()), result));
+        m_abortExecution.append(m_jit.branchPtr(MacroAssembler::Above, MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfStackLimit()), result));
         m_jit.move(result, MacroAssembler::stackPointerRegister);
 
         done.link(&m_jit);
@@ -1099,8 +1099,8 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.storePtr(m_regs.freelistRegister, MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
             m_jit.move(headPtrRegister, m_regs.freelistRegister);
         } else {
-            m_jit.transferPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()), MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
-            m_jit.storePtr(headPtrRegister, MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.transferPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()), MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
+            m_jit.storePtr(headPtrRegister, MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
     }
 
@@ -1121,7 +1121,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (m_regs.freelistRegister != InvalidGPRReg)
             m_jit.move(MacroAssembler::TrustedImmPtr(nullptr), m_regs.freelistRegister);
         else
-            m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
     }
 
     void storeBeginAndMatchAmountToParenContext(MacroAssembler::RegisterID beginGPR, MacroAssembler::RegisterID matchAmountGPR, MacroAssembler::RegisterID parenContextGPR)
@@ -13779,7 +13779,7 @@ public:
     NODELETE static constexpr void functionChecks()
     {
         static_assert(FunctionTraits<OperationType>::cCallArity() == 5, "YarrJITCode takes 5 arguments");
-        static_assert(std::is_same<MatchingContextHolder*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContextHolder* is expected as the function 5th argument");
+        static_assert(std::is_same<MatchingContext*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContext* is expected as the function 5th argument");
     }
 
 #if !defined(YARR_FOR_IMAGE)
@@ -13937,14 +13937,14 @@ public:
             // Check stack size
             m_jit.addPtr(MacroAssembler::TrustedImm32(-m_callFrameSizeInBytes), MacroAssembler::stackPointerRegister, m_regs.regT0);
 
-            // Make sure that the JITed functions have 5 parameters and that the 5th argument is a MatchingContextHolder*
+            // Make sure that the JITed functions have 5 parameters and that the 5th argument is a MatchingContext*
             functionChecks<YarrCodeBlock::YarrJITCode8>();
             functionChecks<YarrCodeBlock::YarrJITCode16>();
             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly8>();
             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly16>();
-            // The MatchingContextHolder* arrives in the 5th argument register.
+            // The MatchingContext* arrives in the 5th argument register.
             MacroAssembler::RegisterID matchingContext = GPRInfo::argumentGPR4;
-            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::BelowOrEqual, MacroAssembler::Address(matchingContext, MatchingContextHolder::offsetOfStackLimit()), m_regs.regT0);
+            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::BelowOrEqual, MacroAssembler::Address(matchingContext, MatchingContext::offsetOfStackLimit()), m_regs.regT0);
 
             // Exceeded stack limit, punt to the interpreter.
 #if !defined(YARR_FOR_IMAGE)
@@ -13967,7 +13967,7 @@ public:
 #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
         if (m_containsNestedSubpatterns) {
 #if CPU(X86_64)
-            // Preserve the MatchingContextHolder* in m_regs.matchingContext.
+            // Preserve the MatchingContext* in m_regs.matchingContext.
             m_jit.move(GPRInfo::argumentGPR4, m_regs.matchingContext);
 #else
             ASSERT(GPRInfo::argumentGPR4 == m_regs.matchingContext);
@@ -14002,7 +14002,7 @@ public:
             if (m_regs.freelistRegister != InvalidGPRReg)
                 m_jit.move(MacroAssembler::TrustedImmPtr(nullptr), m_regs.freelistRegister);
             else
-                m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+                m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
 #endif
 

@@ -599,22 +599,23 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
     if (startOffset > s.length())
         return -1;
 
-    auto execute = [&](auto subject) -> MatchResult {
-        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
+    auto execute = [&](auto subject) -> int {
+        Yarr::ExecutingRegExpScope<Yarr::MatchFrom::VMThread> executing(vm, this);
+        Yarr::MatchingContext regExpContext(vm, Yarr::MatchFrom::VMThread);
+        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext).start;
     };
 
     // To narrow a subject costs its length, and the match may be decided after one unit.
     constexpr unsigned maxLengthNarrowed = 1024;
     const bool isTooLongToNarrow = !s.is8Bit() && !m_regExpJITCode->has16BitCode() && s.length() > maxLengthNarrowed;
 
-    MatchResult result;
+    int result;
     if (s.is8Bit())
         result = execute(s.span8());
     else if (m_regExpJITCode->has16BitCode())
         result = execute(s.span16());
     else if (isTooLongToNarrow)
-        result.start = static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure);
+        result = static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
     else {
         RELEASE_ASSERT(imageRecord()->hasCodeFor8BitSubjectsAlone);
         std::span<const char16_t> wide = s.span16();
@@ -627,13 +628,13 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         StringImpl::copyCharacters(narrow.mutableSpan(), wide);
         result = execute(narrow.span());
     }
-    if (static_cast<int>(result.start) >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) [[likely]]
-        return static_cast<int>(result.start);
+    if (result >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) [[likely]]
+        return result;
     // The interpreter finishes the search of a subject that was narrowed.
-    if (static_cast<int>(result.start) == static_cast<int>(Yarr::JSRegExpResult::Interrupted) && (s.is8Bit() || m_regExpJITCode->has16BitCode())) {
-        result = continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, result);
-        if (static_cast<int>(result.start) >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
-            return static_cast<int>(result.start);
+    if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted) && (s.is8Bit() || m_regExpJITCode->has16BitCode())) {
+        result = static_cast<int>(continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, interruptedResult(offsetVector)).start);
+        if (result >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
+            return result;
     }
 
     const AOT::ImageRegExp* record = imageRecord();

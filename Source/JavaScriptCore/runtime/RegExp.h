@@ -203,7 +203,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
     // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure, in which case the caller falls back to match().
     template<typename CharacterType>
-    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
+    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContext& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
 #endif
 
 #if ENABLE(AOT)
@@ -321,6 +321,8 @@ private:
     int interpretInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
 #if ENABLE(YARR_JIT)
     // May return JSRegExpResult::JITCodeFailure. The offsets are null for code that only matches.
+    // Code that writes offsets has kept the place where its last attempt began in the first one. So a match needs nothing but the start from the result of the code.
+    static MatchResult interruptedResult(const int* offsetVector) { return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::Interrupted), static_cast<unsigned>(offsetVector[0])); }
     MatchResult continueInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, MatchResult interrupted);
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
     int matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
