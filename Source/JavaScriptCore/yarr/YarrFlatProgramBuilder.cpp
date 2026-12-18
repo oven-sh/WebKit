@@ -131,6 +131,7 @@ public:
         if (!m_countsTurns)
             findPrecedingUnits(alternatives.span().first(count));
         computeDirtyCaptureRanges();
+        program->readsEachRunOnce = readsEachRunOnce();
 
         if (!program->text.isEmpty()) {
             for (unsigned i = 0; i < sizeof(uint64_t); ++i)
@@ -153,6 +154,41 @@ public:
 
 private:
     static bool isSingleCodeUnit(char32_t character) { return U_IS_BMP(character) && !U_IS_SURROGATE(character); }
+
+    bool readsEachRunOnce() const
+    {
+        // A loop over a fixed number of characters or turns reads them again from every place. Compiled code does that faster, so only a few are let through.
+        constexpr unsigned fewTurns = 16;
+        if (m_searchDependsOnMoreThanPosition || std::ranges::any_of(m_loopsThatCountTurns, [&](auto& loop) { return std::get<3>(loop) >= fewTurns; }))
+            return false;
+        bool hasRun = false;
+        for (const FlatOp& op : m_program->ops) {
+            switch (op.kind) {
+            case Kind::PossessiveRun:
+            case Kind::UnguardedRun:
+            case Kind::CapturedRun:
+            case Kind::LoggedCapturedRun:
+                hasRun = true;
+                break;
+            case Kind::GreedyRun:
+            case Kind::LazyRun:
+            case Kind::GreedyRunBeforeKnownCharacters:
+            case Kind::LazyRunBeforeKnownCharacters:
+            case Kind::BackwardRun:
+            case Kind::DotStarEnclosure:
+            case Kind::BackReference:
+            case Kind::BackReferenceIgnoringCase:
+                return false;
+            case Kind::SetCount:
+                if (op.argument >= fewTurns)
+                    return false;
+                break;
+            default:
+                break;
+            }
+        }
+        return hasRun;
+    }
 
     void findWholeTexts()
     {

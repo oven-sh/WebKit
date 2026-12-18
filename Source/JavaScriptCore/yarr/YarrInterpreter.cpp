@@ -3669,7 +3669,9 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     const FlatProgram& program = *bytecode->m_flatProgram;
     if (!program.canFinishSearchBehindReadLimit())
         return std::nullopt;
-    auto policy = program.memoRows ? FlatMatchPolicy::RemembersWhereTableFits : FlatMatchPolicy::HandsOverEarly;
+    // The search that goes past the starts in a failed run reads each run once as it is.
+    bool knowsLastRuns = program.memoRows || (program.readsEachRunOnce && !program.skipsStartsBehindFailedRuns);
+    auto policy = knowsLastRuns ? FlatMatchPolicy::RemembersWhereTableFits : FlatMatchPolicy::HandsOverEarly;
     // What stands around a search, in operations. A table adds to it.
     constexpr uint64_t workAroundSearch = 256;
     program.workBehindReadLimit = workAroundSearch;

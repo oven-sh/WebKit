@@ -209,7 +209,7 @@ public:
         if (captureKeyedMemoRows)
             return false;
         // A pattern like /\s+$/ makes no choice, so there is nothing to remember. But this search goes past the starts in a run that has failed, and those too far from a text that every match holds. The JIT tries each.
-        return memoRows || skipsStartsBehindFailedRuns || !requiredTexts.isEmpty();
+        return memoRows || skipsStartsBehindFailedRuns || readsEachRunOnce || !requiredTexts.isEmpty();
     }
 
     void setRequiredTextsAskedLate(const RequiredTexts& texts)
@@ -243,6 +243,8 @@ public:
     // In front of this place there is more to ask than the tables. 1: mayMatchOnlyAtInputStart. The greatest number: skipsStartsBehindFailedRuns.
     unsigned firstStartFoundByTablesAlone { 0 };
     bool skipsStartsBehindFailedRuns { false };
+    // Every op that reads an unbounded number of characters is a run that the machine does not read again from each of its places. See matchKnowingLastRuns().
+    bool readsEachRunOnce { false };
     // How every match begins: steps of one unit and runs without an upper bound. Only the last, a run, may have a choice of where to end. See findStartBehindFailedRun().
     struct StepOrRun {
         uint16_t set { 0 };

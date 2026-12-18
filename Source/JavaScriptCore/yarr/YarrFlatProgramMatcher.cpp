@@ -2015,7 +2015,7 @@ struct Machine {
                 ++position;
             return;
         }
-        if (isFull && !memo) {
+        if (isFull && !memoTableParts) {
             while (position < end) {
                 unsigned width = widthOfMember(set, position, end);
                 if (!width)
@@ -3274,6 +3274,17 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
     return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
 }
 
+// Makes no table, but does not read a run again from each of its places. So a pattern whose every op that reads much is such a run needs no more: see FlatProgram::readsEachRunOnce.
+template<typename CharType>
+static NEVER_INLINE JSRegExpResult matchKnowingLastRuns(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output)
+{
+    ASSERT(program.readsEachRunOnce && !program.memoRows);
+    Enclosure<CharType> enclosure { { start }, static_cast<unsigned>(input.size()), matchLimit };
+    CaptureKeyedMemoTable slots(0, 0);
+    MemoTableParts memoTableParts { slots, false, std::numeric_limits<uint64_t>::max(), false, Vector<KnownRun, 8>(program.characterSets.size()) };
+    return runFullMachine(program, input.data(), enclosure, output, nullptr, &memoTableParts);
+}
+
 template<typename CharType, bool isFull>
 static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
 {
@@ -3281,6 +3292,9 @@ static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const 
     unsigned stepsPerCharacter = isFull ? program.stepsPerCharacterBeforeStoppingOnFullMachine : program.stepsPerCharacterBeforeStopping;
     if (policy == FlatMatchPolicy::HandsOverEarly && stepsPerCharacter)
         return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, stepsBeforeStartingOver(stepsPerCharacter, length));
+    // A pattern like /a*b|c/ makes no choice, so there is nothing to enter in a table.
+    if (policy == FlatMatchPolicy::RemembersWhereTableFits && !program.memoRows)
+        return matchKnowingLastRuns(program, input, start, output);
     if (program.countsTurns || policy != FlatMatchPolicy::HandsOverEarly) {
         uint64_t placesLeftToPass = std::numeric_limits<uint64_t>::max();
         unsigned steps = matchLimit;
