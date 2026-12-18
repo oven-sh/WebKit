@@ -53,8 +53,10 @@ public:
         std::call_once(onceFlag, [] {
             statm.open();
             // The file stays that of the process that opened it, so a child of fork() would read the footprint of
-            // its parent.
+            // its parent. The number may belong to another file by now, and that one is the child's to keep.
             pthread_atfork(nullptr, nullptr, [] {
+                if (statm.isStillOpen())
+                    close(statm.m_descriptor);
                 statm.m_descriptor = -1;
             });
         });

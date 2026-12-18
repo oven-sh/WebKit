@@ -38,6 +38,7 @@
 #include <wtf/text/MakeString.h>
 
 #if OS(LINUX)
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -668,17 +669,28 @@ static constexpr void (*withCompiledCodeOptionsCollectingContinuously)() = runIn
 
 #if OS(LINUX)
 
+static constexpr unsigned timeoutOfForkedProcessInSeconds = 60;
+
+static bool exitsWithoutError(pid_t child)
+{
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return waited == child && WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
 static void testForkedProcessReadsItsOwnFootprint()
 {
     constexpr size_t size = 64 * MB;
-    constexpr unsigned timeoutInSeconds = 60;
 
     AOT_TEST_CHECK(memoryFootprint());
     fflush(nullptr);
     pid_t child = fork();
     AOT_TEST_CHECK(child >= 0);
     if (!child) {
-        alarm(timeoutInSeconds);
+        alarm(timeoutOfForkedProcessInSeconds);
         size_t before = memoryFootprint();
         void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (memory == MAP_FAILED)
@@ -686,14 +698,61 @@ static void testForkedProcessReadsItsOwnFootprint()
         memset(memory, 1, size);
         _exit(memoryFootprint() >= before + size / 2 ? 0 : 1);
     }
+    AOT_TEST_CHECK(exitsWithoutError(child));
+}
 
-    int status = 0;
-    pid_t waited;
-    do {
-        waited = waitpid(child, &status, 0);
-    } while (waited < 0 && errno == EINTR);
-    AOT_TEST_CHECK(waited == child);
-    AOT_TEST_CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+// memoryFootprint() keeps /proc/self/statm open.
+static std::optional<int> descriptorOfStatm()
+{
+    constexpr int end = 4096;
+    for (int descriptor = 0; descriptor < end; ++descriptor) {
+        char path[64];
+        char target[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", descriptor);
+        ssize_t length = readlink(path, target, sizeof(target));
+        if (length > 0 && StringView(std::span { target, static_cast<size_t>(length) }).endsWith("/statm"_s))
+            return descriptor;
+    }
+    return std::nullopt;
+}
+
+static void testForkedProcessClosesStatmOfItsParent()
+{
+    AOT_TEST_CHECK(memoryFootprint());
+    std::optional<int> statm = descriptorOfStatm();
+    AOT_TEST_CHECK(statm);
+    fflush(nullptr);
+    pid_t child = fork();
+    AOT_TEST_CHECK(child >= 0);
+    if (!child) {
+        alarm(timeoutOfForkedProcessInSeconds);
+        _exit(fcntl(*statm, F_GETFD) < 0 && errno == EBADF ? 0 : 1);
+    }
+    AOT_TEST_CHECK(exitsWithoutError(child));
+    AOT_TEST_CHECK(descriptorOfStatm() == statm);
+}
+
+static void testForkedProcessKeepsFileThatTookTheNumberOfStatm()
+{
+    AOT_TEST_CHECK(memoryFootprint());
+    std::optional<int> statm = descriptorOfStatm();
+    AOT_TEST_CHECK(statm);
+    int copyOfStatm = fcntl(*statm, F_DUPFD_CLOEXEC, *statm + 1);
+    AOT_TEST_CHECK(copyOfStatm > *statm);
+    int other = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    AOT_TEST_CHECK(other >= 0);
+    AOT_TEST_CHECK(dup3(other, *statm, O_CLOEXEC) == *statm);
+    fflush(nullptr);
+    pid_t child = fork();
+    if (!child) {
+        alarm(timeoutOfForkedProcessInSeconds);
+        _exit(fcntl(*statm, F_GETFD) >= 0 ? 0 : 1);
+    }
+    AOT_TEST_CHECK(dup3(copyOfStatm, *statm, O_CLOEXEC) == *statm);
+    close(copyOfStatm);
+    close(other);
+    AOT_TEST_CHECK(child >= 0);
+    AOT_TEST_CHECK(exitsWithoutError(child));
 }
 
 #endif // OS(LINUX)
@@ -724,6 +783,8 @@ std::span<const NativeTest> collectorTests()
         { "collector/structures/chain-stays-without-compiled-code"_s, testTransitionChainStaysWithoutCompiledCode },
 #if OS(LINUX)
         { "collector/footprint/forked-process-reads-its-own"_s, testForkedProcessReadsItsOwnFootprint },
+        { "collector/footprint/forked-process-closes-the-file-of-its-parent"_s, testForkedProcessClosesStatmOfItsParent },
+        { "collector/footprint/forked-process-keeps-a-file-with-the-same-number"_s, testForkedProcessKeepsFileThatTookTheNumberOfStatm },
 #endif
 #if ASSERT_ENABLED
         { "collector/stack/misaligned-header-is-skipped"_s, withCompiledCodeOptions<checkMisalignedHeaderIsSkipped> },
