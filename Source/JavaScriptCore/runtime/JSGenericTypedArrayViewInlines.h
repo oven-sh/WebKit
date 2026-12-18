@@ -947,7 +947,7 @@ template<typename Adaptor> inline auto JSGenericTypedArrayView<Adaptor>::sort([[
     auto workingSet = elements;
     Vector<ElementType, 64> snapshot;
     if (needsSnapshot) {
-        constexpr size_t maxLengthWithoutSnapshot = 16;
+        constexpr size_t maxLengthWithoutSnapshot = Adaptor::isFloat ? 4 : 16;
         constexpr size_t maxUnsharedSnapshotSize = 1 * MB;
         if (isShared()) {
             if (!snapshot.tryGrow(length)) [[unlikely]]
