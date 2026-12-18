@@ -2905,6 +2905,8 @@ public:
     // can never be a character that `T` matches is effectively possessive. Once `T` has matched greedily, giving characters back
     // can never let `U` match (a given-back position still holds a `T` character, which `U` rejects), so all of the backtracking the
     // engine would do into `T` is futile. We mark such a `T` so the JIT can skip generating (and running) that dead backtracking.
+    // The same holds where optional terms stand between `T` and `U` that cannot take a character of `T` either, as in /(\w+)\s*=/,
+    // and for a `U` that is the end of the subject.
 
     struct TermsBehindGroup {
         const PatternAlternative* alternative;
@@ -3110,81 +3112,170 @@ public:
         return !m_pattern.eitherUnicode() && replaceLazyRunsThatStopAtFirstEnd(*m_pattern.m_body, nullptr);
     }
 
-    void optimizePossessiveQuantifiers()
+    unsigned m_stepsLeftToCompareWithRuns { 1 << 16 };
+
+    bool chargeStepToCompareWithRun()
     {
-        auto termMatchesCharacter = [&](const PatternTerm& term, char32_t ch) -> TriState {
-            if (term.type == PatternTerm::Type::PatternCharacter) {
-                char32_t pc = term.patternCharacter;
-                if (pc == ch)
-                    return TriState::True;
-                if (term.ignoreCase()) {
-                    if (!isASCII(pc) || !isASCII(ch))
-                        return TriState::Indeterminate;
-                    if (toASCIIUpper(pc) == toASCIIUpper(ch))
-                        return TriState::True;
-                }
-                return TriState::False;
+        if (!m_stepsLeftToCompareWithRuns)
+            return false;
+        --m_stepsLeftToCompareWithRuns;
+        return true;
+    }
+
+    // Goes through what a term of one character takes, in order: a character with its other case, or the members of a class. If the term is inverted, it takes everything but those.
+    class RangesOfTerm {
+    public:
+        explicit RangesOfTerm(const PatternTerm& term)
+            : m_isInverted(term.invert())
+        {
+            if (term.type == PatternTerm::Type::CharacterClass) {
+                const CharacterClass& characterClass = *term.characterClass;
+                m_isKnown = characterClass.hasSingleCharacters() && !characterClass.hasStrings() && !characterClass.m_anyCharacter;
+                m_matches = characterClass.m_matches8.span();
+                m_ranges = characterClass.m_ranges8.span();
+                m_laterMatches = characterClass.m_matches32.span();
+                m_laterRanges = characterClass.m_ranges32.span();
+                ASSERT(std::ranges::is_sorted(m_matches) && std::ranges::is_sorted(m_laterMatches));
+                ASSERT(std::ranges::is_sorted(m_ranges, { }, &CharacterRange::begin) && std::ranges::is_sorted(m_laterRanges, { }, &CharacterRange::begin));
+                return;
             }
+            ASSERT(term.type == PatternTerm::Type::PatternCharacter);
+            char32_t character = term.patternCharacter;
+            // The other cases of characters outside of ASCII are not looked at.
+            m_isKnown = !term.ignoreCase() || isASCII(character);
+            m_characters = { character, character };
+            if (term.ignoreCase() && m_isKnown)
+                m_characters = { toASCIIUpper(character), toASCIILower(character) };
+            m_matches = m_characters;
+        }
 
-            ASSERT(term.type == PatternTerm::Type::CharacterClass);
-            TriState raw = classContainsCodePoint(*term.characterClass, ch);
-            if (raw == TriState::Indeterminate)
-                return TriState::Indeterminate;
-            if (term.invert())
-                return raw == TriState::True ? TriState::False : TriState::True;
-            return raw;
-        };
+        RangesOfTerm(const RangesOfTerm&) = delete;
+        RangesOfTerm& operator=(const RangesOfTerm&) = delete;
 
-        // Returns true if and only if `next` (the term right after the greedy term) is mandatory and its
-        // first character is provably disjoint from `greedy`'s set.
-        auto followerForcesPossessive = [&](const PatternTerm& greedy, const PatternTerm& next) -> bool {
-            if (next.type != PatternTerm::Type::PatternCharacter)
-                return false;
+        bool isKnown() const { return m_isKnown; }
+        bool isInverted() const { return m_isInverted; }
 
-            if (next.quantityType != QuantifierType::FixedCount || next.quantityMinCount < 1)
-                return false;
-
-            // Every character `next` would accept must be rejected by `greedy`.
-            char32_t fc = next.patternCharacter;
-            if (termMatchesCharacter(greedy, fc) != TriState::False)
-                return false;
-
-            if (next.ignoreCase()) {
-                if (!isASCII(fc))
-                    return false; // Don't reason about non-ASCII case folds.
-
-                if (termMatchesCharacter(greedy, toASCIIUpper(fc)) != TriState::False)
-                    return false;
-
-                if (termMatchesCharacter(greedy, toASCIILower(fc)) != TriState::False)
-                    return false;
+        std::optional<CharacterRange> next()
+        {
+            if (m_matches.empty() && m_ranges.empty()) {
+                m_matches = std::exchange(m_laterMatches, { });
+                m_ranges = std::exchange(m_laterRanges, { });
+                if (m_matches.empty() && m_ranges.empty())
+                    return std::nullopt;
             }
-            return true;
-        };
+            if (m_ranges.empty() || (!m_matches.empty() && m_matches.front() < m_ranges.front().begin)) {
+                char32_t character = m_matches.front();
+                m_matches = m_matches.subspan(1);
+                return CharacterRange(character, character);
+            }
+            CharacterRange range = m_ranges.front();
+            m_ranges = m_ranges.subspan(1);
+            return range;
+        }
 
-        auto isPossessifiableGreedyTerm = [](const PatternTerm& term) -> bool {
-            return term.quantityType == QuantifierType::Greedy && (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass);
-        };
+    private:
+        bool m_isKnown { false };
+        bool m_isInverted;
+        std::array<char32_t, 2> m_characters { };
+        std::span<const char32_t> m_matches;
+        std::span<const CharacterRange> m_ranges;
+        std::span<const char32_t> m_laterMatches;
+        std::span<const CharacterRange> m_laterRanges;
+    };
 
-        for (auto& disjunction : m_pattern.m_disjunctions) {
-            for (auto& alternative : disjunction->m_alternatives) {
-                if (alternative->matchDirection() != Forward)
-                    continue;
+    // False also where that is not known. Takes one walk along both.
+    bool areDisjoint(const PatternTerm& first, const PatternTerm& second)
+    {
+        RangesOfTerm rangesOfFirst(first);
+        RangesOfTerm rangesOfSecond(second);
+        if (!rangesOfFirst.isKnown() || !rangesOfSecond.isKnown() || (rangesOfFirst.isInverted() && rangesOfSecond.isInverted()))
+            return false;
+        RangesOfTerm& inner = rangesOfSecond.isInverted() ? rangesOfFirst : rangesOfSecond;
+        RangesOfTerm& outer = rangesOfSecond.isInverted() ? rangesOfSecond : rangesOfFirst;
+        std::optional<CharacterRange> other = outer.next();
+        while (auto range = inner.next()) {
+            if (!chargeStepToCompareWithRun())
+                return false;
+            while (other && other->end < range->begin) {
+                if (!chargeStepToCompareWithRun())
+                    return false;
+                other = outer.next();
+            }
+            if (outer.isInverted()) {
+                // What the inverted term does not take has to hold all of the range.
+                if (!other || other->begin > range->begin || other->end < range->end)
+                    return false;
+            } else if (other && other->begin <= range->end)
+                return false;
+        }
+        return true;
+    }
 
-                auto& terms = alternative->m_terms;
-                for (unsigned i = 1; i < terms.size(); ++i) {
-                    PatternTerm& current = terms[i - 1];
-                    PatternTerm& next = terms[i];
-                    if (!isPossessifiableGreedyTerm(current))
-                        continue;
-
-                    if (!followerForcesPossessive(current, next))
-                        continue;
-
-                    current.m_possessive = true;
+    // Whether what stands behind a run fails at every place that still holds a character of the run. Terms that can take nothing take nothing there if they are disjoint from the run, so the first
+    // one that has to take a character decides. The end of the pattern, of a repeated group or of a lookahead decides nothing.
+    // A lookbehind is matched from its end, so there nothing behind a run in the pattern is matched after it. Its alternatives say so: not all of their terms do.
+    bool failsAtEachCharacterOfRun(const PatternTerm& run, const PatternAlternative* alternative, unsigned index, const TermsBehindGroup* outer)
+    {
+        if (!isSafeToRecurse()) [[unlikely]]
+            return false;
+        for (;;) {
+            if (alternative->matchDirection() != Forward)
+                return false;
+            for (; index < alternative->m_terms.size(); ++index) {
+                const PatternTerm& term = alternative->m_terms[index];
+                if (!chargeStepToCompareWithRun() || term.matchDirection() != Forward)
+                    return false;
+                switch (term.type) {
+                case PatternTerm::Type::PatternCharacter:
+                case PatternTerm::Type::CharacterClass:
+                    if (!areDisjoint(run, term))
+                        return false;
+                    if (term.quantityType == QuantifierType::FixedCount && term.quantityMinCount)
+                        return true;
+                    break;
+                case PatternTerm::Type::AssertionEOL:
+                    return !term.multiline();
+                case PatternTerm::Type::ParenthesesSubpattern: {
+                    if (!isTakenOnce(term))
+                        return false;
+                    TermsBehindGroup behind { alternative, index + 1, outer };
+                    return std::ranges::all_of(term.parentheses.disjunction->m_alternatives, [&](auto& inner) {
+                        return failsAtEachCharacterOfRun(run, inner.get(), 0, &behind);
+                    });
                 }
+                default:
+                    return false;
+                }
+            }
+            if (!outer)
+                return false;
+            alternative = outer->alternative;
+            index = outer->index;
+            outer = outer->outer;
+        }
+    }
+
+    void optimizePossessiveQuantifiers(PatternDisjunction& disjunction, const TermsBehindGroup* outer)
+    {
+        if (!isSafeToRecurse()) [[unlikely]]
+            return;
+        for (auto& alternative : disjunction.m_alternatives) {
+            for (unsigned i = 0; i < alternative->m_terms.size(); ++i) {
+                PatternTerm& term = alternative->m_terms[i];
+                TermsBehindGroup behind { alternative.get(), i + 1, outer };
+                if (term.type == PatternTerm::Type::ParenthesesSubpattern)
+                    optimizePossessiveQuantifiers(*term.parentheses.disjunction, isTakenOnce(term) ? &behind : nullptr);
+                else if (term.type == PatternTerm::Type::ParentheticalAssertion)
+                    optimizePossessiveQuantifiers(*term.parentheses.disjunction, nullptr);
+                else if (term.quantityType == QuantifierType::Greedy && alternative->matchDirection() == Forward && (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass))
+                    term.m_possessive |= failsAtEachCharacterOfRun(term, alternative.get(), i + 1, outer);
             }
         }
+    }
+
+    void optimizePossessiveQuantifiers()
+    {
+        optimizePossessiveQuantifiers(*m_pattern.m_body, nullptr);
     }
 
     // m_startsWithBOL means "every match of this alternative begins at the start of the input", which
