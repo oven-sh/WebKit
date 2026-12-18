@@ -3696,6 +3696,12 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (!hasGivenUp(flatResult))
             return flatResult == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
+    if (flatResult == JSRegExpResult::ErrorHitLimit && program.beginsLine && program.memoRows) {
+        // The form that counts turns keeps no table for these, and would spend every turn first.
+        JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersWhereTableFits);
+        if (!hasGivenUp(result))
+            return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+    }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
         if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns)) {

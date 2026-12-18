@@ -243,6 +243,8 @@ public:
     // In front of this place there is more to ask than the tables. 1: mayMatchOnlyAtInputStart. The greatest number: skipsStartsBehindFailedRuns.
     unsigned firstStartFoundByTablesAlone { 0 };
     bool skipsStartsBehindFailedRuns { false };
+    // A pattern like /^.*a.*/m: every match begins a line. A search that keeps a table begins at the first that does. From there on a search that fails depends on its position alone.
+    bool beginsLine { false };
     // Every op that reads an unbounded number of characters is a run that the machine does not read again from each of its places. See matchKnowingLastRuns().
     bool readsEachRunOnce { false };
     // How every match begins: steps of one unit and runs without an upper bound. Only the last, a run, may have a choice of where to end. See findStartBehindFailedRun().

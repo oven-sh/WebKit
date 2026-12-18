@@ -3086,8 +3086,9 @@ private:
             case PatternTerm::Type::NamedForwardReference:
                 break;
             case PatternTerm::Type::DotStarEnclosure:
-                // Under /m whether a leading ^ holds depends on the line that the attempt began in.
-                m_searchDependsOnMoreThanPosition |= term.anchors.bolAnchor && term.multiline();
+                // Under /m whether a leading ^ holds depends on the line that the attempt began in. A program that counts turns makes an attempt at every place, as the JIT does.
+                if (term.anchors.bolAnchor && term.multiline())
+                    (m_countsTurns ? m_searchDependsOnMoreThanPosition : m_program->beginsLine) = true;
                 emitWithSet(Kind::DotStarEnclosure, newlineSet(), (term.anchors.bolAnchor ? FlatProgram::enclosureBeginsLine : 0) | (term.anchors.eolAnchor ? FlatProgram::enclosureEndsLine : 0)
                     | (term.multiline() ? FlatProgram::enclosureIsMultiline : 0) | (term.dotAll() ? FlatProgram::enclosureDotMatchesAll : 0));
                 break;
@@ -3214,6 +3215,9 @@ bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, Stri
     auto fast = compileFlatProgram(analyzed);
     if (!fast || !(*fast)->jitCountsTurns)
         return false;
+    // The form that counts turns keeps no table for these. Its place is taken by a search that begins at a line: see interpretBehindFlatProgram().
+    if ((*fast)->beginsLine && (*fast)->memoRows)
+        return true;
     ErrorCode errorCode { ErrorCode::NoError };
     YarrPattern asWritten(patternString, analyzed.m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Skipped);
     if (hasError(errorCode))

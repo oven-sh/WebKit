@@ -3176,10 +3176,33 @@ static NEVER_INLINE JSRegExpResult matchForgetting(const FlatProgram& program, c
     return result;
 }
 
+// See FlatProgram::beginsLine.
+template<typename CharType>
+static NEVER_INLINE std::optional<unsigned> findLineStart(const FlatProgram& program, std::span<const CharType> input, unsigned from)
+{
+    auto enclosure = std::ranges::find_if(program.ops, [](const FlatOp& op) {
+        return op.kind == FlatOp::Kind::DotStarEnclosure && !op.registerIndex;
+    });
+    const CharacterSetBits& newlines = program.characterSets[enclosure->set];
+    for (unsigned at = from; at <= input.size(); ++at) {
+        if (!at || contains(newlines, program.wideRanges.span(), input[at - 1])) {
+            program.workBehindReadLimit += at - from;
+            return at;
+        }
+    }
+    return std::nullopt;
+}
+
 template<typename CharType, bool isFull = false>
 static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, FlatMatchPolicy policy, unsigned steps = matchLimit, uint64_t placesLeftToPass = std::numeric_limits<uint64_t>::max())
 {
     ASSERT(isFull || !program.captureKeyedMemoRows);
+    if (program.beginsLine) {
+        auto lineStart = findLineStart(program, std::span { input, length }, start);
+        if (!lineStart)
+            return JSRegExpResult::NoMatch;
+        start = *lineStart;
+    }
     constexpr uint64_t maxEntries = 32 * MB / sizeof(uint32_t);
     uint64_t places = static_cast<uint64_t>(length) + 1;
     uint64_t entries = program.positionKeyedMemoRows * places;
