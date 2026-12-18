@@ -1702,24 +1702,24 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToReversed(VM& vm, JSGlobalO
 }
 
 template<typename ViewClass>
-NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view)
+NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view, typename ViewClass::IsVisibleToScript isVisibleToScript)
 {
     typename ViewClass::SortResult result;
     BlockingScope::run(WhileBlocked::Collect, [&] {
-        result = view->sort();
+        result = view->sort(isVisibleToScript);
     });
     return result;
 }
 
 // Not static: it is large, and the linker cannot fold copies that take the addresses of different lambdas.
 template<typename ViewClass>
-inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
+inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue, typename ViewClass::IsVisibleToScript isVisibleToScript)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort
     if (comparatorValue.isUndefined()) {
-        auto sortResult = threadsEnabled() ? sortWithoutHoldingUpCollection(thisObject) : thisObject->sort();
+        auto sortResult = threadsEnabled() ? sortWithoutHoldingUpCollection(thisObject, isVisibleToScript) : thisObject->sort(isVisibleToScript);
         if (sortResult != ViewClass::SortResult::Success) [[unlikely]] {
             if (sortResult == ViewClass::SortResult::Failed)
                 return throwVMTypeError(globalObject, scope, typedArrayBufferHasBeenDetachedErrorMessage);
@@ -1817,7 +1817,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSort(VM& vm, JSGlobalObject*
     validateTypedArray(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, thisObject, comparatorValue));
+    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, thisObject, comparatorValue, ViewClass::IsVisibleToScript::Yes));
 }
 
 template<typename ViewClass>
@@ -1848,7 +1848,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToSorted(VM& vm, JSGlobalObj
 
     WTF::copyElements(to, originalSpan);
 
-    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, result, comparatorValue));
+    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, result, comparatorValue, ViewClass::IsVisibleToScript::No));
 }
 
 template<typename ViewClass>

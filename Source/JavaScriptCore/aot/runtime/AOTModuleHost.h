@@ -208,6 +208,9 @@ JS_EXPORT_PRIVATE void willLoadByName(JSGlobalObject*, JSValue specifier, LoadKi
 JS_EXPORT_PRIVATE bool isResolvingImportCall(VM&);
 JS_EXPORT_PRIVATE bool isResolvingImportCallWithoutAttributes(VM&);
 JS_EXPORT_PRIVATE bool requireRunsMocks(VM&);
+// Lets the loader go on with the loads whose CommonJS files are running, as an import() in one of the files does.
+// Once a file has started the first Thread, a load that reaches code from disk is left to the end of that file at the latest.
+JS_EXPORT_PRIVATE void resumeInterruptedLoads(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool isCurrentRequireTarget(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isEvictedDataFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool hasOnlyBeenRequired(JSGlobalObject*, ModuleID);
@@ -317,6 +320,8 @@ JS_EXPORT_PRIVATE void willSetExtensionLoader(JSGlobalObject*, StringView extens
 
 JS_EXPORT_PRIVATE bool isModuleNamespace(JSCell*);
 JS_EXPORT_PRIVATE bool tryReplaceExport(JSCell* moduleNamespace, UniquedStringImpl* name, JSValue);
+// For module.syncBuiltinESMExports(). An empty value leaves the export as it is.
+JS_EXPORT_PRIVATE void syncBuiltinExports(JSGlobalObject*, const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue);
 JS_EXPORT_PRIVATE JSObject* mockBehindExport(JSCell* moduleNamespace, const Identifier& name);
 bool tryReplaceExportOfRecord(JSGlobalObject*, AbstractModuleRecord*, UniquedStringImpl* name, JSValue);
 JS_EXPORT_PRIVATE JSValue readExportOfRecord(AbstractModuleRecord*, const Identifier& name, JSValue ifDeferred);

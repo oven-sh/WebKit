@@ -616,7 +616,7 @@ ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* glo
 {
     EngineLocker codeLocker { EngineLock::Code };
     ModuleProgramExecutable* executable = m_moduleProgramExecutable.get();
-    if (executable)
+    if (executable && executable->unlinkedCodeBlock())
         return executable;
 
     VM& vm = globalObject->vm();
