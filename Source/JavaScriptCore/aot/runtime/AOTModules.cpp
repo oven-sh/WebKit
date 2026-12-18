@@ -11612,6 +11612,12 @@ bool ModuleRecord::isMocked() const
     return modules().isMockedThroughStarExports(m_module);
 }
 
+ModuleRecord* ModuleRecord::recordThatRan()
+{
+    auto* root = dynamicDowncast<ModuleRecord>(cycleRoot());
+    return root && root->m_module == m_module ? root : this;
+}
+
 unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, ModuleEvaluationStack& stack, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -11651,6 +11657,16 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
     modules().innerModuleEvaluation(m_module, context);
     Exception* exception = scope.exception();
     if (!exception) [[likely]] {
+        // A thread's load can keep a record that has since been evicted, or has had its failure discarded. Callers need its cycle root.
+        if (threadsEnabled() && (!cycleRoot() || recordThatRan() != this) && status() != Status::Evaluating && globalObject->vm().group()->hasThreads()) [[unlikely]] {
+            ModuleRecord* current = modules().ensureRecord(m_module);
+            if (current->status() == Status::Evaluated && !current->cycleRoot())
+                current->setCycleRoot(globalObject->vm(), current);
+            if (current != this && current->status() >= Status::Evaluating) {
+                setStatus(Status::Evaluated);
+                setCycleRoot(globalObject->vm(), current);
+            }
+        }
         if (!index && modules().hasRootsDueBehindImports()) [[unlikely]]
             modules().didEvaluateForLoader(m_module);
         return context.index;

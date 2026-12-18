@@ -245,6 +245,10 @@ void Modules::checkRequiredNames(std::span<const ModuleID> modules, ModulesAsked
         for (const RequiredNameData& requiredName : m_table.requiredNames(module)) {
             ModuleID exporter = requiredName.exporterModule();
             if (m_mocks && (isCommonJSModuleOrFacade(exporter) || (data(exporter).isESModuleOfProgram() && data(exporter).hasDynamicStarExport())) && !m_originalsEvaluatedWhenMocked.get(fileOf(exporter).index()) && (activeMock(exporter) ? !seesMockOf(exporter, module) : isMocked(fileOf(exporter)) && importsOriginalDespiteMock(exporter, module))) [[unlikely]] {
+                // What follows sets the mock aside for a while, so leaveLinkIfNeededFor() must not unwind it.
+                std::optional<SetForScope<bool>> isLinkListed;
+                if (threadsEnabled())
+                    isLinkListed.emplace(ofThread().isLinkListed, false);
                 if (ModuleID file = fileOf(exporter); activeMock(file) && !hasIntactOriginal(file) && moduleWithExportsOf(file) != file) {
                     runFileBesideMock(file);
                     RETURN_IF_EXCEPTION(scope, void());
