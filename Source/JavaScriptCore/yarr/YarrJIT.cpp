@@ -2929,7 +2929,7 @@ class YarrGenerator final : public YarrJITInfo {
 
     void generateTurnsOfLongSubject()
     {
-        if (!m_handsLongSearchesOver)
+        if (!m_subjectIsLong.isSet())
             return;
         m_subjectIsLong.link(&m_jit);
         m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
@@ -2963,6 +2963,140 @@ class YarrGenerator final : public YarrJITInfo {
             && term.quantityMaxCount >= leastTurnsThatCount;
     }
 
+    // At most what a search does from one place where everything fails.
+    struct StepsFromOnePlace {
+        static constexpr uint64_t unknown = std::numeric_limits<uint32_t>::max();
+
+        static uint64_t sum(uint64_t a, uint64_t b) { return std::min(a + b, unknown); }
+        static uint64_t product(uint64_t a, uint64_t b) { return std::min(a * b, unknown); }
+
+        uint64_t ways { 1 };
+        uint64_t tryingEveryWay { 0 }; // As compiled code does.
+        uint64_t tryingEachStateOnce { 0 }; // As the interpreter does with its table. It reads a run once for all places, but each end of a run that may go on in several ways, and each turn of a counted group, is a state of its own at each place.
+    };
+
+    // What to take for a run before the analysis has said whether what follows it can begin with a character that it takes: the most that the table can save, or the least.
+    enum class SavingsInRuns : uint8_t { Most, Least };
+
+    static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternTerm& term, SavingsInRuns savings, StackCheck& stackCheck)
+    {
+        using Steps = StepsFromOnePlace;
+        const uint64_t turns = term.quantityMaxCount;
+        const bool isFixed = term.quantityType == QuantifierType::FixedCount;
+        switch (term.type) {
+        case PatternTerm::Type::AssertionBOL:
+        case PatternTerm::Type::AssertionEOL:
+        case PatternTerm::Type::AssertionWordBoundary:
+            return Steps { 1, 1, 1 };
+        case PatternTerm::Type::PatternCharacter:
+        case PatternTerm::Type::CharacterClass:
+            if (turns >= Steps::unknown)
+                return std::nullopt;
+            if (isFixed)
+                return Steps { 1, turns, turns };
+            if (term.possessive())
+                return Steps { 1, turns, 1 };
+            // Where the run takes nothing that can follow it, as in /(?:ab?){0,64}e/, what follows fails at once at every end but the last.
+            if (pattern.m_firstFollowSets.areDisjoint(term.m_matchedSet, term.m_followSet))
+                return Steps { 1, 2 * turns, 1 };
+            // Each end is a state.
+            if (pattern.m_analysis == PatternAnalysis::Performed)
+                return Steps { turns + 1, turns, turns + 1 };
+            return savings == SavingsInRuns::Most ? Steps { turns + 1, turns, 1 } : Steps { 1, turns, turns + 1 };
+        case PatternTerm::Type::ParenthesesSubpattern: {
+            if (turns >= Steps::unknown)
+                return std::nullopt;
+            auto turn = stepsFromOnePlace(pattern, *term.parentheses.disjunction, savings, stackCheck);
+            if (!turn)
+                return std::nullopt;
+            uint64_t waysToTurn = 1;
+            uint64_t waysToAnyTurn = 0;
+            if (turn->ways == 1)
+                waysToAnyTurn = turns;
+            else {
+                for (uint64_t i = 0; i < turns && waysToAnyTurn < Steps::unknown; ++i) {
+                    waysToAnyTurn = Steps::sum(waysToAnyTurn, waysToTurn);
+                    waysToTurn = Steps::product(waysToTurn, turn->ways);
+                }
+            }
+            return Steps { isFixed ? waysToTurn : Steps::sum(waysToAnyTurn, waysToTurn), Steps::product(waysToAnyTurn, turn->tryingEveryWay), Steps::product(turns, turn->tryingEachStateOnce) };
+        }
+        case PatternTerm::Type::NumberedBackReference:
+        case PatternTerm::Type::NamedBackReference:
+        case PatternTerm::Type::NumberedForwardReference:
+        case PatternTerm::Type::NamedForwardReference:
+        case PatternTerm::Type::ParentheticalAssertion:
+        case PatternTerm::Type::DotStarEnclosure:
+            return std::nullopt;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings, StackCheck& stackCheck)
+    {
+        using Steps = StepsFromOnePlace;
+        if (!stackCheck.isSafeToRecurse()) [[unlikely]]
+            return std::nullopt;
+        Steps result { 0, 0, 0 };
+        for (auto& alternative : disjunction.m_alternatives) {
+            uint64_t ways = 1;
+            for (auto& term : alternative->m_terms) {
+                auto steps = stepsFromOnePlace(pattern, term, savings, stackCheck);
+                if (!steps)
+                    return std::nullopt;
+                result.tryingEveryWay = Steps::sum(result.tryingEveryWay, Steps::product(ways, steps->tryingEveryWay));
+                result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, steps->tryingEachStateOnce);
+                ways = Steps::product(ways, steps->ways);
+            }
+            result.ways = Steps::sum(result.ways, ways);
+        }
+        return result;
+    }
+
+    // A search with /(?:ab?){0,64}e/ does no more than a limited work at each place, and the table of the interpreter saves none of it: each place has states of its own, and a step takes the
+    // interpreter 5 to 12 times as long. With /(?:a|aa){0,12}e/ the ways double with each turn, and the table saves nearly all. Measured over such patterns on x86-64 and ARM64, a count that begins
+    // at 30 steps for each state makes a search take up to 2.4 times as long, and one that begins at 50 up to 1.4 times.
+    static bool tableSavesMostSteps(const StepsFromOnePlace& steps)
+    {
+        constexpr uint64_t leastStepsForEachState = 50;
+        return steps.tryingEveryWay == StepsFromOnePlace::unknown || steps.tryingEveryWay > leastStepsForEachState * steps.tryingEachStateOnce;
+    }
+
+    bool isTriedAtOnePlace() const
+    {
+        if (m_pattern.sticky())
+            return true;
+        return !m_pattern.multiline() && !m_pattern.m_containsModifiers && std::ranges::all_of(m_pattern.m_body->m_alternatives, [](auto& alternative) {
+            return alternative->m_startsWithBOL;
+        });
+    }
+
+    bool interpreterCanSaveSteps() const
+    {
+        StackCheck stackCheck;
+        auto steps = stepsFromOnePlace(m_pattern, *m_pattern.m_body, SavingsInRuns::Most, stackCheck);
+        if (!steps)
+            return true;
+        if (!tableSavesMostSteps(*steps))
+            return false;
+        // A search that makes fewer steps than it has reads never uses them up.
+        if (isTriedAtOnePlace())
+            return steps->tryingEveryWay > static_cast<uint64_t>(leastReadsBeforeHandingOver);
+        if (m_pattern.m_analysis == PatternAnalysis::Performed || m_patternString.isNull())
+            return true;
+        // Without the analysis each run seems to have as many ends as it takes characters. To read the pattern again with the analysis takes longer than most searches, so this asks first
+        // whether that could change the answer.
+        steps = stepsFromOnePlace(m_pattern, *m_pattern.m_body, SavingsInRuns::Least, stackCheck);
+        if (!steps || tableSavesMostSteps(*steps))
+            return true;
+        ErrorCode errorCode { ErrorCode::NoError };
+        YarrPattern analyzed(m_patternString, m_pattern.m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Performed);
+        if (hasError(errorCode))
+            return true;
+        steps = stepsFromOnePlace(analyzed, *analyzed.m_body, SavingsInRuns::Most, stackCheck);
+        return !steps || tableSavesMostSteps(*steps);
+    }
+
     // The first loop of a pattern that is tried at one place only runs once.
     bool firstLoopRunsOnce() const
     {
@@ -2974,7 +3108,7 @@ class YarrGenerator final : public YarrJITInfo {
     void planReadLimit()
     {
 #if CPU(X86_64) || CPU(ARM64)
-        if (m_pattern.m_containsBackreferences || (m_codeBlock && !m_codeBlock->mayCountReads()))
+        if (m_pattern.m_containsBackreferences || (m_codeBlock && !m_codeBlock->mayCountReads()) || !interpreterCanSaveSteps())
             return;
         m_leavesLongSearches = m_containsNestedSubpatterns;
         bool runsOnce = firstLoopRunsOnce();
@@ -3065,7 +3199,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
         if (!counts)
             return;
-        if (!canInterpretBehindReadLimit(m_pattern)) {
+        if (!interpreterCanSaveSteps() || !canInterpretBehindReadLimit(m_pattern)) {
             for (YarrOp& op : m_ops)
                 op.m_countsReads = CountsReads::Never;
             return;
@@ -13718,7 +13852,7 @@ public:
             // ordinary search does not come near, nine a unit and 65,537, and whoever called it makes the match again as for a pattern made at run time. However long the subject is, it makes no
             // more than matchLimit: see generateTurnsOfLongSubject(). The count is a word of 32 bits, which the sum fits up to that length.
             m_handsLongSearchesOver = remembersFailedSearches();
-            if (m_handsLongSearchesOver) {
+            if (m_handsLongSearchesOver && interpreterCanSaveSteps()) {
                 static_assert(static_cast<uint64_t>(greatestLengthWithFewerTurnsThanMatchLimit) * 9 + turnsBeforeHandingOver <= matchLimit);
                 m_subjectIsLong = m_jit.branch32(MacroAssembler::Above, m_regs.length, MacroAssembler::TrustedImm32(greatestLengthWithFewerTurnsThanMatchLimit));
                 m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight, turnsBeforeHandingOver), m_regs.remainingMatchCount);
