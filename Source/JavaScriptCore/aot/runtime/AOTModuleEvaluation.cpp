@@ -2388,8 +2388,13 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
         loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
+        if (Exception* exception = scope.exception()) [[unlikely]] {
+            // The load fails with it, as with an error that comes later.
+            if (scope.tryClearException())
+                loader()->continueModuleLoading(m_instance.globalObject, files.load, ModulePhase::Evaluation, exception);
+        }
         record->didResumeLoadReentrantly(*files.load);
-        scope.assertNoException();
+        scope.assertNoExceptionExceptTermination();
         runStepsOfLoaderInFrontOf(fileOf(*running));
         scope.assertNoException();
     }
@@ -2411,7 +2416,11 @@ void Modules::transferSynchronousLoad(EagerLoad& files)
     SetForScope isInHostRequest(m_currentHostRequest, true);
     takeUpWaysOfLoads();
     JSPromise* promise = loader()->loadModule(m_instance.globalObject, moduleKey(files.root), nullptr, nullptr, { ModuleLoadFlag::Evaluate });
-    scope.assertNoException();
+    if (scope.exception()) [[unlikely]] {
+        promise = rejectedPromiseWithPendingException(m_instance.globalObject, scope);
+        promise->markAsHandled();
+    }
+    scope.assertNoExceptionExceptTermination();
     m_transferredSynchronousLoads.append({ files.root, Strong<JSPromise>(vm, promise) });
     runSynchronousStepsInFrontOf(fileOf(running));
     scope.assertNoException();
