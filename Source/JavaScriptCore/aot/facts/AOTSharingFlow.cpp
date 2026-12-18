@@ -440,6 +440,9 @@ Object Flow::allocateInstance(Step step, BuiltinClassID id, uint32_t tag)
         add(willStoreIn(object, Key::element()), ordinaryStringObject);
     if (data.isView || data.is(BuiltinClasses::DataView))
         add(willStoreIn(object, Slot::Buffer), allocateInstance(step, BuiltinClasses::ArrayBuffer));
+    // The engine can reject any promise, as when it is resolved with itself.
+    if (data.is(BuiltinClasses::Promise))
+        flow(errorOfEngine(step), willStoreIn(object, Slot::Reason));
     if (data.isError) {
         add(m_errors, object);
         add(willStoreIn(object, Key::anyText()), numberObject);
@@ -1472,6 +1475,9 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind, boo
         // set() takes its value to go to the accessor.
         if (data.is(BuiltinClasses::ThreadLocal) && (key == Slot::Prototype || key.isTextWildcard() || key == keyOf(BuiltinNames::value)))
             escape(step, nodeOf(object));
+        // Without a callable `then` it is a plain value, but thenablesIn() takes every promise to be adopted.
+        if (data.is(BuiltinClasses::Promise) && (key == Slot::Prototype || key.isTextWildcard() || key == keyOf(BuiltinNames::then)))
+            escape(step, nodeOf(object), worldOf(step));
         bool isSeenByListeners = mayListenForUncaught && data.is(BuiltinClasses::Promise) && key.kind() != Key::Kind::Slot;
         // The models of their methods take these to have no functions of their own.
         if (isSeenByListeners || ((data.is(BuiltinClasses::RegExp) || data.is(BuiltinClasses::Promise)) && (key.isWildcard() || key == Slot::Prototype || builtinNameOf(key)))) {
@@ -2111,9 +2117,13 @@ Node Flow::thenablesIn(Step step, Node value, Node others)
         access({ step, candidates, key, AccessKind::Read, true, { }, { } });
         lookUp(step, candidates, key, Depth::Chain, { }, [=, this](Object found, Object object) {
             const ObjectData& data = at(found);
-            if (data.isPrimitive() || data.kind == ObjectKind::Plain || data.kind == ObjectKind::Instance || data.builtin == Builtins::PromisePrototypeThen)
+            if (data.isPrimitive() || data.kind == ObjectKind::Plain || data.kind == ObjectKind::Instance)
                 return;
-            if (data.entry && at(object).entry && confinementOf(data.entry) == Confinement::Stays)
+            if (data.builtin == Builtins::PromisePrototypeThen) {
+                // It throws for anything else. That rejection is left to unknown code.
+                if (at(object).is(BuiltinClasses::Promise))
+                    return;
+            } else if (data.entry && at(object).entry && confinementOf(data.entry) == Confinement::Stays)
                 return;
             Object world = worldOf(step, found);
             add(sinkOf(step, world), object);

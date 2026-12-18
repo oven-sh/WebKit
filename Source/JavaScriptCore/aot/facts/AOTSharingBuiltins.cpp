@@ -1614,7 +1614,8 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         promise = keepFor(job, promise);
         inputs = keepFor(job, inputs);
         Node values = keepFor(job, join(job, { stale(others), load(job, inputs, Slot::Value) }));
-        Node reasons = keepFor(job, load(job, inputs, Slot::Reason));
+        // The promises that it makes of its inputs can fail to resolve.
+        Node reasons = keepFor(job, join(job, { errorOfEngine(job), load(job, inputs, Slot::Reason) }));
         if (id == Builtins::PromiseAllSettled) {
             Node record = newPlain(job);
             initialize(job, record, Key::anyText(), m_string);
