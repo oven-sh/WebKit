@@ -912,6 +912,7 @@ public:
     bool has(Mechanism mechanism) const { return m_mechanisms.contains(mechanism); }
     bool reckonsOnWhatItHasBuilt() const { return has(Mechanism::TypedOperations) || (unit().role == CodeRole::SlowBody && has(Mechanism::UnboxedNumbers)); }
     bool hidesNames() const { return m_inputs.options.hidesNames; }
+    bool mustHideNameOfTypes(PropertyKeyID key) const { return hidesNames() && plan().slots().isSpelledByTypesAlone(key); }
     RegExpSummaries* regExpSummaries() const { return m_inputs.regExpSummaries; }
     FormatPatternPlans* formatPatternPlans() const { return m_inputs.formatPatternPlans; }
     ScratchRealm* scratchRealm() const { return m_inputs.scratchRealm; }
@@ -4810,6 +4811,7 @@ private:
     bool boxValuesThatHandlerOutsideLoopReads(size_t frameIndex, BlockID handler, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     const OpenLoop* loopLeftByHoisting(size_t frameIndex) const;
     Reference valueEnteringLoop(const OpenLoop&, Reference) const;
+    Reference carriedValueAtHoistPoint(const GeneratorWalkedInConsumer&, uint32_t number) const;
     void bindParametersOfHeadForHandlerOfStep(size_t frameIndex);
     void nameCarriedValuesOnEdge(OpenEdge&, size_t frameIndex);
     BlockID handlerOfCodeInForce(size_t numberOfFramesUpToHandler) const;
