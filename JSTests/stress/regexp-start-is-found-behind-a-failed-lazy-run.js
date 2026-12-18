@@ -2,7 +2,7 @@
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault("--useRegExpJIT=0")
 
-// A lazy run that skips ahead and then fails hands over to the search for the next start, which has to find it wherever it stands.
+// A lazy or greedy run that skips ahead and then fails hands over to the search for the next start, which has to find it wherever it stands.
 
 function shouldBe(actual, expected, message) {
     if (actual !== expected)
@@ -30,7 +30,9 @@ const starts = [
 const runs = ["", "qq", "q*q*q", "qqqqqqqqqqqq", "qqqqqqqqqqqqqqqq*qqqqqqqqqqqqqqqq*q"];
 const lengths = [0, 1, 2, 3, 7, 14, 15, 16, 17, 18, 19, 31, 32, 33, 35, 47, 64, 100];
 
-for (const [regExp, start, nearStart] of starts) {
+const startsWithGreedyRuns = starts.map(([regExp, ...rest]) => [new RegExp(regExp.source.replace("[^;]*?", "[^;]*")), ...rest]);
+
+for (const [regExp, start, nearStart] of [...starts, ...startsWithGreedyRuns]) {
     const global = new RegExp(regExp.source, "g");
     for (const tail of ["", "tail", "a tail that is longer than one vector", "中"]) {
         for (const length of lengths) {
