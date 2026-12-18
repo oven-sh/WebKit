@@ -4526,6 +4526,7 @@ JSValue Modules::readFromDeferredExportsSource(ModuleID module, JSObject* source
         throwException(realm, scope, createTDZError(realm, StringView(name.string())));
         return { };
     }
+    SetForScope requireDepthWhenReadingExports(m_requireDepthWhenReadingExports, m_modulesBeingRequired.size());
     m_deferredExportsBeingRead.append({ module, name.impl() });
     JSValue value = source->get(realm, name);
     m_deferredExportsBeingRead.removeLast();

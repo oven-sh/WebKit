@@ -5917,6 +5917,11 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     noteCallThatComesToModuleItself(target);
     LoadedModule& loaded = ensureLoaded(target);
     if (loaded.isBeingRequired) {
+        // Until the module is linked, its imports have no values.
+        if (m_requireDepthWhenReadingExports && status(target) < ModuleStatus::Linked && m_modulesBeingRequired.find(target) < m_requireDepthWhenReadingExports) [[unlikely]] {
+            throwException(m_instance.globalObject, scope, createTDZError(m_instance.globalObject));
+            return { };
+        }
         if (!loaded.exportsWhileRequired)
             loaded.exportsWhileRequired.set(*this, constructEmptyObject(m_instance.globalObject));
         return loaded.exportsWhileRequired.get();
@@ -5932,7 +5937,11 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         bool wasKeptByRequire = std::exchange(loaded.isKeptByRequire, true);
         // The host names the compiled module that calls, if it is one.
         bool isRequiredFromDisk = requiredBy == RequiredBy::Program && (!referrer || data(referrer).isUncompiledCode());
+        if (wasBeingRequired)
+            m_modulesBeingRequired.append(target);
         evaluateSynchronously(target, SynchronousEvaluationReason::Require, isRequiredFromDisk ? RequiredFrom::Disk : RequiredFrom::CompiledCode);
+        if (wasBeingRequired)
+            m_modulesBeingRequired.removeLast();
         loaded.isBeingRequired = false;
         if (scope.exception()) [[unlikely]] {
             recordRejectedRequire(target);
