@@ -1,7 +1,8 @@
 // Bun: upstream runs this in every mode. It expects the second match, the one that RegExp.lastParen, RegExp.$1 and the setter of RegExp.input start for the captures, to run out of stack.
 // The code of an image makes that match within --maxRegExpStackSize, so nothing throws. So does a flat program, which takes no two groups of one name: upstream's pattern has none.
 //@ $skipModes << "regexp-image-mode".to_sym
-//@ requireOptions("--maxRegExpStackSize=65536")
+// Bun: upstream has only the first option. The non-backtracking engine would finish that match.
+//@ requireOptions("--maxRegExpStackSize=65536", "--useRegExpLinearFallback=0")
 
 function shouldBe(actual, expected) {
     if (actual !== expected)

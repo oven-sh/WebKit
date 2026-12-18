@@ -1,4 +1,5 @@
 //@ runDefault
+//@ runRegExpBacktrackingOnly
 // A match that takes the JIT more steps than Yarr::matchLimit is made again with a table of the searches that have failed, which decides it in time linear in the length of the subject.
 // One pattern spends the limit here, and once: from then on it goes to the table at once. The table itself is tested by regexp-table-of-failed-searches.js.
 

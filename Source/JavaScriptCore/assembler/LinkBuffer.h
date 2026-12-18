@@ -194,6 +194,8 @@ public:
     {
     }
 
+    ExecutableMemoryHandle* executableMemory() const { return m_executableMemory.get(); }
+
     bool didFailToAllocate() const
     {
         return !m_didAllocate;

@@ -201,13 +201,11 @@ static void loadMatchingCode(StubAssembler& jit, const MatchRegisters& registers
     slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
 }
 
-static void callMatchingCode(StubAssembler& jit, const MatchRegisters& registers, std::span<const GPRReg> savedOperands, std::optional<GPRReg> start)
+static CallOfMatchingCode callMatchingCode(StubAssembler& jit, const MatchRegisters& registers, SavedRegExpOperands kind, std::span<const GPRReg> savedOperands, std::optional<GPRReg> start)
 {
     ASSERT(registers.characters == gprOf(StubRegister::A0));
-    callMatchingCodeInFrame(jit, savedOperands, registers.subjectLength, start, registers.scratch, [&](GPRReg output) {
+    return callMatchingCodeInFrame(jit, kind, savedOperands, registers.subjectLength, start, registers.scratch, [&](GPRReg output) {
         loadMatchOutput(jit, output);
-    }, [&] {
-        jit.call(registers.scratch, Yarr8BitPtrTag);
     });
 }
 
@@ -237,7 +235,7 @@ static void matchWideUnicodeText(StubAssembler& jit, const MatchRegisters& regis
     isWideUnderUnicode.link(&jit);
     jit.loadPtr(Address(scratch, Yarr::YarrCodeBlock::offsetOf16BitCode()), scratch);
     slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
-    callMatchingCode(jit, registers, operands.all(), std::nullopt);
+    callMatchingCode(jit, registers, SavedRegExpOperands::ObjectAndString, operands.all(), std::nullopt);
     rejectMatchInsidePair(jit, { .answer = scratch, .string = operands.string, .impl = impl, .characters = characters, .length = subjectLength }, isSearched, slowCases);
 }
 
@@ -286,7 +284,7 @@ static void searchForAtom(StubAssembler& jit, const MatchRegisters& registers, s
     popMatchFrame(jit, scratch, savedOperands);
 }
 
-static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& slowCases, Label hasFound)
+static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& slowCases, CallsWithoutAnswer& withoutAnswer, Label hasFound)
 {
     const auto [scratch, impl, regExp, characters, subjectLength, length] = registers;
     const GPRReg regExpObject = operands.regExpObject;
@@ -304,14 +302,14 @@ static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registe
     loadMatchingCode(jit, registers, slowCases, slowCases);
     jit.sub32(subjectLength, start, length);
     Jump restIsTooShort = jit.branch32(CCallHelpers::Below, length, Address(regExp, RegExp::offsetOfMinimumSize()));
-    callMatchingCode(jit, registers, operands.all(), start);
+    CallOfMatchingCode call = callMatchingCode(jit, registers, SavedRegExpOperands::ObjectAndStringFromLastIndex, operands.all(), start);
     Jump didNotMiss = jit.branch64(CCallHelpers::NotEqual, scratch, noMatchImmediate);
     restIsTooShort.link(&jit);
     resetLastIndex(jit, regExpObject);
     returnResult(jit, TrustedImm64(answers.miss));
 
     didNotMiss.link(&jit);
-    slowCases.append(jit.branchTest64(CCallHelpers::Signed, scratch));
+    withoutAnswer.append(call, jit.branchTest64(CCallHelpers::Signed, scratch));
     jit.jump().linkTo(hasFound, &jit);
 }
 
@@ -377,7 +375,6 @@ static void matchWholeTexts(StubAssembler& jit, const MatchRegisters& registers,
         loadMatchOutput(jit, output);
         jit.store32(TrustedImm32(0), matchOutputEntry(output, 0));
         jit.store32(subjectLength, matchOutputEntry(output, 1));
-        jit.move(TrustedImm32(0), scratch);
         jit.jump().linkTo(hasFound, &jit);
 
         isOther.link(&jit);
@@ -397,13 +394,15 @@ static void matchOnFlatProgram(StubAssembler& jit, const MatchRegisters& registe
     const GPRReg programArgument = jit.reuseScratch(StubRegister::A0);
     const GPRReg charactersArgument = jit.reuseScratch(StubRegister::A1);
     const GPRReg lengthArgument = jit.reuseScratch(StubRegister::A2);
-    const GPRReg output = jit.reuseScratch(StubRegister::A3);
-    const GPRReg instanceArgument = jit.reuseScratch(StubRegister::A4);
-    static_assert(leafArgumentGPR(0) == gprOf(StubRegister::A0) && leafArgumentGPR(1) == gprOf(StubRegister::A1) && leafArgumentGPR(2) == gprOf(StubRegister::A2) && leafArgumentGPR(3) == gprOf(StubRegister::A3) && leafArgumentGPR(4) == gprOf(StubRegister::A4));
+    const GPRReg vm = jit.reuseScratch(StubRegister::A3);
+    const GPRReg function = jit.reuseScratch(StubRegister::Operation);
+    const GPRReg base = isARM64() ? regExp : vm;
+    constexpr GPRReg result = GPRInfo::returnValueGPR;
+    static_assert(leafArgumentGPR(0) == gprOf(StubRegister::A0) && leafArgumentGPR(1) == gprOf(StubRegister::A1) && leafArgumentGPR(2) == gprOf(StubRegister::A2) && leafArgumentGPR(3) == gprOf(StubRegister::A3));
     static_assert(sizeof(std::unique_ptr<Yarr::BytecodePattern>) == sizeof(void*) && sizeof(std::unique_ptr<Yarr::FlatProgram>) == sizeof(void*));
     ASSERT(characters == programArgument);
-    RELEASE_ASSERT(noOverlap(impl, programArgument, charactersArgument, lengthArgument, output));
-    RELEASE_ASSERT(noOverlap(programArgument, charactersArgument, lengthArgument, output, instanceArgument, instanceGPR));
+    RELEASE_ASSERT(noOverlap(impl, programArgument, charactersArgument, lengthArgument, vm, instanceGPR));
+    RELEASE_ASSERT(noOverlap(result, vm, regExp, operands.regExpObject, operands.string));
 
     slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(regExp, RegExp::offsetOfState()), TrustedImm32(RegExp::stateWithBytecode())));
     slowCases.append(jit.branch32(CCallHelpers::Above, Address(regExp, RegExp::offsetOfNumSubpatterns()), TrustedImm32(VMState::maxGroupsInRegExpMatchOutput)));
@@ -412,32 +411,56 @@ static void matchOnFlatProgram(StubAssembler& jit, const MatchRegisters& registe
     jit.loadPtr(Address(bytecode, Yarr::BytecodePattern::offsetOfFlatProgram()), program);
     slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, program));
     JumpList isMiss;
-    matchWholeTexts(jit, registers, operands, output, isMiss, hasFound);
+    matchWholeTexts(jit, registers, operands, vm, isMiss, hasFound);
 
-    pushMatchFrame(jit, operands.all());
+    constexpr int32_t offsetOfMatch = OBJECT_OFFSETOF(VM, m_runningMatch);
+    constexpr int32_t offsetOfBase = isARM64() ? offsetOfMatch & ~0xfff : 0;
+    auto loadVMAndBase = [&] {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
+        if (base != vm)
+            jit.addPtr(TrustedImm32(offsetOfBase), vm, base);
+    };
+    Address match(base, offsetOfMatch - offsetOfBase);
+    Address framePointerOfStub = match.withOffset(Yarr::RunningMatch::offsetOfFramePointerOfStub());
+
+    // The frame has the return address, which callLeaf() would save again, and the operands for announceMatchOnFlatProgram().
+    pushMatchFrame(jit, { });
+    jit.storePair64(operands.regExpObject, operands.string, savedOperandOfMatch(0));
+    loadVMAndBase();
+    jit.storePtr(GPRInfo::callFrameRegister, framePointerOfStub);
     jit.move(subjectLength, lengthArgument);
     jit.move(characters, charactersArgument);
-    loadMatchOutput(jit, output);
     jit.move(program, programArgument);
     Jump is16Bit = jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
-    jit.move(instanceGPR, instanceArgument);
-    jit.callLeaf(Entry::operationAOTRegExpMatchFlatProgram8, bytesPushedInMatchFrame);
+    jit.callOperation(Entry::operationAOTRegExpMatchFlatProgram8, function);
     Jump isSearched = jit.jump();
     is16Bit.link(&jit);
-    jit.move(instanceGPR, instanceArgument);
-    jit.callLeaf(Entry::operationAOTRegExpMatchFlatProgram16, bytesPushedInMatchFrame);
+    jit.callOperation(Entry::operationAOTRegExpMatchFlatProgram16, function);
     isSearched.link(&jit);
-    popMatchFrame(jit, scratch, operands.all());
-    Jump didNotMiss = jit.branch64(CCallHelpers::NotEqual, scratch, noMatchImmediate);
+    loadVMAndBase();
+    jit.store64(TrustedImm32(0), framePointerOfStub);
+    Jump isAnnounced = jit.branchTestPtr(CCallHelpers::NonZero, match.withOffset(Yarr::RunningMatch::offsetOfRegExp()));
+    Label isFinished = jit.label();
+    static_assert(!std::to_underlying(Yarr::JSRegExpResult::NoMatch));
+    Jump didNotMiss = jit.branchTest32(CCallHelpers::NonZero, result);
+    jit.emitFunctionEpilogue();
     isMiss.link(&jit);
     returnResult(jit, TrustedImm64(answers.miss));
 
     didNotMiss.link(&jit);
-    slowCases.append(jit.branchTest64(CCallHelpers::Signed, scratch));
-    jit.jump().linkTo(hasFound, &jit);
+    jit.loadPair64(savedOperandOfMatch(0), operands.regExpObject, operands.string);
+    jit.emitFunctionEpilogue();
+    jit.branchTest32(CCallHelpers::PositiveOrZero, result).linkTo(hasFound, &jit);
+    slowCases.append(jit.jump());
+
+    isAnnounced.link(&jit);
+    jit.move(result, leafArgumentGPR(0));
+    jit.move(vm, leafArgumentGPR(1));
+    jit.callOperation(Entry::operationAOTRegExpFinishFlatProgram, function);
+    jit.jump().linkTo(isFinished, &jit);
 }
 
-static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& needsFlatSubject, JumpList& slowCases)
+static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& needsFlatSubject, JumpList& slowCases, CallsWithoutAnswer& withoutAnswer)
 {
     const auto [scratch, impl, regExp, characters, subjectLength, length] = registers;
     const GPRReg flags = length;
@@ -450,7 +473,7 @@ static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, c
     Jump hasNoCode = branchIfNotCompiled(jit, regExp);
     JumpList isWideUnderUnicode;
     loadMatchingCode(jit, registers, isWideUnderUnicode, slowCases);
-    callMatchingCode(jit, registers, operands.all(), std::nullopt);
+    CallOfMatchingCode call = callMatchingCode(jit, registers, SavedRegExpOperands::ObjectAndString, operands.all(), std::nullopt);
     Label isSearched = jit.label();
     Jump didNotMiss = jit.branch64(CCallHelpers::NotEqual, scratch, noMatchImmediate);
     isTooShort.link(&jit);
@@ -458,7 +481,8 @@ static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, c
     returnResult(jit, TrustedImm64(answers.miss));
 
     didNotMiss.link(&jit);
-    slowCases.append(jit.branchTest64(CCallHelpers::Signed, scratch));
+    withoutAnswer.append(call, jit.branchTest64(CCallHelpers::Signed, scratch));
+    Label hasFound = jit.label();
     if (form == RegExpMatchResult::ArrayForStringMatch) {
         jit.swap(operands.regExpObject, operands.string);
         checkStubOperands(finishRegExpExec(finish), { operands.string, operands.regExpObject });
@@ -478,7 +502,7 @@ static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, c
     needsFlatSubject.append(jit.jump());
 
     hasNoAtom.link(&jit);
-    matchOnFlatProgram(jit, registers, operands, answers, slowCases, isSearched);
+    matchOnFlatProgram(jit, registers, operands, answers, slowCases, hasFound);
 }
 
 static void matchAtom(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& slowCases, Label hasFound)
@@ -805,24 +829,22 @@ static void generateRecordOfMatch(StubAssembler& jit)
     returnResult(jit, TrustedImm64(JSValue::encode(jsBoolean(true))));
 }
 
-static void matchIntoFrame(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, GPRReg frame, const MatchAnswers& answers, JumpList& misses, JumpList& slowCases)
+static void matchIntoFrame(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, GPRReg frame, const MatchAnswers& answers, JumpList& misses, JumpList& slowCases, CallsWithoutAnswer& withoutAnswer)
 {
     const auto [scratch, impl, regExp, characters, subjectLength, length] = registers;
     const std::array saved { operands.regExpObject, operands.string, frame };
     slowCases.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(regExp, RegExp::offsetOfRareData())));
     slowCases.append(jit.branch32(CCallHelpers::AboveOrEqual, Address(regExp, RegExp::offsetOfNumSubpatterns()), TrustedImm32(maxFrameMatchParts)));
-    callMatchingCodeInFrame(jit, saved, subjectLength, std::nullopt, scratch, [&](GPRReg output) {
+    CallOfMatchingCode call = callMatchingCodeInFrame(jit, SavedRegExpOperands::ObjectAndString, saved, subjectLength, std::nullopt, scratch, [&](GPRReg output) {
         ASSERT_UNUSED(output, output == frame);
         jit.addPtr(TrustedImm32(sizeof(uint64_t)), frame);
-    }, [&] {
-        jit.call(scratch, Yarr8BitPtrTag);
     });
     Jump didNotMiss = jit.branch64(CCallHelpers::NotEqual, scratch, noMatchImmediate);
     misses.link(&jit);
     returnResult(jit, TrustedImm64(answers.miss));
 
     didNotMiss.link(&jit);
-    slowCases.append(jit.branchTest64(CCallHelpers::Signed, scratch));
+    withoutAnswer.append(call, jit.branchTest64(CCallHelpers::Signed, scratch));
     loadRegExp(jit, operands.regExpObject, regExp);
     jit.load32(Address(regExp, RegExp::offsetOfNumSubpatterns()), scratch);
     jit.add32(TrustedImm32(1), scratch);
@@ -873,6 +895,7 @@ void generateRegExpMatch(StubAssembler& jit)
     const bool fillsFrame = form == RegExpMatchResult::PartsInFrame;
     const GPRReg frame = fillsFrame ? jit.clobberOperand(2) : InvalidGPRReg;
     JumpList slowCases;
+    CallsWithoutAnswer withoutAnswer;
 
     if (stringIsInFront)
         checkOriginalRegExp(jit, regExpObject, scratch, slowCases);
@@ -896,17 +919,17 @@ void generateRegExpMatch(StubAssembler& jit)
     loadMatchingCode(jit, registers, isWideUnderUnicode, slowCases, &misses, kept);
     Label isSearched;
     if (fillsFrame) {
-        matchIntoFrame(jit, registers, operands, frame, answers, misses, slowCases);
+        matchIntoFrame(jit, registers, operands, frame, answers, misses, slowCases, withoutAnswer);
         slowCases.append(isWideUnderUnicode);
     } else {
-        callMatchingCode(jit, registers, operands.all(), std::nullopt);
+        CallOfMatchingCode call = callMatchingCode(jit, registers, SavedRegExpOperands::ObjectAndString, operands.all(), std::nullopt);
         isSearched = jit.label();
         Jump didNotMiss = jit.branch64(CCallHelpers::NotEqual, scratch, noMatchImmediate);
         misses.link(&jit);
         returnResult(jit, TrustedImm64(answers.miss));
 
         didNotMiss.link(&jit);
-        slowCases.append(jit.branchTest64(CCallHelpers::Signed, scratch));
+        withoutAnswer.append(call, jit.branchTest64(CCallHelpers::Signed, scratch));
         if (answers.match)
             finishMatchAndReturn(jit, form, registers, operands, answers, true);
     }
@@ -921,7 +944,7 @@ void generateRegExpMatch(StubAssembler& jit)
     switch (form) {
     case RegExpMatchResult::Array:
     case RegExpMatchResult::ArrayForStringMatch:
-        matchSubstringForArray(jit, form, registers, operands, answers, isNotSubstring, slowCases);
+        matchSubstringForArray(jit, form, registers, operands, answers, isNotSubstring, slowCases, withoutAnswer);
         break;
     case RegExpMatchResult::Boolean:
     case RegExpMatchResult::BoxedBoolean:
@@ -953,14 +976,16 @@ void generateRegExpMatch(StubAssembler& jit)
         usesLastIndex.link(&jit);
         if (form == RegExpMatchResult::ArrayForStringMatch)
             slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag)));
-        matchFromLastIndex(jit, registers, operands, answers, slowCases, hasFound);
+        matchFromLastIndex(jit, registers, operands, answers, slowCases, withoutAnswer, hasFound);
     }
 
     hasNoCode.link(&jit);
     matchAtom(jit, registers, operands, answers, slowCases, hasFound);
 
     slowCases.link(&jit);
+    Label slowCase = jit.label();
     jit.callOperationAndReturn(answers.generic, { });
+    withoutAnswer.emit(jit, slowCase);
 }
 
 static void resetLastIndexIfGlobal(StubAssembler& jit, GPRReg flags, GPRReg regExpObject)
@@ -990,6 +1015,7 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     const std::array operands { string, regExpObject, replacement };
     const std::span savedOperands = std::span<const GPRReg>(operands).first(givesLength ? 2 : 3);
     JumpList slowCases;
+    CallsWithoutAnswer withoutAnswer;
     JumpList isNeitherTextNorFunction;
 
     if (takesAnyValue) {
@@ -1018,7 +1044,7 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     loadMatchingCode(jit, registers, slowCases, slowCases);
     resetLastIndexIfGlobal(jit, flags, regExpObject);
     Jump isTooShort = jit.branch32(CCallHelpers::Below, subjectLength, Address(regExp, RegExp::offsetOfMinimumSize()));
-    callMatchingCode(jit, registers, savedOperands, std::nullopt);
+    CallOfMatchingCode call = callMatchingCode(jit, registers, SavedRegExpOperands::StringAndObject, savedOperands, std::nullopt);
     Jump didNotMiss = jit.branch64(CCallHelpers::NotEqual, scratch, noMatchImmediate);
     isTooShort.link(&jit);
     Label isMiss = jit.label();
@@ -1031,7 +1057,7 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     static_assert(operationArgumentGPR(3) == gprOf(StubRegister::A3) && operationArgumentGPR(4) == gprOf(StubRegister::A4));
     const GPRReg startOfFirstMatchPlusOne = jit.reuseScratch(givesLength ? StubRegister::A3 : StubRegister::A4);
     didNotMiss.link(&jit);
-    slowCases.append(jit.branchTest64(CCallHelpers::Signed, scratch));
+    withoutAnswer.append(call, jit.branchTest64(CCallHelpers::Signed, scratch));
     if (givesLength && !jit.options().recordsLastMatch) {
         loadRegExpAndFlags(jit, registers, regExpObject);
         Jump hasMoreMatches = jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag));
@@ -1072,10 +1098,12 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     jit.jump().linkTo(isMiss, &jit);
 
     slowCases.link(&jit);
+    Label slowCase = jit.label();
     jit.move(TrustedImm32(0), startOfFirstMatchPlusOne);
     hasArguments.link(&jit);
     if (givesLength) {
         jit.callOperationAndReturn(Entry::operationAOTStringLengthWithoutMatches, { });
+        withoutAnswer.emit(jit, slowCase);
         return;
     }
     Jump isNoText = jit.branchIfNotString(replacement);
@@ -1084,6 +1112,7 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     isNoText.link(&jit);
     isNeitherTextNorFunction.link(&jit);
     jit.callOperationAndReturn(takesAnyValue ? Entry::operationAOTStringReplaceRegExp : Entry::operationAOTStringReplaceRegExpWithFunction, { });
+    withoutAnswer.emit(jit, slowCase);
 }
 
 void generateNewRegExpLiteral(StubAssembler& jit)

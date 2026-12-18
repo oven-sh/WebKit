@@ -59,7 +59,8 @@ class ImageAssembler;
 namespace Yarr {
 
 class CodeAddressing;
-class MatchingContextHolder;
+class InlinedTest;
+class MatchingContext;
 class YarrCodeBlock;
 struct CodeGenerationPolicy;
 
@@ -216,7 +217,7 @@ private:
 };
 
 #if CPU(ARM64E)
-extern "C" UGPRPair vmEntryToYarrJIT(const void* input, UCPURegister start, UCPURegister length, int* output, MatchingContextHolder* matchingContext, const void* codePtr);
+extern "C" UGPRPair vmEntryToYarrJIT(const void* input, UCPURegister start, UCPURegister length, int* output, MatchingContext* matchingContext, const void* codePtr);
 extern "C" void vmEntryToYarrJITAfter(void);
 #endif
 
@@ -296,10 +297,10 @@ class YarrCodeBlock final : public YarrBoyerMooreData {
     WTF_MAKE_NONCOPYABLE(YarrCodeBlock);
 
 public:
-    using YarrJITCode8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, int* output, MatchingContextHolder*) YARR_CALL;
-    using YarrJITCode16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, int* output, MatchingContextHolder*) YARR_CALL;
-    using YarrJITCodeMatchOnly8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, void*, MatchingContextHolder*) YARR_CALL;
-    using YarrJITCodeMatchOnly16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, void*, MatchingContextHolder*) YARR_CALL;
+    using YarrJITCode8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, int* output, MatchingContext*) YARR_CALL;
+    using YarrJITCode16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, int* output, MatchingContext*) YARR_CALL;
+    using YarrJITCodeMatchOnly8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, void*, MatchingContext*) YARR_CALL;
+    using YarrJITCodeMatchOnly16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, void*, MatchingContext*) YARR_CALL;
 
     YarrCodeBlock(RegExp* regExp)
         : m_regExp(regExp)
@@ -341,6 +342,8 @@ public:
         m_ref8 = MacroAssemblerCodeRef<Yarr8BitPtrTag>::createSelfManagedCodeRef(CodePtr<Yarr8BitPtrTag>::fromUntaggedPtr(const_cast<void*>(for8Bit)));
         m_ref16 = for16Bit ? MacroAssemblerCodeRef<Yarr16BitPtrTag>::createSelfManagedCodeRef(CodePtr<Yarr16BitPtrTag>::fromUntaggedPtr(const_cast<void*>(for16Bit))) : MacroAssemblerCodeRef<Yarr16BitPtrTag>();
     }
+    using CodeFromImage = UGPRPair SYSV_ABI (*)(const void* input, UCPURegister start, UCPURegister length, int* output, MatchingContext*) YARR_CALL;
+    CodeFromImage codeFromImage(bool isFor8Bit) const { return std::bit_cast<CodeFromImage>(isFor8Bit ? m_ref8.code().untaggedPtr() : m_ref16.code().untaggedPtr()); }
     void set8BitCodeMatchOnly(MacroAssemblerCodeRef<YarrMatchOnly8BitPtrTag> matchOnly, CodePtr<YarrEntryPtrTag> vmEntry, Vector<UniqueRef<BoyerMooreBitmap::Map>> maps)
     {
         m_matchOnly8 = matchOnly;
@@ -361,6 +364,15 @@ public:
 #endif
         saveMaps(WTF::move(maps));
     }
+
+    // The code with which a function returns "no match" right behind its prologue, as offsets.
+    struct Exit {
+        uint8_t begin { 0 };
+        uint8_t end { 0 };
+    };
+    void setExit(CharSize charSize, ExecutionMode mode, Exit exit) { m_exits[mode == ExecutionMode::MatchOnly][charSize == CharSize::Char16] = exit; }
+    // Where a thread that has been stopped at this instruction can go on instead, to return "no match". Null if it cannot.
+    void* exitFrom(void* pc) const;
 
     void set8BitInlineStats(unsigned insnCount, unsigned stackSize, bool canInline, bool needsT2)
     {
@@ -386,7 +398,7 @@ public:
         return m_characterClassBitTables.last().get();
     }
 
-    MatchResult execute(std::span<const Latin1Character> input, unsigned start, int* output, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const Latin1Character> input, unsigned start, int* output, MatchingContext* matchingContext)
     {
         ASSERT(has8BitCode());
 #if CPU(ARM64E)
@@ -396,7 +408,7 @@ public:
         return MatchResult(untagCFunctionPtr<YarrJITCode8, Yarr8BitPtrTag>(m_ref8.code().taggedPtr())(input.data(), start, input.size(), output, matchingContext));
     }
 
-    MatchResult execute(std::span<const char16_t> input, unsigned start, int* output, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const char16_t> input, unsigned start, int* output, MatchingContext* matchingContext)
     {
         ASSERT(has16BitCode());
 #if CPU(ARM64E)
@@ -406,7 +418,7 @@ public:
         return MatchResult(untagCFunctionPtr<YarrJITCode16, Yarr16BitPtrTag>(m_ref16.code().taggedPtr())(input.data(), start, input.size(), output, matchingContext));
     }
 
-    MatchResult execute(std::span<const Latin1Character> input, unsigned start, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const Latin1Character> input, unsigned start, MatchingContext* matchingContext)
     {
         ASSERT(has8BitCodeMatchOnly());
 #if CPU(ARM64E)
@@ -416,7 +428,7 @@ public:
         return MatchResult(untagCFunctionPtr<YarrJITCodeMatchOnly8, YarrMatchOnly8BitPtrTag>(m_matchOnly8.code().taggedPtr())(input.data(), start, input.size(), nullptr, matchingContext));
     }
 
-    MatchResult execute(std::span<const char16_t> input, unsigned start, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const char16_t> input, unsigned start, MatchingContext* matchingContext)
     {
         ASSERT(has16BitCodeMatchOnly());
 #if CPU(ARM64E)
@@ -501,6 +513,7 @@ private:
     RegExp* m_regExp { nullptr };
 
     std::optional<JITFailureReason> m_failureReason;
+    std::array<std::array<Exit, 2>, 2> m_exits;
 };
 
 void jitCompile(YarrPattern&, StringView patternString, CharSize, std::optional<StringView> sampleString, VM*, YarrCodeBlock& jitObject, ExecutionMode);
@@ -545,7 +558,16 @@ JS_EXPORT_PRIVATE std::expected<GeneratedCode, JITFailureReason> generateCode(co
 
 class YarrJITRegisters;
 
-void jitCompileInlinedTest(StackCheck*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
+// What the code of a function needs for the tests that are inlined in it.
+class InlinedTestData final : public YarrBoyerMooreData {
+public:
+    InlinedTestData();
+    JS_EXPORT_PRIVATE ~InlinedTestData();
+
+    Vector<std::unique_ptr<InlinedTest>> tests;
+};
+
+void jitCompileInlinedTest(StackCheck*, RegExp&, CharSize, VM*, InlinedTestData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
 #endif
 
 } } // namespace JSC::Yarr

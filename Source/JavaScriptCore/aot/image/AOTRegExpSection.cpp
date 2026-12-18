@@ -227,9 +227,11 @@ private:
         return static_cast<uint32_t>(m_units.size() - 1);
     }
 
-    uint32_t addUnit(Kind kind, uint32_t alignment, const RelocatableCode& code, uint32_t regExp)
+    uint32_t addUnit(Kind kind, uint32_t alignment, const RegExpCode& code, uint32_t regExp)
     {
-        return addUnit(kind, alignment, code.bytes.span(), regExp, code.relocations.span());
+        uint32_t unit = addUnit(kind, alignment, code.body.bytes.span(), regExp, code.body.relocations.span());
+        m_unitsOfCode.append({ unit, &code });
+        return unit;
     }
 
     std::span<uint8_t> ownBytes(Vector<uint8_t>&& bytes)
@@ -272,7 +274,7 @@ private:
                 [&](const Latin1BitPlane&) { bitPlanes.append(symbol); },
                 [&](const Yarr::ClassTable&) { classTables.append(symbol); },
                 [&](const Yarr::SharedRoutine&) {
-                    state.target = UnitTarget { addUnit(Kind::Routine, regExpRoutineAlignment, routineUnit(symbol).code->body, state.firstUser) };
+                    state.target = UnitTarget { addUnit(Kind::Routine, regExpRoutineAlignment, *routineUnit(symbol).code, state.firstUser) };
                     routines.append(symbol);
                 },
                 [&](const Literal64& literal) { addTable(ownBytes(Vector<uint8_t>(asByteSpan(literal.value)))); });
@@ -291,7 +293,7 @@ private:
             body.number = numbering.numberOf(body.unit);
             if (body.number < m_unitOfBody.size())
                 continue;
-            uint32_t unit = addUnit(Kind::Body, regExpBodyAlignment, body.unit.code->body, body.regExp);
+            uint32_t unit = addUnit(Kind::Body, regExpBodyAlignment, *body.unit.code, body.regExp);
             m_unitInfos[unit].targets = targetsOf(body.unit);
             m_unitOfBody.append(unit);
             if (body.charSizeIndex)
@@ -302,7 +304,7 @@ private:
     void addMatchers()
     {
         for (Matcher& matcher : m_matchers) {
-            matcher.number = addUnit(Kind::Matcher, regExpBodyAlignment, matcher.unit.code->body, matcher.regExp);
+            matcher.number = addUnit(Kind::Matcher, regExpBodyAlignment, *matcher.unit.code, matcher.regExp);
             m_unitInfos[matcher.number].targets = targetsOf(matcher.unit);
             m_sizeOfMatchers += matcher.unit.code->body.bytes.size();
         }
@@ -318,7 +320,7 @@ private:
         m_failureRoutine = takeRoutine(compileFailureRoutine(m_policy, m_context));
         if (!m_failureRoutine)
             return false;
-        m_failureRoutineUnit = addUnit(Kind::Routine, regExpRoutineAlignment, m_failureRoutine->body, static_cast<uint32_t>(withoutCode - m_regExps.begin()));
+        m_failureRoutineUnit = addUnit(Kind::Routine, regExpRoutineAlignment, *m_failureRoutine, static_cast<uint32_t>(withoutCode - m_regExps.begin()));
         return true;
     }
 
@@ -362,6 +364,33 @@ private:
         }
     }
 
+    Vector<ImageRegExpCodePart> partsOf(const LinkedSection& linked) const
+    {
+        Vector<ImageRegExpCodePart> parts;
+        uint32_t end = 0;
+        auto endLastUnit = [&] {
+            if (!parts.isEmpty() && parts.last().state() != RegExpCodeState::Entry)
+                parts.append({ end, RegExpCodeState::Entry });
+        };
+        for (auto [unit, code] : m_unitsOfCode) {
+            const uint32_t begin = linked.uniqueUnitOffsets[unit];
+            const size_t size = code->body.bytes.size();
+            RELEASE_ASSERT(begin >= end);
+            if (code->parts.isEmpty() || begin + size > ImageRegExpCodePart::maxOffset) {
+                endLastUnit();
+                continue;
+            }
+            parts.append({ begin, RegExpCodeState::Entry });
+            for (ImageRegExpCodePart part : code->parts) {
+                if (part.offset() < size)
+                    parts.append({ begin + part.offset(), part.state() });
+            }
+            end = static_cast<uint32_t>(begin + size);
+        }
+        endLastUnit();
+        return parts;
+    }
+
     RegExpSection createSection(LinkedSection&& linked) const
     {
         RegExpSection section;
@@ -370,6 +399,7 @@ private:
         };
         section.bytes = WTF::move(linked.bytes);
         section.dataOffset = linked.dataOffset;
+        section.parts = partsOf(linked);
         uint32_t entryWithoutCode = m_failureRoutineUnit ? linked.uniqueUnitOffsets[*m_failureRoutineUnit] : 0;
         section.entries.fill({ entryWithoutCode, entryWithoutCode }, m_regExps.size());
         section.matchers.fill(std::nullopt, m_regExps.size());
@@ -441,6 +471,7 @@ private:
 
     Vector<LinkUnit> m_units;
     Vector<UnitInfo> m_unitInfos;
+    Vector<std::pair<uint32_t, const RegExpCode*>> m_unitsOfCode;
     Vector<Vector<uint8_t>> m_ownedBytes;
     std::unique_ptr<RegExpCode> m_failureRoutine;
     std::optional<uint32_t> m_failureRoutineUnit;
@@ -605,6 +636,11 @@ RegExpSections encodeRegExpRecords(const RegExpRecordInputs& inputs, BuildContex
         hashes.append(ImageRegExpHash { ImageRegExp::hashOf(summary->patternHash, request.flags), recordNumber });
         if (compiled.form == RegExpRecordForm::Code || compiled.form == RegExpRecordForm::NoCode)
             maxOutputSize = std::max(maxOutputSize, (summary->numSubpatterns + 1) * 2 + summary->numDuplicateNamedCaptureGroups);
+    }
+    if (!records.isEmpty()) {
+        const uint32_t numberOfParts = static_cast<uint32_t>(inputs.section.parts.size());
+        details.append(asByteSpan(inputs.section.parts.span()), alignof(ImageRegExpCodePart));
+        details.append(asByteSpan(numberOfParts), alignof(uint32_t));
     }
     if (details.didOverflow())
         return { };

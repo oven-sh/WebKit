@@ -38,6 +38,15 @@ enum class StubFrameKind : uint8_t {
 inline constexpr unsigned numberOfStubFrameKinds = 20;
 static_assert(static_cast<unsigned>(StubFrameKind::ModuleStart) + 1 == numberOfStubFrameKinds);
 
+// What a stub keeps in its frame while it calls the code of a regular expression.
+enum class SavedRegExpOperands : uint8_t {
+    None,
+    ObjectAndString,
+    ObjectAndStringFromLastIndex,
+    StringAndObject,
+    StringAndRecord,
+};
+
 constexpr bool hasSingleReturnSite(StubFrameKind kind)
 {
     switch (kind) {

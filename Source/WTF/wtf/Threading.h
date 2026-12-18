@@ -96,7 +96,9 @@ public:
         : m_shouldUnlock(false)
     {
     }
+    WTF_EXPORT_PRIVATE explicit ThreadSuspendLocker(std::try_to_lock_t);
     WTF_EXPORT_PRIVATE ~ThreadSuspendLocker();
+    bool ownsLock() const { return m_shouldUnlock; }
 private:
     bool m_shouldUnlock { true };
 };
@@ -203,6 +205,12 @@ public:
     WTF_EXPORT_PRIVATE std::expected<void, PlatformSuspendError> suspend(const ThreadSuspendLocker&);
     WTF_EXPORT_PRIVATE void resume(const ThreadSuspendLocker&);
     WTF_EXPORT_PRIVATE size_t getRegisters(const ThreadSuspendLocker&, PlatformRegisters&);
+    // Of a suspended thread. Only the integer and control registers can be changed. The system may refuse either.
+    WTF_EXPORT_PRIVATE bool tryGetRegistersToChange(const ThreadSuspendLocker&, PlatformRegisters&);
+    WTF_EXPORT_PRIVATE bool trySetRegisters(const ThreadSuspendLocker&, const PlatformRegisters&);
+
+    // Of a thread that has not exited. While that runs, some systems only advance it at the ticks of their scheduler.
+    WTF_EXPORT_PRIVATE Seconds cpuTime();
 
     // Forces this thread through a context-synchronizing event so it re-fetches instructions that
     // were modified by another thread (the caller must have already flushed the modified code from

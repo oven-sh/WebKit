@@ -483,6 +483,7 @@ constexpr std::optional<RemovableFeature> featureOf(Entry entry)
     case Entry::operationAOTRegExpExec:
     case Entry::operationAOTRegExpMatchFlatProgram8:
     case Entry::operationAOTRegExpMatchFlatProgram16:
+    case Entry::operationAOTRegExpFinishFlatProgram:
     case Entry::operationAOTRegExpTest:
     case Entry::operationAOTRegExpTestBoxed:
     case Entry::operationAOTRegExpTestOfObject:
@@ -497,6 +498,8 @@ constexpr std::optional<RemovableFeature> featureOf(Entry entry)
     case Entry::operationAOTNewRegExp:
     case Entry::operationAOTRegExpFlags:
     case Entry::operationAOTRegExpSource:
+    case Entry::operationAOTFinishRegExpCode:
+    case Entry::operationAOTPollInRegExpMatch:
     case Entry::operationAOTStringReplaceRegExp:
     case Entry::operationAOTStringReplaceAllRegExp:
     case Entry::operationAOTStringReplaceRegExpString:

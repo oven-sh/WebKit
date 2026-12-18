@@ -1317,6 +1317,7 @@ static void generateCanonicalEquivalence(CCallHelpers& jit, const SharedRoutine:
     constexpr auto first = areCanonicallyEquivalentCharArgReg;
     constexpr auto second = areCanonicallyEquivalentPattCharArgReg;
     constexpr auto scratch = areCanonicallyEquivalentCanonicalModeArgReg;
+    addressing.setStackState(StackState::Unknown);
     jit.pushToSave(second);
     MacroAssembler::JumpList areNotEquivalent;
     MacroAssembler::JumpList haveForms;

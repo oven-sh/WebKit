@@ -172,11 +172,35 @@ void ImageCodeAddressing::linkReturnAddresses(WTF::Vector<Yarr::ReturnAddressRec
     });
 }
 
+void ImageCodeAddressing::setStackState(Yarr::StackState state)
+{
+    switch (state) {
+    case Yarr::StackState::Unknown:
+        return setState(RegExpCodeState::Unknown);
+    case Yarr::StackState::Frame:
+        return setState(RegExpCodeState::Frame);
+    case Yarr::StackState::NoFrame:
+        return setState(RegExpCodeState::NoFrame);
+    case Yarr::StackState::Return:
+        return setState(RegExpCodeState::Return);
+    }
+}
+
+void ImageCodeAddressing::setState(RegExpCodeState state)
+{
+    m_states.append({ m_jit.m_assembler.buffer().placeToDescribe(), state });
+}
+
 RegExpCodeOrFailureReason ImageCodeAddressing::takeCode()
 {
     if (auto reason = failureReason())
         return makeUnexpected(*reason);
 
+    Vector<ImageRegExpCodePart> parts;
+    m_jit.addLinkTask([&, labels = m_states.map([&](auto& state) { return m_jit.labelAt(state.first); })](LinkBuffer& linkBuffer) {
+        for (size_t index = 0; index < labels.size(); ++index)
+            parts.append({ linkBuffer.offsetOf(labels[index]), m_states[index].second });
+    });
     auto body = m_recorder.finalize(LinkBuffer::Profile::YarrJIT, m_context);
     if (!body)
         return makeUnexpected(toJITFailureReason(body.error()));
@@ -186,6 +210,7 @@ RegExpCodeOrFailureReason ImageCodeAddressing::takeCode()
     auto code = makeUnique<RegExpCode>();
     code->body = WTF::move(*body);
     code->symbols = WTF::move(m_symbols);
+    code->parts = WTF::move(parts);
     code->reach = m_reach;
     return code;
 }
@@ -229,6 +254,7 @@ RegExpCodeOrFailureReason compileSharedRoutine(const Yarr::SharedRoutine& routin
 
     ImageAssembler jit;
     ImageCodeAddressing addressing(jit, PCRelativeReach::Far, policy, context);
+    addressing.setState(RegExpCodeState::Routine);
     Yarr::generateSharedRoutine(jit, routine, addressing);
     auto code = addressing.takeCode();
     if (code) {

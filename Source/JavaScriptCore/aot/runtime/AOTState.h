@@ -256,6 +256,7 @@ struct State {
     uint32_t slowPathReadCountAtPendingRead { 0 };
     bool acceptsForeignBinaryData { false };
     bool disallowsEvaluation { false };
+    Vector<const Latin1Character*> boundsOfPolledRegExpMatch;
     void countWriteForEffectsNet(Typed::CountInEffectsNet count) { ++writesCountedForEffectsNet[static_cast<size_t>(count)]; }
 
 private:

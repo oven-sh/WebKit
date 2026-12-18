@@ -84,6 +84,7 @@ private:
     Pointer matchOutput();
     Pointer matchIntoFrameByCall(const ValueContext&, LValue slot);
     RegExpMatchEmitter::Begin beginOfMatch(const RegExpMatch&, RegExpMatchEmitter&, const CharacterView&, LBasicBlock calls, LValue& first);
+    Pointer pollInMatch(const RegExpMatch&, CellPointer owner, Pointer charactersUnlessAll, Pointer end);
     void storeBounds(RegExpMatchEmitter&, const RegExpMatchEmitter::Bounds&, LValue output, ptrdiff_t offset = 0);
     Boxed createMatchArray(const OperationContext&, const RegExpMatch&);
     Condition isMadeByLiteral(const RegExpMatch&);

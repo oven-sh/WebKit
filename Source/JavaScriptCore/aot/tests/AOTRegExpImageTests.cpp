@@ -9,7 +9,9 @@
 
 #include "AOTCodeTemplates.h"
 #include "AOTImageTestSupport.h"
+#include "AOTInterruptedRegExpCode.h"
 #include "AOTRegExpCompiler.h"
+#include "AOTRegExpMatchPlan.h"
 #include "AOTRegExpTestSupport.h"
 #include "AOTVector.h"
 #include "JSLock.h"
@@ -23,6 +25,7 @@
 #include <cstring>
 #include <expected>
 #include <optional>
+#include <signal.h>
 #include <span>
 #include <string_view>
 #include <wtf/BumpPointerAllocator.h>
@@ -723,6 +726,104 @@ static std::expected<std::unique_ptr<RegExpCode>, Yarr::JITFailureReason> emitFo
     return addressing.takeCode();
 }
 
+static void testPlanSaysHowLongItMayTake()
+{
+    enum class Time : uint8_t { Short, LongOnLongSubjects, Long };
+    auto timeOf = [](ASCIILiteral source, bool isSticky = false) {
+        Yarr::ErrorCode error = Yarr::ErrorCode::NoError;
+        Yarr::YarrPattern pattern(source, { }, error, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::CharacterClassForms);
+        std::unique_ptr<const RegExpMatchPlan> plan = planRegExpMatch(pattern, isSticky);
+        AOT_TEST_CHECK(plan);
+        return plan->pollsInPlace ? Time::Long : plan->mayTakeLong ? Time::LongOnLongSubjects : Time::Short;
+    };
+    for (ASCIILiteral linear : { "^\\w+@\\w+$"_s, "^.*\\.js$"_s, "^\\w+(?:-\\w+)*$"_s })
+        AOT_TEST_CHECK(timeOf(linear) == Time::Short);
+    for (ASCIILiteral quadratic : { "^\\S+@\\S+$"_s, "^(\\S+)@(\\S+)$"_s, "^(?:a*b|a)*"_s, "^(?:a(?:a*b)?)*"_s, "^(?:a(?=a*b))*"_s })
+        AOT_TEST_CHECK(timeOf(quadratic) == Time::LongOnLongSubjects);
+    AOT_TEST_CHECK(timeOf("^\\s*(.*?)\\s*$"_s) == Time::LongOnLongSubjects);
+    AOT_TEST_CHECK(timeOf("^a*a*a*a*b"_s) == Time::LongOnLongSubjects);
+    AOT_TEST_CHECK(timeOf("^a*a*a*a*a*b"_s) == Time::Long);
+
+    // Only short subjects are searched.
+    AOT_TEST_CHECK(timeOf("a*a*b"_s) == Time::Short);
+    AOT_TEST_CHECK(timeOf("a*a*a*a*a*a*b"_s) == Time::Long);
+
+    AOT_TEST_CHECK(timeOf("a?a?a?a?a?a?a?a?b"_s, true) == Time::Short);
+    AOT_TEST_CHECK(timeOf("a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?b"_s, true) == Time::Long);
+}
+
+#if OS(LINUX) && CPU(X86_64)
+struct SteppedMatch {
+    int stepsLeft { 0 };
+    std::optional<mcontext_t> atEntry { };
+    bool wasEnded { false };
+    bool hasKeptRegisters { false };
+};
+static SteppedMatch steppedMatch;
+
+// Ends the next match at one of its instructions, as a sample would.
+static void stepThroughMatch(int, siginfo_t*, void* context)
+{
+    constexpr greg_t trapFlag = 0x100;
+    PlatformRegisters& registers = WTF::registersFromUContext(static_cast<ucontext_t*>(context));
+    auto& now = registers.machineContext.gregs;
+    now[REG_EFL] |= trapFlag;
+    if (auto code = InterruptedRegExpCode::find(registers)) {
+        if (!steppedMatch.atEntry)
+            steppedMatch.atEntry = registers.machineContext;
+        if (!steppedMatch.stepsLeft-- && code->canReturn()) {
+            code->returnWithoutAnswer();
+            steppedMatch.wasEnded = true;
+        }
+    } else if (steppedMatch.atEntry) {
+        now[REG_EFL] &= ~trapFlag;
+        auto& before = steppedMatch.atEntry->gregs;
+        steppedMatch.hasKeptRegisters = now[REG_RSP] - before[REG_RSP] == sizeof(void*)
+            && std::ranges::all_of(std::array<int, 6> { REG_RBX, REG_RBP, REG_R12, REG_R13, REG_R14, REG_R15 }, [&](int index) { return now[index] == before[index]; });
+    }
+}
+
+static void testCodeCanBeEndedAtAnyInstruction()
+{
+    LaidOutRegExps laidOut = layOut({
+        Source { "^a*[^a]"_s, { } },
+        Source { "(?:xx|a)a*[cd]"_s, { } },
+        Source { "^(?:(a+)+b|(a*)c)"_s, { } },
+        Source { "(\\p{L}+)\\1c"_s, { Yarr::Flags::Unicode, Yarr::Flags::IgnoreCase } },
+    });
+    static NeverDestroyed<Vector<ImageTests::ExecutableCopy>> copies;
+    copies->append(load(laidOut.section));
+    const uint8_t* code = copies->last().start();
+    InterruptedRegExpCode::addSection({ code, laidOut.section.bytes.size() }, laidOut.section.parts.span());
+
+    Matcher matcher;
+    struct sigaction action { };
+    struct sigaction previousAction { };
+    action.sa_sigaction = stepThroughMatch;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGTRAP, &action, &previousAction);
+    for (auto& entries : laidOut.section.entries) {
+        Yarr::YarrCodeBlock codeBlock(nullptr);
+        codeBlock.setCodeFromImage(code + entries[0], code + entries[1]);
+        for (const String& subject : { narrowString(u"aac"), wideString(u"aac") }) {
+            int steps = 0;
+            int numberEnded = 0;
+            do {
+                std::array<int, 6> output { };
+                steppedMatch = { .stepsLeft = steps++ };
+                raise(SIGTRAP);
+                MatchResult result = matcher.match(codeBlock, output, subject);
+                AOT_TEST_CHECK(steppedMatch.hasKeptRegisters);
+                AOT_TEST_CHECK(steppedMatch.wasEnded ? !result : !result.start && result.end == subject.length());
+                numberEnded += steppedMatch.wasEnded;
+            } while (steppedMatch.stepsLeft < 0);
+            AOT_TEST_CHECK(numberEnded > steps / 2);
+        }
+    }
+    sigaction(SIGTRAP, &previousAction, nullptr);
+}
+#endif
+
 static void testEqualTablesAreOneSymbol()
 {
     Yarr::CharacterClass::ByteTable table;
@@ -780,6 +881,10 @@ std::span<const NativeTest> regExpImageTests()
         { "regexp-image/users-far-apart-share-unit"_s, testUsersFarApartShareUnit },
         { "regexp-image/routine-is-called-across-large-body"_s, testRoutineCallAcrossLargeBody },
         { "regexp-image/long-subject-allows-match-limit-turns"_s, testLongSubjectAllowsMatchLimitTurns },
+        { "regexp-image/plan-says-how-long-it-may-take"_s, testPlanSaysHowLongItMayTake },
+#if OS(LINUX) && CPU(X86_64)
+        { "regexp-image/code-can-be-ended-at-any-instruction"_s, testCodeCanBeEndedAtAnyInstruction },
+#endif
         { "regexp-image/equal-tables-are-one-symbol"_s, testEqualTablesAreOneSymbol },
         { "regexp-image/pointer-immediate-declines"_s, testPointerImmediateDeclines },
     };

@@ -1,0 +1,188 @@
+# The code of a pattern is stopped from outside, and every stub and operation goes on with the answer of the non-backtracking engine.
+# const held = /(?<!q)(a*)a*a*a*b\b/, global = /(?<!q)(a*)a*a*a*b\b/g, narrow = /^(?<!q)(a*)a*a*a*b$/;
+# register(
+#     s => held.test(s),
+#     s => held.exec(s)[1],
+#     s => /(?<!q)(a*)a*a*a*b\b/.test(s),
+#     s => /(?<!q)(a*)a*a*a*b\b/.exec(s),
+#     s => s.search(held) - s.length,
+#     s => s.split(held)[1],
+#     s => s.replace(held, "<$1>").slice(-4),
+#     s => global.exec("b " + s) + global.exec("b " + s) + global.exec(""),
+#     s => ("b " + s).match(global),
+#     s => ("b " + s).replace(global, "").length - s.length,
+#     s => ("b " + s).replace(global, sAll => sAll.length).slice(-1),
+#     s => narrow.test(s.slice(0, -4)));
+# RUN(DEFAULT): run-in-shell --useDollarVM=1 --regExpHeadStart=0 globalThis.register = (...uses) => { const count = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; const tell = subject => { let line = ""; for (let i = 0; i < uses.length; ++i) { const before = count(); line += uses[i](subject) + (count() > before ? " " : " (not counted) "); } print(line.trim() + "."); }; const subject = "a".repeat(1000) + "ba aab"; tell(subject); tell($vm.make16BitStringIfPossible(subject)); };
+# DEFAULT: true aa true aab,aa -3 aa <aa> b,aab,aanull b,aab -2 3 false.
+# DEFAULT-NEXT: true aa true aab,aa -3 aa <aa> b,aab,aanull b,aab -2 3 false.
+# DEFAULT-NEXT: exited with 0
+# RUN(SUSPENDED): run-in-shell --useDollarVM=1 --regExpHeadStart=0 --useRegExpSampleTimer=0 globalThis.register = (...uses) => { const count = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; const tell = subject => { let line = ""; for (let i = 0; i < uses.length; ++i) { const before = count(); line += uses[i](subject) + (count() > before ? " " : " (not counted) "); } print(line.trim() + "."); }; const subject = "a".repeat(1000) + "ba aab"; tell(subject); tell($vm.make16BitStringIfPossible(subject)); };
+# SUSPENDED: true aa true aab,aa -3 aa <aa> b,aab,aanull b,aab -2 3 false.
+# SUSPENDED-NEXT: true aa true aab,aa -3 aa <aa> b,aab,aanull b,aab -2 3 false.
+# SUSPENDED-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="held" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+variable g1 name="global" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+variable g2 name="narrow" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=4
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewRegExp pattern="(?<!q)(a*)a*a*a*b\\b" @13
+    PutModuleVariable v0 variable=g0 @6
+    v2 = NewRegExp pattern="(?<!q)(a*)a*a*a*b\\b" regExpFlags=[Global] @45
+    PutModuleVariable v2 variable=g1 @36
+    v4 = NewRegExp pattern="^(?<!q)(a*)a*a*a*b$" @78
+    PutModuleVariable v4 variable=g2 @69
+    v6 = Builtin builtin=GlobalThis
+    v7 = PropGet v6 key="register" [isFreeName] @101
+    v8 = NewClosure function=f1
+    v9 = NewClosure function=f2
+    v10 = NewClosure function=f3
+    v11 = NewClosure function=f4
+    v12 = NewClosure function=f5
+    v13 = NewClosure function=f6
+    v14 = NewClosure function=f7
+    v15 = NewClosure function=f8
+    v16 = NewClosure function=f9
+    v17 = NewClosure function=f10
+    v18 = NewClosure function=f11
+    v19 = NewClosure function=f13
+    v20 = Call v7, -, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19 @101
+    v21 = Undefined
+    Return v21
+}
+function f1 name="f" module=m0 position=116 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = GetModuleVariable variable=g0 @120
+    v2 = PropGet v1 key="test" @125
+    v3 = Call v2, v1, v0 calleeKey="test" calleeName="test" @125
+    Return v3
+}
+function f2 name="f" module=m0 position=139 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = GetModuleVariable variable=g0 @143
+    v2 = PropGet v1 key="exec" @148
+    v3 = Call v2, v1, v0 calleeKey="exec" calleeName="exec" @148
+    v4 = Integer integer=1
+    v5 = ElemGet v3, v4 @143
+    Return v5
+}
+function f3 name="f" module=m0 position=165 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = NewRegExp pattern="(?<!q)(a*)a*a*a*b\\b" @169
+    v2 = PropGet v1 key="test" @191
+    v3 = Call v2, v1, v0 calleeKey="test" calleeName="test" @191
+    Return v3
+}
+function f4 name="f" module=m0 position=205 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = NewRegExp pattern="(?<!q)(a*)a*a*a*b\\b" @209
+    v2 = PropGet v1 key="exec" @231
+    v3 = Call v2, v1, v0 calleeKey="exec" calleeName="exec" @231
+    Return v3
+}
+function f5 name="f" module=m0 position=245 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = PropGet v0 key="search" @251
+    v2 = GetModuleVariable variable=g0 @258
+    v3 = Call v1, v0, v2 calleeKey="search" calleeName="search" @251
+    v4 = PropGet v0 key="length" @268
+    v5 = Sub v3, v4 @249
+    Return v5
+}
+function f6 name="f" module=m0 position=281 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = PropGet v0 key="split" @287
+    v2 = GetModuleVariable variable=g0 @293
+    v3 = Call v1, v0, v2 calleeKey="split" calleeName="split" @287
+    v4 = Integer integer=1
+    v5 = ElemGet v3, v4 @285
+    Return v5
+}
+function f7 name="f" module=m0 position=308 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = PropGet v0 key="replace" @314
+    v2 = GetModuleVariable variable=g0 @322
+    v3 = String string="<$1>"
+    v4 = Call v1, v0, v2, v3 calleeKey="replace" calleeName="replace" @314
+    v5 = PropGet v4 key="slice" @336
+    v6 = Integer integer=4
+    v7 = Negate v6 @342
+    v8 = Call v5, v4, v7 calleeKey="slice" calleeName="slice" @336
+    Return v8
+}
+function f8 name="f" module=m0 position=352 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = GetModuleVariable variable=g1 @356
+    v2 = PropGet v1 key="exec" @363
+    v3 = String string="b "
+    v4 = Add v3, v0 @368
+    v5 = Call v2, v1, v4 calleeKey="exec" calleeName="exec" @363
+    v6 = GetModuleVariable variable=g1 @380
+    v7 = PropGet v6 key="exec" @387
+    v8 = String string="b "
+    v9 = Add v8, v0 @392
+    v10 = Call v7, v6, v9 calleeKey="exec" calleeName="exec" @387
+    v11 = Add v5, v10 @356
+    v12 = GetModuleVariable variable=g1 @404
+    v13 = PropGet v12 key="exec" @411
+    v14 = String string=""
+    v15 = Call v13, v12, v14 calleeKey="exec" calleeName="exec" @411
+    v16 = Add v11, v15 @356
+    Return v16
+}
+function f9 name="f" module=m0 position=426 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = String string="b "
+    v2 = Add v1, v0 @431
+    v3 = PropGet v2 key="match" @441
+    v4 = GetModuleVariable variable=g1 @447
+    v5 = Call v3, v2, v4 calleeKey="match" calleeName="match" @441
+    Return v5
+}
+function f10 name="f" module=m0 position=461 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = String string="b "
+    v2 = Add v1, v0 @466
+    v3 = PropGet v2 key="replace" @476
+    v4 = GetModuleVariable variable=g1 @484
+    v5 = String string=""
+    v6 = Call v3, v2, v4, v5 calleeKey="replace" calleeName="replace" @476
+    v7 = PropGet v6 key="length" @496
+    v8 = PropGet v0 key="length" @507
+    v9 = Sub v7, v8 @465
+    Return v9
+}
+function f11 name="f" module=m0 position=520 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = String string="b "
+    v2 = Add v1, v0 @525
+    v3 = PropGet v2 key="replace" @535
+    v4 = GetModuleVariable variable=g1 @543
+    v5 = NewClosure function=f12
+    v6 = Call v3, v2, v4, v5 calleeKey="replace" calleeName="replace" @535
+    v7 = PropGet v6 key="slice" @572
+    v8 = Integer integer=1
+    v9 = Negate v8 @578
+    v10 = Call v7, v6, v9 calleeKey="slice" calleeName="slice" @572
+    Return v10
+}
+function f12 name="f" module=m0 position=552 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = PropGet v0 key="length" @564
+    Return v1
+}
+function f13 name="f" module=m0 position=588 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = GetModuleVariable variable=g2 @592
+    v2 = PropGet v1 key="test" @599
+    v3 = PropGet v0 key="slice" @606
+    v4 = Integer integer=0
+    v5 = Integer integer=4
+    v6 = Negate v5 @615
+    v7 = Call v3, v0, v4, v6 calleeKey="slice" calleeName="slice" @606
+    v8 = Call v2, v1, v7 calleeKey="test" calleeName="test" @599
+    Return v8
+}

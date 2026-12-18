@@ -1,4 +1,5 @@
 //@ runDefault("--validateRegExpFlatProgram=1", "--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--validateRegExpFlatProgram=1", "--useRegExpJIT=0")
 // The shell compares each match of the flat program with the bytecode's.
 
 const behinds = ["a+", "a*", ".+", "\\s*x", "x\\s*", "a.*", "a.*?", "^\\s*", "^a*", "^.*b", "\\b\\w+", "\\b\\w+\\s", "\\b\\w*", "\\Ba+", "[^a]*a", "[^\\n]*a.*?b", "a.*b.*c", "a.*?b.*?c", "[ab]*[bc]*a", "\\w+\\W+", "(a)b*c*", "(?:a|b)c*", "x|a.*|\\bb+", "\\d{2,}", "a{1,3}b*", "=\\s*", "\"[^\"]*", "//.*", "中.*", "[^中]*a", "(?=.*c)a.*", "(?<=a*)b+"];

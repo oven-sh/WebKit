@@ -404,6 +404,7 @@ set(JavaScriptCore_AOT_TEST_SOURCES
     aot/tests/AOTTestRunsTestCommands.cpp
     aot/tests/AOTThisAllocationProgramTests.cpp
     aot/tests/AOTThisAllocationTests.cpp
+    aot/tests/AOTThreadSamplerTests.cpp
     aot/tests/AOTTypeErrorMessageTests.cpp
     aot/tests/AOTTypeTestCommands.cpp
     aot/tests/AOTTypedResultProgramTests.cpp

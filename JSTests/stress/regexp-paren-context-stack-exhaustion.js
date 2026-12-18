@@ -1,4 +1,6 @@
 //@ runDefault("--useConcurrentJIT=0")
+// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A16).
+//@ runRegExpBacktrackingOnly("--useConcurrentJIT=0")
 
 // Test for YarrJIT's allocateParenContext m_abortExecution path.
 // This path is taken when:

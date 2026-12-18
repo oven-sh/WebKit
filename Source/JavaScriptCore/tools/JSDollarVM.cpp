@@ -99,6 +99,7 @@
 #include "JSBigInt.h"
 #include "MathCommon.h"
 #include "ObjectConstructor.h"
+#include "YarrLinearFallback.h"
 #include <wtf/UnalignedAccess.h>
 #endif
 #include "AOTBuiltinTable.h"
@@ -115,6 +116,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/TimeZone.h>
 #include <wtf/WTFProcess.h>
+#include <wtf/text/ExternalStringImpl.h>
 #include <wtf/threads/BinarySemaphore.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
 
@@ -2332,6 +2334,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionMake16BitStringIfPossible);
 static JSC_DECLARE_HOST_FUNCTION(functionGetStructureTransitionList);;
 static JSC_DECLARE_HOST_FUNCTION(functionGetConcurrently);
 static JSC_DECLARE_HOST_FUNCTION(functionHasOwnLengthProperty);
+static JSC_DECLARE_HOST_FUNCTION(functionRegExpLinearEngineCounts);
+static JSC_DECLARE_HOST_FUNCTION(functionCreateExternalString);
 static JSC_DECLARE_HOST_FUNCTION(functionLineStartTableIsBuilt);
 static JSC_DECLARE_HOST_FUNCTION(functionRejectPromiseAsHandled);
 static JSC_DECLARE_HOST_FUNCTION(functionMarkPromiseAsHandled);
@@ -4998,6 +5002,39 @@ JSC_DEFINE_HOST_FUNCTION(functionHasOwnLengthProperty, (JSGlobalObject* globalOb
     return JSValue::encode(jsBoolean(function->canAssumeNameAndLengthAreOriginal(vm)));
 }
 
+JSC_DEFINE_HOST_FUNCTION(functionRegExpLinearEngineCounts, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+
+    auto counts = Yarr::LinearFallback::forCurrentThread().counts();
+    JSObject* result = constructEmptyObject(globalObject);
+    result->putDirect(vm, Identifier::fromString(vm, "raced"_s), jsNumber(counts.raced));
+    result->putDirect(vm, Identifier::fromString(vm, "answeredByLinearEngine"_s), jsNumber(counts.answeredByLinearEngine));
+    result->putDirect(vm, Identifier::fromString(vm, "answeredInHeadStart"_s), jsNumber(counts.answeredInHeadStart));
+    result->putDirect(vm, Identifier::fromString(vm, "givenUp"_s), jsNumber(counts.givenUp));
+    result->putDirect(vm, Identifier::fromString(vm, "stepsOfLinearEngine"_s), jsNumber(counts.stepsOfLinearEngine));
+    result->putDirect(vm, Identifier::fromString(vm, "secondsOfRacer"_s), jsNumber(counts.cpuTimeOfRacer.seconds()));
+    result->putDirect(vm, Identifier::fromString(vm, "bytesOfMatchers"_s), jsNumber(counts.bytesOfMatchers));
+    result->putDirect(vm, Identifier::fromString(vm, "subjectsKeptAlive"_s), jsNumber(counts.subjectsKeptAlive));
+    return JSValue::encode(result);
+}
+
+// It crashes if it is freed where an embedder would think that it may run JavaScript.
+// Usage: $vm.createExternalString(latin1String)
+JSC_DEFINE_HOST_FUNCTION(functionCreateExternalString, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String string = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_ASSERT(string.is8Bit() && string.length() > 1);
+    return JSValue::encode(jsString(vm, String(ExternalStringImpl::create(string.span8(), nullptr, [&vm, string](void*, void*, unsigned) {
+        RELEASE_ASSERT(vm.isCollectorBusyOnCurrentThread() || vm.heap.isShuttingDown());
+    }))));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionRejectPromiseAsHandled, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -6514,6 +6551,8 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "getConcurrently"_s, functionGetConcurrently, 2);
 
     addFunction(vm, allowIfNotFuzz, "hasOwnLengthProperty"_s, functionHasOwnLengthProperty, 1);
+    addFunction(vm, allowIfNotFuzz, "regExpLinearEngineCounts"_s, functionRegExpLinearEngineCounts, 0);
+    addFunction(vm, allowIfNotFuzz, "createExternalString"_s, functionCreateExternalString, 1);
     addFunction(vm, allowIfNotFuzz, "rejectPromiseAsHandled"_s, functionRejectPromiseAsHandled, 1);
     addFunction(vm, allowIfNotFuzz, "markPromiseAsHandled"_s, functionMarkPromiseAsHandled, 1);
     addFunction(vm, allowIfNotFuzz, "lastExceptionHasCapturedStack"_s, functionLastExceptionHasCapturedStack, 1);

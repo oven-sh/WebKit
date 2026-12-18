@@ -1,0 +1,62 @@
+# Code in place keeps a long subject, although its pattern can take quadratic time.
+# const link = /\[.*?\]\(.*?\)/y;
+# function count(s) {
+#     let n = 0;
+#     for (let i = 0; i < s.length; i++) {
+#         link.lastIndex = i;
+#         if (link.test(s))
+#             n++;
+#     }
+#     return n;
+# }
+# register(count);
+# RUN: run-in-shell --aotCountsPath=/dev/null globalThis.register = count => { const tell = start => print(count([start, "x".repeat(2000)].join("")), aotOperationCount("operationAOTRegExpTest") > 0); tell("a]"); tell("[a](b) [c]"); };
+# CHECK: 0 false
+# CHECK-NEXT: 1 false
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="link" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewRegExp pattern="\\[.*?\\]\\(.*?\\)" regExpFlags=[Sticky] @13
+    PutModuleVariable v0 variable=g0 @6
+    v2 = NewClosure function=f1
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="register" [isFreeName] @201
+    v5 = Call v4, -, v2 @201
+    v6 = Undefined
+    Return v6
+}
+function f1 name="count" module=m0 position=33 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = Integer integer=0
+    v2 = Integer integer=0
+    Jump -> next b1(v2, v1)
+  b1(v3, v4):
+    LoopHint
+    v6 = PropGet v0 key="length" @93
+    v7 = Less v3, v6 @87
+    Branch v7 -> taken b2(), notTaken b7()
+  b2():
+    v8 = GetModuleVariable variable=g0 @116
+    PropSet v8, v3 key="lastIndex" @116
+    v10 = GetModuleVariable variable=g0 @148
+    v11 = PropGet v10 key="test" @153
+    v12 = Call v11, v10, v0 calleeKey="test" calleeName="test" @153
+    v13 = ToBoolean v12
+    Branch v13 -> taken b3(), notTaken b4()
+  b3():
+    v14 = Increment v4 @174
+    Jump -> next b5(v14)
+  b4():
+    Jump -> next b5(v4)
+  b5(v15):
+    Jump -> next b6(v3, v15)
+  b6(v16, v17):
+    v18 = Increment v16 @101
+    Jump -> next b1(v18, v17)
+  b7():
+    Return v4
+}

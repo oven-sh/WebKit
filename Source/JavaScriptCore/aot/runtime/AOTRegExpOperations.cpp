@@ -44,6 +44,7 @@
 #include "VM.h"
 #include "YarrFlags.h"
 #include "YarrFlatProgram.h"
+#include "YarrLinearFallback.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -66,7 +67,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpExec, EncodedJSValue, (Instance* inst
 static ALWAYS_INLINE MatchResult matchFromStart(JSGlobalObject* globalObject, VM& vm, RegExp* regExp, JSString* string, StringView input)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
-    MatchResult result = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0);
+    MatchResult result = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0, string);
     RETURN_IF_EXCEPTION(scope, MatchResult::failed());
     if (result)
         globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, result, false);
@@ -176,6 +177,73 @@ static ALWAYS_INLINE void findNextMatch(JSGlobalObject* globalObject, RegExp* re
     match = globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, static_cast<int>(start), &offsets);
 }
 
+// Matches in one subject, with no other match between them.
+class SearchByImageCode {
+    WTF_FORBID_HEAP_ALLOCATION_ALLOWING_PLACEMENT_NEW;
+public:
+    using Code = Yarr::YarrCodeBlock::CodeFromImage;
+
+    // It does until a match finds no answer there, which can be long after an attack. That must not slow down all of a search.
+    static bool asksFallback(RegExp* regExp) { return regExp->m_state == (RegExp::ImageCode | RegExp::AsksFallback); }
+
+    static ALWAYS_INLINE std::optional<Code> codeFor(RegExp* regExp, StringView source)
+    {
+        if (regExp->hasImageCodeFor(source.is8Bit()) && (source.is8Bit() || !regExp->eitherUnicode())) [[likely]]
+            return regExp->m_regExpJITCode->codeFromImage(source.is8Bit());
+        if (asksFallback(regExp) && (source.is8Bit() || (regExp->m_regExpJITCode->has16BitCode() && !regExp->eitherUnicode()))) [[unlikely]]
+            return decline;
+        return std::nullopt;
+    }
+
+    ALWAYS_INLINE SearchByImageCode(VM& vm, RegExp* regExp, Code code, JSString* string, StringView source)
+        : m_match(vm.m_runningMatch)
+        , m_code(code)
+        , m_offsets(regExp->m_ovector.storage()->begin())
+    {
+        m_match.setString(string);
+        m_match.prepareForMachineCode(source);
+    }
+
+    // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure if there is an error for RegExp::match() to throw.
+    ALWAYS_INLINE int find(RegExp* regExp, unsigned start)
+    {
+        Yarr::RunningMatch& match = m_match;
+        const StringView source = match.subject();
+        match.beginNext(regExp, start);
+        int found = MatchResult(m_code(source.rawCharacters(), start, source.length(), m_offsets, &match)).start;
+        if (match.end(found)) [[unlikely]]
+            std::tie(found, m_code) = finish(match, *regExp, found);
+        return found;
+    }
+
+    unsigned endOfMatch() const { return m_offsets[1]; }
+
+private:
+    // It takes the place of the code while the fallback knows the next matches.
+    static constexpr int resultOfDeclining = static_cast<int>(Yarr::JSRegExpResult::ErrorInternal);
+    static UGPRPair SYSV_ABI decline(const void*, UCPURegister, UCPURegister, int*, Yarr::MatchingContext*) { return makeUGPRPair(resultOfDeclining, 0); }
+
+    static NEVER_INLINE std::pair<int, Code> finish(Yarr::RunningMatch& match, RegExp& regExp, int found)
+    {
+        const StringView source = match.subject();
+        int* offsets = regExp.ovectorSpan().data();
+        if (found == static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure))
+            found = regExp.interpretInPlaceOfImageCode(nullptr, source, match.start(), offsets);
+        else
+            found = regExp.finishMatchWithImageCode(match, offsets, found);
+        if (found == resultOfDeclining)
+            found = regExp.matchSlow(nullptr, source, match.start(), offsets).start;
+        match.prepareForMachineCode(source);
+        if (regExp.stateOfCode() != RegExp::ImageCode)
+            return { static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure), nullptr };
+        return { found, regExp.m_state & RegExp::AsksFallback ? decline : regExp.m_regExpJITCode->codeFromImage(source.is8Bit()) };
+    }
+
+    Yarr::RunningMatch& m_match;
+    Code m_code;
+    int* m_offsets;
+};
+
 class RunOfMatches {
     WTF_FORBID_HEAP_ALLOCATION;
     WTF_MAKE_NONCOPYABLE(RunOfMatches);
@@ -187,50 +255,54 @@ public:
         , m_string(string)
         , m_source(source)
     {
-        if (regExp->hasImageCodeFor(source.is8Bit()) && (source.is8Bit() || !regExp->eitherUnicode()))
-            m_context.emplace(vm, regExp, Yarr::MatchFrom::VMThread);
+        if (auto code = SearchByImageCode::codeFor(regExp, source))
+            m_search.emplace(vm, regExp, *code, string, source);
     }
 
     ~RunOfMatches()
     {
-        m_context.reset();
         if (m_last)
             m_globalObject->regExpGlobalData().recordMatch(m_vm, m_globalObject, m_regExp, m_string, m_last, false);
     }
 
     ALWAYS_INLINE void findNext(MatchResult& match)
     {
-        if (m_context) [[likely]] {
-            uint64_t start = match.empty() ? advanceStringIndex(m_source, m_source.length(), match.end, m_regExp->eitherUnicode()) : match.end;
+        if (m_search) [[likely]] {
+            uint64_t start = match.end + match.empty();
             if (start > m_source.length()) {
                 match = MatchResult::failed();
                 return;
             }
-            int found = m_source.is8Bit() ? m_regExp->executeImageCode(m_source.span8(), static_cast<unsigned>(start), *m_context) : m_regExp->executeImageCode(m_source.span16(), static_cast<unsigned>(start), *m_context);
+            int found = m_search->find(m_regExp, static_cast<unsigned>(start));
             if (found >= 0) [[likely]] {
-                match = MatchResult(found, m_regExp->ovectorSpan()[1]);
+                match = MatchResult(found, m_search->endOfMatch());
                 m_last = match;
                 return;
             }
-            if (found == -1) {
-                match = MatchResult::failed();
-                return;
-            }
-            m_context.reset();
-            if (m_last)
-                m_globalObject->regExpGlobalData().recordMatch(m_vm, m_globalObject, m_regExp, m_string, m_last, false);
-            m_last = MatchResult::failed();
+            match = found == -1 ? MatchResult::failed() : findAgainWithoutImageCode();
+            return;
         }
         findNextMatch(m_globalObject, m_regExp, m_string, m_source, match);
     }
 
 private:
+    // Out of line, it also keeps the members in memory. In registers, they would be moved around each match.
+    NEVER_INLINE MatchResult findAgainWithoutImageCode()
+    {
+        m_search.reset();
+        if (m_last)
+            m_globalObject->regExpGlobalData().recordMatch(m_vm, m_globalObject, m_regExp, m_string, m_last, false);
+        m_last = MatchResult::failed();
+        int* offsets;
+        return m_globalObject->regExpGlobalData().performMatch(m_globalObject, m_regExp, m_string, m_source, m_vm.m_runningMatch.start(), &offsets);
+    }
+
     JSGlobalObject* m_globalObject;
     VM& m_vm;
     RegExp* m_regExp;
     JSString* m_string;
     StringView m_source;
-    std::optional<Yarr::MatchingContextHolder> m_context;
+    std::optional<SearchByImageCode> m_search;
     MatchResult m_last { MatchResult::failed() };
 };
 
@@ -239,29 +311,24 @@ static void recordLastMatch(JSGlobalObject* globalObject, VM& vm, RegExp* regExp
     globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, MatchResult { matches[matches.size() - 2], matches.last() }, false);
 }
 
-template<typename CharacterType>
-static bool collectMatchesByImageCode(VM& vm, RegExp* regExp, std::span<const CharacterType> subject, Vector<unsigned, 128>& matches)
+static bool collectMatches(VM& vm, RegExp* regExp, JSString* string, StringView source, Vector<unsigned, 128>& matches)
 {
-    Yarr::MatchingContextHolder context(vm, regExp, Yarr::MatchFrom::VMThread);
-    for (unsigned start = 0; start <= subject.size();) {
-        int found = regExp->executeImageCode(subject, start, context);
+    if (regExp->collectMatchesOfOneSetOrRun(vm, source, matches))
+        return true;
+    auto code = SearchByImageCode::codeFor(regExp, source);
+    if (!code)
+        return false;
+    SearchByImageCode search(vm, regExp, *code, string, source);
+    for (unsigned start = 0; start <= source.length();) {
+        int found = search.find(regExp, start);
         if (found < 0)
             return found == -1;
-        unsigned end = regExp->ovectorSpan()[1];
+        unsigned end = search.endOfMatch();
         if (!matches.tryAppend(static_cast<unsigned>(found)) || !matches.tryAppend(end)) [[unlikely]]
             return false;
         start = end + (end == static_cast<unsigned>(found));
     }
     return true;
-}
-
-static bool collectMatches(VM& vm, RegExp* regExp, StringView source, Vector<unsigned, 128>& matches)
-{
-    if (regExp->collectMatchesOfOneSetOrRun(vm, source, matches))
-        return true;
-    if (!regExp->hasImageCodeFor(source.is8Bit()) || (!source.is8Bit() && regExp->eitherUnicode()))
-        return false;
-    return source.is8Bit() ? collectMatchesByImageCode(vm, regExp, source.span8(), matches) : collectMatchesByImageCode(vm, regExp, source.span16(), matches);
 }
 
 static JSArray* createArrayOfMatches(JSGlobalObject* globalObject, VM& vm, JSString* subject, const Vector<unsigned, 128>& matches)
@@ -299,7 +366,7 @@ static JSValue matchEveryPlaceInOnePass(JSGlobalObject* globalObject, VM& vm, Re
     auto source = subject->view(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
     Vector<unsigned, 128> matches;
-    if (!collectMatches(vm, regExp, source, matches))
+    if (!collectMatches(vm, regExp, subject, source, matches))
         return { };
     object->setLastIndex(globalObject, 0);
     RETURN_IF_EXCEPTION(scope, { });
@@ -399,38 +466,48 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpMatchLiteral, EncodedJSValue, (Instan
     OPERATION_RETURN(scope, JSValue::encode(value));
 }
 
-static ALWAYS_INLINE int64_t answerOfFlatProgram(Yarr::JSRegExpResult result, const uint32_t* output)
+static ALWAYS_INLINE uint32_t* outputOfFlatProgram(VM& vm)
 {
-    switch (result) {
-    case Yarr::JSRegExpResult::Match:
-        return output[0];
-    case Yarr::JSRegExpResult::NoMatch:
-        return -1;
-    default:
-        return static_cast<int64_t>(Yarr::JSRegExpResult::JITCodeFailure);
-    }
+    return reinterpret_cast<uint32_t*>(vm.aotState().regExpMatchOutput.get());
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram8, int64_t, (void* program, const Latin1Character* characters, uint32_t length, uint32_t* output, void* instance))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram8, int32_t, (void* program, const Latin1Character* characters, uint32_t length, void* vmPointer))
 {
-    countEvent(*static_cast<Instance*>(instance)->vm, RuntimeCounterID::RegExpMatchesInterpreted);
-    return answerOfFlatProgram(Yarr::matchFlatProgram(*static_cast<const Yarr::FlatProgram*>(program), std::span { characters, length }, 0, output), output);
+    VM& vm = *static_cast<VM*>(vmPointer);
+    countEvent(vm, RuntimeCounterID::RegExpMatchesInterpreted);
+    return std::to_underlying(Yarr::matchFlatProgram(*static_cast<const Yarr::FlatProgram*>(program), std::span { characters, length }, 0, outputOfFlatProgram(vm)));
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t, (void* program, const char16_t* characters, uint32_t length, uint32_t* output, void* instance))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int32_t, (void* program, const char16_t* characters, uint32_t length, void* vmPointer))
 {
-    countEvent(*static_cast<Instance*>(instance)->vm, RuntimeCounterID::RegExpMatchesInterpreted);
+    VM& vm = *static_cast<VM*>(vmPointer);
+    countEvent(vm, RuntimeCounterID::RegExpMatchesInterpreted);
     const auto& flatProgram = *static_cast<const Yarr::FlatProgram*>(program);
     StringView subject(std::span { characters, length });
+    uint32_t* output = outputOfFlatProgram(vm);
     unsigned start = 0;
     while (true) {
         Yarr::JSRegExpResult result = Yarr::matchFlatProgram(flatProgram, subject, start, output);
         if (result == Yarr::JSRegExpResult::JITCodeFailure) [[unlikely]]
             result = Yarr::matchFlatProgramBehindSurrogate(flatProgram, subject, start, output);
         if (result != Yarr::JSRegExpResult::Match || !flatProgram.isInUnicodeMode || !RegExp::splitsSurrogatePair(subject, output[0])) [[likely]]
-            return answerOfFlatProgram(result, output);
+            return std::to_underlying(result);
         start = output[0] + 1;
     }
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpFinishFlatProgram, int32_t, (int32_t result, void* vmPointer))
+{
+    VM& vm = *static_cast<VM*>(vmPointer);
+    Yarr::RunningMatch& match = vm.m_runningMatch;
+    RegExp& regExp = *match.regExp();
+    auto answer = match.end() ? Yarr::LinearFallback::forCurrentThread().finish(match, regExp, vm.aotState().regExpMatchOutput.get()) : std::nullopt;
+    if (!answer)
+        return result;
+    if (!*answer)
+        return std::to_underlying(Yarr::JSRegExpResult::NoMatch);
+    bool needsSlowPath = regExp.eitherUnicode() && RegExp::splitsSurrogatePair(match.subject(), answer->start);
+    return std::to_underlying(needsSlowPath ? Yarr::JSRegExpResult::JITCodeFailure : Yarr::JSRegExpResult::Match);
 }
 
 static JSValue valueOfFailedMatch(RegExpMatchForm form)
@@ -458,7 +535,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpMatchLiteralWithoutObject, EncodedJSV
     auto input = subject->view(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     auto offsets = regExp->ovectorSpan();
-    int position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0, offsets);
+    int position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0, offsets, subject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (position == -1)
         OPERATION_RETURN(scope, JSValue::encode(valueOfFailedMatch(static_cast<RegExpMatchForm>(form))));
@@ -518,7 +595,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpMatchInParts, EncodedJSValue, (Instan
         lastIndex = 0;
 
     std::span<int> offsets = matchOutput(vm, cell);
-    int position = cell->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, lastIndex, offsets);
+    int position = cell->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, lastIndex, offsets, subject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (position == -1) {
         if (globalOrSticky)
@@ -718,14 +795,11 @@ static constexpr unsigned replacerOperandsWithoutGroups = 3;
 
 static ALWAYS_INLINE MatchResult performMatchWithGroups(JSGlobalObject* globalObject, VM& vm, RegExp* regExp, JSString* string, StringView source, unsigned start)
 {
-    if (regExp->hasImageCodeFor(source.is8Bit()) && (source.is8Bit() || !regExp->eitherUnicode())) [[likely]] {
-        int found;
-        {
-            Yarr::MatchingContextHolder context(vm, regExp, Yarr::MatchFrom::VMThread);
-            found = source.is8Bit() ? regExp->executeImageCode(source.span8(), start, context) : regExp->executeImageCode(source.span16(), start, context);
-        }
+    if (auto code = SearchByImageCode::codeFor(regExp, source)) [[likely]] {
+        SearchByImageCode search(vm, regExp, *code, string, source);
+        int found = search.find(regExp, start);
         if (found >= 0) {
-            MatchResult match(found, regExp->ovectorSpan()[1]);
+            MatchResult match(found, search.endOfMatch());
             globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, match, false);
             return match;
         }
@@ -1183,7 +1257,10 @@ static JSString* replaceEveryMatchWithTemplate(JSGlobalObject* globalObject, VM&
     RELEASE_AND_RETURN(scope, jsString(vm, result.toString()));
 }
 
-static JSString* replaceFromFirstMatch(JSGlobalObject* globalObject, VM& vm, JSString* string, RegExp* regExp, JSString* replacement, const String& replacementText, const int* offsets)
+enum class MatchesToReplace : uint8_t { One, AllWithNothing, All };
+
+template<MatchesToReplace which>
+static NEVER_INLINE JSString* replaceFromFirstMatch(JSGlobalObject* globalObject, VM& vm, JSString* string, RegExp* regExp, JSString* replacement, const String& replacementText, const int* offsets)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto source = string->view(globalObject);
@@ -1191,14 +1268,46 @@ static JSString* replaceFromFirstMatch(JSGlobalObject* globalObject, VM& vm, JSS
     MatchResult match(offsets[0], offsets[1]);
     RELEASE_ASSERT(match.start <= match.end && match.end <= source->length());
     globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, match, false);
-    if (!regExp->global())
+    if (which == MatchesToReplace::One)
         RELEASE_AND_RETURN(scope, replaceOneMatch(globalObject, vm, string, source, regExp, replacementText, match, offsets));
-    if (replacementText.isEmpty())
+    if (which == MatchesToReplace::AllWithNothing)
         RELEASE_AND_RETURN(scope, removeEveryMatch(globalObject, vm, string, source, regExp, match));
     size_t dollar = replacementText.find('$');
     if (dollar == notFound)
         RELEASE_AND_RETURN(scope, replaceEveryMatchWithPlainText(globalObject, vm, string, source, regExp, replacement, replacementText, match));
     RELEASE_AND_RETURN(scope, replaceEveryMatchWithTemplate(globalObject, vm, string, source, regExp, replacementText, dollar, match, offsets));
+}
+
+// In one function, each would pay for the registers that the loops of the others need.
+static ALWAYS_INLINE JSString* replaceFromFirstMatch(JSGlobalObject* globalObject, VM& vm, JSString* string, RegExp* regExp, JSString* replacement, const String& replacementText, const int* offsets)
+{
+    if (!regExp->global())
+        return replaceFromFirstMatch<MatchesToReplace::One>(globalObject, vm, string, regExp, replacement, replacementText, offsets);
+    if (replacementText.isEmpty())
+        return replaceFromFirstMatch<MatchesToReplace::AllWithNothing>(globalObject, vm, string, regExp, replacement, replacementText, offsets);
+    return replaceFromFirstMatch<MatchesToReplace::All>(globalObject, vm, string, regExp, replacement, replacementText, offsets);
+}
+
+// A stub does not match while the RegExp asks the fallback. This returns what it would pass for a global search, or nothing if there is no match.
+static NEVER_INLINE std::optional<uint32_t> findFirstMatchInPlaceOfStub(JSGlobalObject* globalObject, VM& vm, JSString* string, RegExpObject* object)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    RegExp* regExp = object->regExp();
+    if (!regExp->global() || regExp->sticky() || !object->isSymbolReplaceFastAndNonObservable(globalObject))
+        return 0;
+    auto source = string->view(globalObject);
+    RETURN_IF_EXCEPTION(scope, 0);
+    if (!SearchByImageCode::codeFor(regExp, source))
+        return 0;
+    object->setLastIndex(globalObject, 0);
+    RETURN_IF_EXCEPTION(scope, 0);
+    int* offsets;
+    MatchResult first = globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, 0, &offsets);
+    RETURN_IF_EXCEPTION(scope, 0);
+    if (!first)
+        return std::nullopt;
+    leaveOffsetsInMatchOutput(vm, regExp, regExp->ovectorSpan());
+    return first.start + 1;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTStringReplaceRegExpString, JSCell*, (Instance* instance, JSCell* string, JSCell* regExp, JSCell* replacementCell, uint32_t startOfFirstMatchPlusOne))
@@ -1213,6 +1322,13 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringReplaceRegExpString, JSCell*, (Instan
     auto replacementText = replacement->value(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     RegExp* pattern = regExpObject->regExp();
+    if (!startOfFirstMatchPlusOne && SearchByImageCode::asksFallback(pattern)) [[unlikely]] {
+        auto found = findFirstMatchInPlaceOfStub(globalObject, vm, subject, regExpObject);
+        OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+        if (!found)
+            OPERATION_RETURN(scope, subject);
+        startOfFirstMatchPlusOne = *found;
+    }
     if (startOfFirstMatchPlusOne && replacementText->isEmpty() && matchesSurroundingSpaces(pattern))
         OPERATION_RETURN(scope, removeSurroundingSpaces(globalObject, vm, subject, pattern));
     bool isAtom = pattern->hasValidAtom();
@@ -1409,6 +1525,13 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringLengthWithoutMatches, size_t, (Instan
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTStringLengthWithoutMatches);
     auto* subject = cellArgument<JSString>(string, Entry::operationAOTStringLengthWithoutMatches);
     auto* regExpObject = cellArgument<RegExpObject>(regExp, Entry::operationAOTStringLengthWithoutMatches);
+    if (!startOfFirstMatchPlusOne && SearchByImageCode::asksFallback(regExpObject->regExp())) [[unlikely]] {
+        auto found = findFirstMatchInPlaceOfStub(globalObject, vm, subject, regExpObject);
+        OPERATION_RETURN_IF_EXCEPTION(scope, 0);
+        if (!found)
+            OPERATION_RETURN(scope, subject->length());
+        startOfFirstMatchPlusOne = *found;
+    }
     if (startOfFirstMatchPlusOne && regExpObject->isSymbolReplaceFastAndNonObservable(globalObject)) [[likely]]
         OPERATION_RETURN(scope, lengthWithoutMatches(globalObject, vm, subject, regExpObject->regExp(), startOfFirstMatchPlusOne - 1, vm.aotState().regExpMatchOutput.get()));
     JSString* replaced = replaceMatches(globalObject, vm, subject, regExpObject, jsEmptyString(vm));

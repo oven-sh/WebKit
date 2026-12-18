@@ -169,6 +169,7 @@ public:
     }
 
     // Argument registers
+    GPRReg string { InvalidGPRReg }; // The JSString of the subject. The code leaves it alone.
     GPRReg input { InvalidGPRReg };
     GPRReg index { InvalidGPRReg };
     GPRReg length { InvalidGPRReg };

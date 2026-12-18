@@ -1,0 +1,41 @@
+# A matcher returns to compiled code, so it is given the answer of the non-backtracking engine when it is stopped.
+# const email = /^\S+@\S+$/, list = /^.*,.*,.*;/;
+# register(s => email.test(s), s => list.test(s));
+# RUN: run-in-shell --useDollarVM=1 const answers = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; globalThis.register = (isEmail, isList) => { const tell = (test, ...parts) => { test("a@b,,;"); const before = answers(); print(test(parts.join("")), answers() - before); }; tell(isEmail, "@".repeat(1e6), " "); tell(isList, ",".repeat(1e5)); tell(isList, "a,b,c;", ",".repeat(1e5)); };
+# CHECK: false 1
+# CHECK-NEXT: false 1
+# CHECK-NEXT: true 1
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="email" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+variable g1 name="list" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewRegExp pattern="^\\S+@\\S+$" @14
+    PutModuleVariable v0 variable=g0 @6
+    v2 = NewRegExp pattern="^.*,.*,.*;" @34
+    PutModuleVariable v2 variable=g1 @27
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="register" [isFreeName] @48
+    v6 = NewClosure function=f1
+    v7 = NewClosure function=f2
+    v8 = Call v5, -, v6, v7 @48
+    v9 = Undefined
+    Return v9
+}
+function f1 name="f" module=m0 position=58 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = GetModuleVariable variable=g0 @62
+    v2 = PropGet v1 key="test" @67
+    v3 = Call v2, v1, v0 calleeKey="test" calleeName="test" @67
+    Return v3
+}
+function f2 name="f" module=m0 position=78 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = GetModuleVariable variable=g1 @82
+    v2 = PropGet v1 key="test" @87
+    v3 = Call v2, v1, v0 calleeKey="test" calleeName="test" @87
+    Return v3
+}

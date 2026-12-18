@@ -1,4 +1,5 @@
 //@ runDefault("--useRegExpImageMode=1", "--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1", "--useRegExpJIT=0")
 
 // The flat program takes most characters of (?:(?!-->).)* as a run. A search that walks such runs again and again keeps where they end, by blocks of 16 units.
 function shouldMatch(pattern, subject, expected, lastIndex = 0) {

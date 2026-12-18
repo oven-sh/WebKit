@@ -1,5 +1,6 @@
 //@ slow!
 //@ runDefault("--useRegExpJIT=0", "--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--useRegExpImageMode=1")
 
 // More steps than matchLimit. The JIT does not give such a search up, so the flat program goes on too. This guards the answer, not the speed. Fewer words do not reach the limit, so this takes seconds. One mode is enough: the bytecode takes many times as long.
 const count = 10000;

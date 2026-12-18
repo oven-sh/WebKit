@@ -60,6 +60,7 @@ JS_EXPORT_PRIVATE Yarr::CharacterSetView regExpCharacterSetOf(VM&, const ImageRe
 JS_EXPORT_PRIVATE String regExpPatternOf(VM&, const ImageRegExp&);
 JS_EXPORT_PRIVATE String regExpAtomOf(VM&, const ImageRegExp&);
 JS_EXPORT_PRIVATE RegExpNamedGroups decodeRegExpNamedGroups(VM&, const ImageRegExp&);
+JS_EXPORT_PRIVATE std::span<const ImageRegExpCodePart> regExpCodePartsOf(const Image&);
 
 class RegExpLiterals {
     WTF_MAKE_TZONE_ALLOCATED(RegExpLiterals);

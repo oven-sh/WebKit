@@ -126,6 +126,7 @@ struct InstanceHeader {
     uint8_t mutatorShouldBeFenced;
     uint8_t awaitMustSuspend;
     uint8_t regExpsAreRecompiled;
+    uint8_t regExpMatchMustPoll;
     uint64_t slimClosureHeaders[numberOfSlimClosureKinds];
     void* closureCells;
     void* singleCharacterStrings;

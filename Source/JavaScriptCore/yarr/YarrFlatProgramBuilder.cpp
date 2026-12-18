@@ -97,7 +97,7 @@ public:
             return makeUnexpected(*m_decline);
         program->hasShorterLookbehinds = m_hasOmittedRuns || program->readsRunsBackward;
         emit(Kind::Match);
-        program->recordFailureOp = emit(Kind::RecordFailure);
+        program->recordFailureOp = emit(Kind::RecordFailure, program->ops.size());
         if (m_countsTurns && !std::ranges::contains(program->ops, Kind::CountTurn, &FlatOp::kind))
             return makeUnexpected(FlatProgramDecline::NoTurnsToCount);
         if (m_dropsEmptyTurnFrames && !m_hasDroppedFrames)
@@ -148,6 +148,7 @@ public:
         program->loopsThatCountTurns.shrinkToFit();
         program->aroundMemoRow.shrinkToFit();
         program->referencedGroups.shrinkToFit();
+        ASSERT(std::ranges::all_of(m_program->ops, [](auto& op) { return op.numberOfGroups() >= FlatOp::tooManyGroups || !needsTrap(op); }));
         return program;
     }
 
@@ -336,14 +337,20 @@ private:
         return m_nextRegister > maxIndexCount || m_program->characterSets.size() > maxIndexCount || m_program->firstSets.size() > maxIndexCount;
     }
 
+    // The few ops that have a use for laterFirstSet cannot trap. They make no loop by themselves.
+    static bool needsTrap(const FlatOp& op)
+    {
+        if (op.kind == Kind::DotStarEnclosure)
+            return op.registerIndex < std::to_underlying(FlatStepBackward::LazyRunBeforeReference);
+        return op.kind != Kind::ChoiceByFirst && op.kind != Kind::ClearCaptures && op.kind != Kind::LoggedClearCaptures;
+    }
+
     unsigned emit(Kind kind, uint32_t argument = 0, uint32_t target = 0)
     {
-        FlatOp op { };
-        op.kind = kind;
-        op.argument = argument;
-        op.target = target;
-        m_program->ops.append(op);
-        return m_program->ops.size() - 1;
+        auto& ops = m_program->ops;
+        unsigned index = ops.size();
+        ops.constructAndAppend(kind, argument, target);
+        return index;
     }
 
     unsigned emitWithSet(Kind kind, unsigned set, uint32_t argument = 0, uint32_t target = 0)
@@ -401,7 +408,7 @@ private:
                 // This either ends the search or is a backward step, which always fails.
                 // Of a group that is still open a run in front of the reference reads the start alone.
                 if (static_cast<FlatStepBackward>(op.registerIndex) >= FlatStepBackward::BackReference)
-                    return { boundsInSlots(op.argument, op.argument + !op.laterFirstSet), 0, false, false };
+                    return { boundsInSlots(op.argument, op.argument + !(isRunBeforeReference(op) && op.laterFirstSet)), 0, false, false };
                 return { 0, 0, false, false };
             case Kind::CaptureStart:
             case Kind::CaptureEnd:
@@ -2102,7 +2109,7 @@ private:
         if (needsCounter)
             emitWithRegister(Kind::LoggedIncrement, counter);
         if (captures)
-            emit(Kind::LoggedClearCaptures, captures->first, captures->last);
+            m_program->ops[emit(Kind::LoggedClearCaptures, captures->first, captures->last)].setLastGroup(captures->last);
         if (!emitBody())
             return false;
         if (dropsFramesOfTurns) {

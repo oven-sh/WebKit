@@ -94,6 +94,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MathExtras.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ThreadingPrimitives.h>
 
@@ -271,6 +272,31 @@ size_t Thread::getRegisters(const ThreadSuspendLocker&, PlatformRegisters& regis
     registers.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL | CONTEXT_FLOATING_POINT;
     GetThreadContext(m_handle, &registers);
     return sizeof(CONTEXT);
+}
+
+bool Thread::tryGetRegistersToChange(const ThreadSuspendLocker&, PlatformRegisters& registers)
+{
+    registers.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL | CONTEXT_EXCEPTION_REQUEST;
+    if (!GetThreadContext(m_handle, &registers))
+        return false;
+    // On its way out of a system call or an exception, such as that which grows the stack, the kernel could undo a part of the change.
+    return !(registers.ContextFlags & CONTEXT_EXCEPTION_REPORTING) || !(registers.ContextFlags & (CONTEXT_EXCEPTION_ACTIVE | CONTEXT_SERVICE_ACTIVE));
+}
+
+bool Thread::trySetRegisters(const ThreadSuspendLocker&, const PlatformRegisters& registers)
+{
+    CONTEXT context = registers;
+    context.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
+    return SetThreadContext(m_handle, &context);
+}
+
+Seconds Thread::cpuTime()
+{
+    FILETIME creationTime, exitTime, kernelTime, userTime;
+    // As if it had run all the time.
+    if (!GetThreadTimes(m_handle, &creationTime, &exitTime, &kernelTime, &userTime))
+        return MonotonicTime::now().secondsSinceEpoch();
+    return Seconds::fromNanoseconds(100.0 * (std::bit_cast<uint64_t>(kernelTime) + std::bit_cast<uint64_t>(userTime)));
 }
 
 void Thread::barrierInstructionCache()

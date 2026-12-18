@@ -2083,11 +2083,17 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     yarr/YarrFlatProgram.h
     yarr/YarrInterpreter.h
     yarr/YarrJIT.h
+    yarr/YarrKnownMatches.h
+    yarr/YarrLinearFallback.h
+    yarr/YarrLinearRacer.h
+    yarr/YarrMatchingContext.h
     yarr/YarrMatchingContextHolder.h
     yarr/YarrParser.h
     yarr/YarrPattern.h
+    yarr/YarrProcessorMeter.h
     yarr/YarrRequiredText.h
     yarr/YarrSyntaxChecker.h
+    yarr/YarrThreadSampler.h
     yarr/YarrUnicodeProperties.h
 
     bytecode/Opcode.h

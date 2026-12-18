@@ -36,7 +36,8 @@ struct StubPlacement {
 struct StubReturnSite {
     uint32_t offset;
     StubFrameKind kind;
-    uint8_t padding[3] { };
+    SavedRegExpOperands regExpOperands { SavedRegExpOperands::None };
+    uint8_t padding[2] { };
 };
 static_assert(sizeof(StubReturnSite) == 8 && std::has_unique_object_representations_v<StubReturnSite>);
 
