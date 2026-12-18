@@ -42,6 +42,9 @@ public:
     }
 };
 
+// Tells threads apart, also those that share a VM, for state that describes the calls on one thread's stack.
+JSC_THREADS_CALL const void* keyOfCurrentThread(VM&);
+
 // Says that this thread is evaluating a module. Unlike a lock, it is kept while JavaScript runs.
 class ModuleClaim {
     WTF_MAKE_NONCOPYABLE(ModuleClaim);

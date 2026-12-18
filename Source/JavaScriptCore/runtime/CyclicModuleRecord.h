@@ -58,6 +58,20 @@ public:
     void initializeEnvironment(JSGlobalObject*, RefPtr<ScriptFetcher>);
     void link(JSGlobalObject*, RefPtr<ScriptFetcher>);
 #if USE(BUN_JSC_ADDITIONS)
+    void readLazyExportsOfImports(JSGlobalObject*, std::span<const LinkPreparation::Request>, bool mayImportThroughOthers);
+    bool didReadLazyExportsOfImports() const { return m_didReadLazyExportsOfImports; }
+    void setDidReadLazyExportsOfImports() { m_didReadLazyExportsOfImports = true; }
+#if ASSERT_ENABLED
+    bool hasLazyExportsOfImports(JSGlobalObject*);
+#endif
+    // Linked while the getter of an export that it imports was running, so without the value of that.
+    bool wasLinkedWithoutLazyExport() const { return m_wasLinkedWithoutLazyExport; }
+    void setWasLinkedWithoutLazyExport(bool wasLinkedWithoutLazyExport) { m_wasLinkedWithoutLazyExport = wasLinkedWithoutLazyExport; }
+    // It is evaluating because of a require() that was refused, and nobody else has asked for it.
+    bool wasRequireRefused() const { return m_wasRequireRefused; }
+    void setWasRequireRefused(bool wasRequireRefused) { m_wasRequireRefused = wasRequireRefused; }
+    bool wasEvaluatedByImport() const { return m_wasEvaluatedByImport; }
+    unsigned numberOfEvaluateCalls() const { return m_numberOfEvaluateCalls; }
     JSPromise* evaluate(JSGlobalObject*, int64_t referrerAsyncOrder = -1, JSPromise* dynamicImportPromise = nullptr);
 #else
     JSPromise* evaluate(JSGlobalObject*);
@@ -95,6 +109,8 @@ public:
         publicationFence();
         m_status = newStatus;
     }
+    // For a module that is taken off the stack of InnerModuleLinking.
+    void finishLinking(VM&, Status);
     void setEvaluationError(VM&, JSValue);
     void setDFSAncestorIndex(unsigned newIndex) { m_dfsAncestorIndex = newIndex; }
 
@@ -107,6 +123,11 @@ protected:
     Status m_status { Status::New };
     bool m_initialized { false };
     bool m_isReadyToExecute { false };
+    bool m_wasLinkedWithoutLazyExport { false };
+    bool m_didReadLazyExportsOfImports { false };
+    bool m_wasRequireRefused { false };
+    bool m_wasEvaluatedByImport { false };
+    unsigned m_numberOfEvaluateCalls { 0 };
 };
 
 } // namespace JSC

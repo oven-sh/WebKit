@@ -267,7 +267,7 @@ static NEVER_INLINE bool appendArrayWithThreads(JSGlobalObject* globalObject, VM
     return true;
 }
 
-static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgumentBuffer& arguments, JSValue list)
+bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgumentBuffer& arguments, JSValue list)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (list.isUndefinedOrNull())

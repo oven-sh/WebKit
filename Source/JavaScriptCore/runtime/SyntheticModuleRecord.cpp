@@ -31,8 +31,11 @@
 #include "BuiltinNames.h"
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
+#include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
 #include "JSONObject.h"
+#include "ModuleThreads.h"
+#include <algorithm>
 
 namespace JSC {
 
@@ -237,6 +240,33 @@ void SyntheticModuleRecord::initializeExports(JSGlobalObject* globalObject, cons
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+std::pair<UniquedStringImpl*, const void*> SyntheticModuleRecord::readByCurrentThread(PropertyName localName) const
+{
+    if (threadsEnabled()) [[unlikely]]
+        return { localName.uid(), keyOfCurrentThread(vm()) };
+    return { localName.uid(), nullptr };
+}
+
+size_t SyntheticModuleRecord::numberOfReadsUnderWay(PropertyName localName) const
+{
+    auto read = readByCurrentThread(localName);
+    Locker locker { m_lazyExportsBeingReadLock };
+    return std::ranges::count(m_lazyExportsBeingRead, read);
+}
+
+auto SyntheticModuleRecord::stateOfLazyExport(PropertyName localName) -> LazyExportState
+{
+    if (!m_lazyExportsSource)
+        return LazyExportState::HasValue;
+    JSModuleEnvironment* environment = moduleEnvironment();
+    SymbolTable* symbolTable = environment->symbolTable();
+    ConcurrentJSLocker locker(symbolTable->m_lock);
+    auto iter = symbolTable->find(locker, localName.uid());
+    if (iter == symbolTable->end(locker) || environment->variableAt(iter->value.scopeOffset()).get())
+        return LazyExportState::HasValue;
+    return numberOfReadsUnderWay(localName) ? LazyExportState::IsBeingRead : LazyExportState::HasNoValue;
+}
+
 void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, PropertyName localName)
 {
     JSObject* source = m_lazyExportsSource.get();
@@ -266,7 +296,20 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
     if (environment->variableAt(scopeOffset).get())
         return;
 
+    // A getter that replaces itself, or that ends its recursion in another way, is called again where it comes back to its export.
+    // One that doesn't is stopped by this.
+    if (numberOfReadsUnderWay(localName) > 1) [[unlikely]]
+        return;
+    auto read = readByCurrentThread(localName);
+    {
+        Locker locker { m_lazyExportsBeingReadLock };
+        m_lazyExportsBeingRead.append(read);
+    }
     JSValue value = source->get(globalObject, localName);
+    {
+        Locker locker { m_lazyExportsBeingReadLock };
+        m_lazyExportsBeingRead.removeFirst(read);
+    }
     RETURN_IF_EXCEPTION(scope, void());
     CellLocker threadLocker { this };
 
