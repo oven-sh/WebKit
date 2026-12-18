@@ -983,8 +983,13 @@ void Modules::appendImporters(RootOfLink root, AbstractModuleRecord::LinkPrepara
                 const auto& request = frame.record->requestedModules()[place];
                 if (request.m_phase != ModulePhase::Source)
                     requested = JSModuleLoader::getImportedModule(frame.record, request);
-            } else if (const ModuleRequestData& request = m_table.allRequests()[place]; !request.isRequire)
-                requested = enterModule(request.targetModule());
+            } else {
+                const ModuleRequestData& request = m_table.allRequests()[place];
+                // ModuleEvaluationPlanner::chooseModulesWalkedByCode() keeps a require() as a request only where needsLink is false.
+                ASSERT(!request.isRequire || !m_table.resolvesNames(request.targetModule()));
+                if (!request.isRequire)
+                    requested = enterModule(request.targetModule());
+            }
             RETURN_IF_EXCEPTION(scope, void());
             if (requested)
                 enterRecord(requested);
