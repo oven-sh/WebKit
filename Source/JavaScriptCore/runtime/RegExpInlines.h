@@ -224,6 +224,10 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
                 if (hasHitMatchLimit || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
             }
+            if constexpr (matchFrom == Yarr::MatchFrom::BlockedVMThread) {
+                if (hasHitMatchLimit || !m_regExpBytecode)
+                    return result;
+            }
             if (hasHitMatchLimit)
                 result = matchBehindMatchLimit(vm, s, startOffset, offsetVector);
             else {
@@ -393,6 +397,10 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
             if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit) || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
                 return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+        }
+        if constexpr (matchFrom == Yarr::MatchFrom::BlockedVMThread) {
+            if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit) || !m_regExpBytecode)
+                return result;
         }
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
             return matchBehindMatchLimit(vm, s, startOffset);
