@@ -1053,7 +1053,7 @@ static void resetModulesOfRefusedRequires(JSGlobalObject* globalObject, CyclicMo
         addParents(waiting[i]->asyncParentModules().span(), waiting[i]);
 
     auto wasRequireRefused = [&](CyclicModuleRecord* parent) {
-        if (parent->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+        if (parent->status() != CyclicModuleRecord::Status::EvaluatingAsync || parent->wasEvaluatedByImport())
             return false;
 #if ENABLE(AOT)
         if (vm.hasCompiledCode() && !AOT::compiledModule(vm, parent))

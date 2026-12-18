@@ -1564,6 +1564,8 @@ void Modules::captureExports(ModuleID module)
     if (m_table.anyModuleHasInstances() && data(module).isOfLibrary()) [[unlikely]]
         noteLibraryModuleLoaded(module);
 
+    bool isBuiltinModule = data(module).exportRule == SyntheticExportRule::RuntimeModule;
+    SetForScope requireDepthWhenReadingExports(m_requireDepthWhenReadingExports, isBuiltinModule ? m_modulesBeingRequired.size() : m_requireDepthWhenReadingExports);
     WTF::Vector<Identifier, 4> names;
     MarkedArgumentBuffer values;
     JSObject* deferredExportsSource = nullptr;

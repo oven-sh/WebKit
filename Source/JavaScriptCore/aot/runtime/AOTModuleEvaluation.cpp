@@ -2393,8 +2393,13 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
         loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
+        if (Exception* exception = scope.exception()) [[unlikely]] {
+            // The load fails with it, as with an error that comes later.
+            if (scope.tryClearException())
+                loader()->continueModuleLoading(m_instance.globalObject, files.load, ModulePhase::Evaluation, exception);
+        }
         record->didResumeLoadReentrantly(*files.load);
-        scope.assertNoException();
+        scope.assertNoExceptionExceptTermination();
         runStepsOfLoaderInFrontOf(fileOf(*running));
         scope.assertNoException();
     }
@@ -2416,7 +2421,11 @@ void Modules::transferSynchronousLoad(EagerLoad& files)
     SetForScope isInHostRequest(m_currentHostRequest, true);
     takeUpWaysOfLoads();
     JSPromise* promise = loader()->loadModule(m_instance.globalObject, moduleKey(files.root), nullptr, nullptr, { ModuleLoadFlag::Evaluate });
-    scope.assertNoException();
+    if (scope.exception()) [[unlikely]] {
+        promise = rejectedPromiseWithPendingException(m_instance.globalObject, scope);
+        promise->markAsHandled();
+    }
+    scope.assertNoExceptionExceptTermination();
     m_transferredSynchronousLoads.append({ files.root, Strong<JSPromise>(vm, promise) });
     runSynchronousStepsInFrontOf(fileOf(running));
     scope.assertNoException();
@@ -5908,6 +5917,11 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     noteCallThatComesToModuleItself(target);
     LoadedModule& loaded = ensureLoaded(target);
     if (loaded.isBeingRequired) {
+        // Until the module is linked, its imports have no values.
+        if (m_requireDepthWhenReadingExports && status(target) < ModuleStatus::Linked && m_modulesBeingRequired.find(target) < m_requireDepthWhenReadingExports) [[unlikely]] {
+            throwException(m_instance.globalObject, scope, createTDZError(m_instance.globalObject));
+            return { };
+        }
         if (!loaded.exportsWhileRequired)
             loaded.exportsWhileRequired.set(*this, constructEmptyObject(m_instance.globalObject));
         return loaded.exportsWhileRequired.get();
@@ -5923,7 +5937,11 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         bool wasKeptByRequire = std::exchange(loaded.isKeptByRequire, true);
         // The host names the compiled module that calls, if it is one.
         bool isRequiredFromDisk = requiredBy == RequiredBy::Program && (!referrer || data(referrer).isUncompiledCode());
+        if (wasBeingRequired)
+            m_modulesBeingRequired.append(target);
         evaluateSynchronously(target, SynchronousEvaluationReason::Require, isRequiredFromDisk ? RequiredFrom::Disk : RequiredFrom::CompiledCode);
+        if (wasBeingRequired)
+            m_modulesBeingRequired.removeLast();
         loaded.isBeingRequired = false;
         if (scope.exception()) [[unlikely]] {
             recordRejectedRequire(target);

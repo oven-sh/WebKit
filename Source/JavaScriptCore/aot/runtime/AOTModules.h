@@ -2909,6 +2909,8 @@ private:
     unsigned m_numberOfListedLink { 0 };
 #endif
     Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> m_deferredExportsBeingRead; // The getters that are running.
+    Vector<ModuleID, 2> m_modulesBeingRequired; // Those with LoadedModule::isBeingRequired, innermost last.
+    size_t m_requireDepthWhenReadingExports { 0 };
     bool checkIsSettledForLinks(ModuleID) const;
     mutable unsigned m_linkEpoch { 0 };
     mutable BitVector m_leadersWhoseLinkGoesByAllRequests;
