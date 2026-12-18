@@ -4605,7 +4605,11 @@ bool Modules::replaceCapturedExport(ModuleID module, UniquedStringImpl* name, JS
             RETURN_IF_EXCEPTION(scope, false);
         }
     }
-    captured->putDirectMayBeIndex(realm, key, value);
+    {
+        // As in capturedValue().
+        UnlockedCellAccessScope onlyWriter;
+        captured->putDirectMayBeIndex(realm, key, value);
+    }
     RETURN_IF_EXCEPTION(scope, false);
     for (ModulePhase phase : { ModulePhase::Evaluation, ModulePhase::Defer }) {
         JSObject* namespaceObject = namespaceIfCreated(module, phase);
@@ -4624,6 +4628,7 @@ bool Modules::replaceCapturedExport(ModuleID module, UniquedStringImpl* name, JS
 }
 
 // The type that is proven of the variable holds what the program stores under the name, and a call of a function that nobody knows may write every variable.
+// The host lets one thread at a time call this. Otherwise an older value could be stored over a newer one.
 void Modules::syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
 {
     VM& vm = *m_instance.vm;
@@ -4648,8 +4653,15 @@ void Modules::syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, c
             // The first read of a deferred export finds what is there by then.
             if (!current || current == JSValue(captured))
                 continue;
-            JSValue value = findChangedValue(exports, name, current);
+            JSValue value;
+            {
+                SuspendLocksScope suspendLocks;
+                value = findChangedValue(exports, name, current);
+            }
             RETURN_IF_EXCEPTION(scope, void());
+            // Another thread may have mocked it meanwhile.
+            if (threadsEnabled() && m_libraryModulesWithMock.get(index)) [[unlikely]]
+                break;
             if (!value)
                 continue;
             std::span<const SyntheticExportData> syntheticExports = m_table.syntheticExports(module);
@@ -13606,8 +13618,11 @@ bool ModuleNamespace::evaluateIfNeeded(JSGlobalObject* globalObject)
 void ModuleNamespace::replaceCapturedValue(JSGlobalObject* globalObject, const Identifier& name, JSValue value)
 {
     ModuleLocker moduleLocker;
-    if (JSObject* capturedValues = m_capturedValues.get())
+    if (JSObject* capturedValues = m_capturedValues.get()) {
+        // As in Modules::capturedValue().
+        UnlockedCellAccessScope onlyWriter;
         capturedValues->putDirectMayBeIndex(globalObject, name, value);
+    }
     leaveStructureThatCachesKnow(globalObject->vm());
 }
 
