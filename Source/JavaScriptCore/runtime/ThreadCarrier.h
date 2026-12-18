@@ -96,6 +96,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     uint32_t index { 0 };
     uint32_t indexOfTimer { noTimer };
     uint16_t numberOfPins { 0 };
+    // Of native code that is not done with a task, see waitWithLocksSetAside().
+    uint16_t numberOfWaitsInsideTasks { 0 };
     // Of the copy, if that can go on any stack. Its pointers, and those above, are still as they were on the last.
     uint16_t sizeOfDetachedFrames { 0 };
     Job job { Job::CallFunction };

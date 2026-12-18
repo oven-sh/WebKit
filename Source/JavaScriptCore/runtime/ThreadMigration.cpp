@@ -410,6 +410,7 @@ bool ThreadCarrier::tryLetGoOf(ThreadFiber& fiber)
         } else if (!tryLendStack(fiber))
             return false;
     }
+    ASSERT(!fiber.numberOfBuffersSetAside);
     willNeedScan(fiber);
     removeFiber(fiber);
     --m_numberOfFibersWithFrames;
