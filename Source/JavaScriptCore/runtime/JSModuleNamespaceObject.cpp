@@ -146,8 +146,9 @@ void JSModuleNamespaceObject::ensureDeferredNamespaceEvaluation(JSGlobalObject* 
     // We must consult [[CycleRoot]] here because Evaluate() redirects to it; for a non-root SCC
     // member, status/evaluationError on the module itself may not reflect the cycle's outcome.
     if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(m_moduleRecord.get())) {
-        CyclicModuleRecord* root = cyclic->cycleRoot() ? cyclic->cycleRoot() : cyclic;
-        bool isEvaluated = root->status() == CyclicModuleRecord::Status::Evaluated;
+        // An evaluated module without a root has failed, or another thread is about to store its root.
+        CyclicModuleRecord* root = cyclic->cycleRoot();
+        bool isEvaluated = root && root->status() == CyclicModuleRecord::Status::Evaluated;
         subscriptionFence();
         if (isEvaluated && !root->evaluationError())
             return;

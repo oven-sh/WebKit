@@ -3865,8 +3865,8 @@ void Modules::evaluateWithOwnStack(ModuleID root)
     }
     for (AbstractModuleRecord* member : stack) {
         auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(member);
-        cyclic->setStatus(CyclicModuleRecord::Status::Evaluated);
         cyclic->setEvaluationError(vm, exception->value());
+        cyclic->setStatus(CyclicModuleRecord::Status::Evaluated);
         if (auto* compiled = dynamicDowncast<ModuleRecord>(member)) {
             compiled->didChangeStatus();
             compiled->retain();
