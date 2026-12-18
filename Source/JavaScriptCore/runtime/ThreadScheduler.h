@@ -54,6 +54,8 @@ public:
     // Sleeps for at most that long. True if it has not been woken and never will be, because every thread of the group is
     // waiting for another. May throw termination.
     bool sleepAndFindDeadlock(Seconds);
+    // In front of a sleep. Keeps the other Threads of the VM waiting until it is woken, or at most until then.
+    void waitWithoutSwitch(MonotonicTime deadline);
 
 private:
     friend class JSThread;
@@ -64,7 +66,7 @@ private:
     void takeTicket();
     bool scheduleContinuation();
 
-    enum class State : uint8_t { Awake, Sleeping, Woken };
+    enum class State : uint8_t { Awake, Sleeping, KeepingCarrier, Woken };
     std::atomic<State> m_state { State::Awake };
     bool m_isInMailbox { false };
     bool m_hasDeadline { false };
@@ -314,6 +316,8 @@ public:
     // From any thread, between queuing the Thread's work and waking it through its descriptor. It ends the waitForEvents() of a dormant one.
     JS_EXPORT_PRIVATE static void willWake(ThreadMailbox&);
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
+    // Unlike Heap::isDeferred(), not for what the VM's other Threads have deferred.
+    JS_EXPORT_PRIVATE static bool currentThreadDefersCollections(VM&);
     // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.
     JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
     // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.

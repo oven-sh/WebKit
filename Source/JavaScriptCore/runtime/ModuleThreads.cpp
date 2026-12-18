@@ -48,6 +48,8 @@ using Status = CyclicModuleRecord::Status;
 // An import is given up first, because that does not show anybody a module that is half evaluated.
 static constexpr Seconds periodOfDeadlockCheckForImports = 50_ms;
 static constexpr Seconds periodOfDeadlockCheckForClaims = 250_ms;
+// The owner of a claim can itself be waiting for a Thread of the waiter's carrier.
+static constexpr Seconds longestWaitWithoutSwitch = 50_ms;
 
 // A thread that is blocked, for a claim or in join().
 static const void* ownerFor(VM& vm)
@@ -321,8 +323,17 @@ bool Claims::canWaitFor(VM& vm, Record* claim, GivesWay usual)
     return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm, howWaitGivesWay(vm, usual)) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
 }
 
+// The next Thread would run, and allocate, with collections deferred too.
+static bool shouldKeepCarrier(VM& vm, const Record& awaited)
+{
+    ThreadCarrier& carrier = ThreadCarrier::of(vm);
+    return vm.isThreadVM() && awaited.vmOfOwner != &vm && carrier.currentThreadDefersCollections() && !carrier.areCollectionsDeferredByOthers();
+}
+
 bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic, bool mayHoldLoaderStep, CyclicModuleRecord* toLink)
 {
+    // One for all rounds, since any join() ends a round.
+    MonotonicTime timeToSwitch;
     for (bool didWait = false; ; didWait = true) {
         GivesWay usual = GivesWay::AsCyclicImport;
         if (toLink && unfinishedOf(vm, key).containsIf([&](Record* claim) { return claim->owner != ownerFor(vm); })) {
@@ -360,9 +371,14 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
             awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
         ++ThreadCarrier::numberOfWaitsForModules;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        bool keepsCarrier = shouldKeepCarrier(vm, **awaited);
+        if (keepsCarrier && !timeToSwitch)
+            timeToSwitch = MonotonicTime::now() + longestWaitWithoutSwitch;
         bool isDeadlock;
         {
             DropLockForScope dropLock(locker);
+            if (keepsCarrier) [[unlikely]]
+                waiter->waitWithoutSwitch(timeToSwitch);
             isDeadlock = waiter->sleepAndFindDeadlock(periodOfDeadlockCheckForClaims);
         }
         --ThreadCarrier::numberOfWaitsForModules;
@@ -418,6 +434,7 @@ Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
     record->name = name;
     record->precedesFirstThread = !vm.group()->hasThreads();
     record->owner = ownerFor(vm);
+    record->vmOfOwner = &vm;
     record->outer = innermostOwnedBy(vm);
     if (!record->outer)
         record->outer = claimThatStartedThread(vm);

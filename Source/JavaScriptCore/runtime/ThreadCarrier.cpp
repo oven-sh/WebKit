@@ -746,7 +746,7 @@ ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
     VM& vm = *m_vm;
     if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
         || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims
-        || vm.traps().isDeferringTermination()) [[unlikely]]
+        || vm.traps().isDeferringTermination() || currentThreadDefersCollections()) [[unlikely]]
         return true;
 #if ENABLE(AOT)
     if (auto& instances = vm.aotState().instances; !instances.isEmpty())
@@ -1018,6 +1018,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         if (handlesError)
             vm.updateSoftReservedZoneSize(Options::softReservedZoneSize());
 
+        // They stay in force, since its frames may have references that no scan finds.
+        unsigned deferrals = vm.heap.deferralDepth() - m_deferralsSetAside;
+        m_deferralsSetAside += deferrals;
         fiber.numberOfPins += isPinned;
         Watchdog* watchdog = vm.watchdog();
         auto timeLeft = watchdog && watchdog->isActive() ? std::optional(watchdog->suspend()) : std::nullopt;
@@ -1025,6 +1028,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         if (timeLeft)
             watchdog->resume(*timeLeft);
         fiber.numberOfPins -= isPinned;
+        m_deferralsSetAside -= deferrals;
 
         if (handlesError)
             vm.updateSoftReservedZoneSize(reservedZone);
@@ -2175,7 +2179,8 @@ bool ThreadCarrier::mayBeInterruptedHere() const
 {
     VM& vm = *m_vm;
     return m_current && m_member->thread && !vm.exceptionForInspection() && !vm.hasPendingTermination() && !vm.traps().isDeferringTermination() && !vm.traps().m_trapsDeferred
-        && !vm.traps().needsOutOfMemoryError() && m_pool.m_group.mayBeCollectedHere(vm) && !m_pool.m_group.currentThreadHasStoppedOthers();
+        && !vm.traps().needsOutOfMemoryError() && !currentThreadDefersCollections() && m_pool.m_group.whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything)
+        && !m_pool.m_group.currentThreadHasStoppedOthers();
 }
 
 bool ThreadCarrier::holdsForeignLock() const

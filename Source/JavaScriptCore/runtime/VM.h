@@ -1652,6 +1652,9 @@ public:
     struct SynchronousModuleQueue {
         Vector<SynchronousModuleTask> tasks;
         SynchronousModuleQueue* prev { nullptr };
+        // See JSModuleLoader::loadModuleSync(). Not in the loader, which other threads use between two tasks.
+        const JSCell* reloadingLoader { nullptr };
+        UniquedStringImpl* rootBeingReloaded { nullptr };
     };
     SynchronousModuleQueue* m_synchronousModuleQueue { nullptr };
 #if ENABLE(AOT)

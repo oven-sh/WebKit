@@ -861,9 +861,12 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 
 #if USE(BUN_JSC_ADDITIONS)
     // See loadModuleSync().
-    bool isReloadingRoot = m_rootBeingReloaded && m_rootBeingReloaded == specifier.impl() && referrer.isRealm() && payload->inherits<ModuleGraphLoadingState>();
+    auto* reload = referrer.isRealm() ? vm.m_synchronousModuleQueue : nullptr;
+    while (reload && reload->reloadingLoader != this)
+        reload = reload->prev;
+    bool isReloadingRoot = reload && reload->rootBeingReloaded && reload->rootBeingReloaded == specifier.impl() && payload->inherits<ModuleGraphLoadingState>();
     if (isReloadingRoot)
-        m_rootBeingReloaded = nullptr;
+        reload->rootBeingReloaded = nullptr;
 #endif
 
     // HostLoadImportedModule is required to be idempotent for the same
@@ -2043,7 +2046,8 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
     }
     // Load the root again. This time the load queues its own steps, starting from the module promise.
     // Otherwise require() throws where it runs between the loader steps of an import() of the same module, or between a mock factory and the loader steps of the import() that called the factory. See Bun's test/aot/parallel-test-runs/a-require-of-a-module-whose-load-an-import-has-begun.
-    SetForScope rootBeingReloaded(m_rootBeingReloaded, moduleName.impl());
+    vm.m_synchronousModuleQueue->reloadingLoader = this;
+    vm.m_synchronousModuleQueue->rootBeingReloaded = moduleName.impl();
     result = loadModule(globalObject, moduleName, WTF::move(parameters), WTF::move(scriptFetcher), { ModuleLoadFlag::Evaluate });
     RETURN_IF_EXCEPTION(scope, result);
 
