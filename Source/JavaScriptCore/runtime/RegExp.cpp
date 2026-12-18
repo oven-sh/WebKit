@@ -300,14 +300,14 @@ void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
     }
 }
 
-NEVER_INLINE JSObject* RegExp::errorToThrow(JSGlobalObject* globalObject)
+JSObject* RegExp::errorToThrow(JSGlobalObject* globalObject)
 {
     if (usesV8ErrorMessages() && Yarr::hasHardError(m_constructionErrorCode))
         return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, v8RegExpErrorMessage(errorMessage(), pattern(), Yarr::flagsString(flags()).span()));
     return Yarr::errorToThrow(globalObject, m_constructionErrorCode);
 }
 
-void RegExp::destroy(JSCell* cell)
+NEVER_INLINE void RegExp::destroy(JSCell* cell)
 {
     RegExp* thisObject = static_cast<RegExp*>(cell);
 #if REGEXP_FUNC_TEST_DATA_GEN
@@ -447,25 +447,37 @@ std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
 }
 
 
-static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+static bool matchesAsCompiledProgram(VM& vm)
 {
     // validateRegExpFlatProgram lets a shell that runs no compiled program test the flat program.
-    bool isPerformed = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
+    bool result = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
 #if ENABLE(AOT)
-    // The analysis is needed only where patterns are compiled for an image.
-    isPerformed |= Options::useRegExpImageMode();
+    result |= Options::useRegExpImageMode();
 #endif
-    return isPerformed ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
+    return result;
+}
+
+static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+{
+    return matchesAsCompiledProgram(vm) || !Options::useRegExpJIT() ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
 }
 
 static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yarr::YarrPattern& pattern, const String& source, Yarr::ErrorCode& errorCode)
 {
-    auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source);
+    auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source, matchesAsCompiledProgram(*vm));
 #if ENABLE(AOT)
     if (bytecode && bytecode->m_flatProgram && bytecode->m_flatProgram->precedingUnits)
         AOT::countEvent(*vm, AOT::RuntimeCounterID::RegExpsSearchedByPrecedingUnit);
 #endif
     return bytecode;
+}
+
+static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompileAnalyzedPattern(VM* vm, const String& source, OptionSet<Yarr::Flags> flags, Yarr::ErrorCode& errorCode)
+{
+    Yarr::YarrPattern pattern(source, flags, errorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
+    if (hasError(errorCode))
+        return nullptr;
+    return byteCodeCompilePattern(vm, pattern, source, errorCode);
 }
 
 #if ENABLE(AOT)
@@ -506,13 +518,14 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
         return;
 
     countParsedPattern(*vm);
-    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(*vm));
+    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
     if (hasError(m_constructionErrorCode)) {
         m_state = ParseError;
         return;
     }
     RELEASE_ASSERT(m_numSubpatterns == pattern.m_numSubpatterns); // came from the bytecode cache or Yarr::checkSyntax, not from a YarrPattern
-    updateMetadataFromPattern(pattern);
+    if (m_state != JITCode)
+        updateMetadataFromPattern(pattern);
 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, purpose);
@@ -620,6 +633,26 @@ void RegExp::countInterpretedMatch(VM& vm)
 #endif
 
 #if ENABLE(YARR_JIT)
+NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
+    if (Yarr::remembersFailedSearches(*m_regExpBytecode)) {
+        Locker locker { cellLock() };
+        if (m_state == JITCode)
+            m_state = ByteCode;
+    }
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+}
+
+NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset)
+{
+    Vector<int, 32> offsetVector;
+    offsetVector.grow(offsetVectorSize());
+    int result = matchBehindMatchLimit(vm, s, startOffset, offsetVector.mutableSpan().data());
+    return result >= 0 ? MatchResult(result, offsetVector[1]) : MatchResult::failed();
+}
+
 bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize charSize, std::optional<StringView> sampleString, Yarr::ExecutionMode mode)
 {
 #if ENABLE(JIT)
@@ -697,7 +730,10 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
-    m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
+    if (pattern.m_analysis == Yarr::PatternAnalysis::Performed)
+        m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
+    else
+        m_regExpBytecode = byteCodeCompileAnalyzedPattern(vm, m_patternString, m_flags, m_constructionErrorCode);
     if (!m_regExpBytecode) {
         m_state = ParseError;
         return;
@@ -738,6 +774,8 @@ bool RegExp::matchConcurrently(
         return false;
 #endif
     if (!hasCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
+        return false;
+    if (m_state == ByteCode && m_regExpBytecode && m_regExpBytecode->m_flatProgram)
         return false;
 
     position = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset, ovector);
@@ -812,7 +850,7 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
         return;
     }
     countParsedPattern(*vm);
-    Yarr::YarrPattern bytecodePattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(*vm));
+    Yarr::YarrPattern bytecodePattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
     if (hasError(m_constructionErrorCode)) {
         m_state = ParseError;
         return;
@@ -842,6 +880,8 @@ bool RegExp::matchConcurrently(VM& vm, StringView s, unsigned startOffset, Match
         return false;
 #endif
     if (!hasMatchOnlyCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
+        return false;
+    if (m_state == ByteCode && m_regExpBytecode && m_regExpBytecode->m_flatProgram)
         return false;
 
     result = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset);
