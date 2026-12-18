@@ -360,8 +360,15 @@ void Modules::willEndMocksOfTestFile(std::span<const ModuleID> mocked, std::span
     if (thatRunAgain.isEmpty())
         return;
     for (size_t index : importersAndRequirersAbove(thatRunAgain.span())) {
-        m_modulesFromBeforeMocks.clear(index);
+        // No mock may reach what is still loaded: the release of a file in between has forgotten what that file required.
+        if (m_modulesFromBeforeMocks.clear(index))
+            m_modulesToReleaseAfterMocks.set(index);
         forgetRunFromBeforeMocks(ModuleID(index));
+    }
+    // What these ran beside the mock of the preload stays.
+    for (ModuleID module : mockedByPreload) {
+        for (ModuleID each : { fileOf(module), moduleWithExportsOf(module) })
+            m_modulesToReleaseAfterMocks.clear(each.index());
     }
 }
 

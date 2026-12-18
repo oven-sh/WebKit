@@ -1547,6 +1547,7 @@ public:
         // Of a CommonJS file.
         Vector<uint32_t> filesRequired { };
         Vector<uint32_t> requirers { };
+        bool isOfMockedFile { false };
         bool isImported { false };
         bool hasLinkedImporter { false };
         bool isExportsVariableTakenOffModuleObject { false };
@@ -4093,6 +4094,8 @@ private:
     BitVector m_modulesFromBeforeMocks;
     // Of those, what a mock has released since.
     HashMap<ModuleID, RunFromBeforeMocks> m_releasedRunsFromBeforeMocks;
+    // What is still loaded when the mocks end, and runs again in the next test file.
+    BitVector m_modulesToReleaseAfterMocks;
     BitVector m_modulesRequestedByCalls;
     BitVector m_runsHeldByTestFile;
     struct WalkOfHeldRuns {

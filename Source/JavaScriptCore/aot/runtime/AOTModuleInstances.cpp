@@ -3551,6 +3551,7 @@ void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
         .momentOfLoad = momentLinked(facade),
         .entryParent = m_entryParents.getOptional(file).value_or(ModuleID()),
         .filesRequiredByBody = filesRequiredByBody(file),
+        .isOfMockedFile = m_isEndingMocksOfTestFile && m_filesMockedByEndedTestFile.get(file.index()),
         .isImported = status(facade) == ModuleStatus::Evaluated,
         .hasLinkedImporter = exporting.hasLinkedImporter,
         .isExportsVariableTakenOffModuleObject = loaded.isExportsVariableTakenOffModuleObject,
@@ -3617,7 +3618,10 @@ void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, J
         m_filesByRequirer.add(file.index(), ModuleIndexSet()).iterator->value.add(required);
     }
     // What has required the file and stayed loaded still holds this run. What was released with it adds itself.
+    // In `bun test`, a file that one mock had set aside when another one took its place comes back without its requirers, and no later mock reaches them.
     for (uint32_t requirer : run.requirers) {
+        if (run.isOfMockedFile)
+            break;
         if (auto required = m_filesByRequirer.find(requirer); required != m_filesByRequirer.end() && required->value.contains(file.index()))
             m_requirersByFile.add(file.index(), Requirers()).iterator->value.ofLoad.add(requirer);
     }
@@ -3716,19 +3720,30 @@ void Modules::restoreRunsFromBeforeMocks()
         return true;
     })) { }
     // The same for what holds a run that does not come back, also if no mock released the holder.
-    if (!m_releasedRunsFromBeforeMocks.isEmpty() || !m_requirersOfDeletedFiles.isEmpty()) {
-        auto missing = copyToVector(m_releasedRunsFromBeforeMocks.keys());
-        missing.appendVector(copyToVector(m_requirersOfDeletedFiles.keys()));
+    auto missing = copyToVector(m_releasedRunsFromBeforeMocks.keys());
+    missing.appendVector(copyToVector(m_requirersOfDeletedFiles.keys()));
+    for (size_t index : m_modulesReleasedByLoader) {
+        // The next require() runs the file again.
+        if (ModuleID module(index); data(module).kind == ModuleKind::CommonJs && status(module) == ModuleStatus::Evaluated && !activeMock(module))
+            missing.append(module);
+    }
+    if (!missing.isEmpty()) {
         BitVector holders = importersAndRequirersAbove(missing.span());
         m_requirersOfDeletedFiles.clear();
         for (size_t index : holders) {
-            if (m_modulesFromBeforeMocks.clear(index))
-                tryReleaseModule(ModuleID(index));
+            if (!m_modulesFromBeforeMocks.clear(index) || !tryReleaseModule(ModuleID(index)))
+                continue;
+            m_modulesReleasedByLoader.clear(index);
+            m_importersOfMockThatEnded.clear(index);
         }
         for (ModuleID module : missing) {
             if (ModuleStatus current = status(module); current != ModuleStatus::Evaluating && current != ModuleStatus::EvaluatingAsync)
                 forgetRunFromBeforeMocks(module);
         }
+    }
+    for (size_t index : std::exchange(m_modulesToReleaseAfterMocks, { })) {
+        if (status(ModuleID(index)) == ModuleStatus::Evaluated)
+            tryReleaseModule(ModuleID(index));
     }
     // What ran under a mock has read the exports that it patched, also from the module that declares them.
     for (size_t module : std::exchange(m_modulesPatchedThroughOthers, { }))

@@ -9139,6 +9139,7 @@ void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&
     for (ModuleID module : copyToVector(m_releasedRunsFromBeforeMocks.keys()))
         forgetRunFromBeforeMocks(module);
     m_requirersOfDeletedFiles.clear();
+    m_modulesToReleaseAfterMocks.clearAll();
     m_runsHeldByTestFile.clearAll();
     m_walkOfHeldRuns = { };
     m_requestsUnderMocks.clear();
