@@ -2905,6 +2905,8 @@ void AbstractModuleRecord::passTopLevelCapabilityTo(VM& vm, AbstractModuleRecord
     if (!capability) [[likely]]
         return;
     clearTopLevelCapability();
+    if (uncheckedDowncast<CyclicModuleRecord>(this)->wasEvaluatedByImport())
+        uncheckedDowncast<CyclicModuleRecord>(cycleRoot)->setWasEvaluatedByImport();
     if (JSPromise* capabilityOfRoot = cycleRoot->topLevelCapability())
         capability->pipeFrom(vm, capabilityOfRoot);
     else
