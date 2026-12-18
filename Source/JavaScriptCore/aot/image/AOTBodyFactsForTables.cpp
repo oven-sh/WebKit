@@ -61,6 +61,15 @@ static bool onlyReturnsForTables(const Typed::Function& function)
     return !returned || (block.holds(returned) && !block.indexOfParameter(returned));
 }
 
+static bool hasTailCallsForTables(const Typed::Function& function)
+{
+    bool found = false;
+    function.body.forEachBlock([&](Typed::BodyBlock block) {
+        found |= block.terminator().kind() == Typed::TerminatorKind::ReturnCall;
+    });
+    return found;
+}
+
 BodyFactsForTables collectBodyFactsForTables(const Typed::Program& program, const Typed::Plan& plan, const LinkedFunctions& functions, BuildContext& build)
 {
     const ParallelLoops& loops = build.parallelLoops();
@@ -79,6 +88,13 @@ BodyFactsForTables collectBodyFactsForTables(const Typed::Program& program, cons
     facts.functionsThatOnlyReturn = BitVector(numberOfFunctions);
     for (uint32_t function : functionsThatOnlyReturn)
         facts.functionsThatOnlyReturn.quickSet(function);
+    Vector<uint32_t> closuresWithTailCalls = findIndicesInParallel(loops, static_cast<unsigned>(numberOfFunctions), [&](unsigned index) {
+        const Typed::Function& function = program.functions[index];
+        return function.hasBody() && plan.conventions().of(FunctionID(index)).has(Typed::CodeRole::GenericCallEntry) && hasTailCallsForTables(function);
+    });
+    facts.closuresWithTailCalls = BitVector(numberOfFunctions);
+    for (uint32_t closure : closuresWithTailCalls)
+        facts.closuresWithTailCalls.quickSet(closure);
     Vector<uint32_t> fieldGetters = findIndicesInParallel(loops, static_cast<unsigned>(numberOfFunctions), [&](unsigned index) {
         return !!Typed::fieldReturnedByGetter(program, program.functions[index]);
     });
