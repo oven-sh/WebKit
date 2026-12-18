@@ -3667,11 +3667,7 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     if (!bytecode->m_flatProgram)
         return std::nullopt;
     const FlatProgram& program = *bytecode->m_flatProgram;
-    // With back references a step may compare text of any length, which nothing limits here.
-    if (program.captureKeyedMemoRows)
-        return std::nullopt;
-    // A pattern like /\s+$/ makes no choice, so there is nothing to remember. But this search goes past the starts in a run that has failed, and those too far from a text that every match holds. The JIT tries each.
-    if (!program.memoRows && !program.skipsStartsBehindFailedRuns && program.requiredTexts.isEmpty())
+    if (!program.canFinishSearchBehindReadLimit())
         return std::nullopt;
     auto policy = program.memoRows ? FlatMatchPolicy::RemembersWhereTableFits : FlatMatchPolicy::HandsOverEarly;
     // What stands around a search, in operations. A table adds to it.

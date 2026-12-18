@@ -3166,6 +3166,13 @@ std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgr
     return program;
 }
 
+bool canInterpretBehindReadLimit(const YarrPattern& analyzed)
+{
+    auto program = compileFlatProgram(analyzed);
+    // It has no required texts yet. They may be left out later, so they do not count here.
+    return program && (*program)->canFinishSearchBehindReadLimit();
+}
+
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView patternString)
 {
     auto fast = compileFlatProgram(analyzed);

@@ -202,6 +202,16 @@ public:
             firstStartFoundByTablesAlone = 0;
     }
 
+    // Whether this search reads no character too often where compiled code may, and so can finish a search that the code has given up.
+    bool canFinishSearchBehindReadLimit() const
+    {
+        // With back references a step may compare text of any length, which nothing limits here.
+        if (captureKeyedMemoRows)
+            return false;
+        // A pattern like /\s+$/ makes no choice, so there is nothing to remember. But this search goes past the starts in a run that has failed, and those too far from a text that every match holds. The JIT tries each.
+        return memoRows || skipsStartsBehindFailedRuns || !requiredTexts.isEmpty();
+    }
+
     void setRequiredTextsAskedLate(const RequiredTexts& texts)
     {
         requiredTexts = texts;
@@ -470,6 +480,8 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
+// Whether interpretBehindReadLimit() will be able to finish a search for the pattern.
+bool canInterpretBehindReadLimit(const YarrPattern& analyzed);
 // Whether the JIT takes one off matchLimit for each turn that this repeated group begins: it does where it keeps a context for each turn (YarrGenerator::opCompileParenthesesSubpattern()).
 // It depends on whether the group has anything to go back into. What has been found out about a disjunction is kept, so that each is walked once however deep groups are nested.
 using KnownBacktrackableContent = HashMap<const PatternDisjunction*, bool>;

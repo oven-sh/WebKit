@@ -2936,17 +2936,19 @@ class YarrGenerator final : public YarrJITInfo {
         m_jit.jump().linkTo(m_hasTurnsOfSubject, &m_jit);
     }
 
-#else
+#endif
     // A search that reads the same characters again and again takes a time that grows with a power of the length. The interpreter keeps a table of the searches that have failed, and doesn't make
     // them again. So this code counts the characters that its loops read, and leaves the match to the interpreter after 72 for each of the subject and 65,536.
     //
     // The turns of repeated groups count in the same way, up to nine for each of the subject and 65,537. Code without this count gives a match up at matchLimit turns only.
     //
     // A match that is found at once should not pay for that. A loop that gives nothing back, or takes no more than it has to, counts where it has failed. Any other counts what it has read in one go.
+    // Code in an image leaves out the loops that skip the starts in a run that has failed: they do not read a character twice. See planForFailedRuns().
     enum class CountsReads : uint8_t { Never, WhenFailed, WhenRead };
     struct YarrOp;
 
-    static constexpr int32_t leastReadsBeforeHandingOver = 65536;
+    static constexpr int32_t leastReadsBeforeHandingOver = YarrCodeBlock::leastReadsBeforeHandingOver;
+    static constexpr int32_t readsForEachCharacter = YarrCodeBlock::readsForEachCharacterBeforeHandingOver;
     static constexpr int32_t readsBeforeHandingOverWhenInlined = 1 << 20;
     // The time that it takes grows no faster than the number of places with a loop of fewer turns.
     static constexpr unsigned leastTurnsThatCount = 16;
@@ -2968,6 +2970,7 @@ class YarrGenerator final : public YarrJITInfo {
         return alternatives.size() == 1 && alternatives[0]->m_startsWithBOL && !m_pattern.multiline() && !m_pattern.m_containsModifiers;
     }
 
+#if !defined(YARR_FOR_IMAGE)
     void planReadLimit()
     {
 #if CPU(X86_64) || CPU(ARM64)
@@ -3009,6 +3012,70 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
     }
 
+#else
+    void planReadLimit()
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        // Code that counts uses its frame, so it is never generated again without one.
+        if (m_failureReason || m_frameMode == FrameMode::Omitted || m_executionMode == ExecutionMode::InlineTest || m_pattern.m_containsBackreferences)
+            return;
+        bool runsOnce = firstLoopRunsOnce();
+        unsigned assertions = 0;
+        bool counts = false;
+        YarrOp* firstOpOfAttempt = nullptr;
+        auto isFollowedByTermThatCanFail = [&](size_t i) {
+            while (++i < m_ops.size() && m_ops[i].m_op != YarrOpCode::BodyAlternativeNext && m_ops[i].m_op != YarrOpCode::BodyAlternativeEnd) {
+                if (m_ops[i].m_op == YarrOpCode::Term && !isCountedAtom(m_ops[i]))
+                    return true;
+            }
+            return false;
+        };
+        for (size_t i = 0; i < m_ops.size(); ++i) {
+            YarrOp& op = m_ops[i];
+            if (op.m_op == YarrOpCode::ParentheticalAssertionBegin)
+                ++assertions;
+            else if (op.m_op == YarrOpCode::ParentheticalAssertionEnd)
+                --assertions;
+            else if (op.m_op == YarrOpCode::BodyAlternativeBegin || op.m_op == YarrOpCode::BodyAlternativeNext)
+                firstOpOfAttempt = nullptr;
+            if (op.m_claims.restoresIndexFromMatchStart)
+                firstOpOfAttempt = &op;
+            if (!isLoop(op))
+                continue;
+            if (std::exchange(runsOnce, false) && !assertions)
+                continue;
+            if (assertions)
+                op.m_countsReads = CountsReads::WhenRead;
+            else if (op.m_skipsStartsBehindFailedRun || op.m_failedRunSlot)
+                continue;
+            else if (op.m_claims.isInNonBacktrackingAlternative) {
+                // Where nothing behind the loop can fail, no later attempt reads the same characters.
+                if (!firstOpOfAttempt || !isFollowedByTermThatCanFail(i))
+                    continue;
+                // All that the attempt has read is counted in one go, unless the index stays where the first run has stopped.
+                if (firstOpOfAttempt->m_skipsStartsBehindFailedRun)
+                    op.m_countsReads = CountsReads::WhenRead;
+                else
+                    firstOpOfAttempt->m_countsReads = CountsReads::WhenFailed;
+            } else if (op.m_term->type == PatternTerm::Type::CharacterClass && needsNoMatchCount(op))
+                continue;
+            else
+                op.m_countsReads = op.m_term->quantityType == QuantifierType::Greedy && !op.m_term->possessive() ? CountsReads::WhenRead : CountsReads::WhenFailed;
+            counts = true;
+        }
+        if (!counts)
+            return;
+        if (!canInterpretBehindReadLimit(m_pattern)) {
+            for (YarrOp& op : m_ops)
+                op.m_countsReads = CountsReads::Never;
+            return;
+        }
+        m_readLimitSlot = m_callFrameSizeInBytes / sizeof(void*);
+        m_callFrameSizeInBytes = alignCallFrameSizeInBytes(*m_readLimitSlot + 1);
+#endif
+    }
+
+#endif
     bool restoresT1WhenGivingUp() const
     {
         if constexpr (requires { m_regs.restoresT1WhenGivingUp; })
@@ -3021,17 +3088,19 @@ class YarrGenerator final : public YarrJITInfo {
 #if CPU(X86_64) || CPU(ARM64)
         if (!m_readLimitSlot)
             return;
+#if !defined(YARR_FOR_IMAGE)
         if (m_executionMode == ExecutionMode::InlineTest) {
             storeToFrame(MacroAssembler::TrustedImm32(readsBeforeHandingOverWhenInlined), *m_readLimitSlot);
             if (restoresT1WhenGivingUp())
                 storeToFrame(m_regs.regT1, *m_readLimitSlot + 1);
             return;
         }
-        storeToFrame(MacroAssembler::TrustedImm32(leastReadsBeforeHandingOver), *m_readLimitSlot);
+#endif
+        m_jit.storePtr(MacroAssembler::TrustedImm32(leastReadsBeforeHandingOver), readsLeft());
 #endif
     }
 
-    // The slot holds what is left in its lower half, and in its upper half whether the length of the subject has been asked for.
+    // The slot holds what is left in its lower half, and in its upper half whether the length of the subject has been asked for. In an image: how many times the length has been added.
     MacroAssembler::Address readsLeft() { return frameAddress().withOffset(*m_readLimitSlot * sizeof(void*)); }
 
     void leaveWhenOutOfReads(MacroAssembler::Jump isOutOfReads)
@@ -3083,15 +3152,69 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
     }
 
+    // With countReads() of the index further on, this counts the characters in between. Clobbers regT0.
+    void willCountReadsByIndex(const YarrOp& op, CountsReads when = CountsReads::WhenRead)
+    {
+        if (op.m_countsReads != when)
+            return;
+#if CPU(X86_64)
+        m_jit.add32(m_regs.index, readsLeft());
+#elif CPU(ARM64)
+        m_jit.load32(readsLeft(), m_regs.regT0);
+        m_jit.add32(m_regs.index, m_regs.regT0);
+        m_jit.store32(m_regs.regT0, readsLeft());
+#endif
+    }
+
+#if defined(YARR_FOR_IMAGE)
+    // The index is where a failed attempt stopped, and restoreIndex() moves it back to where the attempt began. Clobbers regT0.
+    void countFailedReadsAndRestoreIndex(const YarrOp& op, NOESCAPE const Invocable<void()> auto& restoreIndex)
+    {
+        if (op.m_countsReads != CountsReads::WhenFailed) {
+            restoreIndex();
+            return;
+        }
+#if CPU(X86_64)
+        m_jit.sub32(m_regs.index, readsLeft());
+        restoreIndex();
+        leaveWhenOutOfReads(m_jit.branchAdd32(MacroAssembler::Signed, m_regs.index, readsLeft()));
+#elif CPU(ARM64)
+        m_jit.load32(readsLeft(), m_regs.regT0);
+        m_jit.sub32(m_regs.index, m_regs.regT0);
+        restoreIndex();
+        m_jit.add32(m_regs.index, m_regs.regT0);
+        m_jit.store32(m_regs.regT0, readsLeft());
+        leaveWhenOutOfReads(m_jit.branchTest32(MacroAssembler::Signed, m_regs.regT0));
+#else
+        restoreIndex();
+#endif
+    }
+
+#endif
     // A match that is found at once doesn't ask for the length. So the reads that the length allows are added when the first ones have run out.
     void generateReadLimitChecks()
     {
 #if CPU(X86_64) || CPU(ARM64)
         for (auto& check : m_readLimitChecks) {
             check.isOutOfReads.link(&m_jit);
+#if defined(YARR_FOR_IMAGE)
+            // Adding the length once each time takes less code.
+            MacroAssembler::Address timesLengthWasAdded = readsLeft().withOffset(sizeof(int32_t));
+            m_jit.add32(MacroAssembler::TrustedImm32(1), timesLengthWasAdded);
+            m_hitReadLimit.append(m_jit.branch32(MacroAssembler::Above, timesLengthWasAdded, MacroAssembler::TrustedImm32(readsForEachCharacter)));
+#if CPU(X86_64)
+            m_jit.add32(m_regs.length, readsLeft());
+#else
+            m_jit.load32(readsLeft(), m_regs.regT0);
+            m_jit.add32(m_regs.length, m_regs.regT0);
+            m_jit.store32(m_regs.regT0, readsLeft());
+#endif
+            m_jit.jump().linkTo(check.goesOn, &m_jit);
+#else
             MacroAssembler::Address hasAskedForLength = readsLeft().withOffset(sizeof(int32_t));
             m_hitReadLimit.append(m_jit.branchTest32(MacroAssembler::NonZero, hasAskedForLength));
             m_jit.store32(MacroAssembler::TrustedImm32(1), hasAskedForLength);
+            static_assert(readsForEachCharacter == 9 * 8);
             m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight), m_regs.regT0);
             m_jit.lshift64(MacroAssembler::TrustedImm32(3), m_regs.regT0);
             auto fits = m_jit.branch64(MacroAssembler::BelowOrEqual, m_regs.regT0, MacroAssembler::TrustedImm32(std::numeric_limits<int32_t>::max()));
@@ -3100,15 +3223,17 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(readsLeft(), m_regs.regT0);
             m_jit.store32(m_regs.regT0, readsLeft());
             m_jit.jump().linkTo(check.goesOn, &m_jit);
+#endif
         }
 #endif
     }
 
-#endif
     void generateJITFailReturn()
     {
-#if !defined(YARR_FOR_IMAGE)
         generateReadLimitChecks();
+#if defined(YARR_FOR_IMAGE)
+        m_abortExecution.append(m_hitReadLimit);
+#else
         // What m_abortExecution holds gives up without having read much, and needs no table.
         m_hitMatchLimit.append(m_hitReadLimit);
 #endif
@@ -3455,9 +3580,8 @@ class YarrGenerator final : public YarrJITInfo {
         // This flag is used to null out the subsequent pattern characters, when
         // multiple are fused to match as a group.
         bool m_isDeadCode { false };
-#if !defined(YARR_FOR_IMAGE)
         CountsReads m_countsReads { CountsReads::Never };
-#else
+#if defined(YARR_FOR_IMAGE)
         InputClaims m_claims;
         // See planForFailedRuns().
         bool m_skipsStartsBehindFailedRun { false };
@@ -5148,6 +5272,7 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
             else if (savesStartIndex && !op.m_skipsStartsBehindFailedRun)
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
+            willCountReadsByIndex(op);
             if (isLatin1(ch) || m_charSize != CharSize::Char8) {
                 MacroAssembler::JumpList endsRun;
                 MacroAssembler::Label nextCharacter(&m_jit);
@@ -5158,6 +5283,7 @@ class YarrGenerator final : public YarrJITInfo {
                     m_jit.jump(nextCharacter);
                 endsRun.link(&m_jit);
             }
+            countReads(op, CountsReads::WhenRead, m_regs.index);
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex());
             defineReentryLabel(op);
@@ -5219,9 +5345,7 @@ class YarrGenerator final : public YarrJITInfo {
 
             failures.link(&m_jit);
         }
-#if !defined(YARR_FOR_IMAGE)
         countReads(op, CountsReads::WhenRead, countRegister);
-#endif
         defineReentryLabel(op);
 
         storeToFrame(countRegister, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex());
@@ -5250,8 +5374,11 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         }
         if (savesStartIndexInsteadOfCount(op)) {
-            if (!op.m_skipsStartsBehindFailedRun)
-                restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
+            if (!op.m_skipsStartsBehindFailedRun) {
+                countFailedReadsAndRestoreIndex(op, [&] {
+                    restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
+                });
+            }
             m_backtrackingState.fallthrough();
             return;
         }
@@ -5261,9 +5388,7 @@ class YarrGenerator final : public YarrJITInfo {
             // When term is possessive, we do not need to do backtracking.
             // Just rewind index completely and falling through to the next backtracking.
             loadFromFrame(term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
-#if !defined(YARR_FOR_IMAGE)
             countReads(op, CountsReads::WhenFailed, countRegister);
-#endif
             if (m_decodeSurrogatePairs && !U_IS_BMP(term->patternCharacter))
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister);
             rewindIndex(countRegister);
@@ -5354,15 +5479,11 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
             }
             m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
-#if !defined(YARR_FOR_IMAGE)
             countRead(op);
-#endif
 
             m_jit.jump(op.m_reentry);
             nonGreedyFailures.link(&m_jit);
-#if !defined(YARR_FOR_IMAGE)
             countReads(op, CountsReads::WhenFailed, countRegister);
-#endif
         }
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
@@ -5639,9 +5760,11 @@ class YarrGenerator final : public YarrJITInfo {
         if (!op.m_claims.restoresIndexFromMatchStart)
             return;
         m_backtrackingState.link(*this, op);
-        getMatchStart(m_regs.index);
-        if (op.m_claims.byAlternative)
-            m_jit.add32(MacroAssembler::Imm32(op.m_claims.byAlternative), m_regs.index);
+        countFailedReadsAndRestoreIndex(op, [&] {
+            getMatchStart(m_regs.index);
+            if (op.m_claims.byAlternative)
+                m_jit.add32(MacroAssembler::Imm32(op.m_claims.byAlternative), m_regs.index);
+        });
         m_backtrackingState.fallthrough();
     }
 
@@ -5925,6 +6048,7 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
             else if (savesStartIndex && !op.m_skipsStartsBehindFailedRun)
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
+            willCountReadsByIndex(op);
             MacroAssembler::JumpList endsRun;
             MacroAssembler::JumpList endsRunAfterOneUnit;
             MacroAssembler::Label nextCharacter(&m_jit);
@@ -5947,6 +6071,7 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
             }
             endsRun.link(&m_jit);
+            countReads(op, CountsReads::WhenRead, m_regs.index);
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
             defineReentryLabel(op);
@@ -5984,9 +6109,7 @@ class YarrGenerator final : public YarrJITInfo {
                     m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(sharedLoop, &m_jit);
 
                 sharedFailures.link(&m_jit);
-#if !defined(YARR_FOR_IMAGE)
                 countReads(op, CountsReads::WhenRead, countRegister);
-#endif
                 defineReentryLabel(op);
                 storeToFrame(countRegister, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
                 return;
@@ -6069,9 +6192,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
 
         failures.link(&m_jit);
-#if !defined(YARR_FOR_IMAGE)
         countReads(op, CountsReads::WhenRead, countRegister);
-#endif
         defineReentryLabel(op);
 
         storeToFrame(countRegister, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
@@ -6101,8 +6222,11 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         }
         if (savesStartIndexInsteadOfCount(op)) {
-            if (!op.m_skipsStartsBehindFailedRun)
-                restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
+            if (!op.m_skipsStartsBehindFailedRun) {
+                countFailedReadsAndRestoreIndex(op, [&] {
+                    restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
+                });
+            }
             m_backtrackingState.fallthrough();
             return;
         }
@@ -6113,9 +6237,7 @@ class YarrGenerator final : public YarrJITInfo {
         // We can completely ignore this flag and still this is OK.
         if (term->possessive() && (!m_decodeSurrogatePairs || term->isFixedWidthCharacterClass())) {
             loadFromFrame(term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
-#if !defined(YARR_FOR_IMAGE)
             countReads(op, CountsReads::WhenFailed, countRegister);
-#endif
             if (m_decodeSurrogatePairs && term->characterClass->hasNonBMPCharacters())
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister); // 2 code units per match.
             rewindIndex(countRegister);
@@ -6257,9 +6379,7 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
-#if !defined(YARR_FOR_IMAGE)
         countRead(op);
-#endif
 
 #if defined(YARR_FOR_IMAGE) && (CPU(X86_64) || CPU(ARM64))
         if (op.m_skipInLazyRun)
@@ -6277,9 +6397,8 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         nonGreedyFailures.link(&m_jit);
-#if !defined(YARR_FOR_IMAGE)
         countReads(op, CountsReads::WhenFailed, countRegister);
-#else
+#if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
             storeToFrame(m_regs.index, *op.m_failedRunSlot);
         if (op.m_skipsStartsBehindFailedRun) {
@@ -11723,6 +11842,7 @@ class YarrGenerator final : public YarrJITInfo {
         // The routine takes the register of the count.
         m_jit.sub32(m_regs.index, count, m_regs.regT0);
         storeToFrame(m_regs.regT0, countSlot);
+        willCountReadsByIndex(op);
         m_jit.sub32(MacroAssembler::Imm32(op.m_unitsFromSkipToIndex), m_regs.index);
         callRoutineOfSearch(*op.m_skipInLazyRun);
         // The routine takes the vector registers in which the search for the next start has its constants.
@@ -11732,6 +11852,7 @@ class YarrGenerator final : public YarrJITInfo {
         MacroAssembler::Jump isInSubject = m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.length);
         m_jit.move(m_regs.length, m_regs.index);
         isInSubject.link(&m_jit);
+        countReads(op, CountsReads::WhenRead, m_regs.index);
         loadFromFrame(countSlot, m_regs.regT0);
         m_jit.sub32(m_regs.index, m_regs.regT0, count);
         m_usesSIMD = true;
@@ -13512,6 +13633,7 @@ public:
         planRequiredTextSearches();
 #endif
         planForFailedRuns();
+        planReadLimit();
 #endif
 
         if (Options::dumpDisassembly() || Options::dumpRegExpDisassembly()) [[unlikely]]
@@ -13631,9 +13753,8 @@ public:
             storeToFrame(m_regs.index, m_pattern.initialStartFrameLocation());
             storeToFrame(m_regs.index, m_pattern.noNewlineBeforeFrameLocation());
         }
-#if !defined(YARR_FOR_IMAGE)
         startCountingReads();
-#else
+#if defined(YARR_FOR_IMAGE)
         for (const YarrOp& op : m_ops) {
             if (op.m_failedRunSlot)
                 storeToFrame(MacroAssembler::TrustedImm32(-1), *op.m_failedRunSlot);
@@ -13879,7 +14000,7 @@ public:
     bool hasUnusedFrame() const { return m_frameMode == FrameMode::Allocated && m_callFrameSizeInBytes && !m_didUseFrame; }
     bool didUseFrame() const { return m_didUseFrame; }
     unsigned classTableLimitHits() const { return m_classTableLimitHits; }
-    bool handsLongSearchesOver() const { return m_handsLongSearchesOver; }
+    bool handsLongSearchesOver() const { return m_handsLongSearchesOver || m_readLimitSlot; }
     bool searchesForStartWithVectors() const { return !m_constantsOfStartSearch.isEmpty(); }
 #endif
 
@@ -14239,7 +14360,6 @@ private:
     RegisterAtOffsetList m_calleeSaves;
     MacroAssembler::JumpList m_abortExecution;
     MacroAssembler::JumpList m_hitMatchLimit;
-#if !defined(YARR_FOR_IMAGE)
     struct ReadLimitCheck {
         MacroAssembler::Jump isOutOfReads;
         MacroAssembler::Label goesOn;
@@ -14247,6 +14367,7 @@ private:
     Vector<ReadLimitCheck> m_readLimitChecks;
     MacroAssembler::JumpList m_hitReadLimit;
     std::optional<unsigned> m_readLimitSlot;
+#if !defined(YARR_FOR_IMAGE)
     bool m_leavesLongSearches { false };
     unsigned m_reservedFrameSizeInBytes { 0 };
 #endif
