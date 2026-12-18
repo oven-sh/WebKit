@@ -947,11 +947,12 @@ template<typename Adaptor> inline auto JSGenericTypedArrayView<Adaptor>::sort([[
     auto workingSet = elements;
     Vector<ElementType, 64> snapshot;
     if (needsSnapshot) {
+        constexpr size_t maxLengthWithoutSnapshot = 16;
         constexpr size_t maxUnsharedSnapshotSize = 1 * MB;
         if (isShared()) {
             if (!snapshot.tryGrow(length)) [[unlikely]]
                 return SortResult::OutOfMemory;
-        } else if (elements.size_bytes() > maxUnsharedSnapshotSize || !snapshot.tryGrow(length)) {
+        } else if (length <= maxLengthWithoutSnapshot || elements.size_bytes() > maxUnsharedSnapshotSize || !snapshot.tryGrow(length)) {
             if constexpr (Adaptor::isFloat) {
                 for (auto& element : elements)
                     element = purifyNaN(element);
