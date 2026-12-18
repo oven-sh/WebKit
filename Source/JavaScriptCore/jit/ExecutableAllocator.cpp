@@ -49,14 +49,6 @@
 #include <wtf/WorkQueue.h>
 #include <wtf/posix/POSIXExtras.h>
 
-#if ENABLE(JIT_PROTECTION_KEY)
-#include <cpuid.h>
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#include <wtf/UnalignedAccess.h>
-#endif
-
 #if ENABLE(LIBPAS_JIT_HEAP)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <bmalloc/jit_heap.h>
@@ -577,58 +569,6 @@ static void registerJITUnwindInfo(PageReservation& pageReservation, void*& base,
 
 #endif // OS(WINDOWS) && (CPU(X86_64) || CPU(ARM64))
 
-#if ENABLE(JIT_PROTECTION_KEY)
-
-static constexpr uint32_t protectionKeyDisablesAccess = 1;
-static constexpr uint32_t protectionKeyDisablesWrite = 2;
-
-static ALWAYS_INLINE void setJITMemoryIsWritableByThread(bool isWritable)
-{
-    unsigned shift = 2 * g_jscConfig.jitProtectionKey;
-    uint32_t oldRights;
-    __asm__ volatile("rdpkru" : "=a"(oldRights) : "c"(0) : "rdx");
-    uint32_t newRights = oldRights & ~((protectionKeyDisablesAccess | protectionKeyDisablesWrite) << shift);
-    if (!isWritable)
-        newRights |= protectionKeyDisablesWrite << shift;
-    if (newRights != oldRights)
-        __asm__ volatile("wrpkru" : : "a"(newRights), "c"(0), "d"(0) : "memory");
-}
-
-NEVER_INLINE void makeJITMemoryReadOnlyForThread()
-{
-    setJITMemoryIsWritableByThread(false);
-}
-
-NEVER_INLINE void writeProtectedJITMemory(void* dst, const void* src, size_t n)
-{
-    RELEASE_ASSERT(isJITPC(dst));
-    setJITMemoryIsWritableByThread(true);
-    if (n == sizeof(uint32_t))
-        __asm__ volatile("movl %1, (%0)" : : "r"(dst), "r"(WTF::unalignedLoad<uint32_t>(src)) : "memory");
-    else if (n == sizeof(uint64_t))
-        __asm__ volatile("movq %1, (%0)" : : "r"(dst), "r"(WTF::unalignedLoad<uint64_t>(src)) : "memory");
-    else
-        memcpyAtomicIfPossible(dst, src, n);
-    setJITMemoryIsWritableByThread(false);
-}
-
-static uint8_t tryProtectWithKey(void* base, size_t size)
-{
-    unsigned eax, ebx, ecx, edx;
-    if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) || !(ecx & bit_OSPKE))
-        return 0;
-    long key = syscall(SYS_pkey_alloc, 0L, static_cast<long>(protectionKeyDisablesWrite));
-    if (key <= 0)
-        return 0;
-    if (syscall(SYS_pkey_mprotect, base, size, static_cast<long>(PROT_READ | PROT_WRITE | PROT_EXEC), key)) {
-        syscall(SYS_pkey_free, key);
-        return 0;
-    }
-    return static_cast<uint8_t>(key);
-}
-
-#endif
-
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 static ALWAYS_INLINE JITReservation initializeJITPageReservation()
@@ -685,12 +625,6 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
     if (reservation.pageReservation) {
         ASSERT(reservation.pageReservation.size() == reservation.size);
         reservation.base = reservation.pageReservation.base();
-#if ENABLE(JIT_PROTECTION_KEY)
-        if (Options::useJITProtectionKey()) {
-            g_jscConfig.jitProtectionKey = tryProtectWithKey(reservation.base, reservation.size);
-            dataLogLnIf(Options::verboseExecutablePoolAllocation(), getpid(), ": Executable pool is ", g_jscConfig.jitProtectionKey ? "" : "not ", "protected with a key");
-        }
-#endif
         g_jscConfig.useFastJITPermissions = threadSelfRestrictSupported<MemoryRestriction::kRwxToRw>();
 
         if (g_jscConfig.useFastJITPermissions)
