@@ -883,7 +883,7 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
 }
 
 // Whether a link of this root finds every module that it comes to. Then they are marked as loaded, as endModuleLoading() does it.
-bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root)
+bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root, TopLevelAwait topLevelAwait)
 {
     Vector<AbstractModuleRecord*, 16> records;
     HashSet<AbstractModuleRecord*> seenRecords;
@@ -923,8 +923,13 @@ bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root)
                 records.append(record);
                 continue;
             }
-            if (!moduleData.linkFollowsRequests() || status(module) != ModuleStatus::Unlinked)
+            if (!moduleData.linkFollowsRequests() || status(module) != ModuleStatus::Unlinked) {
+                if (topLevelAwait == TopLevelAwait::IsNotAllowed && status(module) == ModuleStatus::EvaluatingAsync)
+                    return false;
                 continue;
+            }
+            if (topLevelAwait == TopLevelAwait::IsNotAllowed && moduleData.hasTopLevelAwait())
+                return false;
             for (const ModuleRequestData& request : m_table.requests(module)) {
                 if (!request.isRequire)
                     modules.append(request.targetModule());
@@ -948,7 +953,11 @@ bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root)
             continue;
         }
         auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
-        if (!cyclic || (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked))
+        if (!cyclic)
+            continue;
+        if (topLevelAwait == TopLevelAwait::IsNotAllowed && (cyclic->hasTLA() || cyclic->status() == CyclicModuleRecord::Status::EvaluatingAsync) && cyclic->status() != CyclicModuleRecord::Status::Evaluated)
+            return false;
+        if (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked)
             continue;
         for (const AbstractModuleRecord::ModuleRequest& request : cyclic->requestedModules()) {
             if (request.m_phase == ModulePhase::Source)

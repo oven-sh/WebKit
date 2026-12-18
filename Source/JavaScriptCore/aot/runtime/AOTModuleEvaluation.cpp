@@ -4902,7 +4902,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     }
     hasEagerLoadCycle &= !m_rootAwaitingLoader;
     if (std::optional<ModuleID> root = hasEagerLoadCycle ? rootOfRunningFileThatHoldsCycleBelow(module) : std::nullopt) [[unlikely]] {
-        evaluateEagerLoadRoot(*root);
+        evaluateRootIfAllModulesAreThere(*root);
         RETURN_IF_EXCEPTION(scope, void());
         if (status(module) != statusAtStart)
             RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason));
@@ -4974,7 +4974,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             if (exception) [[unlikely]]
                 throwException(realm, scope, exception);
             else if (hasEagerLoadCycle) [[unlikely]]
-                RELEASE_AND_RETURN(scope, evaluateEagerLoadRoot(m_innermostEagerLoad->root));
+                RELEASE_AND_RETURN(scope, evaluateRootIfAllModulesAreThere(m_innermostEagerLoad->root));
             return;
         }
         promise = evaluate(module, std::nullopt, nullptr);
@@ -4983,13 +4983,18 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             JSModuleLoader::drainSynchronousModuleQueue(realm);
     }
     RETURN_IF_EXCEPTION(scope, void());
+    // The load may only wait for the CommonJS module whose require() this is.
+    if (runsStepsOfLoader && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
+        evaluateRootIfAllModulesAreThere(module, TopLevelAwait::IsNotAllowed);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     leaveLoad();
     RETURN_IF_EXCEPTION(scope, void());
     retireRecordsOfSettledLoads();
 
     if (promise->status() == JSPromise::Status::Fulfilled) {
         if (hasEagerLoadCycle) [[unlikely]]
-            RELEASE_AND_RETURN(scope, evaluateEagerLoadRoot(m_innermostEagerLoad->root));
+            RELEASE_AND_RETURN(scope, evaluateRootIfAllModulesAreThere(m_innermostEagerLoad->root));
         return;
     }
     promise->markAsHandled();
@@ -5021,13 +5026,13 @@ void Modules::markRefusedEvaluation(ModuleID required, int64_t firstOrder)
     }
 }
 
-void Modules::evaluateEagerLoadRoot(ModuleID root)
+void Modules::evaluateRootIfAllModulesAreThere(ModuleID root, TopLevelAwait topLevelAwait)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     if (!hasNotBegun(root))
         return;
     // Otherwise the load that the root belongs to evaluates it.
-    if (status(root) == ModuleStatus::Unlinked && data(root).reachesUncompiledCode() && !finishLoadIfAllModulesAreThere({ root }))
+    if (status(root) == ModuleStatus::Unlinked && (data(root).reachesUncompiledCode() || topLevelAwait == TopLevelAwait::IsNotAllowed) && !finishLoadIfAllModulesAreThere({ root }, topLevelAwait))
         return;
     JSPromise* evaluation = evaluate(root, std::nullopt, nullptr);
     RETURN_IF_EXCEPTION(scope, void());

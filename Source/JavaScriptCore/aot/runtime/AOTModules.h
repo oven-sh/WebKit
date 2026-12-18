@@ -1900,7 +1900,8 @@ public:
         AbstractModuleRecord* record { nullptr };
     };
     void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
-    bool finishLoadIfAllModulesAreThere(RootOfLink);
+    enum class TopLevelAwait : bool { IsAllowed, IsNotAllowed };
+    bool finishLoadIfAllModulesAreThere(RootOfLink, TopLevelAwait = TopLevelAwait::IsAllowed);
     void readDeferredExportsOfImporter(ModuleID);
     void willLinkListedModules() { m_isNextLinkListed = true; }
     bool isLinkListed() const;
@@ -2082,7 +2083,7 @@ public:
     bool isLinkStepBlocked(const VM::SynchronousModuleTask&, std::optional<ModuleID> finishedModule) const;
     bool tryDeferLinkStep(const VM::SynchronousModuleTask&);
     bool resumeDeferredLinkSteps(std::optional<ModuleID> finishedModule);
-    void evaluateEagerLoadRoot(ModuleID root);
+    void evaluateRootIfAllModulesAreThere(ModuleID root, TopLevelAwait = TopLevelAwait::IsAllowed);
     std::optional<ModuleID> findEvaluatingCommonJSModule(const Identifier& key);
     bool isModuleBeingTransferred(const Identifier& key) { return m_moduleBeingTransferred && hasKey(*m_moduleBeingTransferred, key); }
     bool wasRequestedByEnclosingLoad(const Identifier& key);
