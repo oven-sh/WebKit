@@ -1067,7 +1067,9 @@ class YarrGenerator final : public YarrJITInfo {
 
     void allocateParenContext(MacroAssembler::RegisterID result)
     {
-        m_hitMatchLimit.append(m_jit.branchSub32(MacroAssembler::Zero, MacroAssembler::TrustedImm32(1), m_regs.remainingMatchCount));
+        // A search that does only a limited work at each place ends by itself, however many turns that takes on a long subject.
+        if (interpreterCanSaveSteps())
+            m_hitMatchLimit.append(m_jit.branchSub32(MacroAssembler::Zero, MacroAssembler::TrustedImm32(1), m_regs.remainingMatchCount));
 
         // Try to allocate from freelist first.
         MacroAssembler::Jump allocateFromStack;
@@ -2948,6 +2950,7 @@ class YarrGenerator final : public YarrJITInfo {
     struct YarrOp;
 
     static constexpr int32_t leastReadsBeforeHandingOver = YarrCodeBlock::leastReadsBeforeHandingOver;
+    static_assert(leastReadsBeforeHandingOver == Yarr::leastReadsBeforeHandingOver);
     static constexpr int32_t readsForEachCharacter = YarrCodeBlock::readsForEachCharacterBeforeHandingOver;
     static constexpr int32_t readsBeforeHandingOverWhenInlined = 1 << 20;
     // The time that it takes grows no faster than the number of places with a loop of fewer turns.
@@ -2963,203 +2966,11 @@ class YarrGenerator final : public YarrJITInfo {
             && term.quantityMaxCount >= leastTurnsThatCount;
     }
 
-    // At most what a search does from one place where everything fails.
-    struct StepsFromOnePlace {
-        static constexpr uint64_t unknown = std::numeric_limits<uint32_t>::max();
-
-        static uint64_t sum(uint64_t a, uint64_t b) { return std::min(a + b, unknown); }
-        static uint64_t product(uint64_t a, uint64_t b) { return std::min(a * b, unknown); }
-
-        uint64_t ways { 1 };
-        uint64_t tryingEveryWay { 0 }; // As compiled code does.
-        uint64_t tryingEachStateOnce { 0 }; // As the interpreter does with its table. It reads a run once for all places, but each end of a run that may go on in several ways, and each turn of a counted group, is a state of its own at each place.
-        uint64_t emptyWays { 0 }; // Of a group: alternatives without a term. The ways leave them out.
-    };
-
-    // What to take for a run before the analysis has said whether what follows it can begin with a character that it takes: the most that the table can save, or the least.
-    enum class SavingsInRuns : uint8_t { Most, Least };
-
-    static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternTerm& term, SavingsInRuns savings, StackCheck& stackCheck)
-    {
-        using Steps = StepsFromOnePlace;
-        const uint64_t turns = term.quantityMaxCount;
-        const bool isFixed = term.quantityType == QuantifierType::FixedCount;
-        switch (term.type) {
-        case PatternTerm::Type::AssertionBOL:
-        case PatternTerm::Type::AssertionEOL:
-        case PatternTerm::Type::AssertionWordBoundary:
-            return Steps { 1, 1, 1 };
-        case PatternTerm::Type::PatternCharacter:
-        case PatternTerm::Type::CharacterClass:
-            if (turns >= Steps::unknown)
-                return std::nullopt;
-            if (isFixed)
-                return Steps { 1, turns, turns };
-            if (term.possessive())
-                return Steps { 1, turns, 1 };
-            // Where the run takes nothing that can follow it, as in /(?:ab?){0,64}e/, what follows fails at once at every end but the last.
-            if (pattern.m_firstFollowSets.areDisjoint(term.m_matchedSet, term.m_followSet))
-                return Steps { 1, 2 * turns, 1 };
-            // Each end is a state.
-            if (pattern.m_analysis == PatternAnalysis::Performed)
-                return Steps { turns + 1, turns, turns + 1 };
-            return savings == SavingsInRuns::Most ? Steps { turns + 1, turns, 1 } : Steps { 1, turns, turns + 1 };
-        case PatternTerm::Type::ParenthesesSubpattern: {
-            if (turns >= Steps::unknown)
-                return std::nullopt;
-            auto turn = stepsFromOnePlace(pattern, *term.parentheses.disjunction, savings, stackCheck);
-            if (!turn)
-                return std::nullopt;
-            uint64_t waysToTurn = 1;
-            uint64_t waysToAnyTurn = 0;
-            // A turn that takes nothing is the last one, so its ways do not multiply. Where a least number of turns has to be made there may be several.
-            uint64_t waysToEnd = 1;
-            if (!isFixed && !term.quantityMinCount)
-                waysToEnd += turn->emptyWays;
-            else
-                turn->ways = Steps::sum(turn->ways, turn->emptyWays);
-            if (turn->ways == 1)
-                waysToAnyTurn = turns;
-            else {
-                for (uint64_t i = 0; i < turns && waysToAnyTurn < Steps::unknown; ++i) {
-                    waysToAnyTurn = Steps::sum(waysToAnyTurn, waysToTurn);
-                    waysToTurn = Steps::product(waysToTurn, turn->ways);
-                }
-            }
-            return Steps { Steps::product(isFixed ? waysToTurn : Steps::sum(waysToAnyTurn, waysToTurn), waysToEnd), Steps::product(waysToAnyTurn, turn->tryingEveryWay), Steps::product(turns, turn->tryingEachStateOnce) };
-        }
-        case PatternTerm::Type::NumberedBackReference:
-        case PatternTerm::Type::NamedBackReference:
-        case PatternTerm::Type::NumberedForwardReference:
-        case PatternTerm::Type::NamedForwardReference:
-        case PatternTerm::Type::ParentheticalAssertion:
-        case PatternTerm::Type::DotStarEnclosure:
-            return std::nullopt;
-        }
-        RELEASE_ASSERT_NOT_REACHED();
-    }
-
-    // Whether at most one of the two matches at a place: they begin with other characters, as in a|b, or differ at a later one, as in jan|jun or [ab]x|[bc]y.
-    static bool excludeEachOther(const YarrPattern& pattern, const PatternAlternative& one, const PatternAlternative& other)
-    {
-        if (one.m_minimumSize && other.m_minimumSize && pattern.m_firstFollowSets.areDisjoint(one.m_firstSet, other.m_firstSet))
-            return true;
-        auto takesOneCharacter = [](const PatternTerm& term) {
-            return (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
-                && term.quantityType == QuantifierType::FixedCount && term.quantityMaxCount == 1 && term.matchDirection() == Forward;
-        };
-        for (size_t i = 0; i < std::min(one.m_terms.size(), other.m_terms.size()); ++i) {
-            const PatternTerm& termOfOne = one.m_terms[i];
-            const PatternTerm& termOfOther = other.m_terms[i];
-            if (!takesOneCharacter(termOfOne) || !takesOneCharacter(termOfOther))
-                return false;
-            bool areCharacters = termOfOne.type == PatternTerm::Type::PatternCharacter && termOfOther.type == PatternTerm::Type::PatternCharacter && !termOfOne.ignoreCase() && !termOfOther.ignoreCase();
-            if (areCharacters ? termOfOne.patternCharacter != termOfOther.patternCharacter : pattern.m_firstFollowSets.areDisjoint(termOfOne.m_matchedSet, termOfOther.m_matchedSet))
-                return true;
-        }
-        return false;
-    }
-
-    // Then the ways through a group do not add up. Leaves out the empty alternatives.
-    static bool alternativesExcludeEachOther(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings)
-    {
-        auto& alternatives = disjunction.m_alternatives;
-        // Each is compared with each other.
-        constexpr size_t mostAlternativesCompared = 64;
-        if (&disjunction == pattern.m_body || alternatives.size() < 2 || alternatives.size() > mostAlternativesCompared)
-            return false;
-        // Only the analysis knows what a class matches.
-        const bool mayExclude = pattern.m_analysis != PatternAnalysis::Performed && savings == SavingsInRuns::Least;
-        for (size_t i = 1; i < alternatives.size(); ++i) {
-            for (size_t j = 0; j < i; ++j) {
-                if (!alternatives[i]->m_terms.isEmpty() && !alternatives[j]->m_terms.isEmpty() && !excludeEachOther(pattern, *alternatives[i], *alternatives[j]))
-                    return mayExclude;
-            }
-        }
-        return true;
-    }
-
-    static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings, StackCheck& stackCheck)
-    {
-        using Steps = StepsFromOnePlace;
-        if (!stackCheck.isSafeToRecurse()) [[unlikely]]
-            return std::nullopt;
-        const bool excludeEachOther = alternativesExcludeEachOther(pattern, disjunction, savings);
-        Steps result { 0, 0, 0 };
-        for (auto& alternative : disjunction.m_alternatives) {
-            if (alternative->m_terms.isEmpty()) {
-                ++result.emptyWays;
-                continue;
-            }
-            Steps inAlternative { 1, 0, 0 };
-            for (auto& term : alternative->m_terms) {
-                auto steps = stepsFromOnePlace(pattern, term, savings, stackCheck);
-                if (!steps)
-                    return std::nullopt;
-                inAlternative.tryingEveryWay = Steps::sum(inAlternative.tryingEveryWay, Steps::product(inAlternative.ways, steps->tryingEveryWay));
-                inAlternative.tryingEachStateOnce = Steps::sum(inAlternative.tryingEachStateOnce, steps->tryingEachStateOnce);
-                inAlternative.ways = Steps::product(inAlternative.ways, steps->ways);
-            }
-            if (excludeEachOther) {
-                // The others fail at their first character.
-                result.ways = std::max(result.ways, inAlternative.ways);
-                result.tryingEveryWay = std::max(result.tryingEveryWay, inAlternative.tryingEveryWay);
-                result.tryingEachStateOnce = std::max(result.tryingEachStateOnce, inAlternative.tryingEachStateOnce);
-                continue;
-            }
-            result.ways = Steps::sum(result.ways, inAlternative.ways);
-            result.tryingEveryWay = Steps::sum(result.tryingEveryWay, inAlternative.tryingEveryWay);
-            result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, inAlternative.tryingEachStateOnce);
-        }
-        if (excludeEachOther) {
-            result.tryingEveryWay = Steps::sum(result.tryingEveryWay, disjunction.m_alternatives.size());
-            result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, disjunction.m_alternatives.size());
-        }
-        return result;
-    }
-
-    // A search with /(?:ab?){0,64}e/ does no more than a limited work at each place, and the table of the interpreter saves none of it: each place has states of its own, and a step takes the
-    // interpreter 5 to 12 times as long. With /(?:a|aa){0,12}e/ the ways double with each turn, and the table saves nearly all. Measured over such patterns on x86-64 and ARM64, a count that begins
-    // at 30 steps for each state makes a search take up to 2.4 times as long, and one that begins at 50 up to 1.4 times.
-    static bool tableSavesMostSteps(const StepsFromOnePlace& steps)
-    {
-        constexpr uint64_t leastStepsForEachState = 50;
-        return steps.tryingEveryWay == StepsFromOnePlace::unknown || steps.tryingEveryWay > leastStepsForEachState * steps.tryingEachStateOnce;
-    }
-
-    bool isTriedAtOnePlace() const
-    {
-        if (m_pattern.sticky())
-            return true;
-        return !m_pattern.multiline() && !m_pattern.m_containsModifiers && std::ranges::all_of(m_pattern.m_body->m_alternatives, [](auto& alternative) {
-            return alternative->m_startsWithBOL;
-        });
-    }
-
     bool interpreterCanSaveSteps() const
     {
-        StackCheck stackCheck;
-        auto steps = stepsFromOnePlace(m_pattern, *m_pattern.m_body, SavingsInRuns::Most, stackCheck);
-        if (!steps)
-            return true;
-        if (!tableSavesMostSteps(*steps))
-            return false;
-        // A search that makes fewer steps than it has reads never uses them up.
-        if (isTriedAtOnePlace())
-            return steps->tryingEveryWay > static_cast<uint64_t>(leastReadsBeforeHandingOver);
-        if (m_pattern.m_analysis == PatternAnalysis::Performed || m_patternString.isNull())
-            return true;
-        // Without the analysis each run seems to have as many ends as it takes characters. To read the pattern again with the analysis takes longer than most searches, so this asks first
-        // whether that could change the answer.
-        steps = stepsFromOnePlace(m_pattern, *m_pattern.m_body, SavingsInRuns::Least, stackCheck);
-        if (!steps || tableSavesMostSteps(*steps))
-            return true;
-        ErrorCode errorCode { ErrorCode::NoError };
-        YarrPattern analyzed(m_patternString, m_pattern.m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Performed);
-        if (hasError(errorCode))
-            return true;
-        steps = stepsFromOnePlace(analyzed, *analyzed.m_body, SavingsInRuns::Most, stackCheck);
-        return !steps || tableSavesMostSteps(*steps);
+        if (!m_interpreterCanSaveSteps)
+            m_interpreterCanSaveSteps = canTableSaveSteps(m_pattern, m_patternString);
+        return *m_interpreterCanSaveSteps;
     }
 
     // The first loop of a pattern that is tried at one place only runs once.
@@ -14689,6 +14500,7 @@ private:
     const YarrPattern& m_pattern;
 #endif
     const StringView m_patternString;
+    mutable std::optional<bool> m_interpreterCanSaveSteps;
 
     const CharSize m_charSize;
     const ExecutionMode m_executionMode;

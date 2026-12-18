@@ -1900,7 +1900,7 @@ public:
         if (!isSafeToRecurse()) [[unlikely]]
             return JSRegExpResult::ErrorNoMemory;
 
-        if (countsTowardMatchLimit(disjunction, btrack) && !--remainingMatchCount) {
+        if (countsTowardMatchLimit(disjunction, btrack) && !--remainingMatchCount && !pattern->m_needsNoMatchLimit) {
             dataLogLnIf(verbose, "      Reached match limit - Returning ErrorHitLimit");
             return JSRegExpResult::ErrorHitLimit;
         }
@@ -3455,8 +3455,10 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     auto flatProgram = compileFlatProgram(pattern);
     if (!flatProgram) {
         dataLogLnIf(Options::dumpCompiledRegExpPatterns() || Options::verboseRegExpCompilation(), "Runs in the bytecode interpreter: ", description(flatProgram.error()));
+        bool needsNoMatchLimit = !canTableSaveSteps(pattern, source);
         auto bytecode = ByteCompiler(pattern, countsWhatJITCounts ? ByteCompiler::Counts::WhatJITCounts : ByteCompiler::Counts::WhatBytecodeCounts).compile(allocator, lock, errorCode);
         if (bytecode) {
+            bytecode->m_needsNoMatchLimit = needsNoMatchLimit;
             bytecode->m_flatProgramDecline = flatProgram.error();
             if (!requiredTexts.isEmpty())
                 dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", requiredTexts.size(), " texts that every match holds");
@@ -3495,7 +3497,9 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     dataLogLnIf(Options::dumpCompiledRegExpPatterns() || Options::verboseRegExpCompilation(), "Runs on a flat program");
     if (Options::validateRegExpFlatProgram()) [[unlikely]] {
         ErrorCode ignoredErrorCode { ErrorCode::NoError };
+        bool needsNoMatchLimit = !canTableSaveSteps(pattern, source);
         if (auto bytecode = ByteCompiler(pattern, ByteCompiler::Counts::WhatJITCounts).compile(allocator, lock, ignoredErrorCode)) {
+            bytecode->m_needsNoMatchLimit = needsNoMatchLimit;
             bytecode->m_flatProgram = WTF::move(*flatProgram);
             bytecode->m_source = source;
             bytecode->m_requiredTexts = WTF::move(requiredTexts);
@@ -3625,6 +3629,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
         }
     }
 
+    // The program that counts turns makes attempts that the others leave out, so it only compares where the limit counts.
+    if (!program.jitCountsTurns)
+        return;
     unsigned remainingTurns { 0 };
     Vector<unsigned, 32> countingOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
     auto countingResult = matchCountingTurns(bytecode, input, start, countingOutput.mutableSpan().data(), remainingTurns);
@@ -3689,6 +3696,9 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
 NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpretBehindMatchLimit);
+    // The JIT has counted turns because it knew less about the pattern: see canTableSaveSteps(). This search needs no limit.
+    if (bytecode->m_flatProgram ? !bytecode->m_flatProgram->jitCountsTurns : bytecode->m_needsNoMatchLimit)
+        return interpret(bytecode, input, start, output);
     return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output) : offsetNoMatch;
 }
 
@@ -3725,9 +3735,11 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
             YarrPattern pattern(bytecode->m_source, bytecode->m_flags, errorCode);
             if (hasError(errorCode))
                 return offsetNoMatch;
+            bool needsNoMatchLimit = !canTableSaveSteps(pattern, bytecode->m_source);
             bytecode->m_bytecodeBehindFlatProgram = ByteCompiler(pattern, ByteCompiler::Counts::WhatJITCounts).compile(bytecode->m_allocator, bytecode->m_lock, errorCode);
             if (!bytecode->m_bytecodeBehindFlatProgram)
                 return offsetNoMatch;
+            bytecode->m_bytecodeBehindFlatProgram->m_needsNoMatchLimit = needsNoMatchLimit;
             bytecode->m_bytecodeBehindFlatProgram->m_requiredTexts = bytecode->m_requiredTexts;
         }
         bytecode = bytecode->m_bytecodeBehindFlatProgram.get();

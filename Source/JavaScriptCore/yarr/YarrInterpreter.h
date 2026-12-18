@@ -593,6 +593,8 @@ public:
     static constexpr ptrdiff_t offsetOfFlatProgram() { return OBJECT_OFFSETOF(BytecodePattern, m_flatProgram); }
 
     std::unique_ptr<FlatProgram> m_flatProgram;
+    // See canTableSaveSteps().
+    bool m_needsNoMatchLimit { false };
     std::optional<FlatProgramDecline> m_flatProgramDecline;
     RequiredTexts m_requiredTexts;
     // A pattern that has only a flat program gets its bytecode out of its text on the day the flat program runs out of frames.

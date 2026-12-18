@@ -484,6 +484,11 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
+// See YarrGenerator::planReadLimit().
+constexpr unsigned leastReadsBeforeHandingOver = 65536;
+// False: a search with the pattern does only a limited work at each place. So it ends in a time in proportion to the length of the subject, and needs neither a table of failed searches nor a limit.
+// The string is that of the pattern. It is only used for a pattern without the analysis, and may be null.
+bool canTableSaveSteps(const YarrPattern&, StringView patternString);
 // Whether compileFlatProgram() declines the pattern for something that it holds. It takes one walk to say so. A pattern that is only too large is not found.
 bool holdsWhatFlatProgramsDecline(const YarrPattern&);
 // Whether interpretBehindReadLimit() will be able to finish a search for the pattern.
