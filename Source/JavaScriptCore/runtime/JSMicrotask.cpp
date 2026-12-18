@@ -254,9 +254,7 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
     return JSValue::decode(enterVM<vmEntryToNative>(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
 }
 
-// runInternalMicrotask dispatches with a tail call per job, which requires every job to share its
-// exact signature. NEVER_INLINE keeps (PGO) inlining from growing the dispatcher's stack frame, since
-// a larger frame and its stack check would be paid by every microtask, not just the inlined one.
+// Bun: runInternalMicrotask calls these through a table. A dispatcher in between would copy the arguments on the stack again for every job.
 // Bun: a microtask has a fourth argument here (maxMicrotaskArguments): the async context, or an argument of Bun's own jobs.
 #define JSC_DECLARE_INTERNAL_MICROTASK_JOB(name) \
     static NEVER_INLINE void run##name(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*);
@@ -2210,7 +2208,7 @@ static void asyncFunctionArrangeAwaitResume(JSGlobalObject* globalObject, VM& vm
 }
 
 // Drives one step of a suspended async function's continuation.
-static void asyncFunctionGeneratorBodyCall(JSGlobalObject* generatorGlobalObject, VM& vm, JSAsyncFunctionGenerator* generator, JSValue resolution, JSGenerator::ResumeMode resumeMode, MicrotaskCallCache* microtaskCallCache)
+static ALWAYS_INLINE void asyncFunctionGeneratorBodyCall(JSGlobalObject* generatorGlobalObject, VM& vm, JSAsyncFunctionGenerator* generator, JSValue resolution, JSGenerator::ResumeMode resumeMode, MicrotaskCallCache* microtaskCallCache)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2324,7 +2322,6 @@ static void runAsyncGeneratorDriverResume(JSGlobalObject* globalObject, VM& vm, 
 #endif
 }
 
-// These must not be noreturn: a [[clang::musttail]] call to a noreturn function cannot be lowered.
 IGNORE_WARNINGS_BEGIN("missing-noreturn")
 static void runNone(JSGlobalObject*, VM&, InternalMicrotask, uint8_t, JSValue, JSValue, JSValue, JSValue, MicrotaskCallCache*)
 {
@@ -2775,35 +2772,11 @@ static void runBunInvokeJobWithArguments(JSGlobalObject* globalObject, VM& vm, I
 }
 #endif
 
-#if ENABLE(AOT) && OS(WINDOWS) && COMPILER(CLANG)
-// As LEAVE_FOR_COMPILED_JOB: MUST_TAIL_CALL is empty on Windows, and the frame has to end here there too.
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB [[clang::musttail]] return
-#elif USE(BUN_JSC_ADDITIONS)
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB MUST_TAIL_CALL return
-#else
-// A job has the fourth argument in its signature and the dispatcher has not, so this is no tail call.
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB return
-#endif
-
-#if USE(BUN_JSC_ADDITIONS)
-void runInternalMicrotask(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
-#else
-void runInternalMicrotask(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, MicrotaskCallCache* microtaskCallCache)
-#endif
-{
-#if !USE(BUN_JSC_ADDITIONS)
-    JSValue argument3;
-#endif
-    switch (task) {
-#define JSC_DISPATCH_INTERNAL_MICROTASK_JOB(name) \
-    case InternalMicrotask::name: \
-        JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB run##name(globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache);
-        JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_DISPATCH_INTERNAL_MICROTASK_JOB)
-#undef JSC_DISPATCH_INTERNAL_MICROTASK_JOB
-    }
-}
-
-#undef JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB
+constinit decltype(internalMicrotaskJobs) internalMicrotaskJobs {
+#define JSC_LIST_INTERNAL_MICROTASK_JOB(name) run##name,
+    JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_LIST_INTERNAL_MICROTASK_JOB)
+#undef JSC_LIST_INTERNAL_MICROTASK_JOB
+};
 
 } // namespace JSC
 
