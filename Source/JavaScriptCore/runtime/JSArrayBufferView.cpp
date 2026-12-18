@@ -171,8 +171,9 @@ JSArrayBufferView::JSArrayBufferView(VM& vm, ConstructionContext& context)
     , m_byteOffset(context.byteOffset())
     , m_mode(context.mode())
 {
-    setButterfly(vm, context.butterfly());
     m_vector.setWithoutBarrier(context.vector());
+    // Last, so that the slow path of its barrier needs no registers saved.
+    setButterfly(vm, context.butterfly());
 }
 
 void JSArrayBufferView::finishCreation(VM& vm)

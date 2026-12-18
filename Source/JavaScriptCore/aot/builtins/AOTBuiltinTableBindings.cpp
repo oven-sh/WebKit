@@ -200,8 +200,11 @@ BuiltinClassID BuiltinBindings::findHostClass(JSGlobalObject* realm, Structure* 
     const ClassInfo* info = structure->classInfoForCells();
     BuiltinClassID found;
     for (size_t index = 0; index < structures.size(); ++index) {
-        if (structures[index] != structure) [[likely]]
-            continue;
+        auto* rest = std::bit_cast<const uint64_t*>(&structures[index]);
+        auto* match = WTF::find64(rest, std::bit_cast<uint64_t>(structure), structures.size() - index);
+        if (!match)
+            break;
+        index += match - rest;
         const BuiltinClassBinding& binding = host->classes[index];
         if (!binding.instanceClassInfo || info->isSubClassOf(binding.instanceClassInfo))
             found = binding.builtinClass;
