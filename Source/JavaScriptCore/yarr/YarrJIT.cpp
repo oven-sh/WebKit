@@ -3494,6 +3494,9 @@ class YarrGenerator final : public YarrJITInfo {
         MaskedAlternativeInfo* m_maskedAltInfo { nullptr };
 #if defined(YARR_FOR_IMAGE)
         std::optional<StartPositionSearch> m_startPositionSearch;
+        // See planSkipsInLazyRuns().
+        std::optional<StartPositionSearch> m_skipInLazyRun;
+        unsigned m_unitsFromSkipToIndex { 0 };
 #endif
 
         // Set on the alternative Begin/Next/End ops of a nested disjunction whose
@@ -6208,6 +6211,9 @@ class YarrGenerator final : public YarrJITInfo {
         if (!checksInputInRoutine)
 #endif
         nonGreedyFailures.append(atEndOfInput());
+#if defined(YARR_FOR_IMAGE)
+        if (!op.m_skipInLazyRun)
+#endif
         nonGreedyFailures.append(m_jit.branch32(MacroAssembler::Equal, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)));
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
@@ -6255,6 +6261,10 @@ class YarrGenerator final : public YarrJITInfo {
         countRead(op);
 #endif
 
+#if defined(YARR_FOR_IMAGE) && (CPU(X86_64) || CPU(ARM64))
+        if (op.m_skipInLazyRun)
+            generateSkipInLazyRun(op, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
+#endif
         m_jit.jump(op.m_reentry);
 
         if (!nonGreedyFailuresDecrementIndex.empty()) {
@@ -11580,6 +11590,151 @@ class YarrGenerator final : public YarrJITInfo {
             m_ops[*search.settledTermOp].m_isDeadCode = true;
     }
 
+    void callRoutineOfSearch(const StartPositionSearch& search)
+    {
+        if (search.exactUnits) {
+            uint64_t repeats = m_charSize == CharSize::Char8 ? 0x01010101 : 0x00010001;
+            moveConstant((*search.exactUnits)[0] * repeats | (*search.exactUnits)[1] * repeats << 32, m_regs.regT1);
+            callRoutine(SharedRoutine::FindFirstOfTwoUnits { m_charSize });
+            return;
+        }
+        auto [low, high] = search.asciiMembers;
+        SharedRoutine::FindFirstOfClass routine = startPositionSearchRoutine(search);
+        if (routine.words == ClassWords::Both) {
+            BoyerMooreBitmap::Map map;
+            map.storage()[0] = low;
+            map.storage()[1] = high;
+            m_addressing.moveAddressOfData(asBytes(getBoyerMooreBitmap(map)), m_regs.regT1);
+        } else
+            moveConstant(low ? low : high, m_regs.regT1);
+        callRoutine(routine);
+    }
+
+    // A lazy run takes one more unit each time the rest of the pattern fails: /<!--[^]*?-->/. The rest can only match where its first unit stands. So the run goes on at once to
+    // the next such unit, or to the next one that it cannot take.
+    static constexpr unsigned leastRarityOfUnitWorthSkippingTo = 3;
+    static constexpr unsigned greatestRarityOfLettersAndDigits = 5;
+    static constexpr unsigned unitsTakenBeforeSkip = 8;
+
+    static unsigned rarityOfStops(const std::array<uint64_t, 2>& asciiMembers)
+    {
+        constexpr uint64_t digits = 0x3ffull << '0';
+        constexpr uint64_t letters = 0x3ffffffull << ('A' - 64) | 0x3ffffffull << ('a' - 64);
+        unsigned rarity = rarityOfUnits(asciiMembers, false);
+        // A long run often passes over text such as base64, where any letter is common.
+        if ((asciiMembers[0] & digits) || (asciiMembers[1] & letters))
+            return std::min(rarity, greatestRarityOfLettersAndDigits);
+        return rarity;
+    }
+
+    std::optional<StartPositionSearch> planSkipTo(const CharacterSet& next, const CharacterSet& run) const
+    {
+        constexpr char32_t firstNonASCII = BoyerMooreBitmap::mapSize;
+        const char32_t lastCharacter = m_charSize == CharSize::Char8 ? 0xff : 0xffff;
+        StartPositionSearch search;
+        Vector<char16_t, 3> units;
+        bool hasManyUnits = false;
+        bool stopsAtNonASCII = false;
+        auto stopAt = [&](char32_t begin, char32_t end) {
+            end = std::min(end, lastCharacter);
+            for (char32_t character = begin; character <= end; ++character) {
+                if (character < firstNonASCII)
+                    search.asciiMembers[character / 64] |= 1ull << (character % 64);
+                else
+                    stopsAtNonASCII = true;
+                if (units.contains(static_cast<char16_t>(character)))
+                    continue;
+                if (units.size() == 2) {
+                    hasManyUnits = true;
+                    if (character >= firstNonASCII)
+                        return;
+                } else
+                    units.append(static_cast<char16_t>(character));
+            }
+        };
+        for (auto [begin, end] : next.ranges)
+            stopAt(begin, end);
+        char32_t firstUnseen = 0;
+        for (auto [begin, end] : run.ranges) {
+            if (begin > firstUnseen)
+                stopAt(firstUnseen, begin - 1);
+            firstUnseen = end + 1;
+        }
+        stopAt(firstUnseen, lastCharacter);
+
+        // Wide texts often hold little else than units that are not ASCII.
+        if (units.isEmpty() || (hasManyUnits && stopsAtNonASCII))
+            return std::nullopt;
+        if (rarityOfStops(search.asciiMembers) < leastRarityOfUnitWorthSkippingTo)
+            return std::nullopt;
+        if (!hasManyUnits && canGenerateSharedRoutine(SharedRoutine { SharedRoutine::FindFirstOfTwoUnits { m_charSize } }))
+            search.exactUnits = std::array<char16_t, 2> { units[0], units.last() };
+        else if (stopsAtNonASCII || !canGenerateSharedRoutine(SharedRoutine { startPositionSearchRoutine(search) }))
+            return std::nullopt;
+        return search;
+    }
+
+    void planSkipsInLazyRuns()
+    {
+        if (m_decodeSurrogatePairs || m_executionMode == ExecutionMode::InlineTest)
+            return;
+        auto isAtom = [](const YarrOp& op) {
+            return op.m_op == YarrOpCode::Term && op.m_direction == Forward && op.m_term->m_matchedSet != CharacterSetID::Unknown
+                && (op.m_term->type == PatternTerm::Type::PatternCharacter || op.m_term->type == PatternTerm::Type::CharacterClass);
+        };
+        for (size_t i = 0; i < m_ops.size(); ++i) {
+            YarrOp& op = m_ops[i];
+            if (!isAtom(op) || op.m_term->type != PatternTerm::Type::CharacterClass || op.m_term->quantityType != QuantifierType::NonGreedy || op.m_term->quantityMaxCount != quantifyInfinite)
+                continue;
+            const CharacterSet& run = m_pattern.m_firstFollowSets.set(op.m_term->m_matchedSet);
+            bool takesEveryUnit = run.ranges.size() == 1 && !run.ranges[0].first && run.ranges[0].second >= (m_charSize == CharSize::Char8 ? 0xff : 0xffff);
+            unsigned greatestRarity = 0;
+            for (size_t next = i + 1; next < m_ops.size(); ++next) {
+                if (isOnceGroupBoundary(next))
+                    continue;
+                if (!isAtom(m_ops[next]) || m_ops[next].m_term->quantityType != QuantifierType::FixedCount || !m_ops[next].m_term->quantityMaxCount)
+                    break;
+                // termOrderOf() moves classes behind the characters that follow them. A search at a later place than the run's next one would not see the units that end the run.
+                const PatternTerm& rest = *m_ops[next].m_term;
+                if ((rest.inputPosition != op.m_term->inputPosition && !takesEveryUnit) || rest.inputPosition >= op.m_checkedOffset.value())
+                    continue;
+                auto search = planSkipTo(m_pattern.m_firstFollowSets.set(rest.m_matchedSet), run);
+                if (!search)
+                    continue;
+                unsigned rarity = rarityOfStops(search->asciiMembers);
+                if (op.m_skipInLazyRun && rarity <= greatestRarity)
+                    continue;
+                greatestRarity = rarity;
+                op.m_skipInLazyRun = search;
+                op.m_unitsFromSkipToIndex = op.m_checkedOffset.value() - rest.inputPosition;
+            }
+            if (!op.m_skipInLazyRun)
+                continue;
+            m_skipsInLazyRuns = true;
+        }
+    }
+
+    // Behind a unit that the run has just taken. Falls through with index and count as if the run had taken every unit in front of the place that was found.
+    void generateSkipInLazyRun(YarrOp& op, unsigned countSlot, MacroAssembler::RegisterID count)
+    {
+        JIT_COMMENT(m_jit, "skip in a lazy run");
+        dataLogLnIf(Options::verboseRegExpCompilation(), "Skips in a lazy run");
+        m_jit.branch32(MacroAssembler::Below, count, MacroAssembler::TrustedImm32(unitsTakenBeforeSkip)).linkTo(op.m_reentry, &m_jit);
+        // The routine takes the register of the count.
+        m_jit.sub32(m_regs.index, count, m_regs.regT0);
+        storeToFrame(m_regs.regT0, countSlot);
+        m_jit.sub32(MacroAssembler::Imm32(op.m_unitsFromSkipToIndex), m_regs.index);
+        callRoutineOfSearch(*op.m_skipInLazyRun);
+        m_jit.add32(MacroAssembler::Imm32(op.m_unitsFromSkipToIndex), m_regs.index);
+        MacroAssembler::Jump isInSubject = m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.length);
+        m_jit.move(m_regs.length, m_regs.index);
+        isInSubject.link(&m_jit);
+        loadFromFrame(countSlot, m_regs.regT0);
+        m_jit.sub32(m_regs.index, m_regs.regT0, count);
+        m_usesSIMD = true;
+        m_usesT2 = true;
+    }
+
     static constexpr unsigned leastRarityOfStartPreferredToStride = 8;
     static constexpr unsigned unitsProbedBeforeStartPositionSearch = 8;
     static constexpr unsigned leastRestWorthCallOfStartPositionSearch = 16;
@@ -12362,6 +12517,10 @@ class YarrGenerator final : public YarrJITInfo {
         // But doing this check explicitly for safety.
         if (mayCall())
             return std::nullopt;
+#if defined(YARR_FOR_IMAGE)
+        if (m_skipsInLazyRuns)
+            return std::nullopt;
+#endif
 
         // Only use SIMD if we have valid SIMD registers
         if (m_regs.vectorTemp0 == InvalidFPRReg)
@@ -12627,6 +12786,10 @@ class YarrGenerator final : public YarrJITInfo {
             return false;
         if (mayCall()) // calls clobber the vector registers
             return false;
+#if defined(YARR_FOR_IMAGE)
+        if (m_skipsInLazyRuns)
+            return false;
+#endif
         if (m_regs.vectorTemp0 == InvalidFPRReg || m_regs.vectorInput0 == InvalidFPRReg)
             return false;
 #if CPU(X86_64)
@@ -13340,6 +13503,7 @@ public:
         computeClaimsSinceMatchStart();
         findAlternativesNeverTriedAgain();
 #if CPU(X86_64) || CPU(ARM64)
+        planSkipsInLazyRuns();
         planRequiredTextSearches();
 #endif
         planForFailedRuns();
@@ -14046,6 +14210,9 @@ private:
 
     bool m_usesSIMD : 1 { false };
     bool m_usesT2 : 1 { false };
+#if defined(YARR_FOR_IMAGE)
+    bool m_skipsInLazyRuns : 1 { false };
+#endif
     // True when MatchOnly mode needs internal subpattern output storage for backreferences
     bool m_needsInternalSubpatternOutput : 1 { false };
     unsigned m_callFrameSizeInBytes;
