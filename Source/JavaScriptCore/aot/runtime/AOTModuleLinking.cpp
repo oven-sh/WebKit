@@ -251,11 +251,11 @@ void Modules::checkRequiredNames(std::span<const ModuleID> modules, ModulesAsked
                     runFileBesideMock(file);
                     RETURN_IF_EXCEPTION(scope, void());
                 }
-                if (m_modulesAskedForOwnNames.get(exporter.index()))
+                if (ofThread().modulesAskedForOwnNames.get(exporter.index()))
                     continue;
-                m_modulesAskedForOwnNames.set(exporter.index());
+                ofThread().modulesAskedForOwnNames.set(exporter.index());
                 JSObject* own = originalNamespace(exporter);
-                m_modulesAskedForOwnNames.clear(exporter.index());
+                ofThread().modulesAskedForOwnNames.clear(exporter.index());
                 RETURN_IF_EXCEPTION(scope, void());
                 bool isExported = own->hasProperty(m_instance.globalObject, identifier(requiredName.name));
                 RETURN_IF_EXCEPTION(scope, void());
@@ -2978,9 +2978,9 @@ auto Modules::collectDynamicExports(ModuleID module) -> DynamicExportList
                     JSObject* own = beingMade != ofThread().namespacesBeingMade.end() ? beingMade->second : originalNamespace(source);
                     RETURN_IF_EXCEPTION(scope, { });
                     if (beingMade != ofThread().namespacesBeingMade.end())
-                        m_outermostNamespaceReadWhileBeingMade = std::min<size_t>(m_outermostNamespaceReadWhileBeingMade, beingMade - ofThread().namespacesBeingMade.begin());
+                        ofThread().outermostNamespaceReadWhileBeingMade = std::min<size_t>(ofThread().outermostNamespaceReadWhileBeingMade, beingMade - ofThread().namespacesBeingMade.begin());
                     else if (auto lacking = std::ranges::find(m_namespacesThatLackNames, own, &NamespaceThatLacksNames::object); lacking != m_namespacesThatLackNames.end())
-                        m_outermostNamespaceReadWhileBeingMade = std::min(m_outermostNamespaceReadWhileBeingMade, lacking->outermostRead);
+                        ofThread().outermostNamespaceReadWhileBeingMade = std::min(ofThread().outermostNamespaceReadWhileBeingMade, lacking->outermostRead);
                     std::span<const Identifier> names = namesAskedOf(own, DontEnumPropertiesMode::Include);
                     RETURN_IF_EXCEPTION(scope, { });
                     appendLiveExports(source, names, own);

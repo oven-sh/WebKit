@@ -4972,7 +4972,7 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     if (!namespaceObject)
         namespaceObject = ModuleNamespace::create(vm, namespaceStructure(shouldPreventExtensions), module, phase, { });
     size_t place = ofThread().namespacesBeingMade.size();
-    size_t outermostReadBefore = std::exchange(m_outermostNamespaceReadWhileBeingMade, notFound);
+    size_t outermostReadBefore = std::exchange(ofThread().outermostNamespaceReadWhileBeingMade, notFound);
     auto forgetsNamespacesThatLackNames = makeScopeExit([&] {
         m_namespacesThatLackNames.removeAllMatching([&](const NamespaceThatLacksNames& lacking) {
             if (lacking.outermostRead < place)
@@ -4990,9 +4990,9 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     createDynamicExports(module, exportObjects.names, exportObjects.capturedValues, exportObjects.liveSources);
     if (phase == ModulePhase::Evaluation)
         ofThread().namespacesBeingMade.removeLast();
-    size_t outermostRead = m_outermostNamespaceReadWhileBeingMade;
+    size_t outermostRead = ofThread().outermostNamespaceReadWhileBeingMade;
     bool lacksNames = phase == ModulePhase::Evaluation && outermostRead < place;
-    m_outermostNamespaceReadWhileBeingMade = std::min(outermostReadBefore, outermostRead);
+    ofThread().outermostNamespaceReadWhileBeingMade = std::min(outermostReadBefore, outermostRead);
     if (scope.exception()) [[unlikely]] {
         if (restored) {
             restored->replaceDynamicExports(vm, exportsBefore);
@@ -5476,9 +5476,9 @@ void Modules::resumeDelayedImport(JSArray* deferredCall)
         fulfilled->performPromiseThenWithContext(vm, realm, goOn, jsUndefined(), jsUndefined(), deferredCall);
         return;
     }
-    m_isResumingDelayedImport = true;
-    m_delayedImportSequenceNumber = deferredCall->getIndexQuickly(4).asUInt32();
-    m_isDelayedImportFromDependency = deferredCall->getIndexQuickly(5).asBoolean();
+    ofThread().isResumingDelayedImport = true;
+    ofThread().delayedImportSequenceNumber = deferredCall->getIndexQuickly(4).asUInt32();
+    ofThread().isDelayedImportFromDependency = deferredCall->getIndexQuickly(5).asBoolean();
     m_delayedImportTargets.removeFirst(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()));
     JSValue referrer = deferredCall->getIndexQuickly(2);
     JSPromise* loaded = import(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()), referrer.isUndefined() ? ModuleID() : ModuleID(referrer.asUInt32()));
@@ -5521,10 +5521,10 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     evictLoadedModules();
     SetForScope currentImportCallerModule(own.currentImportCallerModule, referrer);
     SetForScope currentImportRequestedModule(own.currentImportRequestedModule, module);
-    uint32_t callSequenceNumber = m_delayedImportSequenceNumber;
-    if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules && !m_isResumingDelayedImport) [[unlikely]]
+    uint32_t callSequenceNumber = own.delayedImportSequenceNumber;
+    if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules && !own.isResumingDelayedImport) [[unlikely]]
         noteRequestByTestFile(module);
-    if (auto* willLoad = m_mocks ? host().willLoad : nullptr; willLoad && referrer && !m_isResumingDelayedImport) [[unlikely]]
+    if (auto* willLoad = m_mocks ? host().willLoad : nullptr; willLoad && referrer && !own.isResumingDelayedImport) [[unlikely]]
         callSequenceNumber = willLoad(realm, fileOf(referrer), fileOf(module), LoadKind::Import);
     SetForScope currentImportSequenceNumber(own.currentImportSequenceNumber, callSequenceNumber);
 
@@ -5532,8 +5532,8 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         noteCompiledOriginal(referrer, OriginalRun::LoadsItsImporter);
     if (m_mocks && referrer && !m_filesWithCompiledOriginal.isEmpty() && status(module) < ModuleStatus::Evaluating) [[unlikely]]
         noteOriginalsWithLoadedImporter(module, referrer);
-    bool wasDelayed = std::exchange(m_isResumingDelayedImport, false);
-    bool isCallFromDependency = wasDelayed ? m_isDelayedImportFromDependency : referrer && isMocked(module) && status(fileOf(referrer)) == ModuleStatus::Evaluating && importsStatically(module, fileOf(referrer));
+    bool wasDelayed = std::exchange(own.isResumingDelayedImport, false);
+    bool isCallFromDependency = wasDelayed ? own.isDelayedImportFromDependency : referrer && isMocked(module) && status(fileOf(referrer)) == ModuleStatus::Evaluating && importsStatically(module, fileOf(referrer));
     SetForScope isCurrentImportFromDependency(own.isCurrentImportFromDependency, isCallFromDependency);
     removeUnusedLingeringMocks(module);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
@@ -12717,9 +12717,9 @@ bool ModuleRecord::isNamedByEndedMockInFrontOfItsStar(JSGlobalObject* globalObje
         return false;
     const ModuleExportData& entry = modules.table().exports(m_module)[index];
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    m_resolveSet.append(exportName.impl());
+    modules.resolveSet().append({ this, exportName.impl() });
     auto removeFromResolveSet = makeScopeExit([&] {
-        m_resolveSet.removeLast();
+        modules.resolveSet().removeLast();
     });
     auto providesSameBinding = [&](ModuleRequestData request) {
         ModuleID target = request.targetModule();
@@ -12797,9 +12797,10 @@ bool ModuleRecord::originalShows(JSGlobalObject* globalObject, const Identifier&
             return each.isShown;
     }
     Modules::AsksAnew asksAnew(modules());
-    m_resolveSet.append(exportName.impl());
+    size_t sizeOfResolveSet = modules().resolveSet().size();
+    modules().resolveSet().append({ this, exportName.impl() });
     for (const Asker& asker : askers)
-        asker.record->m_resolveSet.append(asker.name);
+        modules().resolveSet().append({ asker.record, asker.name });
     ModuleRecord* original = modules().ensureDisplacedRecord(m_module);
     modules().originalsBeingAsked().append({ m_module, original });
     Resolution shown = original->resolveExport(globalObject, exportName);
@@ -12813,9 +12814,7 @@ bool ModuleRecord::originalShows(JSGlobalObject* globalObject, const Identifier&
             isShown = provider->originalShows(globalObject, shown.localName, askers);
     }
     modules().originalsBeingAsked().removeLast();
-    for (const Asker& asker : askers)
-        asker.record->m_resolveSet.removeLast();
-    m_resolveSet.removeLast();
+    modules().resolveSet().shrink(sizeOfResolveSet);
     answered.removeAllMatching([&](const Modules::OriginalAnswered& each) {
         return each.depth > depth;
     });
@@ -12870,7 +12869,7 @@ auto ModuleRecord::resolveOwnExport(JSGlobalObject* globalObject, const Identifi
         return found;
     }
 
-    if (m_resolveSet.contains(exportName.impl()))
+    if (modules.resolveSet().contains(std::pair { this, exportName.impl() }))
         return Resolution::notFound();
 
     std::optional<unsigned> index = modules.table().findExport(m_module, exportName.impl());
@@ -12878,9 +12877,9 @@ auto ModuleRecord::resolveOwnExport(JSGlobalObject* globalObject, const Identifi
     if (!isDefault && !keepsToModule() && !modules.createsOwnNamespace(m_module) && modules.isMockedByFactoryThatTakesOriginal(m_module)) [[unlikely]] {
         bool mayCollideInOriginal = entry ? entry->isFromStarExport : modules.table().isAmbiguousExport(m_module, exportName.impl());
         if (AbstractModuleRecord* loaded = mayCollideInOriginal ? originalFromTextInModules(globalObject, modules, m_module) : nullptr) {
-            m_resolveSet.append(exportName.impl());
+            modules.resolveSet().append({ this, exportName.impl() });
             Resolution inOriginal = loaded->resolveExport(globalObject, exportName);
-            m_resolveSet.removeLast();
+            modules.resolveSet().removeLast();
             RETURN_IF_EXCEPTION(scope, Resolution::error());
             if (inOriginal.type == Resolution::Type::Ambiguous)
                 return Resolution::ambiguous();

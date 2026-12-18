@@ -1786,7 +1786,7 @@ JSObject* Modules::instanceNamespace(ModuleID module, Environment* instance, Mod
         auto* beingMade = ofThread().namespacesBeingMade[place].first == module ? dynamicDowncast<ModuleNamespace>(ofThread().namespacesBeingMade[place].second) : nullptr;
         if (!beingMade || beingMade->boundModuleInstance() != instance)
             continue;
-        m_outermostNamespaceReadWhileBeingMade = std::min(m_outermostNamespaceReadWhileBeingMade, place);
+        ofThread().outermostNamespaceReadWhileBeingMade = std::min(ofThread().outermostNamespaceReadWhileBeingMade, place);
         return beingMade;
     }
     JSObject* object = nullptr;
@@ -1799,12 +1799,12 @@ JSObject* Modules::instanceNamespace(ModuleID module, Environment* instance, Mod
         ModuleNamespace* ofReleased = ModuleNamespace::create(vm, namespaceStructure(true), module, phase, { }, instance);
         ModuleNamespace::DynamicExports exports;
         size_t place = ofThread().namespacesBeingMade.size();
-        size_t outermostReadBefore = std::exchange(m_outermostNamespaceReadWhileBeingMade, notFound);
+        size_t outermostReadBefore = std::exchange(ofThread().outermostNamespaceReadWhileBeingMade, notFound);
         ofThread().namespacesBeingMade.append({ module, ofReleased });
         createDynamicExports(module, exports.names, exports.capturedValues, exports.liveSources, instance);
         ofThread().namespacesBeingMade.removeLast();
-        bool lacksNames = m_outermostNamespaceReadWhileBeingMade < place;
-        m_outermostNamespaceReadWhileBeingMade = std::min(outermostReadBefore, m_outermostNamespaceReadWhileBeingMade);
+        bool lacksNames = ofThread().outermostNamespaceReadWhileBeingMade < place;
+        ofThread().outermostNamespaceReadWhileBeingMade = std::min(outermostReadBefore, ofThread().outermostNamespaceReadWhileBeingMade);
         RETURN_IF_EXCEPTION(scope, nullptr);
         ofReleased->replaceDynamicExports(vm, exports);
         fixHiddenExports(*ofReleased);
@@ -1817,7 +1817,7 @@ JSObject* Modules::instanceNamespace(ModuleID module, Environment* instance, Mod
     auto* created = dynamicDowncast<ModuleNamespace>(object);
     auto lacking = std::ranges::find(m_namespacesThatLackNames, object, &NamespaceThatLacksNames::object);
     if (lacking != m_namespacesThatLackNames.end())
-        m_outermostNamespaceReadWhileBeingMade = std::min(m_outermostNamespaceReadWhileBeingMade, lacking->outermostRead);
+        ofThread().outermostNamespaceReadWhileBeingMade = std::min(ofThread().outermostNamespaceReadWhileBeingMade, lacking->outermostRead);
     else if (created && created->boundModuleInstance() == instance && !(phase == ModulePhase::Defer && isMocked(module) && instance == currentInstance(module) && !m_linkedInstances.get(module.index()))) {
         writeField(instance, field, object);
         created->setBelongsToInstance();

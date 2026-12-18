@@ -282,7 +282,6 @@ private:
     Instance& m_instance;
     ModuleID m_module;
     const ModuleEvaluationStack* m_evaluationStack { nullptr };
-    Vector<UniquedStringImpl*, 2> m_resolveSet;
     Vector<std::pair<UniquedStringImpl*, ModuleID>, 2> m_compiledRequests;
     unsigned m_nextCompiledRequest { 0 };
     unsigned m_nextKeyOfCompiledRequest { 0 };

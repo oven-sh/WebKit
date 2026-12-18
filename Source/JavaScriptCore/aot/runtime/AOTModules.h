@@ -521,13 +521,14 @@ public:
         SetForScope<bool> m_scope;
     };
     Vector<std::pair<ModuleID, ModuleRecord*>, 2>& originalsBeingAsked() { return ofThread().originalsBeingAsked; }
+    Vector<std::pair<ModuleRecord*, UniquedStringImpl*>, 2>& resolveSet() { return ofThread().resolveSet; }
     struct OriginalAnswered {
         unsigned depth;
         ModuleID module;
         UniquedStringImpl* name;
         bool isShown;
     };
-    Vector<OriginalAnswered, 4>& originalsAnswered() { return m_originalsAnswered; }
+    Vector<OriginalAnswered, 4>& originalsAnswered() { return ofThread().originalsAnswered; }
     bool someMockIsSeen() const { return m_activeMockCount || !m_removedMocksInUse.isEmpty(); }
     bool setActiveMock(ModuleID, JSObject* mock, JSValue requireReturnValue, bool keepsEarlierMockForImporters = false);
     bool setMockInPlaceOfLibraryModule(ModuleID, JSObject* mock, JSValue requireReturnValue);
@@ -2225,7 +2226,6 @@ public:
 
     JSPromise* import(ModuleID, ModuleID referrer, JSValue options = jsUndefined());
     void resumeDelayedImport(JSArray* deferredCall);
-    bool m_isResumingDelayedImport { false };
     Vector<ModuleID, 2> m_delayedImportTargets;
     Vector<ModuleID, 2> m_factoryBlockedImportRoots;
     struct FactoryBlockedImport {
@@ -2965,7 +2965,6 @@ private:
         uint32_t m_timesWritten { 0 };
     };
     NumberOfMocksInPlace m_activeMockCount;
-    Vector<OriginalAnswered, 4> m_originalsAnswered;
     BitVector m_modulesWithActiveMock;
     mutable Vector<uint64_t> m_modulesSettledForLinks;
     uint32_t m_synchronousLoadCount { 0 };
@@ -3789,7 +3788,6 @@ private:
         BitVector filesThatHadRun { };
         bool wasInstalledAfterFailure { false };
     };
-    size_t m_outermostNamespaceReadWhileBeingMade { notFound };
     struct NamespaceThatLacksNames {
         ModuleID module;
         JSObject* object;
@@ -4050,8 +4048,6 @@ private:
     BitVector m_modulesNeedingMockReinstall;
     BitVector m_mocksWithoutFactory;
     BitVector m_modulesWithMockLoadError;
-    uint32_t m_delayedImportSequenceNumber { 0 };
-    bool m_isDelayedImportFromDependency { false };
     BitVector m_modulesWithCachedMockError;
     bool m_loaderMayHoldLoadsThatFactoryEnded { false };
     BitVector m_failedLoadModules;
@@ -4111,7 +4107,6 @@ private:
     BitVector m_filesEvaluatedByOwnFactory;
     BitVector m_originalsRequiredFromSource;
     BitVector m_filesThatRanDuringMockThatOnlyWaited;
-    BitVector m_modulesAskedForOwnNames;
     BitVector m_modulesUnderActualKey;
     BitVector m_modulesWithOriginalRestored;
     BitVector m_modulesWithoutTestFile;
@@ -4467,6 +4462,13 @@ public:
         Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> deferredExportsBeingRead; // The getters that are running.
         Vector<ModuleID, 2> modulesBeingRequired; // Those with LoadedModule::isBeingRequired, innermost last.
         size_t requireDepthWhenReadingExports { 0 };
+        bool isResumingDelayedImport { false };
+        bool isDelayedImportFromDependency { false };
+        uint32_t delayedImportSequenceNumber { 0 };
+        Vector<OriginalAnswered, 4> originalsAnswered;
+        size_t outermostNamespaceReadWhileBeingMade { notFound };
+        BitVector modulesAskedForOwnNames;
+        Vector<std::pair<ModuleRecord*, UniquedStringImpl*>, 2> resolveSet;
     };
     ALWAYS_INLINE OfThread& ofThread() const
     {
