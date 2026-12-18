@@ -1272,6 +1272,8 @@ struct MemoTableParts {
     static constexpr unsigned noLastTablePosition = std::numeric_limits<unsigned>::max();
     unsigned lastTablePosition { noLastTablePosition };
     bool hasPassedLastTablePosition { false };
+    // Then: where the attempt began that went past it.
+    unsigned startOfLastAttempt { 0 };
     // The searches whose frames lie below this depth have read a back reference, or have left out a search that may have.
     uint32_t depthOfReferenceReads { 0 };
 };
@@ -1307,6 +1309,14 @@ public:
         m_sizeOfPages = roundUpToMultipleOf(pageSize(), static_cast<size_t>(count) * sizeof(uint32_t));
         m_pages = OSAllocator::tryReserveUncommitted(m_sizeOfPages);
         return m_pages;
+    }
+
+    // The entries are empty again, and take no memory.
+    bool tryReserveAgain(uint64_t count)
+    {
+        ASSERT(m_pages);
+        OSAllocator::decommitAndRelease(std::exchange(m_pages, nullptr), m_sizeOfPages);
+        return tryReserve(count);
     }
 
     uint32_t* entries() LIFETIME_BOUND { return m_pages ? static_cast<uint32_t*>(m_pages) : m_entries.mutableSpan().data(); }
@@ -1407,6 +1417,7 @@ struct Machine {
             return false;
         if (memoTableParts->hasPassedLastTablePosition || std::max(position, matchStart) > memoTableParts->lastTablePosition) {
             memoTableParts->hasPassedLastTablePosition = true;
+            memoTableParts->startOfLastAttempt = matchStart;
             return false;
         }
         remainingSteps = stepsBetweenPositionChecks;
@@ -3224,12 +3235,15 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     bool entersCaptureKeyedRowsByPosition = program.captureKeyedMemoRows && program.memoRows * places <= maxEntries / 2;
     if (entersCaptureKeyedRowsByPosition)
         entries = program.memoRows * places;
-    // If the whole table would exceed the limit, use it for as many positions as fit. That is enough to find a match near the start, however long the subject is.
+    // If the whole table would exceed the limit, use it for as many positions as fit. It moves along with the search: see below.
     unsigned lastTablePosition = MemoTableParts::noLastTablePosition;
+    unsigned placesInPartialTable = 0;
 #if !OS(WINDOWS)
     // Windows commits no page when it is touched, so a partial table would take as much memory as the whole one.
-    if (program.positionKeyedMemoRows * places > maxEntries && !program.captureKeyedMemoRows)
-        lastTablePosition = static_cast<unsigned>(start + maxEntries / program.positionKeyedMemoRows);
+    if (program.positionKeyedMemoRows * places > maxEntries && !program.captureKeyedMemoRows) {
+        placesInPartialTable = static_cast<unsigned>(maxEntries / program.positionKeyedMemoRows);
+        lastTablePosition = start + placesInPartialTable;
+    }
 #endif
     bool usesPartialTable = lastTablePosition != MemoTableParts::noLastTablePosition;
     bool hasRoom = program.memoRows && (usesPartialTable || program.positionKeyedMemoRows * places <= maxEntries);
@@ -3254,23 +3268,33 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     uint64_t count = std::max<uint64_t>(entries, 1);
     if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count)))
         return matchWithoutTable();
-    // In operations: a large table asks the system for its pages and gives them back, and each row touches one of its own at least. A small one is cleared.
-    program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
-    Enclosure<CharType> enclosure { { start }, length, steps };
-    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
-    unsigned remainingTurns = program.remainingTurns;
-    JSRegExpResult result;
-    if constexpr (isFull)
-        result = runFullMachine(program, input, enclosure, output, memo.entries(), &memoTableParts);
-    else {
-        result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.entries(), &memoTableParts).run();
-        result = enclosure.resultUnlessGivenUp(program, result);
-    }
-    if (result == JSRegExpResult::ErrorHitLimit && memoTableParts.hasPassedLastTablePosition) [[unlikely]] {
+    // A search that begins further on finds the same match, unless it goes back to the start of the line or the program counts turns.
+    bool canMoveTable = usesPartialTable && !program.countsTurns && std::ranges::none_of(program.ops, [](const FlatOp& op) {
+        return op.kind == FlatOp::Kind::DotStarEnclosure && !op.registerIndex;
+    });
+    for (;;) {
+        // In operations: a large table asks the system for its pages and gives them back, and each row touches one of its own at least. A small one is cleared.
+        program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
+        Enclosure<CharType> enclosure { { start }, length, steps };
+        MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
+        unsigned remainingTurns = program.remainingTurns;
+        JSRegExpResult result;
+        if constexpr (isFull)
+            result = runFullMachine(program, input, enclosure, output, memo.entries(), &memoTableParts);
+        else {
+            result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.entries(), &memoTableParts).run();
+            result = enclosure.resultUnlessGivenUp(program, result);
+        }
+        if (result != JSRegExpResult::ErrorHitLimit || !memoTableParts.hasPassedLastTablePosition) [[likely]]
+            return result;
         program.remainingTurns = remainingTurns;
-        return matchWithoutTable();
+        // Every attempt in front of this one has failed. What the table says about places further on is found out again, so the search has to get on by a good part of the table each time.
+        unsigned startOfLastAttempt = memoTableParts.startOfLastAttempt;
+        if (!canMoveTable || startOfLastAttempt <= start || startOfLastAttempt - start < placesInPartialTable / 8 || !memo.tryReserveAgain(count))
+            return matchWithoutTable();
+        start = startOfLastAttempt;
+        lastTablePosition = start + placesInPartialTable;
     }
-    return result;
 }
 
 // Less than matchLimit, which stands for: nothing to start over with. See Machine::goesOnBehindLimit().
