@@ -318,6 +318,7 @@ struct ModuleEvaluationPlanner {
     BitVector isWalkedByCode;
     BitVector startsItself;
     BitVector isCalledWhereRequired;
+    BitVector leadsToMock;
     Vector<uint32_t> componentOfImports;
     BitVector hasNoState;
 
@@ -654,6 +655,9 @@ void ModuleEvaluationPlanner::chooseModulesWalkedByCode()
             return modules[target].requireResult == RequireResult::NamespaceIfImported;
         });
     });
+    leadsToMock = modulesReaching(components, [&](uint32_t index) {
+        return (has(index, IsFacade) ? program.at(modules[index].requests[0].target) : modules[index]).flags.contains(ModuleFlags::MayBeMocked);
+    });
     BitVector leadsToLoadInsideLoad = filesThatRequireModuleDuringLoad();
     if (!leadsToLoadInsideLoad.isEmpty()) {
         leadsToLoadInsideLoad = modulesReaching(components, [&, files = leadsToLoadInsideLoad](uint32_t index) {
@@ -814,6 +818,8 @@ void ModuleEvaluationPlanner::findWhereEvaluationsStart()
         }
     }
     isStart.merge(isAskedForByHost);
+    // The host asks whether a file that mocks what it imports is still running.
+    isStart.merge(leadsToMock);
     for (uint32_t index = 0; index < numberOfModules; ++index) {
         if (importsCommonJSBeforeItBegins(index)) {
             for (uint32_t target : importsOf(index)) {

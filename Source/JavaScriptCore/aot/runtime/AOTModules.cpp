@@ -7932,7 +7932,7 @@ template<typename Function> static JSPromise* importForCompiledCode(Instance& in
     bool isStatement = options == optionsOfImportStatement();
     JSPromise* promise = modulesOf(instance).importFor(isStatement, [&] { return start(isStatement ? jsUndefined() : options); });
     if (isStatement && promise) [[unlikely]]
-        instance.globalObject->moduleLoader()->didCallImportStatement(*instance.vm, promise);
+        instance.globalObject->moduleLoader()->didCallImportStatement(promise);
     return promise;
 }
 

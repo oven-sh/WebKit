@@ -285,7 +285,6 @@ void JSModuleLoader::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_moduleScope);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContext);
-    visitor.append(thisObject->m_importOfStatement);
 #endif
     Locker locker { thisObject->cellLock() };
     auto moduleMapValues = thisObject->m_moduleMap.values();
@@ -1691,9 +1690,20 @@ int64_t JSModuleLoader::asyncEvaluationOrderForKey(const Identifier& key)
     return order.hasOrder() ? order.order() : -1;
 }
 
+void JSModuleLoader::didCallImportStatement(JSPromise* promise)
+{
+    m_importsOfStatements.removeAllMatching([](const Weak<JSPromise>& earlier) { return !earlier || earlier->status() != JSPromise::Status::Pending; });
+    m_importsOfStatements.append(Weak<JSPromise>(promise));
+}
+
+bool JSModuleLoader::isImportOfStatement(JSPromise* promise) const
+{
+    return m_importsOfStatements.containsIf([&](const Weak<JSPromise>& known) { return known.get() == promise; });
+}
+
 bool JSModuleLoader::awaitsImportStatement(CyclicModuleRecord* record) const
 {
-    return m_importOfStatement && AbstractModuleRecord::importPromiseGatesAsyncDependency(m_importOfStatement.get(), record);
+    return !record->pendingAsyncDependencies().value_or(0) && m_importsOfStatements.containsIf([&](const Weak<JSPromise>& promise) { return promise && AbstractModuleRecord::importPromiseGatesAsyncDependency(promise.get(), record); });
 }
 #endif
 

@@ -1,0 +1,44 @@
+# A file that mocks what it imports patches it while it runs, and leaves it alone once it has finished. The host asks the run time which of the two holds
+# main.test.js: import "./helper.js"; import "./other.js"    helper.js: import "./below.js"; vi.mock("./file.cjs")    below.js: import "./file.cjs"
+# RUN: plan module-starts
+# CHECK: module-start m1 body=f1: {{*}}BeginOrReturn m1{{*}}Finish m1
+# CHECK: module m5 called-where-required starts-itself evaluated-by-code-alone
+
+module m0 path="/main.test.js" displayPath="main.test.js" body=f0 requests=[{target=m1 completes=true}, {target=m5 completes=true}]
+module m1 path="/helper.js" displayPath="helper.js" body=f1 requests=[{target=m2 completes=true}]
+module m2 path="/below.js" displayPath="below.js" body=f2 requests=[{target=m4 completes=true}]
+module m3 path="/file.cjs" displayPath="file.cjs" kind=CommonJs flags=[CachesEvaluationError, MayBeMocked] exportRule=CommonJs requireResult=ModuleExports body=f3 exportsVariable=g0
+module m4 path="#4" displayPath="file.cjs" flags=[CachesEvaluationError] exportRule=CommonJs body=f4 requests=[{target=m3 kind=Require completes=true}]
+module m5 path="/other.js" displayPath="other.js" body=f5
+entry module=m0
+variable g0 name="exports" module=m3 declared={type=anything} initialization=Undefined
+function f0 name="main" module=m0 kind=Module results=[{type=anything}] {
+    Return
+}
+function f1 name="helper" module=m1 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="print" [isFreeName]
+    v2 = Call v1, -
+    Return
+}
+function f2 name="below" module=m2 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="print" [isFreeName]
+    v2 = Call v1, -
+    Return
+}
+function f3 name="file" module=m3 kind=CommonJsModule flags=[IsSloppy] results=[{type=anything}] {
+    v0 = Integer integer=1
+    PutModuleVariable v0 variable=g0
+    Return
+}
+function f4 name="facadeOfFile" module=m3 kind=Module results=[{type=anything}] {
+    EvaluateModule module=m3 referrer=m4 [isBare]
+    Return
+}
+function f5 name="other" module=m5 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="print" [isFreeName]
+    v2 = Call v1, -
+    Return
+}

@@ -897,7 +897,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
     if (isOfStatement) [[unlikely]] {
         promise->markAsOfImportStatement();
         importPromise->markAsOfImportStatement();
-        loader->didCallImportStatement(vm, promise);
+        loader->didCallImportStatement(promise);
     }
 
     if (importPromise->status() == JSPromise::Status::Fulfilled) {

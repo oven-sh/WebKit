@@ -3475,6 +3475,12 @@ void willBeMockedBehindImportsOf(JSGlobalObject* realm, ModuleID mocked, std::op
         modules->willBeMockedBehindImportsOf(mocked, runningFile);
 }
 
+void didEndMockCall(JSGlobalObject* realm, ModuleID mocked)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->didEndMockCall(mocked);
+}
+
 bool wasRunByPreloadHook(JSGlobalObject* realm, ModuleID file)
 {
     Modules* modules = modulesOf(realm);

@@ -403,6 +403,7 @@ JS_EXPORT_PRIVATE void removeUnusedLingeringMocks(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool importsStatically(JSGlobalObject*, ModuleID importer, ModuleID imported);
 JS_EXPORT_PRIVATE bool importsStaticallyOutsidePackages(JSGlobalObject*, ModuleID importer, ModuleID imported);
 JS_EXPORT_PRIVATE void willBeMockedBehindImportsOf(JSGlobalObject*, ModuleID mocked, std::optional<ModuleID> runningFile);
+JS_EXPORT_PRIVATE void didEndMockCall(JSGlobalObject*, ModuleID mocked);
 JS_EXPORT_PRIVATE bool isImportedByStatement(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool wasLoadedByPreloadHook(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool wasRunByPreloadHook(JSGlobalObject*, ModuleID);

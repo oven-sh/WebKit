@@ -1244,6 +1244,7 @@ public:
     bool importsStatically(ModuleID importer, ModuleID imported) const;
     bool importsStaticallyOutsidePackages(ModuleID importer, ModuleID imported) const;
     void willBeMockedBehindImportsOf(ModuleID mocked, std::optional<ModuleID> runningFile);
+    void didEndMockCall(ModuleID mocked) { m_filesInMockCall.clear(fileOf(mocked).index()); }
     enum class MockState : uint8_t { None, Waits, Runs, InPlace, InPlaceWhileAnotherWaits, InPlaceOverModuleThatHasRun, Fills, LaidOver, Failed, Ended, EndedWhileAnotherWaits, NoneOfThem };
     MockState mockState(ModuleID);
     String describeMockState(ModuleID);
@@ -2188,7 +2189,7 @@ public:
     JSValue resolveDynamic(JSValue specifier, ModuleID referrer, ResolvedSpecifierForm);
 
     JSPromise* import(ModuleID, ModuleID referrer, JSValue options = jsUndefined());
-    // Each step of an import begins here. See JSPromise::isOfImportStatement().
+    // Around a step of an import that makes promises of its own. See JSPromise::isOfImportStatement().
     template<typename Function> JSPromise* importFor(bool isStatement, const Function& start)
     {
         SetForScope isImportOfStatement(m_isImportOfStatement, isStatement);
@@ -3613,6 +3614,7 @@ private:
     BitVector m_mockedFilesTestFileAskedForFirst;
     BitVector m_mockedFilesWithKeptRequirers;
     BitVector m_mockedFilesWithKeptImporters;
+    BitVector m_filesInMockCall;
     BitVector m_filesKeptForPreloadHooks;
     BitVector m_filesReleasedByReset;
     BitVector m_variantsEvictedByMock;

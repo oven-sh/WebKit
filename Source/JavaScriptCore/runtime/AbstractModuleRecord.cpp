@@ -2138,6 +2138,7 @@ static void checkSafeToRecurse(JSGlobalObject* globalObject, ThrowScope& scope)
 #if USE(BUN_JSC_ADDITIONS)
 bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency)
 {
+    JSModuleLoader* loader = dependency->moduleLoader();
     Vector<JSPromise*, 4> evaluations;
     auto resumesDependency = [&](AbstractModuleRecord* module) -> bool {
         HashSet<AbstractModuleRecord*> seen;
@@ -2149,7 +2150,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
                 return true;
             if (!seen.add(current).isNewEntry)
                 continue;
-            if (JSPromise* evaluation = current->topLevelCapability())
+            if (JSPromise* evaluation = loader->hasImportsOfStatements() ? current->topLevelCapability() : nullptr) [[unlikely]]
                 evaluations.append(evaluation);
             for (auto& parent : current->asyncParentModules())
                 work.append(parent.get());
@@ -2272,6 +2273,23 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         return !found;
     };
 
+    // What awaits `import.statement()` is what the statement would have made an async parent. What awaits import() is not.
+    auto followToStatements = [&] {
+        while (!evaluations.isEmpty()) {
+            JSPromise* step = evaluations.takeLast();
+            if (loader->isImportOfStatement(step))
+                work.append(step);
+            else if (step->status() == JSPromise::Status::Pending) {
+                step->forEachPendingReaction([&](InternalMicrotask task, JSValue cell, JSValue) {
+                    JSPromise* next = JSPromise::promiseForReactionCell(cellOf(cell));
+                    if (next && (isModuleLoaderInternalMicrotask(task) || next->isOfImportStatement()))
+                        evaluations.append(next);
+                    return true;
+                });
+            }
+        }
+    };
+
     constexpr size_t maxPromises = 4096;
     while (!work.isEmpty() && !found) {
         JSPromise* promise = work.takeLast();
@@ -2282,7 +2300,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         if (seen.size() > maxPromises)
             return false;
         promise->forEachPendingReaction(visitReaction);
-        work.appendVector(std::exchange(evaluations, { }));
+        followToStatements();
     }
     return found;
 }
