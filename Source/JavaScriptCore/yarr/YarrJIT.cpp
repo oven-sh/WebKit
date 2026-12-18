@@ -3053,7 +3053,8 @@ class YarrGenerator final : public YarrJITInfo {
             const PatternTerm& termOfOther = other.m_terms[i];
             if (!takesOneCharacter(termOfOne) || !takesOneCharacter(termOfOther))
                 return false;
-            if (pattern.m_firstFollowSets.areDisjoint(termOfOne.m_matchedSet, termOfOther.m_matchedSet))
+            bool areCharacters = termOfOne.type == PatternTerm::Type::PatternCharacter && termOfOther.type == PatternTerm::Type::PatternCharacter && !termOfOne.ignoreCase() && !termOfOther.ignoreCase();
+            if (areCharacters ? termOfOne.patternCharacter != termOfOther.patternCharacter : pattern.m_firstFollowSets.areDisjoint(termOfOne.m_matchedSet, termOfOther.m_matchedSet))
                 return true;
         }
         return false;
@@ -3067,13 +3068,12 @@ class YarrGenerator final : public YarrJITInfo {
         constexpr size_t mostAlternativesCompared = 64;
         if (&disjunction == pattern.m_body || alternatives.size() < 2 || alternatives.size() > mostAlternativesCompared)
             return false;
-        // Only the analysis knows what the terms match.
-        if (pattern.m_analysis != PatternAnalysis::Performed)
-            return savings == SavingsInRuns::Least;
+        // Only the analysis knows what a class matches.
+        const bool mayExclude = pattern.m_analysis != PatternAnalysis::Performed && savings == SavingsInRuns::Least;
         for (size_t i = 1; i < alternatives.size(); ++i) {
             for (size_t j = 0; j < i; ++j) {
                 if (!alternatives[i]->m_terms.isEmpty() && !alternatives[j]->m_terms.isEmpty() && !excludeEachOther(pattern, *alternatives[i], *alternatives[j]))
-                    return false;
+                    return mayExclude;
             }
         }
         return true;
