@@ -347,6 +347,8 @@ public:
         m_mocksCalledInTestFile.clearAll();
         m_modulesRequestedByCalls.clearAll();
         m_runsHeldByTestFile.clearAll();
+        m_filesMockedByTestFile.clearAll();
+        m_filesHiddenByMocks.clearAll();
         m_factoriesCalledWhenNamed.clear();
         if (!std::exchange(m_hasBegunTestFile, true)) {
             m_filesThatRanInPreload = m_filesThatRanBeforeTestFile;
@@ -1521,7 +1523,7 @@ public:
     JSObject* takeReleasedImportNamespace(JSPromise*, ModuleID);
     bool tryRestartReleasedImport(JSPromise*);
     void restorePreloadInstances();
-    void noteModulesFromBeforeMock(std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested);
+    void noteModulesFromBeforeMock(std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested, std::span<const ModuleID> givenOriginals);
     BitVector importersAndRequirersAbove(std::span<const ModuleID>);
     void noteRequestUnderMocks(ModuleID target, ModuleID referrer);
     void keepRunFromBeforeMocks(ModuleID);
@@ -1539,12 +1541,17 @@ public:
         bool isOrderOfStoreAndDeedUnknown { false };
         bool capturedFieldsAreOfESModule { false };
         bool capturedFieldsAreOfRuntimeModule { false };
+        bool isModuleObjectBoundToExports { false };
     };
+    void bindExportsVariableAgain(ModuleID file);
+    bool handOriginalOn(const std::pair<Environment*, uint32_t>& field, JSValue original);
     void restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks&, JSCellButterfly* saved);
     template<typename Functor> void forEachValueOfCommonJSRun(ModuleID file, const Functor&);
     void restoreRunFromBeforeMocks(ModuleID, const RunFromBeforeMocks&);
     void restoreRunsFromBeforeMocks();
     void restoreRunForMock(ModuleID);
+    void noteMockOfTestFile(ModuleID);
+    void releaseHeldOriginal(ModuleID);
     void setMockReloadsHeldModules(bool reloads) { m_doesMockReloadHeldModules = reloads; }
     const BitVector& runsHeldByTestFile();
     void noteRequestByCall(ModuleID);
@@ -2442,6 +2449,8 @@ private:
         bool hadThrownWhenPatched { false };
         bool wasDisplacedAfterFailure { false };
         HashMap<std::pair<Environment*, uint32_t>, JSValue> fieldsBeforeMock;
+        // Of those, the ones that hold the value of a mock of another module.
+        HashSet<std::pair<Environment*, uint32_t>> fieldsPatchedOverOtherMock;
         Vector<ModuleID> namespacesReplacedByMock;
         Vector<ModuleID> mocksThatReplaceNamespace;
         bool capturedFieldsAreOfESModule { false };
@@ -4058,11 +4067,18 @@ private:
     HashMap<ModuleID, RunFromBeforeMocks> m_releasedRunsFromBeforeMocks;
     BitVector m_modulesRequestedByCalls;
     BitVector m_runsHeldByTestFile;
+    BitVector m_filesMockedByTestFile;
+    // Of those, what an earlier test file had loaded and this one has only seen the mock of.
+    BitVector m_filesHiddenByMocks;
     bool m_isEndingMocksOfTestFile { false };
     bool m_hasTestFileMocked { false };
     bool m_doesMockReloadHeldModules { false };
     // From who asked and what for, to whether that was a mock or stood in for a run from before the mocks.
     HashMap<std::pair<ModuleID, ModuleID>, bool> m_requestsUnderMocks;
+    // A module holds what its body has required, and not what one of its functions has.
+    HashSet<std::pair<ModuleID, ModuleID>> m_requiresWhileEvaluating;
+    // A mock of a module that exports them again has patched exports of these.
+    BitVector m_modulesPatchedThroughOthers;
     BitVector m_restoredModules;
     bool m_hasMockEnded { false };
     BitVector m_originalsRestoredAtUnmock;

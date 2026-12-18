@@ -1736,7 +1736,12 @@ auto Modules::replaceExport(ModuleID module, UniquedStringImpl* name, JSValue va
                 if (!mocked.variablesBeforeMock)
                     mocked.variablesBeforeMock.set(*this, createTableOfExports());
                 JSValue replaced = readField(instance, field.slot);
-                mocked.fieldsBeforeMock.add({ instance, field.slot.encoded() }, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get()));
+                std::pair place { instance, field.slot.encoded() };
+                bool isPatchedByOtherMock = std::ranges::any_of(m_loaded.values(), [&](auto& loaded) { return loaded->fieldsBeforeMock.contains(place); });
+                if (mocked.fieldsBeforeMock.add(place, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get())).isNewEntry && isPatchedByOtherMock)
+                    mocked.fieldsPatchedOverOtherMock.add(place);
+                if (ModuleID declaring = fileOf(m_table.exportedField(moduleExport).declaringModule()); declaring != fileOf(*m_moduleBeingPatched))
+                    m_modulesPatchedThroughOthers.set(declaring.index());
                 m_storedReferences.recordAll();
             }
             writeField(instance, field.slot, value);

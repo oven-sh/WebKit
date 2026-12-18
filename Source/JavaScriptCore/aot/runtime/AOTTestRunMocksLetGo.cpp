@@ -202,15 +202,22 @@ BitVector Modules::importersAndRequirersAbove(std::span<const ModuleID> modules)
             for (uint32_t requirer : answered->value)
                 enter(ModuleID(requirer));
         }
+        // The release of a requirer forgets what it required.
+        for (auto& [requirer, run] : m_releasedRunsFromBeforeMocks) {
+            if (run.filesRequired.contains(fileOf(ModuleID(module)).index()))
+                enter(requirer);
+        }
     }
     return above;
 }
 
-void Modules::noteModulesFromBeforeMock(std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested)
+void Modules::noteModulesFromBeforeMock(std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested, std::span<const ModuleID> givenOriginals)
 {
     startLoadingModulesIndividually();
     for (ModuleID module : requested)
         m_modulesRequestedByCalls.set(module.index());
+    for (ModuleID module : givenOriginals)
+        m_filesHiddenByMocks.clear(fileOf(module).index());
     m_hasTestFileMocked = true;
     Vector<ModuleID> roots(mocked);
     roots.append(mocking);
@@ -227,6 +234,30 @@ void Modules::noteModulesFromBeforeMock(std::span<const ModuleID> mocked, std::s
         m_modulesFromBeforeMocks.clear(module.index());
 }
 
+void Modules::noteMockOfTestFile(ModuleID module)
+{
+    ModuleID file = fileOf(module);
+    if (m_filesMockedByTestFile.set(file.index()) || status(file) != ModuleStatus::Evaluated)
+        return;
+    bool wasLoadedByThisTestFile = data(file).kind == ModuleKind::CommonJs ? wasFileLoadedByTest(file) : wasLoadedByTestFile(file);
+    if (!wasLoadedByThisTestFile && !runsHeldByTestFile().get(file.index()))
+        m_filesHiddenByMocks.set(file.index());
+}
+
+// Under an earlier mock the test file alone goes on with it, and what vi.importActual() has returned stays the original.
+void Modules::releaseHeldOriginal(ModuleID module)
+{
+    Vector<ModuleID> mocked;
+    for (size_t file : m_filesMockedByTestFile)
+        mocked.append(ModuleID(file));
+    if (mocked.isEmpty() || !m_modulesFromBeforeMocks.get(module.index()) || !importersAndRequirersAbove(mocked.span()).get(module.index()))
+        return;
+    m_modulesRequestedByCalls.clear(module.index());
+    tryReleaseModule(module);
+    didChangeLinkState();
+    followImportsAnewAtNextQuestion();
+}
+
 // A module from before the mocks may keep what import() or require() gives it under one.
 void Modules::noteRequestUnderMocks(ModuleID target, ModuleID referrer)
 {
@@ -234,7 +265,13 @@ void Modules::noteRequestUnderMocks(ModuleID target, ModuleID referrer)
     ModuleID asker = fileOf(referrer);
     if (asker == file || isStartedByHost(asker) || data(asker).isOfLibrary() || m_releasedRunsFromBeforeMocks.contains(asker))
         return;
-    bool isMock = (activeMock(file) || isMockPending(file) || isPatchedByMock(file)) && !isMockLoadedInPreload(file);
+    bool isReplaced = activeMock(file) || isMockPending(file);
+    // What required the file before the mock goes on with the same exports, which the mock has patched.
+    if (!isReplaced && isPatchedByMock(file)) {
+        if (const ModuleIndexSet* requirers = requirersOfEntry(file); requirers && requirers->contains(requirerIndex(referrer)))
+            return;
+    }
+    bool isMock = (isReplaced || isPatchedByMock(file)) && !isMockLoadedInPreload(file);
     if (!isMock && m_modulesFromBeforeMocks.get(file.index()))
         return;
     bool& isOfMock = m_requestsUnderMocks.add(std::pair(asker, file), false).iterator->value;
@@ -304,12 +341,17 @@ const BitVector& Modules::runsHeldByTestFile()
     }
     while (!work.isEmpty()) {
         ModuleID module(work.takeLast());
+        if (m_filesHiddenByMocks.get(fileOf(module).index()))
+            continue;
         holdImportsOf(module);
         if (auto required = m_filesByRequirer.find(module.index()); required != m_filesByRequirer.end()) {
-            for (uint32_t file : required->value)
-                hold(ModuleID(file));
+            for (uint32_t file : required->value) {
+                if (m_requiresWhileEvaluating.contains(std::pair(module, ModuleID(file))))
+                    hold(ModuleID(file));
+            }
         }
     }
+    held.exclude(m_filesHiddenByMocks);
     // What require() alone has loaded is in no registry that keeps it for the test file, so the next require() runs it again.
     for (ModuleID file : modulesOfKind(ModuleKind::CommonJs, m_commonJSModules)) {
         if (held.quickGet(file.index()) && !wasLoadedByImport(file))

@@ -68,6 +68,7 @@ enum class PluginResolveResult : uint8_t { Declined, Resolved, Threw };
 struct ModuleHost {
     void (*createModuleObject)(JSGlobalObject*, JSString* path, ModuleID, OptionSet<ModuleObjectTrait>, ModuleObjects&);
     void (*createRequirer)(JSGlobalObject*, JSObject* importMeta, ModuleID, ModuleObjects&);
+    void (*bindExportsVariable)(JSGlobalObject*, JSObject* moduleObject, ModuleID);
     JSValue (*requireSpecifier)(JSGlobalObject*, JSObject* requirer, JSValue specifier);
     JSValue (*resolveSpecifier)(JSGlobalObject*, JSObject* requirerOrImportMeta, JSValue specifier, ResolvedSpecifierForm);
     JSObject* (*captureSyntheticExports)(JSGlobalObject*, SyntheticExportRule, JSValue value, WTF::Vector<Identifier, 4>& names, MarkedArgumentBuffer& values);
@@ -465,8 +466,10 @@ JS_EXPORT_PRIVATE void forgetMockRegisteredAfter(JSGlobalObject*, ModuleID, uint
 JS_EXPORT_PRIVATE void releasePatchedModuleOfCycle(JSGlobalObject*, ModuleID, bool isFactoryPending);
 JS_EXPORT_PRIVATE void releaseEndedMockImporters(JSGlobalObject*);
 JS_EXPORT_PRIVATE void restorePreloadInstances(JSGlobalObject*);
-JS_EXPORT_PRIVATE void noteModulesFromBeforeMock(JSGlobalObject*, std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested);
+JS_EXPORT_PRIVATE void noteModulesFromBeforeMock(JSGlobalObject*, std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested, std::span<const ModuleID> givenOriginals);
 JS_EXPORT_PRIVATE void restoreRunForMock(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE void noteMockOfTestFile(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE void releaseHeldOriginal(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void setMockReloadsHeldModules(JSGlobalObject*, bool);
 JS_EXPORT_PRIVATE void restoreRunsFromBeforeMocks(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool willReloadAfterMockRemoval(JSGlobalObject*, ModuleID);

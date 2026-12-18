@@ -2760,6 +2760,8 @@ void Modules::noteRequireEdge(ModuleID target, ModuleID requirer)
     ModuleID file = fileOf(target);
     uint32_t index = requirerIndex(requirer);
     bool isPending = isMockPending(file);
+    if (isTestRun() && index < m_table.size() && status(requirer) != ModuleStatus::Evaluated)
+        m_requiresWhileEvaluating.add(std::pair(ModuleID(index), file));
     if (const ModuleIndexSet* known = isPending ? nullptr : requirersOfEntry(file); known && known->contains(index))
         return;
     if (requiresOriginalUnderMock(file, requirer))
@@ -3535,6 +3537,7 @@ void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
         .isOrderOfStoreAndDeedUnknown = loaded.isOrderOfStoreAndDeedUnknown,
         .capturedFieldsAreOfESModule = exporting.capturedFieldsAreOfESModule,
         .capturedFieldsAreOfRuntimeModule = exporting.capturedFieldsAreOfRuntimeModule,
+        .isModuleObjectBoundToExports = loaded.requirer && loaded.moduleObjectBoundToExports.get() == loaded.requirer.get(),
     };
     if (auto required = m_filesByRequirer.find(file.index()); required != m_filesByRequirer.end())
         run.filesRequired = copyToVector(required->value);
@@ -3547,6 +3550,19 @@ void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
     ensureLoaded(file).runFromBeforeMocks.set(*this, saved);
 }
 
+// The release has laid the value of the variable on the module object, where the file may have replaced it since.
+void Modules::bindExportsVariableAgain(ModuleID file)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    JSObject* moduleObject = ensureLoaded(file).requirer;
+    if (JSValue laid = moduleObject->getDirect(vm, vm.propertyNames->exports); laid && !laid.isCustomGetterSetter() && data(file).hasValue())
+        ProgramStatics::writeVariable(m_instance, data(file).value, laid);
+    host().bindExportsVariable(m_instance.globalObject, moduleObject, file);
+    if (scope.exception()) [[unlikely]]
+        (void)scope.tryClearException();
+}
+
 void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, JSCellButterfly* saved)
 {
     unsigned index = 0;
@@ -3555,8 +3571,9 @@ void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, J
     LoadedModule& loaded = ensureLoaded(file);
     loaded.isExportsVariableTakenOffModuleObject = run.isExportsVariableTakenOffModuleObject;
     loaded.isOrderOfStoreAndDeedUnknown = run.isOrderOfStoreAndDeedUnknown;
-    // The release has laid the value of the variable on the module object.
     loaded.moduleObjectBoundToExports.set(*this, nullptr);
+    if (run.isModuleObjectBoundToExports)
+        bindExportsVariableAgain(file);
     LoadedModule& exporting = ensureLoaded(facade);
     if (auto* word = static_cast<ModuleNamespace*>(exporting.loadWord.get()))
         word->bringBackLoad(*m_instance.vm);
@@ -3627,8 +3644,6 @@ void Modules::restoreRunsFromBeforeMocks()
         releaseImportersOf(module, ReleasedImporters::All);
         tryReleaseModule(module);
     }
-    m_isEndingMocksOfTestFile = false;
-    m_modulesFromBeforeMocks.clearAll();
     m_releasedRunsFromBeforeMocks.removeIf([&](auto& entry) {
         ModuleID module = entry.key;
         const RunFromBeforeMocks& run = entry.value;
@@ -3636,8 +3651,14 @@ void Modules::restoreRunsFromBeforeMocks()
         if (hasReplacement(module))
             return false;
         restoreRunFromBeforeMocks(module, run);
+        m_modulesFromBeforeMocks.set(module.index());
         return true;
     });
+    // What ran under a mock has read the exports that it patched, also from the module that declares them.
+    for (size_t module : std::exchange(m_modulesPatchedThroughOthers, { }))
+        releaseImportersOf(moduleWithExportsOf(ModuleID(module)), ReleasedImporters::All);
+    m_isEndingMocksOfTestFile = false;
+    m_modulesFromBeforeMocks.clearAll();
     didChangeLinkState();
     followImportsAnewAtNextQuestion();
 }
@@ -3928,16 +3949,28 @@ void restorePreloadInstances(JSGlobalObject* realm)
         modules->restorePreloadInstances();
 }
 
-void noteModulesFromBeforeMock(JSGlobalObject* realm, std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested)
+void noteModulesFromBeforeMock(JSGlobalObject* realm, std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested, std::span<const ModuleID> givenOriginals)
 {
     if (Modules* modules = modulesOf(realm))
-        modules->noteModulesFromBeforeMock(mocked, mocking, requested);
+        modules->noteModulesFromBeforeMock(mocked, mocking, requested, givenOriginals);
 }
 
 void setMockReloadsHeldModules(JSGlobalObject* realm, bool reloads)
 {
     if (Modules* modules = modulesOf(realm))
         modules->setMockReloadsHeldModules(reloads);
+}
+
+void noteMockOfTestFile(JSGlobalObject* realm, ModuleID module)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->noteMockOfTestFile(module);
+}
+
+void releaseHeldOriginal(JSGlobalObject* realm, ModuleID module)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->releaseHeldOriginal(module);
 }
 
 void restoreRunForMock(JSGlobalObject* realm, ModuleID module)
