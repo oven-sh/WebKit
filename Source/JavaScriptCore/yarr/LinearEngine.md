@@ -1,7 +1,8 @@
 # The non-backtracking engine
 
 Yarr backtracks, so a subject can make a match take polynomial or exponential time (ReDoS). `Yarr::matchLimit` ends only the
-searches that repeat a group, and it ends them with "no match", right or not. This engine finds the same match and captures,
+searches that repeat a group, and in the JIT only after half a second or more. They are then made again with a table of failed searches,
+and where that does not help, the answer is "no match", right or not. This engine finds the same match and captures,
 and without backreferences and very large counts it takes time linear in the subject.
 
 It is often the slower one, though, and no match is to take longer because it exists. So every match backtracks, and counts no more than it did.
@@ -173,14 +174,20 @@ Beyond that, this engine never goes first for a pattern because it has won befor
 
 ### Giving up
 
-Where backtracking reaches `matchLimit` or runs out of memory, its "no match" may be wrong, and whether the racer was in time would decide the answer.
+A match that reaches `matchLimit` goes on with the table of failed searches of its flat program, as it does without this engine. A race goes on too, and can stop it there.
+Where that table does not help, or backtracking runs out of memory, its "no match" may be wrong, and whether the racer was in time would decide the answer.
 So the match waits for a **last turn** of this engine, until that has had `regExpStepsOfLastTurn` and 64 steps for each character. A flat program can work out
-within microseconds that it would reach `matchLimit`, so behind that it has only `regExpStepsOfEarlyLastTurn` instead. If it knows by then that there is a match,
-its captures may take 16 times as many. After that the answer is "no match", as without it. **A match that needs more steps gets its real answer only if the racer
-or earlier matches have had the rest, which depends on timing.**
+within microseconds that it would reach `matchLimit`, so behind that it has only `regExpStepsOfEarlyLastTurn` instead. Without the JIT, and for the patterns that
+the JIT declines, that is so from the first match on.
+If it knows by then that there is a match, its captures may take 16 times as many. After that the answer is "no match", as without it.
+**A match that needs more steps gets its real answer only if the racer or earlier matches have had the rest, which depends on timing.**
+
+It also depends on earlier subjects, because a pattern leaves the JIT for its flat program once a match has reached `matchLimit`. The racer then no longer has
+the time that the JIT took, and the last turn is early. **So one hostile subject can turn the real answers for other hard ones into "no match"**, until the code is deleted.
+Only if this engine has found the match in which the pattern left does it keep the long last turn, so that the same match is found again.
 
 If a last turn finds a match, backtracking alone would have been wrong, and have ended its search there. So this engine gets a head start, and the races for the
-rest of the search are free. If it finds none, there is a head start only for each sample that such matches get.
+rest of the search are free. If it finds none, or the table has had the answer, there is a head start only for each sample that such matches get.
 A match that is made again for `RegExp.$1` gets as many steps as the racer can have had.
 
 Since either can be first, all engines have to give the same answer. A bug of one is an answer that changes with the load of the machine.
@@ -202,8 +209,8 @@ written to, and may not be readable, so it is stopped through the registers of i
 
 A program without `RemovableFeature::RegExp` has no `LinearFallbackClient`, and is not sampled.
 
-In `jsc`, `--useRegExpImageMode=1` runs code as for an image, and with `--useRegExpJIT=0` it runs flat programs. It also
-turns to flat programs after 64 MB of code, so a fuzzer needs a new process every few thousand patterns.
+In `jsc`, `--useRegExpImageMode=1` runs code as for an image. It turns to flat programs after 64 MB of code, so a fuzzer needs a new process every few
+thousand patterns. `--useRegExpJIT=0` runs flat programs, and with `--useRegExpFlatProgram=0` the bytecode interpreter.
 
 ## What it costs
 
@@ -215,7 +222,12 @@ operands before it begins, and tests a flag when it has ended. The way from `Reg
 - A race that is lost takes 20 to 40 microseconds, and the share if no processor is spare. If one is, the process uses up to twice the CPU time meanwhile.
 - It also takes memory, for each thread: a few MB without backreferences. With them 50 to 100 MB are common, and patterns that were
   made for it have taken 330. The racer frees that when it has been idle for 0.2 s, or for 5 s if it is little or for a search.
-- Behind a series of attacks or a match that was given up, one head start can be lost. Behind the former, races also begin early for a few milliseconds.
+- Behind a series of attacks or a match that has reached `matchLimit`, one head start can be lost. Behind the former, races also begin early for a few milliseconds.
+  With a count in the tens of thousands, a head start can run over by milliseconds.
+- A match that a race stops in the JIT does not reach `matchLimit`, so its pattern stays there. Attacks that are too far apart for a series then take two intervals each,
+  where backtracking alone takes half a second for the first and then has its table. For `/^(a+)+$/` on 40 letters that is 40 ms instead of 0.02. On 26 letters,
+  which stay below the limit, it is 40 ms instead of 330. With backreferences, those of a series can take longer too: 1.3 ms instead of 0.3. Where the table
+  soon gives up, they have taken 53 ms instead of 4, and without a spare processor 530 ms instead of 0.8.
 - Under a quota that cannot be seen, one match in ten seconds can lose a period of the quota.
 - Where threads are suspended, one that shares its processor can lose time slices. With strict round robin and slices of 100 ms on Linux, that was 4% without
   matches and up to 11% with them. It has not been measured on macOS or Windows.
@@ -223,13 +235,15 @@ operands before it begins, and tests a flag when it has ended. The way from `Reg
 - A plan that polls has other loops (`emitRunOfPollingPlan()`). They take 0.9 times as long at the median, 1.25 times for chains of lazy runs, and up to
   twice as long on some subjects. None of 8,019 patterns from real programs has such a plan.
 - The same instructions can take more or less time behind another caller, or at another address. Of 237,000 cases, about 10 took over 5% longer on x86-64
-  and about 40 on ARM64. The worst that was found took 1.4 times as long.
+  and about 40 on ARM64. The worst that was found took 1.4 times as long. Those figures are older than the table behind `matchLimit`. Since then, at least 17 of 197,000 did
+  on x86-64. The worst was a flat program with a dozen groups in a row, which took 0.9 times as long at a third of the addresses and 2.2 times at the others.
 
 Only where backtracking alone cannot be trusted is there no such bound:
 
 - The last turn can take 0.2 s, and as much for each million characters, also if the answer stays "no match". Behind a flat program that has taken 0.1 ms it can
   take 10 ms, and tens of milliseconds if it has large counts to unroll. With thousands of groups it can take 16 times as long, which is seconds.
-  Like backtracking, it does not notice a termination.
+  A pattern that keeps the long one can take the 0.2 s behind its flat program too, and one subject is enough to make it keep that. A `split()` can take one
+  at each position: 16 s instead of 0.8 for a pattern with two backreferences. Like backtracking, a last turn does not notice a termination.
 - A global search goes on behind a match at which it used to end.
 - The patterns of two bugs, which were fixed so that all engines agree. They have other code, whatever the options, and both bugs skipped work, sometimes
   with the right answer. The enclosure of `/.*\B.*/u` now fails inside a surrogate pair, where it used to end the search. Looking for another `\B` can make a
@@ -253,6 +267,8 @@ So that nothing else is slower:
 
 - The first two intervals of a match. An inlined `test()` gets them each time, so a hundred attacks on it take 4 s.
 - Matches of less than about a millisecond, however many they are, unless they are given up or are a search in at least 256 characters.
+  Those that a table of failed searches answers behind `matchLimit` get only the head starts that their samples pay for. Behind the code of an image they take
+  about half a millisecond each. A head start for each of them made attacks that alternate with harmless matches take up to six times as long.
 - Without a spare processor, whatever this engine is not 200 times as fast at. `/(?=a*\n)\w\d/` takes seconds for 500,000 letters, and a backreference
   that takes this engine 0.2 s takes 40. If a list begins with such a match, the short attacks behind it wait as long for the racer.
 - A plan in place that does not poll, which can take the fourth power of the length. Only a match in a loop or in the trap of a proxy is made in place, and
@@ -306,6 +322,7 @@ By choice:
 | `maxRegExpStackSize` | 192 MB | Also bounds a table, unless that takes less than two bytes per character |
 | `forceRegExpLinearEngine` | false | No backtracking, unless the engine runs out of memory or stack |
 | `useRegExpLinearAutomata` | true | Off, the table answers everything |
+| `useRegExpFlatProgram` | true | Off, the bytecode interpreter has every pattern that gets no machine code, and there is no table of failed searches |
 | `useRegExpSampleTimer` | true | Off, threads are suspended on Linux too |
 | `useRegExpRacerThread` | true | Off, as if the system had refused it |
 | `refuseRegExpSampleTimerForTesting` | false | The ticker sends the signal |

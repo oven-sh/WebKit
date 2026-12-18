@@ -121,5 +121,7 @@ bool shouldStopAtTrap();
 // Early: a flat program has worked out that it would reach matchLimit, which can take only microseconds.
 enum class GivenUp : uint8_t { No, Early, Late };
 void didGiveUpMatch(GivenUp = GivenUp::Late);
+// A table of failed searches has answered a match that had reached matchLimit.
+void didMatchBehindLimit();
 
 } // namespace JSC::Yarr

@@ -1,11 +1,11 @@
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("forced", "--forceRegExpLinearEngine=1")
 //@ run("single-steps", "--forceRegExpLinearEngine=1", "--regExpStepsPerSliceForTesting=1")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
-// Backtracking alone either reaches Yarr::matchLimit on these and reports no match, or does not finish.
+// Backtracking alone either reaches Yarr::matchLimit on these, where a table of failed searches answers only some, or does not finish.
 
 function shouldBe(actual, expected, what) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))

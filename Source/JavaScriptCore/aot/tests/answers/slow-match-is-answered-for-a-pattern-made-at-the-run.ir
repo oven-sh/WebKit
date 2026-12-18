@@ -1,6 +1,7 @@
 # The non-backtracking engine answers for flat programs too.
+# The attack has too many texts to refer to for a table of failed searches.
 # register((source, s) => new RegExp(source).test(s));
-# RUN: run-in-shell --useDollarVM=1 const answers = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; globalThis.register = test => print(test("^(a+)+$", "a".repeat(40) + "!"), answers());
+# RUN: run-in-shell --useDollarVM=1 const answers = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; globalThis.register = test => print(test("^(a+)+\\1$", "a".repeat(700) + "!"), answers());
 # DIAGNOSTIC: RegExpPatternNotConstant
 # CHECK: false 1
 # CHECK-NEXT: exited with 0

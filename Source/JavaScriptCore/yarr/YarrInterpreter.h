@@ -617,6 +617,10 @@ public:
     bool m_triedFrameDroppingProgram { false };
     // Where no JIT stands in front of the bytecode: a match is given up where the JIT gives it up, not earlier. See Interpreter::countsTowardMatchLimit().
     bool m_countsWhatJITCounts { false };
+    // It is the m_bytecodeBehindFlatProgram of another.
+    bool m_isBehindFlatProgram { false };
+    // The pattern has left the JIT in a match that only the non-backtracking engine found. An early last turn might not find it again.
+    bool m_keepsLateLastTurn { false };
     // See setInterpreterTraps().
     uint16_t m_requestsUntilTraps { 0 };
 
@@ -625,8 +629,11 @@ private:
     Vector<std::unique_ptr<CharacterClass>> m_userCharacterClasses;
 };
 
-JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { });
+JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { }, bool countsWhatJITCounts = true);
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
+unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+bool remembersFailedSearches(const BytecodePattern&);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 // Whoever interprets the pattern, now or next, soon calls shouldStopAtTrap(). If that says so, interpret() returns at once, with any result, and may

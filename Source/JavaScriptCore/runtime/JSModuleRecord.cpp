@@ -71,6 +71,8 @@ JSModuleRecord* JSModuleRecord::createPrelinked(JSGlobalObject* globalObject, VM
     instance->initializePrelinked(vm, WTF::move(graph), moduleIndex);
     if (!Options::usePrelinkedModuleInfo()) [[unlikely]]
         instance->convertPrelinkedToEager();
+    else
+        moduleLoader->didCreatePrelinkedRecord(instance);
     return instance;
 }
 #endif
@@ -280,6 +282,9 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
         }
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    ASSERT(hasLazyExportsOfImports(globalObject));
+#endif
     JSValue resultOrAwaitedValue = vm.interpreter.executeModuleProgram(this, executable, globalObject, moduleEnvironment(), sentValue, resumeMode);
     if (scope.exception()) [[unlikely]] {
         didFinishWithExecutable(vm);

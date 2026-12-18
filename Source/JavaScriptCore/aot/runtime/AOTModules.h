@@ -13,6 +13,7 @@
 #include "AOTModuleTable.h"
 #include "AOTModuleWords.h"
 #include "JSPromise.h"
+#include "MarkedVector.h"
 #include "MicrotaskQueue.h"
 #include "ModuleMap.h"
 #include "RememberedSlot.h"
@@ -244,6 +245,7 @@ public:
     Identifier identifier(uint32_t number) const;
     ModuleStatus status(ModuleID) const;
     ModuleRecord* recordIfExists(ModuleID) const;
+    Vector<CyclicModuleRecord*> allRecords() const;
     ModuleRecord* ensureRecord(ModuleID);
     JSValue value(ModuleID) const;
     bool hasInstances(ModuleID module) const { return m_table.anyModuleHasInstances() && m_table.instanceVariable(module); }
@@ -468,6 +470,7 @@ public:
         bool isShut { false };
         bool isPassedBy { false };
         HashMap<std::pair<AbstractModuleRecord*, RefPtr<UniquedStringImpl>>, AbstractModuleRecord::Resolution> resolutions { };
+        MarkedVector<AbstractModuleRecord*, 2> recordsOfResolutions { };
         HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> isLeftOut { };
         BitVector namesBehindStarsAreInTables { };
     };
@@ -539,7 +542,7 @@ public:
     size_t m_settledImportsReleaseThreshold { 0 };
     std::optional<std::pair<ModuleID, ModuleID>> m_importThatBodySetAsideCallsNow;
     bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed, bool isPatchedByPreload = false);
-    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->synchronousModuleQueue(); }
+    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->m_synchronousModuleQueue; }
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
     bool isRequestedBesideCommonJSModule(ModuleID);
     bool isInLoadThatRunsCommonJSModule(ModuleID);
@@ -1305,6 +1308,7 @@ public:
     JSValue capturedValueIfInitialized(ModuleID, const Identifier&, JSValue ifDeferred) const;
     JSValue readDeferredExport(ModuleID, const Identifier&);
     bool isDeferredExportOfBuiltinModule(ModuleID, const Identifier&) const;
+    JSObject* deferredExportsSource(ModuleID) const;
     static uint64_t bitOfHash(const Identifier& name) { return 1ULL << (name.impl()->symbolAwareHash() & 63); }
     bool mayNameDeferredExport(const Identifier& name) const { return m_hashesOfDeferredExports & bitOfHash(name); }
     bool hasCapturedExport(ModuleID, const Identifier&);
@@ -1877,8 +1881,22 @@ public:
 
     bool loadRuntimeModules(ModuleID root);
     void link(ModuleID root);
-    void captureSyntheticExports(ModuleID root, VisitedModuleRecords&);
+    void captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(ModuleID root, const AbstractModuleRecord::LinkPreparation&);
+    JSValue readFromDeferredExportsSource(ModuleID, JSObject* source, const Identifier& name);
+    bool isReadingSomeDeferredExport() const { return !m_deferredExportsBeingRead.isEmpty(); }
+    bool isReadingDeferredExport(ModuleID module, UniquedStringImpl* name) const { return m_deferredExportsBeingRead.contains(std::pair { module, name }); }
     void finishLink(ModuleID root, LinkContext&);
+    void finishLinkingWithCycle(ModuleID, ModuleStatus);
+    struct RootOfLink {
+        std::optional<ModuleID> module;
+        AbstractModuleRecord* record { nullptr };
+    };
+    void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImporter(ModuleID);
+    void willLinkListedModules() { m_isNextLinkListed = true; }
+    bool isLinkListed() const;
+    friend class LinkScope;
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
     void evaluateSynchronously(ModuleID, SynchronousEvaluationReason);
@@ -2488,9 +2506,20 @@ private:
         JSValue capturedValue;
         JSObject* liveSource { nullptr };
     };
+    class DynamicExportList {
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        void append(const DynamicExport&);
+        void sortByName();
+        std::span<const DynamicExport> span() const LIFETIME_BOUND { return m_exports.span(); }
+
+    private:
+        Vector<DynamicExport> m_exports;
+        MarkedVector<JSValue> m_keptAlive;
+    };
     enum class NameBehindStars : uint8_t { HasOneFile, HasMore };
     HashMap<RefPtr<UniquedStringImpl>, NameBehindStars, IdentifierRepHash> namesOfFilesBehindStars(ModuleID);
-    Vector<DynamicExport> collectStarExports(ModuleID, Environment* instance);
+    DynamicExportList collectStarExports(ModuleID, Environment* instance);
 
     StoredModuleStatus storedStatus(ModuleID) const;
     bool isLinkedWithLeader(ModuleID) const;
@@ -2526,7 +2555,9 @@ private:
     void link(const ModuleLinkWalk&);
     bool hasFileCapturedAfterEvaluation(const ModuleLinkWalk&) const;
     bool resolvesNamesOutsideLibrary(const ModuleLinkWalk&, ThrowScope&) const;
-    void captureSyntheticExports(const ModuleLinkWalk&, VisitedModuleRecords&);
+    void captureSyntheticExports(const ModuleLinkWalk&, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(const ModuleLinkWalk&);
+    void appendImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&, MarkedArgumentBuffer& recordsToPrepare);
     BitVector modulesBelowPackageOriginals(const ModuleLinkWalk&, const MocksInGraph&);
     void finishLink(const ModuleLinkWalk&, LinkContext&);
     void didLinkEntryPoint(ModuleID, const MocksInGraph&);
@@ -2547,6 +2578,9 @@ private:
     void makeTableOfCapturedFields(LoadedModule&);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
+#if ASSERT_ENABLED
+    bool hasDeferredExportsOfImports(ModuleID importer);
+#endif
     AbstractModuleRecord::Resolution::Type resolveRequiredName(ModuleID exporter, const Identifier&);
     std::optional<AbstractModuleRecord::Resolution::Type> tryResolveRequiredNameInTables(const RequiredNameData&);
     bool reexportsFromMock(ModuleID);
@@ -2672,7 +2706,7 @@ private:
     bool isFoundInTextOfFile(const RequiredNameData& requiredName) const { return requiredName.mayBeAbsent && isCommonJSModuleOrFacade(requiredName.exporterModule()); }
     bool isDeferredExport(const LoadedModule&, const Identifier&) const;
     bool findsItsNamesInLibraryAlone(ModuleID) const;
-    Vector<DynamicExport> collectDynamicExports(ModuleID);
+    DynamicExportList collectDynamicExports(ModuleID);
 
     void evaluateWithOwnStack(ModuleID root);
     Vector<ModuleID, 1> m_modulesAskedForWhileTheyRan;
@@ -2740,6 +2774,13 @@ private:
     uint32_t m_evaluationMark { static_cast<uint32_t>(StoredModuleStatus::Evaluating) };
     HashMap<ModuleID, uint32_t> m_marksOfOuterModules;
     void evaluateByCallingBody(ModuleID module) { callBodyUnderOwnMark(module, true); }
+    // A .cjs file without exports is an ES module where it is imported, with a status of its own. Once a require() has run the file, an import has
+    // nothing to run again: the module counts as evaluated, for compiled code too, until the file may run again. Not while the file runs: an import()
+    // of it waits then, and is rejected if the file throws.
+    void didRunCommonJSFile(ModuleID file);
+    void releaseModuleFormOf(ModuleID file);
+    std::optional<HashMap<ModuleID, ModuleID>> m_moduleFormsOfFiles;
+    HashSet<ModuleID> m_filesWhoseModuleFormIsDone;
     void didThrowInBody(ModuleID, JSValue error);
     void recordEvaluationIfNothingIsLeftToRun(ModuleID);
     bool isLeftToStartsOfImporters(ModuleID) const;
@@ -2836,6 +2877,22 @@ private:
     HashMap<ModuleID, Vector<ModuleID, 1>> m_unlinkedRecordsBelowLeaders;
     void linkRecordsWithLeaders();
     RefPtr<LinkWalks> m_walksOfLink;
+    // Modules on the stack of the link under way: a cycle that they are in goes through a module that isn't compiled and is LINKING.
+    struct ModulesLinkingWithCycle {
+        unsigned count { 0 };
+        unsigned lowestIndex { std::numeric_limits<unsigned>::max() };
+    };
+    ModulesLinkingWithCycle m_modulesLinkingWithCycle;
+    bool m_isLinking { false };
+    bool m_isLinkListed { false };
+    bool m_isNextLinkListed { false };
+    bool m_callsGettersOfBuiltinModulesAlone { false };
+#if ASSERT_ENABLED
+    unsigned m_numberOfLinks { 0 };
+    unsigned m_numberOfLinksWhenListed { 0 };
+    unsigned m_numberOfListedLink { 0 };
+#endif
+    Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> m_deferredExportsBeingRead; // The getters that are running.
     bool checkIsSettledForLinks(ModuleID) const;
     mutable unsigned m_linkEpoch { 0 };
     mutable BitVector m_leadersWhoseLinkGoesByAllRequests;
@@ -3183,6 +3240,8 @@ private:
     std::optional<ModuleID> m_rootLoadedByCompiledCode;
     bool m_isStatementHostRequest { false };
     bool m_isWalkingRequests { false };
+    bool m_isAppendingRequests { false };
+    bool isLoaderVisitingModule() const { return m_isAppendingRequests || !m_savedHostRequests.isEmpty(); }
     struct LoadInFlight : BasicRawSentinelNode<LoadInFlight> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadInFlight);
 

@@ -1,5 +1,5 @@
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("no-spare-processor", "--useRegExpSpareProcessor=0")
 

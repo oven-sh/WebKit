@@ -635,6 +635,20 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         emitPushFunctionNameScope(functionNode->ident(), &m_calleeRegister, markAsCaptured);
     }
 
+    if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode) && parseMode != SourceParseMode::AsyncArrowFunctionBodyMode) {
+        // A "var arguments" starts with the value of the wrapper's, which is read before this body's scope hides it.
+        UniquedStringImpl* name = propertyNames().arguments.impl();
+        auto entry = functionNode->varDeclarations().find(name);
+        bool declaresArguments = entry != functionNode->varDeclarations().end() && entry->value.isVar() && !entry->value.isSloppyModeHoistedFunction();
+        if (declaresArguments && !(generatorOrAsyncWrapperFunctionParameterNames && generatorOrAsyncWrapperFunctionParameterNames->contains(name))) {
+            // emitResolveScope() would take a temporary, and no addVar() may follow one.
+            RegisterID* scopeOfWrapper = addVar();
+            OpResolveScope::emit(this, scopeOfWrapper, scopeRegister(), addConstant(name), resolveType(), localScopeDepth());
+            m_argumentsRegister = emitGetFromScope(addVar(), scopeOfWrapper, Variable(name), ThrowIfNotFound);
+            m_needToInitializeArguments = true;
+        }
+    }
+
     if (shouldCaptureSomeOfTheThings)
         m_lexicalEnvironmentRegister = addVar();
 
@@ -814,12 +828,11 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         createVariable(uid, varKind(uid), functionSymbolTable);
         m_functionsToInitialize.append(std::make_pair(function, NormalFunctionVariable));
     }
-    bool bodyTakesArgumentsFromWrapper = isGeneratorOrAsyncFunctionBodyParseMode(parseMode) && parseMode != SourceParseMode::AsyncArrowFunctionBodyMode;
     for (auto& entry : functionNode->varDeclarations()) {
         ASSERT(!entry.value.isLet() && !entry.value.isConst());
         if (!entry.value.isVar()) // This is either a parameter or callee.
             continue;
-        if (entry.key.get() == propertyNames().arguments.impl() && (entry.value.isSloppyModeHoistedFunction() ? shouldCreateArgumentsVariableInParameterScope : bodyTakesArgumentsFromWrapper))
+        if (shouldCreateArgumentsVariableInParameterScope && entry.key.get() == propertyNames().arguments.impl() && entry.value.isSloppyModeHoistedFunction())
             continue;
         if (generatorOrAsyncWrapperFunctionParameterNames && generatorOrAsyncWrapperFunctionParameterNames->contains(entry.key.get()))
             continue;
@@ -1066,6 +1079,22 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCod
     pushLexicalScope(m_scopeNode, ScopeType::LetConstScope, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, shouldInitializeBlockScopedFunctions);
 }
 
+static void moveVariablesToEndOfScope(SymbolTable& symbolTable, const IdentifierSet& names)
+{
+    ConcurrentJSLocker locker(symbolTable.m_lock);
+    Vector<std::pair<UniquedStringImpl*, SymbolTableEntry*>> variablesByOffset(symbolTable.scopeSize());
+    for (auto iter = symbolTable.begin(locker), end = symbolTable.end(locker); iter != end; ++iter)
+        variablesByOffset[iter->value.scopeOffset().offset()] = { iter->key.get(), &iter->value };
+
+    unsigned nextOffset = 0;
+    for (bool isMoved : { false, true }) {
+        for (auto [name, entry] : variablesByOffset) {
+            if (names.contains(name) == isMoved)
+                *entry = SymbolTableEntry(VarOffset(ScopeOffset(nextOffset++)), entry->getAttributes());
+        }
+    }
+}
+
 BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNode, UnlinkedModuleProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment*, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
     : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
@@ -1094,8 +1123,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
     moduleEnvironmentSymbolTable->setUsesSloppyEval(m_usesSloppyEval);
     moduleEnvironmentSymbolTable->setScopeType(SymbolTable::ScopeType::LexicalScope);
 
-    bool shouldCaptureAllOfTheThings = shouldEmitDebugHooks() || usesEval();
-    if (shouldCaptureAllOfTheThings)
+    if (usesEval())
         moduleProgramNode->varDeclarations().markAllVariablesAsCaptured();
 
     auto captures = [&] (UniquedStringImpl* uid) -> bool {
@@ -1115,6 +1143,17 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
             return VarKind::Scope;
         return captures(uid) ? VarKind::Scope : VarKind::Stack;
     };
+
+    IdentifierSet capturedOnlyForDebugger;
+    if (shouldEmitDebugHooks()) {
+        for (auto* variables : { &moduleProgramNode->varDeclarations(), &moduleProgramNode->lexicalVariables() }) {
+            for (auto& entry : *variables) {
+                if (lookUpVarKind(entry.key.get(), entry.value) == VarKind::Stack)
+                    capturedOnlyForDebugger.add(entry.key.get());
+            }
+        }
+        moduleProgramNode->varDeclarations().markAllVariablesAsCaptured();
+    }
 
     if (moduleProgramNode->usesAwait()) {
         m_needsGeneratorification = true;
@@ -1155,6 +1194,9 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
 
     VariableEnvironment& lexicalVariables = moduleProgramNode->lexicalVariables();
     instantiateLexicalVariables(lexicalVariables, ScopeType::LetConstScope, moduleEnvironmentSymbolTable, ScopeRegisterType::Block, lookUpVarKind);
+
+    if (!capturedOnlyForDebugger.isEmpty())
+        moveVariablesToEndOfScope(*moduleEnvironmentSymbolTable, capturedOnlyForDebugger);
 
     // We keep the symbol table in the constant pool.
     RegisterID* constantSymbolTable = nullptr;
@@ -2494,6 +2536,15 @@ void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode*
             SymbolTable* varSymbolTable = varScope.m_symbolTable;
             ASSERT(varSymbolTable->scopeType() == SymbolTable::ScopeType::VarScope);
             SymbolTableEntry::Fast entry = varSymbolTable->get(NoLockingNecessary, functionName);
+            if (functionName == propertyNames().arguments.impl() && entry.isNull() && isGeneratorOrAsyncFunctionBodyParseMode(parseMode())) {
+                // The variable is the wrapper's. The function in the block hides it here.
+                RefPtr<RegisterID> scope = newTemporary();
+                OpGetScope::emit(this, scope.get());
+                RefPtr<RegisterID> scopeOfWrapper = newTemporary();
+                OpResolveScope::emit(this, kill(scopeOfWrapper.get()), scope.get(), addConstant(functionName), Dynamic, localScopeDepth());
+                emitPutToScopeDynamic(scopeOfWrapper.get(), functionName, currentValue.get(), DoNotThrowIfNotFound, InitializationMode::NotInitialization);
+                break;
+            }
             if (functionName == propertyNames().arguments.impl() && entry.isNull()) {
                 // "arguments" might be put in the parameter scope when we have a non-simple
                 // parameter list since "arguments" is visible to expressions inside the
@@ -3343,23 +3394,15 @@ RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
     return dst;
 }
 
-static bool isStackNearlyEmpty(VM& vm)
+void BytecodeGenerator::emitResizeAsyncFunctionGeneratorIfNeeded(const JSTextPosition& divot)
 {
-    auto* limit = static_cast<char*>(vm.softStackLimit());
-    auto* origin = static_cast<char*>(Thread::currentSingleton().stack().origin());
-    auto* top = static_cast<char*>(currentStackPointer());
-    constexpr ptrdiff_t partsOfStack = 16;
-    return origin - top < (origin - limit) / partsOfStack;
-}
-
-void BytecodeGenerator::emitThrowAsyncFunctionBodyErrorIfNeeded()
-{
-    if (!m_asyncFunctionBodyError.isValid()) [[likely]]
+    if (!m_needsToResizeAsyncFunctionGenerator) [[likely]]
         return;
-    if (m_asyncFunctionBodyError.type() == ParserError::StackOverflow)
-        emitThrowStaticError(ErrorTypeWithExtension::RangeError, "Maximum call stack size exceeded."_s);
-    else
-        emitThrowOutOfMemoryError();
+    RefPtr<RegisterID> resize = moveLinkTimeConstant(nullptr, LinkTimeConstant::resizeAsyncFunctionGenerator);
+    CallArguments args(*this, nullptr, 1);
+    emitLoad(args.thisRegister(), jsUndefined());
+    move(args.argumentRegister(0), m_generatorRegister);
+    emitCall(m_generatorRegister, resize.get(), NoExpectedFunction, args, divot, divot, divot, DebuggableCall::No);
 }
 
 unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body)
@@ -3380,8 +3423,9 @@ unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncEx
     UnlinkedFunctionCodeBlock* bodyCodeBlock = executable->unlinkedCodeBlockFor(m_vm, executable->linkedSourceCode(m_scopeNode->source()), CodeSpecializationKind::CodeForCall, m_codeGenerationMode, error, executable->parseMode(), optimizeBody, UnlinkedFunctionExecutable::UpdateCodeCache::No);
     if (!bodyCodeBlock) {
         ASSERT(error.isValid());
-        if (isAsyncFunctionWrapperParseMode(parseMode()) && error.type() != ParserError::SyntaxError && isStackNearlyEmpty(m_vm))
-            m_asyncFunctionBodyError = error;
+        // An async function needs its wrapper to reject. The wrapper is kept, and a later call may have more stack, so it tries the body again when it runs.
+        if (isAsyncFunctionWrapperParseMode(parseMode()) && error.type() != ParserError::SyntaxError)
+            m_needsToResizeAsyncFunctionGenerator = true;
         else
             m_generatorBodyError = error;
         return 0;
@@ -3500,6 +3544,7 @@ void BytecodeGenerator::pushPrivateAccessNames(const PrivateNameEnvironment* env
         return;
 
     m_privateNamesStack.append(*environment);
+    m_availablePrivateAccessNames = nullptr;
     invalidateLoadedPrivateNames();
 }
 
@@ -3507,6 +3552,7 @@ void BytecodeGenerator::popPrivateAccessNames()
 {
     ASSERT(m_privateNamesStack.size());
     m_privateNamesStack.removeLast();
+    m_availablePrivateAccessNames = nullptr;
     invalidateLoadedPrivateNames();
 }
 
@@ -3543,22 +3589,17 @@ Vector<Identifier> BytecodeGenerator::getParameterNames() const
     });
 }
 
-std::optional<PrivateNameEnvironment> BytecodeGenerator::getAvailablePrivateAccessNames()
+Box<PrivateNameEnvironment> BytecodeGenerator::getAvailablePrivateAccessNames()
 {
-    PrivateNameEnvironment result;
-    HashSet<UniquedStringImpl*> excludedNames;
-    for (unsigned i = m_privateNamesStack.size(); i--; ) {
-        auto& map = m_privateNamesStack[i];
-        for (auto& entry : map)  {
-            auto addResult = excludedNames.add(entry.key.get());
-            if (addResult.isNewEntry)
-                result.add(entry.key, entry.value);
-        }
-    }
+    if (m_availablePrivateAccessNames || m_privateNamesStack.isEmpty())
+        return m_availablePrivateAccessNames;
 
-    if (!result.size())
-        return std::nullopt;
-    return result;
+    m_availablePrivateAccessNames = Box<PrivateNameEnvironment>::create(m_privateNamesStack.last());
+    for (unsigned i = m_privateNamesStack.size() - 1; i--; ) {
+        for (auto& entry : m_privateNamesStack[i])
+            m_availablePrivateAccessNames->add(entry.key, entry.value);
+    }
+    return m_availablePrivateAccessNames;
 }
 
 RefPtr<DeclaredNamesLink> BytecodeGenerator::currentDeclaredNames()
@@ -3924,7 +3965,7 @@ RegisterID* BytecodeGenerator::emitNewClassFieldInitializerFunction(RegisterID* 
     }
 
     auto variablesUnderTDZ = getVariablesUnderTDZ();
-    std::optional<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
+    Box<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
     SourceParseMode parseMode = SourceParseMode::ClassFieldInitializerMode;
     ConstructAbility constructAbility = ConstructAbility::CannotConstruct;
 

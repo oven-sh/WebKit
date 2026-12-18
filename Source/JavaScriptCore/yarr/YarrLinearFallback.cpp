@@ -573,6 +573,10 @@ std::optional<MatchResult> LinearFallback::finish(RunningMatch& match, RegExp& r
     auto answer = m_noticed->givenUp != GivenUp::No ? takeLastTurn() : m_noticed->answer;
     auto result = answer.empty() ? std::nullopt : std::optional { takeAnswer(answer, offsetVector) };
 
+    bool isAnswered = result || (m_noticed->hasReachedLimit && m_noticed->givenUp == GivenUp::No);
+    if (isAnswered && m_noticed->paysForHeadStart)
+        m_endOfHeadStart = MonotonicTime::now() + timeOfHeadStart();
+
     auto* client = m_noticed->client;
     if (!m_race) {
         if (wasSlow && !m_racer.patience())
@@ -581,8 +585,8 @@ std::optional<MatchResult> LinearFallback::finish(RunningMatch& match, RegExp& r
         endRace(m_noticed->answer.empty() ? Outcome::Lost : Outcome::Won);
     else if (client && regExp.hasCode() && adoptList(*client, regExp, m_noticed->request))
         regExp.setAsksFallback(true);
-    // Of the rules of a lexer that are given up, only one gets the sample. The head start is for all.
-    if (client && result && regExp.hasCode() && (hasHeadStart() || (m_noticed->givenUp != GivenUp::No && m_hasSampledMatchThatWasGivenUp)))
+    // Of the rules of a lexer that reach a limit, only one gets the sample. The head start is for all.
+    if (client && isAnswered && regExp.hasCode() && (hasHeadStart() || (m_noticed->hasReachedLimit && m_hasSampledMatchThatReachedLimit)))
         regExp.setAsksFallback(true);
     m_noticed = std::nullopt;
     if (client)
@@ -716,6 +720,25 @@ void didGiveUpMatch(GivenUp when)
         fallback->didGiveUp(*match, *match->regExp(), when);
 }
 
+void didMatchBehindLimit()
+{
+    LinearFallback* fallback = Options::useRegExpLinearFallback() ? fallbackOfCurrentThread : nullptr;
+    if (RunningMatch* match = fallback ? fallback->runningMatch() : nullptr) {
+        LinearFallback::BusyScope busyScope { *fallback };
+        fallback->didReachLimit(*match, *match->regExp());
+    }
+}
+
+void LinearFallback::didReachLimit(RunningMatch& match, RegExp& regExp)
+{
+    if (match.isNoticed()) {
+        // Each sample but the first stands for an interval of such matches, and a head start is about the share of that.
+        m_noticed->paysForHeadStart = std::exchange(m_hasSampledMatchThatReachedLimit, true);
+    } else
+        notice(match, regExp);
+    m_noticed->hasReachedLimit = true;
+}
+
 bool LinearFallback::takesLastTurns() const
 {
     return Options::useRegExpLinearFallback() && (Options::useRegExpLastTurn() || m_expectsMatch);
@@ -724,16 +747,11 @@ bool LinearFallback::takesLastTurns() const
 void LinearFallback::didGiveUp(RunningMatch& match, RegExp& regExp, GivenUp when)
 {
     BusyScope busyScope { *this };
-    if (!match.isNoticed()) {
-        if (!takesLastTurns() && !m_trial) {
-            ++m_counts.givenUp;
-            return;
-        }
-        notice(match, regExp);
-    } else {
-        // Each sample but the first stands for an interval of such matches, and a head start is about the share of that.
-        m_noticed->paysForHeadStart = std::exchange(m_hasSampledMatchThatWasGivenUp, true);
+    if (!match.isNoticed() && !takesLastTurns() && !m_trial) {
+        ++m_counts.givenUp;
+        return;
     }
+    didReachLimit(match, regExp);
     m_noticed->givenUp = when;
 }
 
@@ -774,7 +792,7 @@ std::span<const int> LinearFallback::takeLastTurn()
         }
     }
     bool wasBacktrackingWrong = m_noticed->answer.empty() && !answer.empty() && answer[0] >= 0;
-    if (wasBacktrackingWrong || (m_noticed->paysForHeadStart && !answer.empty()))
+    if (wasBacktrackingWrong)
         m_endOfHeadStart = MonotonicTime::now() + timeOfHeadStart();
     if (Search* search = m_noticed->search; search && wasBacktrackingWrong) {
         search->hasOutlivedBacktracking = true;

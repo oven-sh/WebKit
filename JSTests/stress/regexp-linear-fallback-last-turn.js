@@ -1,7 +1,7 @@
 //@ requireOptions("--maxRegExpStackSize=65536")
 //@ runDefault
 //@ run("few-steps", "--regExpStepsOfLastTurn=1000000")
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 
 // The match takes few steps, but backtracking runs out of memory.
 const groups = "()".repeat(400);

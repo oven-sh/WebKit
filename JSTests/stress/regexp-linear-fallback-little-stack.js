@@ -1,6 +1,6 @@
 //@ requireOptions("--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=1", "--regExpLinearMemoryLimit=0")
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("no-racer-thread", "--useRegExpRacerThread=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
@@ -39,6 +39,8 @@ let framesFromEnd = 0;
 })();
 shouldBeWithin(wrongAnswers, 0, 0, "wrong answers");
 
-// A pattern that it had no stack for is not declined for good.
-subject = "a".repeat(60) + "!";
-shouldBeWithin(countsOf(matchAll).answeredByLinearEngine, 3, 3, "answers with all of the stack");
+// A pattern that it had no stack for is not declined for good. In a short subject, the table of a flat program has the answer first.
+shouldBeAnswered("with all of the stack", scale => {
+    subject = "a".repeat(60 * scale * scale) + "!";
+    matchAll();
+}, () => 3);

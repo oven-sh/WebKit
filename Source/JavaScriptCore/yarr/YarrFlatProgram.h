@@ -88,6 +88,7 @@ private:
     macro(Set) \
     macro(SetCount) \
     macro(PossessiveRun) \
+    macro(UnguardedRun) \
     macro(CapturedRun) \
     macro(Jump) \
     macro(CaptureStart) \
@@ -468,9 +469,8 @@ public:
     mutable unsigned remainingTurns { 0 };
 };
 
-// Fast: leaves out every part of the search that it can tell will fail. It gives up at matchLimit steps, which says nothing about where the JIT gives up.
+// Fast: leaves out every part of the search that it can tell will fail. Where the JIT counts turns it gives up at matchLimit steps, which says nothing about where the JIT gives up. Where the JIT counts none it goes on, as the JIT does.
 // CountsTurns: makes the same search as the bytecode, which tests for input where the JIT does, and takes one off matchLimit where the JIT does: see jitCountsTurnsOf(). Where no turn is left there is no match.
-// It still gives up at matchLimit steps between two turns.
 // FindsEndsOfRuns: Fast, but for a run in front of a back reference: see FlatProgramBuilder::tryEmitRunBeforeReference(). It needs the full machine, which costs a short search more than the form saves.
 // StepsBackwardByCharacter: Fast, but a run of a lookbehind is read a character at a time: see FlatProgram::readsRunsBackward.
 // DropsEmptyTurnFrames: Fast, but a loop at the end of the pattern whose turns may take nothing keeps no frames for the turns it has made. It takes more ops a turn, so it is for a match that Fast has given up for want of frames.
@@ -481,7 +481,9 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Steps
 // A program that counts turns keeps the table from the start: it takes the turns of a search that it leaves out off matchLimit, and so gives up exactly where it would without the table.
 // A fast program of a pattern whose turns the JIT does not count starts over with the table. Any other fast program gives up, since with the table its steps would say nothing about the JIT's turns:
 // HandsOverEarly. RemembersFromStart is for the checking mode.
-enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart };
+// Where the search goes on to a back reference it depends on the captures too, and its entry holds them. One that has failed before it read a back reference is entered by its position alone.
+// RemembersBehindMatchLimit: the JIT has given the match up, so this gives up soon where the table does not keep it in linear time.
+enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart, RemembersBehindMatchLimit };
 
 enum class FlatProgramDecline : uint8_t {
     ClassWithStrings,

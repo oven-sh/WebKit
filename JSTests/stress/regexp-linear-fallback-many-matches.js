@@ -1,5 +1,5 @@
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 //@ run("no-sample-timer", "--useRegExpSampleTimer=0", "--regExpSampleInterval=1")
@@ -40,5 +40,9 @@ shouldBe(subject.slice(100).match(regExp).length, few - 100, "substring");
 const tokens = [/[a-]*b/y, /[a-]*c/y, /a/y];
 let position = 0;
 shouldBe(countWhile(() => tokens.some(token => (token.lastIndex = position, token.test(subject))) && ++position), few, "lexer");
+
+// Each of these reaches Yarr::matchLimit, and is made again with a table of failed searches for all of the subject.
+const blocks = `${"a".repeat(40)}${"-=".repeat(2000)}!`.repeat(400) + "b";
+shouldBe(blocks.matchAll(/(?:a+)+b|(a+)(?:(-)|(=))*!/g).toArray().length, 400, "tables");
 
 shouldNotHaveTakenMinutes();

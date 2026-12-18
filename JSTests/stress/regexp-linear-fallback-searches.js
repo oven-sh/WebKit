@@ -1,6 +1,6 @@
 //@ requireOptions("--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=1", "--regExpHeadStart=0")
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("image", "--useRegExpImageMode=1")
 
 // Global searches that are hard for the non-backtracking engine, or hard to notice. It has to make most of their matches.

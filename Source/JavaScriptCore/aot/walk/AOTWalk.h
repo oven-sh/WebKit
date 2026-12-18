@@ -912,6 +912,7 @@ public:
     bool has(Mechanism mechanism) const { return m_mechanisms.contains(mechanism); }
     bool reckonsOnWhatItHasBuilt() const { return has(Mechanism::TypedOperations) || (unit().role == CodeRole::SlowBody && has(Mechanism::UnboxedNumbers)); }
     bool hidesNames() const { return m_inputs.options.hidesNames; }
+    bool mustHideNameOfTypes(PropertyKeyID key) const { return hidesNames() && plan().slots().isSpelledByTypesAlone(key); }
     RegExpSummaries* regExpSummaries() const { return m_inputs.regExpSummaries; }
     FormatPatternPlans* formatPatternPlans() const { return m_inputs.formatPatternPlans; }
     ScratchRealm* scratchRealm() const { return m_inputs.scratchRealm; }
@@ -2202,7 +2203,8 @@ public:
     void noteScopeAllocatedBefore(TypeID, uint32_t loop);
     void noteUnfilledSlot(Reference object, PropertyKeyID);
     void requestCarriedField(Reference object, PropertyKeyID, Reference before, VariableID staticField = { }, Reference stored = { });
-    Reference readCarriedField(const Draft& read, FieldReference, bool isFilledEverywhere = true);
+    Reference readCarriedField(const Draft& read, FieldReference);
+    Reference readCarriedField(const Draft& read, FieldReference, NOESCAPE const ScopedLambda<bool()>& isFilledEverywhere);
     void noteSlotReadOnEveryIteration(Reference object, Reference read);
     std::optional<uint32_t> findCarriedField(Reference) const;
     bool isCarriedField(Reference value) const { return findCarriedField(value).has_value(); }
@@ -4809,6 +4811,7 @@ private:
     bool boxValuesThatHandlerOutsideLoopReads(size_t frameIndex, BlockID handler, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     const OpenLoop* loopLeftByHoisting(size_t frameIndex) const;
     Reference valueEnteringLoop(const OpenLoop&, Reference) const;
+    Reference carriedValueAtHoistPoint(const GeneratorWalkedInConsumer&, uint32_t number) const;
     void bindParametersOfHeadForHandlerOfStep(size_t frameIndex);
     void nameCarriedValuesOnEdge(OpenEdge&, size_t frameIndex);
     BlockID handlerOfCodeInForce(size_t numberOfFramesUpToHandler) const;
@@ -5777,7 +5780,6 @@ bool isConstantOfFile(const Program&, const Plan&, const Code&, ValueID object);
 struct FilledSlot {
     FieldReference place;
     LayoutSetID receivers;
-    bool isFilledByEveryConstruction { true };
 };
 std::optional<FilledSlot> findFilledSlot(Walker&, TypeID typeOfObject, PropertyKeyID);
 std::optional<FilledSlot> findFilledSlotOf(Walker&, Reference object, PropertyKeyID);
@@ -5798,6 +5800,7 @@ FunctionID findMethodInSightOfProvenType(Walker&, TypeID proven, PropertyKeyID);
 Reference readMethodInSightOfProvenObject(Walker&, Reference object, PropertyKeyID, Origin);
 Reference readMethodForCallOnly(Walker&, Reference object, PropertyKeyID, Origin);
 Reference readFilledFieldOfProvenObject(Walker&, Reference object, PropertyKeyID, Origin);
+Reference readFieldFilledInFrontOfLoop(Walker&, Reference object, ValueID objectInBody, PropertyKeyID, Origin);
 Reference readFilledFieldInPreheader(Walker&, const BodyValue& read, Reference object, bool mustHoldArray, bool mayCheckSlot);
 Reference findFieldValue(Walker&, Reference object, PropertyKeyID);
 void noteFieldProof(Walker&, Reference object, PropertyKeyID, Reference proof);

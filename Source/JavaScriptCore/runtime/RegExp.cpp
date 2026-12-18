@@ -440,25 +440,37 @@ std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
 }
 
 
-static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+static bool matchesAsCompiledProgram(VM& vm)
 {
     // validateRegExpFlatProgram lets a shell that runs no compiled program test the flat program.
-    bool isPerformed = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
+    bool result = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
 #if ENABLE(AOT)
-    // The analysis is needed only where patterns are compiled for an image.
-    isPerformed |= Options::useRegExpImageMode();
+    result |= Options::useRegExpImageMode();
 #endif
-    return isPerformed ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
+    return result;
+}
+
+static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+{
+    return matchesAsCompiledProgram(vm) || !Options::useRegExpJIT() ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
 }
 
 static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yarr::YarrPattern& pattern, const String& source, Yarr::ErrorCode& errorCode)
 {
-    auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source);
+    auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source, matchesAsCompiledProgram(*vm));
 #if ENABLE(AOT)
     if (bytecode && bytecode->m_flatProgram && bytecode->m_flatProgram->precedingUnits)
         AOT::countEvent(*vm, AOT::RuntimeCounterID::RegExpsSearchedByPrecedingUnit);
 #endif
     return bytecode;
+}
+
+static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompileAnalyzedPattern(VM* vm, const String& source, OptionSet<Yarr::Flags> flags, Yarr::ErrorCode& errorCode)
+{
+    Yarr::YarrPattern pattern(source, flags, errorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
+    if (hasError(errorCode))
+        return nullptr;
+    return byteCodeCompilePattern(vm, pattern, source, errorCode);
 }
 
 #if ENABLE(AOT)
@@ -499,13 +511,14 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
         return;
 
     countParsedPattern(*vm);
-    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(*vm));
+    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
     if (hasError(m_constructionErrorCode)) {
         m_state = ParseError;
         return;
     }
     RELEASE_ASSERT(m_numSubpatterns == pattern.m_numSubpatterns); // came from the bytecode cache or Yarr::checkSyntax, not from a YarrPattern
-    updateMetadataFromPattern(pattern);
+    if (stateOfCode() != JITCode)
+        updateMetadataFromPattern(pattern);
 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, purpose);
@@ -714,7 +727,10 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
-    m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
+    if (pattern.m_analysis == Yarr::PatternAnalysis::Performed)
+        m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
+    else
+        m_regExpBytecode = byteCodeCompileAnalyzedPattern(vm, m_patternString, m_flags, m_constructionErrorCode);
     if (!m_regExpBytecode) {
         m_state = ParseError;
         return;
@@ -792,33 +808,47 @@ NEVER_INLINE MatchResult RegExp::finishMatch(JSGlobalObject* nullOrGlobalObject,
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::finishMatch);
     auto status = static_cast<Yarr::JSRegExpResult>(result.start);
+    bool hasHitMatchLimit = status == Yarr::JSRegExpResult::ErrorHitLimit;
+    bool leavesJIT = false;
     bool needsToThrow = false;
-    if (status == Yarr::JSRegExpResult::JITCodeFailure) {
+    if (status == Yarr::JSRegExpResult::JITCodeFailure || hasHitMatchLimit) {
         // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
         // thread must use the bytecode that already exists, and bails out if there is no
-        // bytecode.
-        if (!m_regExpBytecode && &match == &vm().m_runningMatch) {
+        // bytecode, or a flat program, which only the mutator runs.
+        bool isMutator = &match == &vm().m_runningMatch;
+        if (!m_regExpBytecode && isMutator) {
             byteCodeCompileIfNecessary(&vm());
             needsToThrow = m_state == ParseError;
         }
-        if (m_regExpBytecode) {
+        if (!m_regExpBytecode || (!isMutator && (hasHitMatchLimit || m_regExpBytecode->m_flatProgram)))
+            result = MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+        else {
+            // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
+            leavesJIT = hasHitMatchLimit && Yarr::remembersFailedSearches(*m_regExpBytecode);
+            if (leavesJIT) {
+                Locker locker { cellLock() };
+                if (m_state == JITCode)
+                    m_state = ByteCode;
+            }
             Vector<int, 32> nonReturnedOvector;
             if (!offsetVector)
                 nonReturnedOvector.grow(offsetVectorSize());
             int* output = offsetVector ? offsetVector : nonReturnedOvector.mutableSpan().data();
             match.resumeInInterpreter(this);
-            int start = Yarr::interpret(m_regExpBytecode.get(), match.subject(), match.start(), reinterpret_cast<unsigned*>(output));
+            int start = hasHitMatchLimit
+                ? Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), match.subject(), match.start(), reinterpret_cast<unsigned*>(output))
+                : Yarr::interpret(m_regExpBytecode.get(), match.subject(), match.start(), reinterpret_cast<unsigned*>(output));
             result = start >= 0 ? MatchResult(start, output[1]) : MatchResult::failed();
             if (!match.end())
                 return result;
         }
-    } else if (status == Yarr::JSRegExpResult::ErrorHitLimit) {
-        Yarr::LinearFallback::forCurrentThread().didGiveUp(match, *this);
-        result = MatchResult::failed();
     }
 
-    if (match.isNoticed())
-        result = Yarr::LinearFallback::forCurrentThread().finish(match, *this, offsetVector).value_or(result);
+    if (auto answer = match.isNoticed() ? Yarr::LinearFallback::forCurrentThread().finish(match, *this, offsetVector) : std::nullopt) {
+        if (leavesJIT && *answer && !result && m_regExpBytecode)
+            m_regExpBytecode->m_keepsLateLastTurn = true;
+        result = *answer;
+    }
     return needsToThrow ? throwConstructionError(nullOrGlobalObject) : result;
 }
 
@@ -839,6 +869,8 @@ bool RegExp::matchConcurrently(
         return false;
 #endif
     if (!hasCodeFor<Yarr::MatchFrom::CompilerThread>(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
+        return false;
+    if (stateOfCode() == ByteCode && m_regExpBytecode && m_regExpBytecode->m_flatProgram)
         return false;
 
     auto known = startOffset ? Yarr::LinearFallback::forCurrentThread().lookUpOutsideVM(*this, s, startOffset, ovector.data()) : std::nullopt;
@@ -914,7 +946,7 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
         return;
     }
     countParsedPattern(*vm);
-    Yarr::YarrPattern bytecodePattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(*vm));
+    Yarr::YarrPattern bytecodePattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
     if (hasError(m_constructionErrorCode)) {
         m_state = ParseError;
         return;
@@ -944,6 +976,8 @@ bool RegExp::matchConcurrently(VM& vm, StringView s, unsigned startOffset, Match
         return false;
 #endif
     if (!hasMatchOnlyCodeFor<Yarr::MatchFrom::CompilerThread>(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
+        return false;
+    if (stateOfCode() == ByteCode && m_regExpBytecode && m_regExpBytecode->m_flatProgram)
         return false;
 
     auto known = startOffset ? Yarr::LinearFallback::forCurrentThread().lookUpOutsideVM(*this, s, startOffset, nullptr) : std::nullopt;

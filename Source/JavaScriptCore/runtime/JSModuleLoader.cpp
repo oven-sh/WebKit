@@ -55,6 +55,7 @@
 #include "SyntheticModuleRecord.h"
 #include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
+#include "WeakInlines.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
@@ -746,7 +747,7 @@ AbstractModuleRecord* JSModuleLoader::getImportedModule(AbstractModuleRecord* re
     // 1. Let records be a List consisting of each LoadedModuleRequest Record r of referrer.[[LoadedModules]] such that ModuleRequestsEqual(r, request) is true.
     auto iter = referrer->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
     // 2. Assert: records has exactly one element, since LoadRequestedModules has completed successfully on referrer prior to invoking this abstract operation.
-    ASSERT(iter != referrer->loadedModules().end());
+    RELEASE_ASSERT(iter != referrer->loadedModules().end());
     // 3. Let record be the sole element of records.
     // 4. Return record.[[Module]].
     return iter->value.m_module.get();
@@ -1271,7 +1272,12 @@ ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGrap
         // 2.c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
         state->setPendingModulesCount(state->pendingModulesCount() + requestedModulesCount);
         // 2.d. For each ModuleRequest Record request of module.[[RequestedModules]], do
-        for (const AbstractModuleRecord::ModuleRequest& request : module->requestedModules()) {
+        for (unsigned index = 0; index < requestedModulesCount; ++index) {
+            if (index >= module->requestedModules().size()) [[unlikely]] {
+                state->setPendingModulesCount(state->pendingModulesCount() - (requestedModulesCount - index));
+                break;
+            }
+            const AbstractModuleRecord::ModuleRequest request = module->requestedModules()[index];
             // 2.d.i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
             // 2.d.i.1. Let error be ThrowCompletion(a newly created SyntaxError object).
             // 2.d.i.2. Perform ContinueModuleLoading(state, error).
@@ -1279,7 +1285,7 @@ ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGrap
             // 2.d.ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record record such that ModuleRequestsEqual(record, request) is true, then
             AbstractModuleRecord* loaded = nullptr;
 #if USE(BUN_JSC_ADDITIONS)
-            loaded = module->prelinkedRequestedModule(request);
+            loaded = module->prelinkedRequestedModule(index);
 #endif
             if (!loaded) {
                 if (auto iter = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iter != module->loadedModules().end())
@@ -1598,6 +1604,13 @@ void JSModuleLoader::setPrelinkedRecord(VM& vm, uint32_t moduleIndex, AbstractMo
     m_prelinkedRecords[moduleIndex].set(vm, this, record);
 }
 
+void JSModuleLoader::didCreatePrelinkedRecord(AbstractModuleRecord* record)
+{
+    if (m_prelinkedImporters.size() == m_prelinkedImporters.capacity())
+        m_prelinkedImporters.removeAllMatching([](auto& importer) { return !importer; });
+    m_prelinkedImporters.append(Weak<AbstractModuleRecord>(record));
+}
+
 // A graph edge importer -> target is normally held only by this table (AbstractModuleRecord::prelinkedRequestedModule).
 // Before a slot is cleared, put the edges that touch it into the records' own [[LoadedModules]], as they would be for
 // ordinary records: the leaving record keeps its targets, and its importers keep it (their memoized import resolutions
@@ -1608,22 +1621,28 @@ void JSModuleLoader::pinPrelinkedEdges(uint32_t moduleIndex)
     if (!leaving)
         return;
     pinPrelinkedEdgesOf(leaving, PrelinkedModuleGraph::noModule);
-    for (auto& slot : m_prelinkedRecords) {
-        if (slot && slot.get() != leaving)
-            pinPrelinkedEdgesOf(slot.get(), moduleIndex);
+    for (auto& importer : m_prelinkedImporters) {
+        if (importer && importer.get() != leaving)
+            pinPrelinkedEdgesOf(importer.get(), moduleIndex);
     }
 }
 
 // importer's edges to onlyTarget (noModule: to every module) whose target is still in the table.
 void JSModuleLoader::pinPrelinkedEdgesOf(AbstractModuleRecord* importer, uint32_t onlyTarget)
 {
+    if (!importer->isPrelinked() || importer->prelinkedGraph() != m_prelinkedGraph)
+        return;
+    bool isInTable = prelinkedRecord(importer->prelinkedIndex()) == importer;
     auto requests = m_prelinkedGraph->requests(importer->prelinkedModule());
     for (unsigned i = 0; i < requests.size(); ++i) {
         uint32_t target = requests[i].moduleIndex;
         if (target == PrelinkedModuleGraph::noModule || (onlyTarget != PrelinkedModuleGraph::noModule && target != onlyTarget))
             continue;
-        if (AbstractModuleRecord* record = prelinkedRecordForResolution(target))
-            importer->setImportedModule(importer->globalObject(), importer->requestedModules()[i], record);
+        const auto& request = importer->requestedModules()[i];
+        if (!isInTable && importer->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }))
+            continue;
+        if (AbstractModuleRecord* record = importer->prelinkedRecordForResolution(importer->globalObject(), target))
+            importer->setImportedModule(importer->globalObject(), request, record);
     }
 }
 
@@ -1640,9 +1659,9 @@ void JSModuleLoader::forgetPrelinkedRecordsWithKey(UniquedStringImpl* keyOrNullF
 {
     if (!keyOrNullForAll) {
         // Every slot leaves: pin each edge once, from its importer, while all the targets are still in the table.
-        for (auto& slot : m_prelinkedRecords) {
-            if (slot)
-                pinPrelinkedEdgesOf(slot.get(), PrelinkedModuleGraph::noModule);
+        for (auto& importer : m_prelinkedImporters) {
+            if (importer)
+                pinPrelinkedEdgesOf(importer.get(), PrelinkedModuleGraph::noModule);
         }
     }
     for (unsigned i = 0; i < m_prelinkedRecords.size(); ++i) {
@@ -1794,12 +1813,101 @@ void JSModuleLoader::drainSynchronousModuleQueue(JSGlobalObject* globalObject)
     tasks.shrink(0);
 }
 
+void JSModuleLoader::didLinkWithoutLazyExport(AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name)
+{
+    size_t index = m_missingLazyExports.findIf([&](const MissingLazyExport& missing) {
+        return missing.exporter.get() == exporter && missing.name == name;
+    });
+    if (index == notFound) {
+        index = m_missingLazyExports.size();
+        m_missingLazyExports.append({ Weak<AbstractModuleRecord>(exporter), name, { } });
+    }
+    auto& importers = m_missingLazyExports[index].importers;
+    if (importers.size() == importers.capacity()) {
+        HashSet<AbstractModuleRecord*> seen;
+        importers.removeAllMatching([&](const Weak<AbstractModuleRecord>& known) {
+            return !known || !seen.add(known.get()).isNewEntry;
+        });
+    }
+    importers.append(Weak<AbstractModuleRecord>(importer));
+}
+
+// Forgets the exports that have their value by now, and those that no module imports any more.
+bool JSModuleLoader::findMissingLazyExport()
+{
+    using LazyExportState = AbstractModuleRecord::LazyExportState;
+    bool isMissing = false;
+    m_missingLazyExports.removeAllMatching([&](const MissingLazyExport& missing) {
+        AbstractModuleRecord* exporter = missing.exporter.get();
+        if (!exporter || std::ranges::none_of(missing.importers, [](const Weak<AbstractModuleRecord>& importer) { return !!importer; }))
+            return true;
+        LazyExportState state = LazyExportState::HasValue;
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(exporter))
+            state = synthetic->stateOfLazyExport(missing.name);
+#if ENABLE(AOT)
+        else
+            state = AOT::ModuleRecord::stateOfDeferredExport(exporter, missing.name);
+#endif
+        isMissing |= state == LazyExportState::HasNoValue;
+        return state == LazyExportState::HasValue;
+    });
+    return isMissing;
+}
+
+// Modules that a require() has begun to evaluate and that it then was refused. What an import() has asked for isn't one of them.
+static void markModulesOfRefusedRequire(VM& vm, AbstractModuleRecord* root, int64_t firstOrder)
+{
+    Vector<AbstractModuleRecord*, 8> work { root };
+    while (!work.isEmpty()) {
+        auto* module = dynamicDowncast<CyclicModuleRecord>(work.takeLast());
+        if (!module || module->wasRequireRefused() || module->wasEvaluatedByImport() || module->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+            continue;
+        auto order = module->asyncEvaluationOrder();
+        if (!order.hasOrder() || order.order() < firstOrder)
+            continue;
+#if ENABLE(AOT)
+        if (AOT::compiledModule(vm, module))
+            continue; // Modules::markRefusedEvaluation()
+#else
+        UNUSED_PARAM(vm);
+#endif
+        module->setWasRequireRefused(true);
+        for (const AbstractModuleRecord::ModuleRequest& request : module->requestedModules()) {
+            if (AbstractModuleRecord* requested = module->prelinkedRequestedModule(request))
+                work.append(requested);
+            else if (auto loaded = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); loaded != module->loadedModules().end())
+                work.append(loaded->value.m_module.get());
+        }
+    }
+}
+
 JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& scriptFetcher)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     VM::SynchronousModuleQueueScope queue(vm);
+
+    int64_t firstOrder = vm.incrementModuleAsyncEvaluationCount();
+    auto rootOfLoad = [&, type = parameters ? parameters->type() : ScriptFetchParameters::Type::JavaScript]() -> CyclicModuleRecord* {
+        ModuleRegistryEntry* entry = getRegisteredMayBeNull(moduleName, type);
+        return entry && entry->record() ? dynamicDowncast<CyclicModuleRecord>(entry->record()) : nullptr;
+    };
+    CyclicModuleRecord* rootBefore = rootOfLoad();
+    unsigned evaluateCallsBefore = rootBefore ? rootBefore->numberOfEvaluateCalls() : 0;
+    CyclicModuleRecord* refusedBefore = rootBefore && rootBefore->cycleRoot() && rootBefore->cycleRoot()->wasRequireRefused() ? rootBefore->cycleRoot() : nullptr;
+    // The caller gets an error if the root is still evaluating. Other loads may have asked for the root while this one went on.
+    auto noteRefusal = [&](JSPromise* promise, unsigned numberOfOwnLoads) {
+        CyclicModuleRecord* root = promise->status() == JSPromise::Status::Pending ? rootOfLoad() : nullptr;
+        if (!root || root->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+            return;
+        unsigned evaluateCalls = root->numberOfEvaluateCalls() - (root == rootBefore ? evaluateCallsBefore : 0);
+        if (evaluateCalls > numberOfOwnLoads)
+            return;
+        markModulesOfRefusedRequire(vm, root, firstOrder);
+        if (refusedBefore && !refusedBefore->wasEvaluatedByImport())
+            refusedBefore->setWasRequireRefused(true);
+    };
 
     // The root is linked once the load promise in its entry settles. If another load created that promise and has already made the
     // record, the ModuleLoadStep that settles it is on the normal microtask queue or in the queue of an outer synchronous load.
@@ -1834,16 +1942,19 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
     RETURN_IF_EXCEPTION(scope, result);
     drainSynchronousModuleQueue(globalObject);
     RETURN_IF_EXCEPTION(scope, result);
-    if (result->status() != JSPromise::Status::Pending || !wasLoadAlreadyPending || !isBlockedOnAnotherLoad())
+    if (result->status() != JSPromise::Status::Pending || !wasLoadAlreadyPending || !isBlockedOnAnotherLoad()) {
+        noteRefusal(result, 1);
         return result;
+    }
     // Load the root again. This time the load queues its own steps, starting from the module promise.
     // Otherwise require() throws where it runs between the loader steps of an import() of the same module, or between a mock factory and the loader steps of the import() that called the factory. See Bun's test/aot/parallel-test-runs/a-require-of-a-module-whose-load-an-import-has-begun.
     SetForScope rootBeingReloaded(m_rootBeingReloaded, moduleName.impl());
     result = loadModule(globalObject, moduleName, WTF::move(parameters), WTF::move(scriptFetcher), { ModuleLoadFlag::Evaluate });
     RETURN_IF_EXCEPTION(scope, result);
 
-    scope.release();
     drainSynchronousModuleQueue(globalObject);
+    RETURN_IF_EXCEPTION(scope, result);
+    noteRefusal(result, 2);
     return result;
 }
 

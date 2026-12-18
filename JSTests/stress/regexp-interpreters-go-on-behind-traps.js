@@ -1,5 +1,5 @@
 //@ requireOptions("--useRegExpJIT=0", "--useRegExpSampleTimer=0", "--regExpSampleInterval=0.05", "--useRegExpRacerThread=0")
-//@ runDefault
+//@ runDefault("--useRegExpFlatProgram=0")
 //@ run("flat-program", "--useRegExpImageMode=1")
 //@ run("checking-mode", "--validateRegExpFlatProgram=1")
 

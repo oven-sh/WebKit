@@ -1,7 +1,8 @@
 # With many dashes the non-backtracking engine answers one match. The search goes on from there, and does not begin again.
-# const word = /(?:--?)+=|\w+/g;
+# The attack has too many texts to refer to for a table of failed searches.
+# const word = /(-+)+\1=|\w+/g;
 # register(s => s.match(word), () => RegExp.lastMatch);
-# RUN: run-in-shell --useDollarVM=1 --aotCountsPath=/dev/null const answers = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; const counted = name => +new RegExp("(\\d+)\tcounter:RegExpMatches" + name).exec(aotRuntimeCounters())[1]; globalThis.register = (words, lastMatch) => { words("a"); const tell = rest => { const passes = counted("CollectedInOnePass"), before = answers(); print(words("a b " + "-".repeat(40) + rest).join(""), lastMatch(), counted("CollectedInOnePass") - passes, answers() > before); }; tell(" c d"); tell(""); };
+# RUN: run-in-shell --useDollarVM=1 --aotCountsPath=/dev/null const answers = () => $vm.regExpLinearEngineCounts().answeredByLinearEngine; const counted = name => +new RegExp("(\\d+)\tcounter:RegExpMatches" + name).exec(aotRuntimeCounters())[1]; globalThis.register = (words, lastMatch) => { words("a"); const tell = rest => { const passes = counted("CollectedInOnePass"), before = answers(); print(words("a b " + "-".repeat(700) + rest).join(""), lastMatch(), counted("CollectedInOnePass") - passes, answers() > before); }; tell(" c d"); tell(""); };
 # CHECK: abcd d 1 true
 # CHECK-NEXT: ab b 1 true
 # CHECK-NEXT: exited with 0
@@ -11,7 +12,7 @@ entry module=m0
 variable g0 name="word" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
 function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
   b0():
-    v0 = NewRegExp pattern="(?:--?)+=|\\w+" regExpFlags=[Global] @13
+    v0 = NewRegExp pattern="(-+)+\\1=|\\w+" regExpFlags=[Global] @13
     PutModuleVariable v0 variable=g0 @6
     v2 = Builtin builtin=GlobalThis
     v3 = PropGet v2 key="register" [isFreeName] @31

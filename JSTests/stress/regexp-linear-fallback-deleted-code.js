@@ -1,6 +1,6 @@
 //@ requireOptions("--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=1", "--releaseIdleRegExpCodeWhenShrinkingFootprint=1", "--useConcurrentJIT=0", "--destroy-vm")
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 

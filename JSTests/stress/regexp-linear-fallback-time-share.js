@@ -1,7 +1,7 @@
 //@ skip if $buildType == "debug" or $asan or $hostOS == "windows"
 //@ requireOptions("--useRegExpSpareProcessor=0", "--useDFGJIT=0")
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 
 // What the fallback costs where it does not help. The DFG would fold some of the matches.
 

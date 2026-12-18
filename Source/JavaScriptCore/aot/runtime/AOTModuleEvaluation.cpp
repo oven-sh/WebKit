@@ -303,6 +303,12 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
     };
 
     auto enter = [&](ModuleID module) {
+        if (ModuleRecord* record = recordIfExists(module); record && record->status() == CyclicModuleRecord::Status::Evaluated) [[unlikely]] {
+            // The rest of its cycle was reset because a require() of it was refused.
+            auto* cycleRoot = record->cycleRoot() ? dynamicDowncast<ModuleRecord>(record->cycleRoot()) : nullptr;
+            if (cycleRoot && cycleRoot->status() == CyclicModuleRecord::Status::Linked)
+                module = cycleRoot->module();
+        }
         if (isHidden(module)) [[unlikely]]
             return false;
         const ModuleData& moduleData = data(module);
@@ -650,6 +656,7 @@ JSValue Modules::enterBody(ModuleID module, FunctionID body)
         for (const ModuleLinkData& link : m_table.moduleLinks(module))
             ASSERT(!link.hasMock || readField(instance, link.mock));
     }
+    ASSERT(m_mocks || m_rootWhoseFilesRun == std::optional(module) || data(module).kind != ModuleKind::SourceText || hasDeferredExportsOfImports(module)); // Ahead of the link, only the files that the module imports run.
 #endif
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
@@ -763,6 +770,8 @@ JSValue Modules::callBodyUnderOwnMark(ModuleID module, bool bodyStoresStatus, bo
     Exception* exception = scope.exception();
     isInRecord = isInRecord && m_records.contains(module);
     if (!exception) [[likely]] {
+        if (m_mayHaveAttributeVariants && data(module).kind == ModuleKind::CommonJs) [[unlikely]]
+            didRunCommonJSFile(module);
         if (isInRecord)
             setStoredStatus(module, StoredModuleStatus::InRecord);
         return result;
@@ -838,8 +847,10 @@ void Modules::saveFailedModuleObject(ModuleID file)
             continue;
         if (!moduleObject) {
             moduleObject = moduleObjectOrPlaceholder(file);
-            if (scope.exception()) [[unlikely]]
+            if (scope.exception()) [[unlikely]] {
+                static_cast<void>(scope.tryClearException());
                 return;
+            }
         }
         ensureLoaded(required).firstUncompiledRequirer.set(*this, moduleObject);
     }
@@ -869,7 +880,8 @@ void Modules::saveFailedModuleObject(ModuleID file)
         host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, false);
         ensureLoaded(file).failedModuleObject.set(*this, moduleObject);
     }
-    static_cast<void>(scope.exception());
+    if (scope.exception()) [[unlikely]]
+        static_cast<void>(scope.tryClearException());
 }
 
 void Modules::detachFailedModuleObject(ModuleID file)
@@ -2444,6 +2456,7 @@ void Modules::runSynchronousStepsInFrontOf(ModuleID file)
         vm.didEnterVM = true;
         scope.assertNoException();
     }
+    RELEASE_ASSERT(taken <= steps.size());
     steps.removeAt(0, taken);
     steps.insertVector(0, unfinishedModuleSteps);
 }
@@ -2551,8 +2564,8 @@ void Modules::resumeDeferredJobs()
         return;
     m_moduleWithDeferredJobs = std::nullopt;
     if (VM::SynchronousModuleQueue* steps = std::exchange(m_deferredLoaderSteps, nullptr)) {
-        if (steps != m_instance.vm->m_synchronousModuleQueue)
-            m_instance.vm->m_synchronousModuleQueue->tasks.appendVector(std::exchange(steps->tasks, { }));
+        if (auto* innermost = m_instance.vm->m_synchronousModuleQueue; innermost && innermost != steps)
+            innermost->tasks.appendVector(std::exchange(steps->tasks, { }));
         return;
     }
     m_deferredJobs->moveTasksAfter(0, m_instance.vm->defaultMicrotaskQueue());
@@ -4892,22 +4905,24 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     SetForScope activeSynchronousLoad(m_activeSynchronousLoad, ++m_synchronousLoadCount);
     SetForScope innermostSyncLoadRoot(m_innermostSyncLoadRoot, std::optional(module));
     SetForScope outermostSynchronousLoad(m_outermostSynchronousLoad, m_outermostSynchronousLoad ? m_outermostSynchronousLoad : m_activeSynchronousLoad);
+    auto stopHoldingSteps = [&] {
+        if (m_deferredLoaderSteps == m_instance.vm->m_synchronousModuleQueue) {
+            m_deferredLoaderSteps = nullptr;
+            m_moduleWithDeferredJobs = std::nullopt;
+        }
+    };
     auto leaveLoad = [&] {
         if (!queue)
             return;
         if (m_rootAwaitingLoader == module)
             m_rootAwaitingLoader = std::nullopt;
-        VM::SynchronousModuleQueue* steps = m_instance.vm->m_synchronousModuleQueue;
-        if (m_deferredLoaderSteps == steps) {
-            m_deferredLoaderSteps = nullptr;
-            m_moduleWithDeferredJobs = std::nullopt;
-        }
+        stopHoldingSteps();
         leaveStepsOfLoaderToJobs();
         queue.reset();
     };
     auto didLeaveLoad = makeScopeExit(leaveLoad);
     if (loaderForRequire != LoaderForRequire::IsNeeded) {
-        evaluateImportedCommonJSModules(module, m_instance.vm->synchronousModuleQueue() ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
+        evaluateImportedCommonJSModules(module, queue ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
         RETURN_IF_EXCEPTION(scope, void());
         needsLoader |= m_rootAwaitingLoader == module;
         if (!needsLoader && status(module) != statusAtStart)
@@ -4915,9 +4930,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     }
 
     JSPromise* promise = nullptr;
-    if (size_t handed = m_transferredSynchronousLoads.findIf([&](const TransferredLoad& load) { return load.root == module; }); handed != notFound) [[unlikely]] {
+    if (size_t handed = m_transferredSynchronousLoads.findIf([&](const TransferredLoad& load) { return load.root == module; }); queue && handed != notFound) [[unlikely]] {
         promise = m_transferredSynchronousLoads[handed].promise.get();
         m_transferredSynchronousLoads.removeAt(handed);
+        stopHoldingSteps();
         SetForScope isInHostRequest(m_currentHostRequest, true);
         JSModuleLoader::drainSynchronousModuleQueue(realm);
     } else if (needsLoader) {
@@ -4982,21 +4998,15 @@ void Modules::markRefusedEvaluation(ModuleID required, int64_t firstOrder)
     while (!work.isEmpty()) {
         ModuleID module = work.takeLast();
         ModuleRecord* record = recordIfExists(module);
-        if (!record || record->wasRequireRefused() || record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+        if (!record || record->wasRequireRefused() || record->wasEvaluatedByImport() || record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
             continue;
         auto order = record->asyncEvaluationOrder();
         if (!order.hasOrder() || order.order() < firstOrder)
             continue;
-        record->setWasRequireRefused();
+        record->setWasRequireRefused(true);
         for (const ModuleRequestData& request : m_table.imports(module))
             work.append(request.targetModule());
     }
-}
-
-bool ModuleRecord::wasRequireRefused(CyclicModuleRecord* module)
-{
-    auto* compiled = dynamicDowncast<ModuleRecord>(module);
-    return !compiled || compiled->m_wasRequireRefused;
 }
 
 void Modules::evaluateEagerLoadRoot(ModuleID root)

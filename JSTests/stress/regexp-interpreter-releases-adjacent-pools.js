@@ -1,4 +1,4 @@
-//@ runDefault("--useRegExpJIT=0", "--useRegExpLinearFallback=0")
+//@ runDefault("--useRegExpJIT=0", "--useRegExpFlatProgram=0", "--useRegExpLinearFallback=0")
 
 // The interpreter releases adjacent pools together. Those that it keeps for the next match, and those of other threads, lie among them.
 function matchDeeply()

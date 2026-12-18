@@ -1,10 +1,10 @@
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 //@ run("forced", "--forceRegExpLinearEngine=1", "--useRegExpLinearAutomata=0")
-//@ run("sampled-often", "--useRegExpJIT=0", "--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=0.1", "--useRegExpSampleTimer=0")
-//@ run("sampled-often-evicted", "--useRegExpJIT=0", "--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=0.1", "--useRegExpSampleTimer=0", "--regExpLinearMemoryLimit=0")
+//@ run("sampled-often", "--useRegExpJIT=0", "--useRegExpFlatProgram=0", "--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=0.1", "--useRegExpSampleTimer=0")
+//@ run("sampled-often-evicted", "--useRegExpJIT=0", "--useRegExpFlatProgram=0", "--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=0.1", "--useRegExpSampleTimer=0", "--regExpLinearMemoryLimit=0")
 //@ run("evicted", "--regExpLinearMemoryLimit=0")
 //@ run("forced-small-memory", "--forceRegExpLinearEngine=1", "--regExpLinearMemoryLimit=1000")
 

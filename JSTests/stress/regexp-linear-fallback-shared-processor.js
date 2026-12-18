@@ -1,6 +1,6 @@
 //@ requireOptions("--useRegExpSampleTimer=0", "--useRegExpSpareProcessor=0", "--regExpSampleInterval=20", "--regExpLinearEngineTimeShare=1", "--useConcurrentJIT=0", "--maximumRegExpTestInlineCodesize=2000")
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 
 // For ten intervals after a pause, the ticker takes it that the thread shares its processor, and suspends it only if it seems to be stuck.
 const interval = 0.02;

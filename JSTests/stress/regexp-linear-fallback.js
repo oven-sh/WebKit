@@ -1,5 +1,5 @@
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("no-sample-timer", "--useRegExpSampleTimer=0")
 //@ run("refused-sample-timer", "--refuseRegExpSampleTimerForTesting=1")
 //@ run("no-racer-thread", "--useRegExpRacerThread=0")
@@ -9,7 +9,7 @@
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
-// Backtracking alone either reaches Yarr::matchLimit on these and reports no match, or does not finish.
+// Backtracking alone either reaches Yarr::matchLimit on these, where a table of failed searches answers only some, or does not finish.
 
 load("./resources/regexp-time-limit.js", "caller relative");
 

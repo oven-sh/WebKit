@@ -32,6 +32,7 @@
 #include "ModuleGraphLoadingState.h"
 #include "ModuleLoaderPayload.h"
 #include "ModuleMap.h"
+#include "Weak.h"
 #include <wtf/BitVector.h>
 #include <wtf/OptionSet.h>
 
@@ -87,6 +88,16 @@ public:
     JS_EXPORT_PRIVATE static JSModuleLoader* create(JSGlobalObject*, VM&, JSScope* moduleScope);
 
     JSScope* moduleScope() const { return m_moduleScope.get(); }
+#if USE(BUN_JSC_ADDITIONS)
+    // Whether an import of any module can end at a lazy export, or only one of the module that has it.
+    bool hasReexportedLazyExports() const { return m_hasReexportedLazyExports; }
+    void setHasReexportedLazyExports() { m_hasReexportedLazyExports = true; }
+    // Whether a lazy export that a module imports still has no value.
+    bool someModuleLacksLazyExport() { return !m_missingLazyExports.isEmpty() && findMissingLazyExport(); }
+    void didLinkWithoutLazyExport(AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name);
+    AbstractModuleRecord::LinkPreparation* innermostLinkPreparation() const { return m_innermostLinkPreparation; }
+    void setInnermostLinkPreparation(AbstractModuleRecord::LinkPreparation* preparation) { m_innermostLinkPreparation = preparation; }
+#endif
 
 #if USE(BUN_JSC_ADDITIONS)
     // The async context (JSGlobalObject::m_asyncContextData field 0) the top-level code of
@@ -274,6 +285,7 @@ public:
     JS_EXPORT_PRIVATE void setPrelinkedRecord(VM&, uint32_t moduleIndex, AbstractModuleRecord*);
     // A second record now exists for that module's key: clear the slot and resolve bindings into it by name from now on.
     JS_EXPORT_PRIVATE void forgetPrelinkedRecord(uint32_t moduleIndex);
+    void didCreatePrelinkedRecord(AbstractModuleRecord*);
     void pinPrelinkedEdges(uint32_t moduleIndex);
     // prelinkedRecord(), or null once that module's registry entry has ever been deleted: from then on the index may name
     // a record other than the one an importer's own (retained) graph edges lead to, so bindings into it resolve by name.
@@ -305,6 +317,7 @@ private:
 
     RefPtr<PrelinkedModuleGraph> m_prelinkedGraph;
     Vector<WriteBarrier<AbstractModuleRecord>> m_prelinkedRecords; // visited under cellLock()
+    Vector<Weak<AbstractModuleRecord>> m_prelinkedImporters;
     BitVector m_prelinkedRecordRemoved; // empty until the first removal
     unsigned m_nonJavaScriptEntryCount { 0 }; // m_moduleMap entries whose type is not JavaScript, for registryEntry()'s by-specifier fallback
 #endif
@@ -331,6 +344,15 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     UniquedStringImpl* m_rootBeingReloaded { nullptr };
     unsigned m_modulesBeingMade { 0 };
+    bool m_hasReexportedLazyExports { false };
+    struct MissingLazyExport {
+        Weak<AbstractModuleRecord> exporter;
+        Identifier name;
+        Vector<Weak<AbstractModuleRecord>, 1> importers;
+    };
+    bool findMissingLazyExport();
+    Vector<MissingLazyExport> m_missingLazyExports; // some may have their value by now
+    AbstractModuleRecord::LinkPreparation* m_innermostLinkPreparation { nullptr };
 #endif
 #if ENABLE(AOT)
     bool m_hasAliasedLoadedModules { false };

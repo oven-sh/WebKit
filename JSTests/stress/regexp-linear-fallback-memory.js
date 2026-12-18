@@ -1,6 +1,6 @@
 //@ requireOptions("--regExpLinearEngineTimeShare=1", "--regExpSampleInterval=1", "--regExpLinearMemoryLimit=500000")
 //@ runDefault
-//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("no-regexp-jit", "--useRegExpJIT=0", "--useRegExpFlatProgram=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
@@ -33,4 +33,4 @@ for (let i = 0; now().subjectsKeptAlive || now().bytesOfMatchers; ++i) {
     fullGC();
     sleepSeconds(0.2);
 }
-shouldBeAnswered("after that", () => /^(a+)+$/.test("a".repeat(1000) + "!"));
+shouldBeAnswered("after that", () => /^(a+){1,100000}$/.test("a".repeat(1000) + "!"));

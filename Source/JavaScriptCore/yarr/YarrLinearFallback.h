@@ -72,6 +72,7 @@ private:
     friend class RunningMatch;
     friend bool shouldStopAtTrap();
     friend void didGiveUpMatch(GivenUp);
+    friend void didMatchBehindLimit();
     class BusyScope;
     class Owner;
     using Outcome = LinearRacer::Outcome;
@@ -106,6 +107,8 @@ private:
         // Unless it is empty, the match is being stopped, and the race lasts until it has ended.
         std::span<const int> answer { };
         bool hasBegunRace { false };
+        // It has then been given up, or answered with a table of failed searches.
+        bool hasReachedLimit { false };
         GivenUp givenUp { GivenUp::No };
         bool paysForHeadStart { false };
 
@@ -162,6 +165,7 @@ private:
     bool shouldStopAtSafePoint();
     void endRace(Outcome);
     bool hasHeadStart();
+    void didReachLimit(RunningMatch&, RegExp&);
     bool takesLastTurns() const;
     MatchResult takeAnswer(std::span<const int>, int* offsetVector);
 
@@ -211,7 +215,7 @@ private:
     std::optional<WeakRandom> m_coin;
     MonotonicTime m_endOfHeadStart;
     bool m_hasTakenHeadStart { false };
-    bool m_hasSampledMatchThatWasGivenUp { false };
+    bool m_hasSampledMatchThatReachedLimit { false };
     // Of those that were too short to compile a pattern.
     Seconds m_timeOfUnusedHeadStarts;
 

@@ -1,6 +1,6 @@
 //@ runDefault("--useRegExpJIT=true")
 //@ runNoJIT("--useRegExpJIT=false")
-// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A15).
+// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A16).
 //@ runRegExpBacktrackingOnly("--useRegExpJIT=true")
 //@ runRegExpBacktrackingOnly("--useRegExpJIT=false")
 
