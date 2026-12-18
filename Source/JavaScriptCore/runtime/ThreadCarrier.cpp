@@ -311,6 +311,54 @@ NEVER_INLINE ThreadStack* ThreadCarrier::tryChooseStack(const ThreadFiber& fiber
     return (Options::jsThreadStacksPerCarrier() ? tryShare() : nullptr) ?: tryTakeOwnStack(!fiber.wait);
 }
 
+// The heap knows a MarkedArgumentBuffer by its address, where other frames or none will be. Until it is back, its values are scanned with the fiber.
+struct ThreadCarrier::BufferSetAside {
+    static constexpr size_t numberOfWords = 3;
+
+    struct Access : MarkedVectorBase {
+        static void* valuesOf(const MarkedVectorBase& buffer) { return buffer.*&Access::m_buffer; }
+    };
+
+    MarkedVectorBase* buffer;
+    uint64_t* values;
+    size_t size;
+};
+
+NEVER_INLINE void ThreadCarrier::setBuffersAside(ThreadFiber& fiber, size_t sizeOfFrames)
+{
+    auto begin = std::bit_cast<uintptr_t>(fiber.stackPointer);
+    m_vm->heap.markListSet().removeIf([&](MarkedVectorBase* buffer) {
+        if (std::bit_cast<uintptr_t>(buffer) - begin >= sizeOfFrames)
+            return false;
+        auto words = std::bit_cast<std::array<uint64_t, BufferSetAside::numberOfWords>>(BufferSetAside { buffer, static_cast<uint64_t*>(BufferSetAside::Access::valuesOf(*buffer)), buffer->size() });
+        fiber.wordsSetAside.append(std::span { words });
+        ++fiber.numberOfBuffersSetAside;
+        return true;
+    });
+    // In a collection that is marking, the fiber can have been scanned before the buffers were.
+    if (fiber.numberOfBuffersSetAside)
+        willNeedScan(fiber);
+}
+
+template<typename Function>
+ALWAYS_INLINE void ThreadCarrier::forEachBufferSetAside(const ThreadFiber& fiber, const Function& function)
+{
+    std::span words = fiber.wordsSetAside.span().last(fiber.numberOfBuffersSetAside * BufferSetAside::numberOfWords);
+    for (; !words.empty(); words = words.subspan(BufferSetAside::numberOfWords)) {
+        BufferSetAside entry;
+        memcpy(&entry, words.data(), sizeof(entry));
+        function(entry);
+    }
+}
+
+NEVER_INLINE void ThreadCarrier::takeBackBuffers(ThreadFiber& fiber)
+{
+    forEachBufferSetAside(fiber, [&](const BufferSetAside& entry) {
+        m_vm->heap.markListSet().add(entry.buffer);
+    });
+    fiber.wordsSetAside.shrink(fiber.wordsSetAside.size() - std::exchange(fiber.numberOfBuffersSetAside, 0) * BufferSetAside::numberOfWords);
+}
+
 ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
 {
     ThreadFiber* fiber = std::exchange(stack.occupant, nullptr);
@@ -323,6 +371,8 @@ ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
         fiber->copyOfFrames = static_cast<uint8_t*>(fastMalloc(size));
         fiber->capacityOfCopy = size;
     }
+    if (!m_vm->heap.markListSet().isEmpty()) [[unlikely]]
+        setBuffersAside(*fiber, size);
     ThreadPlatform::willCopyFrames(stack, fiber->stackPointer);
     memcpy(fiber->copyOfFrames, fiber->stackPointer, size);
 #if ASSERT_ENABLED
@@ -525,7 +575,10 @@ void* ThreadCarrier::putFramesInPlace(void* argument)
         return carrier.attachFrames(fiber);
     if (fiber.stackPointer) {
         carrier.m_numberOfRepeatedReturns += std::exchange(fiber.hasComeBack, true);
-        return memcpy(fiber.stackPointer, fiber.copyOfFrames, stack.origin - static_cast<uint8_t*>(fiber.stackPointer));
+        memcpy(fiber.stackPointer, fiber.copyOfFrames, stack.origin - static_cast<uint8_t*>(fiber.stackPointer));
+        if (fiber.numberOfBuffersSetAside) [[unlikely]]
+            carrier.takeBackBuffers(fiber);
+        return fiber.stackPointer;
     }
     return ThreadPlatform::makeFirstFrame(stack, runFibers, &carrier);
 }
@@ -601,6 +654,9 @@ void ThreadCarrier::scanOtherStacks(const ScopedLambda<void(void*, void*)>& func
     auto scanFiber = [&](ThreadFiber* fiber) {
         if (!fiber->wordsSetAside.isEmpty())
             function(fiber->wordsSetAside.begin(), fiber->wordsSetAside.end());
+        forEachBufferSetAside(*fiber, [&](const BufferSetAside& entry) {
+            function(entry.values, entry.values + entry.size);
+        });
         if (fiber == m_current)
             return;
         if (fiber->sizeOfDetachedFrames)

@@ -91,6 +91,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     // Scanned like its frames.
     Vector<uint64_t, 0, CrashOnOverflow, 1> wordsSetAside;
     uint32_t capacityOfCopy { 0 };
+    // In the copied frames, see setBuffersAside().
+    uint32_t numberOfBuffersSetAside { 0 };
     uint32_t index { 0 };
     uint32_t indexOfTimer { noTimer };
     uint16_t numberOfPins { 0 };
@@ -500,6 +502,10 @@ private:
     bool tryCommit(ThreadStack&, bool isForNewThread);
     void releaseStacks(size_t count);
     void copyFramesAway(ThreadStack&);
+    struct BufferSetAside;
+    void setBuffersAside(ThreadFiber&, size_t sizeOfFrames);
+    template<typename Function> void forEachBufferSetAside(const ThreadFiber&, const Function&);
+    void takeBackBuffers(ThreadFiber&);
     bool tryAddSharedStack();
     void enterStack(ThreadStack&);
     void switchTo(ThreadFiber&, void** savedStackPointer);

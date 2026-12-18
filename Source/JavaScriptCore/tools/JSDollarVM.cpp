@@ -2219,6 +2219,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
 static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
+static JSC_DECLARE_HOST_FUNCTION(functionSleepWithArgumentBuffer);
 static JSC_DECLARE_HOST_FUNCTION(functionWaitWithoutStopping);
 static JSC_DECLARE_HOST_FUNCTION(functionLockAroundEngineLock);
 static JSC_DECLARE_HOST_FUNCTION(functionIsMarking);
@@ -3000,6 +3001,33 @@ JSC_DEFINE_HOST_FUNCTION(functionIsMarking, (JSGlobalObject* globalObject, CallF
 {
     DollarVMAssertScope assertScope;
     return JSValue::encode(jsBoolean(globalObject->vm().heap.objectSpace().isMarking()));
+}
+
+// Usage: $vm.sleepWithArgumentBuffer(milliseconds, count)
+// Returns an array of the objects that only a MarkedArgumentBuffer has kept alive, each with its index.
+JSC_DEFINE_HOST_FUNCTION(functionSleepWithArgumentBuffer, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    double milliseconds = callFrame->argument(0).toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    uint32_t count = callFrame->argument(1).toUInt32(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    MarkedArgumentBuffer objects;
+    for (uint32_t i = 0; i < count; ++i) {
+        JSObject* object = constructEmptyObject(globalObject);
+        object->putDirect(vm, Identifier::fromString(vm, "index"_s), jsNumber(i));
+        objects.append(object);
+    }
+    if (objects.hasOverflowed()) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        return { };
+    }
+    if (vm.group())
+        ThreadScheduler::sleep(vm, Seconds::fromMilliseconds(milliseconds));
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), objects)));
 }
 
 // Usage: $vm.withOtherThreadsStopped(function)
@@ -6426,6 +6454,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
+    addFunction(vm, allowIfNotFuzz, "sleepWithArgumentBuffer"_s, functionSleepWithArgumentBuffer, 2);
     addFunction(vm, allowIfNotFuzz, "waitWithoutStopping"_s, functionWaitWithoutStopping, 1);
     addFunction(vm, allowIfNotFuzz, "lockAroundEngineLock"_s, functionLockAroundEngineLock, 4);
     addFunction(vm, allowIfNotFuzz, "isMarking"_s, functionIsMarking, 0);
