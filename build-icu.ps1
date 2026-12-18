@@ -42,6 +42,8 @@ $ICU_INCLUDE_DIR = Join-Path $OutputDir "include"
 # Which ICU: icu/source.json, the same file the Dockerfiles get it from (by way of .github/scripts/lanes.mjs).
 $icu = Get-Content (Join-Path $PSScriptRoot "icu/source.json") -Raw | ConvertFrom-Json
 $ICU_VERSION = $icu.version
+# The time zone rules that stage 1b puts in place of that ICU's own were chosen for one ICU.
+if ($icu.zoneinfo64.forICU -ne $ICU_VERSION) { throw "Recheck the time zone override for ICU $ICU_VERSION" }
 $ICU_MAJOR = $ICU_VERSION.Split(".")[0]
 $ICU_SOURCE_URL = "https://github.com/unicode-org/icu/releases/download/release-$ICU_VERSION/icu4c-$ICU_VERSION-sources.tgz"
 
@@ -249,7 +251,10 @@ Write-Host ":: Built makedata successfully"
 # Most of rbnf/ goes too, but root/ja/zh/zh_Hant stay: ICU reaches those on its own
 # through the algorithmic numbering systems in numberingSystems.res (see the note and
 # the staleness guard in ./Dockerfile).
-$binDirName = if ($Platform -eq "x64") { "bin64" } else { "bin$Platform" }
+# The tools of the host, which stage 1 ran (ICUPBIN in ICU's data\makedata.mak): an x64 host builds the ARM64 data with
+# its x64 tools, and only an ARM64 host has tools that it can run in binARM64.
+$hostIsArm64 = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "ARM64")
+$binDirName = if (($Platform -eq "ARM64") -and $hostIsArm64) { "binARM64" } else { "bin64" }
 $icupkg = Join-Path $ICU_SOURCE_DIR "..\$binDirName\icupkg.exe"
 $datFile = Get-ChildItem -Path (Join-Path $ICU_SOURCE_DIR "data\in") -Filter "icudt*l.dat" | Select-Object -First 1
 if ((Test-Path $icupkg) -and $datFile) {
@@ -260,7 +265,14 @@ if ((Test-Path $icupkg) -and $datFile) {
         Where-Object { $_ -notmatch '^rbnf/(root|res_index|ja|zh|zh_Hant)\.res$' } |
         Set-Content $rmList -Encoding ascii
     $filtered = Join-Path $datFile.DirectoryName "icudt_filtered.dat"
-    & $icupkg --auto_toc_prefix -r $rmList $datFile.FullName $filtered
+    $zoneinfo = Join-Path $OutputDir "zoneinfo64.res"
+    if (!(Test-Path $zoneinfo) -or (Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.digest) {
+        Invoke-WebRequest -Uri $icu.zoneinfo64.url -OutFile $zoneinfo
+        if ((Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.digest) {
+            throw "Unexpected SHA256 for zoneinfo64.res"
+        }
+    }
+    & $icupkg --auto_toc_prefix -s $OutputDir -a zoneinfo64.res -r $rmList $datFile.FullName $filtered
     if ($LASTEXITCODE -ne 0) { throw "icupkg -r failed with exit code $LASTEXITCODE" }
     Move-Item -Force $filtered $datFile.FullName
     # Force makedata to repackage from the filtered .dat.
@@ -269,7 +281,8 @@ if ((Test-Path $icupkg) -and $datFile) {
     if ($LASTEXITCODE -ne 0) { throw "MSBuild failed for makedata (filtered) with exit code $LASTEXITCODE" }
     Write-Host ":: Rebuilt makedata with filtered ICU data"
 } else {
-    Write-Host ":: WARNING: icupkg.exe or icudt*l.dat not found; skipping ICU data filter"
+    # Without this stage the data would keep the ICU's own time zone rules, and no other output would show it.
+    throw "icupkg.exe or icudt*l.dat not found: cannot filter the ICU data and replace its time zone rules"
 }
 
 # ========================================================================
