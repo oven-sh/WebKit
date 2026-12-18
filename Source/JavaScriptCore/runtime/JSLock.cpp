@@ -22,6 +22,7 @@
 #include "config.h"
 #include "JSLock.h"
 
+#include "ExecutableAllocator.h"
 #include "HeapInlines.h"
 #include "JSGlobalObject.h"
 #include "MachineStackMarker.h"
@@ -138,6 +139,8 @@ void JSLock::didAcquireLock()
     RELEASE_ASSERT(!m_vm->stackPointerAtVMEntry());
     void* p = currentStackPointer();
     m_vm->setStackPointerAtVMEntry(p);
+
+    ensureJITMemoryIsReadable();
 
     if (thread.uid() != m_lastOwnerThread) {
         m_lastOwnerThread = thread.uid();

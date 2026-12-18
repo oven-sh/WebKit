@@ -298,12 +298,16 @@ ALWAYS_INLINE void* performJITMemcpy(void *dst, const void *src, size_t n)
 #endif
 
         if (g_jscConfig.useFastJITPermissions) {
+#if ENABLE(JIT_PROTECTION_KEY)
+            writeProtectedJITMemory(dst, src, n);
+#else
             threadSelfRestrict<MemoryRestriction::kRwxToRw>();
             if constexpr ((*repatch).contains(RepatchingFlag::Atomic))
                 memcpyAtomic(dst, src, n);
             else
                 memcpyAtomicIfPossible(dst, src, n);
             threadSelfRestrict<MemoryRestriction::kRwxToRx>();
+#endif
             jitMemcpyCheckForZeros(dst, src, n);
             return dst;
         }
@@ -412,5 +416,48 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 inline bool isJITPC(void*) { return false; }
 #endif // ENABLE(JIT)
+
+ALWAYS_INLINE void ensureJITMemoryIsReadable()
+{
+#if ENABLE(JIT_PROTECTION_KEY)
+    if (g_jscConfig.useFastJITPermissions)
+        threadSelfRestrict<MemoryRestriction::kRwxToRx>();
+#endif
+}
+
+class JITWriteScope {
+    WTF_MAKE_NONCOPYABLE(JITWriteScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ALWAYS_INLINE JITWriteScope(void* target, [[maybe_unused]] size_t size)
+        : m_target(static_cast<uint8_t*>(target))
+    {
+#if ENABLE(JIT_PROTECTION_KEY)
+        if (g_jscConfig.useFastJITPermissions && isJITPC(target)) {
+            RELEASE_ASSERT(size <= m_buffer.size());
+            m_bufferedSize = size;
+        }
+#endif
+    }
+
+#if ENABLE(JIT_PROTECTION_KEY)
+    ALWAYS_INLINE ~JITWriteScope()
+    {
+        if (m_bufferedSize)
+            writeProtectedJITMemory(m_target, m_buffer.data(), m_bufferedSize);
+    }
+
+    uint8_t* destination() { return m_bufferedSize ? m_buffer.data() : m_target; }
+#else
+    uint8_t* destination() { return m_target; }
+#endif
+
+private:
+    uint8_t* m_target;
+#if ENABLE(JIT_PROTECTION_KEY)
+    size_t m_bufferedSize { 0 };
+    std::array<uint8_t, 16> m_buffer;
+#endif
+};
 
 } // namespace JSC

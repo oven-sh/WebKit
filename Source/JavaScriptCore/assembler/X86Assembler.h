@@ -31,6 +31,7 @@
 
 #include "AssemblerBuffer.h"
 #include "AssemblerCommon.h"
+#include "ExecutableAllocator.h"
 #include "JITCompilationEffort.h"
 #include "RegisterInfo.h"
 #include "SIMDInfo.h"
@@ -6792,7 +6793,7 @@ public:
 
         char* code = static_cast<char*>(m_formatter.data());
         ASSERT(!WTF::unalignedLoad<int32_t>(std::bit_cast<int32_t*>(code + from.offset()) - 1));
-        setRel32(code + from.offset(), code + to.offset());
+        WTF::unalignedStore<int32_t>(std::bit_cast<int32_t*>(code + from.offset()) - 1, static_cast<int32_t>(to.offset() - from.offset()));
         if (from.offset() == to.offset() && m_recordsJumps) [[unlikely]]
             m_jumpsToNextInstruction.append(from.offset());
     }
@@ -6888,6 +6889,7 @@ public:
     
     static void* readPointer(void* where)
     {
+        ensureJITMemoryIsReadable();
         return WTF::unalignedLoad<void*>(std::bit_cast<void**>(where) - 1);
     }
 
@@ -6897,7 +6899,8 @@ public:
         uint8_t op = OP_HLT;
         performJITMemcpy<jitMemcpyRepatch>(instructionStart, &op, 1);
 #else
-        WTF::unalignedStore<uint8_t>(instructionStart, static_cast<uint8_t>(OP_HLT));
+        JITWriteScope writeScope(instructionStart, sizeof(uint8_t));
+        WTF::unalignedStore<uint8_t>(writeScope.destination(), static_cast<uint8_t>(OP_HLT));
 #endif
     }
 
@@ -6955,6 +6958,8 @@ public:
         memcpy(buffer + rexBytes + opcodeBytes, u.asBytes, instructionSize - rexBytes - opcodeBytes);
         performJITMemcpy<jitMemcpyRepatch>(ptr, buffer, instructionSize);
 #else
+        JITWriteScope writeScope(ptr, instructionSize);
+        ptr = writeScope.destination();
         ptr[0] = PRE_REX | (1 << 3) | (dst >> 3);
         ptr[1] = OP_MOV_EAXIv | (dst & 7);
         for (unsigned i = rexBytes + opcodeBytes; i < instructionSize; ++i)
@@ -6985,6 +6990,8 @@ public:
         memcpy(buffer + rexBytes + opcodeBytes, u.asBytes, instructionSize - rexBytes - opcodeBytes);
         performJITMemcpy<jitMemcpyRepatch>(ptr, buffer, instructionSize);
 #else
+        JITWriteScope writeScope(ptr, instructionSize);
+        ptr = writeScope.destination();
         ptr[0] = PRE_REX | (dst >> 3);
         ptr[1] = OP_MOV_EAXIv | (dst & 7);
         for (unsigned i = rexBytes + opcodeBytes; i < instructionSize; ++i)
@@ -7010,6 +7017,8 @@ public:
         memcpy(buffer + 2, u.asBytes, maxJumpReplacementSize() - opcodeBytes - modRMBytes);
         performJITMemcpy<jitMemcpyRepatch>(ptr, buffer, maxJumpReplacementSize());
 #else
+        JITWriteScope writeScope(ptr, maxJumpReplacementSize());
+        ptr = writeScope.destination();
         ptr[0] = OP_GROUP1_EvIz;
         ptr[1] = (X86InstructionFormatter::ModRmRegister << 6) | (GROUP1_OP_CMP << 3) | dst;
         for (unsigned i = opcodeBytes + modRMBytes; i < static_cast<unsigned>(maxJumpReplacementSize()); ++i)
@@ -7036,6 +7045,8 @@ public:
         memcpy(buffer + 2, u.asBytes, maxJumpReplacementSize() - opcodeBytes - modRMBytes);
         performJITMemcpy<jitMemcpyRepatch>(ptr, buffer, maxJumpReplacementSize());
 #else
+        JITWriteScope writeScope(ptr, maxJumpReplacementSize());
+        ptr = writeScope.destination();
         ptr[0] = OP_GROUP1_EvIz;
         ptr[1] = (X86InstructionFormatter::ModRmMemoryNoDisp << 6) | (GROUP1_OP_CMP << 3) | dst;
         for (unsigned i = opcodeBytes + modRMBytes; i < static_cast<unsigned>(maxJumpReplacementSize()); ++i)
@@ -7109,7 +7120,8 @@ public:
 #if ENABLE(MPROTECT_RX_TO_RWX)
             machineCodeCopy<jitMemcpyRepatch>(where, buffer, nopSize);
 #else
-            machineCodeCopy<memcpyRepatch>(where, buffer, nopSize);
+            JITWriteScope writeScope(where, nopSize);
+            machineCodeCopy<memcpyRepatch>(writeScope.destination(), buffer, nopSize);
 #endif
             where += nopSize;
             size -= nopSize;
@@ -7136,7 +7148,8 @@ private:
 #if ENABLE(MPROTECT_RX_TO_RWX)
         performJITMemcpy<jitMemcpyRepatch>(std::bit_cast<void**>(where) - 1, &value, sizeof(void*));
 #else
-        WTF::unalignedStore<void*>(std::bit_cast<void**>(where) - 1, value);
+        JITWriteScope writeScope(std::bit_cast<void**>(where) - 1, sizeof(void*));
+        WTF::unalignedStore<void*>(writeScope.destination(), value);
 #endif
     }
 
@@ -7145,7 +7158,8 @@ private:
 #if ENABLE(MPROTECT_RX_TO_RWX)
         performJITMemcpy<jitMemcpyRepatch>(std::bit_cast<int32_t*>(where) - 1, &value, sizeof(int32_t));
 #else
-        WTF::unalignedStore<int32_t>(std::bit_cast<int32_t*>(where) - 1, value);
+        JITWriteScope writeScope(std::bit_cast<int32_t*>(where) - 1, sizeof(int32_t));
+        WTF::unalignedStore<int32_t>(writeScope.destination(), value);
 #endif
     }
     
@@ -7154,7 +7168,8 @@ private:
 #if ENABLE(MPROTECT_RX_TO_RWX)
         performJITMemcpy<jitMemcpyRepatch>(std::bit_cast<int8_t*>(where) - 1, &value, sizeof(int8_t));
 #else
-        WTF::unalignedStore<int8_t>(std::bit_cast<int8_t*>(where) - 1, value);
+        JITWriteScope writeScope(std::bit_cast<int8_t*>(where) - 1, sizeof(int8_t));
+        WTF::unalignedStore<int8_t>(writeScope.destination(), value);
 #endif
     }
 
@@ -7177,6 +7192,8 @@ private:
         WTF::unalignedStore<int32_t>(buffer + 1, static_cast<int32_t>(distance));
         performJITMemcpy<jitMemcpyRepatch>(ptr, buffer, 5);
 #else
+        JITWriteScope writeScope(ptr, 5);
+        ptr = writeScope.destination();
         WTF::unalignedStore<uint8_t>(ptr, static_cast<uint8_t>(opcode));
         WTF::unalignedStore<int32_t>(ptr + 1, static_cast<int32_t>(distance));
 #endif
