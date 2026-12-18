@@ -105,6 +105,7 @@ void ThreadWaiter::waitWithoutSwitch(MonotonicTime deadline)
         return;
     ThreadCarrier& carrier = ThreadCarrier::of(m_vm);
     auto isWaiting = [&] { return m_state.load() == State::KeepingCarrier; };
+    ThreadPlatform::KeepLastErrorScope keepLastError;
     carrier.waitsWithoutSwitch = true;
     BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
         while (isWaiting() && MonotonicTime::now() < deadline)
