@@ -1242,9 +1242,7 @@ public:
     void noteMockEnd(ModuleID);
     BitVector transitiveImportersOf(ModuleID file) { return transitiveImportersOf(std::span(&file, 1)); }
     bool importsStatically(ModuleID importer, ModuleID imported) const;
-    bool importsStaticallyOutsidePackages(ModuleID importer, ModuleID imported) const;
-    void willBeMockedBehindImportsOf(ModuleID mocked, std::optional<ModuleID> runningFile);
-    void didEndMockCall(ModuleID mocked) { m_filesInMockCall.clear(fileOf(mocked).index()); }
+    void setKeepsImportersUnderMock(ModuleID mocked, bool keeps) { m_mockedFilesWithKeptImporters.set(fileOf(mocked).index(), keeps); }
     enum class MockState : uint8_t { None, Waits, Runs, InPlace, InPlaceWhileAnotherWaits, InPlaceOverModuleThatHasRun, Fills, LaidOver, Failed, Ended, EndedWhileAnotherWaits, NoneOfThem };
     MockState mockState(ModuleID);
     String describeMockState(ModuleID);
@@ -3614,7 +3612,6 @@ private:
     BitVector m_mockedFilesTestFileAskedForFirst;
     BitVector m_mockedFilesWithKeptRequirers;
     BitVector m_mockedFilesWithKeptImporters;
-    BitVector m_filesInMockCall;
     BitVector m_filesKeptForPreloadHooks;
     BitVector m_filesReleasedByReset;
     BitVector m_variantsEvictedByMock;

@@ -2274,9 +2274,12 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
     };
 
     // What awaits `import.statement()` is what the statement would have made an async parent. What awaits import() is not.
+    HashSet<JSPromise*> seenSteps;
     auto followToStatements = [&] {
         while (!evaluations.isEmpty()) {
             JSPromise* step = evaluations.takeLast();
+            if (!seenSteps.add(step).isNewEntry)
+                continue;
             if (loader->isImportOfStatement(step))
                 work.append(step);
             else if (step->status() == JSPromise::Status::Pending) {
