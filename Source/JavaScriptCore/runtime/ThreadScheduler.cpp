@@ -408,6 +408,26 @@ bool ThreadScheduler::currentThreadDefersCollections(VM& vm)
     return ThreadCarrier::of(vm).currentThreadDefersCollections();
 }
 
+void ThreadScheduler::prepareForHeapSnapshot(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    if (!vm.isThreadVM())
+        return;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    // Also has the count of the caller's JSLockHolder set aside.
+    ThreadCarrier::PinScope pin { vm };
+    // One of them may be waiting for the caller.
+    MonotonicTime deadline = MonotonicTime::now() + 3_s;
+    while (ThreadCarrier::of(vm).areCollectionsDeferredByOthers()) {
+        if (MonotonicTime::now() >= deadline) {
+            throwException(globalObject, scope, createError(globalObject, "Cannot take a heap snapshot while another thread keeps garbage from being collected"_s));
+            return;
+        }
+        sleep(vm, 1_ms);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
 bool ThreadScheduler::trySetTimerOfVM(VM& vm, Seconds timeout)
 {
     if (vm.entryScope || !hasOtherThreads(vm))

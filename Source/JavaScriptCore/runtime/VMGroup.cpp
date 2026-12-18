@@ -264,9 +264,17 @@ uint8_t VMGroup::whatMayBeDoneHere(VM& vm, WhileBlocked whileBlocked)
     return (heap.isDeferred() ? 0 : stoppedForCollection) | (whileBlocked == WhileBlocked::ChangeAnything ? stoppedForAnyChange : 0);
 }
 
+// A thread may overrule its own deferral. One that is set aside can have narrow references, and owe barriers.
+static bool isDeferredByOtherThreadOfVM(const VM& vm)
+{
+    const ThreadCarrier* carrier = vm.groupMember()->carrier;
+    return carrier && carrier->areCollectionsDeferredByOthers();
+}
+
 void VMGroup::didStop(VMGroupMember& member, uint8_t stopped)
 {
     ASSERT(member.m_isRunning);
+    ASSERT(!(stopped & stoppedForCollection) || !isDeferredByOtherThreadOfVM(member.m_vm));
     if (member.carrier)
         member.carrier->willStop();
     member.m_isRunning = false;
@@ -809,6 +817,8 @@ void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY
 
     if (m_hasThreads && !m_isBeingDestroyed) {
         RELEASE_ASSERT(&vm == s_currentVM && isRunning(vm));
+        // On a Thread, every PreventCollectionScope needs ThreadScheduler::prepareForHeapSnapshot().
+        RELEASE_ASSERT(wanted != wantedForBoth || !isDeferredByOtherThreadOfVM(vm));
         SuspendLocksScope suspendLocks;
         // Whatever the caller is in the middle of, it has to let those go first that are ahead of it.
         // One that wants both goes on to wait for the collector even if it has deferred collections, so it allows what it asks for.
@@ -1286,11 +1296,12 @@ void VMGroup::paceAllocation(VM& vm)
 
 bool VMGroup::canWaitForCollector(const VM& vm) const
 {
-    return isRunning(vm) && (!ThreadLocks::holdsAny() || currentThreadHasStoppedOthers());
+    return isRunning(vm) && (!ThreadLocks::holdsAny() || currentThreadHasStoppedOthers()) && !isDeferredByOtherThreadOfVM(vm);
 }
 
 // Can be called from an allocation, so it lets other threads do no more than one does. It returns early if the collection
-// cannot happen: the caller holds a lock, or a straggler, which may be waiting for the caller, has not turned up for a while.
+// cannot happen: the caller holds a lock, another Thread of its VM has deferred collections, or a straggler, which may be
+// waiting for the caller, has not turned up for a while.
 void VMGroup::waitForCollector(VM& vm, const ScopedLambda<bool()>& isDone)
 {
     if (!canWaitForCollector(vm))
@@ -1629,13 +1640,14 @@ void BlockingScope::interrupt(const ScopedLambda<void()>& function)
         return function();
     VMGroupMember& member = *vm->groupMember();
     CurrentThreadState* threadState = member.m_threadState;
-    uint8_t stopped = member.m_state.load() & VMGroup::stoppedBits;
+    uint8_t stopped = member.m_state.load() & VMGroup::stoppedForAnyChange;
     leave(*vm);
     function();
     if (!threadState)
         return vm->group()->releaseAccess(*vm);
     member.m_threadState = threadState;
-    vm->group()->didStop(member, stopped);
+    // The function may have let another Thread begin or end a deferral.
+    vm->group()->didStop(member, stopped | vm->group()->whatMayBeDoneHere(*vm, WhileBlocked::Collect));
 }
 
 VM* BlockingScope::enter()

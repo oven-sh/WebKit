@@ -3402,6 +3402,9 @@ JSC_DEFINE_HOST_FUNCTION(functionDumpHeapSnapshot, (JSGlobalObject* globalObject
 {
     VM& vm = globalObject->vm();
     DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
 
     sanitizeStackForVM(vm);
 
@@ -4778,6 +4781,11 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateCustomTestGetterSetterWithSharedStructure
 // state while it transitions sibling, which shares proto's Structure, to fire the watchpoint.
 JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (VM& vm = globalObject->vm(); vm.isThreadVM()) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        ThreadScheduler::prepareForHeapSnapshot(globalObject);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(JIT)
     DollarVMAssertScope assertScope;

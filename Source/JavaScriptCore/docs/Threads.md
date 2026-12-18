@@ -147,7 +147,8 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
   where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
 - A Thread that waits under `DeferGC` keeps collections deferred for whichever runs next, though that one can still be preempted. So a wait for a `ModuleClaim`
   of another carrier does not switch then, for up to 50 ms. It cannot hold out for good, because the owner may need a Thread of this carrier.
-  Meanwhile the carrier counts as running, which can delay a new Thread. After a switch, a synchronous collection or a heap snapshot by a Thread of the same carrier ignores the deferral.
+  Meanwhile the carrier counts as running, which can delay a new Thread.
+  After a switch, the other Threads of the carrier cannot overrule the deferral: a synchronous collection is only requested, and a heap snapshot waits, and throws after 3 s.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 

@@ -4050,8 +4050,10 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSGlobalObject* globalOb
 {
     VM& vm = globalObject->vm();
     JSLockHolder lock(vm);
-    DeferTermination deferScope(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    DeferTermination deferScope(vm);
 
     HeapSnapshotBuilder snapshotBuilder(vm.ensureHeapProfiler(), HeapSnapshotBuilder::SnapshotType::InspectorSnapshot);
     snapshotBuilder.buildSnapshot();
@@ -4069,8 +4071,10 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshotForGCDebugging, (JSGlobalOb
 {
     VM& vm = globalObject->vm();
     JSLockHolder lock(vm);
-    DeferTermination deferScope(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    DeferTermination deferScope(vm);
     String jsonString;
     {
         DeferGCForAWhile deferGC(vm); // Prevent concurrent GC from interfering with the full GC that the snapshot does.
