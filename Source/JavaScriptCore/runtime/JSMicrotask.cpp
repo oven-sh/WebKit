@@ -2760,15 +2760,15 @@ static void runBunInvokeJobWithArguments(JSGlobalObject* globalObject, VM& vm, I
     // argument1 to argument3: arguments (optional)
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue job = argument0;
-    MarkedArgumentBuffer args;
+    std::array<EncodedJSValue, 3> arguments { };
+    unsigned count = 0;
     // Add non-empty arguments only
     for (JSValue argument : { argument1, argument2, argument3 }) {
         if (!argument.isEmpty())
-            args.append(argument);
+            arguments[count++] = JSValue::encode(argument);
     }
-    ASSERT(!args.hasOverflowed());
     scope.release();
-    call(globalObject, job, jsUndefined(), args, "job is not a function"_s);
+    call(globalObject, job, jsUndefined(), ArgList { arguments.data(), count }, "job is not a function"_s);
 }
 #endif
 
