@@ -1908,7 +1908,8 @@ public:
     friend class LinkScope;
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
-    void evaluateSynchronously(ModuleID, SynchronousEvaluationReason);
+    enum class RequiredFrom : bool { CompiledCode, Disk };
+    void evaluateSynchronously(ModuleID, SynchronousEvaluationReason, RequiredFrom = RequiredFrom::CompiledCode);
     void markRefusedEvaluation(ModuleID, int64_t firstOrder);
     void leaveStepsOfLoaderToJobs();
     void startDetachedLoad(ModuleID required, bool isForOriginal = false);

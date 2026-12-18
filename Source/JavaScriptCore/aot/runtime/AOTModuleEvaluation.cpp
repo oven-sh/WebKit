@@ -4805,7 +4805,7 @@ void Modules::startDetachedLoad(ModuleID required, bool isForOriginal)
     m_detachedLoads.last().isForOriginal = isForOriginal;
 }
 
-void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason reason)
+void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason reason, RequiredFrom requiredFrom)
 {
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -4905,7 +4905,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         evaluateRootIfAllModulesAreThere(*root);
         RETURN_IF_EXCEPTION(scope, void());
         if (status(module) != statusAtStart)
-            RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason));
+            RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason, requiredFrom));
     }
     bool runsStepsOfLoader = reason == SynchronousEvaluationReason::Require;
     LoaderForRequire loaderForRequire = runsStepsOfLoader ? this->loaderForRequire(module) : LoaderForRequire::IsNotNeeded;
@@ -4938,7 +4938,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         RETURN_IF_EXCEPTION(scope, void());
         needsLoader |= m_rootAwaitingLoader == module;
         if (!needsLoader && status(module) != statusAtStart)
-            RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason));
+            RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason, requiredFrom));
     }
 
     JSPromise* promise = nullptr;
@@ -4983,8 +4983,9 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             JSModuleLoader::drainSynchronousModuleQueue(realm);
     }
     RETURN_IF_EXCEPTION(scope, void());
-    // The load may only wait for the CommonJS module whose require() this is.
-    if (runsStepsOfLoader && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
+    // The load may only wait for the CommonJS module whose require() this is. Where all code is compiled, such a require() is refused, as in plain Bun.
+    bool involvesCodeFromDisk = requiredFrom == RequiredFrom::Disk || moduleData.reachesUncompiledCode();
+    if (runsStepsOfLoader && involvesCodeFromDisk && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
         evaluateRootIfAllModulesAreThere(module, TopLevelAwait::IsNotAllowed);
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -5920,7 +5921,9 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     if (status(target) != ModuleStatus::Evaluated && !isFailedUnderMock) {
         wasBeingRequired = loaded.isBeingRequired = status(target) != ModuleStatus::Evaluating;
         bool wasKeptByRequire = std::exchange(loaded.isKeptByRequire, true);
-        evaluateSynchronously(target, SynchronousEvaluationReason::Require);
+        // The host names the compiled module that calls, if it is one.
+        bool isRequiredFromDisk = requiredBy == RequiredBy::Program && (!referrer || data(referrer).isUncompiledCode());
+        evaluateSynchronously(target, SynchronousEvaluationReason::Require, isRequiredFromDisk ? RequiredFrom::Disk : RequiredFrom::CompiledCode);
         loaded.isBeingRequired = false;
         if (scope.exception()) [[unlikely]] {
             recordRejectedRequire(target);
