@@ -35,6 +35,8 @@
 #include <wtf/ASCIICType.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
+#include <wtf/OSAllocator.h>
+#include <wtf/PageBlock.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/UnalignedAccess.h>
@@ -923,19 +925,22 @@ static NEVER_INLINE void recordFailedRunSuffix(const FlatProgram& program, const
     }
 }
 
-// Marked positions always extend to the end of the stretch.
+// Marked positions always extend to the end of the stretch. Returns false, and marks nothing, if the stretch goes past lastTablePosition.
 template<typename CharType>
-static NEVER_INLINE void recordFailedGreedyRunSuffix(const FlatProgram& program, const FlatOp& run, const uint32_t* registers, const uint32_t* failedSearches, uint32_t* failedSuffixes, const CharType* input, unsigned length, unsigned lowest)
+static NEVER_INLINE bool recordFailedGreedyRunSuffix(const FlatProgram& program, const FlatOp& run, const uint32_t* registers, const uint32_t* failedSearches, uint32_t* failedSuffixes, const CharType* input, unsigned length, unsigned lowest, unsigned lastTablePosition)
 {
     const CharacterSetBits& set = program.characterSets[run.set];
     auto wideRanges = program.wideRanges.span();
     unsigned highest = lowest;
-    for (unsigned end = length - run.needed; highest < end && !failedSuffixes[highest]; ++highest) {
+    for (unsigned end = std::min(length - run.needed, lastTablePosition); highest < end && !failedSuffixes[highest]; ++highest) {
         bool isMember = input[highest] > 0xff ? wideRangesContain(wideRanges, set, input[highest]) : contains(set, wideRanges, static_cast<Latin1Character>(input[highest]));
         if (!isMember)
             break;
     }
+    if (highest >= lastTablePosition) [[unlikely]]
+        return false;
     recordFailedRunSuffix(program, run, registers, failedSearches, failedSuffixes, lowest, highest);
+    return true;
 }
 
 // What a match seldom uses. Separate from Machine for the same reason as FrameStorage.
@@ -1246,8 +1251,48 @@ struct MemoTableParts {
     bool entersCaptureKeyedRowsByPosition;
     // For each character set the run that was read last. A search that comes to it again, or that ends in front of it, does not read it again.
     Vector<KnownRun> knownRuns;
+    // Set when a table for the whole subject would take too much memory. A search that goes past this position gives up.
+    static constexpr unsigned noLastTablePosition = std::numeric_limits<unsigned>::max();
+    unsigned lastTablePosition { noLastTablePosition };
+    bool hasPassedLastTablePosition { false };
     // The searches whose frames lie below this depth have read a back reference, or have left out a search that may have.
     uint32_t depthOfReferenceReads { 0 };
+};
+
+// The table of failed searches. A partial table also has an entry for every position, but its pages are committed only when they are touched.
+class FailedSearchTable {
+    WTF_MAKE_NONCOPYABLE(FailedSearchTable);
+public:
+    FailedSearchTable() = default;
+    ~FailedSearchTable()
+    {
+        if (m_pages)
+            OSAllocator::decommitAndRelease(m_pages, m_sizeOfPages);
+    }
+
+    bool tryAllocate(uint64_t count)
+    {
+        if (!m_entries.tryGrow(count))
+            return false;
+        zeroSpan(m_entries.mutableSpan());
+        return true;
+    }
+
+    bool tryReserve(uint64_t count)
+    {
+        if (count > (std::numeric_limits<size_t>::max() - pageSize()) / sizeof(uint32_t))
+            return false;
+        m_sizeOfPages = roundUpToMultipleOf(pageSize(), static_cast<size_t>(count) * sizeof(uint32_t));
+        m_pages = OSAllocator::tryReserveUncommitted(m_sizeOfPages);
+        return m_pages;
+    }
+
+    uint32_t* entries() LIFETIME_BOUND { return m_pages ? static_cast<uint32_t*>(m_pages) : m_entries.mutableSpan().data(); }
+
+private:
+    Vector<uint32_t> m_entries;
+    void* m_pages { nullptr };
+    size_t m_sizeOfPages { 0 };
 };
 
 template<typename CharType, bool isFull> static JSRegExpResult matchBehindLimit(const FlatProgram&, const CharType* input, const Enclosure<CharType>&, unsigned* output);
@@ -1279,7 +1324,14 @@ struct Machine {
         , memoTableParts(memoTableParts)
     {
         ASSERT(isFull || remembers == !!memo);
+        if constexpr (remembers) {
+            if (memo && memoTableParts->lastTablePosition != MemoTableParts::noLastTablePosition) [[unlikely]]
+                remainingSteps = stepsBetweenPositionChecks;
+        }
     }
+
+    // The check only limits how much memory the table takes, so it does not have to be exact.
+    static constexpr uint64_t stepsBetweenPositionChecks = 1024;
 
     // More steps than any match lives to take, so that the machine has nothing to ask at each step.
     static constexpr uint64_t noLimit = std::numeric_limits<uint64_t>::max();
@@ -1288,6 +1340,21 @@ struct Machine {
     static bool goesOnBehindLimit(const FlatProgram& program, unsigned steps)
     {
         return steps == matchLimit && (program.countsTurns || !program.jitCountsTurns);
+    }
+
+    // Called when the steps have run out.
+    ALWAYS_INLINE bool canContinueInPartialTable()
+    {
+        if constexpr (!remembers)
+            return false;
+        if (!memo || memoTableParts->lastTablePosition == MemoTableParts::noLastTablePosition)
+            return false;
+        if (memoTableParts->hasPassedLastTablePosition || std::max(position, matchStart) > memoTableParts->lastTablePosition) {
+            memoTableParts->hasPassedLastTablePosition = true;
+            return false;
+        }
+        remainingSteps = stepsBetweenPositionChecks;
+        return true;
     }
 
     ALWAYS_INLINE JSRegExpResult run()
@@ -1541,9 +1608,21 @@ struct Machine {
         return rowOffset ? memo[memoIndex(row + rowOffset, at)] : 0;
     }
 
+    // Without its mark a run would be read again from each of its places, so the search gives up at the next step.
+    ALWAYS_INLINE void giveUpBehindLastTablePosition()
+    {
+        memoTableParts->hasPassedLastTablePosition = true;
+        remainingSteps = 1;
+    }
+
     ALWAYS_INLINE void recordFailedRunSuffix(const FlatOp* from, unsigned row, unsigned lowest, unsigned highest)
     {
-        if (unsigned rowOffset = runSuffixRowOffset(from))
+        unsigned rowOffset = runSuffixRowOffset(from);
+        if (!rowOffset)
+            return;
+        if (highest > memoTableParts->lastTablePosition) [[unlikely]]
+            giveUpBehindLastTablePosition();
+        else
             Yarr::recordFailedRunSuffix(program, *from, registers(), memo + memoIndex(row, 0), memo + memoIndex(row + rowOffset, 0), lowest, highest);
     }
 
@@ -1556,8 +1635,10 @@ struct Machine {
         unsigned least = top[-1].limit;
         bool mayBeLongEnough = length - from->needed - least >= minTrackedRunLength
             && (input[least + minTrackedRunLength - 1] > 0xff || Yarr::contains(characterSets[from->set], wideRanges, static_cast<Latin1Character>(input[least + minTrackedRunLength - 1])));
-        if (unsigned rowOffset = mayBeLongEnough ? runSuffixRowOffset(from) : 0)
-            recordFailedGreedyRunSuffix(program, *from, registers(), memo + memoIndex(row, 0), memo + memoIndex(row + rowOffset, 0), input, length, least);
+        if (unsigned rowOffset = mayBeLongEnough ? runSuffixRowOffset(from) : 0) {
+            if (!recordFailedGreedyRunSuffix(program, *from, registers(), memo + memoIndex(row, 0), memo + memoIndex(row + rowOffset, 0), input, length, least, memoTableParts->lastTablePosition)) [[unlikely]]
+                giveUpBehindLastTablePosition();
+        }
         --top;
         return Step::Failed;
     }
@@ -2546,7 +2627,7 @@ struct Machine {
 
     ALWAYS_INLINE Step runLoopBack()
     {
-        if (!--remainingSteps) [[unlikely]]
+        if (!--remainingSteps && !canContinueInPartialTable()) [[unlikely]]
             return Step::HitLimit;
         return jumpTo(op->target);
     }
@@ -2947,7 +3028,7 @@ struct Machine {
                     op = ops + program.laterAttemptsBeginAt;
                 return Step::Jumped;
             }
-            if (!--remainingSteps) [[unlikely]]
+            if (!--remainingSteps && !canContinueInPartialTable()) [[unlikely]]
                 return Step::HitLimit;
             Step step = resumeTopFrame();
             if (step != Step::Failed)
@@ -3019,7 +3100,15 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     bool entersCaptureKeyedRowsByPosition = program.captureKeyedMemoRows && program.memoRows * places <= maxEntries / 2;
     if (entersCaptureKeyedRowsByPosition)
         entries = program.memoRows * places;
-    bool hasRoom = program.memoRows && program.positionKeyedMemoRows * places <= maxEntries;
+    // If the whole table would exceed the limit, use it for as many positions as fit. That is enough to find a match near the start, however long the subject is.
+    unsigned lastTablePosition = MemoTableParts::noLastTablePosition;
+#if !OS(WINDOWS)
+    // Windows commits no page when it is touched, so a partial table would take as much memory as the whole one.
+    if (program.positionKeyedMemoRows * places > maxEntries && !program.captureKeyedMemoRows)
+        lastTablePosition = static_cast<unsigned>(start + maxEntries / program.positionKeyedMemoRows);
+#endif
+    bool usesPartialTable = lastTablePosition != MemoTableParts::noLastTablePosition;
+    bool hasRoom = program.memoRows && (usesPartialTable || program.positionKeyedMemoRows * places <= maxEntries);
     // Indexes have to fit in 32 bits.
     constexpr uint64_t maxCaptureStartsPerPosition = 64;
     CaptureKeyedMemoTable slots(2 * program.referencedGroups.size(), std::bit_floor(std::min(program.captureKeyedMemoRows * places * std::min(places, maxCaptureStartsPerPosition), (maxEntries - std::min(entries, maxEntries)) / program.captureKeyedSlotSize())));
@@ -3027,24 +3116,35 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
         hasRoom = hasRoom && slots.maxSlotCount && program.memoRows * places < std::numeric_limits<uint32_t>::max() && slots.tryResize(std::min(slots.maxSlotCount, CaptureKeyedMemoTable::initialSlotCount));
     if (program.captureKeyedMemoRows && (program.countsTurns || program.jitCountsTurns))
         placesLeftToPass = std::min<uint64_t>(placesLeftToPass, 4ull * matchLimit);
-    // The full machine treats a null pointer as no table.
-    Vector<uint32_t> memo;
-    if (!hasRoom || !memo.tryGrow(std::max<uint64_t>(entries, 1))) {
-        // Without a table this would be the search that the JIT has given up.
+    auto matchWithoutTable = [&] {
+        // This would be the search that the JIT has given up.
         if (policy == FlatMatchPolicy::RemembersBehindMatchLimit || policy == FlatMatchPolicy::RemembersWhereTableFits)
             return JSRegExpResult::ErrorHitLimit;
         // The machine that keeps no table and is not the full one begins every attempt at the first op.
         if (program.laterAttemptsBeginAt)
             return matchForgetting<CharType, true>(program, input, length, start, output, matchLimit);
         return matchForgetting<CharType, isFull>(program, input, length, start, output, matchLimit);
-    }
-    zeroSpan(memo.mutableSpan());
+    };
+    // The full machine treats a null pointer as no table.
+    FailedSearchTable memo;
+    uint64_t count = std::max<uint64_t>(entries, 1);
+    if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count)))
+        return matchWithoutTable();
     Enclosure<CharType> enclosure { { start }, length, steps };
-    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun>(program.characterSets.size()) };
+    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun>(program.characterSets.size()), lastTablePosition };
+    unsigned remainingTurns = program.remainingTurns;
+    JSRegExpResult result;
     if constexpr (isFull)
-        return runFullMachine(program, input, enclosure, output, memo.mutableSpan().data(), &memoTableParts);
-    JSRegExpResult result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.mutableSpan().data(), &memoTableParts).run();
-    return enclosure.resultUnlessGivenUp(program, result);
+        result = runFullMachine(program, input, enclosure, output, memo.entries(), &memoTableParts);
+    else {
+        result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.entries(), &memoTableParts).run();
+        result = enclosure.resultUnlessGivenUp(program, result);
+    }
+    if (result == JSRegExpResult::ErrorHitLimit && memoTableParts.hasPassedLastTablePosition) [[unlikely]] {
+        program.remainingTurns = remainingTurns;
+        return matchWithoutTable();
+    }
+    return result;
 }
 
 // Less than matchLimit, which stands for: nothing to start over with. See Machine::goesOnBehindLimit().
