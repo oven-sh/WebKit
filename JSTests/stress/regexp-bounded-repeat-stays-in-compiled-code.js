@@ -26,6 +26,19 @@ for (const [regExp, text, found] of [
     [/a{0,3000}e/, a, 3001],
     [/a{0,20}a{0,20}a{0,20}e/, a, 61],
     [/(?:a|aa){0,5}e/, a, 11],
+    // Only one of the alternatives can match at a place.
+    [/(?:ab?|c){0,64}e/, ab, 129],
+    [/(?:a|b){0,64}e/, ab, 65],
+    [/((a)|(b)|[cd]){0,64}e/, ab, 65],
+    [/(?:A|b){0,64}e/i, ab, 65],
+    [/(?:[a-c]x?|[^a-e]){0,64}e/, ab, 65],
+    [/(?:a|\u{1f600}|\p{Nd}){0,64}e/u, a, 65],
+    // Several of them may, or one takes nothing.
+    [/(?:[ab]c?|[bc]){0,11}e/, ab, 12],
+    [/(?:[ab]b|[ba]a?){0,11}e/, ab, 23],
+    [/(?:a|A){0,11}e/i, a, 12],
+    [/(?:a|){0,20}e/, a, 21],
+    [/(?:|b|a){0,20}e/, ab, 21],
     // The ways multiply.
     [/(?:ab?a?){0,11}e/, a, 23],
     [/(a{0,2}){0,8}b/, a, 17],
@@ -75,7 +88,7 @@ for (const limit of [2, 65535, 65536, 2147483647, 2147483648, 4294967294]) {
 const matchesLeft = regExp => $vm.regExpMatchesBehindReadLimit(regExp);
 if (matchesLeft(/a/) !== undefined && !jscOptions().useExecutableAllocationFuzz) {
     const long = "a".repeat(20000);
-    for (const regExp of [/(?:ab?){0,64}e/, /(?:ab{0,3}){0,64}e/, /(?:ab??c?){0,64}e/, /((?:a{2}){0,64})(a?)e/, /(?:aa){0,500}e/, /(?:a|aa){0,5}e/]) {
+    for (const regExp of [/(?:ab?){0,64}e/, /(?:ab{0,3}){0,64}e/, /(?:ab??c?){0,64}e/, /((?:a{2}){0,64})(a?)e/, /(?:aa){0,500}e/, /(?:a|aa){0,5}e/, /(?:ab?|c){0,64}e/, /(?:a|b){0,64}e/, /(?:b|c|a|d){0,64}e/, /(?:A|b){0,64}e/i, /(?:a|\u{1f600}){0,64}e/u]) {
         shouldBe(regExp.exec(long), null, `${regExp} in a long text`);
         shouldBe(matchesLeft(regExp), 0, `matches of ${regExp} that are left`);
     }

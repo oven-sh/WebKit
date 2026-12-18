@@ -3032,23 +3032,59 @@ class YarrGenerator final : public YarrJITInfo {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
+    // Whether each alternative of a group begins with other characters than the rest, as in /(?:a|b){0,64}e/. Then at most one of them matches at a place, and the ways through the group do not add up.
+    static bool alternativesExcludeEachOther(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings)
+    {
+        auto& alternatives = disjunction.m_alternatives;
+        // Each is compared with each other.
+        constexpr size_t mostAlternativesCompared = 32;
+        if (&disjunction == pattern.m_body || alternatives.size() < 2 || alternatives.size() > mostAlternativesCompared)
+            return false;
+        if (std::ranges::any_of(alternatives, [](auto& alternative) { return !alternative->m_minimumSize; }))
+            return false;
+        // Only the analysis knows the first characters.
+        if (pattern.m_analysis != PatternAnalysis::Performed)
+            return savings == SavingsInRuns::Least;
+        for (size_t i = 1; i < alternatives.size(); ++i) {
+            for (size_t j = 0; j < i; ++j) {
+                if (!pattern.m_firstFollowSets.areDisjoint(alternatives[i]->m_firstSet, alternatives[j]->m_firstSet))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings, StackCheck& stackCheck)
     {
         using Steps = StepsFromOnePlace;
         if (!stackCheck.isSafeToRecurse()) [[unlikely]]
             return std::nullopt;
+        const bool excludeEachOther = alternativesExcludeEachOther(pattern, disjunction, savings);
         Steps result { 0, 0, 0 };
         for (auto& alternative : disjunction.m_alternatives) {
-            uint64_t ways = 1;
+            Steps inAlternative { 1, 0, 0 };
             for (auto& term : alternative->m_terms) {
                 auto steps = stepsFromOnePlace(pattern, term, savings, stackCheck);
                 if (!steps)
                     return std::nullopt;
-                result.tryingEveryWay = Steps::sum(result.tryingEveryWay, Steps::product(ways, steps->tryingEveryWay));
-                result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, steps->tryingEachStateOnce);
-                ways = Steps::product(ways, steps->ways);
+                inAlternative.tryingEveryWay = Steps::sum(inAlternative.tryingEveryWay, Steps::product(inAlternative.ways, steps->tryingEveryWay));
+                inAlternative.tryingEachStateOnce = Steps::sum(inAlternative.tryingEachStateOnce, steps->tryingEachStateOnce);
+                inAlternative.ways = Steps::product(inAlternative.ways, steps->ways);
             }
-            result.ways = Steps::sum(result.ways, ways);
+            if (excludeEachOther) {
+                // The others fail at their first character.
+                result.ways = std::max(result.ways, inAlternative.ways);
+                result.tryingEveryWay = std::max(result.tryingEveryWay, inAlternative.tryingEveryWay);
+                result.tryingEachStateOnce = std::max(result.tryingEachStateOnce, inAlternative.tryingEachStateOnce);
+                continue;
+            }
+            result.ways = Steps::sum(result.ways, inAlternative.ways);
+            result.tryingEveryWay = Steps::sum(result.tryingEveryWay, inAlternative.tryingEveryWay);
+            result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, inAlternative.tryingEachStateOnce);
+        }
+        if (excludeEachOther) {
+            result.tryingEveryWay = Steps::sum(result.tryingEveryWay, disjunction.m_alternatives.size());
+            result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, disjunction.m_alternatives.size());
         }
         return result;
     }
