@@ -1701,23 +1701,27 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToReversed(VM& vm, JSGlobalO
 }
 
 template<typename ViewClass>
-static inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue, typename ViewClass::IsVisibleToScript isVisibleToScript)
+static inline EncodedJSValue genericTypedArrayViewProtoFuncSortWithoutComparator(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, typename ViewClass::IsVisibleToScript isVisibleToScript)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    // https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort
-    if (comparatorValue.isUndefined()) {
-        auto sortResult = thisObject->sort(isVisibleToScript);
-        if (sortResult != ViewClass::SortResult::Success) [[unlikely]] {
-            if (sortResult == ViewClass::SortResult::Failed)
-                return throwVMTypeError(globalObject, scope, typedArrayBufferHasBeenDetachedErrorMessage);
+    auto sortResult = thisObject->sort(isVisibleToScript);
+    if (sortResult != ViewClass::SortResult::Success) [[unlikely]] {
+        if (sortResult == ViewClass::SortResult::Failed)
+            return throwVMTypeError(globalObject, scope, typedArrayBufferHasBeenDetachedErrorMessage);
 
-            ASSERT(sortResult == ViewClass::SortResult::OutOfMemory);
-            throwOutOfMemoryError(globalObject, scope);
-            return { };
-        }
-        return JSValue::encode(thisObject);
+        ASSERT(sortResult == ViewClass::SortResult::OutOfMemory);
+        throwOutOfMemoryError(globalObject, scope);
+        return { };
     }
+    return JSValue::encode(thisObject);
+}
+
+// sort() and toSorted() share this. It is large, so it isn't inlined into both.
+template<typename ViewClass>
+static NEVER_INLINE EncodedJSValue genericTypedArrayViewProtoFuncSortWithComparator(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto callData = JSC::getCallDataInline(comparatorValue);
 
@@ -1805,7 +1809,9 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSort(VM& vm, JSGlobalObject*
     validateTypedArray(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, thisObject, comparatorValue, ViewClass::IsVisibleToScript::Yes));
+    if (comparatorValue.isUndefined())
+        RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortWithoutComparator(vm, globalObject, thisObject, ViewClass::IsVisibleToScript::Yes));
+    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortWithComparator(vm, globalObject, thisObject, comparatorValue));
 }
 
 template<typename ViewClass>
@@ -1836,7 +1842,9 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToSorted(VM& vm, JSGlobalObj
 
     WTF::copyElements(to, originalSpan);
 
-    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, result, comparatorValue, ViewClass::IsVisibleToScript::No));
+    if (comparatorValue.isUndefined())
+        RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortWithoutComparator(vm, globalObject, result, ViewClass::IsVisibleToScript::No));
+    RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortWithComparator(vm, globalObject, result, comparatorValue));
 }
 
 template<typename ViewClass>
