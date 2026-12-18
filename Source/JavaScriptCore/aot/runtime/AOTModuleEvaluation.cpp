@@ -2460,7 +2460,11 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         record->adoptStatusIfNeeded();
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
-        loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
+        {
+            // The loader asks for each of the root's requests whether its file is running.
+            SetForScope fileOfLoad(files.moduleOrFacade, running);
+            loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
+        }
         if (Exception* exception = scope.exception()) [[unlikely]] {
             // The load fails with it, as with an error that comes later.
             if (scope.tryClearException())
