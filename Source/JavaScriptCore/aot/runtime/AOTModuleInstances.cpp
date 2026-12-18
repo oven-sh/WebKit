@@ -3578,8 +3578,15 @@ void Modules::bindExportsVariableAgain(ModuleID file)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSObject* moduleObject = ensureLoaded(file).requirer;
-    if (JSValue laid = moduleObject->getDirect(vm, vm.propertyNames->exports); laid && !laid.isCustomGetterSetter() && data(file).hasValue())
+    LoadedModule& loaded = ensureLoaded(file);
+    JSObject* moduleObject = loaded.requirer;
+    JSValue laid = moduleObject->getDirect(vm, vm.propertyNames->exports);
+    if (laid && laid.isGetterSetter()) {
+        // An accessor of the program. The release has left it there, and each require() calls it.
+        loaded.moduleObjectBoundToExports.set(*this, moduleObject);
+        return;
+    }
+    if (laid && !laid.isCustomGetterSetter() && data(file).hasValue())
         ProgramStatics::writeVariable(m_instance, data(file).value, laid);
     host().bindExportsVariable(m_instance.globalObject, moduleObject, file);
     if (scope.exception()) [[unlikely]]
@@ -3666,7 +3673,7 @@ void Modules::forgetRunFromBeforeMocks(ModuleID module)
 // What the running test file has yet to come to by its import statements is linked to the runs that earlier mocks released, so another mock has to reach those.
 void Modules::restoreRunForMock(ModuleID module)
 {
-    if (!m_releasedRunsFromBeforeMocks.contains(module) || status(module) > ModuleStatus::Linked)
+    if (!m_releasedRunsFromBeforeMocks.contains(module) || status(module) > ModuleStatus::Linked || isEvicted(module))
         return;
     bool isAwaited = false;
     for (size_t file : m_instance.vm->aotState().filesStartedByHost) {
