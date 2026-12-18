@@ -50,9 +50,12 @@ public:
     void freeAlignedMemory(void*) final;
 
     static void initializeStructureAddressSpace();
-#if OS(WINDOWS)
-    static void* reserveSideTable(unsigned shift);
-#endif
+    // Whether only what is used of the heap can be written to, because the system charges what can be written to, used or not.
+    static bool commitsOnDemand();
+    // For such a heap. The table is reserved without write access, and has a byte for each 2^shift bytes of the heap. Those that stand for a block can be written to from the time it is allocated.
+    static void commitSideTableOnDemand(void* table, unsigned shift);
+    // Whether it is the system that has no room for another block, whatever room the heap has.
+    static bool isRefusedMemory();
 
     static bool releaseReserve();
     static bool tryRestoreReleasedReserve();

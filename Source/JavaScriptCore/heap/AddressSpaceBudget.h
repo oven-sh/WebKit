@@ -6,12 +6,16 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <limits>
+#include <optional>
+#include <string_view>
 #include <wtf/PageBlock.h>
 #include <wtf/StdLibExtras.h>
 
 #if OS(LINUX)
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
@@ -57,6 +61,63 @@ inline size_t availableAddressSpace()
 inline bool hasAddressSpaceLimit()
 {
     return availableAddressSpace() != std::numeric_limits<size_t>::max();
+}
+
+// RLIMIT_DATA counts what is private and writable, used or not.
+inline std::optional<size_t> limitOnWritableMemory()
+{
+#if OS(LINUX)
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_DATA, &limit))
+        return std::nullopt;
+    // Linux goes by the hard limit where the soft one is 0.
+    rlim_t size = limit.rlim_cur ? limit.rlim_cur : limit.rlim_max;
+    if (size != RLIM_INFINITY)
+        return size;
+#endif
+    return std::nullopt;
+}
+
+// Returns SIZE_MAX when there is no limit or no way to know. Allocates nothing.
+inline size_t writableMemoryLeft()
+{
+#if OS(LINUX)
+    std::optional<size_t> limit = limitOnWritableMemory();
+    int file = limit ? open("/proc/self/statm", O_RDONLY | O_CLOEXEC) : -1;
+    if (file >= 0) {
+        char text[128];
+        ssize_t length = read(file, text, sizeof(text));
+        close(file);
+        constexpr unsigned fieldsBeforeData = 5;
+        unsigned field = 0;
+        size_t writablePages = 0;
+        for (ssize_t i = 0; i < length && field <= fieldsBeforeData; ++i) {
+            if (text[i] == ' ')
+                ++field;
+            else if (field == fieldsBeforeData)
+                writablePages = writablePages * 10 + (text[i] - '0');
+        }
+        if (field > fieldsBeforeData)
+            return *limit - std::min(*limit, writablePages * pageSize());
+    }
+#endif
+    return std::numeric_limits<size_t>::max();
+}
+
+// Whether the system has the addresses for this much memory and does not let the process write there. Allocates nothing.
+inline bool isWriteAccessRefused(size_t size)
+{
+#if OS(LINUX)
+    void* pages = mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pages == MAP_FAILED)
+        return false;
+    bool result = mprotect(pages, size, PROT_READ | PROT_WRITE);
+    munmap(pages, size);
+    return result;
+#else
+    UNUSED_PARAM(size);
+    return false;
+#endif
 }
 
 // malloc, stacks and mapped files get 1/N of the address space still free under RLIMIT_AS.
@@ -118,6 +179,49 @@ inline size_t structureHeapSizeWithinBudget(size_t preferredSize)
     return size;
 }
 
+#if OS(LINUX)
+// Allocates nothing.
+inline std::optional<size_t> numberInFile(const char* path, std::string_view label = { })
+{
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return std::nullopt;
+    char buffer[4096];
+    ssize_t length = read(file, buffer, sizeof(buffer));
+    close(file);
+    std::string_view text { buffer, static_cast<size_t>(std::max<ssize_t>(length, 0)) };
+    size_t start = text.find_first_not_of(' ', std::min(text.find(label), text.size()) + label.size());
+    size_t number = 0;
+    if (start == std::string_view::npos || std::from_chars(text.data() + start, text.data() + text.size(), number).ec != std::errc())
+        return std::nullopt;
+    return number;
+}
+#endif
+
+// Where Linux never overcommits it keeps 1/32 of what a process has mapped from it, writable or not, up to a reserve.
+inline size_t structureHeapSizeWithinCommitLimit(size_t preferredSize, size_t sizeToBeMappedBeside)
+{
+    size_t size = preferredSize;
+#if OS(LINUX)
+    auto limitInKB = numberInFile("/proc/meminfo", "CommitLimit:");
+    auto committedInKB = numberInFile("/proc/meminfo", "Committed_AS:");
+    auto reserveInKB = numberInFile("/proc/sys/vm/user_reserve_kbytes");
+    auto mappedPages = numberInFile("/proc/self/statm");
+    if (!limitInKB || !committedInKB || !reserveInKB || !mappedPages)
+        return size;
+    auto keptWith = [&](size_t size) {
+        return std::min((*mappedPages * pageSize() + sizeToBeMappedBeside + size) / 32, *reserveInKB * KB);
+    };
+    size_t taken = *committedInKB * KB + keptWith(0);
+    size_t left = *limitInKB * KB - std::min(*limitInKB * KB, taken);
+    while (size > smallestStructureHeapSizeForMimalloc && keptWith(size) - keptWith(0) > left / 8)
+        size /= 2;
+#else
+    UNUSED_PARAM(sizeToBeMappedBeside);
+#endif
+    return size;
+}
+
 // What a compiled image maps from its first instruction to the first statement of its program.
 static constexpr size_t smallestCellRangeSize = 64 * MB;
 #if ENABLE(AOT_GUARDED_PAGES)
@@ -135,6 +239,11 @@ static constexpr size_t sizeOfAllocationsAtStart = 128 * MB;
 static constexpr size_t sizeOfAllocationsAtStart = 32 * MB;
 #endif
 static constexpr unsigned allocationsAtStartPerByteOfProgram = 2;
+
+inline size_t sizeOfRowsOfStructureHeap(size_t size) { return size / 16; }
+
+// What a compiled image maps writable after it has reserved its heaps, beside the rows.
+static constexpr size_t writableMemoryToStart = sizeOfTablesOfFirstThread + sizeOfStackAndMapsOfHost;
 
 // The structure heap takes its share of whatever is free.
 inline size_t withShareOfStructureHeap(size_t size)
