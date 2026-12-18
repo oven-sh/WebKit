@@ -173,7 +173,7 @@ public:
     FieldData& fieldRecord(unsigned index) { return m_layout.at<FieldData>(sizeof(LayoutData) + index * sizeof(FieldData)); }
 
     uint64_t uidOf(uint16_t name) const { return std::bit_cast<uintptr_t>(m_identifiers.data() + name); }
-    void setSymbolUnderStoredName(bool isMade) { m_symbolEntries[storedName & symbolMask] = isMade ? ProgramSymbol { storedName, std::bit_cast<UniquedStringImpl*>(static_cast<uintptr_t>(uidOf(storedName))) } : ProgramSymbol { }; }
+    void setSymbolUnderStoredName(bool isMade) { m_symbolEntries[ProgramSymbols::placeOf(storedName, symbolMask)] = isMade ? ProgramSymbol { storedName, std::bit_cast<UniquedStringImpl*>(static_cast<uintptr_t>(uidOf(storedName))) } : ProgramSymbol { }; }
 
     void file(const StoreCase& storeCase, const Slot& slot)
     {

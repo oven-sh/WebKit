@@ -77,7 +77,7 @@ public:
     static constexpr uint16_t name = 4;
     static constexpr uint16_t nameMadeAtRunTime = 6;
     static constexpr unsigned numberOfNames = 8;
-    static constexpr uint32_t symbolMask = 3;
+    static constexpr uint32_t symbolMask = 7;
     static constexpr uint32_t structureID = 0x1000;
     static constexpr uint32_t structureIDOfHolder = 0x0800;
 
@@ -138,7 +138,7 @@ public:
     void setSymbols(std::initializer_list<ProgramSymbol> entries, uint16_t number = nameMadeAtRunTime)
     {
         m_symbolEntries.fill(ProgramSymbol { });
-        std::ranges::copy(entries, m_symbolEntries.begin() + (number & symbolMask));
+        std::ranges::copy(entries, m_symbolEntries.begin() + ProgramSymbols::placeOf(number, symbolMask));
     }
 
     void clear()
@@ -763,8 +763,14 @@ static void testFieldsInExtensionOrInheritedFields()
 static void testNamesMadeAtRunTime()
 {
     constexpr uint16_t name = PropertyReads::nameMadeAtRunTime;
-    constexpr uint16_t otherNameWithSamePlace = name - (PropertyReads::symbolMask + 1);
-    static_assert(otherNameWithSamePlace && (otherNameWithSamePlace & PropertyReads::symbolMask) == (name & PropertyReads::symbolMask));
+    constexpr uint32_t place = ProgramSymbols::placeOf(name, PropertyReads::symbolMask);
+    static_assert(place && place != PropertyReads::symbolMask);
+    constexpr uint16_t otherNameWithSamePlace = [] {
+        uint16_t other = name + 1;
+        while (ProgramSymbols::placeOf(other, PropertyReads::symbolMask) != place)
+            ++other;
+        return other;
+    }();
     PropertyReads reads;
     FakeObject<sizeof(StringImpl)> symbol;
     FakeObject<sizeof(StringImpl)> otherSymbol;

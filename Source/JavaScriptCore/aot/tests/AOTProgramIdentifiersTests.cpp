@@ -18,6 +18,7 @@
 #include "Identifier.h"
 #include "IdentifierInlines.h"
 #include "JSCInlines.h"
+#include <array>
 #include <atomic>
 #include <optional>
 #include <wtf/NeverDestroyed.h>
@@ -512,6 +513,26 @@ static void testTableOfSymbolsGrows()
     runWithLoadedProgram(tableOfSymbolsGrowsTest, programWithManySymbols(), checkTableOfSymbolsGrows);
 }
 
+static void testRunsOfSymbolsHaveTheirOwnPlaces()
+{
+    constexpr uint32_t firstNumber = 1000;
+    constexpr uint32_t lengthOfRun = 100;
+    constexpr uint32_t numberOfPlaces = 512;
+    for (uint32_t distance = lengthOfRun; distance < 100 * numberOfPlaces; ++distance) {
+        std::array<bool, ProgramSymbols::numberOfEntriesFor(numberOfPlaces)> isTaken { };
+        uint32_t numberOfEntriesPassed = 0;
+        for (uint32_t start : { firstNumber, firstNumber + distance }) {
+            for (uint32_t number = start; number < start + lengthOfRun; ++number) {
+                uint32_t place = ProgramSymbols::placeOf(number, numberOfPlaces - 1);
+                for (; isTaken[place]; ++place)
+                    ++numberOfEntriesPassed;
+                isTaken[place] = true;
+            }
+        }
+        AOT_TEST_CHECK(numberOfEntriesPassed < 2 * lengthOfRun);
+    }
+}
+
 template<LoadedProgramTest body>
 static constexpr void (*withTextNames)() = runNativeTestWithLoadedProgram<programIdentifiersTests, programWithTextNames, body>;
 
@@ -534,6 +555,7 @@ std::span<const NativeTest> programIdentifiersTests()
         { "program-identifiers/table-of-identifiers"_s, testTableOfIdentifiers },
         { "program-identifiers/symbol-is-created-once"_s, withSymbols<testSymbolIsCreatedOnce> },
         { "program-identifiers/empty-text-is-the-engines"_s, withSymbols<testEmptyTextIsTheEngines> },
+        { "program-identifiers/runs-of-symbols-have-their-own-places"_s, testRunsOfSymbolsHaveTheirOwnPlaces },
         { tableOfSymbolsGrowsTest, testTableOfSymbolsGrows },
     };
     return tests;
