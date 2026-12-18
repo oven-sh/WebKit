@@ -160,6 +160,7 @@ private:
     bool m_isRestoredAfterPatch { false };
     bool m_keepsOriginalNames { false };
     bool m_hasHiddenExports { false };
+    bool m_isKnownToLackThen { false };
 };
 
 } } // namespace JSC::AOT
