@@ -867,7 +867,7 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             cyclic->setEvaluationError(vm, exception->value());
 #if USE(BUN_JSC_ADDITIONS)
             // An import() from a module that require() loaded may wait for m too.
-            if (JSPromise* waiting = cyclic == module ? nullptr : cyclic->topLevelCapability()) [[unlikely]]
+            if (JSPromise* waiting = cyclic == module ? nullptr : cyclic->topLevelCapability(); waiting && !vm.isTerminationException(exception)) [[unlikely]]
                 waiting->reject(vm, exception->value());
 #endif
 #if ENABLE(AOT)
