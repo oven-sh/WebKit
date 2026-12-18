@@ -1944,6 +1944,7 @@ public:
     AbstractModuleRecord* recordForRequestInFlight(ModuleID);
     void resumeDeferredJobs();
     void transferGraphsToLoader();
+    bool isEvaluatingBuiltinModule() const { return m_isEvaluatingBuiltinModule; }
     void didLoadGraph(ModuleID root);
     void didFailToLoadGraph(ModuleID root);
     bool tryDeferForEarlierImports(ModuleRecord&, JSCell* payload, bool isDeferred);
@@ -4377,6 +4378,7 @@ private:
     RefPtr<MicrotaskQueue> m_deferredJobs;
     VM::SynchronousModuleQueue* m_deferredLoaderSteps { nullptr };
     bool m_isStartingRuntimeModule { false };
+    bool m_isEvaluatingBuiltinModule { false };
     bool m_entryPointIsLinked { false };
 };
 
