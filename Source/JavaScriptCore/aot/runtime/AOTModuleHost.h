@@ -317,6 +317,8 @@ JS_EXPORT_PRIVATE void willSetExtensionLoader(JSGlobalObject*, StringView extens
 
 JS_EXPORT_PRIVATE bool isModuleNamespace(JSCell*);
 JS_EXPORT_PRIVATE bool tryReplaceExport(JSCell* moduleNamespace, UniquedStringImpl* name, JSValue);
+// For module.syncBuiltinESMExports(). An empty value leaves the export as it is.
+JS_EXPORT_PRIVATE void syncBuiltinExports(JSGlobalObject*, const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue);
 JS_EXPORT_PRIVATE JSObject* mockBehindExport(JSCell* moduleNamespace, const Identifier& name);
 bool tryReplaceExportOfRecord(JSGlobalObject*, AbstractModuleRecord*, UniquedStringImpl* name, JSValue);
 JS_EXPORT_PRIVATE JSValue readExportOfRecord(AbstractModuleRecord*, const Identifier& name, JSValue ifDeferred);
