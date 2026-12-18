@@ -11612,6 +11612,24 @@ bool ModuleRecord::isMocked() const
     return modules().isMockedThroughStarExports(m_module);
 }
 
+ModuleRecord* ModuleRecord::recordThatRan()
+{
+    auto* root = dynamicDowncast<ModuleRecord>(cycleRoot());
+    return root && root->m_module == m_module ? root : this;
+}
+
+ModuleRecord* ModuleRecord::replacement()
+{
+    if (ModuleRecord* ran = recordThatRan(); ran != this)
+        return ran;
+    if (status() > Status::Linked || keepsToModule() || hasLiveExports() || !vm().group()->hasThreads())
+        return nullptr;
+    const ModuleData& data = modules().data(m_module);
+    if (!data.isESModuleOfProgram() || data.isFacade() || modules().ensureRecordWithoutStatus(m_module) == this)
+        return nullptr;
+    return modules().ensureRecord(m_module);
+}
+
 unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, ModuleEvaluationStack& stack, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -11651,6 +11669,17 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
     modules().innerModuleEvaluation(m_module, context);
     Exception* exception = scope.exception();
     if (!exception) [[likely]] {
+        // A thread's load can keep a record that has since been evicted, or has had its failure discarded. Callers need its cycle root.
+        if (threadsEnabled() && (!cycleRoot() || recordThatRan() != this) && status() != Status::Evaluating && globalObject->vm().group()->hasThreads()) [[unlikely]] {
+            ModuleRecord* current = modules().ensureRecord(m_module);
+            if (current->status() == Status::Evaluated && !current->cycleRoot())
+                current->setCycleRoot(globalObject->vm(), current);
+            // An importer waits for the current record. Evaluate() takes its root's status as the outcome.
+            if (current != this && current->status() >= Status::Evaluating && (index || !Modules::isEvaluatingAsynchronouslyWithItsCycle(*current))) {
+                setStatus(Status::Evaluated);
+                setCycleRoot(globalObject->vm(), current);
+            }
+        }
         if (!index && modules().hasRootsDueBehindImports()) [[unlikely]]
             modules().didEvaluateForLoader(m_module);
         return context.index;
@@ -12029,6 +12058,8 @@ LinkScope::LinkScope(JSGlobalObject* globalObject)
     m_lowestIndex = around.lowestIndex;
     m_wasLinking = std::exchange(m_modules->ofThread().isLinking, true);
     m_wasListed = std::exchange(m_modules->ofThread().isLinkListed, std::exchange(m_modules->ofThread().isNextLinkListed, false));
+    if (threadsEnabled()) [[unlikely]]
+        m_outerEntryFrame = std::exchange(m_modules->ofThread().entryFrameOfLink, globalObject->vm().topEntryFrame);
 #if ASSERT_ENABLED
     unsigned number = ++m_modules->m_numberOfLinks;
     if (m_modules->ofThread().isLinkListed && m_modules->ofThread().numberOfLinksWhenListed + 1 == number)
@@ -12044,6 +12075,14 @@ LinkScope::~LinkScope()
     m_modules->ofThread().modulesLinkingWithCycle = { m_count, m_lowestIndex };
     m_modules->ofThread().isLinking = m_wasLinking;
     m_modules->ofThread().isLinkListed = m_wasListed;
+    if (threadsEnabled()) [[unlikely]]
+        m_modules->ofThread().entryFrameOfLink = m_outerEntryFrame;
+}
+
+bool ModuleRecord::takeStepOutsideLink(JSGlobalObject* globalObject)
+{
+    auto modules = modulesOf(globalObject);
+    return modules && modules->takeStepOutsideLink();
 }
 
 void ModuleRecord::didFailLink(JSGlobalObject* globalObject)
@@ -12130,6 +12169,8 @@ void ModuleRecord::checkAccessFromUncompiledReferrer(JSGlobalObject* globalObjec
         modules->refuseToShowExportsOf(*found);
         return;
     }
+    if (threadsEnabled() && modules->data(*found).kind != ModuleKind::External && !modules->data(*found).isOfLibrary()) [[unlikely]]
+        globalObject->moduleLoader()->didImportCompiledModuleFromUncompiledCode();
     ModuleRequesterScope requesterScope(globalObject, modules->requesterForRegistryKey(requesterKey.isSymbol() ? emptyString() : requesterKey.string()));
     checkModuleAccess(globalObject, *found, LoadKind::Import);
 }

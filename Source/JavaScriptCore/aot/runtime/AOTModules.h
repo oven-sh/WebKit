@@ -250,6 +250,8 @@ public:
     ModuleRecord* recordIfExists(ModuleID) const;
     Vector<CyclicModuleRecord*> allRecords() const;
     ModuleRecord* ensureRecord(ModuleID);
+    ModuleRecord* ensureRecordWithoutStatus(ModuleID);
+    static bool isEvaluatingAsynchronouslyWithItsCycle(const ModuleRecord&);
     JSValue value(ModuleID) const;
     bool hasInstances(ModuleID module) const { return m_table.anyModuleHasInstances() && m_table.instanceVariable(module); }
     Environment* currentInstance(ModuleID) const;
@@ -1902,6 +1904,18 @@ public:
     void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
     void readDeferredExportsOfImporter(ModuleID);
     void willLinkListedModules() { ofThread().isNextLinkListed = true; }
+    enum class StepOfLink : bool { CaptureExports, RunFileInItsTurn };
+    // With threads. Throws to unwind the link if other threads must not see it during the step.
+    void leaveLinkIfNeededFor(StepOfLink, ModuleID);
+    // For a step that has begun, and for code that sets a mock aside. The link is not unwound while the result lives.
+    [[nodiscard]] std::optional<SetForScope<bool>> stayInLink()
+    {
+        if (!threadsEnabled())
+            return std::nullopt;
+        return std::optional<SetForScope<bool>>(std::in_place, ofThread().isLinkListed, false);
+    }
+    // After a link has thrown. True if that was the reason, the step is done, and the caller has to link again.
+    bool takeStepOutsideLink();
     bool isLinkListed() const;
     friend class LinkScope;
 
@@ -2548,11 +2562,9 @@ private:
     bool isLinkedImplicitly(ModuleID) const;
     void setStatus(ModuleID, ModuleStatus);
     void setFailed(ModuleID, JSValue error);
-    ModuleRecord* ensureRecordWithoutStatus(ModuleID);
     void retireRecord(ModuleRecord*);
     void retireRecordOfModuleThatHasNotBegun(ModuleRecord*);
     bool hasRunToItsEndWithItsCycle(const ModuleRecord&) const;
-    static bool isEvaluatingAsynchronouslyWithItsCycle(const ModuleRecord&);
     void setValue(ModuleID, JSValue);
     LoadedModule& ensureLoaded(ModuleID);
     LoadedModule* loadedIfExists(ModuleID) const;
@@ -4421,8 +4433,10 @@ public:
             unsigned lowestIndex { std::numeric_limits<unsigned>::max() };
         };
         ModulesLinkingWithCycle modulesLinkingWithCycle;
+        EntryFrame* entryFrameOfLink { nullptr }; // With threads.
         bool isLinking { false };
         bool isLinkListed { false };
+        std::optional<std::pair<StepOfLink, ModuleID>> stepOutsideLink;
         bool isNextLinkListed { false };
         bool callsGettersOfBuiltinModulesAlone { false };
 #if ASSERT_ENABLED

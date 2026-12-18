@@ -797,6 +797,19 @@ AbstractModuleRecord* JSModuleLoader::getImportedModule(AbstractModuleRecord* re
     return iter->value.m_module.get();
 }
 
+// A compiled CommonJS file runs in the middle of its importer's load. Its require() has to finish that load's fetches even if another thread
+// has loaded those requests meanwhile. Otherwise that load goes on later, in the middle of the evaluation of its modules.
+ALWAYS_INLINE bool JSModuleLoader::mustFinishFetch([[maybe_unused]] VM& vm, [[maybe_unused]] AbstractModuleRecord* loaded, [[maybe_unused]] ScriptFetchParameters::Type type)
+{
+#if ENABLE(AOT)
+    if (threadsEnabled() && m_hasUncompiledImporterOfCompiledModule && m_modulesBeingMade && vm.synchronousModuleQueue()) [[unlikely]] {
+        ModuleRegistryEntry* entry = getRegisteredMayBeNull(loaded->moduleKey(), type);
+        return entry && entry->status() == ModuleRegistryEntry::Status::Fetching && entry->recordOfAnyThread();
+    }
+#endif
+    return false;
+}
+
 JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, RefPtr<ScriptFetcher> scriptFetcher, bool useImportMap, JSPromise* deferredPromise)
 {
     ModuleLocker moduleLocker;
@@ -861,7 +874,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     {
         auto& loadedModules = record ? record->loadedModules() : m_loadedModules;
 #if USE(BUN_JSC_ADDITIONS)
-        if (auto iter = loadedModules.find(moduleMapKey); iter != loadedModules.end() && !isReloadingRoot) {
+        if (auto iter = loadedModules.find(moduleMapKey); iter != loadedModules.end() && !isReloadingRoot && !mustFinishFetch(vm, iter->value.m_module.get(), type)) {
 #else
         if (auto iter = loadedModules.find(moduleMapKey); iter != loadedModules.end()) {
 #endif
@@ -1014,6 +1027,8 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                     // A compiled module already has the record for each of its requests, so there is nothing to fetch.
                     auto* compiled = record && !moduleRequest.m_attributes ? AOT::compiledModule(vm, record) : nullptr;
                     AbstractModuleRecord* requested = compiled ? compiled->findRequestedRecord(resolved) : nullptr;
+                    if (AbstractModuleRecord* made = threadsEnabled() && !requested ? mapEntry->recordOfAnyThread() : nullptr; made && mustFinishFetch(vm, made, type)) [[unlikely]]
+                        requested = made;
                     if (Exception* exception = scope.exception()) [[unlikely]] {
                         TRY_CLEAR_EXCEPTION(scope, nullptr);
                         fetchPromise->rejectPromise(vm, exception->value());
@@ -1341,7 +1356,7 @@ ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGrap
             loaded = module->prelinkedRequestedModule(index);
 #endif
             if (!loaded) {
-                if (auto iter = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iter != module->loadedModules().end())
+                if (auto iter = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iter != module->loadedModules().end() && !mustFinishFetch(vm, iter->value.m_module.get(), request.type()))
                     loaded = iter->value.m_module.get();
             }
             if (loaded) {

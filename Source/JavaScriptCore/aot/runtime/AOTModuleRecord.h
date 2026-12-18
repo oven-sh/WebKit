@@ -45,6 +45,7 @@ public:
 
 private:
     Modules* m_modules;
+    EntryFrame* m_outerEntryFrame { nullptr };
     unsigned m_count { 0 };
     unsigned m_lowestIndex { 0 };
     bool m_wasLinking { false };
@@ -187,10 +188,15 @@ public:
     static Vector<CyclicModuleRecord*> recordsOfProgram(JSGlobalObject*);
     static void didFailModulesInJob(JSGlobalObject*);
     static void didFailLink(JSGlobalObject*);
+    static bool takeStepOutsideLink(JSGlobalObject*);
     void setExtraLoadSteps(uint32_t steps) { m_extraLoadSteps = steps; }
     bool takeExtraLoadStep() { return m_extraLoadSteps && m_extraLoadSteps--; }
     bool tryDeferForEarlierImports(JSCell* payload, bool isDeferred);
     void adoptStatusIfNeeded();
+    // With threads, an evicted record has the one that was evaluated in its place as its cycle root.
+    ModuleRecord* recordThatRan();
+    // With threads. The record that links and evaluates the module, if this one was evicted before it ran. Otherwise null.
+    ModuleRecord* replacement();
     bool isEvaluatingCommonJSModule();
     bool keepsToModule() const { return m_keepsToModule; }
     bool takesNamesFromModuleItself();

@@ -245,6 +245,7 @@ void Modules::checkRequiredNames(std::span<const ModuleID> modules, ModulesAsked
         for (const RequiredNameData& requiredName : m_table.requiredNames(module)) {
             ModuleID exporter = requiredName.exporterModule();
             if (m_mocks && (isCommonJSModuleOrFacade(exporter) || (data(exporter).isESModuleOfProgram() && data(exporter).hasDynamicStarExport())) && !m_originalsEvaluatedWhenMocked.get(fileOf(exporter).index()) && (activeMock(exporter) ? !seesMockOf(exporter, module) : isMocked(fileOf(exporter)) && importsOriginalDespiteMock(exporter, module))) [[unlikely]] {
+                auto staysInLink = stayInLink();
                 if (ModuleID file = fileOf(exporter); activeMock(file) && !hasIntactOriginal(file) && moduleWithExportsOf(file) != file) {
                     runFileBesideMock(file);
                     RETURN_IF_EXCEPTION(scope, void());
@@ -826,16 +827,61 @@ void Modules::link(const ModuleLinkWalk& walk)
         RETURN_IF_EXCEPTION(scope, void());
     }
 
-    ModuleLinkingStack stack;
-    LinkScope linkScope(m_instance.globalObject);
-    LinkContext context { stack };
-    finishLink(walk, context);
-    if (scope.exception()) [[unlikely]] {
+    {
+        ModuleLinkingStack stack;
+        LinkScope linkScope(m_instance.globalObject);
+        ModuleClaim claim;
+        if (threadsEnabled() && preparation.listsImportersOfWholeGraph && loader()->hasUncompiledImporterOfCompiledModule()) [[unlikely]] {
+            claim.acquireForLink(*m_instance.vm, ensureRecord(walk.root()));
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+        LinkContext context { stack };
+        finishLink(walk, context);
+        if (!scope.exception()) [[likely]] {
+            ASSERT(stack.isEmpty());
+            return;
+        }
         for (CyclicModuleRecord* record : stack)
             record->finishLinking(*m_instance.vm, CyclicModuleRecord::Status::Unlinked);
-        return;
     }
-    ASSERT(stack.isEmpty());
+    bool linksAgain = threadsEnabled() && takeStepOutsideLink();
+    RETURN_IF_EXCEPTION(scope, void());
+    if (linksAgain)
+        RELEASE_AND_RETURN(scope, link(walk.root()));
+}
+
+// Both steps let go of the lock. Other threads would take a compiled module that is Linking as linked. And a file that has not
+// finished, because of another thread, can still require the modules of this link.
+void Modules::leaveLinkIfNeededFor(StepOfLink step, ModuleID module)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!ofThread().isLinkListed || !loader()->hasUncompiledImporterOfCompiledModule() || !isCommonJSModuleOrFacade(module) || data(module).isOfLibrary())
+        return;
+    if (!ofThread().modulesLinkingWithCycle.count && (!vm.group()->hasThreads() || status(fileOf(module)) == ModuleStatus::Evaluated))
+        return;
+    // The error must not pass through JavaScript that the link has called.
+    if (vm.topEntryFrame != ofThread().entryFrameOfLink)
+        return;
+    ofThread().stepOutsideLink = { step, module };
+    throwTypeError(m_instance.globalObject, scope, makeString("Cannot load '"_s, moduleKey(fileOf(module)).string(), "' while its importer is being linked"_s));
+}
+
+bool Modules::takeStepOutsideLink()
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    auto step = std::exchange(ofThread().stepOutsideLink, std::nullopt);
+    if (!step)
+        return false;
+    TRY_CLEAR_EXCEPTION(scope, false);
+    if (step->first == StepOfLink::CaptureExports)
+        captureExports(step->second);
+    else
+        evaluateFilesOfLevel(step->second, true);
+    if (!scope.exception())
+        return true;
+    noteFailedLoaderLink();
+    return false;
 }
 
 void Modules::captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkPreparation& preparation)
@@ -1458,6 +1504,11 @@ void Modules::captureExports(ModuleID module)
 
     if (loaded.capturedExports || loaded.capturedFields)
         return;
+    if (threadsEnabled()) [[unlikely]] {
+        leaveLinkIfNeededFor(StepOfLink::CaptureExports, module);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    auto staysInLink = stayInLink();
     checkSafeToRecurseWhileLinking(realm, scope);
     RETURN_IF_EXCEPTION(scope, void());
     if (m_table.anyModuleHasInstances() && data(module).isOfLibrary()) [[unlikely]]

@@ -288,10 +288,9 @@ private:
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL RegExp* forCurrentThreadSlow();
     JS_EXPORT_PRIVATE bool isOfCurrentThread() const;
-    // These search as a BlockedVMThread, which uses nothing of the heap.
+    // These search as a BlockedVMThread.
     int matchWhileOthersCollect(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     MatchResult matchWhileOthersCollect(JSGlobalObject*, VM&, StringView, unsigned startOffset);
-    bool prepareToMatchAgain(VM&, Yarr::JSRegExpResult failureOfJIT);
     RegExp* addCopyForThread(VM&);
     void finishCreationAsCopyOf(VM&, RegExp&);
 
@@ -329,6 +328,8 @@ private:
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
     int matchBehindMatchLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
     MatchResult matchBehindMatchLimit(VM&, StringView, unsigned startOffset);
+    void didHitMatchLimit();
+    bool prepareToMatchAgain(VM&, Yarr::JSRegExpResult);
 #endif
 
     void compile(VM*, Yarr::CharSize, std::optional<StringView> sampleString);

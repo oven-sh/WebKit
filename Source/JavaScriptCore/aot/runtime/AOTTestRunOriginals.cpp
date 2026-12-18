@@ -238,6 +238,7 @@ void Modules::evaluatePastPendingMock(ModuleID facade)
     bool wasEvaluatedByRequire = status(file) == ModuleStatus::Evaluated && m_modulesEvaluatedBeforeMock.get(file.index());
     if (file == facade || !isMocked(file) || activeMock(file) || hasIntactOriginal(file) || (status(file) >= ModuleStatus::Evaluating && !wasEvaluatedByRequire))
         return;
+    auto staysInLink = stayInLink();
     JSValue original;
     if (!wasEvaluatedByRequire && m_filesWithCompiledOriginal.get(file.index()) && commonJSOriginalNamedBy(actualKey(file)) && host().requireOriginal) {
         if (status(file) == ModuleStatus::Unlinked)
@@ -275,6 +276,7 @@ void Modules::runFileBesideMock(ModuleID file)
     ModuleID facade = moduleWithExportsOf(file);
     JSObject* mock = activeMock(file);
     ASSERT(mock && facade != file && !hasIntactOriginal(file));
+    auto staysInLink = stayInLink();
     JSValue requireReturnValue = commonJSExports(file);
     JSValue original = answerRequireWithOriginal(file, facade);
     RETURN_IF_EXCEPTION(scope, void());
@@ -442,6 +444,7 @@ JSObject* Modules::namespaceOfModuleThatRanBesideMock(ModuleID module)
     LoadedModule& loaded = ensureLoaded(module);
     if (JSObject* own = loaded.namespaceBeforeMockInPlace.get())
         return own;
+    auto staysInLink = stayInLink();
     JSObject* ofMock = namespaceIfCreated(module, ModulePhase::Evaluation);
     setNamespace(module, ModulePhase::Evaluation, nullptr);
     JSObject* own = namespaceInInstance(module, ModulePhase::Evaluation);

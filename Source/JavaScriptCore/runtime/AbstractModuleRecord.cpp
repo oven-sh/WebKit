@@ -2025,6 +2025,14 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+#if ENABLE(AOT)
+    if (auto* compiled = threadsEnabled() ? AOT::compiledModule(vm, this) : nullptr) [[unlikely]] {
+        if (auto* current = compiled->replacement(); current && current->status() <= CyclicModuleRecord::Status::Unlinked) {
+            current->AbstractModuleRecord::link(globalObject, scriptFetcher);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+#endif
 #if USE(BUN_JSC_ADDITIONS)
     {
         LinkPreparation preparation(moduleLoader());
@@ -2056,20 +2064,31 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     }
 #endif
 #if ENABLE(AOT)
+    auto linkAgainIfLeft = [&] {
+        if (!scope.exception() || !threadsEnabled() || !vm.hasCompiledCode()) [[likely]]
+            return;
+        bool linksAgain = AOT::ModuleRecord::takeStepOutsideLink(globalObject);
+        if (!scope.exception() && linksAgain)
+            link(globalObject, scriptFetcher);
+    };
     if (auto* compiled = AOT::compiledModule(vm, this)) {
         compiled->adoptStatusIfNeeded();
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
-            AOT::ModuleLinkingStack stack;
-            AOT::LinkScope linkScope(globalObject);
-            scope.release();
-            compiled->innerModuleLinking(globalObject, stack, 0, WTF::move(scriptFetcher));
-            return;
+            {
+                AOT::ModuleLinkingStack stack;
+                AOT::LinkScope linkScope(globalObject);
+                compiled->innerModuleLinking(globalObject, stack, 0, scriptFetcher);
+            }
+            RELEASE_AND_RETURN(scope, linkAgainIfLeft());
         }
     }
 #endif
     if (auto* cyclicModuleRecord = dynamicDowncast<CyclicModuleRecord>(this)) {
-        cyclicModuleRecord->link(globalObject, WTF::move(scriptFetcher));
+        cyclicModuleRecord->link(globalObject, scriptFetcher);
+#if ENABLE(AOT)
+        linkAgainIfLeft();
+#endif
         RETURN_IF_EXCEPTION(scope, void());
     } else if (auto* moduleRecord = dynamicDowncast<SyntheticModuleRecord>(this)) {
         moduleRecord->link(globalObject, WTF::move(scriptFetcher));
@@ -2132,6 +2151,8 @@ JSPromise* AbstractModuleRecord::evaluate(JSGlobalObject* globalObject)
         // An importer of a CommonJS module that is still evaluating gets whatever the module has exported so far.
         if (compiled->isEvaluatingCommonJSModule())
             return wrap(jsUndefined());
+        if (auto* current = threadsEnabled() ? compiled->replacement() : nullptr; current && current->status() >= CyclicModuleRecord::Status::Linked) [[unlikely]]
+            return current->AbstractModuleRecord::evaluate(globalObject, referrerAsyncOrder, dynamicImportPromise);
     }
 #endif
     if (auto* cyclicRecord = dynamicDowncast<CyclicModuleRecord>(this))
@@ -2436,6 +2457,10 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #endif
         RETURN_IF_EXCEPTION(scope, invalid);
         index = result;
+#if ENABLE(AOT)
+        if (auto* compiled = threadsEnabled() ? AOT::compiledModule(vm, requiredModule) : nullptr) [[unlikely]]
+            requiredModule = compiled->recordThatRan();
+#endif
         // 12.b. If requiredModule is a Cyclic Module Record, then
         if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(requiredModule)) {
 #if USE(BUN_JSC_ADDITIONS)

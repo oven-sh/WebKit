@@ -240,18 +240,32 @@ void SyntheticModuleRecord::initializeExports(JSGlobalObject* globalObject, cons
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-std::pair<UniquedStringImpl*, const void*> SyntheticModuleRecord::readByCurrentThread(PropertyName localName) const
+size_t SyntheticModuleRecord::numberOfReadsOfThread(PropertyName localName) const
 {
-    if (threadsEnabled()) [[unlikely]]
-        return { localName.uid(), keyOfCurrentThread(vm()) };
-    return { localName.uid(), nullptr };
+    Read read { localName.uid(), keyOfCurrentThread(vm()) };
+    Locker locker { m_lazyExportsBeingReadLock };
+    return std::ranges::count(m_lazyExportsBeingRead, read);
+}
+
+void SyntheticModuleRecord::beginReadOfThread(PropertyName localName)
+{
+    Read read { localName.uid(), keyOfCurrentThread(vm()) };
+    Locker locker { m_lazyExportsBeingReadLock };
+    m_lazyExportsBeingRead.append(read);
+}
+
+void SyntheticModuleRecord::endReadOfThread(PropertyName localName)
+{
+    Read read { localName.uid(), keyOfCurrentThread(vm()) };
+    Locker locker { m_lazyExportsBeingReadLock };
+    m_lazyExportsBeingRead.removeFirst(read);
 }
 
 size_t SyntheticModuleRecord::numberOfReadsUnderWay(PropertyName localName) const
 {
-    auto read = readByCurrentThread(localName);
-    Locker locker { m_lazyExportsBeingReadLock };
-    return std::ranges::count(m_lazyExportsBeingRead, read);
+    if (threadsEnabled()) [[unlikely]]
+        return numberOfReadsOfThread(localName);
+    return std::ranges::count(readsWithoutThreads(), localName.uid(), &Read::first);
 }
 
 auto SyntheticModuleRecord::stateOfLazyExport(PropertyName localName) -> LazyExportState
@@ -300,16 +314,15 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
     // One that doesn't is stopped by this.
     if (numberOfReadsUnderWay(localName) > 1) [[unlikely]]
         return;
-    auto read = readByCurrentThread(localName);
-    {
-        Locker locker { m_lazyExportsBeingReadLock };
-        m_lazyExportsBeingRead.append(read);
-    }
+    if (threadsEnabled()) [[unlikely]]
+        beginReadOfThread(localName);
+    else
+        readsWithoutThreads().append({ localName.uid(), nullptr });
     JSValue value = source->get(globalObject, localName);
-    {
-        Locker locker { m_lazyExportsBeingReadLock };
-        m_lazyExportsBeingRead.removeFirst(read);
-    }
+    if (threadsEnabled()) [[unlikely]]
+        endReadOfThread(localName);
+    else
+        readsWithoutThreads().removeLast();
     RETURN_IF_EXCEPTION(scope, void());
     CellLocker threadLocker { this };
 
