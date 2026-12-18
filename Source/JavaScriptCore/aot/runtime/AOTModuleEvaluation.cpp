@@ -483,6 +483,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             bool isEvaluated = cyclic->asyncEvaluationOrder().isUnset();
             cyclic->setStatus(isEvaluated ? CyclicModuleRecord::Status::Evaluated : CyclicModuleRecord::Status::EvaluatingAsync);
             member->setCycleRoot(vm, record);
+            if (member != record)
+                member->passTopLevelCapabilityTo(vm, record);
             hasRunToItsEnd &= isEvaluated;
             auto* compiled = dynamicDowncast<ModuleRecord>(member);
             if (compiled)
@@ -492,6 +494,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             else if (!compiled->isRetained())
                 recordsToRetire.append(compiled);
         }
+        if (JSPromise* capability = hasRunToItsEnd ? record->topLevelCapability() : nullptr) [[unlikely]]
+            capability->fulfill(vm, jsUndefined());
         if (!isWhollyCompiled)
             return;
         for (ModuleRecord* member : recordsToRetire) {
@@ -3640,6 +3644,8 @@ void Modules::evaluateWithOwnStack(ModuleID root)
         auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(member);
         cyclic->setStatus(CyclicModuleRecord::Status::Evaluated);
         cyclic->setEvaluationError(vm, exception->value());
+        if (JSPromise* waiting = cyclic == record ? nullptr : cyclic->topLevelCapability(); waiting && !vm.isTerminationException(exception)) [[unlikely]]
+            waiting->reject(vm, exception->value());
         if (auto* compiled = dynamicDowncast<ModuleRecord>(member)) {
             compiled->didChangeStatus();
             compiled->retain();

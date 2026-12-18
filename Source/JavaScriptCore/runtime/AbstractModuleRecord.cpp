@@ -2493,14 +2493,8 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             // 16.b.viii. Set requiredModule.[[CycleRoot]] to module.
             requiredModule->setCycleRoot(vm, module);
 #if USE(BUN_JSC_ADDITIONS)
-            // A module that require() loaded may have imported requiredModule while that was evaluating. Like a later import(), that one waits for the whole cycle.
-            if (JSPromise* capability = done ? nullptr : requiredModule->topLevelCapability()) [[unlikely]] {
-                requiredModule->clearTopLevelCapability();
-                if (JSPromise* capabilityOfRoot = module->topLevelCapability())
-                    capability->pipeFrom(vm, capabilityOfRoot);
-                else
-                    module->setTopLevelCapability(vm, capability);
-            }
+            if (!done)
+                requiredModule->passTopLevelCapabilityTo(vm, module);
 #endif
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(requiredModule) : nullptr)
@@ -2901,6 +2895,22 @@ void AbstractModuleRecord::setTopLevelCapability(VM& vm, JSPromise* promise)
 {
     m_topLevelCapability.set(vm, this, promise);
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+// A module that require() loaded may have imported this one while it was evaluating. Like a later import(), that one waits for the whole cycle.
+void AbstractModuleRecord::passTopLevelCapabilityTo(VM& vm, AbstractModuleRecord* cycleRoot)
+{
+    ASSERT(cycleRoot != this);
+    JSPromise* capability = topLevelCapability();
+    if (!capability) [[likely]]
+        return;
+    clearTopLevelCapability();
+    if (JSPromise* capabilityOfRoot = cycleRoot->topLevelCapability())
+        capability->pipeFrom(vm, capabilityOfRoot);
+    else
+        cycleRoot->setTopLevelCapability(vm, capability);
+}
+#endif
 
 void AbstractModuleRecord::setHasTLA(bool has)
 {
