@@ -284,11 +284,19 @@ macro ipintLoopTail()
     nextIPIntInstruction()
 end
 
+# VMTraps::requestStop() sets m_trapAwareSoftStackLimit to UINTPTR_MAX. sp comes first: ARM64 cannot encode it as Rm in SUBS.
+macro ipintLoopCheckTrapsAndTail()
+    bpaeq sp, JSWebAssemblyInstance::m_stackMirror + StackManager::Mirror::m_trapAwareSoftStackLimit[wasmInstance], .noTraps
+    jmp _ipint_op_loop_handle_traps
+.noTraps:
+    ipintLoopTail()
+end
+
 ipintOp(_loop, macro()
     # loop
     # We already validateOpcodeConfig in ipintLoopOSRCheck.
     ipintLoopOSRCheck(1, _ipint_op_loop_tier_up)
-    ipintLoopTail()
+    ipintLoopCheckTrapsAndTail()
 end)
 
 ipintOp(_if, macro()
@@ -10646,6 +10654,13 @@ _ipint_op_global_set_ref:
 
 _ipint_op_loop_tier_up:
     ipintLoopOSRTierUp()
+    ipintLoopCheckTrapsAndTail()
+
+_ipint_op_loop_handle_traps:
+    operationCallMayThrow(macro()
+        move cfr, a1
+        cCall2(_ipint_extern_handle_vm_traps_at_loop)
+    end)
     ipintLoopTail()
 
 _ipint_op_throw:

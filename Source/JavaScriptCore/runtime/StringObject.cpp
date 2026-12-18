@@ -24,6 +24,7 @@
 #include "JSCInlines.h"
 #include "PropertyNameArray.h"
 #include "TypeError.h"
+#include "V8ErrorMessages.h"
 
 namespace JSC {
 
@@ -69,7 +70,7 @@ bool StringObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName 
     StringObject* thisObject = uncheckedDowncast<StringObject>(cell);
 
     if (propertyName == vm.propertyNames->length)
-        return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, slot.thisValue(), propertyName);
     if (slot.thisValue() != thisObject) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSObject::put(cell, globalObject, propertyName, value, slot));
     if (std::optional<uint32_t> index = parseIndex(propertyName)) 
@@ -84,7 +85,7 @@ bool StringObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsign
 
     StringObject* thisObject = uncheckedDowncast<StringObject>(cell);
     if (thisObject->internalValue()->canGetIndex(propertyName))
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisObject, propertyName);
     RELEASE_AND_RETURN(scope, JSObject::putByIndex(cell, globalObject, propertyName, value, shouldThrow));
 }
 

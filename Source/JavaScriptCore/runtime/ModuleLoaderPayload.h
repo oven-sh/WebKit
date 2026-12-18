@@ -49,7 +49,7 @@ public:
     }
 
     inline static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
-    static ModuleLoaderPayload* create(VM&, JSPromise*, bool deferred = false, int64_t referrerAsyncOrder = -1);
+    static ModuleLoaderPayload* create(VM&, JSPromise*, bool deferred = false, int64_t referrerAsyncOrder = -1, JSValue asyncContext = { });
 
     JSPromise* promise() const { return m_promise.get(); }
 
@@ -60,6 +60,9 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     int64_t referrerAsyncOrder() const { return m_referrerAsyncOrder; }
 #endif
+    // The async context of the import(), which DynamicImportLoadSettled and DynamicImportDeferLoadSettled run under
+    // where it is a store.
+    JSValue asyncContext() const { return m_asyncContext.get(); }
 
     bool decrementRemaining()
     {
@@ -68,12 +71,13 @@ public:
     }
 
 private:
-    ModuleLoaderPayload(VM&, Structure*, JSPromise*, bool deferred, int64_t referrerAsyncOrder);
+    ModuleLoaderPayload(VM&, Structure*, JSPromise*, bool deferred, int64_t referrerAsyncOrder, JSValue asyncContext);
 
     void finishCreation(VM&);
 
     WriteBarrier<JSPromise> m_promise;
     WriteBarrier<Unknown> m_fulfillment;
+    WriteBarrier<Unknown> m_asyncContext;
 #if USE(BUN_JSC_ADDITIONS)
     int64_t m_referrerAsyncOrder { -1 };
 #endif

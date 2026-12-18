@@ -233,6 +233,27 @@ constexpr bool isValidArgumentType(Type type)
     return type != Type::Void && type != Type::RESERVED_WasNapiEnv;
 }
 
+// What a strict function (JSFFIFunction::createStrict) can take and return.
+constexpr bool isValidStrictArgumentType(Type type)
+{
+    return (type >= Type::Int8 && type <= Type::Float) || type == Type::Pointer;
+}
+
+constexpr bool isValidStrictReturnType(Type type)
+{
+    return (type >= Type::Int8 && type <= Type::Float) || type == Type::Void;
+}
+
+enum class StrictError : uint8_t {
+    Closed,
+    ArgumentCount,
+    InvalidValue,
+    PointerOutOfRange,
+    DetachedView,
+    DetachedBuffer,
+    NullInString,
+};
+
 constexpr unsigned nativeSizeInBytes(Type type)
 {
     switch (type) {

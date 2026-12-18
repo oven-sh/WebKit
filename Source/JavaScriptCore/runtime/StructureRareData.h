@@ -110,6 +110,10 @@ public:
 
     inline ImmutablePropertyNames* immutablePropertyNames() const; // Defined in StructureRareDataInlines.h
     void setImmutablePropertyNames(ImmutablePropertyNames&);
+#if USE(BUN_JSC_ADDITIONS)
+    inline StringImpl* originalConstructorName() const; // Defined in StructureRareDataInlines.h
+    void setOriginalConstructorName(String&&);
+#endif
 
     static JSCellButterfly* cachedPropertyNamesSentinel() { return std::bit_cast<JSCellButterfly*>(static_cast<uintptr_t>(1)); }
 

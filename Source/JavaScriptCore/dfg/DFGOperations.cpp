@@ -457,7 +457,7 @@ JSC_DEFINE_JIT_OPERATION(operationCreatePromise, JSCell*, (JSGlobalObject* globa
     auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, promiseStructure, constructor, globalObject->promiseConstructor());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, JSPromise::create(vm, structure));
+    OPERATION_RETURN(scope, JSPromise::createForScript(vm, structure));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewResolvedPromise, JSCell*, (JSGlobalObject* globalObject, EncodedJSValue encodedValue))
@@ -466,7 +466,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewResolvedPromise, JSCell*, (JSGlobalObject* 
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
     promise->resolve(globalObject, vm, JSValue::decode(encodedValue));
     OPERATION_RETURN(scope, promise);
 }

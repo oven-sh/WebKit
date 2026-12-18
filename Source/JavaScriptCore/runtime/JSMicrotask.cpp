@@ -272,6 +272,87 @@ JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_DECLARE_INTERNAL_MICROTASK_JOB)
 #endif
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* parent)
+{
+    JSObject* hook = vm.promiseHook(which);
+    JSGlobalObject* globalObject = hook->realmMayBeNull();
+    if (!vm.canPromiseHookObserve(globalObject, realm()) || vm.hasExceptionsAfterHandlingTraps())
+        return;
+
+    // The overflow is for the script that used up the stack to catch.
+    constexpr size_t minimumStackSizeForHook = 32 * KB;
+    if (static_cast<uint8_t*>(currentStackPointer()) - minimumStackSizeForHook < static_cast<uint8_t*>(vm.softStackLimit())) [[unlikely]]
+        return;
+
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    JSValue visibleParent = parent && vm.canPromiseHookObserve(globalObject, parent->realm()) ? JSValue(parent) : jsUndefined();
+    unsigned argumentCount = which == VM::PromiseHook::Init ? 2 : 1;
+    // The cache takes neither a host function nor one with more parameters than it gets, and each miss would link an entry again.
+    auto* function = hook->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(hook) : nullptr;
+    CodeBlock* codeBlock = function && !function->isHostFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr;
+    if (!codeBlock || codeBlock->numParameters() > 1 + argumentCount || !vm.entryScope || vm.disallowVMEntryCount) [[unlikely]] {
+        auto arguments = WTF::toArray<EncodedJSValue>({ JSValue::encode(this), JSValue::encode(visibleParent) });
+        call(globalObject, hook, JSC::getCallData(hook), jsUndefined(), ArgList { arguments.data(), argumentCount });
+    } else if (which == VM::PromiseHook::Init)
+        callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this), visibleParent);
+    else
+        callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this));
+    vm.didEnterVM = true;
+    if (auto* exception = scope.exception(); exception && scope.clearExceptionExceptTermination()) [[unlikely]] {
+        reportErrorOfMicrotask(globalObject, exception);
+        scope.clearExceptionExceptTermination();
+    }
+}
+#endif
+
+// The before and after hooks (VM::setPromiseHooks()) of a job. The job may set the hooks or take them away.
+class PromiseJobHooksScope {
+    WTF_MAKE_NONCOPYABLE(PromiseJobHooksScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+#if USE(BUN_JSC_ADDITIONS)
+    ALWAYS_INLINE PromiseJobHooksScope(VM& vm, JSValue promiseOrCapability)
+        : m_vm(vm)
+        , m_promiseOrCapability(promiseOrCapability)
+    {
+        if (vm.hasPromiseHooks()) [[unlikely]]
+            before(vm, promiseOrCapability);
+    }
+
+    ALWAYS_INLINE ~PromiseJobHooksScope()
+    {
+        if (m_vm.hasPromiseHooks()) [[unlikely]]
+            after(m_vm, m_promiseOrCapability);
+    }
+
+    static JSPromise* unwrapPromise(JSValue promiseOrCapability)
+    {
+        if (auto* capability = dynamicDowncast<JSFinalObject>(promiseOrCapability); capability && capability->structure() == capability->realm()->promiseCapabilityObjectStructure())
+            promiseOrCapability = capability->getDirect(promiseCapabilityPromisePropertyOffset);
+        return dynamicDowncast<JSPromise>(promiseOrCapability);
+    }
+
+    static NEVER_INLINE void before(VM& vm, JSValue promiseOrCapability)
+    {
+        if (auto* promise = unwrapPromise(promiseOrCapability))
+            promise->willRunJobWithHooks(vm);
+    }
+
+    static NEVER_INLINE void after(VM& vm, JSValue promiseOrCapability)
+    {
+        if (auto* promise = unwrapPromise(promiseOrCapability))
+            promise->runHook(vm, VM::PromiseHook::After);
+    }
+
+private:
+    VM& m_vm;
+    JSValue m_promiseOrCapability;
+#else
+    PromiseJobHooksScope(VM&, JSValue) { }
+#endif
+};
+
 static void promiseResolveThenableJobFastSlow(JSGlobalObject* globalObject, JSPromise* promise, JSPromise* promiseToResolve)
 {
     VM& vm = globalObject->vm();
@@ -281,16 +362,14 @@ static void promiseResolveThenableJobFastSlow(JSGlobalObject* globalObject, JSPr
     // NewPromiseResolveThenableJob step a: create resolving functions first so
     // an abrupt completion of the inlined `then` (SpeciesConstructor or
     // NewPromiseCapability throwing) routes to reject(error) per step c.
+    PromiseJobHooksScope hooksScope(vm, promiseToResolve);
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return;
     auto [resolve, reject] = promiseToResolve->createResolvingFunctions(vm, globalObject);
 
-    JSObject* constructor = promiseSpeciesConstructor(globalObject, promise);
-    if (!scope.exception()) [[likely]] {
-        auto capability = JSPromise::createNewPromiseCapability(globalObject, constructor);
-        if (!scope.exception()) [[likely]] {
-            promise->performPromiseThen(vm, globalObject, resolve, reject, capability);
-            return;
-        }
-    }
+    promise->then(globalObject, resolve, reject);
+    if (!scope.exception()) [[likely]]
+        return;
 
     JSValue error = scope.exception()->value();
     if (!scope.clearExceptionExceptTermination()) [[unlikely]]
@@ -398,7 +477,7 @@ static ALWAYS_INLINE void settleDriverWithIteratorResult(JSGlobalObject* globalO
     UNUSED_PARAM(globalObject);
 #define BUN_ASYNC_CONTEXT
 #endif
-    if (realm->promiseThenWatchpointSet().isStillValid()) [[likely]] {
+    if (realm->promiseThenWatchpointSet().isStillValid() && !realm->vm().hasPromiseHooks()) [[likely]] {
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) {
             bool hasLaterRequests = false;
@@ -495,6 +574,16 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
     }
 }
 
+// Out of line, so that the caller has no registers to save around the hook.
+NEVER_INLINE void settleIfUnresolvedWithHooks(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution, JSPromise::Status status)
+{
+    promise->willBeSettledByScript(vm);
+    if (status == JSPromise::Status::Fulfilled)
+        promise->resolve(globalObject, vm, resolution);
+    else
+        promise->reject(vm, resolution);
+}
+
 static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
 {
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
@@ -504,6 +593,9 @@ static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask,
 
     if (promise->status() != JSPromise::Status::Pending)
         return;
+
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return settleIfUnresolvedWithHooks(globalObject, vm, promise, resolution, status);
 
     switch (status) {
     case JSPromise::Status::Pending: {
@@ -546,6 +638,7 @@ static void runPromiseAllResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
         globalContext->setRemainingElementsCount(count);
         if (!count) {
             scope.release();
+            uncheckedDowncast<JSPromise>(globalContext->promise())->willBeSettledByScript(vm);
             resolvePromiseCombinator(globalObject, globalContext);
         }
         break;
@@ -553,6 +646,7 @@ static void runPromiseAllResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
     case JSPromise::Status::Rejected: {
         auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
         scope.release();
+        promise->willBeSettledByScript(vm);
         promise->reject(vm, resolution);
         break;
     }
@@ -594,6 +688,7 @@ static void runPromiseAllSettledResolveJob(JSGlobalObject*, VM& vm, InternalMicr
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         scope.release();
+        uncheckedDowncast<JSPromise>(globalContext->promise())->willBeSettledByScript(vm);
         resolvePromiseCombinator(globalObject, globalContext);
     }
 }
@@ -616,6 +711,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
     case JSPromise::Status::Fulfilled: {
         auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
         scope.release();
+        promise->willBeSettledByScript(vm);
         promise->resolve(globalObject, vm, resolution);
         break;
     }
@@ -631,6 +727,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
             auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
             auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
             scope.release();
+            promise->willBeSettledByScript(vm);
             promise->reject(vm, aggregateError);
         }
         break;
@@ -654,6 +751,7 @@ static void asyncGeneratorCompleteStep(JSGlobalObject* globalObject, JSAsyncGene
 
     // A real .next()/.throw()/.return() settles its result JSPromise directly.
     if (auto* promise = dynamicDowncast<JSPromise>(target)) {
+        promise->willBeSettledByScript(vm);
         // 6. throw completion -> reject.
         if (isThrow) {
             promise->reject(vm, value);
@@ -852,7 +950,7 @@ JSValue asyncIteratorNextWithDriver(JSGlobalObject* globalObject, JSObject* iter
     VM& vm = globalObject->vm();
     auto* generator = dynamicDowncast<JSAsyncGenerator>(iterator);
 
-    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]] {
+    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched || globalObject->vm().hasPromiseHooks()) [[unlikely]] {
         if (generator)
             return asyncGeneratorNext(globalObject, generator, resumeValueOrUndefined(resumeValue), microtaskCallCache);
         return asyncFromSyncIteratorNext(globalObject, uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), resumeValue);
@@ -1055,6 +1153,7 @@ static void promiseFinallyAwaitJob(JSGlobalObject* globalObject, VM& vm, JSValue
     auto* resultPromise = uncheckedDowncast<JSPromise>(context->promise());
     JSValue originalValue = context->handlerOrContext();
     bool wasFulfilled = context->isFulfillHandler();
+    resultPromise->willBeSettledByScript(vm);
 
     if (status == JSPromise::Status::Rejected) {
         resultPromise->rejectPromise(vm, settledValue);
@@ -1098,6 +1197,7 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
     }
 
     if (error) {
+        resultPromise->willBeSettledByScript(vm);
         resultPromise->rejectPromise(vm, error);
         return;
     }
@@ -1156,8 +1256,15 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
     promiseResolveThenableJob(globalObject, resolutionObject, then, resolve, reject, microtaskCallCache);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static void runAsyncModuleExecutionDone(JSGlobalObject* jobGlobalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*)
+#else
 static void runAsyncModuleExecutionDone(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+#endif
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, jobGlobalObject, argument3);
+#endif
     auto* module = uncheckedDowncast<CyclicModuleRecord>(argument2);
     JSGlobalObject* globalObject = nullptr;
 #if ENABLE(AOT)
@@ -1212,6 +1319,10 @@ static void asyncModuleExecutionResume(JSGlobalObject* globalObject, VM& vm, JSM
 
 static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    JSValue asyncContext = uncheckedDowncast<ModuleRegistryEntry>(argument2)->takeAsyncContext();
+    ModuleLoaderJobAsyncContextScope asyncContextScope(vm, globalObject, asyncContext);
+#endif
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // argument0 = pre-created modulePromise
@@ -1237,6 +1348,8 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
                 return;
             }
             if (source) [[unlikely]] {
+                // This job runs again behind the source, and takes the async context again.
+                entry->restoreAsyncContext(vm, asyncContext);
                 source->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleRegistryFetchSettled, modulePromise, entry);
                 return;
             }
@@ -1342,6 +1455,9 @@ static void runModuleGraphLoadingError(JSGlobalObject* globalObject, VM& vm, Int
 
 static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleLoaderJobAsyncContextScope asyncContextScope(vm, globalObject, uncheckedDowncast<ModuleLoadingContext>(argument2)->asyncContext());
+#endif
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // argument0 = pre-created loadPromise
@@ -1384,7 +1500,8 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
             if (auto* compiled = AOT::compiledModule(vm, module); compiled && !context->payload()->inherits<ModuleGraphLoadingState>())
                 compiled->willBeLoadedByImport();
 #endif
-            JSPromise* requestedPromise = context->loader()->loadRequestedModules(globalObject, module, context->scriptFetcher(), vm.hasCompiledCode() && context->referrer().getModule() ? dynamicDowncast<ModuleGraphLoadingState>(context->payload()) : nullptr);
+            ModuleGraphLoadingState* parentState = vm.hasCompiledCode() && context->referrer().getModule() ? dynamicDowncast<ModuleGraphLoadingState>(context->payload()) : nullptr;
+            JSPromise* requestedPromise = context->loader()->loadRequestedModules(globalObject, module, context->scriptFetcher(), parentState, context->asyncContext());
             if (scope.exception()) {
                 loadPromise->rejectWithCaughtException(vm, scope);
                 return;
@@ -1479,6 +1596,9 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
 
 static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleLoaderJobAsyncContextScope asyncContextScope(vm, globalObject, uncheckedDowncast<ModuleLoadingContext>(argument2)->asyncContext());
+#endif
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // loadModule first overload: fetch promise settled
@@ -1508,7 +1628,7 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         if (!moduleData.inherits<AbstractModuleRecord>()) {
 #endif
 #endif
-        context->loader()->provideFetch(globalObject, specifier, type, moduleData);
+        context->loader()->provideFetch(globalObject, specifier, type, moduleData, context->asyncContext());
         if (scope.exception()) {
             intermediatePromise->rejectWithCaughtException(vm, scope);
             return;
@@ -1539,13 +1659,13 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
             // The payload keeps whether the import is deferred: the AOT runtime queues the job of ContinueDynamicImport again from it.
             bool deferred = request.m_phase == ModulePhase::Defer;
 #if USE(BUN_JSC_ADDITIONS)
-            combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred, context->referrerAsyncOrder());
+            combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred, context->referrerAsyncOrder(), context->asyncContext());
 #else
             combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred);
 #endif
             loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags);
         } else {
-            combinedCell = ModuleGraphLoadingState::create(vm, statePromise, scriptFetcher);
+            combinedCell = ModuleGraphLoadingState::create(vm, statePromise, scriptFetcher, context->asyncContext());
             if (context->evaluate())
                 innerLoadFlags.add(ModuleLoadFlag::Evaluate);
             loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags);
@@ -1707,6 +1827,9 @@ static void runModuleLoadCombinedStateSettled(JSGlobalObject*, VM& vm, InternalM
 
 static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, globalObject, uncheckedDowncast<ModuleLoadingContext>(argument2)->asyncContext());
+#endif
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // loadModule second overload: onFulfilled
@@ -1873,6 +1996,14 @@ static void dynamicImportLoadSettled(JSGlobalObject* globalObject, VM& vm, JSVal
         }
 
         // 6.d-f. Perform PerformPromiseThen(evaluatePromise, onFulfilled, onRejected).
+#if ENABLE(AOT)
+        // The job gets the namespace of the module. For a compiled CommonJS file that reads the exports, which can call
+        // getters of the program. So there the job has the async context of the import(), paired with the module.
+        if (vm.hasCompiledCode() && module->inherits<AOT::ModuleRecord>()) [[unlikely]] {
+            evaluatePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::DynamicImportEvaluateSettled, capabilityPromise, AsyncContextSwapScope::wrap(vm, globalObject, module, dynamicPayload->asyncContext()));
+            return;
+        }
+#endif
         evaluatePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::DynamicImportEvaluateSettled, capabilityPromise, module);
         return;
     }
@@ -1956,6 +2087,10 @@ static void runDynamicImportDeferDependencySettled(JSGlobalObject* globalObject,
 
 static void runDynamicImportEvaluateSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if ENABLE(AOT)
+    // argument2 is the module. A compiled module is paired with the async context of the import() where there is one.
+    ModuleLoaderJobAsyncContextScope asyncContextScope(vm, globalObject, AsyncContextSwapScope::unwrapContextTuple(argument2));
+#endif
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // https://tc39.es/ecma262/#sec-ContinueDynamicImport
@@ -1992,12 +2127,19 @@ static void runDynamicImportEvaluateSettled(JSGlobalObject* globalObject, VM& vm
         capabilityPromise->reject(vm, argument1);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+#else
 static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+#endif
 {
     // requestImportModule: namespace getter
     // argument0 = resultPromise
     // argument1 = module namespace (from dynamic import pipeline) or error
-    // argument2 = unused
+    // argument2 = unused. Bun: the async context of the import()
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleLoaderJobAsyncContextScope asyncContextScope(vm, globalObject, argument2);
+#endif
     auto* resultPromise = uncheckedDowncast<JSPromise>(argument0);
     auto status = static_cast<JSPromise::Status>(payload);
     if (status == JSPromise::Status::Fulfilled) {
@@ -2017,13 +2159,16 @@ static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, Inter
     return;
 }
 
-static void runImportModuleSource(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+static void runImportModuleSource(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, [[maybe_unused]] JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleLoaderJobAsyncContextScope asyncContextScope(vm, globalObject, argument2);
+#endif
     // requestImportModule: module source getter
     // https://tc39.es/proposal-source-phase-imports/#sec-ContinueDynamicImport
     // argument0 = resultPromise
     // argument1 = AbstractModuleRecord* or error
-    // argument2 = unused
+    // argument2 = unused. Bun: the async context of the import.source()
     auto* resultPromise = uncheckedDowncast<JSPromise>(argument0);
     auto status = static_cast<JSPromise::Status>(payload);
     if (status != JSPromise::Status::Fulfilled) {
@@ -2072,11 +2217,37 @@ static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* glo
     call(globalObject, resolve, jsUndefined(), ArgList { arguments.data(), arguments.size() }, "resolve is not a function"_s);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static void settleWithHooks(JSGlobalObject* globalObject, VM& vm, JSValue promiseOrCapability, JSValue resolution, JSPromise::Status status)
+{
+    auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability);
+    if (!promise)
+        return promiseResolveWithoutHandlerJobSlow(globalObject, vm, promiseOrCapability, resolution, status);
+
+    promise->willBeSettledByScript(vm);
+    if (status == JSPromise::Status::Fulfilled)
+        promise->resolvePromise(promise->realm(), vm, resolution);
+    else
+        promise->rejectPromise(vm, resolution);
+}
+
+static NEVER_INLINE void promiseResolveWithoutHandlerJobWithHooks(JSGlobalObject* globalObject, VM& vm, JSValue promiseOrCapability, JSValue resolution, JSPromise::Status status)
+{
+    PromiseJobHooksScope hooksScope(vm, promiseOrCapability);
+    if (!vm.hasPendingTerminationException()) [[likely]]
+        settleWithHooks(globalObject, vm, promiseOrCapability, resolution, status);
+}
+#endif
+
 static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
 {
     JSValue promiseOrCapability = argument0;
     JSValue resolution = argument1;
     auto status = static_cast<JSPromise::Status>(payload);
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return promiseResolveWithoutHandlerJobWithHooks(globalObject, vm, promiseOrCapability, resolution, status);
+#endif
 
     if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability)) [[likely]] {
         switch (status) {
@@ -2147,7 +2318,12 @@ static void asyncFunctionArrangeAwaitResume(JSGlobalObject* globalObject, VM& vm
         auto* promise = uncheckedDowncast<JSPromise>(value);
 #if USE(BUN_JSC_ADDITIONS)
         // As JSPromise::resolveWithInternalMicrotaskForAsyncAwait(): the continuation resumes under the async context active at the await.
-        JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+        JSValue asyncContext = jsUndefined();
+        if (vm.hasJobObservers()) {
+            if (vm.hasPromiseHooks()) [[unlikely]]
+                return JSPromise::resolveWithInternalMicrotaskForAsyncAwait(globalObject, vm, value, InternalMicrotask::AsyncFunctionResume, generator);
+            asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+        }
 #define BUN_ASYNC_CONTEXT , asyncContext
 #else
 #define BUN_ASYNC_CONTEXT
@@ -2193,6 +2369,7 @@ static void asyncFunctionGeneratorBodyCall(JSGlobalObject* generatorGlobalObject
 
     if (error) {
         auto* promise = uncheckedDowncast<JSPromise>(generator->context());
+        promise->willBeSettledByScript(vm);
         promise->reject(vm, error);
         return;
     }
@@ -2200,6 +2377,7 @@ static void asyncFunctionGeneratorBodyCall(JSGlobalObject* generatorGlobalObject
     if (generator->state() == static_cast<int32_t>(JSGenerator::State::Executing)) {
         auto* promise = uncheckedDowncast<JSPromise>(generator->context());
         scope.release();
+        promise->willBeSettledByScript(vm);
         promise->resolve(generatorGlobalObject, vm, value);
         return;
     }
@@ -2298,14 +2476,14 @@ IGNORE_WARNINGS_END
 // Bun: asyncContext is the job's argument2, the async context that was active where the job was queued.
 static NEVER_INLINE void promiseResolveThenableJobFastGeneric(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSPromise* promiseToResolve, JSValue asyncContext)
 {
-    if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
-        return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
-
 #if USE(BUN_JSC_ADDITIONS)
     AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
 #else
     UNUSED_PARAM(asyncContext);
 #endif
+
+    if (!promiseSpeciesWatchpointIsValid(vm, promise) || vm.hasPromiseHooks()) [[unlikely]]
+        return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
 
     promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promiseToResolve, jsUndefined());
 }
@@ -2327,7 +2505,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
     auto* promiseToResolve = uncheckedDowncast<JSPromise>(argument1);
 #endif
 
-    if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
+    if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && !vm.hasPromiseHooks() && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
         return;
     }
@@ -2343,7 +2521,7 @@ static void runPromiseResolveThenableJobWithInternalMicrotaskFast(JSGlobalObject
 
 #if USE(BUN_JSC_ADDITIONS)
     // argument2 is the async context captured for `task`, if any.
-    if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
+    if (!promiseSpeciesWatchpointIsValid(vm, promise) || vm.hasPromiseHooks()) [[unlikely]]
         return promiseResolveThenableJobWithInternalMicrotaskFastSlow(globalObject, promise, task, context, argument2);
 
     promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context, argument2);
@@ -2363,6 +2541,9 @@ static void runPromiseResolveThenableJob(JSGlobalObject* globalObject, VM& vm, I
 #if USE(BUN_JSC_ADDITIONS)
     AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
 #endif
+    PromiseJobHooksScope hooksScope(vm, promiseToResolve);
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return;
 
     auto [resolve, reject] = promiseToResolve->createResolvingFunctions(vm, globalObject);
     promiseResolveThenableJob(globalObject, promise, then, resolve, reject, microtaskCallCache);
@@ -2409,7 +2590,17 @@ static void runPromiseFulfillWithoutHandlerJob(JSGlobalObject*, VM& vm, Internal
     }
 }
 
-static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
+#if USE(BUN_JSC_ADDITIONS)
+static NEVER_INLINE void settleAfterPromiseReactionWithHooks(JSGlobalObject* globalObject, VM& vm, JSValue promiseOrCapability, JSValue resolution, JSPromise::Status status)
+{
+    settleWithHooks(globalObject, vm, promiseOrCapability, resolution, status);
+    PromiseJobHooksScope::after(vm, promiseOrCapability);
+}
+#endif
+
+// A VM without job observers has a copy of its own, in which nothing of theirs is kept across the call of the handler.
+template<bool hasJobObservers>
+static NEVER_INLINE void promiseReactionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue promiseOrCapability = argument0;
@@ -2422,7 +2613,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     // resolvePromise/rejectPromise so thenables returned from the handler
     // capture the correct async context, and restores on every return.
     JSValue userContext;
-    JSValue asyncContext;
+    [[maybe_unused]] JSValue asyncContext;
     if (payload & promiseReactionJobAsyncContextFlag)
         asyncContext = argument3;
     else {
@@ -2439,12 +2630,26 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
 #else
     UNUSED_PARAM(task);
 #endif
-    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
+    AsyncContextSwapScope asyncContextScope(vm, AsyncContextSwapScope::DoNotEnter);
+    if constexpr (hasJobObservers) {
+        if (vm.isAsyncContextTrackingEnabled())
+            asyncContextScope.enter(globalObject, asyncContext);
+        if (vm.hasPromiseHooks()) [[unlikely]] {
+            PromiseJobHooksScope::before(vm, promiseOrCapability);
+            if (vm.hasPendingTerminationException())
+                return;
+        }
+    }
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+    // An async stack trace follows a capability too. The debugger takes it as it takes the handler: neither is a promise.
+    JSCell* exceptionContext = promiseOrCapability.isCell() ? promiseOrCapability.asCell() : dynamicCastToCell(handler);
+#else
     JSCell* exceptionContext = dynamicDowncast<JSPromise>(promiseOrCapability);
     if (!exceptionContext)
         exceptionContext = dynamicCastToCell(handler);
+#endif
 
     JSValue result;
     JSValue error;
@@ -2482,6 +2687,12 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     }
 
     if (error) {
+#if USE(BUN_JSC_ADDITIONS)
+        if (vm.hasPromiseHooks()) [[unlikely]] {
+            scope.release();
+            return settleAfterPromiseReactionWithHooks(globalObject, vm, promiseOrCapability, error, JSPromise::Status::Rejected);
+        }
+#endif
         if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability)) {
             scope.release();
             promise->rejectPromise(vm, error);
@@ -2499,6 +2710,12 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         return;
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]] {
+        scope.release();
+        return settleAfterPromiseReactionWithHooks(globalObject, vm, promiseOrCapability, result, JSPromise::Status::Fulfilled);
+    }
+#endif
     if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability)) {
         scope.release();
         if (result.isCell() && result.asCell()->structureID() == globalObject->promiseStructure()->id() && result != promise && globalObject->promiseThenWatchpointSet().isStillValid()) [[likely]] {
@@ -2528,6 +2745,23 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     call(globalObject, resolve, jsUndefined(), ArgList { arguments.data(), arguments.size() }, "resolve is not a function"_s);
 }
 
+#if ENABLE(AOT) && OS(WINDOWS) && COMPILER(CLANG)
+// As LEAVE_FOR_COMPILED_JOB: MUST_TAIL_CALL is empty on Windows, and the frame has to end here there too.
+#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB [[clang::musttail]] return
+#elif USE(BUN_JSC_ADDITIONS)
+#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB MUST_TAIL_CALL return
+#else
+// A job has the fourth argument in its signature and the dispatcher has not, so this is no tail call.
+#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB return
+#endif
+
+static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
+{
+    if (vm.hasJobObservers())
+        JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB promiseReactionJob<true>(globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache);
+    JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB promiseReactionJob<false>(globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache);
+}
+
 static void runInvokeFunctionJob(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache* microtaskCallCache)
 {
     JSValue handler = argument0;
@@ -2537,12 +2771,14 @@ static void runInvokeFunctionJob(JSGlobalObject* globalObject, VM&, InternalMicr
 static void runAsyncFunctionResume(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
 {
     JSValue resolution = argument1;
-#if USE(BUN_JSC_ADDITIONS)
-    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
-#endif
     auto* generator = uncheckedDowncast<JSAsyncFunctionGenerator>(argument2);
     JSGlobalObject* generatorGlobalObject = generator->realm();
     JSGenerator::ResumeMode resumeMode = resumeModeForStatus(static_cast<JSPromise::Status>(payload));
+#if USE(BUN_JSC_ADDITIONS)
+    if (!vm.isAsyncContextTrackingEnabled())
+        return asyncFunctionGeneratorBodyCall(generatorGlobalObject, vm, generator, resolution, resumeMode, microtaskCallCache);
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
+#endif
     asyncFunctionGeneratorBodyCall(generatorGlobalObject, vm, generator, resolution, resumeMode, microtaskCallCache);
 }
 
@@ -2567,19 +2803,24 @@ static void runCompiledModuleBodyResume(JSGlobalObject* globalObject, VM& vm, In
     LEAVE_FOR_COMPILED_JOB(AOT::runAsyncFunctionResumeJob(globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache));
 }
 
-static void runCompiledModuleImport(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runCompiledModuleImport(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*)
 {
-    AOT::runCompiledModuleImport(globalObject, argument0, argument1, argument2);
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, globalObject, argument3);
+    AOT::runCompiledModuleImport(globalObject, argument0, argument1, argument2, argument3);
 }
 
-static void runCompiledModuleImportSettled(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runCompiledModuleImportSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
-    AOT::runCompiledModuleImportSettled(globalObject, argument0, argument1, argument2, static_cast<JSPromise::Status>(payload));
+    // argument2 is the module, paired with the async context of the import() where there is one.
+    JSValue asyncContext = AsyncContextSwapScope::unwrapContextTuple(argument2);
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, globalObject, asyncContext);
+    AOT::runCompiledModuleImportSettled(globalObject, argument0, argument1, argument2, static_cast<JSPromise::Status>(payload), asyncContext);
 }
 
-static void runCompiledModuleImportStep(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runCompiledModuleImportStep(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*)
 {
-    AOT::runCompiledModuleImportStep(argument0, argument1, argument2, payload);
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, globalObject, argument3);
+    AOT::runCompiledModuleImportStep(argument0, argument1, argument2, payload, argument3);
 }
 
 static void runCompiledModuleLoadStep(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache*)
@@ -2646,11 +2887,17 @@ static void runModuleLoadReturnModuleKey(JSGlobalObject*, VM& vm, InternalMicrot
 
 static void runDynamicImportLoadSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, globalObject, uncheckedDowncast<ModuleLoaderPayload>(argument2)->asyncContext());
+#endif
     dynamicImportLoadSettled(globalObject, vm, argument0, argument1, argument2, payload, /* deferred */ false);
 }
 
 static void runDynamicImportDeferLoadSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    ModuleEvaluationAsyncContextScope asyncContextScope(vm, globalObject, uncheckedDowncast<ModuleLoaderPayload>(argument2)->asyncContext());
+#endif
     dynamicImportLoadSettled(globalObject, vm, argument0, argument1, argument2, payload, /* deferred */ true);
 }
 
@@ -2729,16 +2976,29 @@ static void runBunInvokeJobWithArguments(JSGlobalObject* globalObject, VM& vm, I
     scope.release();
     call(globalObject, job, jsUndefined(), args, "job is not a function"_s);
 }
-#endif
 
-#if ENABLE(AOT) && OS(WINDOWS) && COMPILER(CLANG)
-// As LEAVE_FOR_COMPILED_JOB: MUST_TAIL_CALL is empty on Windows, and the frame has to end here there too.
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB [[clang::musttail]] return
-#elif USE(BUN_JSC_ADDITIONS)
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB MUST_TAIL_CALL return
-#else
-// A job has the fourth argument in its signature and the dispatcher has not, so this is no tail call.
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB return
+static void runPromiseHookAwaitJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache* microtaskCallCache)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    auto* promise = uncheckedDowncast<JSPromise>(argument0);
+    JSValue context = argument2;
+    auto [task, asyncContext] = JSPromise::unwrapHookedAwait(context);
+
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
+    PromiseJobHooksScope hooksScope(vm, promise);
+    if (scope.exception()) [[unlikely]]
+        return;
+    // Compiled code takes the cache of the job loop to mean that the job ends with it, and this one goes on.
+    runInternalMicrotask(globalObject, vm, task, payload, jsUndefined(), argument1, context, asyncContext, vm.hasCompiledCode() ? nullptr : microtaskCallCache);
+    if (!scope.exception()) [[likely]]
+        promise->fulfill(vm, jsUndefined());
+}
+
+static void runPromiseHookSettledJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+{
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument1);
+    uncheckedDowncast<JSPromise>(argument0)->runHook(vm, VM::PromiseHook::Settled);
+}
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)

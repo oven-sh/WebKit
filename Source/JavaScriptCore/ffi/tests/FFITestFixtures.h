@@ -132,6 +132,10 @@ JS_EXPORT_PRIVATE double ffi_call_cb_f64_x9(double (*cb)(double, double, double,
 JS_EXPORT_PRIVATE int64_t ffi_call_cb_u8_x10(int64_t (*cb)(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t), uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t);
 JS_EXPORT_PRIVATE int64_t ffi_sum_i32_x10(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
 JS_EXPORT_PRIVATE void ffi_call_cb_from_thread(void (*cb)(int32_t, int64_t, uint64_t, double), int32_t a, int64_t b, uint64_t c, double d);
+JS_EXPORT_PRIVATE int32_t ffi_call_cb_i32_from_thread(int32_t (*cb)(int32_t), int32_t x);
+JS_EXPORT_PRIVATE uint64_t ffi_call_cb_then_strlen(const char*, void (*cb)(void));
+JS_EXPORT_PRIVATE double ffi_sum_variadic_f64(int32_t count, ...);
+JS_EXPORT_PRIVATE int32_t ffi_passes_variadic_arguments_like_fixed_ones(void);
 JS_EXPORT_PRIVATE int64_t ffi_call_cb_ret_i8(int8_t (*cb)(void)); // returns (int64_t) of the callback result
 JS_EXPORT_PRIVATE int64_t ffi_call_cb_ret_u8(uint8_t (*cb)(void));
 JS_EXPORT_PRIVATE int64_t ffi_call_cb_ret_i64(int64_t (*cb)(void));

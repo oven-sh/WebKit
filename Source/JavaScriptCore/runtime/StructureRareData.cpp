@@ -127,6 +127,13 @@ void StructureRareData::setImmutablePropertyNames(ImmutablePropertyNames& names)
     ensureSpecialPropertyCache().m_immutablePropertyNames = &names;
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+void StructureRareData::setOriginalConstructorName(String&& name)
+{
+    ensureSpecialPropertyCache().m_originalConstructorName = WTF::move(name);
+}
+#endif
+
 inline void StructureRareData::giveUpOnSpecialPropertyCache(CachedSpecialPropertyKey key)
 {
     // Invalidate the memoized fast-path verdict along with the cache it is derived from.

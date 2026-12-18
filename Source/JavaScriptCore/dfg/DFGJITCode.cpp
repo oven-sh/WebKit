@@ -64,7 +64,8 @@ JITData::JITData(unsigned propertyCacheSize, unsigned poolSize, const JITCode& j
         case LinkerIR::Type::ArrayPrototypeChainIsSaneWatchpointSet:
         case LinkerIR::Type::StringPrototypeChainIsSaneWatchpointSet:
         case LinkerIR::Type::ObjectPrototypeChainIsSaneWatchpointSet:
-        case LinkerIR::Type::PromiseSpeciesWatchpointSet: {
+        case LinkerIR::Type::PromiseSpeciesWatchpointSet:
+        case LinkerIR::Type::NoPromiseHooksWatchpointSet: {
             ++numberOfWatchpoints;
             break;
         }
@@ -239,6 +240,11 @@ bool JITData::tryInitialize(VM& vm, CodeBlock* codeBlock, const JITCode& jitCode
         case LinkerIR::Type::PromiseSpeciesWatchpointSet: {
             auto& watchpoint = m_watchpoints[indexOfWatchpoints++];
             success &= attemptToWatch(codeBlock, m_globalObject->promiseSpeciesWatchpointSet(), watchpoint);
+            break;
+        }
+        case LinkerIR::Type::NoPromiseHooksWatchpointSet: {
+            auto& watchpoint = m_watchpoints[indexOfWatchpoints++];
+            success &= !(vm.m_noPromiseHooksWatchpointSetIndex & 1) && attemptToWatch(codeBlock, vm.noPromiseHooksWatchpointSet(), watchpoint);
             break;
         }
         }

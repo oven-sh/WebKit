@@ -31,6 +31,7 @@
 #include "BuiltinNames.h"
 #include "Completion.h"
 #include "DateInstance.h"
+#include "Debugger.h"
 #include "DeferGCInlines.h"
 #include "DirectArguments.h"
 #include "EnumerationMode.h"
@@ -305,6 +306,14 @@ JSValue JSInjectedScriptHost::functionDetails(JSGlobalObject* globalObject, Call
     }
 
     const SourceCode* sourceCode = targetFunction->sourceCode();
+#if USE(BUN_JSC_ADDITIONS)
+    // The embedder's modules are builtins with a URL. The debugger hears of one when its functions are asked about.
+    if (!sourceCode && !targetFunction->isHostFunction() && !targetFunction->jsExecutable()->sourceURL().isEmpty()) {
+        sourceCode = &targetFunction->jsExecutable()->source();
+        if (auto* debugger = globalObject->debugger())
+            debugger->sourceParsed(globalObject, sourceCode->provider(), -1, nullString());
+    }
+#endif
     if (!sourceCode)
         return jsUndefined();
 

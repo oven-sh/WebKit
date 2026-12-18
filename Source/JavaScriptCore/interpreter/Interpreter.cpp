@@ -54,6 +54,7 @@
 #include "DirectEvalCodeCacheInlines.h"
 #include "DirectEvalExecutable.h"
 #include "EvalCodeBlock.h"
+#include "EvalOrigin.h"
 #include "ExecutableBaseInlines.h"
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
@@ -68,13 +69,16 @@
 #include "JSBoundFunctionInlines.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
+#include "JSFunctionWithFields.h"
 #include "JSGenericTypedArrayViewInlines.h"
 #include "JSLexicalEnvironment.h"
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
 #include "JSObject.h"
 #include "JSPromise.h"
+#include "JSPromiseCombinatorsContext.h"
 #include "JSPromiseCombinatorsGlobalContext.h"
+#include "JSPromiseConstructor.h"
 #include "JSPromiseReaction.h"
 #include "JSRemoteFunction.h"
 #include "JSString.h"
@@ -213,7 +217,7 @@ static ALWAYS_INLINE JSValue evaluateDirectEvalAt(JSGlobalObject* globalObject, 
         JSScope::collectClosureVariablesUnderTDZ(caller.scope, variablesUnderTDZ, privateNameEnvironment);
         SourceTaintedness sourceTaintedOrigin = computeNewSourceTaintednessFromStack(vm, caller.callFrame);
 
-        eval = DirectEvalExecutable::create(globalObject, makeSource(programSource, caller.sourceOrigin, sourceTaintedOrigin), caller.lexicallyScopedFeatures, caller.derivedContextType, caller.needsClassFieldInitializer, caller.privateBrandRequirement, caller.isArrowFunctionContext, caller.isInsideOrdinaryFunction, caller.evalContextType, &variablesUnderTDZ, caller.privateNames ? caller.privateNames : &privateNameEnvironment);
+        eval = DirectEvalExecutable::create(globalObject, vm.interpreter.withEvalOrigin(globalObject, makeSource(programSource, caller.sourceOrigin, sourceTaintedOrigin)), caller.lexicallyScopedFeatures, caller.derivedContextType, caller.needsClassFieldInitializer, caller.privateBrandRequirement, caller.isArrowFunctionContext, caller.isInsideOrdinaryFunction, caller.evalContextType, &variablesUnderTDZ, caller.privateNames ? caller.privateNames : &privateNameEnvironment);
         EXCEPTION_ASSERT(!!scope.exception() == !eval);
         if (!eval) [[unlikely]]
             return { };
@@ -914,6 +918,99 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     }
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// A cache: the host takes longer to compute a source location than a short eval takes to run.
+struct LastEvalSite final : SideDataRepository::SideData {
+    SourceID source { 0 };
+    unsigned offset { 0 };
+    String name;
+    String origin;
+};
+
+static LastEvalSite& lastEvalSite(VM& vm)
+{
+    static uint8_t key;
+    return vm.ensureSideData<LastEvalSite>(&key, [] { return makeUnique<LastEvalSite>(); });
+}
+
+void invalidateEvalOriginCache(VM& vm)
+{
+    if (Options::useV8StackTraces())
+        lastEvalSite(vm).source = 0;
+}
+#endif
+
+SourceCode Interpreter::withEvalOrigin([[maybe_unused]] JSGlobalObject* globalObject, SourceCode&& source)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    VM& vm = this->vm();
+    if (!Options::useV8StackTraces() || !vm.onComputeErrorInfo()) [[likely]]
+        return source;
+    DeferGCForAWhile deferGC(vm);
+    Vector<StackFrame> caller;
+    auto hasCode = [](const StackFrame& frame) { return !!frame.codeBlock(); };
+    StackFrameFilter filter = hasCode;
+    getStackTrace(globalObject, caller, 0, 1, nullptr, nullptr, nullptr, &filter);
+    String origin;
+    // The filter hears of the frames on the stack only.
+    if (!caller.isEmpty() && !caller[0].isAsyncFrame() && caller[0].codeBlock()) {
+        String name = caller[0].codeBlock()->codeType() == FunctionCode ? caller[0].functionName(vm) : String();
+        SourceProvider* provider = caller[0].codeBlock()->source().provider();
+        unsigned offset = caller[0].hasBytecodeIndex() ? caller[0].codeBlock()->expressionInfoForBytecodeIndex(caller[0].bytecodeIndex()).divot : 0;
+        LastEvalSite& last = lastEvalSite(vm);
+        if (last.source != provider->asID() || last.offset != offset || last.name != name) {
+            String location = provider->evalOrigin();
+            if (location.isNull()) {
+                LineColumn position;
+                vm.onComputeErrorInfo()(vm, caller, position.line, position.column, location);
+                location = tryMakeString(location, ':', position.line, ':', position.column);
+            }
+            last.source = provider->asID();
+            last.offset = offset;
+            last.name = name;
+            last.origin = tryMakeString("eval at "_s, name.isEmpty() ? "<anonymous>"_s : name, " ("_s, location, ')');
+        }
+        origin = last.origin;
+    }
+    source.provider()->setEvalOrigin(origin.isNull() ? String { "eval at <anonymous> (unknown source)"_s } : WTF::move(origin));
+#endif
+    return source;
+}
+
+#if USE(BUN_JSC_ADDITIONS)
+// `value` is a promise, a promise capability or a resolving function.
+static JSPromise* underlyingPromise(VM& vm, JSValue value)
+{
+    if (!value || !value.isObject())
+        return nullptr;
+    if (auto* function = dynamicDowncast<JSFunctionWithFields>(value))
+        value = function->getField(JSFunctionWithFields::Field::ResolvingPromise);
+    else if (auto* closure = dynamicDowncast<JSFunction>(value)) {
+        // The two of the Promise constructor capture it and nothing else.
+        bool isEngineBuiltin = closure->isBuiltinFunction() && closure->jsExecutable()->source().provider()->sourceURL().isEmpty();
+        auto* environment = isEngineBuiltin ? dynamicDowncast<JSLexicalEnvironment>(closure->scope()) : nullptr;
+        value = environment && environment->symbolTable()->scopeSize() == 1 ? environment->variableAt(ScopeOffset(0)).get() : JSValue();
+    } else if (JSObject* object = asObject(value); object->type() == FinalObjectType) {
+        PropertyOffset offset = object->structure()->getConcurrently(vm.propertyNames->promise.impl());
+        value = isValidOffset(offset) ? object->getDirect(offset) : JSValue();
+    }
+    return value ? dynamicDowncast<JSPromise>(value) : nullptr;
+}
+
+static JSValue frameReceiver(StackVisitor& visitor)
+{
+    CodeBlock* codeBlock = visitor->codeBlock();
+    if (codeBlock && codeBlock->codeType() != FunctionCode)
+        return { };
+#if ENABLE(DFG_JIT)
+    // The argument recoveries of an InlineCallFrame describe the stack at an OSR exit only.
+    if (visitor->inlineCallFrame())
+        return { };
+#endif
+    return visitor->callFrame()->thisValue();
+}
+#endif
+
 void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size_t framesToSkip, size_t maxStackSize, JSCell* caller, JSCell* ownerOfCallLinkInfo, CallLinkInfo* callLinkInfo, const StackFrameFilter* filter)
 {
     AssertNoGC assertNoGC;
@@ -972,15 +1069,28 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
     }
 #endif
 
+    // A Vector starts with 16 elements, and the usual limit is 10.
+    results.reserveCapacity(std::min<size_t>(maxStackSize, 16));
+
     bool foundCaller = !caller;
     JSAsyncFunctionGenerator* asyncStackTraceOriginGenerator = nullptr;
     size_t asyncStackTraceInsertPos = 0;
     EntryFrame* previousEntryFrame = nullptr;
     size_t previousEntryFrameStackTraceInsertPos = 0;
+#if USE(BUN_JSC_ADDITIONS)
+    JSPromise* runningJobPromise = nullptr;
+#endif
     auto updateAsyncStackTraceOriginGenerator = [&]() -> void {
         ASSERT(Options::useAsyncStackTrace());
         auto* record = vmEntryRecord(previousEntryFrame);
         if (record->m_context) {
+#if USE(BUN_JSC_ADDITIONS)
+            if (Options::useV8StackTraces()) [[unlikely]] {
+                if (auto* promise = record->m_context->inherits<JSAsyncFunctionGenerator>() ? asyncFunctionPromise(record->m_context) : underlyingPromise(vm, record->m_context))
+                    runningJobPromise = promise;
+                return;
+            }
+#endif
             if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(record->m_context)) {
                 asyncStackTraceOriginGenerator = generator;
                 asyncStackTraceInsertPos = previousEntryFrameStackTraceInsertPos;
@@ -988,12 +1098,37 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         }
     };
 
-    auto appendIfWanted = [&](StackFrame&& frame) ALWAYS_INLINE_LAMBDA {
-        if (!filter || (*filter)(frame)) [[likely]]
-            results.append(WTF::move(frame));
+    auto appendIfWanted = [&]([[maybe_unused]] StackVisitor& visitor, auto&&... arguments) ALWAYS_INLINE_LAMBDA {
+        results.constructAndAppend(arguments...);
+        if (filter && !(*filter)(results.last())) [[unlikely]]
+            return results.removeLast();
+#if USE(BUN_JSC_ADDITIONS)
+        if (Options::useV8StackTraces() && !visitor->isNativeCalleeFrame()) [[unlikely]]
+            results.last().setThisValue(vm, owner, frameReceiver(visitor));
+#endif
     };
 
+#if USE(BUN_JSC_ADDITIONS)
+    auto* hookedAwait = vm.m_hookedAwait;
+    auto appendAwaitingFrame = [&] {
+        auto* generator = uncheckedDowncast<JSAsyncFunctionGenerator>(std::exchange(hookedAwait, nullptr)->generator);
+        auto* function = dynamicDowncast<JSFunction>(generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Next)).get());
+        CodeBlock* codeBlock = function && !function->isHostOrPrivateBuiltinFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr;
+        if (!codeBlock || !foundCaller || skippedFrames < framesToSkip || results.size() >= maxStackSize)
+            return;
+        results.constructAndAppend(vm, owner, function, codeBlock, generator->resumeBytecodeIndex(*codeBlock).value_or(BytecodeIndex(0)));
+        if (filter && !(*filter)(results.last()))
+            results.removeLast();
+        else if (Options::useV8StackTraces())
+            results.last().setThisValue(vm, owner, generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::This)).get());
+    };
+#endif
+
     StackVisitor::visitWithoutCompiledFrames(callFrame, vm, [&] (StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
+#if USE(BUN_JSC_ADDITIONS)
+        if (hookedAwait && visitor->entryFrame() == hookedAwait->entryFrame) [[unlikely]]
+            appendAwaitingFrame();
+#endif
         if (results.size() >= maxStackSize)
             return IterationStatus::Done;
 
@@ -1020,7 +1155,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                 auto* nativeCallee = visitor->callee().asNativeCallee();
                 switch (nativeCallee->category()) {
                 case NativeCallee::Category::Wasm: {
-                    appendIfWanted(StackFrame(visitor->wasmFunctionIndexOrName(), visitor->wasmFunctionIndex()));
+                    appendIfWanted(visitor, visitor->wasmFunctionIndexOrName(), visitor->wasmFunctionIndex());
                     break;
                 }
                 case NativeCallee::Category::InlineCache: {
@@ -1032,9 +1167,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
 #else
             } else if (!!visitor->codeBlock() && !visitor->codeBlock()->unlinkedCodeBlock()->isBuiltinFunction())
 #endif
-                appendIfWanted(StackFrame(vm, owner, visitor->callee().asCell(), visitor->codeBlock(), visitor->bytecodeIndex()));
+                appendIfWanted(visitor, vm, owner, visitor->callee().asCell(), visitor->codeBlock(), visitor->bytecodeIndex());
             else
-                appendIfWanted(StackFrame(vm, owner, visitor->callee().asCell()));
+                appendIfWanted(visitor, vm, owner, visitor->callee().asCell());
 
             previousEntryFrame = currentEntryFrame;
             previousEntryFrameStackTraceInsertPos = results.size();
@@ -1043,6 +1178,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
     });
 
 #if USE(BUN_JSC_ADDITIONS)
+    if (hookedAwait) [[unlikely]]
+        appendAwaitingFrame();
+
     // Add the single async frame if it exists and we have space
     if (maxStackSize > results.size()) {
         const auto& appender = vm.onAppendStackTrace();
@@ -1056,6 +1194,64 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         // that wasn't captured during stack traversal (e.g. TLA)
         if (!asyncStackTraceOriginGenerator && previousEntryFrame)
             updateAsyncStackTraceOriginGenerator();
+#if USE(BUN_JSC_ADDITIONS)
+        // CaptureAsyncStackTrace of V8.
+        constexpr unsigned maxPromisesToFollow = 256;
+        auto appendCombinator = [&](JSPromise* result, InternalMicrotask task, JSPromiseCombinatorsGlobalContext* globalContext, double index) {
+            // A keyed combinator has a key in front of each value.
+            if (globalContext->mode() == PromiseCombinatorMode::Keyed)
+                index = (index - 1) / 2;
+            unsigned combinator = static_cast<unsigned>(task) - static_cast<unsigned>(InternalMicrotask::PromiseAllResolveJob);
+            results.append(StackFrame(vm, owner, result));
+            results.last().setThisValue(vm, owner, jsNumber(index * 4 + combinator));
+        };
+        JSPromise* promise = runningJobPromise;
+        for (unsigned i = 0; promise && promise->status() == JSPromise::Status::Pending && results.size() < maxStackSize && i < maxPromisesToFollow; i++) {
+            JSPromise* next = nullptr;
+            size_t previousSize = results.size();
+            unsigned reactionCount = 0;
+            promise->forEachPendingReaction([&](InternalMicrotask task, JSValue cell, JSValue context) {
+                if (reactionCount++)
+                    return false;
+                if (auto* tuple = context ? dynamicDowncast<InternalFieldTuple>(context) : nullptr)
+                    context = tuple->getInternalField(0);
+                if (auto* generator = context ? dynamicDowncast<JSAsyncFunctionGenerator>(context) : nullptr) {
+                    appendAsyncStackFrame(vm, owner, results, generator);
+                    if (results.size() > previousSize)
+                        results.last().setThisValue(vm, owner, generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::This)).get());
+                    next = asyncFunctionPromise(generator);
+                } else if (promiseReactionPacksGlobalContextAndIndex(task)) {
+                    auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(cell);
+                    next = globalContext ? underlyingPromise(vm, globalContext->promise()) : nullptr;
+                    if (next && context.isNumber())
+                        appendCombinator(next, task, globalContext, context.asNumber());
+                } else if (auto* finallyContext = context ? dynamicDowncast<JSSlimPromiseReaction>(context) : nullptr)
+                    next = underlyingPromise(vm, finallyContext->promise());
+                else if (auto* handler = context ? dynamicDowncast<JSFunctionWithFields>(context) : nullptr) {
+                    JSValue field = handler->getField(JSFunctionWithFields::Field::PromiseAllContext);
+                    if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr) {
+                        next = underlyingPromise(vm, element->globalContext()->promise());
+                        auto function = handler->nativeFunction();
+                        bool isAll = function == toTagged(promiseAllFulfillFunction) || function == toTagged(promiseAllSlowFulfillFunction);
+                        if (next)
+                            appendCombinator(next, isAll ? InternalMicrotask::PromiseAllResolveJob : InternalMicrotask::PromiseAllSettledResolveJob, element->globalContext(), element->index());
+                    } else
+                        next = underlyingPromise(vm, handler);
+                } else {
+                    if (context && context.inherits<JSFunction>())
+                        next = underlyingPromise(vm, context);
+                    if (!next)
+                        next = underlyingPromise(vm, cell);
+                }
+                return true;
+            });
+            if (reactionCount > 1) {
+                results.shrink(previousSize);
+                break;
+            }
+            promise = next;
+        }
+#endif
         if (asyncStackTraceOriginGenerator) {
             Vector<StackFrame> asyncFrames;
             getAsyncStackTrace(owner, asyncFrames, asyncStackTraceOriginGenerator, maxStackSize);
@@ -1814,7 +2010,9 @@ JSValue Interpreter::executeProgram(const SourceCode& source, JSGlobalObject*, J
 
                         auto doGet = [&] (JSSegmentedVariableObject* scope) {
                             PropertySlot slot(scope, PropertySlot::InternalMethodType::Get);
-                            if (scope->getPropertySlot(globalObject, JSONPPath[i].m_pathEntryName, slot))
+                            bool hasProperty = scope->getPropertySlot(globalObject, JSONPPath[i].m_pathEntryName, slot);
+                            RETURN_IF_EXCEPTION(throwScope, JSValue());
+                            if (hasProperty)
                                 return slot.getValue(globalObject, JSONPPath[i].m_pathEntryName);
                             return JSValue();
                         };

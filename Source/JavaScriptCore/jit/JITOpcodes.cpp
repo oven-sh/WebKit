@@ -41,6 +41,7 @@
 #include "JSPropertyNameEnumerator.h"
 #include "JumpTable.h"
 #include "LinkBuffer.h"
+#include "SlowPathCall.h"
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
 #include "TypeLocation.h"
@@ -1387,12 +1388,18 @@ void JIT::emit_op_enter(const JSInstruction*)
             branchPtr(LessThan, scratch2GPR, scratch1GPR).linkTo(initLoop, this);
         }
 #else
-        addPtr(TrustedImm32((base + localsToInit) * sizeof(Register)), GPRInfo::callFrameRegister, scratch1GPR);
-        addPtr(TrustedImm32(base * sizeof(Register)), GPRInfo::callFrameRegister, scratch2GPR);
-        auto initLoop = label();
-        storeValue(scratch3GPR, Address(scratch2GPR));
-        addPtr(TrustedImm32(sizeof(Register)), scratch2GPR);
-        branchPtr(LessThan, scratch2GPR, scratch1GPR).linkTo(initLoop, this);
+        if (localsToInit <= 5) {
+            // No longer than the loop.
+            for (unsigned index = 0; index < localsToInit; ++index)
+                storeValue(scratch3GPR, Address(GPRInfo::callFrameRegister, (base + static_cast<int32_t>(index)) * static_cast<int32_t>(sizeof(Register))));
+        } else {
+            addPtr(TrustedImm32((base + localsToInit) * sizeof(Register)), GPRInfo::callFrameRegister, scratch1GPR);
+            addPtr(TrustedImm32(base * sizeof(Register)), GPRInfo::callFrameRegister, scratch2GPR);
+            auto initLoop = label();
+            storeValue(scratch3GPR, Address(scratch2GPR));
+            addPtr(TrustedImm32(sizeof(Register)), scratch2GPR);
+            branchPtr(LessThan, scratch2GPR, scratch1GPR).linkTo(initLoop, this);
+        }
 #endif
     }
 
@@ -1796,6 +1803,20 @@ void JIT::emitNewFuncCommon(const JSInstruction* currentInstruction)
         function = operationNewAsyncGeneratorFunction;
     }
     callOperationNoExceptionCheck(function, dst, argumentGPR0, argumentGPR1, argumentGPR2);
+}
+
+void JIT::emit_op_new_promise(const JSInstruction* currentInstruction)
+{
+    auto bytecode = currentInstruction->as<OpNewPromise>();
+    Jump done;
+    if (bytecode.m_onlyForHooks) {
+        storeTrustedValue(jsUndefined(), addressFor(bytecode.m_dst));
+        done = branchTest8(Zero, AbsoluteAddress(vm().addressOfJobObservers()), TrustedImm32(VM::CallsPromiseHooks));
+    }
+    JITSlowPathCall slowPathCall(this, slow_path_new_promise);
+    slowPathCall.call();
+    if (done.isSet())
+        done.link(this);
 }
 
 void JIT::emit_op_new_func(const JSInstruction* currentInstruction)
