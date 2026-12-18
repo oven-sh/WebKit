@@ -1215,6 +1215,11 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, AbstractModule
         if (leaf == ModuleLinkWalk::Leaf::CapturesExports) {
             if (isDisplacedRunKept(module, walk.root())) [[unlikely]]
                 return;
+            // Not once modules are linking: the file can require() one of them, which would be evaluated before it's linked.
+            if (!mocks.hides(module)) [[likely]] {
+                runFileThatWaitsForItsTurn(module);
+                RETURN_IF_EXCEPTION(scope, void());
+            }
             if (module != walk.root()) {
                 if (!activeMock(fileOf(module))) {
                     takeCopiesAnewWhereMockCallAloneTookThem(module);
@@ -1317,8 +1322,6 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
         if (leaf == ModuleLinkWalk::Leaf::CapturesExports) {
             if (isDisplacedRunKept(module, walk.root())) [[unlikely]]
                 return;
-            runFileThatWaitsForItsTurn(module);
-            RETURN_IF_EXCEPTION(scope, void());
             if (!data(module).capturesExportsBehindEvaluation())
                 captureExports(module);
             return;
