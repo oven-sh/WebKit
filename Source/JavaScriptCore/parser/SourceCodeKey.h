@@ -120,9 +120,6 @@ public:
             && m_functionConstructorParametersEndPosition == other.m_functionConstructorParametersEndPosition
             && m_name == other.m_name
             && host() == other.host()
-#if USE(BUN_JSC_ADDITIONS)
-            && m_sourceCode.provider().encodesCharacters() == other.m_sourceCode.provider().encodesCharacters()
-#endif
             && (m_sourceCode == other.m_sourceCode || string() == other.string());
     }
 

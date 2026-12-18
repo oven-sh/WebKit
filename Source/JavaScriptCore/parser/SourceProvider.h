@@ -175,11 +175,6 @@ public:
     // The host can make a module source object for the module of this source. See AbstractModuleRecord::hasHostModuleSource().
     bool moduleHasHostSource() const { return m_moduleHasHostSource; }
     void setModuleHasHostSource() { m_moduleHasHostSource = true; }
-    // The embedder printed the text, and spelled in ASCII what has no escape. See decodeSourceCharacters(). Set before the first parse.
-    bool encodesCharacters() const { return m_encodesCharacters; }
-    void setEncodesCharacters(bool encodesCharacters = true) { m_encodesCharacters = encodesCharacters; }
-    // What getRange() stands for, or null if that is what it gives.
-    String decodedRange(int start, int end) const { return m_encodesCharacters ? decodeSourceCharacters(getRange(start, end)) : String(); }
 #endif
 
     StringView getRange(int start, int end) const LIFETIME_BOUND
@@ -328,7 +323,6 @@ private:
     SourceProvenance m_provenance { SourceProvenance::GeneratedAtRuntime };
     bool m_moduleHasLiveExports { false };
     bool m_moduleHasHostSource { false };
-    bool m_encodesCharacters { false };
 #endif
 
     std::atomic<bool> m_sourceCodeDumped { false };

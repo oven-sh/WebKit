@@ -30,7 +30,6 @@
 #include <span>
 #include <wtf/ASCIICType.h>
 #include <wtf/BitSet.h>
-#include <wtf/Forward.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/text/ASCIIFastPath.h>
 
@@ -124,20 +123,6 @@ ALWAYS_INLINE char16_t convertUnicode(int c1, int c2, int c3, int c4)
 {
     return (convertHex(c1, c2) << 8) | convertHex(c3, c4);
 }
-
-#if USE(BUN_JSC_ADDITIONS)
-// An escape cannot stand in for a character where a program sees its own text: in the raw strings of a template, in the
-// source of a regular expression and in Function.prototype.toString(). So in the text of a provider that
-// encodesCharacters(), the number of digits in \u{...} says what was written:
-//     7: the character, which is not ASCII.
-//     9: a backslash, then the character.
-//     10 or more: this escape, without its first three zeros.
-// A backslash that the one before it escapes starts none of them. Gives null if `text` has none.
-// A string literal or a name has ordinary escapes for what it holds, so the embedder writes neither 7 nor 9 digits there.
-JS_EXPORT_PRIVATE String decodeSourceCharacters(StringView text);
-constexpr size_t lengthOfEncodedCharacter = 11;
-constexpr size_t lengthOfEncodedEscapedCharacter = 13;
-#endif
 
 } // namespace JSC
 

@@ -223,22 +223,12 @@ JSString* FunctionExecutable::toStringSlow(JSGlobalObject* globalObject)
     }
 #endif
 
-    if (isClass()) {
-        SourceCode text = classSource();
-#if USE(BUN_JSC_ADDITIONS)
-        if (String decoded = text.provider()->decodedRange(text.startOffset(), text.endOffset()); !decoded.isNull()) [[unlikely]]
-            return cache(jsString(vm, WTF::move(decoded)));
-#endif
-        return cache(jsString(vm, text.view()));
-    }
+    if (isClass())
+        return cache(jsString(vm, classSource().view()));
 
-    int start = functionStart();
-    int end = parametersStartOffset() + source().length();
-#if USE(BUN_JSC_ADDITIONS)
-    if (String decoded = source().provider()->decodedRange(start, end); !decoded.isNull()) [[unlikely]]
-        return cache(jsString(vm, WTF::move(decoded)));
-#endif
-    StringView src = source().provider()->getRange(start, end);
+    StringView src = source().provider()->getRange(
+        functionStart(),
+        parametersStartOffset() + source().length());
 
     return cacheIfNoException(jsMakeNontrivialString(globalObject, src));
 }

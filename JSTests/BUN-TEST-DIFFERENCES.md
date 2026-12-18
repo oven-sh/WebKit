@@ -274,7 +274,6 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
-| `stress/bun-source-that-encodes-characters.js` | in the text of a provider that `encodesCharacters()`, the number of digits in `\u{...}` says what was written, for raw strings, regular expressions, `toString()` and error messages |
 | `stress/assignment-result-is-written-after-its-store.js` | the variable that takes the result of a compound or chained assignment gets it after the store: `o = (o.c += 1)` stores into the object |
 | `stress/assignment-to-own-name-of-sloppy-function-expression.js` | an assignment to the name of a sloppy function expression, which changes nothing, has its value |
 | `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |

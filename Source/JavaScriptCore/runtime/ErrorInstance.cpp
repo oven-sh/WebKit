@@ -128,16 +128,8 @@ String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIn
     if (!expressionStop || expressionStart > static_cast<int>(sourceString.length()))
         return message;
 
-    auto append = [&](int start, int stop, ErrorInstance::SourceTextWhereErrorOccurred occurrence) {
-#if USE(BUN_JSC_ADDITIONS)
-        if (String decoded = codeBlock->source().provider()->decodedRange(start, stop); !decoded.isNull()) [[unlikely]]
-            return appender(message, decoded, type, occurrence);
-#endif
-        return appender(message, codeBlock->source().provider()->getRange(start, stop), type, occurrence);
-    };
-
     if (expressionStart < expressionStop)
-        return append(expressionStart, expressionStop, ErrorInstance::SourceTextWhereErrorOccurred::FoundExactSource);
+        return appender(message, codeBlock->source().provider()->getRange(expressionStart, expressionStop), type, ErrorInstance::SourceTextWhereErrorOccurred::FoundExactSource);
 
     // No range information, so give a few characters of context.
     int dataLength = sourceString.length();
@@ -153,7 +145,7 @@ String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIn
         stop++;
     while (stop > expressionStart && isStrWhiteSpace(sourceString[stop - 1]))
         stop--;
-    return append(start, stop, ErrorInstance::SourceTextWhereErrorOccurred::FoundApproximateSource);
+    return appender(message, codeBlock->source().provider()->getRange(start, stop), type, ErrorInstance::SourceTextWhereErrorOccurred::FoundApproximateSource);
 }
 
 void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames)

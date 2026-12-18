@@ -1537,24 +1537,10 @@ template <bool shouldBuildStrings> auto Lexer<T>::parseStringSlowCase(JSTokenDat
     return StringParsedSuccessfully;
 }
 
-#if USE(BUN_JSC_ADDITIONS)
-template <typename T>
-UniquedStringImpl* Lexer<T>::makeDecodedIdentifier(StringView text)
-{
-    String decoded = decodeSourceCharacters(text);
-    if (!decoded.isNull())
-        text = decoded;
-    return text.is8Bit() ? makeIdentifier(text.span8()) : makeIdentifier(text.span16());
-}
-#endif
-
 template <typename T>
 typename Lexer<T>::StringParseResult Lexer<T>::parseTemplateLiteral(JSTokenData* tokenData, RawStringsBuildMode rawStringsBuildMode)
 {
     bool parseCookedFailed = false;
-#if USE(BUN_JSC_ADDITIONS)
-    bool mayHaveEncodedCharacter = false;
-#endif
     const T* stringStart = currentSourcePtr();
     const T* rawStringStart = currentSourcePtr();
 
@@ -1586,9 +1572,6 @@ typename Lexer<T>::StringParseResult Lexer<T>::parseTemplateLiteral(JSTokenData*
                     shiftLineTerminator();
             } else {
                 bool strictMode = true;
-#if USE(BUN_JSC_ADDITIONS)
-                const T* backslash = currentSourcePtr() - 1;
-#endif
                 StringParseResult result = parseComplexEscape<true>(strictMode);
                 if (result != StringParsedSuccessfully) {
                     if (rawStringsBuildMode == RawStringsBuildMode::BuildRawStrings && result == StringCannotBeParsed)
@@ -1596,15 +1579,6 @@ typename Lexer<T>::StringParseResult Lexer<T>::parseTemplateLiteral(JSTokenData*
                     else
                         return result;
                 }
-#if USE(BUN_JSC_ADDITIONS)
-                size_t length = currentSourcePtr() - backslash;
-                if (length >= lengthOfEncodedCharacter && m_source->provider()->encodesCharacters()) [[unlikely]] {
-                    mayHaveEncodedCharacter = true;
-                    // A backslash and <LS> or <PS> continue the line. Everything else is cooked as it is spelled.
-                    if (length == lengthOfEncodedEscapedCharacter && result == StringParsedSuccessfully && (m_buffer16.last() & ~1) == 0x2028)
-                        m_buffer16.removeLast();
-                }
-#endif
             }
 
             stringStart = currentSourcePtr();
@@ -1659,14 +1633,9 @@ typename Lexer<T>::StringParseResult Lexer<T>::parseTemplateLiteral(JSTokenData*
         tokenData->cooked = nullptr;
 
     // Line terminator normalization (e.g. <CR> => <LF>) should be applied to both the raw and cooked representations.
-    if (rawStringsBuildMode == RawStringsBuildMode::BuildRawStrings) {
-#if USE(BUN_JSC_ADDITIONS)
-        if (mayHaveEncodedCharacter) [[unlikely]]
-            tokenData->raw = makeDecodedIdentifier(m_bufferForRawTemplateString16.span());
-        else
-#endif
-            tokenData->raw = makeIdentifier(m_bufferForRawTemplateString16.span());
-    } else
+    if (rawStringsBuildMode == RawStringsBuildMode::BuildRawStrings)
+        tokenData->raw = makeIdentifier(m_bufferForRawTemplateString16.span());
+    else
         tokenData->raw = nullptr;
 
     tokenData->isTail = isTail;
@@ -3186,9 +3155,6 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
 
     bool lastWasEscape = false;
     bool inBrackets = false;
-#if USE(BUN_JSC_ADDITIONS)
-    bool hasEscapeWithBraces = false;
-#endif
     char16_t charactersOredTogether = 0;
 
     // The pattern is taken verbatim from the source, including the prefix the caller already consumed.
@@ -3222,9 +3188,6 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
 
         if (lastWasEscape) {
             lastWasEscape = false;
-#if USE(BUN_JSC_ADDITIONS)
-            hasEscapeWithBraces |= prev == 'u' && m_current == '{';
-#endif
             continue;
         }
 
@@ -3242,11 +3205,6 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
     }
 
     std::span<const T> pattern { patternStart, m_code - 1 };
-#if USE(BUN_JSC_ADDITIONS)
-    if (hasEscapeWithBraces && m_source->provider()->encodesCharacters()) [[unlikely]]
-        tokenData->pattern = makeDecodedIdentifier(pattern);
-    else
-#endif
     if constexpr (std::is_same_v<T, Latin1Character>)
         tokenData->pattern = makeIdentifier(pattern);
     else

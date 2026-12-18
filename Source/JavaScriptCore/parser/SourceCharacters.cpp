@@ -26,55 +26,11 @@
 #include "config.h"
 #include "SourceCharacters.h"
 
-#include <wtf/text/StringBuilder.h>
-
 namespace JSC {
 
 constinit const WTF::BitSet<256> whiteSpaceTable = makeLatin1CharacterBitSet(
     [](Latin1Character ch) {
         return ch == ' ' || ch == '\t' || ch == 0xB || ch == 0xC || ch == 0xA0;
     });
-
-#if USE(BUN_JSC_ADDITIONS)
-String decodeSourceCharacters(StringView text)
-{
-    StringBuilder decoded;
-    unsigned copiedUpTo = 0;
-    for (size_t start = text.find('\\'); start != notFound; start = text.find('\\', start + 2)) {
-        if (!text.substring(start).startsWith("\\u{0"_s))
-            continue;
-        unsigned firstDigit = start + 3;
-        unsigned close = firstDigit;
-        while (close < text.length() && isASCIIHexDigit(text[close]))
-            ++close;
-        if (close == text.length() || text[close] != '}')
-            continue;
-
-        size_t length = close + 1 - start;
-        if (length > lengthOfEncodedEscapedCharacter) {
-            if (!text.substring(firstDigit).startsWith("000"_s))
-                continue;
-            decoded.append(text.substring(copiedUpTo, firstDigit - copiedUpTo));
-            copiedUpTo = firstDigit + 3;
-            continue;
-        }
-        if (length != lengthOfEncodedCharacter && length != lengthOfEncodedEscapedCharacter)
-            continue;
-
-        // The first digit is a zero, so this takes 32 bits at most.
-        char32_t character = 0;
-        for (unsigned i = firstDigit; i < close; ++i)
-            character = (character << 4) | toASCIIHexValue(text[i]);
-        if (isASCII(character) || character > UCHAR_MAX_VALUE)
-            continue;
-        decoded.append(text.substring(copiedUpTo, start + (length == lengthOfEncodedEscapedCharacter) - copiedUpTo), character);
-        copiedUpTo = close + 1;
-    }
-    if (!copiedUpTo)
-        return { };
-    decoded.append(text.substring(copiedUpTo));
-    return decoded.toString();
-}
-#endif
 
 } // namespace JSC
