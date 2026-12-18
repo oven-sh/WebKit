@@ -270,7 +270,7 @@ static bool rowsTakeArgumentAsPositionInNumberExpectations(Walker& walker, const
     return someRowTakesIt;
 }
 
-bool usesSpeakForInt32(Walker& walker, ValueID input)
+bool usesSpeakForInt32(Walker& walker, ValueID input, TruncatedSum truncatedSum)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     NamesInNumberExpectations names { input };
@@ -295,7 +295,7 @@ bool usesSpeakForInt32(Walker& walker, ValueID input)
             Opcode opcode = user.opcode();
             if (allBitwiseOperators.contains(opcode)) {
                 bool isTruncation = operatorsWithZeroAsIdentityInNumberExpectations.contains(opcode) && isWrittenZeroInNumberExpectations(index, user.operand(1 - mention.operandIndex));
-                speaksForInt32 |= nameIsSum || !isTruncation;
+                speaksForInt32 |= !isTruncation || (nameIsSum && truncatedSum == TruncatedSum::SpeaksForInt32);
             } else if (opcodesThatStateTypes.contains(opcode) && !mention.operandIndex)
                 follow(mention.user, nameIsSum);
             else if (sumsFollowedInNumberExpectations.contains(opcode))
@@ -483,7 +483,7 @@ bool isOnlyCalculatedWith(Walker& walker, ValueID input)
     return isCalculatedWith;
 }
 
-static bool isNeverNegativeZero(Walker& walker, const BodyIndex& index, ValueID value, std::span<const ValueID> sums = { })
+static bool isNeverNegativeZero(Walker& walker, const BodyIndex& index, ValueID value, bool isConverted, std::span<const ValueID> sums = { })
 {
     static constexpr OpcodeSet neverNegativeZero = allBitwiseOperators | OpcodeSet { Opcode::Integer, Opcode::Increment, Opcode::Decrement };
     static constexpr size_t mostTermsSearched = 8;
@@ -500,25 +500,30 @@ static bool isNeverNegativeZero(Walker& walker, const BodyIndex& index, ValueID 
         auto edges = walker.incomingEdgesOf(index, block);
         return !edges.empty() && std::ranges::all_of(edges, [&](const BodyIncomingEdge& edge) {
             std::span<const ValueID> arguments = edge.target.arguments();
-            return place < arguments.size() && isNeverNegativeZero(walker, index, arguments[place], followed.span());
+            return place < arguments.size() && isNeverNegativeZero(walker, index, arguments[place], isConverted, followed.span());
         });
     };
     Vector<ValueID, mostTermsSearched> terms { index.stripCasts(value) };
+    bool isShown = false;
     for (size_t place = 0; place < terms.size(); ++place) {
         ValueID term = terms[place];
-        if (term && index.isParameter(term) && isParameterNeverNegativeZero(term))
-            return true;
-        if (!term || index.isParameter(term))
+        bool isOperation = term && !index.isParameter(term);
+        if (isOperation ? neverNegativeZero.contains(index.opcodeOf(term)) : term && isParameterNeverNegativeZero(term)) {
+            if (!isConverted)
+                return true;
+            isShown = true;
             continue;
-        if (neverNegativeZero.contains(index.opcodeOf(term)))
-            return true;
-        if (index.opcodeOf(term) != Opcode::Add || terms.size() + 2 > mostTermsSearched)
+        }
+        if (!isOperation || index.opcodeOf(term) != Opcode::Add || terms.size() + 2 > mostTermsSearched) {
+            if (isConverted && !(isOperation && numberProducingOperators.contains(index.opcodeOf(term))))
+                return false;
             continue;
+        }
         BodyValue sum = index.value(term);
         terms.append(index.stripCasts(sum.operand(0)));
         terms.append(index.stripCasts(sum.operand(1)));
     }
-    return false;
+    return isShown;
 }
 
 bool isSignOfZeroIgnored(Walker& walker, ValueID input)
@@ -536,7 +541,7 @@ bool isSignOfZeroIgnored(Walker& walker, ValueID input)
                 return;
             bool isPassedOn = mention.user && (operatorsPassingSignOfZero.contains(user.opcode()) || (opcodesThatStateTypes.contains(user.opcode()) && !mention.operandIndex));
             bool isRightOfDifference = isPassedOn && user.opcode() == Opcode::Sub && mention.operandIndex;
-            if (isPassedOn && (user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex)))
+            if (isPassedOn && (user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex), isRightOfDifference))
                 return;
             if (!isPassedOn || names.size() == mostNamesFollowedInNumberExpectations) {
                 isIgnored = false;
@@ -603,7 +608,7 @@ static ZeroSignUse findZeroSignUse(Walker& walker, const BodyIndex& index, Value
                 if (operatorsIgnoringSignOfZero.contains(user.opcode()) || (user.opcode() == Opcode::Mod && mention.operandIndex))
                     return;
                 bool isRightOfDifference = user.opcode() == Opcode::Sub && mention.operandIndex;
-                if ((user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex)))
+                if ((user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex), isRightOfDifference))
                     return;
                 bool isPassedOn = operatorsPassingSignOfZero.contains(user.opcode()) || (opcodesThatStateTypes.contains(user.opcode()) && !mention.operandIndex);
                 follow(isPassedOn ? mention.user : ValueID());
@@ -810,7 +815,7 @@ ExpectationOfNumber expectedIndexAddend(Walker& walker, const BodyValue& operati
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID written = index.stripCasts(operand);
     LoopID loop = index.loopOf(index.blockOf(operation.id()));
-    if (!written || !loop || index.isInLoop(index.blockOf(written), loop))
+    if (!written || !loop)
         return found;
     TypeArena& types = walker.types();
     Type expected = types.at(found.type);
@@ -856,6 +861,73 @@ bool readsSumOfWords(Walker& walker, ValueID operand)
     ValueID read = readOfSlotBehindNamesInNumberExpectations(index, operand);
     LoopID loop = read ? index.loopOf(index.blockOf(read)) : LoopID();
     return loop && index.value(read).key() && walker.storesSumOfWords(index, loop, index.value(read).key());
+}
+
+TypeID integersExpectedOfIndexAddend(Walker& walker, const BodyValue& operation, TypeID held)
+{
+    if (!held || !sumsFollowedInNumberExpectations.contains(operation.opcode()) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers))
+        return { };
+    TypeArena& types = walker.types();
+    Type type = types.at(held);
+    if (!holdsNumbersBesideNullishAlone(type) || type.isInteger())
+        return { };
+    TypeID integers = withNumbersCutToInt32(types, types.at(types.withoutPrimitives(held, Primitive::UndefinedOrNull | Primitive::Absent)));
+    return integers && usesSpeakForInt32(walker, operation.id()) ? integers : TypeID();
+}
+
+static bool copiedCalleeUsesArgumentAsInt32(Walker& walker, const BodyValue& call, FunctionID callee, ValueID argument)
+{
+    std::span<const ValueID> arguments = call.as<Opcode::Call>().argumentsOperands();
+    const BodyIndex* body = callee && copyOfCalleeCalledInLoopPays(walker, callee, arguments.size()) ? walker.facts().bodies().find(callee) : nullptr;
+    if (!body)
+        return false;
+    const Function& function = walker.program().at(callee);
+    size_t position = std::ranges::find(arguments, argument) - arguments.begin();
+    if (position >= arguments.size() || position >= function.numberOfPositionalParameters())
+        return false;
+    ValueID parameter = body->block(entryBlock).parameter(function.firstParameterIndex() + position);
+    bool isUsedAsInt32 = false;
+    for (uint32_t number = 0; number < body->numberOfBlocks() && !isUsedAsInt32; ++number) {
+        for (BodyValue operation : body->block(BlockID(number)).values()) {
+            operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                if (!operand || body->stripCasts(operand) != parameter)
+                    return;
+                if (allBitwiseOperators.contains(operation.opcode()))
+                    isUsedAsInt32 |= !operatorsWithZeroAsIdentityInNumberExpectations.contains(operation.opcode()) || !isWrittenZeroInNumberExpectations(*body, operation.operand(1 - operandIndex));
+                else if (accessesByKeyInNumberExpectations.contains(operation.opcode()))
+                    isUsedAsInt32 |= operandIndex == OperandIndex::ElemGet::property;
+            });
+        }
+    }
+    return isUsedAsInt32;
+}
+
+TypeID int32ExpectedOfLoopBound(Walker& walker, const BodyValue& comparison, uint32_t operandIndex, BlockID inputHead, TypeID held, const ScopedLambda<FunctionID(const BodyValue&)>& findCallee)
+{
+    if (!held || !allRelations.contains(comparison.opcode()) || operandIndex > 1 || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers))
+        return { };
+    TypeArena& types = walker.types();
+    Type type = types.at(held);
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID counter = index.stripCasts(comparison.operand(1 - operandIndex));
+    if (!type.isInteger() || type.integers.maximum <= maxTypedArrayLength || !counter || !index.isParameter(counter) || index.blockOf(counter) != inputHead)
+        return { };
+    auto isSumOfCounter = [&](ValueID sum) {
+        static constexpr OpcodeSet sumsOfTwo { Opcode::Add, Opcode::Sub };
+        return sum && !index.isParameter(sum) && sumsOfTwo.contains(index.opcodeOf(sum)) && (index.stripCasts(index.value(sum).operand(0)) == counter || index.stripCasts(index.value(sum).operand(1)) == counter);
+    };
+    for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
+        for (BodyValue operation : index.block(member).values()) {
+            bool stepsIndex = isSumOfCounter(operation.id()) && usesSpeakForInt32(walker, operation.id());
+            if (operation.opcode() == Opcode::Call) {
+                for (ValueID argument : operation.as<Opcode::Call>().argumentsOperands())
+                    stepsIndex |= argument && isSumOfCounter(index.stripCasts(argument)) && copiedCalleeUsesArgumentAsInt32(walker, operation, findCallee(operation), argument);
+            }
+            if (stepsIndex)
+                return withNumbersCutToInt32(types, type);
+        }
+    }
+    return { };
 }
 
 ExpectationOfNumber numbersExpectedOfWord(Walker& walker, ValueID operand, ExpectationOfNumber found)

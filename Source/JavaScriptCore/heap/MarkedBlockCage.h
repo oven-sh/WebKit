@@ -10,7 +10,9 @@
 #include <bit>
 #include <expected>
 #include <limits>
+#include <type_traits>
 #include <wtf/Assertions.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/OptionSet.h>
 #include <wtf/SetForScope.h>
@@ -72,6 +74,10 @@ public:
     void* tryAllocate(size_t);
     void* tryReallocate(void*, size_t);
     void free(void*);
+#if BUSE(HARDENED_MALLOC)
+    // Memory for large cells that the VMs of a range share.
+    static bool isInSharedReserve(const void*);
+#endif
 
     struct Indices {
         uintptr_t base { 0 };
@@ -130,6 +136,25 @@ public:
         size_t smallestSize { 0 };
     };
     JS_EXPORT_PRIVATE static ReservationFailure reservationFailure();
+
+    // For an allocation that the process cannot go on without.
+    template<typename Functor> static std::invoke_result_t<Functor> tryAllocateAgain(const Functor& tryAllocate)
+    {
+#if OS(WINDOWS)
+        // Windows may refuse to commit memory for a while, as when it grows the page file.
+        if (!isRequired())
+            return nullptr;
+        MonotonicTime deadline = MonotonicTime::now() + 1600_ms;
+        while (MonotonicTime::now() < deadline) {
+            WTF::sleep(20_ms);
+            if (auto result = tryAllocate())
+                return result;
+        }
+#else
+        UNUSED_PARAM(tryAllocate);
+#endif
+        return nullptr;
+    }
 
     static void logExhaustion(ExhaustedHeap);
     // One error may be owed for several heaps.

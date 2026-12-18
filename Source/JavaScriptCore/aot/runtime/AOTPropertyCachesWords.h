@@ -33,11 +33,12 @@ struct alignas(32) HashedSlot {
 
     static uintptr_t keyFor(const UniquedStringImpl* uid, SlotAccess access) { return std::bit_cast<uintptr_t>(uid) | static_cast<uintptr_t>(access); }
     static constexpr uint64_t offsetMaskFor(uint32_t numberOfEntries) { return static_cast<uint64_t>(numberOfEntries - 1) << sizeShift; }
-    static uint32_t offsetOfFirstWay(StructureID structureID, const UniquedStringImpl* uid, uint64_t offsetMask)
+    static constexpr uint32_t offsetForAccess(SlotAccess access) { return static_cast<uint32_t>(access) << 12; }
+    static uint32_t offsetOfFirstWay(StructureID structureID, const UniquedStringImpl* uid, SlotAccess access, uint64_t offsetMask)
     {
         uint32_t structureHash = (structureID.bits() * structureMultiplier) >> structureHashShift;
         uint32_t uidHash = static_cast<uint32_t>(std::bit_cast<uintptr_t>(uid)) << uidHashShift;
-        return static_cast<uint32_t>((structureHash + uidHash) & offsetMask);
+        return static_cast<uint32_t>((structureHash + uidHash + offsetForAccess(access)) & offsetMask);
     }
     static constexpr uint32_t offsetOfWay(uint32_t offsetOfFirstWay, unsigned way) { return offsetOfFirstWay ^ (way << sizeShift); }
 
@@ -195,6 +196,16 @@ struct NameOfText {
     UniquedStringImpl* uid;
 };
 
+struct NameOfLongText {
+    static constexpr unsigned numberOfPairs = 1024;
+    static constexpr unsigned pairShift = 64 - 10;
+    static constexpr uint32_t minLength = 8;
+    static constexpr uint32_t maxLength = 128;
+    static constexpr uint32_t minLengthOfWideText = minLength / sizeof(char16_t);
+
+    static constexpr bool isLength(uint32_t length, bool isWide) { return length >= (isWide ? minLengthOfWideText : minLength) && length <= maxLength; }
+};
+
 struct FirstElementTransition {
     static constexpr unsigned numberOfEntries = 64;
     static constexpr uint32_t maxIndex = 15;
@@ -233,6 +244,10 @@ struct KeyedValuePlace {
     static constexpr uint32_t notOwnBits = getterBit | absenceBit;
     static constexpr uint32_t getterAboveBits = getterBit | fieldBit;
     static constexpr uint32_t fieldInExtensionBits = getterBit | fieldBit | absenceBit;
+    static constexpr uint32_t minInheritedValueKind = 8;
+    static constexpr int32_t minInheritedWordIndex = -80;
+    static constexpr int32_t numberOfInheritedWordIndices = 120;
+    static_assert(minInheritedValueKind + numberOfInheritedWordIndices == 1u << structureIDPlaceShift);
     static constexpr uint32_t globalObjectBit = 1;
     static constexpr uint32_t additionBit = 4;
     static constexpr uint32_t fieldOfAnyValueBits = additionBit | absenceBit;
@@ -296,21 +311,28 @@ struct MissesOfPairs {
 };
 
 struct PlaceOfOrdinaryConstructor {
-    static constexpr unsigned numberOfPlacesLog2 = 6;
+    static constexpr unsigned numberOfPlacesLog2 = 9;
     static constexpr unsigned numberOfPlaces = 1u << numberOfPlacesLog2;
+    static constexpr unsigned numberOfWays = 2;
     static constexpr unsigned placeThatIsNeverRead = numberOfPlaces;
-    static constexpr int32_t asksFilter = 1;
+    static constexpr int32_t walksChainFirst = 1;
 
     static constexpr unsigned indexFor(uint32_t structureIDBits) { return structureIDBits * HashedSlot::structureMultiplier >> (32 - numberOfPlacesLog2); }
+    static constexpr unsigned otherWayOf(unsigned place) { return place ^ 1; }
 };
 
-struct PrototypeChainFilter {
+struct alignas(4 * sizeof(uint64_t)) PrototypeChainFilter {
     static constexpr unsigned numberOfFiltersLog2 = 8;
     static constexpr unsigned numberOfFilters = 1u << numberOfFiltersLog2;
     static constexpr unsigned numberOfBitsLog2 = 6;
+    static constexpr unsigned unitOfObjectLog2 = 3;
+    static constexpr int32_t objectIsNotOnChain = 1;
 
     uint32_t structureID;
+    // Bits of the address, in words, of the object that was last looked for along the chain. They tell it where all cells lie in 32 GB.
+    uint32_t objectLookedFor;
     uint64_t objects;
+    uint64_t objectsBySecondHash;
 };
 
 enum class TrapOfProxy : uint8_t { Get, Has, Set };
@@ -535,6 +557,7 @@ struct PropertyCacheWords {
     uint8_t missesOfEmptySites;
     uint8_t missesOfPlacesOfPairs;
     uint8_t hitsOfFurtherAnswers;
+    uint8_t storesBeforeNextRememberedKind;
     uint32_t firstWordOfWideAnswers;
     uint32_t wordOfCageThatHoldsUndefined;
     const CustomAccessorRecord* customAccessors;
@@ -558,10 +581,11 @@ struct PropertyCacheWords {
 #if !defined(BUN_HARDENED)
     SlotHandlers handlers;
 #endif
-    uint64_t headersOfPrototypeSlotsOfOrdinaryConstructors[PlaceOfOrdinaryConstructor::numberOfPlaces + 1];
     static constexpr unsigned shiftOfPlaceOfStructureBelowBuiltinClass = structureIDPlaceShift;
-    static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 64;
+    static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 32;
     uint32_t structuresBelowBuiltinClasses[numberOfStructuresBelowBuiltinClasses];
+    static constexpr unsigned numberOfTypedArraySubclassStructures = 32;
+    uint32_t typedArraySubclassStructures[numberOfTypedArraySubclassStructures];
 
     static constexpr unsigned shiftOfErrorWithMessage = structureIDPlaceShift;
     static constexpr unsigned numberOfErrorsWithMessage = 64;
@@ -579,6 +603,7 @@ struct PropertyCacheWords {
 
     uint32_t& placeOfErrorWithMessage(uint32_t structureID) { return errorsWithMessage[structureID >> shiftOfErrorWithMessage & (numberOfErrorsWithMessage - 1)]; }
     uint32_t& placeOfStructureBelowBuiltinClass(uint32_t structureID) { return structuresBelowBuiltinClasses[structureID >> shiftOfPlaceOfStructureBelowBuiltinClass & (numberOfStructuresBelowBuiltinClasses - 1)]; }
+    uint32_t& placeOfTypedArraySubclassStructure(uint32_t structureID) { return typedArraySubclassStructures[structureID >> shiftOfPlaceOfStructureBelowBuiltinClass & (numberOfTypedArraySubclassStructures - 1)]; }
     void forgetPrototypeChainFilters()
     {
         if (!std::exchange(prototypeChainFiltersMayBeFilled, 0))

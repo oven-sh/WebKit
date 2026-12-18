@@ -101,9 +101,12 @@ void OperatorEmitter::generateHasInPrototypeChain(const ValueContext& value)
     };
     if (walksChainInLine(value)) {
         auto branchOnPrototype = [&](Boxed found, BranchTargets targets) {
-            if (left)
+            if (left) {
+                LBasicBlock holdsPrototype = newBlock();
+                branch(isNotEmpty(found), { normalEdge(holdsPrototype), targets.notTaken });
+                m_out.appendTo(holdsPrototype);
                 emitter<ConstantEmitter>().branchOnIsBuiltinCell(found.value(), m_builtins.canonicalID(operationAt(left->read).builtin()), targets);
-            else
+            } else
                 branch(equal(found, boxCell(in<CellPointer>(prototypeID))), targets);
         };
         defineTestByBranching(value, [&](BranchTargets targets) {

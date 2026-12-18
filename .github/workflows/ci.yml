@@ -6,6 +6,7 @@ name: CI
 #
 #   plan ──> image ──> build, build-tested ──> release
 #                           └────────> test
+#        ──> generators
 #        ──> prune (main only)
 #
 # A lane is one <label>.tar.gz on the release. The lanes (which runner, which Dockerfile, which settings, tested or not)
@@ -153,9 +154,6 @@ jobs:
             .github/scripts
             macos-cross
             icu
-      - uses: docker/setup-buildx-action@885d1462b80bc1c1c7f0b00334ad271f09369c55 # v2.10.0
-        with:
-          install: true
       - name: Build and push
         env:
           GH_TOKEN: ${{ github.token }}
@@ -208,7 +206,7 @@ jobs:
 
   # `build` and `build-tested` are one job in two halves: the same steps, over the lanes `test` does not wait for and
   # the lanes it does. `needs:` names a job, never one leg of its matrix, so the lanes that are tested have to be a job
-  # of their own for `test` to start when they are done rather than when all 42 are.
+  # of their own for `test` to start when they are done rather than when all lanes are.
   build:
     name: ${{ matrix.label }}
     needs: &build_needs
@@ -236,9 +234,6 @@ jobs:
             !Websites/
             !ManualTests/
             !WebDriverTests/
-      - uses: docker/setup-buildx-action@885d1462b80bc1c1c7f0b00334ad271f09369c55 # v2.10.0
-        with:
-          install: true
       # The lane is built into bun-webkit/ inside Docker, and that is packaged as bun-webkit.tar.gz.
       - name: Build
         env:
@@ -268,11 +263,11 @@ jobs:
           node .github/scripts/lanes.mjs build "$LABEL" --output "$RUNNER_TEMP/bun-webkit" --base-image "$IMAGE" --fail-if-slow
           cd "$RUNNER_TEMP"
           echo "#define BUN_WEBKIT_VERSION \"$BUILD_REF\"" >> bun-webkit/include/cmakeconfig.h
-          # ENABLE_AOT stands on the lane's command line alone (lanes.mjs), and it changes the layout of classes in the
-          # headers. Whoever links these libraries and says nothing reads the headers as they were compiled here; bun
-          # compares BUN_WEBKIT_ENABLE_AOT with what it was told to build.
-          printf '#define BUN_WEBKIT_ENABLE_AOT %s\n#if !defined(ENABLE_AOT)\n#define ENABLE_AOT %s\n#endif\n' "$AOT" "$AOT" >> bun-webkit/include/cmakeconfig.h
-          # So do these (`defines` in lanes.mjs).
+          # Every lane has the compiler, but for the `aot: 0` lanes in the lanes.mjs of a branch that has not merged main.
+          # Those have the labels that bun asks for, and bun refuses them by ENABLE_AOT.
+          printf '#if !defined(ENABLE_AOT)\n#define ENABLE_AOT %s\n#endif\n' "${AOT:-1}" >> bun-webkit/include/cmakeconfig.h
+          # These stand on the lane's command line alone (`defines` in lanes.mjs), and they change the layout of classes in
+          # the headers. Whoever links these libraries and says nothing reads the headers as they were compiled here.
           for define in $DEFINES; do printf '#if !defined(%s)\n#define %s %s\n#endif\n' "${define%%=*}" "${define%%=*}" "${define#*=}" >> bun-webkit/include/cmakeconfig.h; done
           echo "{ \"name\": \"$LABEL\", \"version\": \"0.0.1-$BUILD_REF\", \"os\": [\"$PACKAGE_OS\"], \"cpu\": [\"$PACKAGE_CPU\"], \"repository\": \"https://github.com/$REPOSITORY\" }" > bun-webkit/package.json
           rm -rf bun-webkit/lib/*.so bun-webkit/lib/*.so.*
@@ -336,6 +331,40 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.build_tested) }}
     timeout-minutes: 90
     steps: *build_steps
+
+  # The lanes run TypeScript ports of JavaScriptCore's Ruby generators, so a change to the Ruby alone, as an upstream
+  # merge brings, would do nothing, silently. Like `test`, this turns the run red and does not hold back the release.
+  generators:
+    name: Test the generators
+    permissions:
+      contents: read
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Not env.REF: a pull request's merge with main is where the two have to agree.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          sparse-checkout: |
+            Source/JavaScriptCore
+            Source/WTF/Scripts
+            Tools/Scripts
+      - name: Install the Bun of Dockerfile
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ARG BUN_VERSION=//p' Dockerfile)
+          sha256=$(sed -n 's/^ARG BUN_SHA256=//p' Dockerfile)
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-connrefused "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-linux-x64.zip" -o bun.zip
+          echo "$sha256  bun.zip" | sha256sum -c -
+          unzip -q bun.zip
+          echo "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Check the syntax and imports of the backends and scripts that no lane runs
+        working-directory: Source/JavaScriptCore
+        run: bun build --target=bun --outdir="$RUNNER_TEMP/bundles" offlineasm/asm.ts Scripts/postprocess-asm.ts
+      - run: bun Tools/Scripts/aot/test-offlineasm-signing.ts
+      - run: bun Tools/Scripts/aot/test-offlineasm-bti.ts
+      - run: bun Tools/Scripts/compare-jsc-generators.ts
 
   # JavaScriptCore's own test suites (JSTests/, LayoutTests/js, the PerformanceTests collections), run by
   # Tools/Scripts/run-javascriptcore-tests with the jsc shell that a tested lane ships in its tarball's bin/, on a
@@ -462,7 +491,7 @@ jobs:
             Linux)
               echo "$(nproc) cores, $(free -g | awk '/^Mem:/ {print $2}')GB of memory"
               # Without it no function signs the return address that it saves, and the tests of what reads such a word
-              # (SIGNED_RETURN_ADDRESSES in lanes.mjs) pass whatever the code does.
+              # (BRANCH_PROTECTION in lanes.mjs) pass whatever the code does.
               if grep -qw paca /proc/cpuinfo; then echo "pointer authentication"
               elif [ "$SIGNS_RETURN_ADDRESSES" = true ]; then echo "::error::$LABEL signs return addresses, and this runner has no pointer authentication"; lacks_authentication=true
               else echo "no pointer authentication"
@@ -485,7 +514,7 @@ jobs:
           # --quick on the small runners: see lanes.mjs.
           if [ "$QUICK" = true ]; then platform+=(--quick); fi
           for program in testair testb3 testmasm; do [ -x "$root/bin/$program" ] || platform+=("--no-$program"); done
-          # A lane built with ENABLE_AOT=0 ships no testaot (`programs` in lanes.mjs).
+          # The `aot: 0` lanes of a branch that has not merged main ship no testaot.
           [ -x "$root/bin/testaot" ] || platform+=(--without-aot)
           # --root: <root>/bin/jsc. Of the C++ test programs a lane has testaot, and testair, testb3 and testmasm where lanes.mjs
           # says so (testPrograms); the others are not built, hence the --no-test*.
@@ -542,7 +571,6 @@ jobs:
             done
             grep -a '^FAIL ' "$RUNNER_TEMP/jsc-tests.log" | head -3 | cut -c1-500 | while read -r line; do echo "::error::$LABEL: testaot $line"; done
           fi
-          if [ "$SIGNS_RETURN_ADDRESSES" = true ]; then ruby Tools/Scripts/aot/test-offlineasm-signing.rb || status=1; fi
           if [ "$lacks_authentication" = true ]; then exit 1; fi
           exit "$status"
       - name: Summary

@@ -479,14 +479,14 @@ private:
     void initializeBuckets(uint32_t count)
     {
         m_bucketCount = count;
-        m_buckets = static_cast<uint32_t*>(Malloc::malloc(count * sizeof(uint32_t)));
+        m_buckets = static_cast<uint32_t*>(MallocForHashTable<Malloc>::malloc(count * sizeof(uint32_t)));
         std::fill_n(m_buckets, count, emptyBucket);
     }
 
     void allocateEntries(uint32_t cap)
     {
         m_entriesCapacity = cap;
-        m_entries = static_cast<ValueType*>(Malloc::malloc(cap * sizeof(ValueType)));
+        m_entries = static_cast<ValueType*>(MallocForHashTable<Malloc>::malloc(cap * sizeof(ValueType)));
     }
 
     void deallocateAll()

@@ -75,6 +75,10 @@ Structure* ProxyObject::structureForTarget(JSGlobalObject* globalObject, JSValue
     return target.isCallable() ? globalObject->callableProxyObjectStructure() : globalObject->proxyObjectStructure();
 }
 
+#if ENABLE(AOT)
+static bool isExtensibleCompiledObjectWithConfigurablePropertiesOnly(JSObject* target);
+#endif
+
 void ProxyObject::finishCreation(VM& vm, JSGlobalObject* globalObject, JSValue target, JSValue handler)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -99,6 +103,11 @@ void ProxyObject::finishCreation(VM& vm, JSGlobalObject* globalObject, JSValue t
 
     internalField(Field::Target).set(vm, this, targetAsObject);
     internalField(Field::Handler).set(vm, this, handler);
+
+#if ENABLE(AOT)
+    // Notes it in the structure of the target, where compiled code looks for it.
+    isExtensibleCompiledObjectWithConfigurablePropertiesOnly(targetAsObject);
+#endif
 }
 
 // Returns null if there is no trap, and throws if it is not callable.
@@ -112,6 +121,8 @@ static JSObject* callableTrap(JSGlobalObject* globalObject, JSValue value, CallD
 
     callData = JSC::getCallDataInline(value);
     if (callData.type == CallData::Type::None) {
+        if (ident == vm.propertyNames->builtinNames().applyPublicName() || ident == vm.propertyNames->construct)
+            globalObject = CallFrame::globalObjectOfClosestCodeBlock(vm, vm.topCallFrame);
         throwTypeError(globalObject, scope, makeString('\'', String(ident.impl()), "' property of a Proxy's handler should be callable"_s));
         return nullptr;
     }
@@ -898,12 +909,26 @@ void ProxyObject::validatePositiveSetTrapResult(JSGlobalObject* globalObject, JS
     }
 }
 
+static NEVER_INLINE bool askHasBeforeSloppyGlobalWrite(JSGlobalObject* globalObject, ProxyObject* object, PropertyName propertyName, PutPropertySlot& slot)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    slot.setContext(PutPropertySlot::UnknownContext);
+    object->hasProperty(globalObject, propertyName);
+    RETURN_IF_EXCEPTION(scope, false);
+    return true;
+}
+
 bool ProxyObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     slot.disableCaching();
     slot.setIsTaintedByOpaqueObject();
 
     ProxyObject* thisObject = uncheckedDowncast<ProxyObject>(cell);
+    if (slot.context() == PutPropertySlot::SloppyGlobalName) [[unlikely]] {
+        if (!askHasBeforeSloppyGlobalWrite(globalObject, thisObject, propertyName, slot))
+            return false;
+    }
     auto performDefaultPut = [&] () {
         JSObject* target = thisObject->target();
         return target->methodTable()->put(target, globalObject, propertyName, value, slot);
@@ -945,7 +970,7 @@ JSC_DEFINE_HOST_FUNCTION(performProxyCall, (JSGlobalObject* globalObject, CallFr
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(callFrame->jsCallee());
     JSValue handlerValue = proxy->handler();
     if (handlerValue.isNull())
-        return throwVMTypeError(globalObject, scope, s_proxyAlreadyRevokedErrorMessage);
+        return throwVMTypeError(CallFrame::globalObjectOfClosestCodeBlock(vm, callFrame), scope, s_proxyAlreadyRevokedErrorMessage);
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;

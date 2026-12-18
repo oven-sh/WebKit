@@ -126,6 +126,8 @@ static bool listPlacesThatTakeCaptureInLinkCallbacks(const BodyReadInLinkCallbac
     uint32_t capture = operandIndex - numberOfNamedOperandsOf(Opcode::NewClosure);
     if (made.index() >= body.tables.functions.size() || capture >= body.program.at(made).captures.size() || capture >= body.tables.function(made).numberOfParameters)
         return false;
+    if (body.program.at(made).calleeParameterIndex())
+        return false;
 
     ValueID name = closure.id();
     ValueID taker = index.onlyUsingValue(name);

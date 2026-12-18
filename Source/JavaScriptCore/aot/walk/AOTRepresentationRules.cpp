@@ -175,7 +175,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
     case Opcode::NewFormatterWithPattern: case Opcode::SetUpFormatterWithOptions: case Opcode::FormatDateWithPattern: case Opcode::FormatNumberWithPattern:
     case Opcode::CopyDataProperties: case Opcode::CopyObject: case Opcode::CopyObjectAndDefine: case Opcode::CopyTwoObjects: case Opcode::TryCopyFields: case Opcode::ForInOpen: case Opcode::ForInOpenCountingNames: case Opcode::ForInStep: case Opcode::IsEnumeratorCurrent: case Opcode::EnumeratorGetByVal: case Opcode::IsBelowLength: case Opcode::GetEnumeratorIndexedLength: case Opcode::IsElementInStorage:
     case Opcode::IteratorOpen: case Opcode::IteratorResume: case Opcode::IteratorClose: case Opcode::CreateAsyncFromSyncIterator: case Opcode::NextSetElement: case Opcode::ReserveTableCapacity: case Opcode::FinishAccessThroughProxy: case Opcode::ThrowNotIterable: case Opcode::DestructureIterable: case Opcode::AppendIterable: case Opcode::AppendSpread:
-    case Opcode::CreateIteratorResult: case Opcode::StepMatchIterator: case Opcode::StepArrayIterator: case Opcode::StepMapIterator: case Opcode::StepSetIterator:
+    case Opcode::CreateIteratorResult: case Opcode::StepNativeIterator: case Opcode::StepArrayIterator: case Opcode::StepMapIterator: case Opcode::StepSetIterator:
     case Opcode::Yield: case Opcode::InitialYield: case Opcode::YieldBySavingFrame: case Opcode::AsyncGeneratorYield: case Opcode::NewGenerator: case Opcode::NewGeneratorOfLibrary: case Opcode::NewAsyncGenerator: case Opcode::TakeGeneratorPrototype: case Opcode::GetGeneratorPrototype: case Opcode::TakeGeneratorLeftInPlace:
     case Opcode::ResumeGenerator: case Opcode::StepGenerator: case Opcode::StepAsyncGenerator: case Opcode::IsGeneratorSuspendedAtStart: case Opcode::IsUnmodifiedGenerator:
     case Opcode::IsCallDelegated: case Opcode::GiveDelegatedResult: case Opcode::CallDelegate:
@@ -531,8 +531,10 @@ private:
             Type type = typeAt(operandIndex);
             if (type.isInt32())
                 return true;
+            if (heldFormAt(operandIndex) != Representation::JSValue)
+                return type.isNumber();
             takesBoxedNumber = true;
-            return type.primitives & Primitive::Integer && heldFormAt(operandIndex) == Representation::JSValue;
+            return !!(type.primitives & Primitive::Integer);
         });
         return takesBoxedNumber && takesNothingElse;
     }
@@ -576,8 +578,13 @@ private:
             return Representation::Int64;
         if (opcode() == Opcode::ToBoolean && held == Representation::OptionalInt64)
             return Representation::OptionalInt64;
-        if (isSumOfBoxedNumbers())
-            return type.isInt32() ? Representation::Int32 : Representation::JSValue;
+        if (isSumOfBoxedNumbers()) {
+            if (type.isInt32())
+                return Representation::Int32;
+            if (held == Representation::JSValue)
+                return Representation::JSValue;
+            return type.isInteger() ? integerFormOf(type) : Representation::Double;
+        }
         if (takesNumberAsItIs(operandIndex) && (held == Representation::JSValue || (held == Representation::Int32 && type.isInt32())))
             return Representation::Unchosen;
         if (allRelations.contains(opcode()) && held == Representation::Int64 && type.isInteger()) {

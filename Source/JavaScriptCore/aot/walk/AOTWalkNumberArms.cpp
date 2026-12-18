@@ -23,6 +23,8 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+Reference boxNumber(Walker&, Reference, Origin);
+
 namespace {
 
 struct NumberTestedInArms {
@@ -172,7 +174,7 @@ bool isConvertedToNumber(Walker& walker, const BodyValue& read, ValueID& askedIn
     if (index.opcodeOf(user) != Opcode::Add)
         return false;
     ValueID beside = index.value(user).operand(index.value(user).operand(0) == value ? 1 : 0);
-    if (Reference built = walker.referenceOf(beside); built && built.isRecord())
+    if (Reference built = beside < read.id() ? walker.referenceOf(beside) : Reference(); built && built.isRecord())
         return walker.types().at(walker.typeOf(built)).isNumber();
     ValueID other = index.stripCasts(beside);
     if (!other || index.isParameter(other) || index.opcodeOf(other) != Opcode::PropGet || index.blockOf(other) != index.blockOf(read.id()))
@@ -473,6 +475,13 @@ bool walkStretchBehindTestsOfNumbers(Walker& walker, std::span<const TestOfNumbe
         if (uses == BodyIndex::maxCountedUses || uses > mentions[place])
             valuesMentionedLater.append(ValueID(first + place));
     }
+    Vector<ValueID, 8> valuesUsedAsInt32;
+    if (walker.isInLoop()) {
+        for (ValueID value : valuesMentionedLater) {
+            if (usesSpeakForInt32(walker, value))
+                valuesUsedAsInt32.append(value);
+        }
+    }
     bool takesInCallReturnedAtOnce = isReturnedAtOnceInNumberArms(index, inputBlock, ValueID(first + size - 1));
 
     Origin origin = walker.originOf(index.value(ValueID(first)));
@@ -547,6 +556,10 @@ bool walkStretchBehindTestsOfNumbers(Walker& walker, std::span<const TestOfNumbe
             Reference built = walker.referenceOf(mentioned);
             if (!built || !built.isRecord())
                 return walker.fail("an arm behind tests of numbers has no value for what is read behind it"_s);
+            if (built.isValue() && numberRepresentations.contains(walker.representationOf(built)) && valuesUsedAsInt32.contains(mentioned)) {
+                built = boxNumber(walker, built, origin);
+                arm.last = walker.currentBlock();
+            }
             arm.values.append(built);
         }
         arms.append(WTF::move(arm));

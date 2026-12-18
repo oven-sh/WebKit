@@ -41,19 +41,19 @@ extern "C" void* SYSV_ABI getSentinelFrameReturnPC(const void* signatureSP);
 
 namespace JSC {
 
-std::unique_ptr<EvacuatedStackSlice> EvacuatedStackSlice::create(std::span<Register> stackSpan, Vector<unsigned>&& frameOffsets, const CallFrame* frameToReturnFromForEntry)
+std::unique_ptr<EvacuatedStackSlice> EvacuatedStackSlice::create(std::span<Register> stackSpan, FrameOffsets&& frameOffsets, const CallFrame* frameToReturnFromForEntry)
 {
     ASSERT(stackSpan.size());
     ASSERT(isMultipleOf(stackAlignmentRegisters(), stackSpan.size()));
     auto slice = std::unique_ptr<EvacuatedStackSlice> {
-        new (NotNull, fastMalloc(Base::allocationSize(stackSpan.size()))) EvacuatedStackSlice(stackSpan, WTF::move(frameOffsets), frameToReturnFromForEntry)
+        new (NotNull, StorageMalloc::malloc(Base::allocationSize(stackSpan.size()))) EvacuatedStackSlice(stackSpan, WTF::move(frameOffsets), frameToReturnFromForEntry)
     };
     return slice;
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-EvacuatedStackSlice::EvacuatedStackSlice(std::span<Register> stackSpan, Vector<unsigned>&& frameOffsets, const CallFrame* frameToReturnFromForEntry)
+EvacuatedStackSlice::EvacuatedStackSlice(std::span<Register> stackSpan, FrameOffsets&& frameOffsets, const CallFrame* frameToReturnFromForEntry)
     : Base(stackSpan.size())
     , m_frameOffsets(WTF::move(frameOffsets))
     , m_entryPC(frameToReturnFromForEntry->rawReturnPC())
@@ -217,7 +217,7 @@ std::unique_ptr<EvacuatedStackSlice> StackSlicerBase::evacuatePendingSlice(unsig
     ASSERT(m_futureReturnFromFrame);
     ASSERT(!m_pendingFrameRecords.isEmpty());
 
-    Vector<unsigned> frameOffsets;
+    EvacuatedStackSlice::FrameOffsets frameOffsets;
     for (auto* callFrame : m_pendingFrameRecords) {
         unsigned frameOffset = callFrame->registers() - m_futureSliceBottom;
         frameOffsets.append(frameOffset);

@@ -46,7 +46,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BasicBlock;
 class CheckValue;
@@ -621,7 +621,7 @@ private:
         size_t allocIdentitySize = sizeof(Value) + sizeof(Value*);
         size_t allocSize = std::max(size + adjacencyListSpace, allocIdentitySize);
         if (!arena) [[unlikely]]
-            return static_cast<char*>(SequesteredArenaMalloc::malloc(allocSize));
+            return static_cast<char*>(WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(Value, SequesteredArenaMalloc, allocSize));
         return static_cast<char*>(arena->allocate(allocSize, alignment));
     }
 
@@ -1122,7 +1122,7 @@ private: \
         return *std::bit_cast<Vector<Value*, 3> const*>(std::bit_cast<char const*>(this) + sizeof(*this)); \
     } \
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

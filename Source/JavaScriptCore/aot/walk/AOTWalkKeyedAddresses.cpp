@@ -15,6 +15,7 @@
 #include "AOTPlan.h"
 #include "AOTTypeArena.h"
 #include "AOTWalkCountersOfLoops.h"
+#include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkStrings.h"
 
@@ -795,7 +796,9 @@ bool canAccessAtKeyedAddress(Walker& walker, const BodyValue& access)
     if (!walker.isInvariantInSpecializedVersion(object, purity) || !walker.isInvariantInSpecializedVersion(key, purity))
         return false;
     if (!canReadInPreheader(walker, access, object)) {
-        if (!storesUnderKeys(walker.currentBodyIndex(), access) && (hasFewNames(walker, walker.typeOf(object)) || hasFewTexts(walker, access)) && walker.currentBodyIndex().loopOf(walker.currentBodyIndex().blockOf(access.id())))
+        const BodyIndex& index = walker.currentBodyIndex();
+        bool isToldApart = hasFewTexts(walker, access) || (!storesUnderKeys(index, access) && hasFewNames(walker, walker.typeOf(object)));
+        if (isToldApart && index.loopOf(index.blockOf(access.id())))
             return false;
         bool mayFit = access.opcode() != Opcode::ElemSet || !findsOnlyFields(walker, walker.typeOf(object)) || storedFits(walker, access, object);
         return mayFit && walker.canHoistKeyedAddress(false);
@@ -870,6 +873,13 @@ bool tryAccessAtKeyedAddressOfItsOpcodes(Walker& walker, const BodyValue& access
         return false;
     Origin origin = walker.originOf(access);
     origin.isTailCall = false;
+    if (std::optional<uint64_t> known = isStore ? std::nullopt : findKnown(walker, KnownNote::PropertyStoredUnderKey, object, key)) {
+        Reference value = Reference::fromBits(static_cast<uint32_t>(*known));
+        if (walker.checksWalk())
+            walker.noteAnswerThatStateGave(value);
+        walker.bind(access.id(), value);
+        return true;
+    }
     if (keyedAccesses.contains(access.opcode()) && canReadInPreheader(walker, access, object)) {
         readInPreheader(walker, access, object, key, origin);
         return true;
@@ -902,6 +912,11 @@ bool tryAccessAtKeyedAddressOfItsOpcodes(Walker& walker, const BodyValue& access
     walker.recordUndoableKeyedStore(address, object, before, name);
     walker.build(WTF::move(store));
     walker.takePendingUndoableStore();
+    if (stored.isValue() && !walker.isUnreachable() && !walker.hasFailed()) {
+        Effects ofRead = declaredBoundOf(Opcode::GetKeyedProperty);
+        narrowKeyedAccessEffects(walker, read(), ofRead);
+        noteKnown(walker, KnownNote::PropertyStoredUnderKey, object, key, 0, ofRead.reads, stored.bits());
+    }
     return true;
 }
 

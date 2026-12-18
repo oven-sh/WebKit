@@ -33,6 +33,7 @@
 #include "ConsoleTypes.h"
 #include "Strong.h"
 #include <wtf/Forward.h>
+#include <wtf/Function.h>
 #include <wtf/Logger.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
@@ -64,7 +65,7 @@ public:
     JS_EXPORT_PRIVATE ConsoleMessage(MessageSource, MessageType, MessageLevel, Vector<JSONLogValue>&&, JSC::JSGlobalObject*, unsigned long requestIdentifier = 0, WallTime timestamp = { });
     JS_EXPORT_PRIVATE ~ConsoleMessage();
 
-    void addToFrontend(ConsoleFrontendDispatcher&, InjectedScriptManager&, bool generatePreview);
+    void addToFrontend(ConsoleFrontendDispatcher&, InjectedScriptManager&, bool generatePreview, NOESCAPE const Function<bool()>& shouldSend = nullptr);
     void updateRepeatCountInConsole(ConsoleFrontendDispatcher&);
 
     MessageSource source() const { return m_source; }
@@ -81,9 +82,11 @@ public:
     void incrementCount() { ++m_repeatCount; }
 
     ScriptArguments* arguments() const { return m_arguments.get(); }
+    ScriptCallStack* callStack() const { return m_callStack.get(); }
     NODELETE unsigned argumentCount() const;
 
     void setMessageIsFirstArgument(bool value) { m_messageIsFirstArgument = value; }
+    void setNetworkRequestId(const String& requestId) { m_requestId = requestId; }
 
     bool isEqual(ConsoleMessage* msg) const;
 

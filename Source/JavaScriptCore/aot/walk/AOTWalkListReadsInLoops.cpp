@@ -350,8 +350,6 @@ static Reference nameThatEntersLoopInListReadsInLoops(Walker& walker, const Body
     if (Reference field = !index.isParameter(enters) && index.opcodeOf(enters) == Opcode::PropGet ? walker.findHoistedField(enters) : Reference())
         return field;
     ValueID read = readOfVariableInLoopInListReadsInLoops(walker.program(), index, enters, firstValueOfLoop);
-    if (!read && !index.isParameter(enters) && index.opcodeOf(enters) == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember())
-        return rowFoundUnderKeyInFrontOfLoop(walker, index.value(enters));
     if (!read)
         return valueThatStateHoldsInSlotReadInTurnInListReadsInLoops(walker, index, enters, firstValueOfLoop);
     if (Reference made = index.opcodeOf(read) == Opcode::GetModuleVariable ? objectOfVariablePutOff(walker, index.value(read).variable()) : Reference())
@@ -2995,25 +2993,45 @@ static bool startsAsNumber(Walker& walker, const BodyIndex& index, ValueID sum)
 static bool isAddedToSumOfNumbers(Walker& walker, const BodyIndex& index, const BodyValue& read)
 {
     ValueID name = read.id();
-    ValueID user = index.onlyUsingValue(name);
-    while (user && opcodesThatStateTypes.contains(index.opcodeOf(user))) {
+    while (ValueID user = index.onlyUsingValue(name)) {
+        if (index.opcodeOf(user) == Opcode::Add) {
+            BodyValue sum = index.value(user);
+            ValueID other = index.stripCasts(sum.operand(sum.operand(0) == name ? 1 : 0));
+            if (startsAsNumber(walker, index, other))
+                return true;
+            if (!index.isParameter(other) && index.opcodeOf(other) == Opcode::String)
+                return false;
+        } else if (!opcodesThatStateTypes.contains(index.opcodeOf(user)))
+            return false;
         name = user;
-        user = index.onlyUsingValue(user);
     }
-    if (!user || index.opcodeOf(user) != Opcode::Add)
-        return false;
-    BodyValue sum = index.value(user);
-    return startsAsNumber(walker, index, index.stripCasts(sum.operand(sum.operand(0) == name ? 1 : 0)));
+    return false;
+}
+
+struct ListThatHoldsRow {
+    Reference name;
+    bool isStepped { false };
+};
+
+static ListThatHoldsRow findListThatHoldsRow(Walker& walker, const BodyIndex& index, ValueID row, uint32_t firstValueOfLoop)
+{
+    if (!row || row.index() < firstValueOfLoop || index.isParameter(row))
+        return { };
+    if (index.opcodeOf(row) == Opcode::ElemGet) {
+        ValueID holder = valueThatEntersLoopInListReadsInLoops(index, index.value(row).objectOperand(), firstValueOfLoop);
+        return { holder ? nameThatEntersLoopInListReadsInLoops(walker, index, holder, firstValueOfLoop) : Reference(), false };
+    }
+    const Walker::IndexedIteration* stepped = findIterationThatGivesElement(walker, index, row);
+    return { stepped ? stepped->list : Reference(), !!stepped };
 }
 
 static ALWAYS_INLINE bool readsRowOfNumbersThatTurnFindsInListedList(Walker& walker, const BodyIndex& index, const BodyValue& operation, uint32_t firstValueOfLoop, std::span<const HoistedArrayGuard> lists, std::span<const HoistedSpeculation> guesses = { }, Opcode access = Opcode::ElemGet)
 {
     ValueID row = operation.opcode() == access ? index.stripCasts(operation.objectOperand()) : ValueID();
-    if (!row || row.index() < firstValueOfLoop || index.isParameter(row) || index.opcodeOf(row) != Opcode::ElemGet)
+    auto [name, isStepped] = findListThatHoldsRow(walker, index, row, firstValueOfLoop);
+    if (!name || (isStepped && access != Opcode::ElemGet))
         return false;
-    ValueID holder = valueThatEntersLoopInListReadsInLoops(index, index.value(row).objectOperand(), firstValueOfLoop);
-    Reference name = holder ? nameThatEntersLoopInListReadsInLoops(walker, index, holder, firstValueOfLoop) : Reference();
-    bool isListed = name && std::ranges::any_of(lists, [&](const HoistedArrayGuard& list) { return list.name == name; });
+    bool isListed = isStepped || std::ranges::any_of(lists, [&](const HoistedArrayGuard& list) { return list.name == name; });
     if (!isListed && isProvenArray(walker, name) && isFreshAllocation(walker, name)) {
         TypeID expected = expectedOfRowThatIsNotBuiltInListReadsInLoops(walker, row);
         return expected && isNumericStorage(predictedArrayStorage(walker, walker.types().withoutNullish(expected)));
@@ -3153,9 +3171,9 @@ static bool turnMayAppendToTextInListReadsInLoops(Walker& walker, BlockID inputH
                 return true;
         }
         ValueID step = root.index() >= firstValueOfLoop && !index.isParameter(root) && index.opcodeOf(root) == Opcode::ResultAt ? index.value(root).operand(0) : ValueID();
-        if (step && !index.isParameter(step) && stepsViewByIndexAlone(walker, index, index.value(step)))
+        if (step && !index.isParameter(step) && (stepsViewByIndexAlone(walker, index, index.value(step)) || isElementOfEntryOfView(walker, index, root)))
             return true;
-        if (const Walker::IndexedIteration* stepped = step && !index.isParameter(step) ? findIndexedArrayIteration(walker, index, index.value(step)) : nullptr) {
+        if (const Walker::IndexedIteration* stepped = step ? findIterationThatGivesElement(walker, index, root) : nullptr) {
             if (listsByName.anyOf(stepped->list, isNumericArrayAt))
                 return true;
         }
@@ -3291,7 +3309,7 @@ static void forEachSteppedArray(Walker& walker, BlockID inputHead, const Invocab
         TypeID seenByLink = walker.facts().linked().resultOfReadByKey(walker.currentFunction(), operation.id());
         ArrayStorage storage = kindWrittenOrSeenByLinkInListReadsInLoops(walker.types(), predicted, seenByLink);
         LoopID loop = index.loopOf(inputHead);
-        ValueID element = storage == ArrayStorage::Other || stepped->hasProtocolFallback ? findStepValue(index, operation) : ValueID();
+        ValueID element = storage == ArrayStorage::Other || stepped->hasProtocolFallback ? (stepped->isEntryPairElided ? findElementOfEntryTakenApart(walker, index, operation) : findStepValue(index, operation)) : ValueID();
         if (stepped->hasProtocolFallback && element && (index.loop(loop).parent || index.loop(loop).numberOfLoopsWithin > 1) && isElementPushedAlone(walker, index, loop, element))
             continue;
         take(*stepped, isNumericStorage(storage) || (storage == ArrayStorage::Other && element && isElementComputedOrPushed(walker, index, loop, element)));
@@ -3300,7 +3318,8 @@ static void forEachSteppedArray(Walker& walker, BlockID inputHead, const Invocab
 
 void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& preview, std::span<const Reference> entering, std::span<const HoistedArrayGuard> arrays, std::span<const HoistedSpeculation> guesses, Vector<HoistedCounterCheck, 2>& counters)
 {
-    if (!walker.has(Mechanism::UnboxedNumbers) || std::ranges::none_of(arrays, [](const HoistedArrayGuard& array) { return isNumericStorage(array.storage); }))
+    bool readsNumericArrays = std::ranges::any_of(arrays, [](const HoistedArrayGuard& array) { return isNumericStorage(array.storage); });
+    if (!walker.has(Mechanism::UnboxedNumbers))
         return;
     static constexpr OpcodeSet elementReads { Opcode::ElemGet, Opcode::GetArrayElement, Opcode::GetTypedArrayElement };
     static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub };
@@ -3332,10 +3351,14 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
                 return position < edge.target.arguments().size() && self(self, carried, edge.target.arguments()[position], depth - 1);
             });
         }
+        static constexpr OpcodeSet arithmetic { Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod };
+        if (numberConstantOpcodes.contains(index.opcodeOf(value)))
+            return true;
+        if (arithmetic.contains(index.opcodeOf(value)))
+            return depth && (self(self, carried, index.value(value).operand(0), depth - 1) || self(self, carried, index.value(value).operand(1), depth - 1));
         if (index.opcodeOf(value) == Opcode::ElemGet)
             return isGuarded(nameThatEntersLoopInListReadsInLoops(walker, index, index.value(value).objectOperand(), firstValueOfLoop));
-        ValueID step = index.opcodeOf(value) == Opcode::ResultAt ? index.value(value).operand(0) : ValueID();
-        const Walker::IndexedIteration* stepped = step && !index.isParameter(step) ? findIndexedArrayIteration(walker, index, index.value(step)) : nullptr;
+        const Walker::IndexedIteration* stepped = findIterationThatGivesElement(walker, index, value);
         return stepped && isGuarded(stepped->list);
     };
     for (uint32_t position = 0; position < head.numberOfParameters() && position < entering.size(); ++position) {
@@ -3344,11 +3367,11 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
             continue;
         const Type& type = types.at(walker.typeOf(enters));
         bool isChecked = std::ranges::find(entering.first(position), enters) != entering.first(position).end()
-            || counters.containsIf([&](const HoistedCounterCheck& counter) { return counter.position == position; })
+            || counters.containsIf([&](const HoistedCounterCheck& counter) { return counter.position == position && !counter.testMayWellFail; })
             || std::ranges::any_of(guesses, [&](const HoistedSpeculation& guess) { return guess.value == enters; });
         ValueID origin = underlyingCellOf(walker.code(), enters.id());
         bool isElement = !walker.code().isConstant(origin) && elementReads.contains(walker.code().at(origin).opcode);
-        if (isChecked || type.isNumber() || !(type.primitives & Primitive::Number) || !(isElement || type.hasOnlyPrimitives(Primitive::Number | Primitive::UndefinedOrNull)))
+        if (isChecked || type.isNumber() || !(type.primitives & Primitive::Number) || !((isElement && readsNumericArrays) || (readsNumericArrays && type.hasOnlyPrimitives(Primitive::Number | Primitive::UndefinedOrNull)) || (type.hasOnlyPrimitives(Primitive::Number | Primitive::AnyString) && (type.primitives & Primitive::AnyString))))
             continue;
         ValueID carried = head.parameter(position);
         auto isSumOfCarried = [&](ValueID value) {
@@ -3380,6 +3403,7 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
         });
         if (!someNumberIsLoopCarried || !onlyNumbersComeRound)
             continue;
+        counters.removeAllMatching([&](const HoistedCounterCheck& counter) { return counter.position == position; });
         counters.append({ position, TypeTable::number });
         walker.count(StatisticID::InvariantNumberGuardsHoisted);
     }
@@ -3568,9 +3592,7 @@ static bool rowFindsListsLeftAsTheyAreInListReadsInLoops(Walker& walker, BlockID
             walker.count(StatisticID::FieldArraysCheckedByIterations);
             continue;
         }
-        if (stepsViewByIndexAlone(walker, index, operation) || stepsTextByIndexAlone(walker, index, operation) || callPreservesArrays(walker, operation, typeInRow) || convertsCheckedCounter(walker, operation, inputHead, entering))
-            continue;
-        if (operation.opcode() == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember() && rowFoundUnderKeyInFrontOfLoop(walker, operation))
+        if (stepsViewByIndexAlone(walker, index, operation) || takesEntryOfViewApart(walker, index, operation) || stepsTextByIndexAlone(walker, index, operation) || callPreservesArrays(walker, operation, typeInRow) || convertsCheckedCounter(walker, operation, inputHead, entering))
             continue;
         if (operation.opcode() == Opcode::ElemSet && storesListedNumberIntoView(walker, index, operation, typeInRow(operation.objectOperand()), firstValueOfLoop, lists, guesses, proofs))
             continue;
@@ -4571,8 +4593,7 @@ static bool surelyEndsWhatIsShownOfListsInListReadsInLoops(Walker& walker, const
     if (operation.opcode() == Opcode::PropGet && !operation.isFreeName() && operation.objectOperand().index() >= firstValueOfLoop && !usesIterationGuards) {
         const BodyIndex& index = walker.currentBodyIndex();
         ValueID stepValue = index.stripCasts(operation.objectOperand());
-        ValueID step = !index.isParameter(stepValue) && index.opcodeOf(stepValue) == Opcode::ResultAt ? index.value(stepValue).operand(0) : ValueID();
-        if (step && !index.isParameter(step) && findIndexedArrayIteration(walker, index, index.value(step)))
+        if (findIterationThatGivesElement(walker, index, stepValue))
             return false;
         TypeID object = typeInLook(operation.objectOperand());
         return !object || types.at(object).isAnything();
@@ -4887,7 +4908,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         if (seen && types.at(seen).isNumber())
             return true;
         ValueID made = index.stripCasts(value);
-        return (made && made.index() >= firstValueOfLoop && numbersBehindListsFound.get(made.index() - firstValueOfLoop)) || entersLoopAsNumber(value);
+        return (made && made.index() >= firstValueOfLoop && numbersBehindListsFound.get(made.index() - firstValueOfLoop)) || entersLoopAsNumber(value) || isSteppedPosition(value);
     };
     BitVector wholeNumbersBehindListsFound;
     auto isWholeNumberBehindListsFound = [&](ValueID value) {
@@ -4895,7 +4916,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         if (seen && types.at(seen).isNumber())
             return !(types.at(seen).primitives & Primitive::FractionalNumber);
         ValueID made = index.stripCasts(value);
-        return made && made.index() >= firstValueOfLoop && wholeNumbersBehindListsFound.get(made.index() - firstValueOfLoop);
+        return (made && made.index() >= firstValueOfLoop && wholeNumbersBehindListsFound.get(made.index() - firstValueOfLoop)) || isSteppedPosition(value);
     };
     struct JoinAwaited {
         BlockID block;
@@ -5213,6 +5234,13 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         ValueID input = valueThatEntersLoopInListReadsInLoops(index, access.objectOperand(), firstValueOfLoop);
         return !input ? Reference() : input.index() >= firstValueOfLoop ? nameThatEntersLoopInListReadsInLoops(walker, index, input, firstValueOfLoop) : walker.referenceOf(input);
     };
+    auto movesElementWithinListOfUnknownContents = [&](const BodyValue& store, Reference list) {
+        ValueID moved = index.stripCasts(store.valueOperand());
+        if (!moved || moved.index() < firstValueOfLoop || index.isParameter(moved) || index.opcodeOf(moved) != Opcode::ElemGet || nameOfListOf(index.value(moved)) != list)
+            return false;
+        TypeID seen = walker.facts().linked().resultOfReadByKey(walker.currentFunction(), moved);
+        return !seen || types.isUninformative(seen);
+    };
     auto keepInt32sForMovedNumber = [&](const BodyValue& store) {
         ValueID made = store.opcode() == Opcode::ElemSet && index.loop(loop).numberOfLoopsWithin == 1 && walker.canUseIterationGuards(inputHead) ? index.stripCasts(store.valueOperand()) : ValueID();
         if (!versionTakesInt32s || !made || made.index() < firstValueOfLoop || index.isParameter(made) || index.opcodeOf(made) != Opcode::ElemGet)
@@ -5357,7 +5385,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             list.hasAlternateStorage = isEqualityInLoopThatStandsInNoOther || meetsUnknownValue;
             if (list.hasAlternateStorage)
                 list.alternateStorage = ArrayStorage::Other;
-            list.keepsStorageWithoutAlternate |= walker.walksNumericListCopy() || meetsNumericElement;
+            list.keepsStorageWithoutAlternate |= meetsNumericElement;
             if (meetsNumericElement)
                 walker.count(StatisticID::ElementsHeldAgainstNumbers);
         }
@@ -5662,7 +5690,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 list.admitsInt32Storage = true;
                 list.hasAlternateStorage = !textOfLoopStoresIntoList(taken);
                 list.alternateStorage = ArrayStorage::Other;
-                list.keepsStorageWithoutAlternate = isOrdered || walker.walksNumericListCopy();
+                list.keepsStorageWithoutAlternate = isOrdered;
                 list.isComparedByCallee = isOrdered;
                 walker.count(StatisticID::ElementsComparedByCallees);
             }
@@ -5923,7 +5951,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             }
             if (surelyEndsWhatIsShownOfListsInListReadsInLoops(walker, operation, firstValueOfLoop, typeInLook, member != inputHead ? walker.canUseIterationGuards(inputHead) && (index.loopOf(member) == loop || comparesElementsAlone(walker, index.loop(index.loopOf(member)).head) || (index.loop(loop).numberOfLoopsWithin == 2 && callsReaders(walker, index.loop(index.loopOf(member)).head))) : walker.canUseIterationGuards(inputHead)))
                 return { };
-            if (const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, operation, true); stepped && stepped->kind != JSC::IterationKind::Values && stepped->isDeadAfterLoop && stepped->list.isValue()) {
+            if (const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, operation, true); stepped && stepped->kind != JSC::IterationKind::Values && !stepped->isEntryPairElided && stepped->isDeadAfterLoop && stepped->list.isValue()) {
                 Reference name = steppedArrayBeforeLoop(walker, index, operation, stepped->list, firstValueOfLoop);
                 if (!name)
                     continue;
@@ -5941,33 +5969,37 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 found.lists.last().subclass = stepped->subclass;
                 continue;
             }
-            if (const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, operation); stepped && stepped->isDeadAfterLoop && stepped->list.isValue()) {
+            if (const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, operation, true); stepped && (stepped->kind == JSC::IterationKind::Values || stepped->isEntryPairElided) && stepped->isDeadAfterLoop && stepped->list.isValue()) {
                 Reference name = steppedArrayBeforeLoop(walker, index, operation, stepped->list, firstValueOfLoop);
                 if (!name)
                     continue;
                 if (dominatesBackEdges)
                     markUsedEveryIteration(name);
-                if (tryReuseForElementAccess(name) || isFreshAllocation(walker, name) || (isAlreadyGuardedForReads(name) && !mayNarrowGuard(findStepValue(index, operation), name)))
+                ValueID element = stepped->isEntryPairElided ? findElementOfEntryTakenApart(walker, index, operation) : findStepValue(index, operation);
+                if (tryReuseForElementAccess(name) || isFreshAllocation(walker, name) || (isAlreadyGuardedForReads(name) && !mayNarrowGuard(element, name)))
                     continue;
                 ArrayStorage written = predictedArrayStorage(walker, types.withoutNullish(walker.ownTypeOf(name)));
-                if (TypeID expected = written == ArrayStorage::Other ? findExpectation(walker, index.value(operation.operand(0)).as<Opcode::IteratorOpen>().iterableOperand()).type : TypeID())
+                ValueID iterated = index.value(operation.operand(0)).as<Opcode::IteratorOpen>().iterableOperand();
+                if (ValueID opened = stepped->isEntryPairElided ? index.stripCasts(iterated) : ValueID(); opened && !index.isParameter(opened) && index.opcodeOf(opened) == Opcode::Call)
+                    iterated = index.value(opened).thisValueOperand();
+                if (TypeID expected = written == ArrayStorage::Other ? findExpectation(walker, iterated).type : TypeID())
                     written = predictedArrayStorage(walker, types.withoutNullish(expected));
-                TypeID seenByLink = walker.facts().linked().resultOfReadByKey(walker.currentFunction(), operation.id());
+                TypeID seenByLink = stepped->isEntryPairElided ? stepped->elementsProven : walker.facts().linked().resultOfReadByKey(walker.currentFunction(), operation.id());
                 written = kindWrittenOrSeenByLinkInListReadsInLoops(types, written, seenByLink);
                 bool isNumeric = isNumericStorage(written);
-                if (seenByLink && (types.at(seenByLink).isInt32OrNullish() || holdsKeysOfLoopInListReadsInLoops(walker, findStepValue(index, operation), seenByLink)))
+                if (seenByLink && (types.at(seenByLink).isInt32OrNullish() || holdsKeysOfLoopInListReadsInLoops(walker, element, seenByLink)))
                     found.lists.append(HoistedArrayGuard { name, ArrayStorage::Int32, false });
-                else if (isNumeric && prefersInt32Storage(findStepValue(index, operation))) {
+                else if (isNumeric && prefersInt32Storage(element)) {
                     found.lists.append(HoistedArrayGuard { name, ArrayStorage::Int32, false });
                     found.lists.last().hasAlternateStorage = true;
                     found.lists.last().alternateStorage = ArrayStorage::Double;
                     walker.noteInt32Version();
                 } else
-                    found.lists.append(HoistedArrayGuard { name, isNumeric ? ArrayStorage::Double : written, isNumeric && !(walker.walksOtherKindOf(inputHead) && isPushed(findStepValue(index, operation))) });
+                    found.lists.append(HoistedArrayGuard { name, isNumeric ? ArrayStorage::Double : written, isNumeric && !(walker.walksOtherKindOf(inputHead) && isPushed(element)) });
                 found.lists.last().subclass = stepped->subclass;
-                if (ValueID stepValue = isNumericStorage(found.lists.last().storage) ? findStepValue(index, operation) : ValueID())
+                if (ValueID stepValue = isNumericStorage(found.lists.last().storage) ? element : ValueID())
                     noteNumberBehindListsFound(index.value(stepValue), found.lists.last().storage == ArrayStorage::Int32);
-                if (ValueID stepValue = written == ArrayStorage::Other && (!seenByLink || types.at(seenByLink).isAnything()) ? findStepValue(index, operation) : ValueID()) {
+                if (ValueID stepValue = written == ArrayStorage::Other && (!seenByLink || types.at(seenByLink).isAnything()) ? element : ValueID()) {
                     listsOfUnknownContents.append(name);
                     readsOffListsOfUnknownContents.append({ stepValue, name });
                 }
@@ -6122,8 +6154,6 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             bool storesByKey = operation.opcode() == Opcode::ElemSet;
             if (operation.opcode() != Opcode::ElemGet && !storesByKey && !readsLength && !asksPlainVector)
                 continue;
-            if (operation.opcode() == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember() && rowFoundUnderKeyInFrontOfLoop(walker, operation))
-                continue;
             ValueID input = valueThatEntersLoopInListReadsInLoops(index, asksPlainVector ? operation.arrayOperand() : operation.objectOperand(), firstValueOfLoop);
             Reference nameReadInTurn = input.index() >= firstValueOfLoop ? nameThatEntersLoopInListReadsInLoops(walker, index, input, firstValueOfLoop) : Reference();
             if (input.index() >= firstValueOfLoop && !nameReadInTurn && !asksPlainVector && (operation.opcode() == Opcode::ElemGet || isStore || readsLength) && guardChosenArrays(operation, isStore, readsLength))
@@ -6167,7 +6197,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 else if (movesElement && isWholeNumberBehindListsFound(operation.valueOperand()))
                     stored = TypeTable::int32;
                 bool storesNumber = stored && !isNeverType(stored) && types.at(stored).isNumber();
-                if (storesNumber && (types.at(stored).primitives & Primitive::FractionalNumber) && !walker.walksCopyForAnotherKindOfStorage() && !walker.isInt32VersionRejected() && walker.canUseIterationGuards(inputHead) && holdsIntegersByLink(name)) {
+                if (storesNumber && (types.at(stored).primitives & Primitive::FractionalNumber) && !walker.walksCopyForAnotherKindOfStorage() && !walker.isInt32VersionRejected() && walker.canUseIterationGuards(inputHead) && (holdsIntegersByLink(name) || movesElementWithinListOfUnknownContents(operation, name))) {
                     stored = TypeTable::int32;
                     walker.count(StatisticID::IntegerTablesStayIntegers);
                 }
@@ -7708,6 +7738,7 @@ bool compareWithStoredArrays(Walker& walker, const BodyValue& read, Reference li
     if (!walker.has(Mechanism::Folding) || walker.listsAreStruckInRow() || !list.isValue() || !walker.iterationsRunNoOtherCode() || !walker.isInvariantInSpecializedVersion(list) || !tryHoistAliasChecks(walker, read, list, Walker::IterationPurity::EffectFree))
         return false;
     walker.noteUntouchedArray(list);
+    walker.recordNumberReadNearStores();
     walker.count(StatisticID::ArraysComparedWithStoredArrays);
     return true;
 }
@@ -7919,6 +7950,21 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         if (size_t place = &list - found.lists.begin(); place && !(place % arraysPerBlockRelease))
             walker.releaseEndedPendingBlocks();
     };
+    auto boundsLoop = [&](const HoistedArrayGuard& list) {
+        Reference bound = found.listWhoseLengthBoundsLoop;
+        return bound && bound.isValue() && list.name.isValue() && !list.subclass && !list.isWritable && underlyingCellOf(walker.code(), list.name.id()) == underlyingCellOf(walker.code(), bound.id());
+    };
+    auto startWhereStorageDiffers = [&](const HoistedArrayGuard& list) -> BlockID& {
+        if (list.hasAlternateStorage)
+            return found.alternateStorageEntry;
+        if (!boundsLoop(list))
+            return genericStart;
+        if (!found.startForListOfOtherStorage) {
+            found.startForListOfOtherStorage = walker.addBlock(BlockFrequency::Rare);
+            found.listWhoseLengthBoundsLoop = list.name;
+        }
+        return found.startForListOfOtherStorage;
+    };
     auto checkStorage = [&](HoistedArrayGuard& list) {
         releaseEndedBlocksPeriodically(list);
         if (!hasArrayStorageForm(list.storage) && !list.isWritable)
@@ -7947,7 +7993,7 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         hasKindWritten.setAdmitsInt32Storage(list.admitsInt32Storage);
         hasKindWritten.setIsWritable(list.isWritable);
         Reference storageCheck = walker.build(WTF::move(hasKindWritten));
-        if (!walker.shouldSkipStorageChecks() && !continueIfGuardPasses(walker, storageCheck, list.hasAlternateStorage ? found.alternateStorageEntry : genericStart))
+        if (!walker.shouldSkipStorageChecks() && !continueIfGuardPasses(walker, storageCheck, startWhereStorageDiffers(list)))
             return false;
         return true;
     };

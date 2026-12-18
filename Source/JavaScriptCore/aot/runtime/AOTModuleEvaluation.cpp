@@ -15,6 +15,7 @@
 #include "AOTErrorMessages.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
+#include "AOTLoadsWithoutCells.h"
 #include "AOTModuleNamespace.h"
 #include "AOTObjectModel.h"
 #include "AOTProgramStatics.h"
@@ -302,6 +303,12 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
     };
 
     auto enter = [&](ModuleID module) {
+        if (ModuleRecord* record = recordIfExists(module); record && record->status() == CyclicModuleRecord::Status::Evaluated) [[unlikely]] {
+            // The rest of its cycle was reset because a require() of it was refused.
+            auto* cycleRoot = record->cycleRoot() ? dynamicDowncast<ModuleRecord>(record->cycleRoot()) : nullptr;
+            if (cycleRoot && cycleRoot->status() == CyclicModuleRecord::Status::Linked)
+                module = cycleRoot->module();
+        }
         if (isHidden(module)) [[unlikely]]
             return false;
         const ModuleData& moduleData = data(module);
@@ -649,6 +656,7 @@ JSValue Modules::enterBody(ModuleID module, FunctionID body)
         for (const ModuleLinkData& link : m_table.moduleLinks(module))
             ASSERT(!link.hasMock || readField(instance, link.mock));
     }
+    ASSERT(m_mocks || m_rootWhoseFilesRun == std::optional(module) || data(module).kind != ModuleKind::SourceText || hasDeferredExportsOfImports(module)); // Ahead of the link, only the files that the module imports run.
 #endif
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
@@ -709,15 +717,13 @@ uint32_t Modules::evaluationMarkOf(ModuleID module) const
 
 auto Modules::noteModulesThatMayBeginUnder(uint32_t mark, ModuleID root) -> Vector<ModuleThatMayBegin, 8>
 {
-    if (m_marksOfEvaluationsUnderOthers.isEmpty())
-        m_marksOfEvaluationsUnderOthers.fill(0, m_table.size());
     Vector<ModuleThatMayBegin, 8> found;
     auto note = [&](ModuleID module) {
-        uint32_t& noted = m_marksOfEvaluationsUnderOthers[module.index()];
+        uint32_t noted = m_marksOfEvaluationsUnderOthers.get(module);
         if (noted == mark || !hasNotBegun(module))
             return;
         found.append({ module, noted });
-        noted = mark;
+        m_marksOfEvaluationsUnderOthers.set(module, mark);
     };
     note(root);
     for (size_t next = 0; next < found.size(); ++next) {
@@ -759,11 +765,13 @@ JSValue Modules::callBodyUnderOwnMark(ModuleID module, bool bodyStoresStatus, bo
     markScope.stopMarking();
     for (auto [left, markBefore] : mayBeginHere) {
         if (hasNotBegun(left))
-            m_marksOfEvaluationsUnderOthers[left.index()] = markBefore;
+            m_marksOfEvaluationsUnderOthers.set(left, markBefore);
     }
     Exception* exception = scope.exception();
     isInRecord = isInRecord && m_records.contains(module);
     if (!exception) [[likely]] {
+        if (m_mayHaveAttributeVariants && data(module).kind == ModuleKind::CommonJs) [[unlikely]]
+            didRunCommonJSFile(module);
         if (isInRecord)
             setStoredStatus(module, StoredModuleStatus::InRecord);
         return result;
@@ -810,6 +818,7 @@ void Modules::forgetTemplateObjects(ModuleID file)
 
 auto Modules::recordedRequireIndex() -> RecordedRequireIndex&
 {
+    settleOrdinaryRequires();
     if (!m_recordedRequireIndex) {
         m_recordedRequireIndex = makeUniqueWithoutFastMallocCheck<RecordedRequireIndex>();
         for (uint64_t key : m_recordedRequires.keys())
@@ -838,8 +847,10 @@ void Modules::saveFailedModuleObject(ModuleID file)
             continue;
         if (!moduleObject) {
             moduleObject = moduleObjectOrPlaceholder(file);
-            if (scope.exception()) [[unlikely]]
+            if (scope.exception()) [[unlikely]] {
+                static_cast<void>(scope.tryClearException());
                 return;
+            }
         }
         ensureLoaded(required).firstUncompiledRequirer.set(*this, moduleObject);
     }
@@ -869,7 +880,8 @@ void Modules::saveFailedModuleObject(ModuleID file)
         host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, false);
         ensureLoaded(file).failedModuleObject.set(*this, moduleObject);
     }
-    static_cast<void>(scope.exception());
+    if (scope.exception()) [[unlikely]]
+        static_cast<void>(scope.tryClearException());
 }
 
 void Modules::detachFailedModuleObject(ModuleID file)
@@ -899,6 +911,7 @@ void Modules::forgetWhatFileRequired(ModuleID file)
     }
     for (uint64_t key : recordedRequireIndex().byReferrer.take(file.index() + 1))
         m_recordedRequires.remove(key);
+    forgetLastRequires();
 }
 
 bool Modules::hasSynchronousLoadFetched(ModuleID file)
@@ -991,10 +1004,10 @@ void Modules::discardFailedEvaluation(ModuleID file)
     }
     m_testFilesOutOfRequireCache.clear(file.index());
     forgetWhatFileRequired(file);
-    if (WaysToModule* ways = waysToIfRecorded(file))
-        ways->firstRequirer = std::nullopt;
+    forgetFirstRequirerOf(file);
     for (uint64_t key : recordedRequireIndex().byTarget.take(file.index()))
         m_recordedRequires.remove(key);
+    forgetLastRequires();
     m_pendingFirstRequireTargets.removeAll(file);
     setStatus(file, ModuleStatus::Linked);
 }
@@ -1357,26 +1370,46 @@ bool Modules::isBegunForStatement(ModuleID moduleOrFacade) const
     return facade && status(*facade) == ModuleStatus::Evaluating;
 }
 
+bool Modules::isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const
+{
+    return status(moduleOrFacade) == ModuleStatus::Evaluating || status(fileOf(moduleOrFacade)) == ModuleStatus::Evaluating;
+}
+
 std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load) const
 {
-    auto isBeingEvaluated = [&](ModuleID moduleOrFacade) {
-        return status(moduleOrFacade) == ModuleStatus::Evaluating || status(fileOf(moduleOrFacade)) == ModuleStatus::Evaluating;
-    };
     if (load.moduleOrFacade)
-        return isBeingEvaluated(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
-    for (const ModuleRequestData& request : m_table.requests(load.root)) {
-        if (request.isRequire)
-            continue;
+        return isEvaluatingModuleOrFileBehind(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
+    auto hasEnded = [&](ModuleID moduleOrFacade) {
+        return storedStatus(moduleOrFacade) == StoredModuleStatus::Evaluated && storedStatus(fileOf(moduleOrFacade)) == StoredModuleStatus::Evaluated;
+    };
+    if (load.numberOfEndedRequests && (load.timesModulesWereSetBack != m_timesModulesWereSetBack || isTestRun()))
+        load.numberOfEndedRequests = 0;
+    load.timesModulesWereSetBack = m_timesModulesWereSetBack;
+    std::span<const ModuleRequestData> requests = m_table.requests(load.root);
+    std::optional<ModuleID> running;
+    size_t first = load.numberOfEndedRequests;
+    size_t place = first;
+    for (; place < requests.size() && !running; ++place) {
+        const ModuleRequestData& request = requests[place];
         ModuleID imported = request.targetModule();
-        if (request.isDeferred || !isCommonJSModuleOrFacade(imported)) {
-            if (endsFilesThatRunAhead(request))
-                break;
-            continue;
-        }
-        if (isBeingEvaluated(imported))
-            return imported;
+        bool isFile = !request.isRequire && !request.isDeferred && isCommonJSModuleOrFacade(imported);
+        if (!isFile && !request.isRequire && endsFilesThatRunAhead(request))
+            break;
+        if (isFile && isEvaluatingModuleOrFileBehind(imported))
+            running = imported;
+        else if (load.numberOfEndedRequests == place && (!isFile || hasEnded(imported)))
+            load.numberOfEndedRequests = place + 1;
     }
-    return std::nullopt;
+    if (place - first > 1)
+        countEvent(*m_instance.vm, RuntimeCounterID::RequestsScannedForRunningFiles, place - first);
+    return running;
+}
+
+std::optional<ModuleID> Modules::evaluatingRequestOfRoot(EagerLoad& load) const
+{
+    if (!load.runningRequestOfRoot || !isEvaluatingModuleOrFileBehind(*load.runningRequestOfRoot))
+        load.runningRequestOfRoot = evaluatingModuleOrFacade(load);
+    return load.runningRequestOfRoot;
 }
 
 bool Modules::shouldDeferAsyncLoad(ModuleID moduleOrFacade) const
@@ -2423,6 +2456,7 @@ void Modules::runSynchronousStepsInFrontOf(ModuleID file)
         vm.didEnterVM = true;
         scope.assertNoException();
     }
+    RELEASE_ASSERT(taken <= steps.size());
     steps.removeAt(0, taken);
     steps.insertVector(0, unfinishedModuleSteps);
 }
@@ -2530,8 +2564,8 @@ void Modules::resumeDeferredJobs()
         return;
     m_moduleWithDeferredJobs = std::nullopt;
     if (VM::SynchronousModuleQueue* steps = std::exchange(m_deferredLoaderSteps, nullptr)) {
-        if (steps != m_instance.vm->m_synchronousModuleQueue)
-            m_instance.vm->m_synchronousModuleQueue->tasks.appendVector(std::exchange(steps->tasks, { }));
+        if (auto* innermost = m_instance.vm->m_synchronousModuleQueue; innermost && innermost != steps)
+            innermost->tasks.appendVector(std::exchange(steps->tasks, { }));
         return;
     }
     m_deferredJobs->moveTasksAfter(0, m_instance.vm->defaultMicrotaskQueue());
@@ -2683,7 +2717,11 @@ bool Modules::isNotLoaded(ModuleID module)
         return false;
     if (ModuleRecord* record = recordIfExists(module))
         return record->status() == CyclicModuleRecord::Status::New || record->status() == CyclicModuleRecord::Status::Unlinked;
-    return storedStatus(module) == StoredModuleStatus::Unlinked && isNotLoadedWithoutStatus(module, data(module)) && !wasFetchedByFailedLoad(module);
+    if (storedStatus(module) != StoredModuleStatus::Unlinked)
+        return false;
+    if (m_loadsWithoutCells->contains(module)) [[unlikely]]
+        return true;
+    return isNotLoadedWithoutStatus(module, data(module)) && !wasFetchedByFailedLoad(module);
 }
 
 void Modules::noteModulesLoadedWith(ModuleID root)
@@ -2792,7 +2830,8 @@ void Modules::noteLoadOfEachModuleWith(ModuleID root)
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isLeftAsLoaded(ModuleID module) const
 {
     ModuleRecord* record = isCommonJSModuleOrFacade(module) ? nullptr : recordIfExists(module);
-    return record && record->status() == CyclicModuleRecord::Status::Unlinked && !data(module).capturesExports();
+    bool isUnlinked = record ? record->status() == CyclicModuleRecord::Status::Unlinked : m_loadsWithoutCells->isUnlinkedWithoutRecord(module);
+    return isUnlinked && !data(module).capturesExports();
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isModuleWithoutRecord(const ModuleData& moduleData, StoredModuleStatus stored) const
@@ -2802,7 +2841,11 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isModuleWithoutRecord(const ModuleD
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isFoundWithoutRecord(ModuleID module, const ModuleData& moduleData, StoredModuleStatus stored)
 {
-    return stored == StoredModuleStatus::Unlinked && !moduleData.isOfLibrary() && isNotLoadedWithoutStatus(module, moduleData);
+    if (stored != StoredModuleStatus::Unlinked || moduleData.isOfLibrary())
+        return false;
+    if (m_loadsWithoutCells->contains(module)) [[unlikely]]
+        return !isLeftAsLoaded(module);
+    return isNotLoadedWithoutStatus(module, moduleData);
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isNeitherOfProgramNorData(const ModuleData& moduleData, StoredModuleStatus stored) const
@@ -3032,6 +3075,7 @@ bool Modules::planLevelsOfLoad(ModuleID root)
             return false;
         return record->isRequestedByWalkedModule() || m_loadsInFlight.hasRoot(module);
     };
+    const LoadsWithoutCells* loadsWithoutCells = m_loadsWithoutCells->isEmpty() ? nullptr : m_loadsWithoutCells.get();
     const uint32_t isNotFound = takeMarkOfSearch();
     const uint32_t firstPlaceFound = isNotFound + 1;
     PlacesSeenByPlans& placesSeen = m_placesSeenByPlans;
@@ -3094,9 +3138,11 @@ bool Modules::planLevelsOfLoad(ModuleID root)
                 StoredModuleStatus stored = storedStatus(target);
                 bool isFound;
                 bool isFile = false;
-                if (isModuleWithoutRecord(targetData, stored))
+                if (isModuleWithoutRecord(targetData, stored)) {
+                    if (loadsWithoutCells && loadsWithoutCells->isNewWithoutRecord(target))
+                        return false;
                     isFound = isFoundWithoutRecord(target, targetData, stored);
-                else if (isNeitherOfProgramNorData(targetData, stored))
+                } else if (isNeitherOfProgramNorData(targetData, stored))
                     isFound = isFile = isBuiltinModuleNewToLoader(target);
                 else if (wasLoadedWithEarlierGraph(target) || isLeftAsLoaded(target))
                     isFound = false;
@@ -3702,7 +3748,7 @@ void Modules::failMainModuleThatWaited()
 void Modules::recordEvaluationIfNothingIsLeftToRun(ModuleID module)
 {
     ASSERT(status(module) == ModuleStatus::Linked);
-    if (!isPassedOverByEvaluation(data(module)))
+    if (data(module).startsInCompiledCode() || !isPassedOverByEvaluation(data(module)))
         return;
     BitVector seen(m_table.size());
     seen.quickSet(module.index());
@@ -4859,22 +4905,24 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     SetForScope activeSynchronousLoad(m_activeSynchronousLoad, ++m_synchronousLoadCount);
     SetForScope innermostSyncLoadRoot(m_innermostSyncLoadRoot, std::optional(module));
     SetForScope outermostSynchronousLoad(m_outermostSynchronousLoad, m_outermostSynchronousLoad ? m_outermostSynchronousLoad : m_activeSynchronousLoad);
+    auto stopHoldingSteps = [&] {
+        if (m_deferredLoaderSteps == m_instance.vm->m_synchronousModuleQueue) {
+            m_deferredLoaderSteps = nullptr;
+            m_moduleWithDeferredJobs = std::nullopt;
+        }
+    };
     auto leaveLoad = [&] {
         if (!queue)
             return;
         if (m_rootAwaitingLoader == module)
             m_rootAwaitingLoader = std::nullopt;
-        VM::SynchronousModuleQueue* steps = m_instance.vm->m_synchronousModuleQueue;
-        if (m_deferredLoaderSteps == steps) {
-            m_deferredLoaderSteps = nullptr;
-            m_moduleWithDeferredJobs = std::nullopt;
-        }
+        stopHoldingSteps();
         leaveStepsOfLoaderToJobs();
         queue.reset();
     };
     auto didLeaveLoad = makeScopeExit(leaveLoad);
     if (loaderForRequire != LoaderForRequire::IsNeeded) {
-        evaluateImportedCommonJSModules(module, m_instance.vm->synchronousModuleQueue() ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
+        evaluateImportedCommonJSModules(module, queue ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
         RETURN_IF_EXCEPTION(scope, void());
         needsLoader |= m_rootAwaitingLoader == module;
         if (!needsLoader && status(module) != statusAtStart)
@@ -4882,9 +4930,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     }
 
     JSPromise* promise = nullptr;
-    if (size_t handed = m_transferredSynchronousLoads.findIf([&](const TransferredLoad& load) { return load.root == module; }); handed != notFound) [[unlikely]] {
+    if (size_t handed = m_transferredSynchronousLoads.findIf([&](const TransferredLoad& load) { return load.root == module; }); queue && handed != notFound) [[unlikely]] {
         promise = m_transferredSynchronousLoads[handed].promise.get();
         m_transferredSynchronousLoads.removeAt(handed);
+        stopHoldingSteps();
         SetForScope isInHostRequest(m_currentHostRequest, true);
         JSModuleLoader::drainSynchronousModuleQueue(realm);
     } else if (needsLoader) {
@@ -4949,21 +4998,15 @@ void Modules::markRefusedEvaluation(ModuleID required, int64_t firstOrder)
     while (!work.isEmpty()) {
         ModuleID module = work.takeLast();
         ModuleRecord* record = recordIfExists(module);
-        if (!record || record->wasRequireRefused() || record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+        if (!record || record->wasRequireRefused() || record->wasEvaluatedByImport() || record->status() != CyclicModuleRecord::Status::EvaluatingAsync)
             continue;
         auto order = record->asyncEvaluationOrder();
         if (!order.hasOrder() || order.order() < firstOrder)
             continue;
-        record->setWasRequireRefused();
+        record->setWasRequireRefused(true);
         for (const ModuleRequestData& request : m_table.imports(module))
             work.append(request.targetModule());
     }
-}
-
-bool ModuleRecord::wasRequireRefused(CyclicModuleRecord* module)
-{
-    auto* compiled = dynamicDowncast<ModuleRecord>(module);
-    return !compiled || compiled->m_wasRequireRefused;
 }
 
 void Modules::evaluateEagerLoadRoot(ModuleID root)
@@ -5412,7 +5455,7 @@ bool Modules::wasImporterLoaded(ModuleID importer) const
 {
     if (status(importer) > ModuleStatus::Linked || (m_entryPointIsLinked && data(importer).isLinkedWithEntryPoint() && !m_modulesLinkedAfterEntryPoint.get(importer.index())))
         return true;
-    if (ModuleRecord* record = recordIfExists(importer); record && record->status() != CyclicModuleRecord::Status::New)
+    if (ModuleRecord* record = recordIfExists(importer); record ? record->status() != CyclicModuleRecord::Status::New : m_loadsWithoutCells->isUnlinkedWithoutRecord(importer))
         return true;
     return data(importer).isESModuleOfProgram() && (wasLoadedWithGraph(importer) || isBelowRootWhoseFilesRun(importer));
 }
@@ -5467,6 +5510,8 @@ JSValue Modules::loadEvictedFile(ModuleID file, ModuleID referrer)
     m_filesToLoadAgain.clear(file.index());
     if (storesStatus)
         setStoredStatus(file, StoredModuleStatus::Evaluating);
+    bool isFile = data(file).kind == ModuleKind::CommonJs;
+    JSValue exportsBefore = isFile ? exportsGivenBackToCompiledCode(file) : JSValue();
     JSString* path = pathString(file);
     if (String text = m_table.fullPath(file); text.contains('?')) [[unlikely]]
         path = jsString(*m_instance.vm, text.left(text.reverseFind('?')));
@@ -5482,7 +5527,8 @@ JSValue Modules::loadEvictedFile(ModuleID file, ModuleID referrer)
     }
     if (storesStatus)
         setStoredStatus(file, StoredModuleStatus::Evaluated);
-    if (storesExports) {
+    if (storesExports && (!isFile || exportsGivenBackToCompiledCode(file) != exportsBefore)) {
+        m_filesCapturedAfterLoadingAgain.set(file.index());
         recaptureExports(file);
         RETURN_IF_EXCEPTION(scope, { });
     }
@@ -5509,8 +5555,10 @@ JSValue Modules::requireThroughCache(ModuleID target, ModuleID referrer)
     JSValue answered = isMockedLibraryModule(target) ? answerRequireWithMock(target, referrer) : answerRequire(target);
     RETURN_IF_EXCEPTION(scope, { });
     addToRequireCache(target, answered);
-    if (referrer)
-        ensureWaysTo(target).firstRequirer = referrer;
+    if (referrer) {
+        ensureWaysTo(target);
+        setFirstRequirerOf(target, referrer);
+    }
     return answered;
 }
 
@@ -5659,11 +5707,15 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         bool isPending = m_modulesWithPendingMock.get(target.index());
         if ((isOverActiveMock || (isPending && wasOriginalEvaluated(target))) && host().shouldBypassMock && host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false)) {
             auto waiting = m_pendingMockCalls.find(target);
-            if (!isOverActiveMock || !isPending || waiting == m_pendingMockCalls.end() || !waiting->value.keepsActiveMock || m_evictedActiveMocks.get(target.index()))
+            bool isStanding = isOverActiveMock && !m_evictedActiveMocks.get(target.index());
+            bool isKept = isStanding && isPending && waiting != m_pendingMockCalls.end() && (waiting->value.keepsActiveMock || waiting->value.activeMockUse == ActiveMockUse::ByStatements);
+            LoadedModule& held = ensureLoaded(target);
+            bool isInRequireMap = isStanding && held.wasRequiredUnderPreloadMock && held.requiredValue && held.activeMock.get() == held.preloadMock.get();
+            if (!isKept && (isPending || !isInRequireMap))
                 RELEASE_AND_RETURN(scope, requireOriginalUnderMock(target));
-            if (isMockedByFactoryThatTakesOriginal(target))
+            if (isPending && isMockedByFactoryThatTakesOriginal(target))
                 m_filesWithRejectedRequire.set(fileOf(target).index());
-            if (LoadedModule& held = ensureLoaded(target); held.wasRequiredUnderPreloadMock && held.requiredValue && held.activeMock.get() == held.preloadMock.get())
+            if (isInRequireMap)
                 return held.requiredValue.get();
             JSObject* stashed = moduleNamespace(target, ModulePhase::Evaluation);
             RETURN_IF_EXCEPTION(scope, { });
@@ -6464,6 +6516,66 @@ NEVER_INLINE void Modules::lookAtExportsOfModuleObject(ModuleID module, RequireR
         readExportsOffModuleObjectIntoVariable(module);
 }
 
+bool Modules::tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer)
+{
+    bool isOrdinaryRun = m_showsWaysBetweenModuleObjects && m_isMainCommonJSModuleDecided && !m_mocks && !m_loadsModulesIndividually && !m_hasRequestedPreload
+        && !m_hasBegunTestFile && !m_hasReloadableModules && !m_activeMockCount && m_evictedFiles.isEmpty();
+    if (!isOrdinaryRun || data(target).kind != ModuleKind::CommonJs || !isFileOfProgram(target) || wasLetGoByLoader(target))
+        return false;
+    const LoadedModule* required = loadedIfExists(target);
+    const LoadedModule* requirer = loadedIfExists(referrer);
+    auto hasModuleObject = [](const LoadedModule* loaded) {
+        return loaded && (loaded->requirer || loaded->moduleObjectFromRequire || loaded->failedModuleObject || loaded->hasStaleFirstRequire);
+    };
+    if (hasModuleObject(required) || hasModuleObject(requirer))
+        return false;
+
+    ModuleStatus current = status(target);
+    uint64_t pair = static_cast<uint64_t>(referrer.index() + 1) << 32 | target.index();
+    if (current == ModuleStatus::Evaluated || current == ModuleStatus::Evaluating) {
+        if (m_recentRequires.isEmpty()) [[unlikely]]
+            m_recentRequires.fill(0, maxRecentRequires);
+        if (std::exchange(m_recentRequires[target.index() % maxRecentRequires], pair) == pair)
+            return true;
+        constexpr size_t fewestSettledTogether = 1024;
+        if (m_ordinaryRequires.size() >= std::max<size_t>(fewestSettledTogether, 2 * m_recordedRequires.size())) [[unlikely]]
+            settleOrdinaryRequiresSlowCase();
+        m_ordinaryRequires.append(pair);
+        return true;
+    }
+    if (current > ModuleStatus::Linked)
+        return false;
+
+    if (!m_recordedRequires.add(pair, RecordedRequire::Begun).isNewEntry)
+        return false;
+    if (m_recordedRequireIndex) [[unlikely]]
+        m_recordedRequireIndex->addRequire(pair);
+    bool isRequestedByLoader = wasRequestedByLoader(target);
+    if (!isRequestedByLoader)
+        m_filesLoadedByRequire.set(target.index());
+    if (isRequestedByLoader || firstRequirerOf(target) || (required && required->firstUncompiledRequirer))
+        return true;
+    setFirstRequirerOf(target, referrer);
+    m_firstRequires.append({ referrer, target });
+    if (m_recordedRequireIndex) [[unlikely]]
+        m_recordedRequireIndex->addFirstRequire(referrer, target);
+    return true;
+}
+
+NEVER_INLINE void Modules::settleOrdinaryRequiresSlowCase()
+{
+    for (uint64_t pair : std::exchange(m_ordinaryRequires, { })) {
+        auto recorded = m_recordedRequires.add(pair, RecordedRequire::Returned);
+        if (!recorded.isNewEntry) {
+            if (recorded.iterator->value != RecordedRequire::Begun)
+                continue;
+            recorded.iterator->value = RecordedRequire::Returned;
+        } else if (m_recordedRequireIndex)
+            m_recordedRequireIndex->addRequire(pair);
+        ensureWaysTo(ModuleID(static_cast<uint32_t>(pair >> 32) - 1)).requiredModules.append(ModuleID(static_cast<uint32_t>(pair)));
+    }
+}
+
 template<Modules::RequireResolver resolver>
 void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreatedRequire, JSObject* staleRequirerObject, bool isAfterLoad)
 {
@@ -6516,6 +6628,7 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         markNamespaceAsRequired(target);
     if (!m_showsWaysBetweenModuleObjects || !(isFileOfProgram(target) || targetData.kind == ModuleKind::Data))
         return;
+    settleOrdinaryRequires();
     if (isCommonJSFile)
         noteRequireOfFile(target);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -6567,7 +6680,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         LoadedModule* required = loadedIfExists(target);
         if (firstRequirerOf(target) || (required && (required->firstUncompiledRequirer || (required->isCreatedByRequireCache && required->moduleObjectFromRequire))) || (isCommonJSFile && wasRequestedByLoader(target)))
             return;
-        ensureWaysTo(target).firstRequirer = referrer;
+        ensureWaysTo(target);
+        setFirstRequirerOf(target, referrer);
         bool isListed = required && std::exchange(required->hasStaleFirstRequire, false) && filesFirstRequiredBy(referrer).contains(target);
         if (!isListed) {
             m_firstRequires.append({ referrer, target });
@@ -6699,10 +6813,17 @@ bool Modules::wasRequestedByLoader(ModuleID file)
 
 bool Modules::wasRequestedByLoad(EagerLoad& load, ModuleID file)
 {
-    std::optional<ModuleID> running = evaluatingModuleOrFacade(load);
+    if (load.moduleOrFacade == load.root) {
+        if (file != fileOf(load.root) || !isEvaluatingModuleOrFileBehind(*load.moduleOrFacade))
+            return false;
+        load.requested.ensureSize(m_table.size());
+        load.requested.quickSet(file.index());
+        return true;
+    }
+    std::optional<ModuleID> running = evaluatingRequestOfRoot(load);
     if (!running)
         return false;
-    if (load.requested.isEmpty()) {
+    if (!std::exchange(load.hasBegunToCollectRequests, true)) {
         load.requested.ensureSize(m_table.size());
         load.requested.quickSet(fileOf(load.root).index());
         load.nextLevelImporters.append(load.root);
@@ -6814,8 +6935,10 @@ bool Modules::delegatesToStartingHost(ModuleID module)
     m_testFilesOutOfRequireCache.clear(fileOf(module).index());
     m_testFilesWhoseMockOfDataEnded.clear(fileOf(module).index());
     // An earlier test file may have written this one.
-    if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]]
+    if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]] {
+        m_runsTextNewerThanBuild = true;
         delegateToHostUnlessEvaluated(fileOf(module));
+    }
     return isEvicted(module);
 }
 
@@ -6993,6 +7116,7 @@ void Modules::discardModuleObjectOfMock(ModuleID file)
         case RecordedRequire::ReturnedAndNotListed:
             m_recordedRequires.remove(recorded);
             recordedRequireIndex().removeRequire(key);
+            forgetLastRequires();
             break;
         }
     }
@@ -7004,8 +7128,8 @@ void Modules::discardModuleObjectOfMock(ModuleID file)
     loaded->exportsGivenToObjectMadeByRequire.set(*this, JSValue());
     loaded->firstUncompiledRequirer.set(*this, nullptr);
     loaded->hasStaleFirstRequire = true;
-    if (WaysToModule* ways = waysToIfRecorded(file))
-        ways->firstRequirer = requirerInFlight;
+    if (waysToIfRecorded(file))
+        setFirstRequirerOf(file, requirerInFlight);
 }
 
 void Modules::clearNewChildren(ModuleID module)
@@ -7095,11 +7219,13 @@ void Modules::clearRejectedFirstRequire(ModuleID required)
     bool hasUncompiledFirstRequirer = !requirer && loaded && loaded->firstUncompiledRequirer;
     if (!requirer && !hasUncompiledFirstRequirer)
         return;
+    settleOrdinaryRequires();
     bool hadNotReturned = m_recordedRequires.removeIf([&](const auto& recorded) {
         return static_cast<uint32_t>(recorded.key) == required.index() && recorded.value == RecordedRequire::BegunFirstESModuleRequire;
     });
     if (!hadNotReturned)
         return;
+    forgetLastRequires();
     if (hasUncompiledFirstRequirer) {
         loaded->firstUncompiledRequirer.set(*this, nullptr);
         return;

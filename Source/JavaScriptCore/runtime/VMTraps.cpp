@@ -372,14 +372,12 @@ void VMTraps::initializeSignals()
 
 void VMTraps::willDestroyVM()
 {
+    Locker locker { *m_trapSignalingLock };
     m_isShuttingDown = true;
 #if ENABLE(SIGNAL_BASED_VM_TRAPS)
     if (m_signalSender) {
-        {
-            Locker locker { *m_trapSignalingLock };
-            while (!m_signalSender->isStopped(locker))
-                m_condition->wait(*m_trapSignalingLock);
-        }
+        while (!m_signalSender->isStopped(locker))
+            m_condition->wait(*m_trapSignalingLock);
         m_signalSender = nullptr;
     }
 #endif
@@ -396,14 +394,13 @@ CONCURRENT_SAFE void VMTraps::cancelThreadStopIfNeeded()
 CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 {
     ASSERT(!m_threadStopRequested);
-    ASSERT(!m_isShuttingDown);
 
     m_stack.requestStop();
 
     m_needToInvalidateCodeBlocks = true;
 
 #if ENABLE(SIGNAL_BASED_VM_TRAPS)
-    if (!Options::usePollingTraps()) {
+    if (!Options::usePollingTraps() && !m_isShuttingDown) {
         // sendSignal() can loop until it has confirmation that the mutator thread
         // has received the trap request. We'll call it from another thread so that
         // requestThreadStopIfNeeded() does not block.

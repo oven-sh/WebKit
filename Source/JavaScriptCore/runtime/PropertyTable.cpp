@@ -216,7 +216,7 @@ bool PropertyTable::isFrozen() const
     return result;
 }
 
-PropertyOffset PropertyTable::renumberPropertyOffsets(JSObject* object, unsigned inlineCapacity, Vector<JSValue>& values)
+PropertyOffset PropertyTable::renumberPropertyOffsets(JSObject* object, unsigned inlineCapacity, Vector<JSValue, 0, CrashOnOverflow, 16, ValuesMalloc>& values)
 {
     ASSERT(values.size() == size());
     unsigned i = 0;

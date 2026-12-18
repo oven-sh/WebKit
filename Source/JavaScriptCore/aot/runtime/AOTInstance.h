@@ -178,9 +178,9 @@ struct LazyStringWords {
     uint64_t capacity;
 };
 
-enum class InlineAllocation : unsigned { Promise, Map, BoundFunction, BigInt, RegExpObject, NullPrototypeObject, RegExpMatchesArray, Set, GetterSetter, Arguments, MappedArguments, DefaultFinalObject, SmallNullPrototypeObject, MapIterator, SetIterator, ArrayIterator, Proxy, WeakMap, WeakSet };
-static constexpr unsigned numberOfInlineAllocations = 19;
-static_assert(static_cast<unsigned>(InlineAllocation::WeakSet) + 1 == numberOfInlineAllocations);
+enum class InlineAllocation : unsigned { Promise, Map, BoundFunction, BigInt, RegExpObject, NullPrototypeObject, RegExpMatchesArray, Set, GetterSetter, Arguments, MappedArguments, DefaultFinalObject, SmallNullPrototypeObject, MapIterator, SetIterator, ArrayIterator, Proxy, WeakMap, WeakSet, FullPromiseReaction };
+static constexpr unsigned numberOfInlineAllocations = 20;
+static_assert(static_cast<unsigned>(InlineAllocation::FullPromiseReaction) + 1 == numberOfInlineAllocations);
 static constexpr unsigned smallObjectInlineCapacity = 2;
 
 struct InlineAllocationData {
@@ -217,6 +217,9 @@ struct AllocationWords {
     uint64_t compactTableHeader;
     const uint64_t* compactTableGrowthPlans;
     uint32_t textBufferStructureID;
+    void* arrayWithStorageSpace;
+    void* savedFrameSpace;
+    void* compactTableSpace;
 };
 static_assert(AllocationWords::numberOfCopiesWithoutFrame * sizeof(const MappedCopy*) <= InstanceLayout::bytesReservedForCopiesWithoutFrame);
 
@@ -248,6 +251,7 @@ struct RealmWords {
     uint32_t boundFunctionStructureID;
     uint32_t hostFunctionStructureID;
     uint32_t atomListStructureID;
+    uint32_t constantListStructureID;
     EncodedJSValue linkTimeConstants[JSC::numberOfLinkTimeConstants];
     const void* smallIntStrings;
     const void* intStrings;
@@ -280,6 +284,8 @@ struct IterationWords {
     JSCell* structureOfPrototypeAbove;
     JSCell* nextOfMatchIterator;
     JSCell* iteratorOfPrototypeAbove;
+    // Not a root: a collection forgets it.
+    JSCell* reusedEntryPair;
     int32_t placeOfNext;
     int32_t placeOfIterator;
 };
@@ -430,11 +436,15 @@ struct Instance : InstanceHeader {
     static constexpr ptrdiff_t offsetOfAnswerHandlers(AnswerHandlerTable);
 
     std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> boxedCalls() { return std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> { reinterpret_cast<BoxedCallEntry*>(reinterpret_cast<uint8_t*>(this) + offsetOfBoxedCalls()), StubWords::numberOfBoxedCallEntries }; }
+    std::span<BoxedCallEntry, StubWords::numberOfBoxedCallRows> boxedCallRows() { return std::span<BoxedCallEntry, StubWords::numberOfBoxedCallRows> { boxedCalls().data() - 1, StubWords::numberOfBoxedCallRows }; }
     static constexpr ptrdiff_t offsetOfBoxedCalls();
     std::span<const MappedCopy*, AllocationWords::numberOfCopiesWithoutFrame> copiesWithoutFrame() { return std::span<const MappedCopy*, AllocationWords::numberOfCopiesWithoutFrame> { reinterpret_cast<const MappedCopy**>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfCopiesWithoutFrame), AllocationWords::numberOfCopiesWithoutFrame }; }
     std::span<KeyedValuePlace, KeyedValuePlace::numberOfPlaces> keyedValuePlaces() { return std::span<KeyedValuePlace, KeyedValuePlace::numberOfPlaces> { reinterpret_cast<KeyedValuePlace*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfKeyedValuePlaces), KeyedValuePlace::numberOfPlaces }; }
     static constexpr ptrdiff_t offsetOfAcceptedKindsOfValues = InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(KeyedValuePlace::numberOfPlaces * sizeof(KeyedValuePlace) + KeyedValuePlace::numberOfPlacesPerAccess * sizeof(RestOfPlaceForStores));
     std::span<AcceptedKindOfValue, AcceptedKindOfValue::numberOfEntries> acceptedKindsOfValues() { return std::span<AcceptedKindOfValue, AcceptedKindOfValue::numberOfEntries> { reinterpret_cast<AcceptedKindOfValue*>(reinterpret_cast<uint8_t*>(this) + offsetOfAcceptedKindsOfValues), AcceptedKindOfValue::numberOfEntries }; }
+    static constexpr ptrdiff_t offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors = offsetOfAcceptedKindsOfValues + static_cast<ptrdiff_t>(AcceptedKindOfValue::numberOfEntries * sizeof(AcceptedKindOfValue));
+    std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays> headersOfPrototypeSlotsOfOrdinaryConstructors() { return std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays> { reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(this) + offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors), PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays }; }
+    std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> prototypeChainFilters() { return std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> { reinterpret_cast<PrototypeChainFilter*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfPrototypeChainFilters), PrototypeChainFilter::numberOfFilters }; }
 
     template<typename Visitor>
     void visitRoots(Visitor& visitor)
@@ -482,9 +492,9 @@ constexpr ptrdiff_t Instance::offsetOfAnswerHandlers(AnswerHandlerTable table)
 constexpr ptrdiff_t Instance::offsetOfBoxedCalls()
 {
 #if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
-    return InstanceLayout::offsetOfBoxedCalls;
+    return InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(sizeof(BoxedCallEntry));
 #else
-    return AOT_INSTANCE_OFFSET(stubs.boxedCalls);
+    return AOT_INSTANCE_OFFSET(stubs.boxedCallRows) + static_cast<ptrdiff_t>(sizeof(BoxedCallEntry));
 #endif
 }
 
@@ -502,7 +512,7 @@ static_assert(AOT_INSTANCE_OFFSET(defaultCollator) < InstanceLayout::offsetOfWor
 static_assert(!OBJECT_OFFSETOF(InstanceHeader, runtimeTable));
 #endif
 #if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
-static_assert(UINT8_MAX * sizeof(BoxedCallEntry) <= InstanceLayout::bytesReservedForBoxedCalls);
+static_assert((UINT8_MAX + 1) * sizeof(BoxedCallEntry) <= InstanceLayout::bytesReservedForBoxedCalls);
 static_assert(InstanceLayout::offsetOfBoxedCalls < 0
     ? InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForBoxedCalls + sizeof(InstancePrefix)) <= 0
     : static_cast<ptrdiff_t>(sizeof(Instance)) <= InstanceLayout::offsetOfBoxedCalls);
@@ -516,7 +526,8 @@ static_assert(InstanceLayout::offsetOfLoopPollPage() < 0 || sizeof(Instance) <= 
 static_assert(sizeof(InstancePrefix) + InstanceLayout::bytesReservedForLoopPollPage <= InstanceLayout::bytesReservedForPrefixAndPollPage);
 static_assert(sizeof(InstancePrefix) <= 32 * KB);
 static_assert(sizeof(RememberedSlot<uint32_t>) == InstanceLayout::sizeOfStringCell);
-static_assert(Instance::offsetOfAcceptedKindsOfValues + static_cast<ptrdiff_t>(AcceptedKindOfValue::numberOfEntries * sizeof(AcceptedKindOfValue)) <= InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces));
+static_assert(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors + static_cast<ptrdiff_t>((PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays) * sizeof(uint64_t)) <= InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces));
+static_assert(PrototypeChainFilter::numberOfFilters * sizeof(PrototypeChainFilter) <= InstanceLayout::bytesReservedForPrototypeChainFilters);
 static_assert(sizeof(GlobalBinding) == InstanceLayout::sizeOfGlobalBinding);
 static_assert(sizeof(TypedArrayAllocation) == 32);
 static_assert(sizeof(UniquedStringImpl) == 24, "The image holds a header of this size per identifier, and a stub scales an identifier number by it.");

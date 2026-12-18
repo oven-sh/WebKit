@@ -86,14 +86,16 @@ public:
         JSCell* unregisterToken = nullptr;
     };
     JS_EXPORT_PRIVATE size_t liveCount(const Locker<JSCellLock>&);
-    Vector<LiveRegistration> liveRegistrations(const Locker<JSCellLock>&) const;
+    using CopiedLiveRegistrations = Vector<LiveRegistration, 0, CrashOnOverflow, 16, ValuesMalloc>;
+    CopiedLiveRegistrations liveRegistrations(const Locker<JSCellLock>&) const;
 
     struct DeadRegistration {
         JSValue heldValue;
         JSCell* unregisterToken = nullptr;
     };
     JS_EXPORT_PRIVATE size_t deadCount(const Locker<JSCellLock>&);
-    Vector<DeadRegistration> deadRegistrations(const Locker<JSCellLock>&) const;
+    using CopiedDeadRegistrations = Vector<DeadRegistration, 0, CrashOnOverflow, 16, ValuesMalloc>;
+    CopiedDeadRegistrations deadRegistrations(const Locker<JSCellLock>&) const;
 
 private:
     JSFinalizationRegistry(VM& vm, Structure* structure)
@@ -108,9 +110,9 @@ private:
         WriteBarrier<Unknown> holdings;
     };
 
-    using LiveRegistrations = Vector<Registration>;
+    using LiveRegistrations = Vector<Registration, 0, CrashOnOverflow, 16, WeakKeysMalloc>;
     // We don't need the target anymore since we know it's dead.
-    using DeadRegistrations = Vector<WriteBarrier<Unknown>>;
+    using DeadRegistrations = Vector<WriteBarrier<Unknown>, 0, CrashOnOverflow, 16, ValuesMalloc>;
 
     // Note that we don't bother putting a write barrier on the key or target because they are weakly referenced.
     HashMap<JSCell*, LiveRegistrations> m_liveRegistrations;

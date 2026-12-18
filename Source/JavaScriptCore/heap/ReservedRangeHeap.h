@@ -53,7 +53,10 @@ public:
     // Null where none of the multiples of the alignment that were drawn is free.
     static void* tryReserveRandomWindow(size_t, size_t alignment, OSAllocator::Usage, bool isWritable);
     // Every window that is drawn lies between these two. What code knows by a constant address lies outside.
-#if ASAN_ENABLED
+#if BUSE(HARDENED_MALLOC)
+    // Below lie the arenas of mimalloc (see mi_domain_windows).
+    static constexpr uintptr_t lowestRandomAddress = 74 * 1024 * GB;
+#elif ASAN_ENABLED
     // Below lies the shadow of the address sanitizer.
     static constexpr uintptr_t lowestRandomAddress = 33 * 1024 * GB;
 #else

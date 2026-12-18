@@ -38,11 +38,15 @@ private:
         Position position;
         uint32_t next;
     };
-    struct LiveRange {
+    struct LastRead {
         uint32_t watched;
-        Position begin;
-        Position end;
+        Position position;
         uint32_t nextInBlock;
+    };
+    struct LiveAtEnd {
+        uint32_t firstAcrossBlocks;
+        uint32_t nextOfBlock;
+        uint64_t bits;
     };
     struct Safepoint {
         const PatchOperation* patch;
@@ -73,12 +77,14 @@ private:
 
     void findFrameAddresses();
     void findJoinsOfInnerPointers();
+    void findNumbersInAddresses();
+    bool noteNumberInAddress(const Operation*);
+    bool readsNumberInAddress(const Operation* user) const;
     void findWatchedValues();
     void define(const Operation*, const Block*, Position);
     void noteRead(const Operation*, const Block*, Position);
     void noteReadsOf(const Operation*, const Block*, Position);
-    void findLiveRangesOf(uint32_t watched);
-    void extendTo(uint32_t watched, const Block*, Position end);
+    void findLiveness();
 
     const Operation* valueIn(Location location) const
     {
@@ -111,8 +117,13 @@ private:
     bool standsAtHeadOfFramedPartBehind(const WatchedValue&) const;
 
     void checkSafepoint(const Safepoint&);
-    bool checkOperandsOfSuspension(const PatchOperation*);
+    bool checkOperandsOfSuspension(const Safepoint&);
     bool checkAcross(const Operation*, const Safepoint&);
+    bool checkAcross(const WatchedValue& watched, const Safepoint& safepoint)
+    {
+        bool isDefinedBehind = watched.block == m_block && watched.definition >= safepoint.late;
+        return isDefinedBehind || checkAcross(watched.value, safepoint);
+    }
     bool isRootOf(const PatchOperation* suspension, const Operation* value) const { return m_rootOfSuspension[value->index()] == suspension->index(); }
     bool spillHolds(SpillIndex, const Operation*, bool holdsPointer, const Safepoint&) const;
     bool isHeld(const Operation*, const Safepoint&) const;
@@ -134,16 +145,18 @@ private:
     ArenaVector<uint32_t> m_pointersKeptInRareBlock;
     const Block* m_rareBlockThatKeepsPointers { nullptr };
     ArenaVector<Read> m_reads;
-    ArenaVector<LiveRange> m_liveRanges;
-    ArenaVector<const Block*> m_blocksToEnter;
+    ArenaVector<LastRead> m_lastReads;
+    ArenaVector<LiveAtEnd> m_liveAtEnds;
+    ArenaVector<uint32_t> m_watchedAcrossBlocks;
     ArenaVector<uint32_t> m_watchedOf;
     ArenaVector<SpillIndex> m_saveOf;
     ArenaVector<uint32_t> m_rootOfSuspension;
     BitSpan m_isDisplaced;
     BitSpan m_isFrameAddress;
     BitSpan m_joinsInnerPointers;
-    ArenaVector<uint32_t> m_liveRangeIn;
-    ArenaVector<uint32_t> m_firstLiveRangeIn;
+    BitSpan m_isNumberInAddress;
+    ArenaVector<uint32_t> m_firstLastReadIn;
+    ArenaVector<uint32_t> m_firstLiveAtEndOf;
 
     const Block* m_block { nullptr };
     const Operation* m_valueIn[numberOfRegisters] { };
@@ -169,8 +182,9 @@ CollectorRulesChecker::CollectorRulesChecker(Procedure& proc)
     m_isDisplaced = BitSpan::create(m_arena, numberOfOperations);
     m_isFrameAddress = BitSpan::create(m_arena, numberOfOperations);
     m_joinsInnerPointers = BitSpan::create(m_arena, numberOfOperations);
-    m_liveRangeIn.fill(m_arena, proc.numberOfBlocks(), none);
-    m_firstLiveRangeIn.fill(m_arena, proc.numberOfBlocks(), none);
+    m_isNumberInAddress = BitSpan::create(m_arena, numberOfOperations);
+    m_firstLastReadIn.fill(m_arena, m_order.blocksInOrder().size(), none);
+    m_firstLiveAtEndOf.fill(m_arena, m_order.blocksInOrder().size(), none);
 }
 
 bool CollectorRulesChecker::needsPointerBeside(const Operation* value) const
@@ -314,6 +328,62 @@ void CollectorRulesChecker::findJoinsOfInnerPointers()
     } while (markedPhiAlreadyPassed);
 }
 
+static bool readsBaseOfInstance(const Operation* base)
+{
+    if (base->opcode() != Load || base->type() != Int64 || !base->has(OperationFlag::NamesPermanentCell))
+        return false;
+    const Operation* instance = base->lastChild();
+    if (instance->opcode() == Add)
+        instance = instance->child(0);
+    return instance->hasNoPosition() || instance->opcode() == ArgumentReg;
+}
+
+static const Operation* numberInAddressOfCell(const Operation* address)
+{
+    const Operation* number = numberInAddress(address);
+    if (!number || number->opcode() != ZExt32)
+        return nullptr;
+    return readsBaseOfInstance(address->child(address->child(0) == number)) ? number : nullptr;
+}
+
+bool CollectorRulesChecker::noteNumberInAddress(const Operation* number)
+{
+    if (number->hasNoPosition() || needsPointerBeside(number) || m_isNumberInAddress.get(number->index()))
+        return false;
+    m_isNumberInAddress.set(number->index());
+    return true;
+}
+
+bool CollectorRulesChecker::readsNumberInAddress(const Operation* user) const
+{
+    if (user->opcode() == ZExt32)
+        return m_isNumberInAddress.get(user->index());
+    return numberInAddressOfCell(user);
+}
+
+void CollectorRulesChecker::findNumbersInAddresses()
+{
+    for (const Block* block : m_order.blocksInOrder()) {
+        for (const Operation* operation : block->operations()) {
+            const Operation* number = numberInAddressOfCell(operation);
+            if (number && noteNumberInAddress(number))
+                noteNumberInAddress(number->child(0));
+        }
+    }
+
+    bool notedChildAlreadyPassed;
+    do {
+        notedChildAlreadyPassed = false;
+        for (const Block* block : m_order.blocksInOrder()) {
+            for (const Operation* upsilon : block->upsilons()) {
+                const Operation* phi = upsilon->phi();
+                if (phi && !m_liveness.isDropped(upsilon) && m_isNumberInAddress.get(phi->index()))
+                    notedChildAlreadyPassed |= noteNumberInAddress(upsilon->child(0)) && upsilon->child(0)->opcode() == Phi;
+            }
+        }
+    } while (notedChildAlreadyPassed);
+}
+
 static bool holdsBitsOfItsChildren(const Operation* value)
 {
     switch (value->opcode()) {
@@ -356,7 +426,7 @@ void CollectorRulesChecker::findWatchedValues()
         Position positionOfEdges = m_order.earlyPositionOf(block, block->size() - 1);
         for (const Operation* upsilon : block->upsilons()) {
             const Operation* phi = upsilon->phi();
-            if (phi && !m_liveness.isDropped(upsilon) && !m_liveness.isDropped(phi))
+            if (phi && !m_liveness.isDropped(upsilon) && !m_liveness.isDropped(phi) && (upsilon->child(0)->hasNoPosition() || !m_isNumberInAddress.get(upsilon->child(0)->index()) || m_isNumberInAddress.get(phi->index())))
                 noteRead(upsilon->child(0), block, positionOfEdges);
         }
     }
@@ -371,7 +441,7 @@ void CollectorRulesChecker::define(const Operation* value, const Block* block, P
                 m_isDisplaced.set(index);
         }
     }
-    if (!needsPointerBeside(value) && !holdsCompressedPointer(value) && !m_isFrameAddress.get(index) && !m_joinsInnerPointers.get(index) && !keeperOf(value))
+    if (!needsPointerBeside(value) && !holdsCompressedPointer(value) && !m_isFrameAddress.get(index) && !m_joinsInnerPointers.get(index) && !m_isNumberInAddress.get(index) && !keeperOf(value))
         return;
     m_watchedOf[index] = m_watched.size();
     m_watched.append(m_arena, WatchedValue { value, block, definition });
@@ -399,36 +469,116 @@ static bool comparesNarrowReferenceWithConstant(const Operation* user, unsigned 
 void CollectorRulesChecker::noteReadsOf(const Operation* operation, const Block* block, Position position)
 {
     forEachLeaf(m_liveness, operation, [&](const Operation* user, unsigned childIndex, const Operation* leaf) {
+        if (!leaf->hasNoPosition() && m_isNumberInAddress.get(leaf->index()) && !readsNumberInAddress(user))
+            return;
         if (!comparesNarrowReferenceWithConstant(user, childIndex, leaf))
             noteRead(leaf, block, position);
     });
 }
 
-void CollectorRulesChecker::findLiveRangesOf(uint32_t watched)
+// Liveness is found for 64 values at a time, the longest-lived first, so that many values which are live across many blocks take few words.
+void CollectorRulesChecker::findLiveness()
 {
-    for (uint32_t read = m_watched[watched].firstRead; read != none; read = m_reads[read].next)
-        extendTo(watched, m_reads[read].block, m_reads[read].position);
-    while (!m_blocksToEnter.isEmpty()) {
-        for (const Block* predecessor : m_order.of(m_blocksToEnter.takeLast()).predecessors)
-            extendTo(watched, predecessor, m_order.endOf(predecessor));
-    }
-}
+    std::span<Block* const> blocks = m_order.blocksInOrder();
+    std::span<uint64_t> definedIn = m_arena.createSpan<uint64_t>(blocks.size());
+    std::span<uint64_t> liveAtHead = m_arena.createSpan<uint64_t>(blocks.size());
+    std::span<uint64_t> liveAtEnd = m_arena.createSpan<uint64_t>(blocks.size());
+    std::span<uint64_t> pendingBlocks = m_arena.createSpan<uint64_t>((blocks.size() + 63) / 64);
+    ArenaVector<uint32_t> blocksWithLiveAtEnd;
+    size_t lastPendingWord = 0;
+    uint32_t numberOfPendingBlocks = 0;
 
-void CollectorRulesChecker::extendTo(uint32_t watched, const Block* block, Position end)
-{
-    uint32_t& range = m_liveRangeIn[block->index()];
-    if (range != none && m_liveRanges[range].watched == watched) {
-        m_liveRanges[range].end = std::max(m_liveRanges[range].end, end);
-        return;
-    }
+    auto indexOf = [&](const Block* block) {
+        return m_order.of(block).orderIndex;
+    };
+    auto addLiveAtHead = [&](uint32_t block, uint64_t bits) {
+        if (!liveAtHead[block]) {
+            pendingBlocks[block / 64] |= uint64_t { 1 } << (block % 64);
+            lastPendingWord = std::max<size_t>(lastPendingWord, block / 64);
+            ++numberOfPendingBlocks;
+        }
+        liveAtHead[block] |= bits;
+    };
+    auto takeLastPendingBlock = [&] {
+        while (!pendingBlocks[lastPendingWord])
+            --lastPendingWord;
+        uint32_t bit = 63 - static_cast<uint32_t>(std::countl_zero(pendingBlocks[lastPendingWord]));
+        pendingBlocks[lastPendingWord] ^= uint64_t { 1 } << bit;
+        --numberOfPendingBlocks;
+        return static_cast<uint32_t>(lastPendingWord * 64 + bit);
+    };
 
-    bool isDefinedHere = m_watched[watched].block == block;
-    uint32_t& first = m_firstLiveRangeIn[block->index()];
-    range = m_liveRanges.size();
-    m_liveRanges.append(m_arena, LiveRange { watched, isDefinedHere ? m_watched[watched].definition : m_order.headOf(block), end, first });
-    first = range;
-    if (!isDefinedHere)
-        m_blocksToEnter.append(m_arena, block);
+    auto addLastRead = [&](uint32_t watched, const Read& read) {
+        uint32_t block = indexOf(read.block);
+        m_lastReads.append(m_arena, LastRead { watched, read.position, m_firstLastReadIn[block] });
+        m_firstLastReadIn[block] = m_lastReads.size() - 1;
+    };
+
+    ArenaVector<Position> distanceToLastRead;
+    distanceToLastRead.fill(m_arena, m_watched.size(), 0);
+    for (uint32_t watched = 0; watched < m_watched.size(); ++watched) {
+        const WatchedValue& value = m_watched[watched];
+        bool isReadInAnotherBlock = false;
+        for (uint32_t read = value.firstRead; read != none; read = m_reads[read].next) {
+            isReadInAnotherBlock |= m_reads[read].block != value.block;
+            distanceToLastRead[watched] = std::max(distanceToLastRead[watched], m_reads[read].position - value.definition);
+        }
+        if (isReadInAnotherBlock) {
+            m_watchedAcrossBlocks.append(m_arena, watched);
+            continue;
+        }
+        for (uint32_t read = value.firstRead; read != none; read = m_reads[read].next)
+            addLastRead(watched, m_reads[read]);
+    }
+    std::ranges::sort(m_watchedAcrossBlocks.span(), std::ranges::greater { }, [&](uint32_t watched) {
+        return distanceToLastRead[watched];
+    });
+
+    for (uint32_t end = m_watchedAcrossBlocks.size(); end;) {
+        uint32_t begin = (end - 1) / 64 * 64;
+        for (uint32_t number = begin; number < end; ++number) {
+            const WatchedValue& value = m_watched[m_watchedAcrossBlocks[number]];
+            uint64_t bit = uint64_t { 1 } << (number - begin);
+            definedIn[indexOf(value.block)] |= bit;
+            for (uint32_t read = value.firstRead; read != none; read = m_reads[read].next) {
+                if (m_reads[read].block != value.block)
+                    addLiveAtHead(indexOf(m_reads[read].block), bit);
+            }
+        }
+
+        while (numberOfPendingBlocks) {
+            uint32_t block = takeLastPendingBlock();
+            uint64_t live = std::exchange(liveAtHead[block], 0);
+            for (const Block* predecessor : m_order.of(blocks[block]).predecessors) {
+                uint32_t index = indexOf(predecessor);
+                uint64_t found = live & ~liveAtEnd[index];
+                if (!found)
+                    continue;
+                if (!liveAtEnd[index])
+                    blocksWithLiveAtEnd.append(m_arena, index);
+                liveAtEnd[index] |= found;
+                if (uint64_t liveThroughBlock = found & ~definedIn[index])
+                    addLiveAtHead(index, liveThroughBlock);
+            }
+        }
+
+        for (uint32_t number = begin; number < end; ++number) {
+            uint32_t watched = m_watchedAcrossBlocks[number];
+            const WatchedValue& value = m_watched[watched];
+            uint64_t bit = uint64_t { 1 } << (number - begin);
+            definedIn[indexOf(value.block)] = 0;
+            for (uint32_t read = value.firstRead; read != none; read = m_reads[read].next) {
+                if (!(liveAtEnd[indexOf(m_reads[read].block)] & bit))
+                    addLastRead(watched, m_reads[read]);
+            }
+        }
+        for (uint32_t block : blocksWithLiveAtEnd) {
+            m_liveAtEnds.append(m_arena, LiveAtEnd { begin, m_firstLiveAtEndOf[block], std::exchange(liveAtEnd[block], 0) });
+            m_firstLiveAtEndOf[block] = m_liveAtEnds.size() - 1;
+        }
+        blocksWithLiveAtEnd.shrink(0);
+        end = begin;
+    }
 }
 
 void CollectorRulesChecker::enter(const Block* block)
@@ -551,26 +701,33 @@ void CollectorRulesChecker::execute(const Step& step)
 
 void CollectorRulesChecker::checkSafepoint(const Safepoint& safepoint)
 {
-    if (safepoint.patch->isSuspension() && !checkOperandsOfSuspension(safepoint.patch))
+    if (safepoint.patch->isSuspension() && !checkOperandsOfSuspension(safepoint))
         return;
 
-    uint32_t* link = &m_firstLiveRangeIn[m_block->index()];
+    uint32_t block = m_order.of(m_block).orderIndex;
+    uint32_t* link = &m_firstLastReadIn[block];
     while (*link != none) {
-        LiveRange& range = m_liveRanges[*link];
-        if (range.begin >= safepoint.late)
-            return;
-        if (range.end <= safepoint.late) {
-            *link = range.nextInBlock;
+        LastRead& read = m_lastReads[*link];
+        if (read.position <= safepoint.late) {
+            *link = read.nextInBlock;
             continue;
         }
-        if (!checkAcross(m_watched[range.watched].value, safepoint))
+        if (!checkAcross(m_watched[read.watched], safepoint))
             return;
-        link = &range.nextInBlock;
+        link = &read.nextInBlock;
+    }
+    for (uint32_t index = m_firstLiveAtEndOf[block]; index != none; index = m_liveAtEnds[index].nextOfBlock) {
+        const LiveAtEnd& live = m_liveAtEnds[index];
+        for (uint64_t bits = live.bits; bits; bits &= bits - 1) {
+            if (!checkAcross(m_watched[m_watchedAcrossBlocks[live.firstAcrossBlocks + std::countr_zero(bits)]], safepoint))
+                return;
+        }
     }
 }
 
-bool CollectorRulesChecker::checkOperandsOfSuspension(const PatchOperation* suspension)
+bool CollectorRulesChecker::checkOperandsOfSuspension(const Safepoint& safepoint)
 {
+    const PatchOperation* suspension = safepoint.patch;
     for (unsigned child = 0; child < suspension->numberOfOperands(); ++child) {
         const Operation* operand = suspension->operands()[child];
         const ValueRep& constraint = suspension->constraintOf(child);
@@ -578,8 +735,11 @@ bool CollectorRulesChecker::checkOperandsOfSuspension(const PatchOperation* susp
             continue;
         if (isFrameAddress(operand))
             return fail(FailureKind::FrameAddressAcrossSuspension, operand);
-        if (constraint.kind() == ValueRep::LateColdAny)
-            m_rootOfSuspension[operand->index()] = suspension->index();
+        if (constraint.kind() != ValueRep::LateColdAny)
+            continue;
+        m_rootOfSuspension[operand->index()] = suspension->index();
+        if (suspension->effects.mayCollect && needsPointerBeside(operand) && !checkAcross(operand, safepoint))
+            return false;
     }
     return true;
 }
@@ -591,6 +751,8 @@ bool CollectorRulesChecker::checkAcross(const Operation* value, const Safepoint&
         return fail(FailureKind::FrameAddressAcrossSuspension, value);
     if (isSuspension && m_joinsInnerPointers.get(value->index()))
         return fail(FailureKind::InnerPointerWithoutOwner, value);
+    if (m_isNumberInAddress.get(value->index()))
+        return fail(FailureKind::NarrowReferenceWithoutPointer, value);
 
     if (!needsPointerBeside(value) && holdsCompressedPointer(value)) {
         bool everyPointerIsHeld = true;
@@ -661,11 +823,11 @@ bool CollectorRulesChecker::run()
 {
     findFrameAddresses();
     findJoinsOfInnerPointers();
+    findNumbersInAddresses();
     findWatchedValues();
-    for (uint32_t watched = m_watched.size(); watched--;)
-        findLiveRangesOf(watched);
-    if (m_liveRanges.isEmpty())
+    if (m_reads.isEmpty())
         return true;
+    findLiveness();
 
     for (const Block* block : m_order.blocksInOrder()) {
         const BlockSteps& range = m_allocation.stepsOf(block);

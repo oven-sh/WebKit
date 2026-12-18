@@ -142,6 +142,8 @@ struct alignas(64) FieldReturn {
     uint32_t name;
     PropertyOffset offset;
     uint16_t offsetOfExtraPropertiesWord;
+    bool leavesNoFieldOutsideSlot;
+    bool clearsMark;
 };
 static_assert(sizeof(FieldReturn) == 1u << FieldReturn::sizeShift && std::is_trivially_copyable_v<FieldReturn> && !offsetof(FieldReturn, markedCopyOfField));
 
@@ -159,6 +161,18 @@ struct AddedExtraProperty {
     GetterSetter* lastAccessor;
 };
 static_assert(std::is_trivially_copyable_v<AddedExtraProperty>);
+
+struct DefinedField {
+    static constexpr unsigned numberOfPlaces = 8;
+
+    UniquedStringImpl* name;
+    const FieldData* field;
+    StructureID structure;
+    uint32_t orderWordBefore;
+    uint32_t orderWordAfter;
+    unsigned attributes;
+};
+static_assert(std::is_trivially_copyable_v<DefinedField>);
 
 struct VariableData {
     static constexpr uint32_t noName = UINT32_MAX;
@@ -326,10 +340,10 @@ struct LayoutData {
     uint32_t isCopiedByWords : 1;
     uint32_t index;
     uint32_t shape;
-    uint32_t size;
+    uint16_t size;
+    uint16_t numberOfOrders;
     uint16_t numberOfFields;
     uint16_t numberOfFieldOperands;
-    uint32_t numberOfOrders;
     int32_t referencesOffset;
     uint32_t ordersOffset;
 
@@ -433,12 +447,12 @@ struct LayoutData {
         return trailingSize(counts);
     }
 };
-static_assert(sizeof(LayoutData) == 32 && offsetof(LayoutData, index) == 4 && isImageRecord<LayoutData>);
+static_assert(sizeof(LayoutData) == 28 && offsetof(LayoutData, index) == 4 && isImageRecord<LayoutData>);
 static_assert(numberOfEnumerators<LayoutKind> <= 1u << 5 && numberOfEnumerators<EvaluationState> <= LayoutData::predictedOnceAndNeverNamedByNumber);
 static_assert(static_cast<uint32_t>(EvaluationState::PredictedOnce) == 1 && !(static_cast<uint32_t>(EvaluationState::ProvenOnce) & 1) && !(static_cast<uint32_t>(EvaluationState::SeenTwice) & 1) && LayoutData::predictedOnceAndNeverNamedByNumber & 1);
 static_assert(numberOfEnumerators<ObjectMutation> <= LayoutData::impossibleMutationBits);
 static_assert(numberOfEnumerators<LayoutKind> <= 1u << 4);
-static_assert(maxFieldsInOrder <= UINT16_MAX);
+static_assert(maxFieldsInOrder <= UINT16_MAX && maxKeyOrdersPerLayout <= UINT16_MAX);
 
 struct EnvironmentData {
     LayoutKind kind;
@@ -492,6 +506,7 @@ public:
     }
 
     size_t size() const { return m_rows.size(); }
+    uint32_t shapeOf(size_t number) const { return m_rows[number].shape; }
     AllocationData operator[](size_t number) const
     {
         const AllocationRow& row = m_rows[number];

@@ -129,7 +129,7 @@ std::unique_ptr<StackTrace> StackTrace::captureStackTrace(size_t maxFrames, size
     // Skip 2 additional frames i.e. StackTrace::captureStackTrace and WTFGetBacktrace.
     framesToSkip += 2;
     size_t capacity = maxFrames + framesToSkip;
-    void** storage = static_cast<void**>(fastMalloc(capacity * sizeof(void*)));
+    void** storage = static_cast<void**>(WTF_MALLOC_FOR_CLASS(StackTrace, capacity * sizeof(void*)));
     size_t size = 0;
     size_t initialFrame = 0;
     int capturedFrames = static_cast<int>(capacity);

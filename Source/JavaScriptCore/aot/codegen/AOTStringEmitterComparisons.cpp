@@ -296,7 +296,6 @@ void StringEmitter::branchOnEqualsLiteralByStub(const OperationContext& context,
         branch(Condition(m_out.castToInt32(callStub(context, AOT::equalsLiteral(operand), { subject }, { .numberedImmediate = NumberedImmediate { m_mentions.add(NumberSpace::String, literal) } }).first)), targets);
         return;
     }
-    recordInlined(literal);
     LValue operands[] = { subject, m_out.constInt64(static_cast<int64_t>(packStringIntoRegister(text))) };
     emitter<RuntimeCallEmitter>().callStubAndBranch(context, equalsLiteralOfLength(operand, text.length()), operands, { }, targets);
 }
@@ -463,7 +462,6 @@ void StringEmitter::branchOnEqualsLiteral(const OperationContext& context, Compa
     else {
         continueIf(hasBits(source ? source->implFlags : flagsInImpl(impl), StringImpl::flagIs8Bit()), unlikelyEdge(slow));
         Pointer characters = source ? source->characters : loadField<Pointer>(impl, m_heaps.StringImpl_data);
-        recordInlined(literal);
         branchOnBytesAt(characters, asBytes(text.span8()), m_heaps.characters8.atAnyIndex(), string, targets);
     }
 
@@ -661,7 +659,6 @@ void StringEmitter::branchOnTextAt(const CharacterView& view, Word32 offset, Str
         m_out.jump(targets.taken);
         return;
     }
-    recordInlined(literal);
 
     auto compare = [&](bool is8Bit) {
         if (!is8Bit) {
@@ -790,7 +787,6 @@ void StringEmitter::generateFindLiteral(const ValueContext& value, SearchDirecti
 
     if (!isForward && text.length() == 1) {
         Word32 codeUnit = word32(text[0]);
-        recordInlined(literal);
         define(value, selectByBranch<Word32>(readsRange ? boolean(false) : isLongRope(string), findInCell, [&] {
             return findCodeUnit(viewOfSubject(), codeUnit, select(lessThan(position, 0), 0, position), direction);
         }, Machine::EdgeClass::Unlikely));

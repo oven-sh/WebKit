@@ -510,7 +510,7 @@ private:
     {
         if (!m_checksProofs || opcodeOf(value) == Opcode::CheckProof)
             return m_checksProofs;
-        ValueID user = depth < mostDepth && m_code.useCountOf(value) == 1 ? m_code.onlyUserOf(value) : ValueID();
+        ValueID user = depth < mostDepth && at(value).traits().isRemovableWhenUnused() && m_code.useCountOf(value) == 1 ? m_code.onlyUserOf(value) : ValueID();
         return user && isOfCheck(user, depth + 1);
     }
     bool hasNoEffects(ValueID value) const { return at(value).traits().isPure() || isOfCheck(value); }
@@ -1301,8 +1301,10 @@ bool SumNestFinder::findNeededSteps()
             });
             step.isNeeded = !isReplaced;
         }
-        if (!step.isNeeded)
+        if (!step.isNeeded) {
+            isComplete &= operation.opcode != Opcode::GetArrayElement || operation.traits().isRemovableWhenUnused() || std::ranges::contains(m_found.sums, step.value, &SumNest::Sum::firstRead);
             continue;
+        }
         readsBehind |= operation.opcode == Opcode::GetTypedArrayElement;
         if (operation.opcode == Opcode::GetArrayElement) {
             bool isNumber = m_generator.representationOf(step.value) == Representation::Double || m_generator.representationOf(step.value) == Representation::OptionalDouble;

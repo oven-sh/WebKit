@@ -221,6 +221,7 @@ namespace JSC::B3 {
     macro(JSPromise_packed, JSPromise::offsetOfPacked(), Mutability::Mutable) \
     macro(JSPromise_slot, JSPromise::offsetOfSlot(), Mutability::Mutable) \
     macro(VM_heap_barrierThreshold, VM::offsetOfHeapBarrierThreshold(), Mutability::Mutable) \
+    macro(VM_heap_concurrentReaderCount, VM::offsetOfHeapConcurrentReaderCount(), Mutability::Mutable) \
     macro(VM_heap_mutatorShouldBeFenced, VM::offsetOfHeapMutatorShouldBeFenced(), Mutability::Mutable) \
     macro(VM_exception, VM::exceptionOffset(), Mutability::Mutable) \
     macro(WatchpointSet_state, WatchpointSet::offsetOfState(), Mutability::Mutable) \

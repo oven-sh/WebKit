@@ -312,7 +312,8 @@ bool Walker::usesBoundHeaderParameters() const
         return value && !m_code.isConstant(value) && bound.get(value.index());
     };
     for (uint32_t index = 0; index < m_code.numberOfValues(); ++index) {
-        if (m_code.at(ValueID(index)).blockIndex != Operation::noBlock && std::ranges::any_of(m_code.at(ValueID(index)).operands(), isBound))
+        const Operation& operation = m_code.at(ValueID(index));
+        if (operation.blockIndex != Operation::noBlock && operation.opcode != Opcode::CheckProof && std::ranges::any_of(operation.operands(), isBound))
             return true;
     }
     for (uint32_t index = 0; index < m_code.numberOfEdges(); ++index) {
@@ -575,6 +576,8 @@ Vector<Reference, 8> Walker::allocateMergedObjectsIn(std::span<const Reference> 
     for (Reference& value : values) {
         ValueID cell = value && value.isValue() ? underlyingCellOf(m_code, value.id()) : ValueID();
         if (!cell || m_code.isConstant(cell) || !isMergedFreshObject(cell) || !m_state.isFresh(Reference::value(cell)))
+            continue;
+        if (std::ranges::count_if(written, [&](Reference other) { return other && other.isValue() && underlyingCellOf(m_code, other.id()) == cell; }) != 1)
             continue;
         if (Reference allocated = allocateMergedObject(*this, cell, m_origin))
             value = allocated;

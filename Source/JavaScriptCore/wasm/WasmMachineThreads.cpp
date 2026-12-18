@@ -31,8 +31,7 @@
 #include "MachineStackMarker.h"
 #include <wtf/NeverDestroyed.h>
 
-namespace JSC { namespace Wasm {
-
+namespace JSC::Wasm {
 
 inline MachineThreads& wasmThreads()
 {
@@ -55,6 +54,9 @@ void barrierInstructionCacheOnAllThreads()
 {
 #if CPU(X86_64)
     return;
+#elif OS(WINDOWS)
+    // Documented to interrupt each processor in the process's affinity; the return from an interrupt is context-synchronizing.
+    FlushProcessWriteBuffers();
 #else
     Locker locker { wasmThreads().getLock() };
     Thread& currentThread = Thread::currentSingleton();
@@ -68,7 +70,6 @@ void barrierInstructionCacheOnAllThreads()
 #endif
 }
 
-    
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

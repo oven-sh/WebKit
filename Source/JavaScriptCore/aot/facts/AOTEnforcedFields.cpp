@@ -389,6 +389,12 @@ TypeID WrittenTypesOfFamilies::find(LayoutID layout, PropertyKeyID key)
     return isNeverType(written.united) ? TypeID() : written.united;
 }
 
+static bool onlyUnknownValuesArriveInEnforcedField(const LinkTables& held, TypeArena& types, FieldReference field)
+{
+    const LinkedCell* seen = held.findCellOfField(field);
+    return seen && seen->leavesOutWhatArrives && (!seen->proven || isNeverType(types.withoutPrimitives(seen->proven, Primitive::UndefinedOrNull | Primitive::Absent)));
+}
+
 static bool holdsSeenStores(const LinkTables& held, TypeArena& types, FieldReference field, TypeID type, bool isExpectedOfUnknownValues)
 {
     const LinkedCell* seen = held.findCellOfField(field);
@@ -404,8 +410,10 @@ static bool holdsSeenStores(const LinkTables& held, TypeArena& types, FieldRefer
     constexpr uint16_t values = Primitive::All & ~Primitive::UndefinedOrNull;
     if ((shown.primitives & values) == values)
         return false;
-    if (seen->leavesOutWhatArrives || shown.hasUnboundedUnknown())
+    if (shown.hasUnboundedUnknown())
         return types.at(type).hasObjects() || types.overlap(stored, type);
+    if (seen->leavesOutWhatArrives)
+        return types.overlap(stored, type);
     if (types.at(type).primitives & Primitive::Number)
         stored = types.withoutPrimitives(stored, Primitive::BigInt);
     return types.isSubset(stored, type);
@@ -497,11 +505,12 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         if (source != SourceOfSlotType::Nothing)
             written = record.declared.written();
         bool isOnlyExpected = record.declared.isExpected() && !record.declared.writtenFlags().contains(PositionFlags::IsFromCompiler);
-        if (isOnlyExpected || written == TypeTable::anything) {
+        bool isOfConstructorFunction = program.at(declaration.layout).has(LayoutFlags::IsConstructorFunction);
+        if (isOnlyExpected || (written == TypeTable::anything && !isOfConstructorFunction)) {
             TypeID ofOthers = writtenInFamilies.find(declaration.layout, record.key);
             TypeID inWords = ofOthers ? typeInWordsOfTestsInEnforcedFields(families, types, ofOthers) : TypeID();
             TypeID expected = inWords && isOnlyExpected && record.declared.written() ? typeInWordsOfTestsInEnforcedFields(families, types, record.declared.written()) : TypeID();
-            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
+            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && (isOnlyExpected || record.declared.has(PositionFlags::IsNever) || !onlyUnknownValuesArriveInEnforcedField(held, types, declaration)) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
                 written = isOnlyExpected ? record.declared.written() : ofOthers;
                 source = SourceOfSlotType::WrittenInFamily;
             }

@@ -495,8 +495,9 @@ JSObject* createGenerator(JSGlobalObject* globalObject, Instance& instance, JSOb
     auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = structureOfGenerator(globalObject, instance, generatorFunction, kind);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    // No frame slots: what a compiled body keeps across a suspension is in its SavedFrame.
     if (kind == CoroutineKind::AsyncGenerator)
-        return JSAsyncGenerator::create(vm, structure);
+        return JSAsyncGenerator::create(vm, structure, 0);
     return Generator::create(vm, structure);
 }
 
@@ -504,7 +505,8 @@ SavedFrame* savedFrameOfGenerator(JSObject* generator)
 {
     if (auto* syncGenerator = dynamicDowncast<Generator>(generator))
         return syncGenerator->savedFrame();
-    JSValue frame = uncheckedDowncast<JSAsyncGenerator>(generator)->frame();
+    // The SavedFrame of a compiled async generator is its Next: what the engine calls to resume it.
+    JSValue frame = uncheckedDowncast<JSAsyncGenerator>(generator)->next();
     return frame.isUndefined() ? nullptr : uncheckedDowncast<SavedFrame>(frame);
 }
 
@@ -515,7 +517,6 @@ void setSavedFrameOfGenerator(VM& vm, JSObject* generator, SavedFrame* saved)
         return;
     }
     auto* asyncGenerator = uncheckedDowncast<JSAsyncGenerator>(generator);
-    asyncGenerator->internalField(JSAsyncGenerator::Field::Frame).set(vm, asyncGenerator, saved);
     asyncGenerator->internalField(JSAsyncGenerator::Field::Next).set(vm, asyncGenerator, saved);
 }
 

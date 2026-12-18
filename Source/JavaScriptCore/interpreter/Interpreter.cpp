@@ -740,15 +740,9 @@ JSCell* Interpreter::appendDirectAsyncCallers(VM& vm, JSCell* owner, Vector<Stac
 #endif
 }
 
-void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
+template<typename IsFirstVisitOfPromise, typename IsFirstVisitOfCombinator>
+static ALWAYS_INLINE JSCell* findAsyncCallerOf(JSCell* awaiter, const IsFirstVisitOfPromise& isFirstVisitOfPromise, const IsFirstVisitOfCombinator& isFirstVisitOfCombinator)
 {
-    RELEASE_ASSERT(Options::useAsyncStackTrace());
-    ASSERT(awaiter);
-
-    AssertNoGC assertNoGC;
-
-    VM& vm = this->vm();
-
     auto getContextValueFromPromise = [&](JSPromise* promise) -> JSValue {
         if (!promise)
             return { };
@@ -764,42 +758,65 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
         return context;
     };
 
-    SmallSet<JSCell*> visitedCombinators;
-    auto getParentGenerator = [&](JSCell* gen) -> JSCell* {
-        JSPromise* awaitedPromise = asyncFunctionPromise(gen);
-        JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
+    JSPromise* awaitedPromise = Interpreter::asyncFunctionPromise(awaiter);
+    if (!awaitedPromise || !isFirstVisitOfPromise(awaitedPromise))
+        return nullptr;
+    JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
 
-        if (!promiseContext)
-            return nullptr;
+    if (!promiseContext)
+        return nullptr;
 
-        // handle simple `await`
-        if (auto* generator = asyncFunctionIn(promiseContext))
-            return generator;
+    // handle simple `await`
+    if (auto* generator = Interpreter::asyncFunctionIn(promiseContext))
+        return generator;
 
-        if (!promiseContext.isCell() || !visitedCombinators.add(promiseContext.asCell()).isNewEntry)
-            return nullptr;
+    if (!promiseContext.isCell() || !isFirstVisitOfCombinator(promiseContext.asCell()))
+        return nullptr;
 
-        // handle `Promise.all`, `Promise.allSettled`, and `Promise.any`
-        if (auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(promiseContext)) {
-            JSValue promiseValue = globalContext->promise();
-            ASSERT(promiseValue);
-            if (auto* promise = dynamicDowncast<JSPromise>(promiseValue)) {
-                if (JSValue promiseContext = getContextValueFromPromise(promise)) {
-                    if (auto* generator = asyncFunctionIn(promiseContext))
-                        return generator;
-                }
-            }
-        }
-
-        // handle and `Promise.race`
-        if (auto* contextPromise = dynamicDowncast<JSPromise>(promiseContext)) {
-            if (JSValue parentContext = getContextValueFromPromise(contextPromise)) {
-                if (auto* generator = asyncFunctionIn(parentContext))
+    // handle `Promise.all`, `Promise.allSettled`, and `Promise.any`
+    if (auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(promiseContext)) {
+        JSValue promiseValue = globalContext->promise();
+        ASSERT(promiseValue);
+        if (auto* promise = dynamicDowncast<JSPromise>(promiseValue)) {
+            if (JSValue promiseContext = getContextValueFromPromise(promise)) {
+                if (auto* generator = Interpreter::asyncFunctionIn(promiseContext))
                     return generator;
             }
         }
+    }
 
-        return nullptr;
+    // handle and `Promise.race`
+    if (auto* contextPromise = dynamicDowncast<JSPromise>(promiseContext)) {
+        if (JSValue parentContext = getContextValueFromPromise(contextPromise)) {
+            if (auto* generator = Interpreter::asyncFunctionIn(parentContext))
+                return generator;
+        }
+    }
+
+    return nullptr;
+}
+
+JSCell* Interpreter::findAsyncCaller(JSCell* awaiter)
+{
+    auto isFirstVisit = [](JSCell*) { return true; };
+    return findAsyncCallerOf(awaiter, isFirstVisit, isFirstVisit);
+}
+
+void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
+{
+    RELEASE_ASSERT(Options::useAsyncStackTrace());
+    ASSERT(awaiter);
+
+    AssertNoGC assertNoGC;
+
+    VM& vm = this->vm();
+
+    SmallSet<JSCell*> visitedCombinators;
+    SmallSet<JSCell*> visitedPromises;
+    auto getParentGenerator = [&](JSCell* awaiter) -> JSCell* {
+        auto isFirstVisitOfPromise = [&](JSCell* promise) { return visitedPromises.add(promise).isNewEntry; };
+        auto isFirstVisitOfCombinator = [&](JSCell* combinator) { return visitedCombinators.add(combinator).isNewEntry; };
+        return findAsyncCallerOf(awaiter, isFirstVisitOfPromise, isFirstVisitOfCombinator);
     };
 
     auto next = [&](JSCell* current) -> JSCell* {
@@ -879,23 +896,6 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
         return nullptr;
     };
 
-    auto computeBytecodeIndex = [&](CodeBlock* codeBlock, JSAsyncFunctionGenerator* generator) -> BytecodeIndex {
-        BytecodeIndex bytecodeIndex(0);
-        JSValue stateValue = generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::State)).get();
-        if (stateValue.isInt32()) {
-            int32_t state = stateValue.asInt32();
-            size_t numberOfJumpTables = codeBlock->numberOfUnlinkedSwitchJumpTables();
-            if (state > 0 && numberOfJumpTables > 0) {
-                size_t lastTableIndex = numberOfJumpTables - 1;
-                const UnlinkedSimpleJumpTable& jumpTable = codeBlock->unlinkedSwitchJumpTable(lastTableIndex);
-                int32_t offset = jumpTable.offsetForValue(state);
-                if (offset)
-                    bytecodeIndex = BytecodeIndex(offset);
-            }
-        }
-        return bytecodeIndex;
-    };
-
     JSAsyncFunctionGenerator* currentGenerator = getParentGenerator(generator);
     while (currentGenerator && results.size() < maxStackSize) {
         JSValue nextValue = currentGenerator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Next)).get();
@@ -904,7 +904,7 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
             if (FunctionExecutable* executable = asyncFunction->jsExecutable()) {
                 // If a CodeBlock doesn't already exist, the stack trace will only show the filename and won't show line column
                 if (CodeBlock* codeBlock = executable->codeBlockForCall()) {
-                    BytecodeIndex bytecodeIndex = computeBytecodeIndex(codeBlock, currentGenerator);
+                    BytecodeIndex bytecodeIndex = currentGenerator->resumeBytecodeIndex(*codeBlock).value_or(BytecodeIndex(0));
                     results.append(StackFrame(vm, owner, asyncFunction, codeBlock, bytecodeIndex, /* isAsyncFrame */ true));
                 } else
                     results.append(StackFrame(vm, owner, asyncFunction, /* isAsyncFrame */ true));
@@ -1277,6 +1277,10 @@ public:
             return IterationStatus::Continue;
 
         m_handler = findExceptionHandler(visitor, codeBlock, RequiredHandler::CatchHandler);
+        // An optimized handler table can omit in-frame catches. The debugger needs to
+        // know whether there is a catch, even when unwinding won't consult that table.
+        if (!m_handler && codeBlock->baselineAlternative() != codeBlock)
+            m_handler = codeBlock->baselineAlternative()->handlerForBytecodeIndex(visitor->bytecodeIndex(), RequiredHandler::CatchHandler);
         if (m_handler)
             return IterationStatus::Done;
 
@@ -1425,29 +1429,31 @@ public:
         , m_handler(handler)
         , m_seenRemoteFunction(seenRemoteFunction)
 #if ENABLE(WEBASSEMBLY)
-        , m_exception(exception)
     {
 
         if (!m_isTermination) {
             if (JSWebAssemblyException* wasmException = dynamicDowncast<JSWebAssemblyException>(thrownValue)) {
                 m_catchableFromWasm = true;
-                m_wasmTag = &wasmException->tag();
-                if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
-                    m_exception->tryUnwrapValueForJSTag(m_vm);
+                callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, void>(nullptr, [&] {
+                    m_wasmTag = &wasmException->tag();
+                    if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
+                        exception->tryUnwrapValueForJSTag(m_vm);
+                });
             } else if (ErrorInstance* error = dynamicDowncast<ErrorInstance>(thrownValue))
                 m_catchableFromWasm = error->isCatchableFromWasm();
             else
                 m_catchableFromWasm = true;
 
-            // https://webassembly.github.io/exception-handling/js-api/#create-a-host-function
-            if (!m_wasmTag && !vm.hasCompiledCode())
-                m_wasmTag = &Wasm::Tag::jsExceptionTag();
         }
     }
 #else
     {
         UNUSED_PARAM(thrownValue);
     }
+#endif
+
+#if ENABLE(WEBASSEMBLY)
+    JSGlobalObject* realmOfJSTagHandler() const { return m_realmOfJSTagHandler; }
 #endif
 
 #if ENABLE(AOT)
@@ -1500,7 +1506,9 @@ public:
             switch (nativeCallee->category()) {
             case NativeCallee::Category::Wasm: {
 #if ENABLE(WEBASSEMBLY)
-                if (m_catchableFromWasm) {
+                bool isFound = callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, bool>(nullptr, [&] {
+                    if (!m_catchableFromWasm)
+                        return false;
                     auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(nativeCallee);
                     if (wasmCallee->hasExceptionHandlers()) {
                         // https://webassembly.github.io/exception-handling/js-api/#create-a-host-function
@@ -1508,16 +1516,19 @@ public:
                             m_wasmTag = &Wasm::Tag::jsExceptionTag();
                         JSWebAssemblyInstance* instance = m_callFrame->wasmInstance();
                         unsigned exceptionHandlerIndex = visitor->wasmCallSiteIndex().bits();
-                        auto* wasmHandler = wasmCallee->handlerForIndex(*instance, exceptionHandlerIndex, m_wasmTag.get());
+                        auto* wasmHandler = wasmCallee->handlerForIndex(*instance, exceptionHandlerIndex, m_wasmTag);
                         m_handler = { wasmHandler, wasmCallee };
                         if (m_handler.m_valid) {
                             if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
-                                m_exception->wrapValueForJSTag(instance->realm());
+                                m_realmOfJSTagHandler = instance->realm();
                             m_callFrame->setCallSiteIndex(visitor->wasmCallSiteIndex());
-                            return IterationStatus::Done;
+                            return true;
                         }
                     }
-                }
+                    return false;
+                });
+                if (isFound)
+                    return IterationStatus::Done;
 #endif
                 break;
             }
@@ -1531,6 +1542,10 @@ public:
             // Continue searching for a handler, but mark that a marshalling function was on the stack so that we can
             // translate the exception before jumping to the handler.
             m_seenRemoteFunction = uncheckedDowncast<JSRemoteFunction>(m_callFrame->jsCallee());
+#if ENABLE(WEBASSEMBLY)
+            m_wasmTag = nullptr;
+            m_catchableFromWasm = true;
+#endif
         }
 
         JSGlobalObject* globalObject = m_callFrame->lexicalGlobalObject(m_vm);
@@ -1553,9 +1568,10 @@ private:
     JSRemoteFunction*& m_seenRemoteFunction;
 
 #if ENABLE(WEBASSEMBLY)
-    Exception* m_exception;
-    mutable RefPtr<const Wasm::Tag> m_wasmTag;
-    bool m_catchableFromWasm { false };
+    mutable JSGlobalObject* m_realmOfJSTagHandler { nullptr };
+    // Kept alive by the exception, or by the process if it is the tag of JavaScript exceptions.
+    mutable const Wasm::Tag* m_wasmTag { nullptr };
+    mutable bool m_catchableFromWasm { false };
 #endif
 #if ENABLE(AOT)
     mutable std::optional<AOT::CompiledFrameIterator::Exit> m_exitFromCompiledCode;
@@ -1581,7 +1597,7 @@ static void sanitizeRemoteFunctionException(VM& vm, JSRemoteFunction* remoteFunc
     else if (exceptionValue.asCell()->inherits<ErrorInstance>())
         exceptionString = static_cast<ErrorInstance*>(exceptionValue.asCell())->sanitizedMessageString(globalObject);
 
-    EXCEPTION_ASSERT(!scope.exception()); // We must not have entered JS at this point
+    TRY_CLEAR_EXCEPTION(scope, void());
 
     if (exceptionString.length()) {
         throwVMTypeError(globalObject, scope, exceptionString);
@@ -1649,10 +1665,25 @@ NEVER_INLINE CatchInfo Interpreter::unwind(VM& vm, CallFrame*& callFrame, Except
         exception = scope.exception(); // clear m_needExceptionCheck
     }
 
+#if ENABLE(WEBASSEMBLY)
+    if (JSGlobalObject* realm = functor.realmOfJSTagHandler()) {
+        callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, void>(nullptr, [&] {
+            exception->wrapValueForJSTag(realm);
+        });
+    }
+#endif
+
     if (vm.hasCheckpointOSRSideState())
         vm.popAllCheckpointOSRSideStateUntil(callFrame);
 
     return catchInfo;
+}
+
+static JSPromise* toPromise(JSCell* cell)
+{
+    if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(cell))
+        return dynamicDowncast<JSPromise>(generator->context());
+    return dynamicDowncast<JSPromise>(cell);
 }
 
 void Interpreter::notifyDebuggerOfExceptionToBeThrown(VM& vm, JSGlobalObject* globalObject, CallFrame* callFrame, Exception* exception)
@@ -1660,7 +1691,7 @@ void Interpreter::notifyDebuggerOfExceptionToBeThrown(VM& vm, JSGlobalObject* gl
     ASSERT(!vm.isTerminationException(exception));
 
     Debugger* debugger = globalObject->debugger();
-    if (debugger && debugger->needsExceptionCallbacks() && !exception->didNotifyInspectorOfThrow()) {
+    if (debugger && debugger->needsExceptionCallbacks() && !exception->didNotifyInspectorOfThrow()) [[unlikely]] {
         // This code assumes that if the debugger is enabled then there is no inlining.
         // If that assumption turns out to be false then we'll ignore the inlined call
         // frames.
@@ -1675,8 +1706,10 @@ void Interpreter::notifyDebuggerOfExceptionToBeThrown(VM& vm, JSGlobalObject* gl
         if (!hasCatchHandler) {
             if (vm.topEntryFrame) {
                 auto* entryRecord = vmEntryRecord(vm.topEntryFrame);
-                if (entryRecord->m_context)
-                    hasCatchHandler = true;
+                if (auto* context = entryRecord->m_context) {
+                    JSPromise* promise = toPromise(context);
+                    hasCatchHandler = !promise || !promise->hasUnhandledRejectionChain();
+                }
             }
         }
 
@@ -2025,8 +2058,11 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
-        return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+    if (callData.native.isWasm) {
+        return callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, JSValue>(nullptr, [&] {
+            return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+        });
+    }
 #endif
 
     return JSValue::decode(vmEntryToNative(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
@@ -2399,6 +2435,8 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
 
     if (scope->structure()->isUncacheableDictionary())
         scope->flattenDictionaryObject(vm);
+
+    RELEASE_ASSERT(scope->symbolTable() == executable->moduleEnvironmentSymbolTable());
 
     const unsigned numberOfArguments = static_cast<unsigned>(AbstractModuleRecord::Argument::NumberOfArguments);
     JSCallee* callee = JSCallee::create(vm, globalObject, scope);

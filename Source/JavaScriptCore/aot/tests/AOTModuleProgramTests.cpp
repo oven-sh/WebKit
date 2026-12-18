@@ -570,12 +570,13 @@ function f5 name="describesWrapper" module=m1 captures=[{type=anything}] results
 )IR"_s;
 
 static constexpr ASCIILiteral fileThatImportsAheadOfLoader = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m3 completes=true}, {target=m4 completes=true}]
+module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m3 completes=true}, {target=m4 completes=true}, {target=m7 completes=true}]
 module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
 module m3 path="#3" displayPath="asks.cjs" exportRule=CommonJs body=f3 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g1}]
 module m4 path="/beside.js" displayPath="beside.js" body=f4
 module m5 path="/late.js" displayPath="late.js" body=f5
 module m6 path="/other.js" displayPath="other.js" body=f6
+module m7 path="./absent.js" displayPath="absent.js" kind=External externalKind=UncompiledCode referrer=m1
 entry module=m0
 variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined
 variable g1 name="default" module=m3 declared={type=anything}
@@ -1036,7 +1037,7 @@ every job: has run
 )"_s, R"js(;
 drainMicrotasks();
 importFirst().then(() => report("the graph", "is loaded"), error => report("the graph", "failed with " + error));
-requestTerminationOnResolve("/beside.js");
+requestTerminationOnFetch("/absent.js");
 report("termination was pending", callAndCancelTermination(drainMicrotasks));
 importSecond().then(() => report("another graph", "is loaded"));
 drainMicrotasks();
@@ -1169,11 +1170,13 @@ static uint32_t operationsInRowsOfStarts(const String& programText)
         for (size_t place = firstStep;; ++place) {
             AOT_TEST_CHECK(place < steps.size());
             ModuleStartStepData step = steps[place];
-            AOT_TEST_CHECK(step.operation() != Operation::Trap && step.operation() <= Operation::CallStartUnlessStopped);
+            AOT_TEST_CHECK(step.operation() != Operation::Trap && step.operation() <= Operation::UpToRequest);
             if (step.operation() == Operation::FinishAndReturn)
                 found |= 1u << static_cast<uint32_t>(Operation::Finish) | 1u << static_cast<uint32_t>(Operation::Return);
             else if (step.operation() == Operation::CallStartUnlessStopped)
                 found |= 1u << static_cast<uint32_t>(Operation::ReturnIfLoadingStops) | 1u << static_cast<uint32_t>(Operation::CallStart);
+            else if (step.operation() == Operation::CallStartsOfRequests || step.operation() == Operation::UpToRequest)
+                found |= 1u << static_cast<uint32_t>(Operation::CallStart);
             else
                 found |= 1u << static_cast<uint32_t>(step.operation());
             if (step.callsStart())

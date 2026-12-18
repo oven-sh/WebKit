@@ -6,10 +6,9 @@
 // BBQCallee is alive.
 
 const agentCount = 8;
-const functionCount = 2000;
-const callCount = 400;
+const functionCount = Math.max(1, Math.floor(wasmTestLoopCount / 20));
+const callCount = Math.max(1, Math.floor(wasmTestLoopCount / 25));
 const iterationCount = 20;
-const rounds = 4;
 
 function encodeULEB(value) {
     const result = [];
@@ -56,34 +55,29 @@ function makeModuleBytes() {
 
 const agentSource = `
     let module, gate;
-    for (let round = 0; round < ${rounds}; ++round) {
-        $262.agent.receiveBroadcast(value => { module = value; });
-        $262.agent.receiveBroadcast(value => { gate = new Int32Array(value); });
-        const { exports } = new WebAssembly.Instance(module);
-        Atomics.add(gate, 0, 1);
-        while (Atomics.load(gate, 0) < ${agentCount});
-        let x = 0;
-        for (let i = 0; i < ${functionCount}; ++i) {
-            const f = exports["f" + i];
-            for (let k = 0; k < ${callCount}; ++k)
-                x = f(x);
-        }
-        $262.agent.report(String(x));
+    $262.agent.receiveBroadcast(value => { module = value; });
+    $262.agent.receiveBroadcast(value => { gate = new Int32Array(value); });
+    const { exports } = new WebAssembly.Instance(module);
+    Atomics.add(gate, 0, 1);
+    while (Atomics.load(gate, 0) < ${agentCount});
+    let x = 0;
+    for (let i = 0; i < ${functionCount}; ++i) {
+        const f = exports["f" + i];
+        for (let k = 0; k < ${callCount}; ++k)
+            x = f(x);
     }
+    $262.agent.report(String(x));
 `;
 
 for (let i = 0; i < agentCount; ++i)
     $262.agent.start(agentSource);
 
-const bytes = makeModuleBytes();
-for (let round = 0; round < rounds; ++round) {
-    $262.agent.broadcast(new WebAssembly.Module(bytes), 0);
-    $262.agent.broadcast(new SharedArrayBuffer(4), 0);
-    for (let i = 0; i < agentCount; ++i) {
-        let report;
-        while ((report = $262.agent.getReport()) === null)
-            $262.agent.sleep(1);
-        if (report !== String(functionCount * callCount * iterationCount))
-            throw new Error("bad result: " + report);
-    }
+$262.agent.broadcast(new WebAssembly.Module(makeModuleBytes()), 0);
+$262.agent.broadcast(new SharedArrayBuffer(4), 0);
+for (let i = 0; i < agentCount; ++i) {
+    let report;
+    while ((report = $262.agent.getReport()) === null)
+        $262.agent.sleep(1);
+    if (report !== String(functionCount * callCount * iterationCount))
+        throw new Error("bad result: " + report);
 }

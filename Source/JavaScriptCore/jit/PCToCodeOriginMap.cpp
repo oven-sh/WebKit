@@ -46,7 +46,7 @@ public:
         : m_offset(0)
         , m_maxSize(maxSize)
     {
-        m_buffer = static_cast<uint8_t*>(fastMalloc(m_maxSize));
+        m_buffer = static_cast<uint8_t*>(StorageMalloc::malloc(m_maxSize));
     }
 
     template <typename T>

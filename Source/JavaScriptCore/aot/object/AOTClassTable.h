@@ -324,7 +324,7 @@ public:
     const uint64_t* wordsOfObjectWithoutFields(const LayoutData& layout) const
     {
         auto found = m_wordsOfObjectsWithoutFields.find(layout.index);
-        return found == m_wordsOfObjectsWithoutFields.end() ? nullptr : found->value.get();
+        return found == m_wordsOfObjectsWithoutFields.end() ? nullptr : found->value.span().data();
     }
     JSObject* prototypeForInstancesOf(VM&, JSObject* compiledCallee);
     ALWAYS_INLINE JSObject* tryReadPrototypePropertyAtRememberedPlace(JSCell* function) const
@@ -353,6 +353,18 @@ public:
         JSObject* prototype = tryReadPrototypePropertyAtRememberedPlace(callee);
         return prototype && remembered.structure->storedPrototype() == prototype ? remembered.structure : nullptr;
     }
+    struct LocationOfPrivateName {
+        JSCell* token;
+        uint32_t structureID;
+        uint32_t field;
+        int32_t locationOfValue;
+        int32_t locationOfBrand;
+    };
+    ALWAYS_INLINE LocationOfPrivateName& placeOfLocationOfPrivateName(const JSCell* token, uint32_t structureID, uint32_t field)
+    {
+        uint32_t bits = static_cast<uint32_t>(std::bit_cast<uintptr_t>(token) >> 4) ^ structureID;
+        return m_locationsOfPrivateNames[((bits + field) * multiplierOfPlaceOfPrototypeProperty) >> (32 - numberOfLocationsOfPrivateNamesLog2)];
+    }
     void rememberPlaceOfPrototypeProperty(VM&, Closure* function, JSObject* prototype);
     void rememberPlaceOfPrototypeProperty(Structure*, PropertyOffset);
     JSObject* prototypeOfClassObject(VM&, Closure* classObject);
@@ -378,6 +390,7 @@ private:
     static JSFinalObject* createOrdinaryInstance(JSGlobalObject*, unsigned numberOfProperties, JSObject* prototype);
     const LayoutData* classWithPrototype(JSObject* prototype) const;
     JSObject* defineClassOfConstructorFunction(VM&, const LayoutData&);
+    void defineLinkedSubclasses(VM&, const LayoutData&);
     void beginGuards(const LayoutData& classLayout)
     {
         if (!guardsHaveBegun(classLayout)) [[unlikely]]
@@ -443,8 +456,9 @@ private:
         JSCell* callee;
         Structure* structure;
     };
-    static constexpr size_t numberOfCalleesWithThisBeside = 64;
-    static size_t indexOfCalleeWithThisBeside(const JSCell* callee) { return productOfClassObject(std::bit_cast<uintptr_t>(callee)) >> classObjectProductShift & (numberOfCalleesWithThisBeside - 1); }
+    // Compilers to JavaScript write hundreds of small constructors, and a program may construct all of them in turns.
+    static constexpr unsigned numberOfCalleesWithThisBesideLog2 = 10;
+    static size_t indexOfCalleeWithThisBeside(const JSCell* callee) { return productOfClassObject(std::bit_cast<uintptr_t>(callee)) >> (32 - numberOfCalleesWithThisBesideLog2); }
     void rememberThisBesideCallee(VM&, JSObject* callee, Structure* structureOfThis);
     struct InstanceBelowObject {
         JSCell* newTarget;
@@ -453,11 +467,13 @@ private:
     static constexpr size_t numberOfInstancesBelowObject = 16;
     static size_t indexOfInstanceBelowObject(const JSCell* newTarget) { return std::bit_cast<uintptr_t>(newTarget) >> 4 & (numberOfInstancesBelowObject - 1); }
     std::array<InstanceBelowObject, numberOfInstancesBelowObject> m_instancesBelowObject { };
-    std::array<ThisBesideCallee, numberOfCalleesWithThisBeside> m_thisBesideCallees { };
-    std::array<JSCell*, numberOfCalleesWithThisBeside> m_calleesConstructedOnce { };
+    const std::span<ThisBesideCallee, size_t { 1 } << numberOfCalleesWithThisBesideLog2> m_thisBesideCallees;
+    const std::span<JSCell*, size_t { 1 } << numberOfCalleesWithThisBesideLog2> m_calleesConstructedOnce;
     bool mayGainLayoutAbove(VM&, JSObject* prototype) const;
-    HashMap<uint32_t, UniqueArray<uint64_t>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
+    HashMap<uint32_t, Vector<uint64_t, 0, CrashOnOverflow, 16, StorageMalloc>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
     std::array<PrivateFieldPlace, numberOfPrivateFieldPlaces> m_privateFieldPlaces { };
+    static constexpr unsigned numberOfLocationsOfPrivateNamesLog2 = 9;
+    const std::span<LocationOfPrivateName, size_t { 1 } << numberOfLocationsOfPrivateNamesLog2> m_locationsOfPrivateNames;
     Vector<InstanceBelowPrototype> m_instancesBelowPrototypes;
     size_t m_numberOfInstancesBelowPrototypes { 0 };
     Vector<Vector<uint64_t>> m_wordsOfInstancesWithoutFields;
@@ -495,7 +511,7 @@ private:
     static size_t indexOfStructureWithBrandOfHeirs(const JSCell* newTarget) { return subclassTemplateIndex(newTarget); }
     std::array<StructureWithBrandOfHeirs, numberOfStructuresWithBrandsOfHeirs> m_structuresWithBrandsOfHeirs { };
     std::array<HeirTemplate, numberOfSubclassTemplates> m_heirTemplates { };
-    Vector<Symbol*> m_brandsOfHeirs;
+    HashMap<uint32_t, Symbol*, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_brandsOfHeirs;
     RefPtr<PrivateSymbolImpl> m_classObjectOfHolderLeftOut;
     BitVector m_endedGuards;
     BitVector m_classesWhoseGuardsHaveBegun;
@@ -514,7 +530,7 @@ private:
     void updateAssignedMember(const AssignedMemberData&);
     void clearDeadAssignedMembers(VM&, CollectionScope);
     void clearAssignedMemberIfDead(VM&, uint32_t guardBit);
-    Vector<uint32_t> m_newAssignedMembers;
+    Vector<uint32_t, 0, CrashOnOverflow, 16, StorageMalloc> m_newAssignedMembers;
     HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_definedHeirCounts;
     HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_assignedMemberNames;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesBelowPrototypes;
@@ -579,6 +595,8 @@ private:
     std::optional<uint32_t> m_numberOfWordOnWhatSeesAccesses;
     const LayoutData* m_classDefinedFromRecord { nullptr };
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_constructorFunctionsWithoutClass;
+    bool m_isDefiningClassOfConstructorFunction { false };
+    uint32_t m_numberOfSubclassWalks { 0 };
     void rememberClassConstructedBy(FunctionID, const LayoutData&) const;
     void endEvaluationsThatDied(VM&, CollectionScope);
     struct EvaluationHeldWhileReached {

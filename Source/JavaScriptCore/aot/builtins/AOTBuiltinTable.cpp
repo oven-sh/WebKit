@@ -169,7 +169,7 @@ static NEVER_INLINE const BuiltinOverload* unpackOverloads(std::span<const Built
     Locker locker { lock };
     if (const BuiltinOverload* overloads = unpackedOverloads.load(std::memory_order_relaxed))
         return overloads;
-    auto* overloads = static_cast<BuiltinOverload*>(fastMalloc(packedOverloads.size() * sizeof(BuiltinOverload)));
+    auto* overloads = static_cast<BuiltinOverload*>(StorageMalloc::malloc(packedOverloads.size() * sizeof(BuiltinOverload)));
     for (size_t index = 0; index < packedOverloads.size(); ++index) {
         const BuiltinPackedOverload& packed = packedOverloads[index];
         new (NotNull, &overloads[index]) BuiltinOverload {
@@ -403,6 +403,17 @@ BuiltinID BuiltinTable::findOwnPropertyOfInstances(BuiltinClassID builtinClass, 
     return canonicalID(member);
 }
 
+bool BuiltinTable::exposesOnlyDescribedObjects(BuiltinID builtin) const
+{
+    for (BuiltinID current = builtin; current; current = at(current).holder) {
+        BuiltinKind kind = at(current).kind;
+        bool standsForWhatLiesBelow = kind == BuiltinKind::Constructor || kind == BuiltinKind::Prototype;
+        if (has(BuiltinMark::ExposesOnlyDescribedObjects, current) && (current == builtin || standsForWhatLiesBelow))
+            return true;
+    }
+    return false;
+}
+
 bool BuiltinTable::ignoresReceiver(BuiltinID builtin) const
 {
     std::span<const BuiltinOverload> rows = overloadsOf(canonicalID(builtin));
@@ -441,6 +452,15 @@ bool BuiltinTable::mayDefineOnNewInstances(BuiltinClassID builtinClass, BuiltinN
             return true;
     }
     return false;
+}
+
+bool BuiltinTable::newInstancesHaveNoOwnNames(BuiltinClassID builtinClass) const
+{
+    for (BuiltinClassID current = builtinClass; current; current = at(current).parent) {
+        if (!at(current).listsNamesDefinedOnNewInstances || !at(current).namesDefinedOnNewInstances.empty())
+            return false;
+    }
+    return builtinClass && mayHavePristineInstances(builtinClass);
 }
 
 bool BuiltinTable::definesCharactersOnNewInstances(BuiltinClassID builtinClass) const

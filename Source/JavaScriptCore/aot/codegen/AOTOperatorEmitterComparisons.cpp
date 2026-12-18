@@ -153,12 +153,15 @@ void OperatorEmitter::generateComparisonOfNumbers(const ValueContext& value, std
     if (rightInteger && (leftInteger->mayBeMarker || rightInteger->mayBeMarker) && ConversionEmitter::areComparedAsIntegers(*leftInteger, *rightInteger)) {
         bool leftIsGreater = *relation == Relation::Greater || *relation == Relation::GreaterOrEqual;
         const ConversionEmitter::ComparedInteger& greater = leftIsGreater ? *leftInteger : *rightInteger;
+        const ConversionEmitter::ComparedInteger& lesser = leftIsGreater ? *rightInteger : *leftInteger;
+        bool greaterIsTracked = !greater.isRounded || !((leftIsGreater ? leftType : rightType).primitives & Primitive::WholeNumber);
+        const ConversionEmitter::ComparedInteger& asked = greaterIsTracked ? greater : lesser;
         Condition holds = compare(relation, leftInteger->value, rightInteger->value);
         if (emittersCheckProofs()) {
-            Condition holdsOfIntegers = greater.mayBeMarker ? logicalAnd(holds, logicalNot(conversions.isMarker(Operand(Representation::OptionalInt64, greater.value.value())))) : holds;
+            Condition holdsOfIntegers = asked.mayBeMarker ? logicalAnd(holds, logicalNot(conversions.isMarker(Operand(Representation::OptionalInt64, asked.value.value())))) : holds;
             emitter<ThrowEmitter>().requireOrCrash(value, equal(holdsOfIntegers, compare(relation, Number(left.value), Number(right.value))), std::nullopt, ProofSource::OtherOperation);
         }
-        if (!greater.mayBeMarker) {
+        if (!asked.mayBeMarker) {
             defineTest(value, holds);
             return;
         }
@@ -166,7 +169,7 @@ void OperatorEmitter::generateComparisonOfNumbers(const ValueContext& value, std
             LBasicBlock integersHold = newBlock();
             branch(holds, { normalEdge(integersHold), targets.notTaken });
             m_out.appendTo(integersHold);
-            branch(conversions.isMarker(Operand(Representation::OptionalInt64, greater.value.value())), { targets.notTaken, targets.taken });
+            branch(conversions.isMarker(Operand(Representation::OptionalInt64, asked.value.value())), { targets.notTaken, targets.taken });
         });
         return;
     }

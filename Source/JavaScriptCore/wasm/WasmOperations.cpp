@@ -67,8 +67,7 @@ IGNORE_WARNINGS_BEGIN("frame-address")
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmOperationsInternal {
 static constexpr bool verbose = false;
@@ -1620,7 +1619,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmThrow, void*, (JSWebAssemblyInsta
 
     Ref<const Wasm::Tag> tag = instance->tag(exceptionIndex);
 
-    FixedVector<uint64_t> values(tag->parameterBufferSize());
+    JSWebAssemblyException::Payload values(tag->parameterBufferSize());
     for (unsigned i = 0; i < tag->parameterBufferSize(); ++i)
         values[i] = arguments[i];
 
@@ -1700,6 +1699,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmRetrieveAndClearExceptionIfCatcha
 
     Exception* exception = throwScope.exception();
     JSValue thrownValue = exception->value();
+    RELEASE_ASSERT(thrownValue.inherits<JSWebAssemblyException>());
 
     // We want to clear the exception here rather than in the catch prologue
     // JIT code because clearing it also entails clearing a bit in an Atomic
@@ -1816,7 +1816,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmRefCast, EncodedJSValue, (JSWebAs
     return reference;
 }
 
-}
 } // namespace JSC::Wasm
 
 IGNORE_WARNINGS_END

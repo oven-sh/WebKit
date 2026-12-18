@@ -19,8 +19,7 @@ namespace JSC::AOT {
 namespace {
 
 constexpr uint32_t initialNumberOfEntries = HashedSlotTable::initialNumberOfEntries;
-constexpr unsigned numberOfKeysTakingTurns = 2 * numberOfSlotAccesses;
-static_assert(numberOfKeysTakingTurns > HashedSlot::ways);
+constexpr unsigned numberOfKeysTakingTurns = HashedSlot::ways + 2;
 
 void growthKeepsTheAddressAndEveryEntry()
 {
@@ -54,6 +53,35 @@ void growthKeepsTheAddressAndEveryEntry()
     table.clear();
     AOT_TEST_CHECK(!table.numberOfFilledEntries() && !fixture.numberOfSlots());
     AOT_TEST_CHECK(table.numberOfEntries() == 2 * initialNumberOfEntries && table.entries() == entries);
+}
+
+void keysThatTakeTurnsInOneSetMakeTheTableGrow()
+{
+    constexpr unsigned maxNumberOfStructures = 16 * initialNumberOfEntries;
+    constexpr unsigned maxNumberOfTurns = 64;
+    TableFixture fixture;
+    auto& table = fixture.hashedTable();
+    UniquedStringImpl* uid = fixture.uid(1);
+    auto setOf = [&](StructureID structureID, SlotAccess access) {
+        return HashedSlot::offsetOfFirstWay(structureID, uid, access, table.offsetMask()) / (HashedSlot::ways * sizeof(HashedSlot));
+    };
+    Vector<Slot> slots;
+    slots.append(absentSlot(fixture.createStructure(), 0));
+    AOT_TEST_CHECK(setOf(slots[0].structureID, SlotAccess::Read) != setOf(slots[0].structureID, SlotAccess::Store));
+    for (unsigned number = 0; slots.size() < numberOfKeysTakingTurns; ++number) {
+        AOT_TEST_CHECK(number < maxNumberOfStructures);
+        Slot slot = absentSlot(fixture.createStructure(), 0);
+        if (setOf(slot.structureID, SlotAccess::Read) == setOf(slots[0].structureID, SlotAccess::Read))
+            slots.append(slot);
+        else if (number < initialNumberOfEntries / 8)
+            table.set(uid, SlotAccess::Read, slot);
+    }
+    for (unsigned turn = 0; table.numberOfEntries() == initialNumberOfEntries; ++turn) {
+        AOT_TEST_CHECK(turn < maxNumberOfTurns);
+        for (const Slot& slot : slots)
+            table.set(uid, SlotAccess::Read, slot);
+    }
+    table.clear();
 }
 
 // What HashedSlot::structureMultiplier is chosen for. A size of the cells of Structure that it spreads badly fails here.
@@ -132,6 +160,7 @@ std::span<const NativeTest> hashedSlotTableTests()
 {
     static constexpr NativeTest tests[] = {
         { "hashed-slot-table/growth-keeps-the-address-and-every-entry"_s, growthKeepsTheAddressAndEveryEntry },
+        { "hashed-slot-table/keys-that-take-turns-in-one-set-make-the-table-grow"_s, keysThatTakeTurnsInOneSetMakeTheTableGrow },
         { "hashed-slot-table/structures-made-in-a-row-fill-half-of-a-table-of-every-size"_s, structuresMadeInRowFillHalfOfTableOfEverySize },
         { "hashed-slot-table/structures-made-in-a-row-take-more-than-half-of-the-places-of-tables-keyed-by-the-id"_s, structuresMadeInRowTakeMoreThanHalfOfThePlacesOfTablesKeyedByTheID },
         { "hashed-slot-table/structures-made-in-a-row-seldom-share-a-place-of-the-walks-remembered"_s, structuresMadeInRowSeldomShareAPlaceOfTheWalksRemembered },

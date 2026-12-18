@@ -215,6 +215,22 @@ static void generatePutKnownFieldAcceptingAnyNumber(StubAssembler& jit, SlotRepr
     jit.linkToStub(isLeftToStubForAnyField, putKnownField(mode));
 }
 
+static void branchUnlessKindIsDueToBeRemembered(StubAssembler& jit, [[maybe_unused]] GPRReg scratch, JumpList& isNotDue)
+{
+    constexpr int32_t storesPerRememberedKind = 16;
+    constexpr int32_t step = (UINT8_MAX + 1) / storesPerRememberedKind;
+    constexpr int32_t offsetOfCounter = AOT_INSTANCE_OFFSET(propertyCaches.storesBeforeNextRememberedKind);
+#if CPU(ARM64)
+    jit.load8(Address(instanceGPR, offsetOfCounter), scratch);
+    jit.sub32(TrustedImm32(step), scratch);
+    jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
+    isNotDue.append(jit.branch32(CCallHelpers::GreaterThanOrEqual, scratch, TrustedImm32(0)));
+#else
+    jit.m_assembler.subb_im(step, offsetOfCounter, instanceGPR);
+    isNotDue.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionNC)));
+#endif
+}
+
 void generatePutKnownField(StubAssembler& jit)
 {
     const PutMode mode = static_cast<PutMode>(jit.key().form());
@@ -272,6 +288,8 @@ void generatePutKnownField(StubAssembler& jit)
         JumpList isNotRemembered;
         const GPRReg nameOfField = registers.field.representation;
         const GPRReg index = structure;
+        if (!(bits & AcceptedKindOfValue::isRefused))
+            branchUnlessKindIsDueToBeRemembered(jit, index, isNotRemembered);
         isNotRemembered.append(jit.branchTest32(CCallHelpers::Zero, registers.type));
         isNotRemembered.append(jit.branchTest32(CCallHelpers::NonZero, Address(record, offsetOfFlagsWord), TrustedImm32(fieldIsOutOfLine | fieldAttributeFlags)));
         loadNameOfField(jit, record, nameOfField);
@@ -330,22 +348,12 @@ void generatePutKnownField(StubAssembler& jit)
     fieldWithRawValue.holdsRawValueFromBirth = 1;
     goesByName.append(jit.branchTest32(CCallHelpers::NonZero, Address(record), TrustedImm32(static_cast<int32_t>(std::bit_cast<WordsOfField>(fieldWithRawValue)[0]))));
     branchUnlessTypeAccepts(jit, { value, registers.type, registers.field.representation, registers.scratch, registers.secondScratch, object }, goesByName, goesByName);
-    leaveUnlessFieldIsCreatedHere(goesByName);
     const GPRReg orderAfter = structure;
-    const TrustedImm32 isNotRemembered(0);
-    jit.move(isNotRemembered, orderAfter);
-    stored.append(jit.jump());
-
     auto loadSlotKeyInCell = [&](GPRReg slotKey) {
         jit.load32(Address(record, OBJECT_OFFSETOF(FieldData, slot)), slotKey);
         jit.and32(TrustedImm32(SlotData::maxOffset), slotKey);
     };
-    JumpList mayComeBack;
-    JumpList hasOrderAfter;
-    exits.wasAbsent.link(&jit);
-    Label createsField = jit.label();
-    if (mode != PutMode::Define) {
-        JumpList asksChain;
+    auto loadOrderIfRemembered = [&](JumpList& isNotRemembered) {
         const KeyOrderRegisters creation { .object = object, .slotKey = T10, .entry = registers.secondScratch, .words = registers.type, .scratch = orderAfter };
         RELEASE_ASSERT(noOverlap(creation.slotKey, creation.entry, creation.words, creation.scratch, record, value, registers.field.address, registers.field.representation));
         loadSlotKeyInCell(creation.slotKey);
@@ -353,7 +361,29 @@ void generatePutKnownField(StubAssembler& jit)
         goesByName.append(jit.branchTest32(CCallHelpers::NonZero, Address(record, offsetOfFlagsWord), TrustedImm32(fieldAttributeFlags)));
         jit.or32(TrustedImm32(outOfLineSlotKey), creation.slotKey);
         isInCell.link(&jit);
-        loadOrderAfterRememberedCreation(jit, creation, asksChain);
+        loadOrderAfterRememberedCreation(jit, creation, isNotRemembered);
+    };
+    if (mode != PutMode::Define) {
+        JumpList asksChain;
+        loadOrderIfRemembered(asksChain);
+        jit.store32(orderAfter, orderWord);
+        jit.returnToCaller();
+
+        asksChain.link(&jit);
+        loadStructure(jit, object, structure);
+    }
+    leaveUnlessFieldIsCreatedHere(goesByName);
+    const TrustedImm32 isNotRemembered(0);
+    jit.move(isNotRemembered, orderAfter);
+    stored.append(jit.jump());
+
+    JumpList mayComeBack;
+    JumpList hasOrderAfter;
+    exits.wasAbsent.link(&jit);
+    Label createsField = jit.label();
+    if (mode != PutMode::Define) {
+        JumpList asksChain;
+        loadOrderIfRemembered(asksChain);
         hasOrderAfter.append(jit.jump());
         asksChain.link(&jit);
         loadStructure(jit, object, structure);
@@ -410,8 +440,12 @@ void generatePutKnownField(StubAssembler& jit)
         goesByName.append(jit.branch32(CCallHelpers::NotEqual, member(OBJECT_OFFSETOF(FieldReturn, name)), nameOfField));
         jit.load32(orderWord, scratch);
         goesByName.append(jit.branch32(CCallHelpers::NotEqual, member(OBJECT_OFFSETOF(FieldReturn, orderWord)), scratch));
+        Jump leavesFieldOutsideSlot = jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, leavesNoFieldOutsideSlot)));
+        goesByName.append(jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, clearsMark))));
+        goesByName.append(jit.branchIfOther(value, scratch));
+        leavesFieldOutsideSlot.link(&jit);
         goesByName.append(branchIfBarrierIsNeeded(jit, object, scratch));
-        goesByName.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+        goesByName.append(branchIfOwnerIsInFrame(jit, scratch));
         jit.load16(member(OBJECT_OFFSETOF(FieldReturn, offsetOfExtraPropertiesWord)), extra);
         loadExtraProperties(jit, object, extra, extra, goesByName);
         jit.load32(member(OBJECT_OFFSETOF(FieldReturn, extraPropertiesBefore)), scratch);
@@ -438,6 +472,15 @@ void generatePutKnownField(StubAssembler& jit)
         jit.store32(scratch, Address(extra, JSCell::structureIDOffset()));
         jit.load32(member(OBJECT_OFFSETOF(FieldReturn, structureAfter)), scratch);
         jit.store32(scratch, Address(object, JSCell::structureIDOffset()));
+        Jump keepsMark = jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, clearsMark)));
+        jit.load32(orderWord, scratch);
+        jit.and32(TrustedImm32(static_cast<int32_t>(~orderWordHasFieldOutsideSlot)), scratch);
+        jit.store32(scratch, orderWord);
+        jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), scratch);
+        jit.and32(TrustedImm32(static_cast<int32_t>(~static_cast<uint32_t>(TypeInfoPerCellBit))), scratch);
+        jit.store8(scratch, Address(object, JSCell::typeInfoFlagsOffset()));
+        jit.or32(TrustedImm32(static_cast<int32_t>(shapeWordIsUnmarked)), Address(object, offsetOfShapeWord));
+        keepsMark.link(&jit);
         returnAfterStoring(jit, object, value);
         hasNone.link(&jit);
         jit.breakpoint();

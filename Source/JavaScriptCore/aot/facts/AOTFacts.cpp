@@ -268,6 +268,7 @@ static void layKeysThatHeldAloneAppendsOver(const Program& program, LinkTables& 
     linked.initialNames.appendVector(held.initialNames);
     linked.computedLiterals.merge(held.computedLiterals);
     linked.singletonRecords.merge(held.singletonRecords);
+    linked.layoutsThatGetLateFields.merge(held.layoutsThatGetLateFields);
     linked.sortInitialNames();
     linked.lateFieldsStoredThroughThis.appendVector(held.lateFieldsStoredThroughThis);
     std::ranges::sort(linked.lateFieldsStoredThroughThis);
@@ -1166,6 +1167,24 @@ bool Facts::testMentionsWhatIsOutOfReach(TypeReader types, TypeID tested, NOESCA
     return mentionsIt;
 }
 
+TypeID Facts::typeThatEntryByValueMayTestFor(TypeArena& types, FunctionID id, TypeID tested) const
+{
+    CodeUnit entryByValue { id, CodeRole::GenericCallEntry };
+    bool entryMayNotAsk = testMentionsWhatIsOutOfReach(types, tested, scopedLambda<bool(FunctionID)>([&](FunctionID named) {
+        return m_linked.mayBeMentionedBy(entryByValue, named);
+    }));
+    if (!entryMayNotAsk)
+        return tested;
+    return types.unionOf(types.withoutObjects(tested), types.at(tested).hasOnlyClosures() ? TypeTable::function : TypeTable::object);
+}
+
+static bool isSingleNamespaceInFacts(const Program& program, TypeReader types, TypeID id)
+{
+    Type type = types.at(id);
+    LayoutID layout = !type.primitives && type.hasOnlyLayouts() ? singleLayoutOf(types, type) : LayoutID();
+    return layout && program.at(layout).kind == LayoutKind::ModuleNamespace;
+}
+
 TypeID Facts::typeBelievedOfEntryParameter(TypeArena& types, FunctionID id, unsigned entryParameter, TypeID knownOfCallers) const
 {
     TypingContext withoutFacts { m_program, types, PositionTypes::knowingNothing(), TypeLevel::Proven };
@@ -1182,12 +1201,10 @@ TypeID Facts::typeBelievedOfEntryParameter(TypeArena& types, FunctionID id, unsi
     TypeID testable = types.testablePartOf(both);
     if ((types.at(testable).anyObject && !types.at(both).anyObject) || (types.at(testable).anyFunction && !types.at(both).anyFunction))
         asked = testable;
-    CodeUnit entryByValue { id, CodeRole::GenericCallEntry };
-    bool entryMayNotAsk = testMentionsWhatIsOutOfReach(types, asked, scopedLambda<bool(FunctionID)>([&](FunctionID named) {
-        return m_linked.mayBeMentionedBy(entryByValue, named);
-    }));
-    if (entryMayNotAsk)
-        asked = types.unionOf(types.withoutObjects(asked), types.at(asked).hasOnlyClosures() ? TypeTable::function : TypeTable::object);
+    bool everyCallerIsKnown = m_linked.function(id).everyCallerIsKnown;
+    bool isTestedByMakers = !everyCallerIsKnown && m_program.at(id).entryParameterKind(entryParameter) == EntryParameter::Capture;
+    if (!isTestedByMakers && (!everyCallerIsKnown || !isSingleNamespaceInFacts(m_program, types, asked)))
+        asked = typeThatEntryByValueMayTestFor(types, id, asked);
     if (declared && !declared->isEstablished()) {
         TypeID written = declared->written();
         return written && types.at(written).isJavaScriptValue() && types.isSubset(asked, written) ? types.intersectionOf(asked, written) : asked;
@@ -1562,7 +1579,8 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     PhaseTimes times(build, "scan and Link"_s);
     runLanes(loops, {
         [&] {
-            parts.summaries = makeUniqueWithoutFastMallocCheck<ThinSummaries>(scanBodies(program, build.diagnostics(), build.parallelLoops(), parts.mechanisms));
+            bool listsClaims = build.options().checksClaimsOfFlow;
+            parts.summaries = makeUniqueWithoutFastMallocCheck<ThinSummaries>(scanBodies(program, build.diagnostics(), build.parallelLoops(), parts.mechanisms, listsClaims));
         },
         [&] {
             StepTimes stepsOfLane(build, "facts"_s);
@@ -1682,6 +1700,7 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
         [&] { judgeParametersForFacts(program, build, parts); },
         [&] { fillTablesOfFunctionsForFacts(program, request, build, parts); },
     });
+    parts.linked.functionsNearLoops = functionsNearLoopsIn(program, parts.linked);
     parts.layoutsByNames.dropFewSparseRecords(program, setsDeclaredInProgram.span());
     for (size_t layout = 0; layout < parts.linked.layouts.size() && layout < parts.tables.classes.size(); ++layout) {
         if (parts.tables.classes[layout].evaluations != ExecutionCount::AtMostOnce) {

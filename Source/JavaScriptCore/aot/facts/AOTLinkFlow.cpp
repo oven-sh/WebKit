@@ -765,23 +765,28 @@ Vector<uint32_t> LinkFlow::indexMembersOfClasses()
                 continue;
             const SummaryNode& value = summary.nodes[member.value];
             FunctionID function = value.kind == SummaryNode::Kind::Closure ? FunctionID(value.first) : FunctionID();
-            found.append(MemberOfClass { member.classLayout, member.side, member.key, member.kind, member.index, function });
+            found.append(MemberOfClass { member.classLayout, member.side, member.key, member.kind, member.index, function, member.keyNode != noSummaryNode });
         }
     });
 
     Vector<uint32_t> numbersOfMemberNodesOfSides;
     numbersOfMemberNodesOfSides.fill(0, numberOfSides + 1);
     m_sidesWithComputedKeys.ensureSize(numberOfSides);
+    BitVector classesWithUnfollowedMemberKeys;
     for (const MemberOfClass& member : m_membersOfClasses) {
         RELEASE_ASSERT(member.classLayout.index() < numberOfLayouts);
         uint32_t& numberOfNodes = numbersOfMemberNodesOfSides[sideOf(member) + 1];
         numberOfNodes = std::max(numberOfNodes, member.index + 1);
-        if (!member.key)
-            m_sidesWithComputedKeys.quickSet(sideOf(member));
+        if (member.key)
+            continue;
+        m_sidesWithComputedKeys.quickSet(sideOf(member));
+        if (member.side == ClassSide::Prototype)
+            (member.keyIsFollowed ? m_classesWithFollowedMemberKeys : classesWithUnfollowedMemberKeys).set(member.classLayout.index());
     }
+    m_classesWithFollowedMemberKeys.exclude(classesWithUnfollowedMemberKeys);
 
-    m_membersOfClasses.removeAllMatching([](const MemberOfClass& member) {
-        return !member.key;
+    m_membersOfClasses.removeAllMatching([&](const MemberOfClass& member) {
+        return !member.key && (member.side == ClassSide::Static || !hasFollowedMemberKeys(member.classLayout));
     });
     auto orderOf = [](const MemberOfClass& member) {
         return std::tuple(member.classLayout, member.side, member.key, member.kind, member.index, member.function);
@@ -795,7 +800,8 @@ Vector<uint32_t> LinkFlow::indexMembersOfClasses()
     m_firstMemberOfSide.fill(0, numberOfSides + 1);
     for (const MemberOfClass& member : m_membersOfClasses) {
         ++m_firstMemberOfSide[sideOf(member) + 1];
-        m_keysOfMembers[static_cast<size_t>(member.side)].set(member.key.index());
+        if (member.key)
+            m_keysOfMembers[static_cast<size_t>(member.side)].set(member.key.index());
     }
     for (size_t side = 0; side < numberOfSides; ++side)
         m_firstMemberOfSide[side + 1] += m_firstMemberOfSide[side];
@@ -1310,6 +1316,48 @@ bool LinkFlow::namesMayBeIncomplete(LayoutID layout, ClassSide side) const
     return m_sidesBelowIncompleteNames.quickGet(2 * static_cast<size_t>(layout.index()) + static_cast<size_t>(side));
 }
 
+bool LinkFlow::mayFindUnlistedMember(LayoutID layout, PropertyKeyID key) const
+{
+    if (!namesMayBeIncomplete(layout, ClassSide::Prototype))
+        return false;
+    if (!isIncompleteOnlyByFollowedKeys(layout) || mayBeNamedByNumber(key))
+        return true;
+    return std::ranges::any_of(std::array { BuiltinNames::undefined, BuiltinNames::null, BuiltinNames::trueKeyword, BuiltinNames::falseKeyword }, [&](BuiltinName name) {
+        return key == program.keyOf(name);
+    });
+}
+
+void LinkFlow::keyOfMemberObserved(const FlowObserver& observer, const LinkType& now)
+{
+    constexpr uint16_t primitivesOfFollowedKeys = LinkType::closed(Primitive::Number | Primitive::Boolean | Primitive::UndefinedOrNull);
+    bool holdsObjects = now.objects != LinkType::Objects::None || now.functions != LinkType::Functions::None || now.classes != LinkType::Classes::None || now.hasUnknownObjects || now.builtin;
+    if (!holdsObjects && !(now.primitives & ~primitivesOfFollowedKeys))
+        return;
+    LayoutID classLayout = summaries.at(observer.function).members[observer.record].classLayout;
+    if (m_firstHeirs.isEmpty())
+        listHeirs();
+    Vector<LayoutID, 16> rows { classLayout };
+    for (size_t place = 0; place < rows.size(); ++place) {
+        for (LayoutID heir = m_firstHeirs[rows[place].index()]; heir; heir = m_nextHeirs[heir.index()]) {
+            if (heir != classLayout)
+                rows.append(heir);
+        }
+    }
+    std::ranges::sort(rows, { }, &LayoutID::index);
+    for (LayoutID layout : rows)
+        escape(layout);
+}
+
+void LinkFlow::listHeirs()
+{
+    m_firstHeirs.fill(LayoutID(), program.layouts.size());
+    m_nextHeirs.fill(LayoutID(), program.layouts.size());
+    for (uint32_t index = 0; index < program.layouts.size(); ++index) {
+        if (LayoutID base = program.layouts[index].base)
+            m_nextHeirs[index] = std::exchange(m_firstHeirs[base.index()], LayoutID(index));
+    }
+}
+
 bool LinkFlow::extendsAloneLinksClassObjects(LayoutID below, LayoutID above) const
 {
     LayoutID function = m_nearestConstructorFunctionsFrom[below.index()];
@@ -1320,10 +1368,10 @@ void LinkFlow::findSidesBelowIncompleteNames()
 {
     size_t numberOfLayouts = program.layouts.size();
     m_sidesBelowIncompleteNames.ensureSize(2 * numberOfLayouts);
-    auto findLayoutsBelowIncompleteNames = [&](ClassSide side, bool namesOnConstructorFunctionsAreFollowed) {
+    auto findLayoutsBelowIncompleteNames = [&](ClassSide side, bool namesOnConstructorFunctionsAreFollowed, bool ignoresFollowedKeys = false) {
         return answerAlongRows(numberOfLayouts, true, [&](LayoutID id) -> StepAlongRow {
             const Layout& current = program.at(id);
-            if (m_sidesWithComputedKeys.get(2 * static_cast<size_t>(id.index()) + static_cast<size_t>(side))
+            if ((m_sidesWithComputedKeys.get(2 * static_cast<size_t>(id.index()) + static_cast<size_t>(side)) && !(ignoresFollowedKeys && hasFollowedMemberKeys(id)))
                 || current.writtenBuiltinBase
                 || (current.has(LayoutFlags::IsConstructorFunction) && (!namesOnConstructorFunctionsAreFollowed || !isOfConstructorFunction(id)))
                 || (!current.base && current.has(LayoutFlags::HasHeritage)))
@@ -1336,6 +1384,14 @@ void LinkFlow::findSidesBelowIncompleteNames()
     for (ClassSide side : { ClassSide::Prototype, ClassSide::Static }) {
         for (size_t index : findLayoutsBelowIncompleteNames(side, side == ClassSide::Prototype))
             m_sidesBelowIncompleteNames.quickSet(2 * index + static_cast<size_t>(side));
+    }
+    if (!m_classesWithFollowedMemberKeys.isEmpty()) {
+        m_layoutsIncompleteOnlyByFollowedKeys.ensureSize(numberOfLayouts);
+        BitVector belowOthers = findLayoutsBelowIncompleteNames(ClassSide::Prototype, true, true);
+        for (size_t index = 0; index < numberOfLayouts; ++index) {
+            if (m_sidesBelowIncompleteNames.quickGet(2 * index + static_cast<size_t>(ClassSide::Prototype)) && !belowOthers.get(index) && !m_layoutsWithFieldsUnderComputedKeys.get(index))
+                m_layoutsIncompleteOnlyByFollowedKeys.quickSet(index);
+        }
     }
     m_staticSidesBelowIncompleteNamesBesideConstructorFunctions = findLayoutsBelowIncompleteNames(ClassSide::Static, true);
     m_staticSidesBelowIncompleteNamesBesideConstructorFunctions.ensureSize(numberOfLayouts);
@@ -3128,6 +3184,7 @@ static constexpr ObserverBuiltinUse observerBuiltinUse(FlowObserver::Kind kind)
     case FlowObserver::Kind::OperandOfOperator:
     case FlowObserver::Kind::OperandOnlyLookedAt:
     case FlowObserver::Kind::FieldIsOnlyAsked:
+    case FlowObserver::Kind::TestedParameter:
         return ObserverBuiltinUse::Inspects;
     case FlowObserver::Kind::MemberOfAccess:
     case FlowObserver::Kind::MemberOfSharedAccess:
@@ -3138,6 +3195,7 @@ static constexpr ObserverBuiltinUse observerBuiltinUse(FlowObserver::Kind kind)
     case FlowObserver::Kind::PassedToBeLinked:
     case FlowObserver::Kind::FieldOfAccessorLaid:
     case FlowObserver::Kind::KeysAreListed:
+    case FlowObserver::Kind::KeyOfMember:
         return ObserverBuiltinUse::Uses;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -3206,7 +3264,7 @@ void LinkFlow::tell(const FlowObserver& observer, const LinkType& now, const Lin
     };
     Lane* lane = s_laneAtWork;
     ++(lane ? lane->numberOfObserversTold : m_numberOfObserversTold);
-    if (now.functions == LinkType::Functions::Set && observer.kind != FlowObserver::Kind::SubjectOfCall && observer.kind != FlowObserver::Kind::CalleeOfCall && observer.kind != FlowObserver::Kind::PassedToBeLinked && observer.kind != FlowObserver::Kind::FieldIsOnlyAsked && observer.kind != FlowObserver::Kind::KeysAreListed && !needsPrimitive(observer) && !asksEachFunction(observer)) {
+    if (now.functions == LinkType::Functions::Set && observer.kind != FlowObserver::Kind::SubjectOfCall && observer.kind != FlowObserver::Kind::CalleeOfCall && observer.kind != FlowObserver::Kind::PassedToBeLinked && observer.kind != FlowObserver::Kind::FieldIsOnlyAsked && observer.kind != FlowObserver::Kind::KeysAreListed && observer.kind != FlowObserver::Kind::TestedParameter && !needsPrimitive(observer) && !asksEachFunction(observer)) {
         CodeAtWork codeAtWork(*this, observer.function);
         loseFunctionsOfSet(now);
     }
@@ -3243,14 +3301,23 @@ void LinkFlow::tell(const FlowObserver& observer, const LinkType& now, const Lin
         break;
     case FlowObserver::Kind::FieldIsOnlyAsked:
         break;
+    case FlowObserver::Kind::TestedParameter:
+        observeRecordsBehindTests(observer.function);
+        break;
     case FlowObserver::Kind::KeysAreListed:
         static_assert(observerBuiltinUse(FlowObserver::Kind::KeysAreListed) == ObserverBuiltinUse::Uses);
         recordBuiltinUse(now);
         noteLossOfLightFormAmong(now);
         noteKeysBecomeTextsAmong(now);
+        noteNamespaceKeysAreListed(now);
         break;
     case FlowObserver::Kind::OperandOfOperator:
         operatorObserved(observer, now);
+        break;
+    case FlowObserver::Kind::KeyOfMember:
+        static_assert(observerBuiltinUse(FlowObserver::Kind::KeyOfMember) == ObserverBuiltinUse::Uses);
+        recordBuiltinUse(now);
+        keyOfMemberObserved(observer, now);
         break;
     case FlowObserver::Kind::SymbolOfPreparation:
         static_assert(observerBuiltinUse(FlowObserver::Kind::SymbolOfPreparation) == ObserverBuiltinUse::Uses);
@@ -3296,7 +3363,7 @@ void LinkFlow::tellKeysThatBecomeTexts(LayoutID id)
     m_keysOfLayoutAreTold.set(id.index(), nothingIsLeftToTell);
     for (const Field& field : layout.fields) {
         if (namesEvent(field))
-            note(Note::NameRead, field.key.bits(), true);
+            note(Note::NameRead, field.key.bits(), spelledByProgram | becomesText);
     }
 }
 
@@ -3319,6 +3386,23 @@ void LinkFlow::noteKeysBecomeTextsAmongMany(const LinkType& type)
     if (type.layout)
         m_lostLayoutsWhoseKeysBecomeTexts.set(type.layout.index(), 1);
     m_keysOfLostLayoutsBecomeTexts.set(type.layout ? ofSomeFamilies : ofEveryFamily, 1);
+}
+
+void LinkFlow::noteNamespaceKeysAreListed(const LinkType& type)
+{
+    if (type.objects != LinkType::Objects::Layout && type.objects != LinkType::Objects::Set)
+        return;
+    forEachLayoutOf(type, [&](LayoutID layout) {
+        ModuleID id = program.at(layout).kind == LayoutKind::ModuleNamespace ? program.at(layout).namespaceOf : ModuleID();
+        if (!id)
+            return;
+        const Module& module = program.at(id);
+        bool mayRunCode = module.kind != ModuleKind::SourceText || std::ranges::any_of(module.requests, &ModuleRequest::isDynamicStarExport);
+        for (uint32_t index = 0; !mayRunCode && index < module.exports.size(); ++index)
+            mayRunCode = !program.findCompiledExport(id, index);
+        if (mayRunCode)
+            deferEscape(layout);
+    });
 }
 
 void LinkFlow::noteKeysOfLostLayoutsBecomeTexts()
@@ -3352,7 +3436,7 @@ void LinkFlow::tellNameThatBecomesText(FunctionID id)
     if (isInLibraryCode())
         return;
     m_nameOfFunctionIsTold.set(id.index(), nothingIsLeftToTell);
-    note(Note::NameRead, program.keyOf(program.strings.builtinName(function.name)).bits(), true);
+    note(Note::NameRead, program.keyOf(program.strings.builtinName(function.name)).bits(), spelledByProgram | becomesText);
 }
 
 void LinkFlow::noteNamesOfLostFunctionsBecomeTexts()
@@ -3670,6 +3754,8 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
         builtinsInReach().noteNameRead(PropertyKeyID::fromBits(number));
         if (more)
             builtinsInReach().noteNameSpelledByProgram(PropertyKeyID::fromBits(number));
+        if (more & becomesText)
+            builtinsInReach().noteNameThatBecomesText(PropertyKeyID::fromBits(number));
         return;
     case Note::NameReadWithAnswerInSight:
         if (builtinsReadByNameAreUsed())
@@ -3710,6 +3796,9 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
         return;
     case Note::ReadUnderNameThatLoopGave:
         builtinsInReach().noteReadUnderNameThatLoopGave();
+        return;
+    case Note::ReadOffFunctionUnderKeyNobodyKnows:
+        builtinsInReach().noteReadOffFunctionUnderKeyNobodyKnows();
         return;
     case Note::ReadUnderKeyNobodyKnowsOffHolder:
         builtinsInReach().noteReadUnderKeyNobodyKnowsOff(BuiltinID(number));
@@ -3945,6 +4034,8 @@ bool LinkFlow::isToldByOneThread(FlowObserver::Kind kind)
     case FlowObserver::Kind::SymbolOfPreparation:
     case FlowObserver::Kind::Inspected:
     case FlowObserver::Kind::PassedToBeLinked:
+    case FlowObserver::Kind::TestedParameter:
+    case FlowObserver::Kind::KeyOfMember:
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -4006,7 +4097,7 @@ void LinkFlow::findFunctionsListingReturns()
     Vector<uint32_t> listing = findIndicesInParallel(build.parallelLoops(), static_cast<unsigned>(program.functions.size()), [&](unsigned index) {
         FunctionID id(index);
         const ThinSummary& summary = summaries.at(id);
-        return !summary.returnStatements.isEmpty() && !program.at(id).isModuleBody() && !summary.has(SummaryTrait::UsesArguments) && !summary.has(SummaryTrait::HasDirectEval);
+        return summary.numberOfReturnStatements() && !program.at(id).isModuleBody() && !summary.has(SummaryTrait::UsesArguments) && !summary.has(SummaryTrait::HasDirectEval);
     });
     for (uint32_t index : listing)
         m_functionsListingReturns.quickSet(index);
@@ -4030,6 +4121,13 @@ void LinkFlow::layResult(FunctionID id)
 
 LinkType LinkFlow::passedByTest(const LinkType& type, const SummaryParameterTest& test) const
 {
+    if (test.tested == SummaryParameterTest::truthiness) {
+        if (!test.holds)
+            return passedBy(type, typeOfPrimitives(Primitive::All & ~(Primitive::True | Primitive::Symbol)));
+        LinkType others = type;
+        others.primitives &= static_cast<uint16_t>(~(Primitive::UndefinedOrNull | Primitive::False));
+        return others;
+    }
     if (test.holds)
         return passedBy(type, test.tested);
     if (TypeID others = TypeTable::anythingBut(test.tested))
@@ -4056,7 +4154,7 @@ bool LinkFlow::addListedReturnResults()
         Vector<LinkType, 8> returned;
         LinkType otherFunctions;
         bool someAreNotNamed = false;
-        for (const SummaryReturn& statement : summary.returnStatements) {
+        for (const SummaryRecordBehindTests& statement : summary.returnStatements()) {
             auto passesTestsOf = [&](uint32_t tested) {
                 LinkType passed = typeAt(parameter(id, tested));
                 for (const SummaryParameterTest& test : summary.testsOf(statement)) {
@@ -4067,7 +4165,7 @@ bool LinkFlow::addListedReturnResults()
             };
             if (!std::ranges::all_of(summary.testsOf(statement), passesTestsOf, &SummaryParameterTest::parameter))
                 continue;
-            const LinkType& type = typeAt(nodeOf(id, statement.node));
+            const LinkType& type = typeAt(nodeOf(id, statement.index));
             returned.append(type);
             if (type.functions == LinkType::Functions::Closure)
                 members.append(type.function);
@@ -4081,7 +4179,7 @@ bool LinkFlow::addListedReturnResults()
         std::ranges::sort(members, { }, &FunctionID::index);
         members.shrink(members.size() - std::ranges::unique(members).size());
         bool losesNothing = otherFunctions.functions == LinkType::Functions::None ? members.size() < 2 || (members.size() <= SetsOfFunctionsInLinkFlow::mostMembers && mayStandInOneSet(members.span())) : members.isEmpty() && !someAreNotNamed;
-        bool namesEveryStatement = returned.size() == summary.returnStatements.size();
+        bool namesEveryStatement = returned.size() == summary.numberOfReturnStatements();
         if (losesNothing && namesEveryStatement) {
             functionsToLay.append(id);
             continue;
@@ -4188,7 +4286,7 @@ void LinkFlow::run()
         return;
     }
     hasComeToRest = true;
-    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject() || takeLockedAbsentNamesAgain() || takeListedNamesForAbsentAgain())
+    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || fillParametersWhoseValuesStayApart() || builtinsInReach().askLightFormsForMoreBeforeRuntimeNames() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject() || takeLockedAbsentNamesAgain() || takeListedNamesForAbsentAgain())
         flow();
     takeListedNamesForAbsent();
     if (hasLetGoOfOneToKeepInSight())
@@ -4449,26 +4547,13 @@ void LinkFlow::sendFromLane(unsigned index)
     }
 }
 
-static constexpr size_t mostLayoutsOfAnyShape = 4;
+static constexpr size_t mostLayoutsOfSetWithoutFamily = 4;
 
-static bool areVariantsOfOneShape(const Program& program, std::span<const LayoutID> members)
+static bool areWrittenRecords(const Program& program, std::span<const LayoutID> members)
 {
-    static constexpr size_t fewestSharedNames = 3;
-    static constexpr size_t mostNamesApart = 4;
-    auto isLiteral = [&](LayoutID member) {
+    return std::ranges::all_of(members, [&](LayoutID member) {
         const Layout& layout = program.at(member);
         return layout.kind == LayoutKind::Record && !layout.constructor && !layout.has(LayoutFlags::IsConstructorFunction);
-    };
-    if (!std::ranges::all_of(members, isLiteral))
-        return false;
-    const auto& fields = program.at(members[0]).fields;
-    size_t shared = std::ranges::count_if(fields, [&](const Field& field) {
-        return std::ranges::all_of(members.subspan(1), [&](LayoutID member) {
-            return !!program.at(member).findField(field.key);
-        });
-    });
-    return shared >= fewestSharedNames && std::ranges::all_of(members, [&](LayoutID member) {
-        return program.at(member).fields.size() <= shared + mostNamesApart;
     });
 }
 
@@ -4515,7 +4600,7 @@ void LinkFlow::foldObjects(LinkType& into, std::span<const LinkType> met) const
         members.shrink(members.size() - std::ranges::unique(members).size());
         if (into.objects == Objects::Set && members.size() == layoutsOfSet(into).size())
             return;
-        if (members.size() <= mostLayoutsOfAnyShape || (members.size() <= SetsOfLayoutsInLinkFlow::mostMembers && areVariantsOfOneShape(program, members.span()))) {
+        if (members.size() <= mostLayoutsOfSetWithoutFamily || (members.size() <= SetsOfLayoutsInLinkFlow::mostMembers && areWrittenRecords(program, members.span()))) {
             LinkType named = typeOfLayouts(members.span());
             into.objects = named.objects;
             into.layout = named.layout;
@@ -5638,7 +5723,7 @@ void LinkType::dump(PrintStream& out) const
 
 void FlowObserver::dump(PrintStream& out) const
 {
-    static constexpr ASCIILiteral names[] { "subject of call"_s, "callee of call"_s, "receiver of call"_s, "subject of access"_s, "key of access"_s, "subject of change"_s, "other of change"_s, "operand of operator"_s, "step of inspection"_s, "member of shared call"_s, "member of shared access"_s, "member of access"_s, "symbol of preparation"_s, "passed to be named"_s, "operand only looked at"_s, "keys are listed"_s, "field of an accessor that was laid"_s, "field that is only asked"_s };
+    static constexpr ASCIILiteral names[] { "subject of call"_s, "callee of call"_s, "receiver of call"_s, "subject of access"_s, "key of access"_s, "subject of change"_s, "other of change"_s, "operand of operator"_s, "step of inspection"_s, "member of shared call"_s, "member of shared access"_s, "member of access"_s, "symbol of preparation"_s, "passed to be named"_s, "passed to be linked"_s, "operand only looked at"_s, "keys are listed"_s, "tested parameter"_s, "key of member"_s, "field of an accessor that was laid"_s, "field that is only asked"_s };
     out.print(names[static_cast<size_t>(kind)], " ", record, " of f", function.index());
 }
 
@@ -5760,6 +5845,7 @@ bool LinkFlow::tieInWhatGrew()
     hasTied |= tieNamesAskedOfLostFunctions();
     hasTied |= openLayoutsThatChanged();
     hasTied |= markFieldsSkippedByCopies();
+    hasTied |= escapeCopiesThatMaySkipFields();
     hasTied |= tieStoresUnderUnknownNames();
     hasTied |= letMembersOfLostEscape();
     hasTied |= poolAppendedFields();
@@ -5890,7 +5976,7 @@ void LinkFlow::nameLayoutsThatMet(TypeArena& types)
         m_layoutsThatMet.append(named.iterator->value);
     }
     auto holdsVariants = [&](uint32_t set) {
-        return m_setsOfLayouts.membersOf(set).size() > mostLayoutsOfAnyShape;
+        return m_setsOfLayouts.membersOf(set).size() > mostLayoutsOfSetWithoutFamily;
     };
     BytesSharedByThreads setsHeld(m_setsOfLayouts.size());
     bool someHoldVariants = false;
@@ -5915,7 +6001,7 @@ void LinkFlow::nameLayoutsThatMet(TypeArena& types)
 void LinkFlow::forgetNamesThatAreNoFamilies(const Families& behindFlow)
 {
     m_layoutsThatMetByRepresentative.removeIf([&](auto& named) {
-        return program.at(named.value).size() > mostLayoutsOfAnyShape && !behindFlow.familyOf(named.value);
+        return program.at(named.value).size() > mostLayoutsOfSetWithoutFamily && !behindFlow.familyOf(named.value);
     });
 }
 
@@ -6403,7 +6489,7 @@ void LinkFlow::ensureExtraPropertyNodes(LayoutID layout)
     WTF::atomicStore<MemoryOrder::Release>(&m_extraPropertyNodes[index], makeNode().index());
     WTF::atomicStore<MemoryOrder::Release>(&m_extraPropertyNodes[index + 1], makeNode().index());
     m_extraPropertyNodeLayouts.append(layout);
-    if (namesMayBeIncomplete(layout, ClassSide::Prototype)) {
+    if (namesMayBeIncomplete(layout, ClassSide::Prototype) && !isIncompleteOnlyByFollowedKeys(layout)) {
         deferEscape(layout);
         open(layout);
     }
@@ -6686,13 +6772,28 @@ bool LinkFlow::isNameFollowedOnClosures(PropertyKeyID key) const
 
 bool LinkFlow::mayBeOnClosuresOf(FunctionID function, PropertyKeyID key) const
 {
-    if (escapedFunctions.get(function.index()) || lostFunctions.get(function.index()))
-        return true;
-    for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[function.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
-        if (m_namesOnClosures[name].key == key && !typeAt(m_namesOnClosures[name].laid).isNever())
+    Vector<FunctionID, 4> holders { function };
+    for (size_t place = 0; place < holders.size(); ++place) {
+        FunctionID holder = holders[place];
+        if (escapedFunctions.get(holder.index()) || lostFunctions.get(holder.index()))
             return true;
+        for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[holder.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
+            if (m_namesOnClosures[name].key == key && !typeAt(m_namesOnClosures[name].laid).isNever())
+                return true;
+        }
+        for (FunctionID above : m_functionsLinkedAbove.get(holder.index()))
+            holders.appendIfNotContains(above);
     }
     return false;
+}
+
+bool LinkFlow::entersBuiltinBesidesCallAndApply(const CalleesOfCall& callees) const
+{
+    const BuiltinTable& table = program.builtins();
+    return std::ranges::any_of(callees.builtins(), [&](BuiltinID entered) {
+        BuiltinID builtin = table.canonicalID(entered);
+        return builtin != table.canonicalID(Builtins::FunctionPrototypeApply) && builtin != table.canonicalID(Builtins::FunctionPrototypeCall);
+    });
 }
 
 FlowNodeID LinkFlow::laidOnClosuresOf(FunctionID function, PropertyKeyID key)
@@ -7027,6 +7128,8 @@ FlowNodeID LinkFlow::findExtraPropertyStoreNode(LayoutID layout) const
 bool LinkFlow::appendListedNames(const LinkType& objects, PrototypeNames prototypeNames, Vector<PropertyKeyID, 16>& names) const
 {
     if (objects.hasUnknownObjects || objects.holdsLostBuiltins || objects.builtin || objects.functions != LinkType::Functions::None || objects.classes != LinkType::Classes::None || objects.primitives & LinkType::closed(Primitive::AnyString))
+        return false;
+    if (prototypeNames == PrototypeNames::Included && (objects.primitives & LinkType::closed(Primitive::All) & ~Primitive::UndefinedOrNull))
         return false;
     if (objects.objects != LinkType::Objects::None && objects.objects != LinkType::Objects::Layout && objects.objects != LinkType::Objects::Set)
         return false;
@@ -7419,6 +7522,8 @@ bool LinkFlow::tieRead(FlowNodeID aggregate, LayoutID layout, PropertyKeyID key)
         tieToUnseen(aggregate, layout, AggregateAccess::Read);
         return false;
     }
+    if (isIncompleteOnlyByFollowedKeys(layout) && mayFindUnlistedMember(layout, key))
+        deferEscape(layout);
 
     std::optional<FieldReference> listed = findField(program, layout, key);
     if (listed) {
@@ -7472,7 +7577,7 @@ bool LinkFlow::tieStore(FlowNodeID aggregate, LayoutID layout, PropertyKeyID key
         tieToUnseen(aggregate, layout, AggregateAccess::Store);
         return false;
     }
-    if (namesMayBeIncomplete(layout, ClassSide::Prototype))
+    if (mayFindUnlistedMember(layout, key))
         deferEscape(layout);
     if (program.at(key).kind != PropertyKeyKind::PrivateName)
         lookForSetterOnPrototypesAbove(layout, key);
@@ -8637,8 +8742,10 @@ void LinkFlow::tieInLostLayout(LayoutID layout)
             keys.append(key);
     });
     for (RowOfBasesInLinkFlow row(program, layout); row.current(); row.advance()) {
-        for (const MemberOfClass& listed : membersOf(row.current(), ClassSide::Prototype))
-            keys.append(listed.key);
+        for (const MemberOfClass& listed : membersOf(row.current(), ClassSide::Prototype)) {
+            if (listed.key)
+                keys.append(listed.key);
+        }
     }
     std::ranges::sort(keys);
     removeRepeatedElements(keys, std::equal_to<PropertyKeyID> { });
@@ -9094,6 +9201,11 @@ LinkType LinkFlow::typeOf(SiteID site, BuiltinClassID builtinClass)
     return type;
 }
 
+static bool instancesBeginEscapedInLinkFlow(const Program& program, BuiltinClassID builtinClass)
+{
+    return program.builtins().isSameOrSubclassOf(builtinClass, BuiltinClasses::Error);
+}
+
 SiteID LinkFlow::siteOf(MakerOfSite maker, uint32_t number, uint32_t part, BuiltinClassID builtinClass, bool onlyWaitRightBehindSeesIt, bool isOfClassItself, bool isCreatedWithoutHoles, bool isCreatedWithoutEngineNames)
 {
     RELEASE_ASSERT(builtinClass && part < 1u << 16);
@@ -9112,6 +9224,8 @@ SiteID LinkFlow::siteOf(MakerOfSite maker, uint32_t number, uint32_t part, Built
         if (isNewEntry) {
             Site site;
             site.builtinClass = builtinClass;
+            site.hasEscaped = instancesBeginEscapedInLinkFlow(program, builtinClass);
+            site.isToldToEscape = site.hasEscaped;
             site.onlyWaitRightBehindSeesIt = onlyWaitRightBehindSeesIt;
             site.isOfClassItself = isOfClassItself;
             site.holdsFunctionsAlone = builtinClass == BuiltinClasses::Function;
@@ -9462,6 +9576,18 @@ void LinkFlow::layWhatIsWrittenAt(const WrittenList& list, uint32_t place, FlowN
     }
     for (uint32_t origin = 0; origin < places[origins]; ++origin)
         addEdge(nodeOf(list.function, places[origins + 1 + 2 * origin]), to, TypeID::fromBits(places[origins + 2 + 2 * origin]));
+}
+
+void LinkFlow::forEachNodeWrittenAt(SiteID site, uint32_t place, NOESCAPE const ScopedLambda<void(FlowNodeID)>& functor) const
+{
+    for (const WrittenList* list = m_writtenListsOfFamilies.get(m_familiesOfSites.representativeWithoutShortening(site.index())); list; list = list->next) {
+        std::span<const uint32_t> places = summaries.at(list->function).placesOfWrittenLists.span();
+        uint32_t origins = place < list->numberOfPlaces ? places[list->firstPlace + place] : 0;
+        if (!origins)
+            functor(unseen());
+        for (uint32_t origin = 0; origins && origin < places[origins]; ++origin)
+            functor(nodeOf(list->function, places[origins + 1 + 2 * origin]));
+    }
 }
 
 void LinkFlow::layWhatListsFromWriteAt(const WrittenList* first, SlotOfContents slot, FlowNodeID to)
@@ -10134,45 +10260,63 @@ void LinkFlow::noteNameAskedOfLostFunctions(FunctionID member, PropertyKeyID key
 
 bool LinkFlow::tieNamesAskedOfLostFunctions()
 {
+    if (m_namesAskedOfLostFunctions.isEmpty())
+        return false;
     auto holdsMoreThanUndefined = [&](FlowNodeID node) {
         LinkType held = typeAt(node);
         held.primitives &= ~Primitive::Undefined;
         return !held.isNever();
     };
-    if (m_namesAskedOfLostFunctions.isEmpty())
-        return false;
     decltype(m_namesAskedOfLostFunctions) askedOfFamilies;
     for (uint64_t asked : m_namesAskedOfLostFunctions)
         askedOfFamilies.add(static_cast<uint64_t>(unitedFunctions.representativeOf(static_cast<uint32_t>(asked >> 32))) << 32 | static_cast<uint32_t>(asked));
+    m_namesAskedOfLostFunctions = WTF::move(askedOfFamilies);
+    Vector<uint32_t> familiesAsked;
+    for (uint64_t asked : m_namesAskedOfLostFunctions)
+        familiesAsked.append(static_cast<uint32_t>(asked >> 32));
+    std::ranges::sort(familiesAsked);
+    removeRepeatedElements(familiesAsked, std::equal_to<uint32_t> { });
+
     decltype(m_namesAskedOfLostFunctions) rowsGoneUp;
     bool hasTied = false;
-    for (size_t index : BitVector(lostFunctions)) {
-        FunctionID member(index);
-        uint32_t family = unitedFunctions.representativeOf(index);
+    Vector<FunctionID> holders;
+    for (uint32_t family : familiesAsked) {
         uint32_t pool = m_poolOfFamilyOfFunctions[family];
         if (pool == UINT32_MAX || m_poolsOfLostFunctions[pool].laidOnClosures == UINT32_MAX)
             continue;
         FlowNodeID laid(m_poolsOfLostFunctions[pool].laidOnClosures);
         if (holdsMoreThanUndefined(laid))
             continue;
+        auto findsMoreThanUndefinedOn = [&](FunctionID member) {
+            uint32_t found = m_nodesFoundOnClosures.isEmpty() ? noNodeInLinkFlow : m_nodesFoundOnClosures[member.index()];
+            return found != noNodeInLinkFlow && holdsMoreThanUndefined(FlowNodeID(found));
+        };
         auto holdsNameAsked = [&](FunctionID holder) {
             for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[holder.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
-                if (askedOfFamilies.contains(static_cast<uint64_t>(family) << 32 | m_namesOnClosures[name].key.bits()) && holdsMoreThanUndefined(m_namesOnClosures[name].laid))
+                if (m_namesAskedOfLostFunctions.contains(static_cast<uint64_t>(family) << 32 | m_namesOnClosures[name].key.bits()) && holdsMoreThanUndefined(m_namesOnClosures[name].laid))
                     return true;
             }
             return false;
         };
-        FunctionID holder = holdsMoreThanUndefined(foundOnClosuresOf(member)) || escapedFunctions.get(index) || holdsNameAsked(member) ? member : FunctionID();
-        for (RowOfBasesInLinkFlow row(program, closuresInheritFunctionPrototype(member) ? LayoutID() : layoutOfConstructorFunction(member)); !holder && row.current(); row.advance()) {
-            if (!rowsGoneUp.add(static_cast<uint64_t>(family) << 32 | row.current().index()).isNewEntry)
-                break;
-            if (FunctionID above = program.at(row.current()).constructor; above && holdsNameAsked(above))
-                holder = above;
-        }
-        if (!holder)
-            continue;
-        tieWhatIsLaidOnClosuresOf(holder, laid);
-        hasTied = true;
+        holders.shrink(0);
+        unitedFunctions.forEachMemberOfFamilyOf(family, [&](uint32_t index) {
+            if (!lostFunctions.get(index))
+                return;
+            FunctionID member(index);
+            FunctionID holder = escapedFunctions.get(index) || findsMoreThanUndefinedOn(member) || holdsNameAsked(member) ? member : FunctionID();
+            for (RowOfBasesInLinkFlow row(program, closuresInheritFunctionPrototype(member) ? LayoutID() : layoutOfConstructorFunction(member)); !holder && row.current(); row.advance()) {
+                if (!rowsGoneUp.add(static_cast<uint64_t>(family) << 32 | row.current().index()).isNewEntry)
+                    break;
+                if (FunctionID above = program.at(row.current()).constructor; above && holdsNameAsked(above))
+                    holder = above;
+            }
+            if (holder)
+                holders.append(holder);
+        });
+        std::ranges::sort(holders, { }, &FunctionID::index);
+        for (FunctionID holder : holders)
+            tieWhatIsLaidOnClosuresOf(holder, laid);
+        hasTied |= !holders.isEmpty();
     }
     return hasTied;
 }

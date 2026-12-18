@@ -13,6 +13,7 @@
 #include "AOTModuleTable.h"
 #include "AOTModuleWords.h"
 #include "JSPromise.h"
+#include "MarkedVector.h"
 #include "MicrotaskQueue.h"
 #include "ModuleMap.h"
 #include "RememberedSlot.h"
@@ -90,6 +91,24 @@ struct LinkContext {
     macro(JSValue, requireFunction) \
     macro(JSValue, requiredValue) \
     macro(JSValue, valueInRequireCache) \
+    macro(AbstractModuleRecord*, releasedFailedRecord) \
+    macro(JSValue, cachedLoadError) \
+    macro(JSObject*, exportsWhileRequired) \
+    macro(JSObject*, capturedExports) \
+    macro(JSObject*, deferredExportsSource) \
+    macro(JSObject*, namespaceOfBoundCapture) \
+    macro(JSObject*, namespaceOfPatchedCapture) \
+    macro(JSCellButterfly*, capturedFields) \
+    macro(JSCellButterfly*, capturedStars) \
+    macro(JSObject*, sourceOfCapturedFields) \
+    macro(JSObject*, earlyCapturedExports) \
+    macro(JSObject*, earlyDeferredExportsSource) \
+    macro(JSCellButterfly*, earlyCapturedFields) \
+    macro(JSObject*, earlySourceOfCapturedFields) \
+    macro(AbstractModuleRecord*, uncompiledRecord)
+
+// Null where no mock has been made.
+#define FOR_EACH_REFERENCE_OF_MOCKED_MODULE(macro) \
     macro(JSValue, valueInRequireCacheBeforeMock) \
     macro(JSValue, cachedMockError) \
     macro(JSValue, errorOfModuleThatRanBesideMock) \
@@ -123,26 +142,11 @@ struct LinkContext {
     macro(JSObject*, preloadMockWord) \
     macro(JSObject*, earlierPreloadMockState) \
     macro(JSValue, preloadInstance) \
-    macro(AbstractModuleRecord*, releasedFailedRecord) \
     macro(JSValue, instanceBesideMock) \
     macro(JSValue, preloadMockRequireValue) \
     macro(JSValue, handedOnInPlaceOfNamespace) \
     macro(JSObject*, handedOnByMocks) \
-    macro(JSValue, cachedLoadError) \
-    macro(JSValue, errorOfImportThatFailedUnderMock) \
-    macro(JSObject*, exportsWhileRequired) \
-    macro(JSObject*, capturedExports) \
-    macro(JSObject*, deferredExportsSource) \
-    macro(JSObject*, namespaceOfBoundCapture) \
-    macro(JSObject*, namespaceOfPatchedCapture) \
-    macro(JSCellButterfly*, capturedFields) \
-    macro(JSCellButterfly*, capturedStars) \
-    macro(JSObject*, sourceOfCapturedFields) \
-    macro(JSObject*, earlyCapturedExports) \
-    macro(JSObject*, earlyDeferredExportsSource) \
-    macro(JSCellButterfly*, earlyCapturedFields) \
-    macro(JSObject*, earlySourceOfCapturedFields) \
-    macro(AbstractModuleRecord*, uncompiledRecord)
+    macro(JSValue, errorOfImportThatFailedUnderMock)
 
 struct EvaluationContext {
     ModuleEvaluationStack& stack;
@@ -182,11 +186,44 @@ struct MockedModules {
     std::optional<Hub> hub;
 };
 
+class LoadsWithoutCells;
+
+// A number for each module, zero until one is set. Memory is allocated for the pages that a number was set in.
+class NumbersOfModules {
+public:
+    uint32_t get(ModuleID module) const
+    {
+        size_t page = module.index() / numbersInPage;
+        return page < m_pages.size() && m_pages[page] ? (*m_pages[page])[module.index() % numbersInPage] : 0;
+    }
+    void set(ModuleID module, uint32_t number)
+    {
+        size_t page = module.index() / numbersInPage;
+        if (page >= m_pages.size()) [[unlikely]] {
+            if (!number)
+                return;
+            m_pages.grow(page + 1);
+        }
+        if (!m_pages[page]) [[unlikely]] {
+            if (!number)
+                return;
+            m_pages[page] = makeUniqueWithoutFastMallocCheck<Page>();
+        }
+        (*m_pages[page])[module.index() % numbersInPage] = number;
+    }
+
+private:
+    static constexpr size_t numbersInPage = 64;
+    using Page = std::array<uint32_t, numbersInPage>;
+
+    Vector<std::unique_ptr<Page>> m_pages;
+};
+
 class Modules {
     WTF_MAKE_NONCOPYABLE(Modules);
     WTF_MAKE_TZONE_ALLOCATED(Modules);
+    friend class LoadsWithoutCells;
 public:
-    using ModulePhase = AbstractModuleRecord::ModulePhase;
 
     explicit Modules(State&);
     ~Modules();
@@ -208,6 +245,7 @@ public:
     Identifier identifier(uint32_t number) const;
     ModuleStatus status(ModuleID) const;
     ModuleRecord* recordIfExists(ModuleID) const;
+    Vector<CyclicModuleRecord*> allRecords() const;
     ModuleRecord* ensureRecord(ModuleID);
     JSValue value(ModuleID) const;
     bool hasInstances(ModuleID module) const { return m_table.anyModuleHasInstances() && m_table.instanceVariable(module); }
@@ -432,6 +470,7 @@ public:
         bool isShut { false };
         bool isPassedBy { false };
         HashMap<std::pair<AbstractModuleRecord*, RefPtr<UniquedStringImpl>>, AbstractModuleRecord::Resolution> resolutions { };
+        MarkedVector<AbstractModuleRecord*, 2> recordsOfResolutions { };
         HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> isLeftOut { };
         BitVector namesBehindStarsAreInTables { };
     };
@@ -502,9 +541,14 @@ public:
     Vector<ImportCalledByBodySetAside, 2> m_importsCalledByBodiesSetAside;
     size_t m_settledImportsReleaseThreshold { 0 };
     std::optional<std::pair<ModuleID, ModuleID>> m_importThatBodySetAsideCallsNow;
-    bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed);
-    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->synchronousModuleQueue(); }
+    bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed, bool isPatchedByPreload = false);
+    bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->m_synchronousModuleQueue; }
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
+    bool isRequestedBesideCommonJSModule(ModuleID);
+    bool isInLoadThatRunsCommonJSModule(ModuleID);
+    void giveMockToLinkedImporters(ModuleID file, JSValue exports, bool keepsEarlierMockForImporters);
+    bool isUnevaluatedESModule(ModuleID);
+    Vector<String, 2> importersLoadedWithRunningCommonJSModule(ModuleID);
     bool keepsStatusOfRunBeforeLoadThatRuns(ModuleID) const;
     BitVector modulesThatWerePassedWithoutStatus() const;
     uint32_t momentOfFirstMockInTestFile(ModuleID);
@@ -862,6 +906,7 @@ public:
         return data(module).hasDynamicStarExport() && namesBehindStarsAreInTables(module, search);
     }
     enum class TablesBehindStars : bool { MayLackName, HaveName };
+    bool leavesOutSomeExport() const { return !m_exportsLeftOut.isEmpty() || !m_removedMocksInUse.isEmpty(); }
     bool leavesNameToStars(ModuleID module, unsigned exportIndex) const
     {
         const ModuleExportData& moduleExport = m_table.exports(module)[exportIndex];
@@ -871,7 +916,7 @@ public:
     {
         if (leavesNameToStars(module, exportIndex)) [[unlikely]]
             return true;
-        if (m_exportsLeftOut.isEmpty() && m_removedMocksInUse.isEmpty()) [[likely]]
+        if (!leavesOutSomeExport()) [[likely]]
             return false;
         SearchBehindStars search;
         return isLeftOut(module, exportIndex, tables, search);
@@ -1028,6 +1073,10 @@ public:
     bool wasLoadedBeforeReset(ModuleID) const;
     void noteLibraryModuleLoaded(ModuleID);
     void separateReloadedNamespace(ModuleID);
+    void showStoresToReloadedImporters(ModuleID);
+    void loadImportersFromDisk(ModuleID);
+    void showStoreInVariable(ModuleID, const Identifier& name, JSValue);
+    void hideStoresFromReloadedImporters(ModuleID);
     bool hasSeparateNamespace(ModuleID) const;
     void restoreLibraryOriginal(ModuleID, LibraryMock);
     bool doesMockReplaceLibraryModule(ModuleID module) const { return m_libraryModulesThatMockReplaces.get(module.index()); }
@@ -1259,6 +1308,7 @@ public:
     JSValue capturedValueIfInitialized(ModuleID, const Identifier&, JSValue ifDeferred) const;
     JSValue readDeferredExport(ModuleID, const Identifier&);
     bool isDeferredExportOfBuiltinModule(ModuleID, const Identifier&) const;
+    JSObject* deferredExportsSource(ModuleID) const;
     static uint64_t bitOfHash(const Identifier& name) { return 1ULL << (name.impl()->symbolAwareHash() & 63); }
     bool mayNameDeferredExport(const Identifier& name) const { return m_hashesOfDeferredExports & bitOfHash(name); }
     bool hasCapturedExport(ModuleID, const Identifier&);
@@ -1282,7 +1332,11 @@ public:
     void throwNewFailure(ModuleFailureID, bool isForRequire);
     std::optional<ModuleFailureID> loadFailure(ModuleID module) const { return m_table.loadFailure(module); }
     std::optional<ModuleFailureID> findUnmockedFileFailure(ModuleID root) const;
-    bool hasUnresolvableRequestInGraph(ModuleID root);
+    struct UnresolvableRequest {
+        std::optional<ModuleID> module;
+        bool isBelowOriginal { false };
+    };
+    UnresolvableRequest findUnresolvableRequestInGraph(ModuleID root, bool isRootOriginal);
     void throwExportNotFound(const RequiredNameData&);
     bool dropExportThatFindsNothing(ModuleID importer, const RequiredNameData&);
     void throwExportAmbiguous(const RequiredNameData&);
@@ -1648,6 +1702,7 @@ public:
     }
     enum class DelegatedBy : bool { Host, RequireCache };
     void delegateToHostUnlessEvaluated(ModuleID, DelegatedBy = DelegatedBy::Host);
+    bool runsTextNewerThanBuild() const { return m_runsTextNewerThanBuild; }
     void takeOutOfLoader(ModuleID);
     bool hasNoEntryBehindMock(ModuleID);
     void retainMockForLinkedImporters(ModuleID);
@@ -1826,8 +1881,22 @@ public:
 
     bool loadRuntimeModules(ModuleID root);
     void link(ModuleID root);
-    void captureSyntheticExports(ModuleID root, VisitedModuleRecords&);
+    void captureSyntheticExports(ModuleID root, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(ModuleID root, const AbstractModuleRecord::LinkPreparation&);
+    JSValue readFromDeferredExportsSource(ModuleID, JSObject* source, const Identifier& name);
+    bool isReadingSomeDeferredExport() const { return !m_deferredExportsBeingRead.isEmpty(); }
+    bool isReadingDeferredExport(ModuleID module, UniquedStringImpl* name) const { return m_deferredExportsBeingRead.contains(std::pair { module, name }); }
     void finishLink(ModuleID root, LinkContext&);
+    void finishLinkingWithCycle(ModuleID, ModuleStatus);
+    struct RootOfLink {
+        std::optional<ModuleID> module;
+        AbstractModuleRecord* record { nullptr };
+    };
+    void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImporter(ModuleID);
+    void willLinkListedModules() { m_isNextLinkListed = true; }
+    bool isLinkListed() const;
+    friend class LinkScope;
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
     void evaluateSynchronously(ModuleID, SynchronousEvaluationReason);
@@ -1881,6 +1950,7 @@ public:
     bool tryDeferForFactories(ModuleRecord&, JSCell* payload);
     void resumeGraphsDeferredForImports();
     void countLoaderStep() { ++m_loaderStepCount; }
+    LoadsWithoutCells& loadsWithoutCells() { return *m_loadsWithoutCells; }
     void didSettlePromiseOfImport(JSPromise* promise) { m_loadsInFlight.didSettle(promise); }
     void didRefetchFile(ModuleID file);
     void keepFailedImportError(JSPromise* settled);
@@ -2072,6 +2142,7 @@ public:
     void mockWhatRequireCacheHolds(ModuleID, JSObject* exports);
     void releaseMockInRequireCache(ModuleID);
     enum class RequireResolver : bool { CompiledCode, Runtime };
+    bool tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer);
     template<RequireResolver> void recordRequire(ModuleID, ModuleID referrer, bool isFromCreatedRequire = false, JSObject* staleRequirerObject = nullptr, bool isAfterLoad = false);
     JSObject* findStaleRequirerObject(ModuleID file, JSValue moduleObjectOrRequire);
     static bool isCreatedRequireFunction(JSValue);
@@ -2167,6 +2238,10 @@ public:
     JSPromise* rejectImportWithErrorOfLoad(ModuleID, ImportCaller);
     void startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID, std::optional<int64_t> referrerAsyncOrder, JSPromise* loaderPromise = nullptr);
     bool tryDeferFetchFulfillment(JSPromise* fetched, ModuleRecord* requested, ModuleID requester);
+    void noteRequestOfCommonJSFile(ModuleID target, bool& comesInOrderOfRequests);
+    bool tryDeferFetchWithoutCells(ModuleID requested, ModuleID requester);
+    bool doesTextComeLater(ModuleID requested, ModuleID requester);
+    void scheduleFulfillmentOfFetch(JSObject* target);
     void fulfillFirstQueuedFetch();
     void fulfillQueuedFetch(JSPromise*);
     void fulfillQueuedFetchAfterJobs(JSPromise*);
@@ -2225,6 +2300,7 @@ public:
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
     void retireRecordsOfSettledLoads();
+    void retireRecordsInLaterTask();
     AbstractModuleRecord* uncompiledRecord(ModuleID);
     AbstractModuleRecord* linkUncompiledRecord(ModuleID);
     AbstractModuleRecord* recordForResolution(ModuleID);
@@ -2261,14 +2337,64 @@ private:
         T m_value { };
     };
 
+    struct ReferencesOfMockedModule {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ReferencesOfMockedModule);
+
+#define AOT_DECLARE_REFERENCE(type, name) type name { };
+        FOR_EACH_REFERENCE_OF_MOCKED_MODULE(AOT_DECLARE_REFERENCE)
+#undef AOT_DECLARE_REFERENCE
+    };
+
+    void addReferencesOfMock(ReferencesOfMockedModule*&);
+
+    // Stands for one member of LoadedModule::referencesOfMock, which it shares its address with.
+    template<typename T, T ReferencesOfMockedModule::* member>
+    class ReferenceOfMockedModule {
+    public:
+        operator T() const { return get(); }
+        explicit operator bool() const { return !!get(); }
+        T operator->() const { return get(); }
+        T get() const { return m_references ? m_references->*member : T { }; }
+
+        void set(Modules& modules, T value)
+        {
+            modules.didChangeLinkState();
+            setUnlinked(modules, value);
+        }
+
+        void setUnlinked(Modules& modules, T value)
+        {
+            if (!m_references) {
+                if (!value)
+                    return;
+                modules.addReferencesOfMock(m_references);
+            }
+            m_references->*member = value;
+            modules.m_storedReferences.recordAll();
+        }
+
+    private:
+        ReferencesOfMockedModule* m_references;
+    };
+
     struct LoadedModule {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadedModule);
+        WTF_MAKE_NONCOPYABLE(LoadedModule);
+
+        LoadedModule() = default;
+        ~LoadedModule() { delete referencesOfMock; }
 
         Reference<JSObject*>& namespaceObjectFor(ModulePhase phase) { return phase == ModulePhase::Defer ? deferredNamespaceObject : namespaceObject; }
 
 #define AOT_DECLARE_REFERENCE(type, name) Reference<type> name;
         FOR_EACH_REFERENCE_OF_LOADED_MODULE(AOT_DECLARE_REFERENCE)
 #undef AOT_DECLARE_REFERENCE
+        union {
+            ReferencesOfMockedModule* referencesOfMock { nullptr };
+#define AOT_DECLARE_REFERENCE(type, name) ReferenceOfMockedModule<type, &ReferencesOfMockedModule::name> name;
+            FOR_EACH_REFERENCE_OF_MOCKED_MODULE(AOT_DECLARE_REFERENCE)
+#undef AOT_DECLARE_REFERENCE
+        };
         uint32_t failureLinkMoment { 0 };
         uint32_t failureReleaseMoment { 0 };
         bool isBeingRequired { false };
@@ -2339,33 +2465,61 @@ private:
 
         Vector<ModuleID> requiredModules;
         unsigned numberOfChildrenShown { 0 };
-        std::optional<ModuleID> firstRequirer;
     };
     WaysToModule& ensureWaysTo(ModuleID module)
     {
+        settleOrdinaryRequires();
         return *m_waysToModules.ensure(module, [] {
             return makeUnique<WaysToModule>();
         }).iterator->value;
     }
-    WaysToModule* waysToIfRecorded(ModuleID module) const { return m_waysToModules.get(module); }
+    WaysToModule* waysToIfRecorded(ModuleID module)
+    {
+        settleOrdinaryRequires();
+        return m_waysToModules.get(module);
+    }
     std::optional<ModuleID> firstRequirerOf(ModuleID module) const
     {
-        WaysToModule* ways = waysToIfRecorded(module);
-        return ways ? ways->firstRequirer : std::nullopt;
+        uint32_t numberedFromOne = m_firstRequirers.get(module);
+        return numberedFromOne ? std::optional(ModuleID(numberedFromOne - 1)) : std::nullopt;
     }
-    void forgetFirstRequirerOf(ModuleID module)
+    void setFirstRequirerOf(ModuleID module, std::optional<ModuleID> requirer)
     {
-        if (WaysToModule* ways = waysToIfRecorded(module))
-            ways->firstRequirer = std::nullopt;
+        m_firstRequirers.set(module, requirer ? requirer->index() + 1 : 0);
     }
+    void forgetFirstRequirerOf(ModuleID module) { setFirstRequirerOf(module, std::nullopt); }
+    void settleOrdinaryRequires()
+    {
+        if (!m_ordinaryRequires.isEmpty()) [[unlikely]]
+            settleOrdinaryRequiresSlowCase();
+    }
+    void settleOrdinaryRequiresSlowCase();
+    void forgetLastRequires() { m_recentRequires.fill(0); }
     HashMap<ModuleID, std::unique_ptr<WaysToModule>> m_waysToModules;
+    NumbersOfModules m_firstRequirers;
+    static constexpr size_t maxRecentRequires = 1024;
+    Vector<uint64_t> m_recentRequires;
+    Vector<uint64_t> m_ordinaryRequires;
 
     struct DynamicExport {
         Identifier name;
         JSValue capturedValue;
         JSObject* liveSource { nullptr };
     };
-    Vector<DynamicExport> collectStarExports(ModuleID, Environment* instance);
+    class DynamicExportList {
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        void append(const DynamicExport&);
+        void sortByName();
+        std::span<const DynamicExport> span() const LIFETIME_BOUND { return m_exports.span(); }
+
+    private:
+        Vector<DynamicExport> m_exports;
+        MarkedVector<JSValue> m_keptAlive;
+    };
+    enum class NameBehindStars : uint8_t { HasOneFile, HasMore };
+    HashMap<RefPtr<UniquedStringImpl>, NameBehindStars, IdentifierRepHash> namesOfFilesBehindStars(ModuleID);
+    DynamicExportList collectStarExports(ModuleID, Environment* instance);
 
     StoredModuleStatus storedStatus(ModuleID) const;
     bool isLinkedWithLeader(ModuleID) const;
@@ -2401,7 +2555,9 @@ private:
     void link(const ModuleLinkWalk&);
     bool hasFileCapturedAfterEvaluation(const ModuleLinkWalk&) const;
     bool resolvesNamesOutsideLibrary(const ModuleLinkWalk&, ThrowScope&) const;
-    void captureSyntheticExports(const ModuleLinkWalk&, VisitedModuleRecords&);
+    void captureSyntheticExports(const ModuleLinkWalk&, AbstractModuleRecord::LinkPreparation&);
+    void readDeferredExportsOfImports(const ModuleLinkWalk&);
+    void appendImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&, MarkedArgumentBuffer& recordsToPrepare);
     BitVector modulesBelowPackageOriginals(const ModuleLinkWalk&, const MocksInGraph&);
     void finishLink(const ModuleLinkWalk&, LinkContext&);
     void didLinkEntryPoint(ModuleID, const MocksInGraph&);
@@ -2422,6 +2578,9 @@ private:
     void makeTableOfCapturedFields(LoadedModule&);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
+#if ASSERT_ENABLED
+    bool hasDeferredExportsOfImports(ModuleID importer);
+#endif
     AbstractModuleRecord::Resolution::Type resolveRequiredName(ModuleID exporter, const Identifier&);
     std::optional<AbstractModuleRecord::Resolution::Type> tryResolveRequiredNameInTables(const RequiredNameData&);
     bool reexportsFromMock(ModuleID);
@@ -2547,7 +2706,7 @@ private:
     bool isFoundInTextOfFile(const RequiredNameData& requiredName) const { return requiredName.mayBeAbsent && isCommonJSModuleOrFacade(requiredName.exporterModule()); }
     bool isDeferredExport(const LoadedModule&, const Identifier&) const;
     bool findsItsNamesInLibraryAlone(ModuleID) const;
-    Vector<DynamicExport> collectDynamicExports(ModuleID);
+    DynamicExportList collectDynamicExports(ModuleID);
 
     void evaluateWithOwnStack(ModuleID root);
     Vector<ModuleID, 1> m_modulesAskedForWhileTheyRan;
@@ -2615,6 +2774,13 @@ private:
     uint32_t m_evaluationMark { static_cast<uint32_t>(StoredModuleStatus::Evaluating) };
     HashMap<ModuleID, uint32_t> m_marksOfOuterModules;
     void evaluateByCallingBody(ModuleID module) { callBodyUnderOwnMark(module, true); }
+    // A .cjs file without exports is an ES module where it is imported, with a status of its own. Once a require() has run the file, an import has
+    // nothing to run again: the module counts as evaluated, for compiled code too, until the file may run again. Not while the file runs: an import()
+    // of it waits then, and is rejected if the file throws.
+    void didRunCommonJSFile(ModuleID file);
+    void releaseModuleFormOf(ModuleID file);
+    std::optional<HashMap<ModuleID, ModuleID>> m_moduleFormsOfFiles;
+    HashSet<ModuleID> m_filesWhoseModuleFormIsDone;
     void didThrowInBody(ModuleID, JSValue error);
     void recordEvaluationIfNothingIsLeftToRun(ModuleID);
     bool isLeftToStartsOfImporters(ModuleID) const;
@@ -2708,9 +2874,25 @@ private:
     std::unique_ptr<ModuleLinkWalk> takeKeptLinkWalk(ModuleID root);
     void keepLinkWalk(std::unique_ptr<ModuleLinkWalk>&&);
     Vector<std::unique_ptr<ModuleLinkWalk>, 2> m_linkWalksOfLoads;
-    Vector<ModuleID> m_unlinkedRecordsBelowLeaders;
+    HashMap<ModuleID, Vector<ModuleID, 1>> m_unlinkedRecordsBelowLeaders;
     void linkRecordsWithLeaders();
     RefPtr<LinkWalks> m_walksOfLink;
+    // Modules on the stack of the link under way: a cycle that they are in goes through a module that isn't compiled and is LINKING.
+    struct ModulesLinkingWithCycle {
+        unsigned count { 0 };
+        unsigned lowestIndex { std::numeric_limits<unsigned>::max() };
+    };
+    ModulesLinkingWithCycle m_modulesLinkingWithCycle;
+    bool m_isLinking { false };
+    bool m_isLinkListed { false };
+    bool m_isNextLinkListed { false };
+    bool m_callsGettersOfBuiltinModulesAlone { false };
+#if ASSERT_ENABLED
+    unsigned m_numberOfLinks { 0 };
+    unsigned m_numberOfLinksWhenListed { 0 };
+    unsigned m_numberOfListedLink { 0 };
+#endif
+    Vector<std::pair<ModuleID, UniquedStringImpl*>, 1> m_deferredExportsBeingRead; // The getters that are running.
     bool checkIsSettledForLinks(ModuleID) const;
     mutable unsigned m_linkEpoch { 0 };
     mutable BitVector m_leadersWhoseLinkGoesByAllRequests;
@@ -2812,9 +2994,13 @@ private:
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
         std::optional<ModuleID> transferredModule { };
+        std::optional<ModuleID> runningRequestOfRoot { };
+        mutable size_t numberOfEndedRequests { 0 };
+        mutable uint64_t timesModulesWereSetBack { 0 };
         BitVector modulesOfLoad { };
         bool isTransferredSynchronousLoad() const { return transferredModule && !load; }
         BitVector requested { };
+        bool hasBegunToCollectRequests { false };
         Vector<ModuleID> nextLevelImporters { };
         BitVector requestedByOuterLoads { };
         bool hasCollectedOuterRequests { false };
@@ -2826,8 +3012,16 @@ private:
         Vector<FileNotStored> filesNotStored { };
     };
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
+    std::optional<ModuleID> evaluatingRequestOfRoot(EagerLoad&) const;
+    bool isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const;
+    uint64_t m_timesModulesWereSetBack { 0 };
     bool isBegunForStatement(ModuleID moduleOrFacade) const;
     bool wasRequestedByLoad(EagerLoad&, ModuleID file);
+    struct RequestOfLoad {
+        ModuleID importer;
+        ModuleID file;
+    };
+    Vector<RequestOfLoad> requestsBeforeRunningCommonJSModule(const EagerLoad&);
     void collectOuterRequests(EagerLoad&);
     bool hasSynchronousLoadFetched(ModuleID file);
     bool tryDiscardFailureDuringFetch(ModuleID file);
@@ -2873,7 +3067,7 @@ private:
     BitVector m_modulesWithDeferredMark;
     BitVector m_modulesWithExtensibleNamespace;
     BitVector m_modulesWithEarlierNamespaceInValue;
-    Vector<uint32_t> m_marksOfEvaluationsUnderOthers;
+    NumbersOfModules m_marksOfEvaluationsUnderOthers;
     mutable BitVector m_modulesThatImportNoRunningFile;
     mutable Vector<ModuleID, 4> m_filesNotImportedByKnownModules;
     Box<MockedModules> m_mocks;
@@ -2906,7 +3100,9 @@ private:
     BitVector m_filesEvictedWithImports;
     bool m_runsCopyFromDisk { false };
     bool m_hostRunsCopiesFromDisk { false };
+    bool m_runsTextNewerThanBuild { false };
     BitVector m_filesToLoadAgain;
+    BitVector m_filesCapturedAfterLoadingAgain;
     BitVector m_uncompiledNamespacesAskedFor;
     BitVector m_uncompiledNamespacesNotShownYet;
     BitVector m_modulesThatRanWithImporters;
@@ -2982,6 +3178,9 @@ private:
     BitVector m_libraryModulesWithMock;
     BitVector m_libraryModulesThatMockReplaces;
     BitVector m_displacedLibraryModules;
+    BitVector m_libraryModulesWithStoresShown;
+    HashMap<ModuleID, Vector<Identifier, 1>> m_storesShownInVariables;
+    HashMap<ModuleID, uint32_t> m_resetsWhoseStoresWereShown;
     HashMap<ModuleID, uint32_t> m_momentsMocksInPlaceOfLibraryModulesEnded;
     HashMap<ModuleID, uint32_t> m_lastLinksOfReleasedImporters;
     uint32_t m_momentOfModuleReset { 0 };
@@ -3041,6 +3240,8 @@ private:
     std::optional<ModuleID> m_rootLoadedByCompiledCode;
     bool m_isStatementHostRequest { false };
     bool m_isWalkingRequests { false };
+    bool m_isAppendingRequests { false };
+    bool isLoaderVisitingModule() const { return m_isAppendingRequests || !m_savedHostRequests.isEmpty(); }
     struct LoadInFlight : BasicRawSentinelNode<LoadInFlight> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadInFlight);
 
@@ -3701,6 +3902,10 @@ private:
     BitVector m_modulesOwedToImportersThatRan;
     bool m_isDueModuleBlocked { false };
     std::optional<ModuleID> m_moduleWhoseBodyMockCallRan;
+    std::optional<ModuleID> m_moduleThatRanBeforeMockCall;
+    BitVector m_filesMockedWhileBeingLoaded;
+    BitVector m_filesWhoseMockLinkedImportersRead;
+    BitVector m_filesWhoseLinkedImportersKeepMock;
     std::optional<ModuleID> m_moduleWithSettledFactory;
     BitVector m_modulesWithNothingOwedBelow;
     Vector<ModuleID, 4> m_mockedModulesPassedOverByWalks;
@@ -3929,6 +4134,7 @@ private:
     Vector<ListsOfWalk> m_listsOfWalk;
     Vector<WalkedRequest> m_walkedRequests;
     HashMap<ModuleID, uint64_t> m_loadsThatHoldModules;
+    std::unique_ptr<LoadsWithoutCells> m_loadsWithoutCells;
     uint64_t m_numberOfNextLoadToGoThrough { 0 };
     void goThroughLoadsOfEarlierJobs(uint64_t endNumber);
     LoadInFlight* loadBeingLoadedThatHolds(ModuleID) const;
@@ -3966,6 +4172,9 @@ private:
         uint32_t importSequenceNumber { 0 };
         uint64_t precedingDiskReads { 0 };
         bool isImportAwaitingSource { false };
+        bool isForLoadWithoutCells { false };
+
+        bool isCallOfImport() const { return !requested && !isForLoadWithoutCells; }
     };
     Deque<QueuedFetch, 2> m_queuedFetches;
     bool m_isResumingImportAwaitingSource { false };
@@ -3976,7 +4185,7 @@ private:
     void walkInPlaceOfCallsHeldForTextOf(ModuleID file);
     uint32_t m_sourceArrivalCount { 0 };
     uint32_t m_numberOfTextsAskedFor { 0 };
-    HashMap<ModuleID, uint32_t> m_turnsInWhichTextsCame;
+    NumbersOfModules m_turnsInWhichTextsCame;
     void noteThatTextHasCome(ModuleID);
     uint32_t turnInWhichTextCame(ModuleID module) const
     {
@@ -4216,7 +4425,10 @@ ALWAYS_INLINE void Modules::setStoredStatus(ModuleID module, StoredModuleStatus 
     RELEASE_ASSERT(module.index() < m_storedStatuses.size());
     if (status == StoredModuleStatus::Evaluated && m_filesToLoadAgain.get(module.index())) [[unlikely]]
         return;
-    m_storedStatuses[module.index()] = static_cast<uint8_t>(status);
+    uint8_t& stored = m_storedStatuses[module.index()];
+    if (stored == static_cast<uint8_t>(StoredModuleStatus::Evaluated) && status != StoredModuleStatus::Evaluated) [[unlikely]]
+        ++m_timesModulesWereSetBack;
+    stored = static_cast<uint8_t>(status);
     if (status == StoredModuleStatus::InRecord)
         didChangeStatusInRecord(module);
     else if (status == StoredModuleStatus::Unlinked)
@@ -4334,7 +4546,7 @@ ALWAYS_INLINE bool Modules::wasLoadedWithGraph(ModuleID module) const
 
 ALWAYS_INLINE uint32_t Modules::markOfEvaluationThatBegan(ModuleID module) const
 {
-    uint32_t noted = m_marksOfEvaluationsUnderOthers.isEmpty() ? 0 : m_marksOfEvaluationsUnderOthers[module.index()];
+    uint32_t noted = m_marksOfEvaluationsUnderOthers.get(module);
     return noted ? noted : static_cast<uint32_t>(StoredModuleStatus::Evaluating) + 1;
 }
 

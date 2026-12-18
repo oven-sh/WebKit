@@ -64,8 +64,8 @@ bool StoredCellLog::tryGrow()
 {
     size_t oldSize = size();
     size_t newCapacity = std::max(2 * oldSize, minCapacity);
-    void* newBegin;
-    if (!WTF::tryFastRealloc(m_begin, newCapacity * sizeof(JSCell*)).getValue(newBegin))
+    void* newBegin = StorageMalloc::tryRealloc(m_begin, newCapacity * sizeof(JSCell*));
+    if (!newBegin)
         return false;
     m_begin = static_cast<JSCell**>(newBegin);
     m_cursor = m_begin + oldSize;

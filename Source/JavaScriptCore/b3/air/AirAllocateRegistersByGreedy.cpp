@@ -66,7 +66,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace Greedy {
 
@@ -253,7 +253,7 @@ private:
     {
         size_t size = std::max(count + count / 2, m_nextChunkSize);
         m_nextChunkSize = size * 2;
-        m_next = static_cast<Interval*>(fastMalloc(size * sizeof(Interval)));
+        m_next = static_cast<Interval*>(StorageMalloc::malloc(size * sizeof(Interval)));
         m_end = m_next + size;
         m_chunks.append(m_next);
     }
@@ -7919,7 +7919,7 @@ void allocateRegistersByGreedy(Code& code)
     allocator.run();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

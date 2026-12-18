@@ -121,7 +121,7 @@ public:
     std::tuple<PropertyOffset, unsigned> take(VM&, const KeyType&);
     PropertyOffset updateAttributeIfExists(const KeyType&, unsigned attributes);
 
-    PropertyOffset renumberPropertyOffsets(JSObject*, unsigned inlineCapacity, Vector<JSValue>&);
+    PropertyOffset renumberPropertyOffsets(JSObject*, unsigned inlineCapacity, Vector<JSValue, 0, CrashOnOverflow, 16, ValuesMalloc>&);
 
     struct FindResult {
         unsigned entryIndex;

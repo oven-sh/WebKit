@@ -74,7 +74,20 @@ if (BUN_ICU_ZSTD_SOURCE_DIR)
 endif ()
 
 if (ENABLE_JAVASCRIPTCORE_TOOLS)
-    set(mya_SOURCES ../mya/mya.cpp ${aotProgramSources})
+    set(mya_SOURCES
+        ../mya/mya.cpp
+
+        ../mya/commands/MyaCommandModules.cpp
+        ../mya/commands/MyaHistoryCommands.cpp
+        ../mya/commands/MyaPrintCommands.cpp
+        ../mya/commands/MyaThreadCommands.cpp
+
+        ../mya/shell/MyaCommandRegistry.cpp
+        ../mya/shell/MyaHistory.cpp
+        ../mya/shell/MyaSession.cpp
+
+        ${aotProgramSources}
+    )
     set(mya_FRAMEWORKS
         JavaScriptCore
         WTF
@@ -83,6 +96,8 @@ if (ENABLE_JAVASCRIPTCORE_TOOLS)
 
     set(mya_PRIVATE_INCLUDE_DIRECTORIES
         $<TARGET_PROPERTY:JavaScriptCore,INCLUDE_DIRECTORIES>
+        ${JAVASCRIPTCORE_DIR}/mya/commands
+        ${JAVASCRIPTCORE_DIR}/mya/shell
     )
 
     set(mya_LIBRARIES JavaScriptCoreTools)
@@ -92,6 +107,12 @@ if (ENABLE_JAVASCRIPTCORE_TOOLS)
 endif ()
 
 WEBKIT_EXECUTABLE_DECLARE(jsc)
+
+if (CMAKE_CXX_FLAGS MATCHES "-DENABLE_BRANCH_TARGET_IDENTIFICATION=1")
+    # force-bti: the thunk of a call that spans more than 128 MB is an indirect branch, and lld adds the BTI that its target may lack.
+    target_link_options(jsc PRIVATE "LINKER:-T,${CMAKE_CURRENT_SOURCE_DIR}/BTI.ld" "LINKER:-z,force-bti" "LINKER:-z,bti-report=none")
+    set_property(TARGET jsc APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/BTI.ld)
+endif ()
 
 if (USE_BUN_JSC_ADDITIONS)
     # bun:ffi (JSC FFI) C++ unit / ABI test executable, modeled on the

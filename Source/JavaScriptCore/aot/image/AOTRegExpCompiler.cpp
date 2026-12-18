@@ -100,14 +100,9 @@ MacroAssembler::Jump ImageCodeAddressing::branchTestTableByte(MacroAssembler::Re
 #endif
 }
 
-MacroAssembler::Jump ImageCodeAddressing::branchTestBuiltInClassTable(MacroAssembler::ResultCondition condition, GPRReg character, Yarr::CharacterClass::Table table)
+MacroAssembler::Jump ImageCodeAddressing::branchTestBuiltInClassTable(MacroAssembler::ResultCondition condition, GPRReg character, uint8_t tableBit)
 {
-    std::optional<uint8_t> bitPlane = Yarr::builtInClassBitPlane(table);
-    if (!bitPlane) {
-        fail(Yarr::JITFailureReason::UnlistedSharedTable);
-        return m_jit.jump();
-    }
-    return branchTestTableByte(condition, character, Yarr::SharedTableID::BuiltInClassBitPlanes, reachOfRegExpTables, *bitPlane);
+    return branchTestTableByte(condition, character, Yarr::SharedTableID::BuiltInClassBitPlanes, reachOfRegExpTables, tableBit);
 }
 
 MacroAssembler::Jump ImageCodeAddressing::branchTestLatin1Table(MacroAssembler::ResultCondition condition, GPRReg character, const Yarr::CharacterClass::ByteTable& table)
@@ -170,6 +165,7 @@ void ImageCodeAddressing::linkReturnAddresses(WTF::Vector<Yarr::ReturnAddressRec
         return;
     m_jit.addLinkTask([records = WTF::move(records), kind = addressKindFor(m_reach), areInReach = m_returnAddressesAreInReach](LinkBuffer& linkBuffer) {
         for (auto& record : records) {
+            RELEASE_ASSERT(isValidIndirectJumpTarget(unsafeMakeSpan(static_cast<const uint8_t*>(linkBuffer.debugAddress()), linkBuffer.size()), linkBuffer.offsetOf(record.target)));
             if (!linkBuffer.link(record.site.pcRelativeAddress, kind, record.target))
                 *areInReach = false;
         }
@@ -248,6 +244,7 @@ RegExpCodeOrFailureReason compileFailureRoutine(const AssemblerPolicy& policy, B
 {
     ImageAssembler jit;
     ImageCodeAddressing addressing(jit, PCRelativeReach::Far, policy, context);
+    jit.emitIndirectCallTarget();
     jit.tagReturnAddress();
     jit.move(MacroAssembler::TrustedImm64(static_cast<int64_t>(Yarr::JSRegExpResult::JITCodeFailure)), GPRInfo::returnValueGPR);
     jit.move(MacroAssembler::TrustedImm32(0), GPRInfo::returnValueGPR2);
@@ -350,6 +347,7 @@ static RegExpCodeOrFailureReason generateRegExpCode(const RegExpCompilerInputs& 
         .policy = policy,
         .createCodeAddressing = [&](ImageAssembler& jit) -> std::unique_ptr<Yarr::CodeAddressing> {
             auto addressing = makeUnique<ImageCodeAddressing>(jit, reachWithinBody, inputs.assemblerPolicy, inputs.context);
+            jit.emitIndirectCallTarget();
             if (bitParallel)
                 emitBitParallelRegExp(jit, *addressing, *bitParallel);
             return addressing;

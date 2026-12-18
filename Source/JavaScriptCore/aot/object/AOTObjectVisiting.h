@@ -159,6 +159,23 @@ NEVER_INLINE void visitReferenceAt(const JSCell* cell, SlotData slot, Visitor& v
         visitNarrowReference(visitor, cell, reference);
 }
 
+// Marks without telling the HeapAnalyzer, like appendHidden(), what analyzeHeap() tells it.
+template<typename Visitor>
+class HiddenAppender {
+public:
+    explicit HiddenAppender(Visitor& visitor)
+        : m_visitor(visitor)
+    {
+    }
+
+    ALWAYS_INLINE void appendUnbarriered(JSValue value) { m_visitor.appendHiddenUnbarriered(value); }
+    ALWAYS_INLINE void appendUnbarriered(JSCell* target) { m_visitor.appendHiddenUnbarriered(target); }
+    ALWAYS_INLINE void markAuxiliary(const void* base) { m_visitor.markAuxiliary(base); }
+
+private:
+    Visitor& m_visitor;
+};
+
 } } // namespace JSC::AOT
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

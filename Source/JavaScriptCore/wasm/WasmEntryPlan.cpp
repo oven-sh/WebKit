@@ -38,7 +38,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmEntryPlanInternal {
 static constexpr bool verbose = false;
@@ -90,7 +90,7 @@ bool EntryPlan::parseAndValidateModule(std::span<const uint8_t> source)
     if (WasmEntryPlanInternal::verbose || Options::reportCompileTimes())
         startTime = MonotonicTime::now();
 
-    m_streamingParser.addBytes(source);
+    m_streamingParser.addImmutableBytes(source);
     {
         Locker locker { m_lock };
         if (failed())
@@ -346,7 +346,6 @@ bool EntryPlan::generateWasmToJSStubs()
     return true;
 }
 
-
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

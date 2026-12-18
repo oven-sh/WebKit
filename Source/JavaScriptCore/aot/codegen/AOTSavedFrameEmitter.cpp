@@ -28,6 +28,7 @@
 #include "AOTSort.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubsCoroutines.h"
+#include "AOTThrowEmitter.h"
 #include "AOTTypeTestEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "FunctionRareData.h"
@@ -36,6 +37,7 @@
 #include "MarkedSpace.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -385,7 +387,7 @@ static constexpr ptrdiff_t offsetOfWordInHeapFrame(uint32_t index)
 
 struct InstructionOfLeafStep {
     enum class Kind : uint8_t {
-        LoadDouble, LoadInt64, LoadInt32, LoadBoxedInt32, LoadBoxedNumber, StoreDouble, StoreInt64, StoreInt32, Double, Int64,
+        LoadDouble, LoadDoubleUnlessNaN, LoadInt64, LoadInt32, LoadBoxedInt32, LoadBoxedNumber, StoreDouble, StoreInt64, StoreInt32, Double, Int64,
         MoveDouble, MoveInt64, AddDouble, SubDouble, MulDouble, DivDouble, AddInt64, SubInt64, AddInt64ToDouble, SubInt64ToDouble,
         Int64ToDouble, DoubleToInt64, Int32ToInt64, BranchDouble, BranchInt64, Jump, Label, GiveWay, BoxDouble, BoxInt64, Return,
         LoadNumber, LoadSentNumber, AddNumbers, SubNumbers, MulNumbers, ReturnNumber
@@ -509,9 +511,14 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
         return scratchOfLeafStep;
     };
     *step.start = jit.label();
+    jit.emitIndirectCallTarget();
     for (const InstructionOfLeafStep& instruction : step.instructions) {
         switch (instruction.kind) {
         case Kind::LoadDouble: jit.loadDouble(frameWord(instruction), leafFPR(instruction.result)); break;
+        case Kind::LoadDoubleUnlessNaN:
+            jit.loadDouble(frameWord(instruction), leafFPR(instruction.result));
+            givesWay.append(jit.branchDouble(MacroAssembler::DoubleNotEqualOrUnordered, leafFPR(instruction.result), leafFPR(instruction.result)));
+            break;
         case Kind::LoadInt64: jit.load64(frameWord(instruction), leafGPRs[instruction.result]); break;
         case Kind::LoadInt32:
             jit.load32(frameWord(instruction), leafGPRs[instruction.result]);
@@ -963,7 +970,7 @@ private:
             m_fails = true;
             return place;
         }
-        Kind kind = isDouble ? Kind::LoadDouble : representation == Representation::Int64 ? Kind::LoadInt64 : Kind::LoadInt32;
+        Kind kind = isDouble ? (m_emitter.generator().mayComeToHoldAnyNaN(id) ? Kind::LoadDoubleUnlessNaN : Kind::LoadDouble) : representation == Representation::Int64 ? Kind::LoadInt64 : Kind::LoadInt32;
         m_loads.append({ .kind = kind, .result = place.number, .bits = offsetOfWordInHeapFrame(m_emitter.m_wordsOfKeptValues[id.index()] - 1) });
         return place;
     }
@@ -2599,7 +2606,6 @@ void SavedFrameEmitter::makeHeapFrame(const ValueContext& firstYield, CellPointe
         m_out.store32As8(m_out.constInt32(static_cast<int32_t>(CoroutineKind::AsyncGenerator)), m_out.address(fields, frame, SavedFrame::offsetOfKind()));
         m_out.store32(m_out.int32One, m_out.address(fields, frame, SavedFrame::offsetOfLiveSlotMapOffsetPlusOne()));
         emitter<BarrierEmitter>().fenceAfterInitialization();
-        m_out.store64(frame, m_out.address(fields, generatorCell.value(), JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))));
         m_out.store64(frame, m_out.address(fields, generatorCell.value(), JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))));
         m_out.storePtr(frame, m_out.address(m_heaps.frameSlots, m_out.slotBase(m_slotOfHeapFrame)));
         m_heapFrame = frame;
@@ -2827,6 +2833,9 @@ void SavedFrameEmitter::generateIsCallDelegated(const ValueContext& value)
 {
     ValueID callee = value->calleeOperand();
     defineTestByBranching(value, [&](BranchTargets targets) {
+#if CPU(X86_64)
+        branchUnless(equal(wordBehindReturnAddress(0), word32(std::bit_cast<int32_t>(headOfDelegationMark))), targets.notTaken.block());
+#endif
         branchUnless(equal(wordBehindReturnAddress(offsetOfDelegationMark), word32(delegationMark)), targets.notTaken.block());
 
         constexpr ptrdiff_t offsetOfStructureID = FunctionRareData::offsetOfInternalFunctionAllocationProfile() + InternalFunctionAllocationProfile::offsetOfStructureID();
@@ -2849,8 +2858,11 @@ void SavedFrameEmitter::generateCallDelegate(const ValueContext& value)
 {
     Boxed returned = emitter<CallEmitter>().callDelegate(value);
     Condition hasCompleted(m_out.isZero64(returned.value()));
-    LValue result = m_out.load64(mutableInstanceField(AOT_INSTANCE_OFFSET(coroutines.delegatedResult)));
-    defineResults(value, { Boxed(m_out.select(hasCompleted.value(), result, returned.value())), hasCompleted });
+    TypedPointer delegatedResult = mutableInstanceField(AOT_INSTANCE_OFFSET(coroutines.delegatedResult));
+    Boxed result(m_out.select(hasCompleted.value(), m_out.load64(delegatedResult), returned.value()));
+    m_out.store64(m_out.int64Zero, delegatedResult);
+    emitter<ThrowEmitter>().checkOrCrash(value, isNotEmpty(result), ProofSource::ResultOfOtherCall);
+    defineResults(value, { result, hasCompleted });
 }
 
 TypedPointer SavedFrameEmitter::stateOf(CellPointer generator)
@@ -2883,7 +2895,10 @@ static void emitStepOfGeneratorInLine(CCallHelpers& jit, StubCalls& stubCalls, S
     callsStub.append(jit.branchTest32(MacroAssembler::Signed, state));
     jit.loadPtr(CCallHelpers::Address(generator, Generator::offsetOfSavedFrame()), frameOfLeafStep);
     jit.load64(CCallHelpers::Address(frameOfLeafStep, SavedFrame::offsetOfAsyncContext()), leafStep);
-    callsStub.append(jit.branch64(MacroAssembler::Below, leafStep, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag))));
+    MacroAssembler::Jump hasLeafStep = jit.branch64(MacroAssembler::AboveOrEqual, leafStep, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag)));
+    stubCalls.moveAddressOfStub(jit, resumeSteppedGenerator(), std::nullopt, address);
+    callsStub.append(jit.jump());
+    hasLeafStep.link(&jit);
     jit.zeroExtend32ToWord(leafStep, address);
     jit.add64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), address);
     if (isARM64())

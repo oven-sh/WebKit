@@ -32,7 +32,7 @@
 #include "DFGGraph.h"
 #include "DFGNode.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 bool doesGC(Graph& graph, Node* node)
 {
@@ -732,6 +732,6 @@ bool doesGC(Graph& graph, Node* node)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

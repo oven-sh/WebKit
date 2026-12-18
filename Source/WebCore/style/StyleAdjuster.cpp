@@ -120,8 +120,8 @@ static bool parentIsMathMLRowOrToken(const Element& element)
 }
 #endif
 
-Adjuster::Adjuster(const Document& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
-    : m_document(document)
+Adjuster::Adjuster(CheckedRef<const Document>&& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
+    : m_document(WTF::move(document))
     , m_parentStyle(parentStyle)
     , m_parentBoxStyle(parentBoxStyle ? *parentBoxStyle : m_parentStyle)
     , m_element(element)
@@ -572,6 +572,10 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         if (m_element != m_document->documentElement() && style.position() != PositionType::Absolute && style.position() != PositionType::Fixed && isInTopLayerOrBackdrop(style, m_element.get()))
             style.setPosition(PositionType::Absolute);
 
+        // A canvas drawable elements are always position: absolute; unless the position is set to fixed.
+        if (m_element && m_element->isCanvasDrawable() && style.position() != PositionType::Fixed)
+            style.setPosition(PositionType::Absolute);
+
         // Absolute/fixed positioned elements, floating elements and the document element need block-like outside display.
         if (style.hasOutOfFlowPosition() || style.floating() != Float::None || (m_element && m_document->documentElement() == m_element.get()))
             style.setDisplayMaintainingOriginalDisplay(style.display().blockified());
@@ -739,7 +743,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         }
 
         if (m_element->visibilityAdjustment().contains(VisibilityAdjustment::Subtree)) [[unlikely]]
-            style.setIsForceHidden();
+            style.setIsHiddenByVisibilityAdjustment();
 
         if (m_element->invokedPopover())
             style.setIsPopoverInvoker();
@@ -923,7 +927,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         style.setContainIntrinsicHeight(style.containIntrinsicHeight().addingAuto());
     }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     adjustForAXCustomColorMode(style);
 #endif
 
@@ -1186,17 +1190,6 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
 
     CheckedRef parentStyle = m_parentStyle;
 
-    if (documentQuirks.needsBodyScrollbarWidthNoneDisabledQuirk() && is<HTMLBodyElement>(*m_element)) {
-        if (style.scrollbarWidth() == ScrollbarWidth::None)
-            style.setScrollbarWidth(ScrollbarWidth::Auto);
-    }
-
-    if (documentQuirks.needsYouTubeOverflowScrollQuirk()) {
-        // This turns sidebar scrollable without hover.
-        static MainThreadNeverDestroyed<const AtomString> idValue("guide-inner-content"_s);
-        if (style.overflowY() == Overflow::Hidden && m_element->idForStyleResolution() == idValue)
-            style.setOverflowY(Overflow::Auto);
-    }
     if (documentQuirks.needsGMailOverflowScrollQuirk()) {
         // This turns sidebar scrollable without mouse move event.
         static MainThreadNeverDestroyed<const AtomString> roleValue("navigation"_s);
@@ -1250,14 +1243,6 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
             }
         }
     }
-#if ENABLE(FULLSCREEN_API)
-    if (RefPtr documentFullscreen = m_document->fullscreenIfExists(); documentFullscreen && documentQuirks.needsFullscreenObjectFitQuirk()) {
-        static MainThreadNeverDestroyed<const AtomString> playerClassName("top-player-video-element"_s);
-        bool isFullscreen = documentFullscreen->isFullscreen();
-        if (is<HTMLVideoElement>(*m_element) && isFullscreen && m_element->hasClassName(playerClassName) && style.objectFit() == ObjectFit::Fill)
-            style.setObjectFit(ObjectFit::Contain);
-    }
-#endif
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -1499,7 +1484,7 @@ void Adjuster::adjustVisibilityForPseudoElement(Style::ComputedStyle& style, con
 {
     if ((style.pseudoElementType() == PseudoElementType::After && host.visibilityAdjustment().contains(VisibilityAdjustment::AfterPseudo))
         || (style.pseudoElementType() == PseudoElementType::Before && host.visibilityAdjustment().contains(VisibilityAdjustment::BeforePseudo)))
-        style.setIsForceHidden();
+        style.setIsHiddenByVisibilityAdjustment();
 }
 
 void Adjuster::adjustAnimations(Style::ComputedStyle& style)

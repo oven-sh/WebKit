@@ -85,7 +85,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -1310,6 +1310,7 @@ private:
         patchpoint->effects = Effects();
         patchpoint->effects.terminal = true;
         patchpoint->setRunsWithoutFrame(true);
+        patchpoint->setJumpsToSuccessorsIndirectly(true);
         patchpoint->appendSomeRegister(target);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -1326,7 +1327,7 @@ private:
         patchpoint->setGenerator(
             [record, handledIndices](CCallHelpers& jit, const StackmapGenerationParams& params) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
-                jit.farJump(params[0].gpr(), NoPtrTag);
+                jit.farJump(params[0].gpr(), JSSwitchPtrTag);
                 Vector<Box<CCallHelpers::Label>> labels = params.successorLabels();
                 jit.addLinkTask(
                     [=](LinkBuffer& linkBuffer) {
@@ -2202,7 +2203,7 @@ private:
             if (!params.fallsThroughToSuccessor(0))
                 jumpToSuccess = jit.jump();
 
-            Vector<Box<CCallHelpers::Label>> labels = params.successorLabels();
+            const Vector<Box<CCallHelpers::Label>> labels = params.successorLabels();
 
             params.addLatePath([=](CCallHelpers& jit) {
                 jumpToSlowPath.linkTo(*labels[1], &jit);
@@ -2298,7 +2299,7 @@ bool lowerMacros(Procedure& proc)
     return lowerMacros.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

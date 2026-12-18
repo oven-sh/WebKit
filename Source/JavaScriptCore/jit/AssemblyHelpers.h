@@ -1036,6 +1036,7 @@ public:
     void jitAssertCodeBlockOnCallFrameWithType(GPRReg scratchGPR, JITType);
     void jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame(GPRReg scratchGPR, GPRReg scratchGPR2, UnlinkedCodeBlock&);
     void jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg scratchGPR);
+    void jitAssertGeneratorFrameSlotInBounds(GPRReg cellGPR, unsigned internalFieldIndex);
 #else
     void jitAssertIsInt32(GPRReg) { }
     void jitAssertIsJSInt32(GPRReg) { }
@@ -1050,6 +1051,7 @@ public:
     void jitAssertCodeBlockOnCallFrameWithType(GPRReg, JITType) { }
     void jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg) { }
     void jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame(GPRReg, GPRReg, UnlinkedCodeBlock&) { }
+    void jitAssertGeneratorFrameSlotInBounds(GPRReg, unsigned) { }
 #endif
 
     void jitReleaseAssertNoException(VM&);
@@ -1398,7 +1400,7 @@ public:
             return;
         }
 
-        Jump ok = jumpIfMutatorFenceNotNeeded(vm);
+        Jump ok = jumpIfNoConcurrentReaders(vm);
         or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
         storeFence();
         storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
@@ -1412,6 +1414,11 @@ public:
     Jump jumpIfMutatorFenceNotNeeded(VM& vm)
     {
         return branchTest8(Zero, AbsoluteAddress(vm.heap.addressOfMutatorShouldBeFenced()));
+    }
+
+    Jump jumpIfNoConcurrentReaders(VM& vm)
+    {
+        return branchTest32(Zero, AbsoluteAddress(vm.heap.addressOfConcurrentReaderCount()));
     }
     
     JumpList emitTypeofIsObject(GPRReg valueGPR, GPRReg resultGPR);

@@ -76,7 +76,7 @@ void ParserArena::allocateFreeablePool()
     if (m_freeablePoolEnd)
         m_freeablePools.append(freeablePool());
 
-    char* pool = static_cast<char*>(ParserArenaMalloc::malloc(freeablePoolSize));
+    char* pool = static_cast<char*>(WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(ParserArena, ParserArenaMalloc, freeablePoolSize));
     m_freeableMemory = pool;
     m_freeablePoolEnd = pool + freeablePoolSize;
     ASSERT(freeablePool() == pool);

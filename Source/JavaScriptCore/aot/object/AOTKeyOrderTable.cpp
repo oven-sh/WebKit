@@ -75,7 +75,7 @@ public:
         if (start + size > m_end) {
             size_t chunkSize = std::max(size, m_nextChunkSize);
             m_nextChunkSize = std::min(m_nextChunkSize * 2, maxChunkSize);
-            void* chunk = fastMalloc(chunkSize);
+            void* chunk = StorageMalloc::malloc(chunkSize);
             m_chunks.append(chunk);
             start = std::bit_cast<uintptr_t>(chunk);
             m_end = start + chunkSize;
@@ -170,7 +170,7 @@ private:
     Entry* allocate(size_t capacity)
     {
         size_t size = capacity * sizeof(Entry);
-        return static_cast<Entry*>(fillsPages(capacity) ? m_pages.allocate(size, ZeroedPages::FirstUse::AllAtOnce) : fastZeroedMalloc(size));
+        return static_cast<Entry*>(fillsPages(capacity) ? m_pages.allocate(size, ZeroedPages::FirstUse::AllAtOnce) : StorageMalloc::zeroedMalloc(size));
     }
 
     void release(std::span<Entry> table)
@@ -670,7 +670,7 @@ const FieldData* KeyOrderTable::fieldAt(const LayoutData& layout, uint32_t slotK
 size_t KeyOrderTable::indexOfFieldAt(const LayoutData& layout, uint32_t slotKey)
 {
     std::span<const FieldData> fields = layout.fields();
-    Vector<uint64_t>& keysAndIndexes = m_fieldsBySlotKey.find(layout.shape)->value.keysAndIndexes;
+    auto& keysAndIndexes = m_fieldsBySlotKey.find(layout.shape)->value.keysAndIndexes;
     if (keysAndIndexes.isEmpty()) {
         for (size_t index = 0; index < fields.size(); ++index) {
             if (uint32_t key = slotKeyFor(fields[index].slot.offset, fields[index].isOutOfLine()); key != noSlotKey)

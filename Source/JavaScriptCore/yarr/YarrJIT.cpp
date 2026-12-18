@@ -67,7 +67,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(YARR_JIT)
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 namespace YarrJITInternal {
 static constexpr bool verbose = false;
 }
@@ -1701,17 +1701,6 @@ class YarrGenerator final : public YarrJITInfo {
         matchCharacterClassOnlyOneRange(character, scratch, failMatches, ranges[0]);
     }
 
-    void matchCharacterClassTable(MacroAssembler::RegisterID character, MacroAssembler::JumpList& failMatches, const char* table, bool tableInverted = false)
-    {
-        ASSERT(!m_decodeSurrogatePairs);
-#if !defined(YARR_FOR_IMAGE)
-        MacroAssembler::ExtendedAddress tableEntry(character, reinterpret_cast<intptr_t>(table));
-        failMatches.append(m_jit.branchTest8(tableInverted ? MacroAssembler::NonZero : MacroAssembler::Zero, tableEntry));
-#else
-        failMatches.append(m_addressing.branchTestBuiltInClassTable(tableInverted ? MacroAssembler::NonZero : MacroAssembler::Zero, character, table));
-#endif
-    }
-
 #if defined(YARR_FOR_IMAGE)
     bool readsCodePointsByRoutine() const { return m_sizePolicy != CodeSizePolicy::Fast && m_charSize != CharSize::Char8; }
 
@@ -1986,16 +1975,16 @@ class YarrGenerator final : public YarrJITInfo {
             if (matchTargets.hasFailedTarget()) {
 #if !defined(YARR_FOR_IMAGE)
                 MacroAssembler::ExtendedAddress tableEntry(character, reinterpret_cast<intptr_t>(charClass->m_table));
-                matchTargets.appendFailed(m_jit.branchTest8(charClass->m_tableInverted ? MacroAssembler::NonZero : MacroAssembler::Zero, tableEntry));
+                matchTargets.appendFailed(m_jit.branchTest8(charClass->m_tableInverted ? MacroAssembler::NonZero : MacroAssembler::Zero, tableEntry, MacroAssembler::TrustedImm32(1 << charClass->m_tableBit)));
                 return;
             }
             MacroAssembler::ExtendedAddress tableEntry(character, reinterpret_cast<intptr_t>(charClass->m_table));
-            matchTargets.appendSucceeded(m_jit.branchTest8(charClass->m_tableInverted ? MacroAssembler::Zero : MacroAssembler::NonZero, tableEntry));
+            matchTargets.appendSucceeded(m_jit.branchTest8(charClass->m_tableInverted ? MacroAssembler::Zero : MacroAssembler::NonZero, tableEntry, MacroAssembler::TrustedImm32(1 << charClass->m_tableBit)));
 #else
-                matchTargets.appendFailed(m_addressing.branchTestBuiltInClassTable(charClass->m_tableInverted ? MacroAssembler::NonZero : MacroAssembler::Zero, character, charClass->m_table));
+                matchTargets.appendFailed(m_addressing.branchTestBuiltInClassTable(charClass->m_tableInverted ? MacroAssembler::NonZero : MacroAssembler::Zero, character, charClass->m_tableBit));
                 return;
             }
-            matchTargets.appendSucceeded(m_addressing.branchTestBuiltInClassTable(charClass->m_tableInverted ? MacroAssembler::Zero : MacroAssembler::NonZero, character, charClass->m_table));
+            matchTargets.appendSucceeded(m_addressing.branchTestBuiltInClassTable(charClass->m_tableInverted ? MacroAssembler::Zero : MacroAssembler::NonZero, character, charClass->m_tableBit));
 #endif
             return;
         }
@@ -2967,7 +2956,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (!m_hitMatchLimit.empty()) {
             m_hitMatchLimit.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorNoMatch)), m_regs.returnRegister);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
 #else
             moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
 #endif
@@ -3447,6 +3436,7 @@ class YarrGenerator final : public YarrJITInfo {
         {
             if (m_pendingReturns.size()) {
                 MacroAssembler::Label here(generator.m_jit);
+                generator.m_jit.emitIndirectJumpTarget();
                 for (unsigned i = 0; i < m_pendingReturns.size(); ++i)
                     m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], here));
                 m_pendingReturns.clear();
@@ -3469,8 +3459,15 @@ class YarrGenerator final : public YarrJITInfo {
         void linkTo(MacroAssembler::Label label, MacroAssembler* assembler)
         {
             if (m_pendingReturns.size()) {
+                MacroAssembler::Label target = label;
+#if defined(YARR_FOR_IMAGE) && ENABLE(BRANCH_TARGET_IDENTIFICATION)
+                // The code at the label is already emitted.
+                target = assembler->label();
+                assembler->emitIndirectJumpTarget();
+                m_pendingFallthrough = true;
+#endif
                 for (unsigned i = 0; i < m_pendingReturns.size(); ++i)
-                    m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], label));
+                    m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], target));
                 m_pendingReturns.clear();
             }
             if (m_pendingFallthrough)
@@ -3483,6 +3480,7 @@ class YarrGenerator final : public YarrJITInfo {
         {
             if (m_pendingReturns.size()) {
                 MacroAssembler::Label here(assembler);
+                assembler->emitIndirectJumpTarget();
                 for (unsigned i = 0; i < m_pendingReturns.size(); ++i)
                     m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], here));
                 m_pendingReturns.clear();
@@ -10430,6 +10428,7 @@ class YarrGenerator final : public YarrJITInfo {
         // chain by falling through to the next element.
         MacroAssembler::Label unwind(m_jit);
         m_backtrackingState.addReturnAddressRecord(returnAddress, unwind);
+        m_jit.emitIndirectJumpTarget();
         mismatch.link(&m_jit);
         if (extraClaim)
             m_jit.sub32(MacroAssembler::Imm32(extraClaim), m_regs.index);
@@ -10456,8 +10455,10 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
         for (unsigned index : alternativeIndices) {
             // Bind the previous element's continuations to here.
-            if (!pendingStores.isEmpty())
+            if (!pendingStores.isEmpty()) {
                 m_backtrackingState.addReturnAddressRecord(pendingStores.takeLast(), m_jit.label());
+                m_jit.emitIndirectJumpTarget();
+            }
 #if !defined(YARR_FOR_IMAGE)
             toNextElement.link(&m_jit);
             toNextElement.clear();
@@ -10482,8 +10483,10 @@ class YarrGenerator final : public YarrJITInfo {
         if (pendingStores.isEmpty() && !isInlineLiteralAlternative(*info.disjunction->m_alternatives[alternativeIndices.last()]))
             return head;
 #endif
-        if (!pendingStores.isEmpty())
+        if (!pendingStores.isEmpty()) {
             m_backtrackingState.addReturnAddressRecord(pendingStores.takeLast(), m_jit.label());
+            m_jit.emitIndirectJumpTarget();
+        }
 #if !defined(YARR_FOR_IMAGE)
         toNextElement.link(&m_jit);
 #endif
@@ -14161,7 +14164,7 @@ std::expected<GeneratedCode, JITFailureReason> generateCode(const CodeGeneration
 #endif
 }
 
-}}
+}
 
 #endif
 

@@ -138,6 +138,11 @@ public:
     void freeBlock(MarkedBlock::Handle*);
 
     void didAddBlock(MarkedBlock::Handle*);
+#if BUSE(HARDENED_MALLOC)
+    // From here on an address that held cells of one kind may hold cells of another. For the end of the heap, and for tests.
+    JS_EXPORT_PRIVATE void releaseRetiredMemory();
+    RetiredPages& retiredPages() LIFETIME_BOUND { return m_retiredPages; }
+#endif
     void didConsumeFreeList(MarkedBlock::Handle*);
     NODELETE void didAllocateInBlock(MarkedBlock::Handle*);
 
@@ -230,6 +235,9 @@ private:
     bool m_conservativeScanIsPrepared { false };
     Lock m_directoryLock;
     MarkedBlockSet m_blocks;
+#if BUSE(HARDENED_MALLOC)
+    RetiredPages m_retiredPages;
+#endif
     
     SentinelLinkedList<WeakSet, BasicRawSentinelNode<WeakSet>> m_activeWeakSets;
     SentinelLinkedList<WeakSet, BasicRawSentinelNode<WeakSet>> m_newActiveWeakSets;

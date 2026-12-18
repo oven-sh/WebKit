@@ -734,7 +734,9 @@ bool replaceCoroutineOperation(Walker& walker, const BodyValue& value)
     if (walker.isInLoop() && walker.walksOwnBodyOfUnit() && awaitsInSomeIteration(index, value.id()))
         heardAsArm.emplace(walker);
     if (opcode == Opcode::Await) {
-        if (runTimeAwaitsWhatCoroutineYields(walker) && findYieldThatAloneTakesAwaitOfCoroutine(index, block, value.id())) {
+        ValueID yield = runTimeAwaitsWhatCoroutineYields(walker) ? findYieldThatAloneTakesAwaitOfCoroutine(index, block, value.id()) : ValueID();
+        // The arms of a guess may end behind the await. What they leave to the yield is another value where they meet, and the yield would take it for awaited.
+        if (yield && yield.index() - block.firstValue().index() < walker.endOfStretchBeingWalked()) {
             walker.bind(value.id(), written.valueOperand());
             return true;
         }

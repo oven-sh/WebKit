@@ -14,6 +14,7 @@
 #include "AOTBuiltinTableRealm.h"
 #include "AOTCellFormat.h"
 #include "AOTConvention.h"
+#include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
 #include "AOTObjectWords.h"
 #include "AOTOperationArguments.h"
@@ -45,9 +46,13 @@ namespace JSC { namespace AOT {
 
 static NEVER_INLINE bool appendBoxedDoubles(JSGlobalObject* globalObject, VM& vm, JSArray* target, const double* numbers, unsigned length)
 {
-    Vector<EncodedJSValue, 16> boxed(length, [&](size_t i) {
-        return JSValue::encode(JSValue(JSValue::EncodeAsDouble, numbers[i]));
-    });
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> boxed;
+    if (!boxed.tryReserveInitialCapacity(length)) [[unlikely]]
+        return false;
+    boxed.grow(length);
+    EncodedJSValue* elements = boxed.mutableSpan().data();
+    for (unsigned i = 0; i < length; ++i)
+        elements[i] = JSValue::encode(JSValue(JSValue::EncodeAsDouble, numbers[i]));
     return target->appendMemcpy(globalObject, vm, target->length(), ArrayWithContiguous, boxed.span());
 }
 
@@ -157,9 +162,13 @@ static NEVER_INLINE bool tryAppendArrayWithHoles(JSGlobalObject* globalObject, V
     };
     if (tryFillEmptyTarget(vm, target, length, valueAt))
         return true;
-    Vector<EncodedJSValue, 16> values(length, [&](size_t i) {
-        return JSValue::encode(valueAt(i));
-    });
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
+    if (!values.tryReserveInitialCapacity(length)) [[unlikely]]
+        return false;
+    values.grow(length);
+    EncodedJSValue* elements = values.mutableSpan().data();
+    for (unsigned i = 0; i < length; ++i)
+        elements[i] = JSValue::encode(valueAt(i));
     if (!target->tryMakeWritableContiguous(vm).data())
         return false;
     return target->appendMemcpy(globalObject, vm, target->length(), ArrayWithContiguous, values.span());
@@ -597,7 +606,11 @@ static size_t copyIntoArray(VM& vm, JSArray* target, size_t targetIndex, JSObjec
     IndexingType shapeOfSource = isViewOfNumbers(source) ? static_cast<IndexingType>(NoIndexingShape) : static_cast<IndexingType>(source->indexingType() & IndexingShapeMask);
     if (isCopyOnWrite(target->indexingMode()) && !target->tryMakeWritable(vm))
         return 0;
-    if (shape == UndecidedShape || (shape == Int32Shape && shapeOfSource == DoubleShape)) {
+    auto firstElementNeedsContiguousStorage = [&] {
+        JSValue first = source->butterfly()->contiguous().at(source, static_cast<unsigned>(sourceIndex)).get();
+        return first && !first.isInt32();
+    };
+    if (shape == UndecidedShape || (shape == Int32Shape && (shapeOfSource == DoubleShape || (shapeOfSource == ContiguousShape && firstElementNeedsContiguousStorage())))) {
         bool holdsDoubles = shapeOfSource == DoubleShape || (shapeOfSource == NoIndexingShape && !isInt(typedArrayType(source->type())));
         if (holdsDoubles ? !target->tryMakeWritableDouble(vm).data() : shapeOfSource == ContiguousShape ? !target->tryMakeWritableContiguous(vm).data() : !target->tryMakeWritableInt32(vm).data())
             return 0;
@@ -623,7 +636,7 @@ static size_t copyIntoArray(VM& vm, JSArray* target, size_t targetIndex, JSObjec
     } else if ((shape == ContiguousShape && (shapeOfSource == ContiguousShape || shapeOfSource == Int32Shape)) || (shape == Int32Shape && shapeOfSource == Int32Shape)) {
         auto* to = std::bit_cast<EncodedJSValue*>(butterfly.contiguous().data()) + targetIndex;
         const auto* from = std::bit_cast<const EncodedJSValue*>(source->butterfly()->contiguous().data()) + sourceIndex;
-        if (from < to && to < from + count) {
+        if (count <= wordsTestedTogether || (from < to && to < from + count)) {
             for (; copied < count && from[copied]; ++copied)
                 to[copied] = from[copied];
         } else {
@@ -870,7 +883,7 @@ JSArray* tryCreateArrayWithStorage(VM& vm, Structure* structure, unsigned public
     size_t size = sizeof(JSArray) + propertyRoom + Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue));
     if (size > MarkedSpace::largeCutoff)
         return nullptr;
-    char* cell = static_cast<char*>(vm.cellSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
+    char* cell = static_cast<char*>(vm.heap.arrayWithStorageSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
     std::fill_n(std::bit_cast<uint64_t*>(cell + sizeof(JSArray)), propertyRoom / sizeof(uint64_t), 0);
     Butterfly* butterfly = Butterfly::fromBase(cell + sizeof(JSArray) + propertyRoom, 0, 0);
     butterfly->setVectorLength(vectorLength);
@@ -1123,7 +1136,7 @@ static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* arra
         return JSArray::fastSlice(globalObject, array, from, count);
     unsigned vectorLength = static_cast<unsigned>(count) | 1;
     auto hasCellsFor = [&](unsigned propertyRoom) {
-        Allocator allocator = vm.cellSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength, propertyRoom), AllocatorForMode::AllocatorIfExists);
+        Allocator allocator = vm.heap.arrayWithStorageSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength, propertyRoom), AllocatorForMode::AllocatorIfExists);
         return allocator && !std::bit_cast<FreeList*>(std::bit_cast<char*>(allocator.localAllocator()) + LocalAllocator::offsetOfFreeList())->allocationWillFail();
     };
     unsigned propertyRoom = hasCellsFor(0) && !hasCellsFor(propertyRoomOfArray) ? propertyRoomOfArray : 0;
@@ -1165,13 +1178,28 @@ static void startWindow(ArrayAllocationProfile& profile)
     std::ranges::fill(profile.largestLengths, 0);
 }
 
+RecentArrays& RecentArrays::create(State& state)
+{
+    auto* recentArrays = static_cast<RecentArrays*>(state.pages.allocate(sizeof(RecentArrays)));
+    state.caches->addClearedEachCollection("recent arrays"_s, asMutableByteSpan(recentArrays->m_entries));
+    state.instance.arrays.recentArrays = recentArrays;
+    return *recentArrays;
+}
+
 void reviewArrayAllocationProfile(ArrayAllocationProfile& profile, JSArray* lastArrayOrNull)
 {
     if (!lastArrayOrNull) {
         if (profile.intervalDoublings)
             --profile.intervalDoublings;
+        // Two sites that share an entry would otherwise be reviewed for each array that they make.
+        if (!profile.shape() && ++profile.reviews == ArrayAllocationProfile::reviewsInWindow) {
+            profile.set(profile.capacity(), Int32Shape);
+            startWindow(profile);
+        }
         return;
     }
+    if (!profile.shape())
+        startWindow(profile);
     IndexingType shape = lastArrayOrNull->indexingType() & IndexingShapeMask;
     if (shape != Int32Shape && shape != DoubleShape && shape != ContiguousShape) {
         if (!profile.shape())
@@ -1219,25 +1247,19 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewArrayAtReviewedSite, JSCell*, (Instance*
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewArrayAtReviewedSite);
     uint8_t* statics = instance->statics();
     uint8_t* address = static_cast<uint8_t*>(profileAddress);
-    uint64_t distanceToLastArray = instance->arrays.distanceFromProfileToLastArray;
-    RELEASE_ASSERT(address >= statics && distanceToLastArray >= sizeof(ArrayAllocationProfile));
-    RELEASE_ASSERT(address + distanceToLastArray + ArrayAllocationProfile::sizeOfLastArrayWord <= statics + instance->tables().instanceSizes.sizeOfStatics);
+    RELEASE_ASSERT(address >= statics && address + sizeof(ArrayAllocationProfile) <= statics + instance->tables().instanceSizes.sizeOfStatics);
     RELEASE_ASSERT(seedIndexingType == ArrayWithInt32 || seedIndexingType == ArrayWithDouble || seedIndexingType == ArrayWithContiguous);
     auto& profile = *reinterpret_cast<ArrayAllocationProfile*>(address);
-    auto& lastArray = *reinterpret_cast<JSArray**>(address + distanceToLastArray);
     ASSERT(profile.isDueForReview());
 
-    reviewArrayAllocationProfile(profile, lastArray);
-    profile.startInterval();
+    RecentArrays& recentArrays = RecentArrays::ensure(*instance);
+    recentArrays.review(profile);
 
     IndexingType shape = std::max<IndexingType>(profile.shape(), seedIndexingType & IndexingShapeMask);
     JSArray* array = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(IsArray | shape), 0, capacityInUse(profile));
-    if (!array) {
+    recentArrays.set(profile, array);
+    if (!array)
         throwOutOfMemoryError(globalObject, scope);
-        OPERATION_RETURN(scope, nullptr);
-    }
-    // Not a root: every collection zeroes this word, so it neither keeps the array alive nor dangles.
-    lastArray = array;
     OPERATION_RETURN(scope, array);
 }
 
@@ -1246,27 +1268,23 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewArrayWithLengthAtReviewedSite, 
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewArrayWithLengthAtReviewedSite);
     uint8_t* statics = instance->statics();
     uint8_t* address = static_cast<uint8_t*>(profileAddress);
-    uint64_t distanceToLastArray = instance->arrays.distanceFromProfileToLastArray;
     uint32_t seedIndexingType = seedAndLengthAndCapacity >> seedShiftBesideLengthAndCapacity;
     unsigned capacity = (seedAndLengthAndCapacity & ((1u << seedShiftBesideLengthAndCapacity) - 1)) >> holeArrayCapacityShift;
     unsigned length = seedAndLengthAndCapacity & ((1u << holeArrayCapacityShift) - 1);
-    RELEASE_ASSERT(address >= statics && distanceToLastArray >= sizeof(ArrayAllocationProfile));
-    RELEASE_ASSERT(address + distanceToLastArray + ArrayAllocationProfile::sizeOfLastArrayWord <= statics + instance->tables().instanceSizes.sizeOfStatics);
+    RELEASE_ASSERT(address >= statics && address + sizeof(ArrayAllocationProfile) <= statics + instance->tables().instanceSizes.sizeOfStatics);
     RELEASE_ASSERT(seedIndexingType == ArrayWithInt32 || seedIndexingType == ArrayWithDouble);
     RELEASE_ASSERT(capacity & 1 && capacity <= maxHoleArrayCapacity && length <= capacity);
     auto& profile = *reinterpret_cast<ArrayAllocationProfile*>(address);
-    auto& lastArray = *reinterpret_cast<JSArray**>(address + distanceToLastArray);
     ASSERT(profile.isDueForReview());
 
-    reviewArrayAllocationProfile(profile, lastArray);
-    profile.startInterval();
-    lastArray = nullptr;
+    RecentArrays& recentArrays = RecentArrays::ensure(*instance);
+    recentArrays.review(profile);
     if (globalObject->isHavingABadTime())
         OPERATION_RETURN(scope, nullptr);
 
     IndexingType shape = std::max<IndexingType>(profile.shape(), seedIndexingType & IndexingShapeMask);
     JSArray* array = tryCreateArrayWithStorage(vm, globalObject->originalArrayStructureForIndexingType(IsArray | shape), length, capacity);
-    lastArray = array;
+    recentArrays.set(profile, array);
     OPERATION_RETURN(scope, array);
 }
 

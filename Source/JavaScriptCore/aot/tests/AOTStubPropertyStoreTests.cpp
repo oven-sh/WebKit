@@ -190,7 +190,7 @@ public:
 #else
         UniquedStringImpl* uid = runner.instance().image.programIdentifiers + storedName;
 #endif
-        uint32_t offset = HashedSlot::offsetOfFirstWay(slot.structureID, uid, runner.instance().propertyCaches.hashedSlotOffsetMask);
+        uint32_t offset = HashedSlot::offsetOfFirstWay(slot.structureID, uid, access, runner.instance().propertyCaches.hashedSlotOffsetMask);
         HashedSlot& entry = m_hashedSlots[offset >> HashedSlot::sizeShift];
         entry.slot = slot;
         entry.key = HashedSlot::keyFor(uid, access);

@@ -31,6 +31,8 @@
 
 #include "AOTModuleRecord.h"
 #include "AbstractModuleRecord.h"
+#include "CyclicModuleRecord.h"
+#include "ExceptionHelpers.h"
 #include "JSCInlines.h"
 #include "JSLexicalEnvironmentInlines.h"
 #include "JSModuleNamespaceObject.h"
@@ -162,8 +164,14 @@ bool JSModuleEnvironment::getOwnPropertySlot(JSObject* cell, JSGlobalObject* glo
             bool isRead = slot.internalMethodType() == PropertySlot::InternalMethodType::Get || slot.internalMethodType() == PropertySlot::InternalMethodType::GetOwnProperty;
             JSValue value = jsUndefined();
             if (isRead) {
+                // This module was linked while the getter of the export runs. There is no value before the getter returns.
+                auto* importer = dynamicDowncast<CyclicModuleRecord>(thisObject->moduleRecord());
+                if (importer && importer->wasLinkedWithoutLazyExport() && AOT::ModuleRecord::isReadingDeferredExport(resolution)) [[unlikely]] {
+                    throwVMError(globalObject, scope, createTDZError(globalObject, StringView(resolution.localName.string())));
+                    return false;
+                }
                 value = resolution.localName == vm.propertyNames->starNamespacePrivateName
-                    ? JSValue(compiled->moduleNamespaceObject(globalObject, AbstractModuleRecord::ModulePhase::Evaluation))
+                    ? JSValue(compiled->moduleNamespaceObject(globalObject, ModulePhase::Evaluation))
                     : compiled->readExport(globalObject, resolution.localName, resolution.compiledExportIndex);
                 RETURN_IF_EXCEPTION(scope, false);
             }
@@ -172,7 +180,7 @@ bool JSModuleEnvironment::getOwnPropertySlot(JSObject* cell, JSGlobalObject* glo
         }
 #endif
         // When resolveImport resolves the resolution, the imported module environment must have the binding.
-        JSModuleEnvironment* importedModuleEnvironment = resolution.moduleRecord->moduleEnvironment();
+        JSModuleEnvironment* importedModuleEnvironment = resolution.moduleRecord->environmentForBinding(resolution.localName);
         PropertySlot redirectSlot(importedModuleEnvironment, PropertySlot::InternalMethodType::Get);
         bool result = importedModuleEnvironment->methodTable()->getOwnPropertySlot(importedModuleEnvironment, globalObject, resolution.localName, redirectSlot);
         ASSERT_UNUSED(result, result);

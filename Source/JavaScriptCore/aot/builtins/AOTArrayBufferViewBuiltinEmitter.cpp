@@ -162,8 +162,11 @@ void ArrayBufferViewBuiltinEmitter::generateByteLiteral(const InlineCall& call)
     StringID string = stringOf(call.argument(0));
     std::optional<Vector<uint8_t>> bytes = encodeByteLiteral(types(), build().stringEncoders(), kind, string, encoding ? stringOf(encoding) : StringID());
     RELEASE_ASSERT(bytes);
-    if (StringEmitter& strings = emitter<StringEmitter>(); m_records.inlinedStrings.areRecorded() && bytes->size() >= strings.textOf(string).length()) [[unlikely]]
-        strings.recordInlined(string);
+    Vector<char16_t> bufferForNonASCII;
+    if (bytes->size() >= types().viewOf(string, bufferForNonASCII).length())
+        m_records.inlinedStrings.append(types().bytesOf(string));
+    else if (!String::fromUTF8(bytes->span()).isNull())
+        m_records.inlinedStrings.append(bytes->span());
     Pointer address(bytes->isEmpty() ? m_out.constInt64(0) : m_out.relocatable(SymbolSpace::Constant, m_out.addConstantData(bytes->span(), ConstantKind::ByteLiteral)));
     finish(call, callOperation<CellPointer>(call.context(), RuntimeOperation::CopyByteLiteral, { address, word32(static_cast<uint32_t>(bytes->size())), word32(kind == ByteLiteralKind::BufferFrom) }, { .calledBuiltin = functionOf(call.overload()) }));
 }

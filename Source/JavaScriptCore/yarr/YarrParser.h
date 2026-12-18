@@ -37,7 +37,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 enum class CreateDisjunctionPurpose : uint8_t { NotForNextAlternative, ForNextAlternative };
 
@@ -2061,12 +2061,16 @@ private:
 
     bool isIdentifierStart(char32_t ch)
     {
-        return (WTF::isASCII(ch) && (WTF::isASCIIAlpha(ch) || ch == '_' || ch == '$')) || (U_GET_GC_MASK(ch) & U_GC_L_MASK);
+        if (WTF::isASCII(ch))
+            return WTF::isASCIIAlpha(ch) || ch == '_' || ch == '$';
+        return u_hasBinaryProperty(ch, UCHAR_ID_START);
     }
 
     bool isIdentifierPart(char32_t ch)
     {
-        return (WTF::isASCII(ch) && (WTF::isASCIIAlpha(ch) || ch == '_' || ch == '$')) || (U_GET_GC_MASK(ch) & (U_GC_L_MASK | U_GC_MN_MASK | U_GC_MC_MASK | U_GC_ND_MASK | U_GC_PC_MASK)) || ch == 0x200C || ch == 0x200D;
+        if (WTF::isASCII(ch))
+            return WTF::isASCIIAlphanumeric(ch) || ch == '_' || ch == '$';
+        return u_hasBinaryProperty(ch, UCHAR_ID_CONTINUE) || ch == 0x200C || ch == 0x200D;
     }
 
     bool isUnicodePropertyValueExpressionChar(char32_t ch)
@@ -2388,6 +2392,6 @@ ErrorCode parse(Delegate& delegate, const StringView pattern, CompileMode compil
     return Parser<Delegate, char16_t>(delegate, pattern.span16(), compileMode, backReferenceLimit, isNamedForwardReferenceAllowed).parse();
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

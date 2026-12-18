@@ -47,7 +47,7 @@ public:
 
     static Ref<BaselineData> create(const IPIntCallee& callee)
     {
-        return adoptRef(*new (fastMalloc(allocationSize(callee.numCallProfiles()))) BaselineData(callee.numCallProfiles()));
+        return adoptRef(*new (StorageMalloc::malloc(allocationSize(callee.numCallProfiles()))) BaselineData(callee.numCallProfiles()));
     }
 
     uint32_t totalCount() const { return m_totalCount; }

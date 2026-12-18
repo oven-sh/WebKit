@@ -598,6 +598,23 @@ FunctionID LinkTables::findWrittenMethod(const Program& program, LayoutID layout
     return { };
 }
 
+FunctionID LinkTables::findMethodAssignedToPrototype(const Program& program, LayoutID layout, PropertyKeyID key) const
+{
+    size_t stepsLeft = key ? program.layouts.size() : 0;
+    for (LayoutID current = layout; current && stepsLeft; current = program.at(current).base, --stepsLeft) {
+        auto laid = std::ranges::equal_range(namesOnPrototypes, std::pair { current, key }, { }, [](const LinkedNameOnPrototype& name) {
+            return std::pair { name.layout, name.key };
+        });
+        if (laid.empty())
+            continue;
+        const LinkedNameOnPrototype& name = laid.front();
+        if (std::ranges::distance(laid) > 1 || name.mayHoldAccessor)
+            return { };
+        return name.function ? name.function : name.expected;
+    }
+    return { };
+}
+
 MemberFound LinkTables::findMethodStoredFirst(const Program& program, LayoutID layout, PropertyKeyID key) const
 {
     auto isSettled = [&](const LinkedLayout& linked) { return linked.prototypeObjectIsSettledAheadOfEveryObject || linked.prototypeLiteralIsSettled; };
@@ -711,6 +728,7 @@ public:
 
     void writeWhatMakesNoType();
     void writeWhatMakesTypes(TypeArena&);
+    void expectReceiversOfMethodsOnOtherPrototypes(TypeArena&);
     void findFunctionsThatRunAtMostOnce();
     void appendExclusiveCallees(FunctionID caller, std::span<const LinkedCall> callsOfCaller, std::span<const uint32_t> numberOfCallsThatEnter, Vector<FunctionID>& callees) const;
     FunctionID onlyForwardedCallee(FunctionID caller, const SummaryCall&, const LinkFlow::CalleesOfCall&, std::span<const uint32_t> numberOfCallsThatEnter) const;
@@ -793,6 +811,7 @@ private:
     void noteCallersThatFindBuiltins();
     void writeResultsOfReadsByKey();
     void writeNativeCallResults();
+    void writeCopiesOfRecords();
     void writeContentsAtOperations();
     void writeReceiversThatStayAsMade();
     void writeReadsOffViewsOfWrittenLengths();
@@ -876,6 +895,7 @@ private:
         RowsOfRisingFunctions<LinkedGetterAtRead> gettersExpectedAtReads;
         RowsOfRisingFunctions<LinkedResultOfRead> resultsOfReadsByKey;
         RowsOfRisingFunctions<LinkedContentsAtOperation> contentsAtOperations;
+        RowsOfRisingFunctions<LinkedCopyOfRecord> copiesOfRecords;
     };
     void forEachNodeNamedBy(FunctionID referrer, TablesReadInOrderOfFunctions&, const Invocable<void(FunctionID)> auto& name, const Invocable<void(FunctionID)> auto& nameIfAcyclic) const;
     void forEachRecordReadUnderUnknownKeyBy(FunctionID reader, const Invocable<void(LayoutID)> auto&) const;
@@ -998,6 +1018,7 @@ void WriterOfLink::writeWhatMakesTypes(TypeArena& types)
     writeCatches();
     writeResultsOfReadsByKey();
     writeNativeCallResults();
+    writeCopiesOfRecords();
     writeContentsAtOperations();
 }
 
@@ -1644,6 +1665,7 @@ void WriterOfLink::writeAccessesUnderOneKey()
 {
     m_tables.symbolsWithPreparation = m_flow.symbolsWithPreparation();
     m_tables.everySymbolOfLibraryMayHavePreparation = m_flow.everySymbolOfLibraryMayHavePreparation();
+    m_tables.takesNamesFromTables = m_flow.takesNamesFromTables();
     m_tables.accessesUnderOneKey = collectInParallel<LinkedAccess>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<LinkedAccess>& accesses) {
         if (!m_flow.reached.get(index))
             return;
@@ -3445,7 +3467,12 @@ void WriterOfLink::writeResultsOfReadsByKey()
         FunctionID function;
         ValueID site;
         FlowNodeID value;
+        FlowNodeID otherwise;
+        bool isClaim { false };
+        SiteID list { };
+        uint32_t placeInList { 0 };
     };
+    bool listsClaims = !writesWhatIsExpected() && m_program.openedNames.isEmpty() && m_flow.build.options().checksClaimsOfFlow;
     PropertyKeyID valueOfStep = m_program.keyOf(BuiltinNames::value);
     PropertyKeyID nextOfStep = m_program.keyOf(BuiltinNames::next);
     BitVector layoutsFilledUnderUnknownNames(m_program.layouts.size());
@@ -3482,6 +3509,44 @@ void WriterOfLink::writeResultsOfReadsByKey()
         }
         RELEASE_ASSERT_NOT_REACHED();
     };
+    PropertyKeyID keyOfIterators = m_program.keyOf(m_program.builtins().nameOf(WellKnownSymbol::Iterator));
+    using CallsThatOpen = HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    static constexpr uint32_t severalCalls = UINT32_MAX;
+    auto listCallsThatOpen = [&](const ThinSummary& summary) {
+        CallsThatOpen calls;
+        for (uint32_t number = 0; number < summary.calls.size(); ++number) {
+            const SummaryCall& call = summary.calls[number];
+            if (!call.isMadeByProtocol || !call.site || call.callee != SummaryCall::Callee::Name || call.key != keyOfIterators || call.receiver == noSummaryNode)
+                continue;
+            auto added = calls.add(call.site.index(), number);
+            if (!added.isNewEntry)
+                added.iterator->value = severalCalls;
+        }
+        return calls;
+    };
+    auto findListDestructuredAt = [&](FunctionID function, const ThinSummary& summary, std::optional<CallsThatOpen>& callsThatOpen, ValueID step, uint32_t& place) -> SiteID {
+        const BodyIndex* index = m_program.admitsReplacedBuiltins || writesWhatIsExpected() ? nullptr : bodiesLookedAt(m_flow.looks).find(function);
+        if (!index || index->isParameter(step) || index->opcodeOf(step) != Opcode::IteratorResume)
+            return { };
+        auto resumed = index->value(step).as<Opcode::IteratorResume>();
+        ValueID open = index->value(step).operand(0);
+        if (!resumed.stepIndex() || resumed.resumeMode() != ResumeMode::Next || index->isParameter(open) || index->opcodeOf(open) != Opcode::IteratorOpen)
+            return { };
+        auto opened = index->value(open).as<Opcode::IteratorOpen>();
+        if (!opened.isDestructuring() || opened.iteratorKind() != IteratorKind::Sync || opened.isDelegating())
+            return { };
+        place = *resumed.stepIndex();
+        if (place >= opened.elementCount().value_or(0))
+            return { };
+        if (!callsThatOpen)
+            callsThatOpen = listCallsThatOpen(summary);
+        auto call = callsThatOpen->find(open.index());
+        if (call == callsThatOpen->end() || call->value == severalCalls)
+            return { };
+        const LinkType& type = m_flow.typeAt(m_flow.nodeOf(function, summary.calls[call->value].receiver));
+        bool isUnchangedList = holdsOnlyPlainInstances(type) && m_flow.classOf(type.site) == BuiltinClasses::Array && holdsNothingUnder(type, SlotOfContents::isChanged());
+        return isUnchangedList && place < m_flow.numberOfPlacesWrittenOf(type.site) ? type.site : SiteID();
+    };
     Vector<Read> found = collectInParallel<Read>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<Read>& readsOfChunk) {
         if (!m_flow.reached.get(index))
             return;
@@ -3496,35 +3561,111 @@ void WriterOfLink::writeResultsOfReadsByKey()
             const SummaryCall& call = summary.calls[subject.first];
             return call.isMadeByProtocol && call.site == access.site && call.callee == SummaryCall::Callee::Name && call.key == nextOfStep;
         };
+        BitVector sitesOfCalls;
+        bool hasListedSitesOfCalls = false;
+        auto isSiteOfCall = [&](ValueID site) {
+            if (!std::exchange(hasListedSitesOfCalls, true)) {
+                for (const SummaryCall& call : summary.calls) {
+                    if (call.site)
+                        sitesOfCalls.set(call.site.index());
+                }
+            }
+            return sitesOfCalls.get(site.index());
+        };
+        auto isReadOffRecordOfBuiltin = [&](const SummaryAccess& access) {
+            if (!access.key || access.receiver != noSummaryNode)
+                return false;
+            const LinkType& subject = m_flow.typeAt(m_flow.nodeOf(function, access.subject));
+            bool holdsInstancesAlone = subject.objects == LinkType::Objects::None && subject.functions == LinkType::Functions::None && !subject.builtin && !subject.hasUnknownObjects && !subject.holdsLostBuiltins;
+            if (!holdsInstancesAlone || subject.classes != LinkType::Classes::Site || subject.builtinClass != BuiltinClasses::Object || !m_flow.layoutOfRecordsOfFamilyOf(subject.site))
+                return false;
+            return !isSiteOfCall(access.site);
+        };
+        std::optional<CallsThatOpen> callsThatOpen;
         for (const SummaryAccess& access : summary.accesses) {
+            if (access.settlesStepOfIteration && access.site && access.value != noSummaryNode && access.whatHoldsNothing() != noSummaryNode && !textsMayBeOpened) {
+                readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), m_flow.nodeOf(function, access.whatHoldsNothing()) });
+                continue;
+            }
             if (access.kind != SummaryAccess::Kind::Read || !access.site || access.isToContents() || access.value == noSummaryNode)
                 continue;
-            if (access.key && !isStepValueRead(access))
+            if (access.key && !isStepValueRead(access) && !isReadOffRecordOfBuiltin(access))
                 continue;
             if (textsMayBeOpened && (access.key || !spellsNoText(function, access)))
                 continue;
             if (!access.key && mayBeFilledUnderUnknownNames(m_flow.typeAt(m_flow.nodeOf(function, access.subject))))
                 continue;
-            readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value) });
+            uint32_t place = 0;
+            SiteID list = access.key && isStepValueRead(access) ? findListDestructuredAt(function, summary, callsThatOpen, access.site, place) : SiteID();
+            readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), FlowNodeID(), false, list, place });
+        }
+        if (!listsClaims) [[likely]]
+            return;
+        BitVector sitesWithoutClaim;
+        for (const SummaryAccess& access : summary.accesses) {
+            if (access.site && (access.answerIsOnlyCalled || (!access.isToContents() && mayBeFilledUnderUnknownNames(m_flow.typeAt(m_flow.nodeOf(function, access.subject))))))
+                sitesWithoutClaim.set(access.site.index());
+        }
+        for (uint32_t node = 0; node < summary.nodes.size(); ++node) {
+            ValueID claimed = summary.nodes[node].claimedValue();
+            if (!claimed || sitesWithoutClaim.get(claimed.index()))
+                continue;
+            FlowNodeID value = m_flow.nodeOf(function, node);
+            if (!m_flow.typeAt(value).isNever())
+                readsOfChunk.append(Read { function, claimed, value, FlowNodeID(), true });
         }
     });
+    auto typeOfElementWrittenAt = [&](SiteID list, uint32_t place) {
+        TypeID all;
+        bool isKnown = true;
+        m_flow.forEachNodeWrittenAt(list, place, scopedLambda<void(FlowNodeID)>([&](FlowNodeID node) {
+            const LinkType written = m_flow.typeAt(node).withoutBoundPast32Bits();
+            if (!isKnown || (node != m_flow.unseen() && written.isNever()))
+                return;
+            TypeID type = node == m_flow.unseen() ? TypeID() : typeIDOf(written);
+            all = type && all ? unlessAnything(joinOf(typesAtHand(), *m_flow.familiesBehindFlow, all, type)) : type;
+            isKnown = !!all;
+        }));
+        return isKnown ? all : TypeID();
+    };
+    auto typeOfRead = [&](const Read& read) {
+        if (TypeID written = read.list ? typeOfElementWrittenAt(read.list, read.placeInList) : TypeID())
+            return written;
+        const LinkType value = m_flow.typeAt(read.value).withoutBoundPast32Bits();
+        if (!read.otherwise)
+            return typeIDOf(value);
+        const LinkType otherwise = m_flow.typeAt(read.otherwise).withoutBoundPast32Bits();
+        if (value.isNever() || otherwise.isNever())
+            return typeIDOf(value.isNever() ? otherwise : value);
+        TypeID first = typeIDOf(value);
+        TypeID second = typeIDOf(otherwise);
+        return first && second ? unlessAnything(joinOf(typesAtHand(), *m_flow.familiesBehindFlow, first, second)) : TypeID();
+    };
     Vector<TypeID> proven;
     proven.fill(TypeID(), found.size());
     writeTypedPositionsOnAllThreads(m_flow, m_flow.program.types, static_cast<unsigned>(found.size()), [](TypesOfThreadInLink types) {
         s_typesOfThread = types;
     }, [&](unsigned place) {
-        TypeID seen = typeIDOf(m_flow.typeAt(found[place].value).withoutBoundPast32Bits());
+        TypeID seen = typeOfRead(found[place]);
         proven[place] = seen ? typesAtHand().withPrimitives(seen, Primitive::Undefined) : TypeID();
         return isOfProgramInLink(proven[place]);
     });
 
     Vector<LinkedResultOfRead>& reads = m_tables.resultsOfReadsByKey;
+    Vector<LinkedResultOfRead>& claims = m_tables.claims;
     size_t endOfFunction = 0;
     for (size_t firstOfFunction = 0; firstOfFunction < found.size(); firstOfFunction = endOfFunction) {
         FunctionID function = found[firstOfFunction].function;
         size_t first = reads.size();
-        for (; endOfFunction < found.size() && found[endOfFunction].function == function; ++endOfFunction)
-            reads.append(LinkedResultOfRead { function, found[endOfFunction].site, proven[endOfFunction] });
+        size_t firstClaim = claims.size();
+        for (; endOfFunction < found.size() && found[endOfFunction].function == function; ++endOfFunction) {
+            LinkedResultOfRead result { function, found[endOfFunction].site, proven[endOfFunction] };
+            if (!found[endOfFunction].isClaim)
+                reads.append(result);
+            else if (result.proven)
+                claims.append(result);
+        }
+        std::ranges::sort(claims.mutableSpan().subspan(firstClaim), { }, &LinkedResultOfRead::site);
         std::ranges::sort(reads.mutableSpan().subspan(first), { }, &LinkedResultOfRead::site);
         size_t kept = first;
         for (size_t place = first; place < reads.size();) {
@@ -3585,6 +3726,23 @@ void WriterOfLink::writeNativeCallResults()
     });
     for (const LinkedNativeCallResult& call : m_tables.nativeCallResults)
         m_tables.nativeFunctionCallers.set(call.function.index());
+}
+
+void WriterOfLink::writeCopiesOfRecords()
+{
+    if (writesWhatIsExpected())
+        return;
+    m_tables.copiesOfRecords = collectInParallel<LinkedCopyOfRecord>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<LinkedCopyOfRecord>& copies) {
+        if (!m_flow.reached.get(index))
+            return;
+        FunctionID function(index);
+        size_t first = copies.size();
+        for (const SummaryChange& change : m_flow.summaries.at(function).changes) {
+            if (m_flow.copyKeepsLayouts(function, change))
+                copies.append(LinkedCopyOfRecord { function, change.site, typeIDOf(m_flow.typeAt(m_flow.nodeOf(function, change.subject))) });
+        }
+        std::ranges::sort(copies.mutableSpan().subspan(first), { }, &LinkedCopyOfRecord::site);
+    });
 }
 
 void WriterOfLink::writeContentsAtOperations()
@@ -4021,13 +4179,15 @@ FunctionID WriterOfLink::onlyForwardedCallee(FunctionID caller, const SummaryCal
         return { };
     if (call.key != m_program.keyOf(BuiltinNames::call) && call.key != m_program.keyOf(BuiltinNames::apply))
         return { };
-    if (callees.listed().size() != 1 || !callees.shared().isEmpty())
+    if (callees.listed().size() != 1 || !callees.shared().isEmpty() || m_flow.entersBuiltinBesidesCallAndApply(callees))
         return { };
     FunctionID callee = callees.listed()[0];
     LinkType closuresOfCallee;
     closuresOfCallee.functions = LinkType::Functions::Closure;
     closuresOfCallee.function = callee;
     if (m_flow.typeAt(m_flow.nodeOf(caller, call.receiver)) != closuresOfCallee)
+        return { };
+    if (m_flow.mayBeOnClosuresOf(callee, call.key))
         return { };
     size_t index = callee.index();
     bool isNamedOnce = m_functionsSharingCalls.get(index) && !m_functionsSharingSeveralCalls.get(index) && !numberOfCallsThatEnter[index];
@@ -4272,6 +4432,7 @@ ALWAYS_INLINE void WriterOfLink::writeParameters(FunctionID id, const LinkedFunc
         switch (function.entryParameterKind(index)) {
         case EntryParameter::Capture:
             prove(typeIDOfCapture(id, index));
+            parameter.nothingArrives = held.isNever() && m_flow.typeAt(m_flow.capture(id, index)).isNever();
             if (m_proving)
                 parameter.written = inProvingReading[index].written;
             else
@@ -4321,6 +4482,35 @@ ALWAYS_INLINE void WriterOfLink::writeParameters(FunctionID id, const LinkedFunc
         case EntryParameter::HiddenRest:
             break;
         }
+    }
+}
+
+/// `Object.assign(Subject.prototype, Mixin.prototype)`: the methods of Mixin run on instances of Subject, too.
+void WriterOfLink::expectReceiversOfMethodsOnOtherPrototypes(TypeArena& types)
+{
+    auto isBelow = [&](LayoutID layout, std::span<const LayoutID> above) {
+        for (LayoutID current = layout; current; current = m_program.at(current).base) {
+            if (std::ranges::contains(above, current))
+                return true;
+        }
+        return false;
+    };
+    for (const LinkedNameOnPrototype& name : m_tables.namesOnPrototypes) {
+        FunctionID method = name.function ? name.function : name.expected;
+        if (!method || m_program.at(name.layout).kind != LayoutKind::Instance)
+            continue;
+        std::optional<unsigned> place = m_program.at(method).thisParameterIndex();
+        const DeclaredType* declared = place ? m_program.at(method).declaredEntryParameter(*place) : nullptr;
+        const LinkedFunction& linked = m_tables.functions[method.index()];
+        if (!declared || !declared->isExpected() || *place >= linked.numberOfParameters)
+            continue;
+        LinkedParameter& receiver = m_tables.parameters[linked.firstParameter + *place];
+        if (!receiver.written || holdsOnlyPrimitives(receiver.written))
+            continue;
+        const Type& written = types.at(receiver.written);
+        if (written.primitives || !written.hasOnlyLayouts() || written.hasOnlyClosures() || isBelow(name.layout, membersOf(types, written)))
+            continue;
+        receiver.written = types.unionOf(receiver.written, types.forLayout(name.layout));
     }
 }
 
@@ -4954,6 +5144,14 @@ void WriterOfLink::forEachNodeNamedBy(FunctionID referrer, TablesReadInOrderOfFu
     }
     for (const LinkedResultOfRead& read : tables.resultsOfReadsByKey.takeRowsOf(referrer))
         forEachFunctionOfType(read.proven, name);
+    auto nameFunctionsDeferredIn = [&](LayoutID record) {
+        for (const FunctionOfClass& deferred : std::ranges::equal_range(m_functionsThatSlotsOfRecordsMayDefer, record, { }, &FunctionOfClass::classLayout))
+            name(deferred.function);
+    };
+    for (const LinkedCopyOfRecord& copy : tables.copiesOfRecords.takeRowsOf(referrer)) {
+        if (LayoutSetID made = TypeReader(m_program).at(copy.records).layouts)
+            m_program.at(made).forEach(nameFunctionsDeferredIn);
+    }
     for (const LinkedContentsAtOperation& contents : tables.contentsAtOperations.takeRowsOf(referrer)) {
         forEachFunctionOfType(contents.key, name);
         forEachFunctionOfType(contents.value, name);
@@ -5031,8 +5229,7 @@ void WriterOfLink::forEachNodeNamedBy(FunctionID referrer, TablesReadInOrderOfFu
             const Layout& declared = m_program.at(declaredLayoutOf(m_program, LayoutID(node.first)));
             if (declared.kind == LayoutKind::Instance && !proving)
                 name(declared.constructor);
-            for (const FunctionOfClass& deferred : std::ranges::equal_range(m_functionsThatSlotsOfRecordsMayDefer, LayoutID(node.first), { }, &FunctionOfClass::classLayout))
-                name(deferred.function);
+            nameFunctionsDeferredIn(LayoutID(node.first));
             break;
         }
         case SummaryNode::Kind::Unknown:
@@ -5096,6 +5293,7 @@ void WriterOfLink::writeReferrers()
             { m_tables.gettersExpectedAtReads.span(), firstOfChunk },
             { m_tables.resultsOfReadsByKey.span(), firstOfChunk },
             { m_tables.contentsAtOperations.span(), firstOfChunk },
+            { m_tables.copiesOfRecords.span(), firstOfChunk },
         };
         for (uint32_t index = division.firstIndexOf[chunk]; index < division.firstIndexOf[chunk + 1]; ++index) {
             namedByOne.shrink(0);
@@ -5874,6 +6072,7 @@ LinkTables link(std::unique_ptr<LinkFlow>&& flowAtStart, TurnsOfReadings* turns)
                 TypeArena types(program.types, ArenaKeeps::InProgram);
                 writer.writeWhatMakesTypes(types);
                 writeLayoutsAndCells(flow, types);
+                writer.expectReceiversOfMethodsOnOtherPrototypes(types);
                 writeTablesOfUnions(flow, expected);
             }
             writer.writeReferrers();
@@ -5957,6 +6156,7 @@ static void writeTablesOfProvingReading(Program& program, Mechanisms mechanisms,
             },
         });
         writeLayoutsAndCells(flow, types);
+        writer.expectReceiversOfMethodsOnOtherPrototypes(types);
         writeTablesOfUnions(flow, tables);
     }
     endTurnOfProvingReading();

@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
+#include "ObjectPrototype.h"
 #include "TopExceptionScope.h"
 #include <algorithm>
 #include <optional>
@@ -159,8 +160,7 @@ const CachedPropertyList* tryGetOwnPropertyList(VM& vm, JSObject* object, JSObje
     if (extraPropertiesNeedGenericPath(extra) || !extraPropertiesAreWritableAndConfigurable(extra))
         return nullptr;
     ASSERT(vm.heap.isDeferred());
-    if (extra->structure()->isDictionary() && typed->state().objects->caches->propertyLists.isSecondWalk(extra->structureID(), typed->shapeWord(), typed->orderWord() & orderAndCountMask))
-        typed->finishFillingExtraProperties(vm);
+    typed->prepareToListKeys(vm);
     CachedPropertyList* list = cachedPropertyList(vm, *typed);
     if (list && !list->holdsOnlyPlainData) {
         writeJSONKeys(vm, *list);
@@ -342,6 +342,42 @@ Result forEachOwnDescriptor(VM& vm, JSObject* object, const Visitor& visitor)
         }
     }
     return Result::Completed;
+}
+
+bool tryReadOwnDescriptors(VM& vm, JSObject* object, const ScopedLambda<void(const OwnProperty&)>& visitor)
+{
+    Object* source = compiledObjectOrNull(object);
+    ASSERT(source);
+    auto visit = [&](const OwnProperty& property) {
+        visitor(property);
+        return IterationStatus::Continue;
+    };
+    if (tryVisitListedFields(object, true, visit)) [[likely]]
+        return true;
+    if (source->hasExtraProperties()) {
+        Result result = forEachOwnPropertyInline(vm, source, Filter::StringsAndSymbols, visit);
+        if (result == Result::NeedsGenericPath)
+            result = forEachOwnDescriptor(vm, source, visit);
+        return result == Result::Completed;
+    }
+
+    State& state = source->state();
+    RuntimeLayoutTable& layouts = state.objects->layouts;
+    const LayoutData& layout = source->layout();
+    std::span<const FieldData> fields = layout.fields();
+    auto visitKeys = [&](bool symbols) {
+        source->forEachFieldInKeyOrder(state, [&](uint16_t index) {
+            const FieldData& field = fields[index];
+            if (field.isPrivate() || !(symbols ? layouts.hasSymbolKey(field) : layouts.hasStringKey(field)))
+                return;
+            if (FieldProperty property = findFieldProperty(vm, *source, field))
+                visitor(OwnProperty { layouts.nameOf(vm, field), property.valueOrAccessor, property.attributes });
+        });
+    };
+    visitKeys(false);
+    if (layout.hasFieldsWithSymbolKeys)
+        visitKeys(true);
+    return true;
 }
 
 Result forEachOwnPropertyAsCreated(VM& vm, JSObject* object, const Visitor& visitor, Elements elements, Preparations preparations)
@@ -1110,18 +1146,24 @@ bool wouldPerformFastPut(VM& vm, JSObject* target)
     return isCompiledObject(target) ? testIntegrity(target, Integrity::NonExtensible) == Presence::Absent : target->isStructureExtensible();
 }
 
-static bool readPropertiesInOrderOfCreation(JSGlobalObject* realm, JSObject* source, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values)
+enum class PropertiesThatMayBecomeEnumerable : bool { Skip, ListWithoutValues };
+
+static bool readPropertiesInOrderOfCreation(JSGlobalObject* realm, JSObject* source, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values, PropertiesThatMayBecomeEnumerable mayBecomeEnumerable)
 {
     VM& vm = realm->vm();
     if (isCompiledObject(source)) {
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         Result result = forEachOwnPropertyAsCreatedAfterPreparing(realm, source, [&](const OwnProperty& own) {
-            if (own.attributes & PropertyAttribute::DontEnum)
-                return IterationStatus::Continue;
+            JSValue value = own.value;
+            if (own.attributes & PropertyAttribute::DontEnum) {
+                if (mayBecomeEnumerable == PropertiesThatMayBecomeEnumerable::Skip || own.attributes & PropertyAttribute::DontDelete)
+                    return IterationStatus::Continue;
+                value = { };
+            }
             if (own.name == vm.propertyNames->underscoreProto.impl() || parseIndex(*own.name))
                 return IterationStatus::Done;
             names.append(own.name);
-            values.appendWithCrashOnOverflow(own.value);
+            values.appendWithCrashOnOverflow(value);
             return IterationStatus::Continue;
         }, Elements::Skip);
         return !scope.exception() && result == Result::Completed;
@@ -1130,8 +1172,15 @@ static bool readPropertiesInOrderOfCreation(JSGlobalObject* realm, JSObject* sou
     if (source->hasNonReifiedStaticProperties() || !structure->canPerformFastPropertyEnumerationCommon() || source->canHaveExistingOwnIndexedGetterSetterProperties())
         return false;
     structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
-        if (entry.attributes() & PropertyAttribute::DontEnum || PropertyName(entry.key()).isPrivateName())
+        if (PropertyName(entry.key()).isPrivateName())
             return true;
+        if (entry.attributes() & PropertyAttribute::DontEnum) {
+            if (mayBecomeEnumerable == PropertiesThatMayBecomeEnumerable::Skip || entry.attributes() & PropertyAttribute::DontDelete)
+                return true;
+            names.append(entry.key());
+            values.appendWithCrashOnOverflow(JSValue());
+            return true;
+        }
         names.append(entry.key());
         values.appendWithCrashOnOverflow(source->getDirect(entry.offset()));
         return true;
@@ -1147,7 +1196,7 @@ static bool tryAssignInOrderOfCreation(VM& vm, Object& target, JSObject* source,
     Vector<UniquedStringImpl*, 8> names;
     MarkedArgumentBuffer values;
     EnsureStillAliveScope sourceScope(source);
-    if (!readPropertiesInOrderOfCreation(target.structure()->realm(), source, names, values) || !wouldPerformFastPut(vm, &target))
+    if (!readPropertiesInOrderOfCreation(target.structure()->realm(), source, names, values, PropertiesThatMayBecomeEnumerable::Skip) || !wouldPerformFastPut(vm, &target))
         return false;
     JSObject* holder = isCompiledObject(source) ? objectHoldingIndexedProperties(source) : source;
     bool hasElements = holder && holder->canHaveExistingOwnIndexedProperties();
@@ -1267,7 +1316,7 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
         return false;
     Vector<UniquedStringImpl*, 8> names;
     MarkedArgumentBuffer values;
-    bool hasRead = readPropertiesInOrderOfCreation(globalObject, source, names, values);
+    bool hasRead = readPropertiesInOrderOfCreation(globalObject, source, names, values, PropertiesThatMayBecomeEnumerable::ListWithoutValues);
     RETURN_IF_EXCEPTION(scope, true);
     if (!hasRead)
         return false;
@@ -1284,7 +1333,7 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
             if (name->isSymbol() != takesSymbols || PropertyName(name).isPrivateName())
                 continue;
             JSValue value = values.at(index);
-            if (!mayHaveRunCode && tryStoreBySlot(*instance, target, name, value))
+            if (!mayHaveRunCode && (!value || tryStoreBySlot(*instance, target, name, value)))
                 continue;
             if (mayHaveRunCode) {
                 PropertySlot slot(source, PropertySlot::InternalMethodType::GetOwnProperty);
@@ -1310,6 +1359,59 @@ void didBecomePrototype(VM& vm, JSObject* object)
         return;
     validateMutation(vm, *typed, ObjectMutation::BecomePrototype);
     typed->setVariantOfStructure(vm, typed->state().objects->structures.asPrototype(vm, typed->compiledStructure()));
+}
+
+uint64_t ownKeyListID(JSObject* object)
+{
+    if (!fieldsInKeyOrder(object))
+        return 0;
+    return static_cast<uint64_t>(object->structureID().bits()) << 32 | orderWordWithoutIntegrity(object);
+}
+
+uint64_t tryReadOwnValues(JSObject* object, std::span<EncodedJSValue> values, size_t& count)
+{
+    auto fields = fieldsInKeyOrder(object);
+    if (!fields || fields->size() > values.size())
+        return 0;
+    count = fields->size();
+    for (size_t index = 0; index < count; ++index) {
+        JSValue value = readListedField(object, (*fields)[index]);
+        if (!value || (value.isCell() && (value.asCell()->type() == GetterSetterType || value.asCell()->type() == CustomGetterSetterType)))
+            return 0;
+        values[index] = JSValue::encode(value);
+    }
+    return static_cast<uint64_t>(object->structureID().bits()) << 32 | orderWordWithoutIntegrity(object);
+}
+
+bool isKnownNotToBeIterable(JSObject* object)
+{
+    const Object& typed = *uncheckedDowncast<Object>(object);
+    if (typed.hasExtraProperties() || typed.layout().hasFieldsWithSymbolKeys || typed.state().propertyCaches->hasPreparationsBeforeLookups())
+        return false;
+    JSGlobalObject* realm = typed.structure()->realm();
+    JSObject* prototype = realm->objectPrototype();
+    TypeInfo::InlineTypeFlags flags = prototype->inlineTypeFlags();
+    if (typed.getPrototypeDirect() != JSValue(prototype) || TypeInfo::overridesGetOwnPropertySlot(flags) || TypeInfo::hasStaticPropertyTable(flags))
+        return false;
+    VM& vm = realm->vm();
+    return !isValidOffset(prototype->structure()->get(vm, vm.propertyNames->iteratorSymbol));
+}
+
+std::optional<size_t> tryListStringFields(JSObject* object, std::span<StringField> strings)
+{
+    auto fields = fieldsInKeyOrder(object);
+    if (!fields || fields->size() > strings.size() || uncheckedDowncast<Object>(object)->layout().hasFieldsWithSymbolKeys)
+        return std::nullopt;
+    size_t count = 0;
+    for (auto& field : *fields) {
+        JSValue value = readListedField(object, field);
+        if (!value)
+            continue;
+        if (!value.isString())
+            return std::nullopt;
+        strings[count++] = { field.name, asString(value) };
+    }
+    return count;
 }
 
 bool hasIndexedProperties(JSObject* object)

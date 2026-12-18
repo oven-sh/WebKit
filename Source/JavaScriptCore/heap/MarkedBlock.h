@@ -130,6 +130,7 @@ public:
         void* cellAlign(void*);
             
         bool isEmpty();
+        bool isKnownToNeedDestruction();
         void noteNeedsDestruction();
 
         void lastChanceToFinalize();
@@ -405,7 +406,8 @@ public:
     static_assert(endAtom - firstPayloadRegionAtom == numberOfPayloadAtoms);
 
     enum class IsFirstInDirectory : bool { No, Yes };
-    static MarkedBlock::Handle* tryCreate(Heap&, AlignedMemoryAllocator*, IsFirstInDirectory);
+    // Where there is no blockSpace, the allocator is asked for it.
+    static MarkedBlock::Handle* tryCreate(Heap&, AlignedMemoryAllocator*, IsFirstInDirectory, void* blockSpace = nullptr);
         
     Handle& handle();
     const Handle& handle() const;

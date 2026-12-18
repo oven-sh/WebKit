@@ -52,6 +52,7 @@
 #include "UnlinkedCodeBlock.h"
 #include "UnlinkedCodeBlockGenerator.h"
 #include <functional>
+#include <wtf/Box.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/SegmentedVector.h>
@@ -822,8 +823,10 @@ namespace JSC {
 
         RegisterID* emitCreateThis(RegisterID* dst);
         RegisterID* emitCreatePromise(RegisterID* dst, RegisterID* newTarget);
-        RegisterID* emitCreateGenerator(RegisterID* dst, RegisterID* newTarget);
-        RegisterID* emitCreateAsyncGenerator(RegisterID* dst, RegisterID* newTarget);
+        // Returns the number of frame slots the body needs in its generator object.
+        unsigned emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body);
+        void emitCreateGeneratorObject(unsigned numberOfFrameSlots);
+        void emitResizeAsyncFunctionGeneratorIfNeeded(const JSTextPosition& divot);
         RegisterID* emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd);
         void emitTDZCheck(RegisterID* target);
         void emitTDZCheck(RegisterID* target, const Variable&);
@@ -832,8 +835,6 @@ namespace JSC {
         void liftTDZCheckIfPossible(const Variable&);
         RegisterID* emitNewObject(RegisterID* dst);
         RegisterID* emitNewPromise(RegisterID* dst);
-        RegisterID* emitNewGenerator(RegisterID* dst);
-        RegisterID* emitNewAsyncFunctionGenerator(RegisterID* dst);
         RegisterID* emitNewArray(RegisterID* dst, ElementNode*, unsigned length, IndexingType recommendedIndexingType); // stops at first elision
         RegisterID* emitNewArrayByReversingArguments(RegisterID* dst, CallArguments&);
         RegisterID* emitNewArrayBuffer(RegisterID* dst, JSCellButterfly*, IndexingType recommendedIndexingType);
@@ -937,7 +938,6 @@ namespace JSC {
 
         RegisterID* emitGetArgument(RegisterID* dst, int32_t index);
 
-        // Initialize object with generator fields (@generatorThis, @generatorNext, @generatorState, @generatorFrame)
         void emitPutGeneratorFields(RegisterID* nextFunction);
         
         void emitPutAsyncGeneratorFields(RegisterID* nextFunction);
@@ -985,6 +985,8 @@ namespace JSC {
         RegisterID* emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src);
 
         NODELETE ResolveType resolveType();
+        ResolveType resolveType(const Variable&);
+        bool isOutsideOfVarScopeOfSloppyEval(unsigned lexicalScopeIndex) const { return m_usesSloppyEval && m_varScopeLexicalScopeStackIndex && lexicalScopeIndex < *m_varScopeLexicalScopeStackIndex; }
         RegisterID* emitResolveConstantLocal(RegisterID* dst, const Variable&);
         RegisterID* emitResolveScope(RegisterID* dst, const Variable&);
         RegisterID* emitGetFromScope(RegisterID* dst, RegisterID* scope, const Variable&, ResolveMode);
@@ -1052,7 +1054,7 @@ namespace JSC {
         void emitRequireObjectCoercible(RegisterID* value, ASCIILiteral error);
         void emitRequireObjectCoercibleForDestructuring(RegisterID* value, UniquedStringImpl* propertyName);
 
-        void emitIteratorOpen(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* symbolIterator, CallArguments& iterable, const ThrowableExpressionData*);
+        void emitIteratorOpen(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* symbolIterator, CallArguments& iterable, const ThrowableExpressionData*, bool isImmediatelyStepped);
         void emitIteratorNext(RegisterID* done, RegisterID* value, RegisterID* iterable, RegisterID* nextOrIndex, CallArguments& iterator, const ThrowableExpressionData*);
 
         RegisterID* emitGetGenericIterator(RegisterID*, ThrowableExpressionData*);
@@ -1179,7 +1181,7 @@ namespace JSC {
         RegisterID* generatorStateRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::State)]; }
         RegisterID* generatorValueRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::Value)]; }
         RegisterID* generatorResumeModeRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::ResumeMode)]; }
-        RegisterID* generatorFrameRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::Frame)]; }
+
 
         CodeType codeType() const { return m_codeType; }
 
@@ -1332,7 +1334,7 @@ namespace JSC {
 
             auto optionalVariablesUnderTDZ = getVariablesUnderTDZ();
             Vector<Identifier> generatorOrAsyncWrapperFunctionParameterNames;
-            std::optional<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
+            Box<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
 
             // FIXME: These flags, ParserModes and propagation to XXXCodeBlocks should be reorganized.
             // https://bugs.webkit.org/show_bug.cgi?id=151547
@@ -1354,7 +1356,7 @@ namespace JSC {
 
         RefPtr<TDZEnvironmentLink> getVariablesUnderTDZ();
         Vector<Identifier> getParameterNames() const;
-        std::optional<PrivateNameEnvironment> getAvailablePrivateAccessNames();
+        Box<PrivateNameEnvironment> getAvailablePrivateAccessNames();
 
         RegisterID* emitSuperConstructVarargs(RegisterID* dst, RegisterID* func, RegisterID* thisRegister, RegisterID* arguments, RegisterID* firstFreeRegister, int32_t firstVarArgOffset, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd, DebuggableCall);
 
@@ -1366,6 +1368,7 @@ namespace JSC {
 
         void initializeParameters(FunctionParameters&);
         void initializeVarLexicalEnvironment(int symbolTableConstantIndex, SymbolTable* functionSymbolTable, bool hasCapturedVariables);
+        void pushVarScopeOfParameterExpressions();
         void initializeDefaultParameterValuesAndSetupFunctionScopeStack(FunctionParameters&, bool isSimpleParameterList, FunctionNode*, SymbolTable*, int symbolTableConstantIndex, NOESCAPE const ScopedLambda<bool(UniquedStringImpl*)>& captures, bool shouldCreateArgumentsVariableInParameterScope);
         void initializeArrowFunctionContextScopeIfNeeded(SymbolTable* functionSymbolTable = nullptr, bool canReuseLexicalEnvironment = false);
         NODELETE bool needsDerivedConstructorInArrowFunctionLexicalEnvironment();
@@ -1470,6 +1473,7 @@ namespace JSC {
         const FixedVector<Identifier>* m_generatorOrAsyncWrapperFunctionParameterNames { nullptr };
         Vector<TDZStackEntry> m_TDZStack;
         Vector<PrivateNameEnvironment> m_privateNamesStack;
+        Box<PrivateNameEnvironment> m_availablePrivateAccessNames;
         Vector<RefPtr<RegisterID>> m_privateNameRegisters;
         Vector<UniquedStringImpl*, maxPrivateNameRegisters> m_loadedPrivateNames;
         std::optional<size_t> m_varScopeLexicalScopeStackIndex;
@@ -1569,6 +1573,8 @@ namespace JSC {
         bool m_defaultAllowCallIgnoreResultOptimization { false };
         bool m_usesExceptions { false };
         bool m_expressionTooDeep { false };
+        ParserError m_generatorBodyError;
+        bool m_needsToResizeAsyncFunctionGenerator { false };
         bool m_isBuiltinFunction { false };
 #if USE(BUN_JSC_ADDITIONS)
         bool m_isPrivateBuiltinFunction { false };

@@ -184,7 +184,7 @@ bool ConcurrentPtrHashSet::resizeAndAdd(void* ptr)
 
 std::unique_ptr<ConcurrentPtrHashSet::Table> ConcurrentPtrHashSet::Table::create(unsigned size)
 {
-    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (fastMalloc(allocationSize(size))) Table(size));
+    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (StorageMalloc::malloc(allocationSize(size))) Table(size));
     result->size = size;
     result->mask = size - 1;
     result->load.storeRelaxed(0);
@@ -202,7 +202,7 @@ std::unique_ptr<ConcurrentPtrHashSet::Table> ConcurrentPtrHashSet::Table::create
 
     // Despite being "full", the stub table allocates a single bucket to allow
     // loading nullptr from bucket 0.
-    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (fastMalloc(allocationSize(1))) Table(1));
+    std::unique_ptr<ConcurrentPtrHashSet::Table> result(new (StorageMalloc::malloc(allocationSize(1))) Table(1));
     result->size = 0;
     result->mask = 0;
     result->load.storeRelaxed(stubDefaultLoadValue);

@@ -616,9 +616,9 @@ private:
     ALWAYS_INLINE static Entry* allocateAndInitializeStorage(unsigned capacity)
     {
         if constexpr (EntryTraits::emptyValueIsZero)
-            return static_cast<Entry*>(FastMalloc::zeroedMalloc(allocationSizeForCapacity(capacity)));
+            return static_cast<Entry*>(MallocForHashTable<FastMalloc>::zeroedMalloc(allocationSizeForCapacity(capacity)));
 
-        Entry* storage = static_cast<Entry*>(FastMalloc::malloc(allocationSizeForCapacity(capacity)));
+        Entry* storage = static_cast<Entry*>(MallocForHashTable<FastMalloc>::malloc(allocationSizeForCapacity(capacity)));
         for (unsigned i = 0; i < capacity; ++i)
             constructEmptyEntry(storage[i]);
         return storage;

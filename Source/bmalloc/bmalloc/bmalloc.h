@@ -45,6 +45,7 @@ BALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #endif
 
 #if BUSE(MIMALLOC)
+#include "MimallocDomains.h"
 #include "mimalloc.h"
 #endif
 
@@ -103,6 +104,13 @@ BINLINE bool isMTEEnabled()
 //      allocated from this heap.
 //
 
+#if BUSE(MIMALLOC)
+BINLINE MimallocHeap mimallocHeap(HeapKind kind)
+{
+    return kind == HeapKind::PrimitiveGigacage ? MimallocHeap::PrimitiveBytes : MimallocHeap::Unclassified;
+}
+#endif
+
 // Returns null on failure.
 BINLINE void* tryMalloc(size_t size, CompactAllocationMode mode, HeapKind kind = HeapKind::Primary)
 {
@@ -120,8 +128,7 @@ BINLINE void* tryMalloc(size_t size, CompactAllocationMode mode, HeapKind kind =
     return tagged_bmalloc_try_allocate(size);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    return mi_malloc(size);
+    return MimallocDomains::tryMalloc(mimallocHeap(kind), size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -144,10 +151,7 @@ BINLINE void* malloc(size_t size, CompactAllocationMode mode, HeapKind kind = He
     return tagged_bmalloc_allocate(size);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_malloc(size);
-    RELEASE_BASSERT(memory);
-    return memory;
+    return MimallocDomains::malloc(mimallocHeap(kind), size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -171,8 +175,7 @@ BINLINE void* tryZeroedMalloc(size_t size, CompactAllocationMode mode, HeapKind 
     return tagged_bmalloc_try_allocate_zeroed(size);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    return mi_zalloc(size);
+    return MimallocDomains::tryZeroedMalloc(mimallocHeap(kind), size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -195,10 +198,7 @@ BINLINE void* zeroedMalloc(size_t size, CompactAllocationMode mode, HeapKind kin
     return tagged_bmalloc_allocate_zeroed(size);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_zalloc(size);
-    RELEASE_BASSERT(memory);
-    return memory;
+    return MimallocDomains::zeroedMalloc(mimallocHeap(kind), size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -233,8 +233,7 @@ BINLINE void* tryMemalign(size_t alignment, size_t size, CompactAllocationMode m
     return tagged_bmalloc_try_allocate_with_alignment(size, alignment);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    return mi_malloc_aligned(size, alignment);
+    return MimallocDomains::tryMemalign(mimallocHeap(kind), alignment, size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -260,10 +259,7 @@ BINLINE void* memalign(size_t alignment, size_t size, CompactAllocationMode mode
     return tagged_bmalloc_allocate_with_alignment(size, alignment);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_malloc_aligned(size, alignment);
-    RELEASE_BASSERT(memory);
-    return memory;
+    return MimallocDomains::memalign(mimallocHeap(kind), alignment, size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -291,8 +287,7 @@ BINLINE void* tryZeroedMemalign(size_t alignment, size_t size, CompactAllocation
     return tagged_bmalloc_try_allocate_zeroed_with_alignment(size, alignment);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    return mi_zalloc_aligned(size, alignment);
+    return MimallocDomains::tryZeroedMemalign(mimallocHeap(kind), alignment, size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -321,10 +316,7 @@ BINLINE void* zeroedMemalign(size_t alignment, size_t size, CompactAllocationMod
     return tagged_bmalloc_allocate_zeroed_with_alignment(size, alignment);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_zalloc_aligned(size, alignment);
-    RELEASE_BASSERT(memory);
-    return memory;
+    return MimallocDomains::zeroedMemalign(mimallocHeap(kind), alignment, size);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -355,8 +347,7 @@ BINLINE void* tryRealloc(void* object, size_t newSize, CompactAllocationMode mod
     return tryReallocOutOfLine(object, newSize);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    return mi_realloc(object, newSize);
+    return MimallocDomains::tryRealloc(mimallocHeap(kind), object, newSize);
 #else
     BUNUSED(mode);
     BUNUSED(kind);
@@ -380,10 +371,7 @@ BINLINE void* realloc(void* object, size_t newSize, CompactAllocationMode mode, 
     return reallocOutOfLine(object, newSize);
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_realloc(object, newSize);
-    RELEASE_BASSERT(memory);
-    return memory;
+    return MimallocDomains::realloc(mimallocHeap(kind), object, newSize);
 #else
     BUNUSED(mode);
     BUNUSED(kind);

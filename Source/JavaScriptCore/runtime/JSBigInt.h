@@ -72,7 +72,7 @@ public:
     template<typename CellType, SubspaceAccess mode>
     static CompleteSubspace* subspaceFor(VM& vm)
     {
-        return &vm.heap.cellSpace;
+        return &vm.heap.bigIntSpace();
     }
 
     static constexpr size_t allocationSize(unsigned length)

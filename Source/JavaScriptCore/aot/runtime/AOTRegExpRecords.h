@@ -94,7 +94,7 @@ private:
     static uint64_t keyOf(RegExpRecordID, OptionSet<Yarr::Flags>);
 
     const ImageRegExp* m_records { nullptr };
-    Vector<uint32_t> m_firstCellOfRecord;
+    Vector<uint32_t, 0, CrashOnOverflow, 16, StorageMalloc> m_firstCellOfRecord;
     HashMap<uint64_t, RegExp*, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_cellsWithOtherFlags;
     Vector<RegExp*> m_cellsInOrderOfCreation;
     size_t m_numberOfCellsVisited { 0 };

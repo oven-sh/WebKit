@@ -81,7 +81,7 @@ struct GetterSourceList {
     Vector<Property, 8> properties;
     uint32_t excludedRunNumberPlusOne { 0 };
     Structure* structureOfRest { nullptr };
-    Vector<PropertyOffset, 8> offsetsInRest;
+    Vector<PropertyOffset, 8, CrashOnOverflow, 16, StorageMalloc> offsetsInRest;
 };
 
 class GetterSourceLists {

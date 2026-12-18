@@ -71,6 +71,7 @@ struct ModuleData {
 
     static constexpr uint8_t hasNoDisplayPath = UINT8_MAX - 1;
     static constexpr uint8_t displayPathIsListed = UINT8_MAX;
+    static constexpr uint32_t bodyIsStartedByCompiledCode = Number24::max - 1;
 
     uint32_t publicPathOrName;
     Number24 directory;
@@ -156,7 +157,8 @@ struct ModuleData {
     bool linkFollowsRequests() const { return capturesExportsBehindEvaluation() || (!capturesExports() && !isUncompiledCode()); }
     bool holdsNamespaceInValue() const { return hasValue() && (hasExportTable() || isUncompiledCode()); }
 
-    std::optional<FunctionID> bodyFunction() const { return optionalIDInImage<FunctionID>(body); }
+    bool startsInCompiledCode() const { return body == bodyIsStartedByCompiledCode; }
+    std::optional<FunctionID> bodyFunction() const { return startsInCompiledCode() ? std::nullopt : optionalIDInImage<FunctionID>(body); }
     std::optional<ModuleID> referrerModule() const { return kind == ModuleKind::External ? optionalIDInImage<ModuleID>(referrerRuntimeModuleOrLoadGroup) : std::nullopt; }
     std::optional<ModuleID> evaluatorModule() const { return kind == ModuleKind::CommonJs ? optionalIDInImage<ModuleID>(referrerRuntimeModuleOrLoadGroup) : std::nullopt; }
     std::optional<uint32_t> registryID() const { return kind == ModuleKind::RuntimeSource || kind == ModuleKind::Runtime ? optionalIDInImage<uint32_t>(referrerRuntimeModuleOrLoadGroup) : std::nullopt; }
@@ -362,6 +364,7 @@ struct ModuleExportData {
     }
     ModuleExportKind kind() const { return static_cast<ModuleExportKind>(kindBits); }
     ModuleID targetModule() const { return ModuleID(module); }
+    bool isSetByOwnBodyAlone() const { return kind() == ModuleExportKind::Variable && isDeferred; }
 };
 
 struct IndirectExportData {
@@ -563,6 +566,8 @@ struct ModuleStartStepData {
         FinishAndReturn,
         CallStartUnlessStopped,
         ResumeLoadOnThrow,
+        CallStartsOfRequests,
+        UpToRequest,
     };
 
     static constexpr unsigned numberOfOperationBits = 4;
@@ -585,7 +590,7 @@ struct ModuleStartStepData {
     uint32_t bits;
 };
 static_assert(sizeof(ModuleStartStepData) == 4 && isImageRecord<ModuleStartStepData>);
-static_assert(static_cast<uint32_t>(ModuleStartStepData::Operation::ResumeLoadOnThrow) <= ModuleStartStepData::operationMask && Number24::max <= ModuleStartStepData::maxOperand);
+static_assert(static_cast<uint32_t>(ModuleStartStepData::Operation::UpToRequest) <= ModuleStartStepData::operationMask && Number24::max <= ModuleStartStepData::maxOperand);
 static_assert(!ModuleStartStepData::create(ModuleStartStepData::Operation::Trap).bits);
 static_assert(ModuleStartStepData::create(ModuleStartStepData::Operation::Finish, 0xabcdef, true).operand() == 0xabcdef && ModuleStartStepData::create(ModuleStartStepData::Operation::Finish, 0xabcdef, true).hasFlag());
 static_assert(ModuleStartStepData::create(ModuleStartStepData::Operation::CallBody, ModuleStartStepData::maxOperand).operation() == ModuleStartStepData::Operation::CallBody && !ModuleStartStepData::create(ModuleStartStepData::Operation::CallBody, ModuleStartStepData::maxOperand).hasFlag());

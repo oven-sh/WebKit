@@ -12,6 +12,7 @@
 #include "AOTBodyIndex.h"
 #include "AOTIRProgram.h"
 #include "AOTPlan.h"
+#include "AOTSweep.h"
 #include <algorithm>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -41,10 +42,15 @@ static std::optional<uint32_t> findLoopForPromotedCapture(const Walker& walker, 
 {
     if (!closure || !closure.isValue() || walker.isUnreachable() || !walker.has(Mechanism::LoopInvariants))
         return std::nullopt;
+    // A closure out of the closure table stands in front of a loop whether its class was defined or not.
+    const Operation& made = walker.code().at(underlyingCellOf(walker.code(), closure.id()));
+    if (made.opcode == Opcode::NewClosure && made.isHeldByClosureTable())
+        return std::nullopt;
     const Type& type = walker.types().at(walker.typeOf(closure));
     if (type.primitives || singleFunctionOf(walker.types(), type) != function || walker.code().at(walker.currentBlock()).frequency == BlockFrequency::Rare)
         return std::nullopt;
-    return walker.outermostLoopToMakeTextInFrontOf(singleElementSpan(closure), Effects::none());
+    std::optional<uint32_t> loop = walker.outermostLoopToMakeTextInFrontOf(singleElementSpan(closure), Effects::none());
+    return loop && walker.isBuiltBeforeOpenLoop(*loop, closure) ? loop : std::nullopt;
 }
 
 Reference valueNoLongerCaptured(Walker& walker, FunctionID function, uint32_t capture, Origin origin, Reference closure)

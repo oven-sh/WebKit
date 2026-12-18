@@ -35,9 +35,7 @@
 #include "ScopedArguments.h"
 #include "SymbolTableInlines.h"
 
-namespace JSC {
-
-namespace CommonSlowPaths {
+namespace JSC::CommonSlowPaths {
 
 template<typename Metadata>
 void cacheGlobalLexicalVar(CodeBlock* codeBlock, Metadata& metadata, JSGlobalLexicalEnvironment* globalLexicalEnvironment, const Identifier& ident)
@@ -125,6 +123,11 @@ inline void tryCachePutToScopeGlobal(
 }
 
 // The property lookup for get_from_scope's slow paths. scopeObject is what resolve_scope returned.
+inline bool shouldThrowForMissingVariable(JSObject* environment, GetPutInfo getPutInfo)
+{
+    return getPutInfo.resolveMode() == ThrowIfNotFound && (getPutInfo.ecmaMode().isStrict() || environment->inherits<JSScope>());
+}
+
 template<typename CallbackWhenNoException>
 ALWAYS_INLINE typename std::invoke_result<CallbackWhenNoException, bool, PropertySlot&>::type getPropertySlotForGetFromScope(JSGlobalObject* globalObject, JSObject* scopeObject, PropertyName propertyName, CallbackWhenNoException callback)
 {
@@ -319,4 +322,4 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-}} // namespace JSC::CommonSlowPaths
+} // namespace JSC::CommonSlowPaths

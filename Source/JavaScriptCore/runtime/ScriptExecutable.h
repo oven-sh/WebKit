@@ -109,6 +109,13 @@ public:
         m_hasCapturedVariables = hasCapturedVariables;
     }
 
+    void pinCodeGenerationModeForGeneratorBody(OptionSet<CodeGenerationMode> codeGenerationMode)
+    {
+        ASSERT(!m_codeForGeneratorBodyWasGenerated);
+        m_codeGenerationModeForGeneratorBody = codeGenerationMode;
+        m_codeForGeneratorBodyWasGenerated = true;
+    }
+
     void installCode(CodeBlock*);
     void installCode(VM&, CodeBlock*, CodeType, CodeSpecializationKind, Profiler::JettisonReason);
     CodeBlock* newCodeBlockFor(CodeSpecializationKind, JSFunction*, JSScope*);
@@ -148,6 +155,7 @@ public:
 private:
     friend class ExecutableBase;
     void prepareForExecutionImpl(VM&, JSFunction*, JSScope*, CodeSpecializationKind, CodeBlock*&);
+    void createCodeBlock(VM&, JSFunction*, JSScope*, CodeSpecializationKind, CodeBlock*&);
 
     NODELETE bool hasClearableCode() const;
 

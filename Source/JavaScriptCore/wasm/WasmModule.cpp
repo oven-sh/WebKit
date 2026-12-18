@@ -37,10 +37,11 @@
 #include "WasmMergedProfile.h"
 #include "WasmModuleInformation.h"
 #include "WasmWorklist.h"
+#include <wtf/SequesteredMalloc.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 Module::Module(IPIntPlan& plan, Name&& sourceURL)
     : m_moduleInformation(plan.takeModuleInformation())
@@ -76,15 +77,23 @@ static Plan::CompletionTask makeValidationCallback(Name&& sourceURL, Module::Asy
     });
 }
 
-static void completeSync(IPIntPlan& plan)
+// The thread that waits for the plan does the plan's work. It does not wait for a thread of the shared pool: a long compile
+// can keep the pool from this plan for seconds. A plan with work for one thread only does not go to the worklist at all. A
+// larger one goes there first, so that the threads of the pool compile beside this one.
+void Module::completeSync(IPIntPlan& plan)
 {
-    // Nothing is left to compile.
-    if (plan.hasCodeInImage()) {
-        while (plan.hasWork())
-            plan.work();
-    } else
+#if USE(PROTECTED_JIT)
+    // Must be constructed before we allocate anything using SequesteredArenaMalloc
+    ArenaLifetime saLifetime { };
+#endif
+    bool isOnWorklist = plan.hasWorkForSeveralThreads();
+    if (isOnWorklist)
         Wasm::ensureWorklist().enqueue(plan);
+    while (plan.hasWork())
+        plan.work();
     plan.waitForCompletion();
+    if (isOnWorklist)
+        Wasm::ensureWorklist().removeCompletedPlan(plan);
 }
 
 Module::ValidationResult Module::validateSync(VM& vm, Vector<uint8_t>&& source)
@@ -205,7 +214,7 @@ std::unique_ptr<MergedProfile> Module::createMergedProfile(const IPIntCallee& ca
     return result;
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

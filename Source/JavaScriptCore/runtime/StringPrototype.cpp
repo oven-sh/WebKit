@@ -24,6 +24,7 @@
 #include "StringPrototype.h"
 
 #include "AOTRemovableFeature.h"
+#include "AOTReplaceByCompiledCode.h"
 #include "BuiltinNames.h"
 #include "CachedCall.h"
 #include "ExecutableBaseInlines.h"
@@ -609,6 +610,14 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
         replacementString = replaceValue.toWTFString(globalObject);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
+#if ENABLE(AOT)
+    if (callData.type == CallData::Type::Compiled) {
+        JSString* replaced = AOT::tryReplaceByCompiledCode(globalObject, vm, string, uncheckedDowncast<RegExpObject>(searchValue), asObject(replaceValue), callData);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (replaced)
+            return replaced;
+    }
+#endif
 
     RELEASE_AND_RETURN(scope, replaceUsingRegExpSearch(
         vm, globalObject, string, searchValue, callData, replacementString, replaceValue));
@@ -1139,8 +1148,7 @@ JSCell* stringSplitFast(JSGlobalObject* globalObject, JSString* thisString, JSSt
                         });
                     }
                 } else {
-                    string = jsSubstring(globalObject, thisString, start, end - start);
-                    RETURN_IF_EXCEPTION(scope, { });
+                    string = jsSubstringOfResolved(vm, thisString, start, end - start);
                     encounteredNonAtoms = true;
                 }
                 newButterfly->setIndex(vm, i, string);
@@ -1161,8 +1169,7 @@ JSCell* stringSplitFast(JSGlobalObject* globalObject, JSString* thisString, JSSt
         unsigned start = 0;
         for (unsigned i = 0; i < resultSize; ++i) {
             unsigned end = result[i];
-            auto* string = jsSubstring(globalObject, thisString, start, end - start);
-            RETURN_IF_EXCEPTION(scope, { });
+            auto* string = jsSubstringOfResolved(vm, thisString, start, end - start);
             array->putDirectIndex(globalObject, i, string);
             RETURN_IF_EXCEPTION(scope, { });
             start = end + separatorLength;

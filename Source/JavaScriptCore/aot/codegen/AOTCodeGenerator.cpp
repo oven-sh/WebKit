@@ -15,6 +15,7 @@
 #include "AOTBarrierEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCallingConventions.h"
+#include "AOTCellFormat.h"
 #include "AOTCodeRecords.h"
 #include "AOTConstantEmitter.h"
 #include "AOTControlEmitter.h"
@@ -28,6 +29,7 @@
 #include "AOTHintEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
+#include "AOTKeyOrders.h"
 #include "AOTOperatorEmitter.h"
 #include "AOTPrimitiveEmitter.h"
 #include "AOTRepresentationRules.h"
@@ -46,11 +48,13 @@
 #include <bit>
 #include <ranges>
 #include <type_traits>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT { namespace Typed {
+
 
 static constexpr unsigned longestWayUpSinglePredecessors = 8;
 static constexpr unsigned longestWayUpDominators = 32;
@@ -119,7 +123,6 @@ GenerationResult CodeGenerator::run()
     m_storesThatLeftBarriers.clearAll();
     m_storesWithLaterOrderWord.clearAll();
     m_lastFirstStores.shrink(0);
-    m_regionsAtHeads.shrink(0);
     m_carriedSubstrings.shrink(0);
     m_hasKeysAskedTwice = false;
     orderBlocks();
@@ -127,9 +130,12 @@ GenerationResult CodeGenerator::run()
     followNumbersOutOfBytes();
     lookForCarriedSums();
     createPhis();
+    m_regionsAtHeads.shrink(0);
     if (unit().role == CodeRole::CoroutineBody && code().hasSuspensions()) {
         m_keepsValuesInHeapFrame = emitter<SavedFrameEmitter>().layOutHeapFrame();
         m_looksBehindEachOperation |= m_keepsValuesInHeapFrame;
+        if (m_keepsValuesInHeapFrame)
+            findSuspensionFreeRegions();
     }
 
     if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::IsElementPresent) && code().opcodesOfValues().contains(Opcode::IsPristine))
@@ -150,6 +156,7 @@ GenerationResult CodeGenerator::run()
     m_leavesBoxesToHandlers = false;
     if (code().hasBoxesForHandlers() && !m_keepsValuesInHeapFrame) [[unlikely]]
         findBoxesLeftToHandlers();
+    findBoxesOnlyTakenAsNumbers();
 
     m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation;
     definePinnedValues(m_out, m_pinned);
@@ -158,6 +165,7 @@ GenerationResult CodeGenerator::run()
     if (!m_checksEffects && BigIntValues::mayGoAroundLoops(code(), order()))
         emitter<OperatorEmitter>().bigIntValues();
     emitter<EntryEmitter>().generateEntries();
+    prepareScopesOfJoins();
     for (size_t position = 0; position < m_order.size(); ++position) {
         if (m_hasFailed)
             return GenerationResult::Failed;
@@ -333,6 +341,8 @@ GenerationResult CodeGenerator::run()
             if (m_hasFailed)
                 return GenerationResult::Failed;
         }
+        if (m_joinsInheritScopes)
+            m_scopeOfDominator = findScopeOfDominator(position);
         [[clang::always_inline]] generateBlock(id, block);
         new (NotNull, &m_scopeAtEndOfBlock[id.index()]) ScopeFork(m_out.forkScope());
     }
@@ -430,6 +440,22 @@ const PlacedSlot* CodeGenerator::slotOfScopeReadInPlaceOfClosureSlow(ValueID id,
     return scope;
 }
 
+bool mayNameAccessorMadeByDefinition(const Program& program, PropertyKeyID key)
+{
+    return program.types.hasStableNumber(key) && program.at(key).kind == PropertyKeyKind::Text;
+}
+
+bool mayBeMadeByDefinitionOfAccessors(const Program& program, const Plan& plan, FunctionID function)
+{
+    const Function& made = program.at(function);
+    if (made.captures.size() || made.constructedClass || !plan.conventions().exists(plan.conventions().closureEntryOf(function)))
+        return false;
+    if (plan.functionKind(program, plan.conventions().closureEntryOf(function)).isConstructor)
+        return false;
+    ClosureForm form = plan.slots().closureFormOf(function);
+    return form == ClosureForm::Slim || form == ClosureForm::Full;
+}
+
 bool CodeGenerator::isDeferredClosureSlow(const Operation& named) const
 {
     if (named.representation != Representation::Void)
@@ -438,6 +464,172 @@ bool CodeGenerator::isDeferredClosureSlow(const Operation& named) const
     while (definition->opcode == Opcode::Narrowed)
         definition = &code().at(definition->valueOperand());
     return definition->opcode == Opcode::NewClosure && definition->closureForm() == ClosureForm::Deferred;
+}
+
+bool CodeGenerator::mayLeaveClosuresToTables(BlockID block) const
+{
+    return !m_keepsValuesInHeapFrame && !code().at(block).isInLoop && program().at(code().function()).isModuleBody();
+}
+
+std::optional<CodeGenerator::DefinitionOfAccessor> CodeGenerator::findDefinitionOfAccessor(BlockID block, ValueID id)
+{
+    static constexpr OptionSet<PropertyDescriptorFlags> attributesOfLiteral { PropertyDescriptorFlags::HasEnumerable, PropertyDescriptorFlags::IsEnumerable, PropertyDescriptorFlags::HasConfigurable, PropertyDescriptorFlags::IsConfigurable };
+    static constexpr OptionSet<PropertyDescriptorFlags> halves { PropertyDescriptorFlags::HasGet, PropertyDescriptorFlags::HasSet };
+    const Operation& definition = code().at(id);
+    if (definition.descriptorFlags() - halves != attributesOfLiteral || code().useCountOf(id) || !typeOf(definition.objectOperand()).isObject())
+        return std::nullopt;
+    std::optional<FieldAccess> created = emitter<SlotAccessEmitter>().fieldCreatedByDefinition(definition);
+    if (!created || !created->slot.indexInLayoutRecord)
+        return std::nullopt;
+
+    DefinitionOfAccessor found { .object = definition.objectOperand(), .knowsOrderWord = !!definition.orderWordAfter() };
+    if (!found.knowsOrderWord) {
+        found.layout = singleLayoutOf(inputs().types, typeOf(definition.objectOperand()));
+        if (!found.layout || !plan().layout(found.layout).holdsCompiledObjects() || plan().shapes().shapesOf(found.layout).count != 1)
+            return std::nullopt;
+        std::optional<FieldIndex> field = plan().slots().findField(program(), found.layout, created->key);
+        if (!field)
+            return std::nullopt;
+        found.field = *field;
+    }
+    if (const Operation& object = code().at(found.object); object.opcode == Opcode::Box)
+        found.object = object.operand(0);
+    for (ValueID half : { definition.getterOperand(), definition.setterOperand() }) {
+        if (!half)
+            continue;
+        ValueID user = id;
+        ValueID closure = half;
+        if (code().at(closure).opcode == Opcode::Box) {
+            if (code().onlyUserOf(closure) != user)
+                return std::nullopt;
+            found.values.append(closure);
+            user = closure;
+            closure = code().at(closure).operand(0);
+        }
+        if (code().isConstant(closure) || code().onlyUserOf(closure) != user || !mayLeaveClosureToTable(block, closure))
+            return std::nullopt;
+        FunctionID function = code().at(closure).function();
+        if (plan().slots().closureFormOf(function) != ClosureForm::Slim || program().at(function).has(FunctionFlags::IsAsync) || program().at(function).has(FunctionFlags::IsGenerator))
+            return std::nullopt;
+        found.values.append(closure);
+        found.keysAndFunctions.append(*created->slot.indexInLayoutRecord);
+        found.keysAndFunctions.append(AccessorMentioned { code().at(closure).function(), half == definition.getterOperand() }.encoded());
+    }
+    return found;
+}
+
+bool CodeGenerator::mayLeaveClosureToTable(BlockID block, ValueID closure) const
+{
+    const Operation& made = code().at(closure);
+    return made.opcode == Opcode::NewClosure && made.storage() == AllocationStorage::Heap && !made.isHeldByClosureTable() && !made.isMadeOnDemand()
+        && code().blockOf(closure) == block && mayBeMadeByDefinitionOfAccessors(program(), plan(), made.function());
+}
+
+void CodeGenerator::findTablesOfAccessors(BlockID block)
+{
+    m_blockWhoseTablesOfAccessorsAreFound = block;
+    m_tablesOfAccessors.shrink(0);
+    if (!mayLeaveClosuresToTables(block))
+        return;
+    TableOfAccessors table;
+    Vector<ValueID, 16> left;
+    ValueID object;
+    bool knowsOrderWord = false;
+    LayoutID layout;
+    ValueID objectWithListedFields;
+    Vector<FieldIndex, 16> listedFields;
+    size_t numberListedInFront = 0;
+    auto findOrderWords = [&] {
+        if (knowsOrderWord)
+            return true;
+        const KeyOrders& orders = plan().keyOrders();
+        std::optional<uint32_t> before = numberListedInFront ? orders.findOrderWord(layout, listedFields.span().first(numberListedInFront)) : std::optional(unorderedOrderWord);
+        table.orderWord = orders.findOrderWord(layout, listedFields.span());
+        table.expectedOrderWord = before.value_or(0);
+        return before && table.orderWord;
+    };
+    auto end = [&] {
+        if (table.keysAndFunctions.size() > 4 && findOrderWords()) {
+            m_valuesLeftToTables.ensureSize(code().numberOfValues());
+            for (ValueID id : left) {
+                if (id != table.lastDefinition)
+                    m_valuesLeftToTables.quickSet(id.index());
+            }
+            m_tablesOfAccessors.append(WTF::move(table));
+        }
+        table = { };
+        left.shrink(0);
+        object = { };
+    };
+    for (ValueID id : code().valuesOf(block)) {
+        const Operation& operation = code().at(id);
+        if (operation.opcode == Opcode::NewClosure || (operation.opcode == Opcode::Box && code().at(operation.operand(0)).opcode == Opcode::NewClosure))
+            continue;
+        std::optional<DefinitionOfAccessor> definition = operation.opcode == Opcode::DefineOwnProperty ? findDefinitionOfAccessor(block, id) : std::nullopt;
+        if (!definition || object != definition->object || knowsOrderWord != definition->knowsOrderWord)
+            end();
+        if (!definition)
+            continue;
+        knowsOrderWord = definition->knowsOrderWord;
+        if (!knowsOrderWord) {
+            if (objectWithListedFields != definition->object) {
+                const Operation& made = code().at(definition->object);
+                if (made.opcode != Opcode::NewObject || code().blockOf(definition->object) != block || !made.fields().empty()) {
+                    end();
+                    continue;
+                }
+                objectWithListedFields = definition->object;
+                listedFields.shrink(0);
+            }
+            if (!object)
+                numberListedInFront = listedFields.size();
+            if (listedFields.contains(definition->field)) {
+                end();
+                listedFields.shrink(0);
+                objectWithListedFields = { };
+                continue;
+            }
+            layout = definition->layout;
+            listedFields.append(definition->field);
+        }
+        object = definition->object;
+        table.lastDefinition = id;
+        table.keysAndFunctions.appendVector(definition->keysAndFunctions);
+        left.appendVector(definition->values);
+        left.append(id);
+    }
+    end();
+}
+
+bool CodeGenerator::isLeftToTableOfAccessors(BlockID block, ValueID id)
+{
+    if (m_blockWhoseTablesOfAccessorsAreFound != block)
+        findTablesOfAccessors(block);
+    return id.index() < m_valuesLeftToTables.size() && m_valuesLeftToTables.quickGet(id.index());
+}
+
+const CodeGenerator::TableOfAccessors* CodeGenerator::findTableOfAccessors(ValueID lastDefinition) const
+{
+    auto found = std::ranges::find(m_tablesOfAccessors, lastDefinition, &TableOfAccessors::lastDefinition);
+    return found == m_tablesOfAccessors.end() ? nullptr : &*found;
+}
+
+bool CodeGenerator::definitionMakesAccessors(ValueID id, BlockID block) const
+{
+    const Operation& definition = code().at(id);
+    if (!mayLeaveClosuresToTables(block) || definition.enumerableMask() != UINT32_MAX >> (32 - definition.keys().size()))
+        return false;
+    return std::ranges::all_of(definition.keys(), [&](PropertyKeyID key) {
+        return mayNameAccessorMadeByDefinition(program(), key);
+    }) && std::ranges::all_of(definition.functionsOperands(), [&](ValueID closure) {
+        return !code().isConstant(closure) && code().onlyUserOf(closure) == id && mayLeaveClosureToTable(block, closure);
+    });
+}
+
+bool CodeGenerator::isLeftToDefinitionOfAccessors(BlockID block, ValueID closure) const
+{
+    ValueID user = code().onlyUserOf(closure);
+    return user && code().at(user).opcode == Opcode::DefineAccessors && code().blockOf(user) == block && definitionMakesAccessors(user, block);
 }
 
 void CodeGenerator::computeEffectsOf(const OperationContext& context) const
@@ -1651,8 +1843,16 @@ void CodeGenerator::findRowGuards()
     if (m_keepsValuesInHeapFrame || code().hasSuspensions() || program().admitsReplacedBuiltins)
         return;
     static constexpr unsigned mostCounts = 4;
+    BitVector isInLoopThatTestsEveryRow;
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
+        if (std::optional<BitVector> blocks = block.isLoopHead && block.testsEveryRow ? blocksOfLoop(id) : std::nullopt)
+            isInLoopThatTestsEveryRow.merge(*blocks);
+    }
+    for (BlockID id : m_order) {
+        const Block& block = code().at(id);
+        if (isInLoopThatTestsEveryRow.get(id.index()))
+            continue;
         if (!block.isInLoop || block.terminator.kind != TerminatorKind::Branch || opcodeOf(block.terminator.conditionOperand()) != Opcode::IsElementPresent)
             continue;
         for (RowKind kind : { RowKind::Numbers, RowKind::Doubles, RowKind::Any }) {
@@ -2437,6 +2637,13 @@ uint32_t CodeGenerator::suspensionFreeRegionAt(const OperationContext& context)
     return region ? region : m_regionsAtHeads[block];
 }
 
+bool CodeGenerator::mayReadNonOperand(ValueID id)
+{
+    if (!m_keepsValuesInHeapFrame || code().isConstant(id))
+        return true;
+    return m_operation && emitter<SavedFrameEmitter>().isAvailableIn(id, m_operation->block());
+}
+
 void CodeGenerator::findLoopCarriedTables()
 {
     m_loopCarriedTables.shrink(0);
@@ -3190,12 +3397,15 @@ ValueID CodeGenerator::sumBoxedBySlow(const Operation& box) const
     if (operation.block() != block || code().useCountOf(sum) != 1)
         return { };
 
+    ValueID user = code().onlyUserOf(sum);
     bool someTermLiesBoxed = false;
     auto isTerm = [&](ValueID id) {
         const Operation& term = code().at(id);
         if (code().isConstant(id))
             return term.opcode == Opcode::Integer && isRepresentableAs<int32_t>(term.integer());
         if (term.block() != block || code().useCountOf(id) != 1)
+            return false;
+        if (m_keepsValuesInHeapFrame && suspensionFreeRegionOf(id) != suspensionFreeRegionOf(user))
             return false;
         if (term.opcode == Opcode::Parameter && isCarriedBoxed(id)) {
             someTermLiesBoxed = true;
@@ -3260,6 +3470,8 @@ bool CodeGenerator::isRemainderOfBox(ValueID id) const
     const Operation& unboxing = code().at(dividend);
     bool isUnboxed = unboxing.opcode == Opcode::Unbox && (unboxing.representation == Representation::Double || unboxing.representation == Representation::OptionalDouble) && unboxing.block() == remainder.block() && code().useCountOf(dividend) == 1;
     if (!isUnboxed || representationOf(unboxing.valueOperand()) != Representation::JSValue || isCarriedUnboxed(unboxing.valueOperand()))
+        return false;
+    if (m_keepsValuesInHeapFrame && suspensionFreeRegionOf(dividend) != suspensionFreeRegionOf(id))
         return false;
     const Type& boxed = typeOf(unboxing.valueOperand());
     if (!(boxed.primitives & Primitive::Integer) || !boxed.hasOnlyPrimitives(Primitive::NumberWithoutFraction | Primitive::UndefinedOrNull))
@@ -3405,6 +3617,13 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateValue(BlockID block, 
         return;
     if (!m_valuesLeftOutOfTurnsLaidOut.isEmpty() && isLeftOutOfTurn(block, id, operation)) [[unlikely]]
         return;
+    static constexpr OpcodeSet opcodesLeftToTables { Opcode::DefineOwnProperty, Opcode::NewClosure, Opcode::Box };
+    if (opcodesLeftToTables.contains(operation.opcode) && code().opcodesOfValues().contains(Opcode::DefineOwnProperty) && isLeftToTableOfAccessors(block, id)) [[unlikely]] {
+        // The fence that keeps earlier cells in front of what follows.
+        if (operation.opcode == Opcode::NewClosure && !laterFenceCovers(id))
+            emitter<BarrierEmitter>().fenceAfterInitialization();
+        return;
+    }
     const bool mayBeMadeElsewhere = opcodesMadeElsewhere.contains(operation.opcode);
     const bool isMadeByOperator = operation.opcode == Opcode::ToString || operation.opcode == Opcode::Mul;
     if (mayBeMadeElsewhere && !isMadeByOperator) {
@@ -3412,6 +3631,11 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateValue(BlockID block, 
             return;
         if (isDeferredClosure(operation))
             return;
+        if (operation.opcode == Opcode::NewClosure && isLeftToDefinitionOfAccessors(block, id)) [[unlikely]] {
+            if (!laterFenceCovers(id))
+                emitter<BarrierEmitter>().fenceAfterInitialization();
+            return;
+        }
         if (sumsThatMayStayBoxed.contains(operation.opcode) && isLeftToBackEdge(id, operation)) [[unlikely]] {
             m_stepsLeftToBackEdge.append(id);
             return;
@@ -3577,6 +3801,20 @@ bool CodeGenerator::isLiteralStoredIntoByName(BlockID block, ValueID literal)
 {
     listUsersOfLiterals(block);
     return std::ranges::binary_search(m_literalsStoredIntoByName, literal.index(), { }, &ValueID::index);
+}
+
+bool CodeGenerator::pushesOnto(ValueID list)
+{
+    if (!m_listsPushedOnto) {
+        m_listsPushedOnto.emplace();
+        for (BlockID id : m_order) {
+            const Terminator& push = code().at(id).terminator;
+            if (push.kind == TerminatorKind::TryCallInline && push.inlineBuiltin() == InlineBuiltin::ArrayPush)
+                m_listsPushedOnto->append(push.receiverOperand().index());
+        }
+        std::ranges::sort(*m_listsPushedOnto);
+    }
+    return std::ranges::binary_search(*m_listsPushedOnto, list.index());
 }
 
 bool CodeGenerator::pushesElements()
@@ -4008,11 +4246,15 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     m_cachedHandler = handlerEdgeOf(id, block);
     if (m_followsNumbersOutOfBytes)
         m_blocksBegun.quickSet(id.index());
+    const ScopeFork* scopeOfDominator = std::exchange(m_scopeOfDominator, nullptr);
     if (std::exchange(m_nextBlockGoesOnHere, false))
         RELEASE_ASSERT(blockFor(id) == m_out.m_block && currentBlockIsOpen());
-    else if (BlockID predecessor = m_singlePredecessors[id.index()]; !predecessor)
-        m_out.appendTo(blockFor(id));
-    else if (!m_blocksWithOtherJumps.get(id.index())) [[likely]]
+    else if (BlockID predecessor = m_singlePredecessors[id.index()]; !predecessor) {
+        if (scopeOfDominator)
+            m_out.appendToDominated(blockFor(id), *scopeOfDominator);
+        else
+            m_out.appendTo(blockFor(id));
+    } else if (!m_blocksWithOtherJumps.get(id.index())) [[likely]]
         m_out.appendToSuccessor(blockFor(id), m_scopeAtEndOfBlock[predecessor.index()]);
     else if (RowGuard* guard = findGuardContinuingIn(id); guard && m_out.canRestoreScope(guard->scope))
         m_out.appendToJoin(blockFor(id), guard->scope);
@@ -4137,7 +4379,48 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
         endElementMoves(moves);
     if (m_interleaving && block.terminator.kind == TerminatorKind::Branch) [[unlikely]]
         beginInterleavedOperation(block.terminator.conditionOperand(), code().at(block.terminator.conditionOperand()));
+    if (m_joinsInheritScopes)
+        new (NotNull, &m_scopesInFrontOfTerminators[id.index()]) ScopeFork(m_out.forkScope());
     generateTerminator(id, block, testWaitsForBranch);
+}
+
+void CodeGenerator::prepareScopesOfJoins()
+{
+    m_hasLookedForAccessesToSameView = false;
+    m_someAccessIsFollowedByOneToSameView = false;
+    m_joinsInheritScopes = !m_waysIntoJoins.isEmpty() && !m_keepsValuesInHeapFrame && !m_rows && !m_kindsTried && code().opcodesOfValues().contains(Opcode::GetTypedArrayElement) && someAccessIsFollowedByOneToSameView();
+    if (!m_joinsInheritScopes)
+        return;
+    if (m_dominatorsByPlace.empty())
+        findDominators();
+    m_scopeOfDominator = nullptr;
+    m_endOfBlocksOutOfReach = 0;
+    m_scopesInFrontOfTerminators = allocateZeroedSpan<ScopeFork>(m_proc.arena(), code().numberOfBlocks());
+    m_blocksEnteredFromBehind = BitVector(code().numberOfBlocks());
+    for (const WayIntoBlock& way : m_waysIntoJoins) {
+        if (way.from && m_places[way.from.index()] >= m_places[way.to.index()])
+            m_blocksEnteredFromBehind.quickSet(way.to.index());
+    }
+}
+
+const ScopeFork* CodeGenerator::findScopeOfDominator(size_t position)
+{
+    BlockID id = m_order[position];
+    const Block& block = code().at(id);
+    bool isEnteredAsCodeDoesNotSay = block.isLoopHead || block.isEntry || block.isHandlerBlock() || block.subject || m_blocksWithOtherJumps.get(id.index()) || m_blocksEnteredFromBehind.quickGet(id.index()) || !m_loopExits.isEmpty();
+    if (isEnteredAsCodeDoesNotSay) {
+        bool goesRound = block.isLoopHead || m_blocksEnteredFromBehind.quickGet(id.index());
+        m_endOfBlocksOutOfReach = position + goesRound;
+        return nullptr;
+    }
+    uint32_t placeOfDominator = m_dominatorsByPlace[m_places[id.index()]];
+    if (placeOfDominator <= m_endOfBlocksOutOfReach)
+        return nullptr;
+    BlockID dominator = m_order[placeOfDominator - 1];
+    if (code().at(dominator).isInLoop)
+        return nullptr;
+    const ScopeFork& scope = m_scopesInFrontOfTerminators[dominator.index()];
+    return scope.block && !scope.mark.numberOfSuspendedBlocks && m_out.canRestoreScope(scope) ? &scope : nullptr;
 }
 
 void CodeGenerator::enterBlockOfBodyWithHeapFrame(BlockID id, const Block& block)
@@ -4176,6 +4459,7 @@ static constexpr unsigned turnsLaidOut = 8;
 static constexpr unsigned turnsLaidOutForEachKindOfView = 4;
 static constexpr int32_t turnsBetweenPolls = 1 << 20;
 static constexpr int64_t largestInvariantTerm = int64_t { 1 } << 31;
+static constexpr int64_t largestRunningInteger = int64_t { 1 } << 31;
 static constexpr int64_t largestWideTerm = int64_t { 1 } << 40;
 static constexpr OpcodeSet stepOpcodes { Opcode::Increment, Opcode::Decrement };
 static constexpr OpcodeSet additiveOpcodes = stepOpcodes | OpcodeSet { Opcode::Add, Opcode::Sub };
@@ -4381,6 +4665,25 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             number = code().onlyUserOf(number);
         return number && (opcodeOf(number) == Opcode::Add || opcodeOf(number) == Opcode::Sub) && code().at(number).form() == OperatorForm::Integers;
     };
+    auto isAtEndOfIteration = [&](BlockID id, ValueID value) {
+        static constexpr OpcodeSet operationsBehind { Opcode::Narrowed, Opcode::Box, Opcode::Unbox, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Increment, Opcode::Decrement, Opcode::Negate, Opcode::LoopHint };
+        static constexpr unsigned mostJumps = 6;
+        std::span<const ValueID> values = code().valuesOf(id);
+        auto behind = std::ranges::find(values, value);
+        for (unsigned jumps = 0; jumps <= mostJumps; ++jumps) {
+            if (!std::all_of(behind, values.end(), [&](ValueID operation) { return operationsBehind.contains(opcodeOf(operation)); }))
+                return false;
+            const Block& block = code().at(id);
+            if (leadsBack(block))
+                return true;
+            if (block.terminator.kind != TerminatorKind::Jump)
+                return false;
+            id = code().at(block.terminator.next()).to;
+            values = code().valuesOf(id);
+            behind = values.begin();
+        }
+        return false;
+    };
     auto mayBelongToTurn = [&](BlockID id) {
         const Block& block = code().at(id);
         if (!block.isInLoop || block.isLoopHead || code().handlerOf(id) || block.subject || block.isEntry || block.isHandlerBlock() || block.frequency != blockOfHead.frequency)
@@ -4399,6 +4702,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             }
             EffectTraits traits = operation.traits();
             if (traits.mayRunOtherCode() || traits.mayBeTerminated() || isNeverType(operation.type))
+                return false;
+            if (BigIntValues::isArithmetic(operation) && typeOf(value).primitives & Primitive::BigInt && !isAtEndOfIteration(id, value))
                 return false;
             if ((operation.opcode == Opcode::GetTypedArrayElement || operation.opcode == Opcode::PutTypedArrayElement) && operation.typedArrayType() == NotTypedArray && !operation.isInsideView())
                 return false;
@@ -4694,6 +4999,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
         auto last = std::ranges::find_if(loop.turn, [&](BlockID block) { return findBackEdgeBlock(block) == loop.turn.last(); });
         if (last == loop.turn.end() || loop.turn.contains(code().at(code().at(*last).terminator.notTaken()).to))
             return std::nullopt;
+        if (std::ranges::any_of(loop.turn, [&](BlockID block) { return block != *last && endsInTest(code().at(block)); }))
+            return std::nullopt;
         test = code().at(*last).terminator.conditionOperand();
         readTest();
         ValueID tested = integerHandedOnBy(code().at(test).operand(0));
@@ -4788,6 +5095,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
                 holdAgainstBound(length);
             }
             if (std::abs(held.step) > largestStepOfIndex || std::abs(held.offset) > largestOffsetOfIndex)
+                return false;
+            if (held.step > 0 && (CheckedInt64(loop.mostTurns) * held.step + (typeOf(carried).integers.maximum + held.offset)).hasOverflowed())
                 return false;
             for (SteppedIndex& other : loop.steppedIndexes) {
                 if (other.indexOfParameter == held.indexOfParameter && other.step == held.step && other.length == length) {
@@ -5126,11 +5435,33 @@ void CodeGenerator::storeLoopCarriedValue(const LoopCarriedValueStore& store, LV
     m_valuesLeftOutOfTurnsLaidOut = WTF::move(leftOut);
 }
 
+std::optional<size_t> CodeGenerator::findRunningInteger(const Edge& back, ValueID integer, int64_t& largestStep) const
+{
+    static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub };
+    if (code().isConstant(integer) || !sums.contains(opcodeOf(integer)) || code().at(integer).form() != OperatorForm::Integers || representationOf(integer) != Representation::Int64)
+        return std::nullopt;
+    const Operation& sum = code().at(integer);
+    std::span<const ValueID> parameters = code().at(back.to).parameters();
+    size_t index = std::ranges::find(back.arguments(), integer) - back.arguments().begin();
+    if (index >= parameters.size() || !m_values[parameters[index].index()] || representationOf(parameters[index]) != Representation::Int64)
+        return std::nullopt;
+    auto isParameter = [&](ValueID operand) {
+        return !code().isConstant(operand) && code().valueBehindNames<valuePreservingOpcodes>(operand) == parameters[index];
+    };
+    bool isSecond = sum.opcode == Opcode::Add && !isParameter(sum.operand(0));
+    const Type& step = typeOf(sum.operand(isSecond ? 0 : 1));
+    if (!isParameter(sum.operand(isSecond ? 1 : 0)) || !step.isInteger() || step.integers.isEmpty())
+        return std::nullopt;
+    largestStep = std::max(-step.integers.minimum, step.integers.maximum);
+    return index;
+}
+
 void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) const
 {
     constexpr int64_t largestSum = int64_t { 1 } << 53;
     constexpr int64_t mostAddedInAll = largestSum - (int64_t { 1 } << 51);
     constexpr int64_t mostAddedInVectors = int64_t { 1 } << 52;
+    constexpr int64_t turnsOfStretch = turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut);
     BlockID head = m_order[loop.positionOfHead];
     std::span<const ValueID> parameters = code().at(head).parameters();
     std::span<const BlockID> turn = loop.turn.span();
@@ -5201,8 +5532,22 @@ void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) cons
         int64_t largestTerm = largestOf(terms);
         for (const SumOfIntegers::EarlierTerm& earlier : *earlierTerms)
             largestTerm += largestOf(rangeOf(earlier.term));
-        bool isTakenOverBehindStretches = largestTerm > mostAddedInAll / mostTurns;
-        if (isTakenOverBehindStretches && (!loop.poll || mostTurns <= turnsBetweenPolls || largestTerm > mostAddedInAll / (turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut))))
+        auto mustBeTakenOver = [&] {
+            return largestTerm > mostAddedInAll / mostTurns;
+        };
+        auto isTooLargeForStretches = [&] {
+            return mustBeTakenOver() && (!loop.poll || mostTurns <= turnsBetweenPolls || largestTerm > mostAddedInAll / turnsOfStretch);
+        };
+        std::optional<size_t> indexOfRunningInteger;
+        if (isTooLargeForStretches() && earlierTerms->isEmpty() && passed && !isPassedToJoin && conversion.opcode == Opcode::IntegerToNumber) {
+            int64_t largestStep = 0;
+            indexOfRunningInteger = findRunningInteger(back, conversion.valueOperand(), largestStep);
+            int64_t turnsBetweenQuestions = 2 * largestRunningInteger > mostAddedInAll / mostTurns ? turnsOfStretch : mostTurns;
+            if (indexOfRunningInteger && largestStep <= largestRunningInteger / turnsBetweenQuestions)
+                largestTerm = 2 * largestRunningInteger;
+        }
+        bool isTakenOverBehindStretches = mustBeTakenOver();
+        if (isTooLargeForStretches())
             continue;
         unsigned numberOfReads = 0;
         unsigned numberOfSumReads = 0;
@@ -5228,10 +5573,65 @@ void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) cons
         int64_t mostAdded = largestTerm * (isTakenOverBehindStretches ? turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut) : mostTurns);
         bool isVectorizable = !isReadInIterations && !termIsOptional && earlierTerms->isEmpty() && !isSubtracted && !termIsInvariant && !termIsConstant && !isPassedToJoin && mostAdded <= mostAddedInVectors && (termIsElementOfList || representationOf(term) == Representation::Int32);
         loop.sumsOfIntegers.append({ index, sum, termAsNumber, term, nullptr, termIsElementOfList, nullptr, nullptr, termIsInvariant, nullptr, isVectorizable, static_cast<double>(largestSum - mostAdded), nullptr, isSubtracted, *earlierTerms, isReadInIterations });
+        loop.sumsOfIntegers.last().largestTerm = largestTerm;
+        loop.sumsOfIntegers.last().indexOfRunningInteger = indexOfRunningInteger;
+        loop.sumsOfIntegers.last().isVectorizable &= !indexOfRunningInteger;
         loop.sumsAreTakenOverBehindStretches |= isTakenOverBehindStretches;
     }
     if (loop.sumsAreTakenOverBehindStretches)
         loop.sumsOfIntegers.removeAllMatching([](const SumOfIntegers& sum) { return sum.isReadInIterations; });
+
+    constexpr int64_t largestBaseOfAddedSum = int64_t { 1 } << 31;
+    auto isReadOnceInTurns = [&](ValueID read) {
+        unsigned reads = 0;
+        auto count = [&](ValueID child) {
+            reads += child == read;
+        };
+        for (BlockID block : turn) {
+            for (ValueID value : code().valuesOf(block))
+                code().at(value).forEachChild(count);
+            code().at(block).terminator.forEachChild(count);
+            code().forEachEdgeOf(block, [&](EdgeID, const Edge& edge) {
+                if (edge.to != head && !std::ranges::contains(turn, edge.to))
+                    return;
+                for (ValueID argument : edge.arguments())
+                    count(argument);
+            });
+        }
+        return reads == 1;
+    };
+    for (size_t index = 0; index < parameters.size(); ++index) {
+        ValueID parameter = parameters[index];
+        ValueID sum = back.arguments()[index];
+        if (!m_values[parameter.index()] || representationOf(parameter) != Representation::Double || std::ranges::contains(loop.sumsOfIntegers, index, &SumOfIntegers::indexOfParameter))
+            continue;
+        if (code().isConstant(sum) || code().useCountOf(sum) != 1)
+            continue;
+        const Operation& addition = code().at(sum);
+        if (addition.opcode != Opcode::Add || addition.form() != OperatorForm::Numbers || addition.representation != Representation::Double)
+            continue;
+        ValueID term = addition.operand(0) == parameter ? addition.operand(1) : addition.operand(1) == parameter ? addition.operand(0) : ValueID();
+        size_t place = loop.sumsOfIntegers.findIf([&](const SumOfIntegers& other) { return other.sum == term && other.isReadInIterations && !other.termIsSum; });
+        if (place == notFound || !isReadOnceInTurns(parameter))
+            continue;
+        SumOfIntegers& addedSum = loop.sumsOfIntegers[place];
+        auto mostAddedIn = [&](int64_t turns) {
+            return static_cast<double>(turns) * (static_cast<double>(largestBaseOfAddedSum) + static_cast<double>(turns) * addedSum.largestTerm);
+        };
+        bool isTakenOverBehindStretches = loop.sumsAreTakenOverBehindStretches || mostAddedIn(mostTurns) > mostAddedInAll;
+        if (isTakenOverBehindStretches && (!loop.poll || mostTurns <= turnsBetweenPolls || mostAddedIn(turnsOfStretch) > mostAddedInAll))
+            continue;
+        addedSum.largestBase = std::min<double>(addedSum.largestBase, largestBaseOfAddedSum);
+        SumOfIntegers sumOfSums;
+        sumOfSums.indexOfParameter = index;
+        sumOfSums.sum = sum;
+        sumOfSums.term = term;
+        sumOfSums.termIsSum = true;
+        sumOfSums.isVectorizable = false;
+        sumOfSums.largestBase = largestSum - mostAddedIn(isTakenOverBehindStretches ? turnsOfStretch : mostTurns);
+        loop.sumsAreTakenOverBehindStretches = isTakenOverBehindStretches;
+        loop.sumsOfIntegers.append(WTF::move(sumOfSums));
+    }
 }
 
 void CodeGenerator::findExactCounters(CountedLoop& loop, const Edge& back) const
@@ -5349,7 +5749,11 @@ bool CodeGenerator::addToSumOfIntegers(ValueID id)
             return !sum.termIsElementOfList && !sum.termIsInvariant;
         if (id != sum.sum)
             continue;
-        if (sum.termIsInvariant)
+        if (sum.termIsSum) {
+            auto addedSum = std::ranges::find(m_sumsOfIntegers, sum.term, &SumOfIntegers::sum);
+            RELEASE_ASSERT(addedSum != m_sumsOfIntegers.end() && addedSum->wordOfBase);
+            addWord(sum, m_out.add(addedSum->wordOfBase, addedSum->added), false);
+        } else if (sum.termIsInvariant)
             addWord(sum, sum.invariantTerm, sum.isSubtracted);
         else if (sum.termIsElementOfList) {
             auto noted = std::ranges::find(m_wordsOfElementsInTurnLaidOut, sum.term, [](const auto& word) { return word.first; });
@@ -5396,26 +5800,32 @@ std::optional<TypedArrayType> CodeGenerator::kindOfViewFoundInFrontOfTurnsLaidOu
     return std::ranges::contains(m_viewsAskedForKindInFrontOfTurnsLaidOut, view) ? std::optional(m_kindOfViewFoundInFrontOfTurnsLaidOut) : std::nullopt;
 }
 
-bool CodeGenerator::accessesViewRepeatedly(ValueID access)
+bool CodeGenerator::someAccessIsFollowedByOneToSameView()
 {
     static constexpr OpcodeSet accesses { Opcode::GetTypedArrayElement, Opcode::PutTypedArrayElement };
-    static constexpr size_t mostViews = 8;
-    if (BlockID block = code().blockOf(access); std::exchange(m_blockOfViewAccesses, block) != block) {
-        m_viewsAccessed.shrink(0);
-        m_viewsAccessedRepeatedly.shrink(0);
-        for (ValueID id : code().valuesOf(block)) {
-            const Operation& operation = code().at(id);
-            if (!accesses.contains(operation.opcode) || operation.isInsideView() || !operation.lengthOperands().empty())
-                continue;
-            ValueID view = operation.viewOperand();
-            if (m_viewsAccessed.contains(view)) {
-                if (!m_viewsAccessedRepeatedly.contains(view))
-                    m_viewsAccessedRepeatedly.append(view);
-            } else if (m_viewsAccessed.size() < mostViews)
-                m_viewsAccessed.append(view);
+    if (!std::exchange(m_hasLookedForAccessesToSameView, true)) {
+        m_accessesFollowedByOneToSameView = BitVector(code().numberOfValues());
+        HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> lastAccesses;
+        for (BlockID block : m_order) {
+            for (ValueID id : code().valuesOf(block)) {
+                const Operation& operation = code().at(id);
+                if (!accesses.contains(operation.opcode) || operation.isInsideView() || !operation.lengthOperands().empty())
+                    continue;
+                ValueID& last = lastAccesses.add(operation.viewOperand().index(), ValueID()).iterator->value;
+                if (last && blockDominates(code().blockOf(last), block)) {
+                    m_accessesFollowedByOneToSameView.quickSet(last.index());
+                    m_someAccessIsFollowedByOneToSameView = true;
+                }
+                last = id;
+            }
         }
     }
-    return m_viewsAccessedRepeatedly.contains(code().at(access).viewOperand());
+    return m_someAccessIsFollowedByOneToSameView;
+}
+
+bool CodeGenerator::isFollowedByAccessToSameView(ValueID access)
+{
+    return someAccessIsFollowedByOneToSameView() && m_accessesFollowedByOneToSameView.quickGet(access.index());
 }
 
 LValue CodeGenerator::numberOfInteger(LValue integer)
@@ -6299,6 +6709,9 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         m_out.appendTo(here);
         return blockOnEdge;
     };
+    auto isSmallRunningInteger = [&](LValue integer) {
+        return m_out.belowOrEqual(m_out.add(integer, m_out.constInt64(largestRunningInteger)), m_out.constInt64(2 * largestRunningInteger));
+    };
     auto sumAt = [&](size_t indexOfParameter) -> const SumOfIntegers* {
         for (const SumOfIntegers& sum : m_sumsOfIntegers) {
             if (sum.indexOfParameter == indexOfParameter)
@@ -6546,6 +6959,11 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
                 m_out.branch(m_out.equal(m_out.bitCast(m_out.intToDouble(sum.invariantTerm), Machine::Int64), m_out.bitCast(number, Machine::Int64)), normalEdge(isWhole), unlikelyEdge(isOther));
                 m_out.appendTo(isWhole);
             }
+            if (sum.indexOfRunningInteger) {
+                LBasicBlock isSmall = m_out.newBlock();
+                m_out.branch(isSmallRunningInteger(phisOfEntry[*sum.indexOfRunningInteger]), normalEdge(isSmall), unlikelyEdge(written));
+                m_out.appendTo(isSmall);
+            }
             requireWholeNumber(phisOfEntry[sum.indexOfParameter], parameters[sum.indexOfParameter], written, sum.largestBase);
             if (sum.isReadInIterations)
                 sum.wordOfBase = emitter<ConversionEmitter>().truncateUnchecked(Number(phisOfEntry[sum.indexOfParameter])).value();
@@ -6554,6 +6972,10 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
     }
 
     m_out.appendTo(turns);
+    for (SumOfIntegers& sum : m_sumsOfIntegers) {
+        if (sum.isReadInIterations && loop.sumsAreTakenOverBehindStretches)
+            sum.wordOfBase = emitter<ConversionEmitter>().truncateUnchecked(Number(sum.base)).value();
+    }
     m_headOfTurnsLaidOut = head;
     m_iterationMayThrowInPlace = loop.loopCarriedValueStores.isEmpty();
     m_stepsOfExactCounters = loop.stepsOfExactCounters;
@@ -6686,8 +7108,9 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
     });
     m_optionalNumbersLeaveAtHoles = loop.holesLeaveTurns && (!loop.carriesJoinedValue || onlyComparesInt32s);
     m_asksElementsBehindTurns = loop.holesLeaveTurns && !loop.storesIntoLists && std::ranges::all_of(turn, [&](BlockID block) {
-        return code().at(block).terminator.kind == TerminatorKind::Jump && std::ranges::all_of(code().valuesOf(block), [&](ValueID read) {
-            return opcodeOf(read) != Opcode::GetArrayElement || !code().at(read).readsHoleAsNaN() || isTermOfSumOfElements(read);
+        return code().at(block).terminator.kind == TerminatorKind::Jump && std::ranges::all_of(code().valuesOf(block), [&](ValueID value) {
+            bool mayWriteOverBigInt = BigIntValues::isArithmetic(code().at(value)) && typeOf(value).primitives & Primitive::BigInt;
+            return !mayWriteOverBigInt && (opcodeOf(value) != Opcode::GetArrayElement || !code().at(value).readsHoleAsNaN() || isTermOfSumOfElements(value));
         });
     });
     if (!loop.listsAskedForKind.isEmpty())
@@ -6899,8 +7322,14 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         m_out.appendTo(enoughAreLeft);
         for (const SumOfIntegers& sum : m_sumsOfIntegers) {
             LBasicBlock isSmall = m_out.newBlock();
-            m_out.branch(m_out.doubleLessThanOrEqual(m_out.doubleAbs(sum.takenOver), m_out.constDouble(sum.largestBase)), normalEdge(isSmall), unlikelyEdge(tooFewAreLeft));
+            LValue takenOverIsSmall = m_out.doubleLessThanOrEqual(m_out.doubleAbs(sum.takenOver), m_out.constDouble(sum.largestBase));
+            m_out.branch(takenOverIsSmall, normalEdge(isSmall), unlikelyEdge(tooFewAreLeft));
             m_out.appendTo(isSmall);
+            if (sum.indexOfRunningInteger) {
+                LBasicBlock staysSmall = m_out.newBlock();
+                m_out.branch(isSmallRunningInteger(valuesBehindTurns[*sum.indexOfRunningInteger]), normalEdge(staysSmall), unlikelyEdge(tooFewAreLeft));
+                m_out.appendTo(staysSmall);
+            }
         }
         m_out.jump(normalEdge(again));
     } else
@@ -6975,7 +7404,15 @@ void CodeGenerator::declareAccessesSlow(const OperationContext& context)
         return;
     }
 
-    Effects effects = effectsOf(context);
+    const Effects& effects = effectsOf(context);
+    bool mayConvertCells = AOTHeaps::mayConvertCells(effects);
+    for (const DeclaredAccesses& known : m_declaredAccesses) {
+        if (known.reads == effects.reads && known.writes == effects.writes && known.mayCollect == effects.mayCollect && known.mayConvertCells == mayConvertCells) {
+            m_out.setDeclaredAccesses(known.heapsRead, known.heapsWritten);
+            return;
+        }
+    }
+
     HeapList reads;
     HeapList writes;
     heaps().appendHeaps(effects.reads, reads);
@@ -6983,9 +7420,13 @@ void CodeGenerator::declareAccessesSlow(const OperationContext& context)
     heaps().appendHeapsOfConvertedCells(reads);
     if (effects.mayCollect)
         heaps().appendHeapsWrittenByCollection(writes);
-    if (AOTHeaps::mayConvertCells(effects))
+    if (mayConvertCells)
         heaps().appendHeapsOfConvertedCells(writes);
-    m_out.setDeclaredAccesses(m_proc.heapSet(reads.span()), m_proc.heapSet(writes.span()));
+    static constexpr size_t maxDeclaredAccesses = 32;
+    if (m_declaredAccesses.size() == maxDeclaredAccesses)
+        m_declaredAccesses.shrink(0);
+    m_declaredAccesses.append({ effects.reads, effects.writes, effects.mayCollect, mayConvertCells, m_proc.heapSet(reads.span()), m_proc.heapSet(writes.span()) });
+    m_out.setDeclaredAccesses(m_declaredAccesses.last().heapsRead, m_declaredAccesses.last().heapsWritten);
 }
 
 LBasicBlock CodeGenerator::blockFor(BlockID id) const
@@ -7589,6 +8030,106 @@ void CodeGenerator::findBoxesLeftToHandlers()
                 m_leavesBoxesToHandlers = true;
             }
         }
+    }
+}
+
+void CodeGenerator::findBoxesOnlyTakenAsNumbers()
+{
+    static constexpr OpcodeSet operatorsOnNumbers = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Negate };
+    m_boxesOnlyTakenAsNumbers.clearAll();
+    if (!code().hasLoops() || code().boxesOfDoubles().empty() || !code().opcodesOfValues().contains(Opcode::Narrowed))
+        return;
+    auto takesOperandOtherwise = [&](const Operation& operation, uint32_t operandIndex) {
+        bool isTestedForNumber = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number;
+        bool isUnboxedAsDouble = (operation.opcode == Opcode::Unbox || operation.opcode == Opcode::ToNumber) && operation.representation == Representation::Double;
+        bool isNamedAgain = operation.opcode == Opcode::Narrowed && !operandIndex && operation.representation == Representation::JSValue;
+        return !isTestedForNumber && !isUnboxedAsDouble && !isNamedAgain && !operatorsOnNumbers.contains(operation.opcode);
+    };
+    auto isTakenOtherwiseAtOnce = [&](const Block& block, ValueID box) {
+        bool isTakenOtherwise = block.subject == box;
+        block.terminator.forEachChild([&](ValueID child) {
+            isTakenOtherwise |= child == box;
+        });
+        if (ValueID user = code().onlyUserOf(box)) {
+            const Operation& operation = code().at(user);
+            operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                isTakenOtherwise |= operand == box && takesOperandOtherwise(operation, operandIndex);
+            });
+        }
+        return isTakenOtherwise;
+    };
+    Vector<ValueID, 16> boxes;
+    for (ValueID value : code().boxesOfDoubles()) {
+        const Operation& operation = code().at(value);
+        if (operation.opcode != Opcode::Box || operation.representation != Representation::JSValue || !code().isNeeded(value) || !operation.block() || !code().isReached(operation.block()))
+            continue;
+        const Block& block = code().at(operation.block());
+        if (block.isInLoop && block.frequency == BlockFrequency::Normal && representationOf(operation.valueOperand()) == Representation::Double && !code().isConstant(operation.valueOperand()) && !isTakenOtherwiseAtOnce(block, value))
+            boxes.append(value);
+    }
+    if (boxes.isEmpty())
+        return;
+    auto isBoxed = [&](ValueID value) {
+        return value && !code().isConstant(value) && representationOf(value) == Representation::JSValue;
+    };
+    size_t numberOfBoxesLeft = boxes.size();
+    BitVector takenOtherwise;
+    Vector<ValueID, 32> pending;
+    auto noteTakenOtherwise = [&](ValueID value) {
+        if (isBoxed(value) && !takenOtherwise.set(value.index()))
+            pending.append(value);
+    };
+    Vector<std::pair<ValueID, ValueID>, 32> argumentsOfParameters;
+    for (BlockID id : m_order) {
+        const Block& block = code().at(id);
+        block.terminator.forEachChild(noteTakenOtherwise);
+        noteTakenOtherwise(block.subject);
+        EdgeID handler = code().handlerOf(id);
+        code().forEachEdgeOf(id, [&](EdgeID edgeID, const Edge& edge) {
+            std::span<const ValueID> parameters = code().at(edge.to).parameters();
+            std::span<const ValueID> arguments = edge.arguments();
+            for (size_t index = 0; index < std::min(parameters.size(), arguments.size()); ++index) {
+                if (!isBoxed(arguments[index]) || !code().isNeeded(parameters[index]))
+                    continue;
+                if (edgeID == handler || representationOf(parameters[index]) != Representation::JSValue)
+                    noteTakenOtherwise(arguments[index]);
+                else
+                    argumentsOfParameters.append({ parameters[index], arguments[index] });
+            }
+        });
+    }
+    std::ranges::sort(argumentsOfParameters);
+    auto followPending = [&] {
+        while (!pending.isEmpty()) {
+            ValueID taken = pending.takeLast();
+            const Operation& operation = code().at(taken);
+            if (operation.opcode == Opcode::Narrowed) {
+                operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                    if (!operandIndex)
+                        noteTakenOtherwise(operand);
+                });
+            } else if (operation.opcode == Opcode::Box)
+                numberOfBoxesLeft -= boxes.contains(taken);
+            else {
+                for (auto [parameter, argument] : std::ranges::equal_range(argumentsOfParameters, taken, { }, &std::pair<ValueID, ValueID>::first))
+                    noteTakenOtherwise(argument);
+            }
+        }
+        return numberOfBoxesLeft;
+    };
+    for (size_t position = m_order.size(); position-- && followPending();) {
+        for (ValueID value : code().valuesOf(m_order[position])) {
+            const Operation& operation = code().at(value);
+            operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                if (takesOperandOtherwise(operation, operandIndex))
+                    noteTakenOtherwise(operand);
+            });
+        }
+    }
+    followPending();
+    for (ValueID box : boxes) {
+        if (!takenOtherwise.get(box.index()))
+            m_boxesOnlyTakenAsNumbers.set(box.index());
     }
 }
 

@@ -1376,7 +1376,7 @@ std::optional<bool> UsesOfPassedGenerator::findReturnedTruth() const
     std::optional<bool> returned;
     for (size_t number : m_isReached) {
         BodyTerminator end = m_body->terminator(BlockID(static_cast<uint32_t>(number)));
-        if (end.kind() != TerminatorKind::Return)
+        if (end.kind() != TerminatorKind::Return && end.kind() != TerminatorKind::ReturnCall)
             continue;
         std::optional<bool> truth = end.operand(0) ? truthOf(end.operand(0)) : std::nullopt;
         if (!truth || (returned && *returned != *truth))
@@ -3837,6 +3837,8 @@ void Walker::carryValuesRoundLoopOfGenerator(BlockID inputHead, BlockID head, Ve
     size_t place = placeOfGeneratorOnTop();
     const BodyIndex& body = currentBodyIndex();
     GeneratorWalkedInConsumer& walked = m_generatorsWalkedInConsumers[place];
+    walked.headsThatCarryValues.append(head);
+    walked.placesOfCarriedValuesInHeads.append(parameters.size());
     for (uint32_t number = 0; number < walked.typesOfCarriedValues.size(); ++number) {
         ValueID name(body.numberOfValues() + number);
         Reference enters = referenceBoundTo(name);
@@ -3847,8 +3849,6 @@ void Walker::carryValuesRoundLoopOfGenerator(BlockID inputHead, BlockID head, Ve
         parameters.append(m_code.appendParameter(head, type, walked.numberOfPatternSteps && form == Representation::OptionalInt64 ? Representation::JSValue : form, m_origin));
         bind(name, Reference::value(parameters.last()));
     }
-    walked.headsThatCarryValues.append(head);
-    walked.inputHeadsThatCarryValues.append(inputHead);
 }
 
 void Walker::appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>& arguments)
@@ -3862,11 +3862,13 @@ void Walker::appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>
     arguments.appendVector(carriedValuesInFrame(m_frames.size() - 1));
 }
 
-bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pair<ValueID, Reference>, 2>& names)
+bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names)
 {
     const Frame& frame = m_frames[frameIndex];
     for (uint32_t value = frame.index->numberOfValues(); value < frame.references.size(); ++value) {
         Reference reference = m_frames[frameIndex].references[value];
+        if (loopLeft)
+            reference = valueEnteringLoop(*loopLeft, reference);
         TypeID type = ownTypeOf(reference);
         if (!type) {
             fail("a handler edge hands on a carried value that nothing was built for"_s);
@@ -3880,6 +3882,19 @@ bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pai
         names.append({ ValueID(value), reference });
     }
     return true;
+}
+
+Reference Walker::carriedValueAtHoistPoint(const GeneratorWalkedInConsumer& walked, uint32_t number) const
+{
+    const Frame& generator = m_frames[walked.frameOfGenerator];
+    Reference current = generator.references[generator.index->numberOfValues() + number];
+    const OpenLoop* loopLeft = loopLeftByHoisting(walked.frameOfGenerator);
+    if (!loopLeft || !loopHoldsYield(*generator.index, loopLeft->loop))
+        return current;
+    size_t head = walked.headsThatCarryValues.reverseFind(loopLeft->head);
+    RELEASE_ASSERT(head != notFound);
+    std::span<const ValueID> parameters = m_code.at(loopLeft->head).parameters();
+    return valueEnteringLoop(*loopLeft, Reference::value(parameters[walked.placesOfCarriedValuesInHeads[head] + number]));
 }
 
 void Walker::bindParametersOfHeadForHandlerOfStep(size_t frameIndex)
@@ -3896,9 +3911,10 @@ void Walker::bindParametersOfHeadForHandlerOfStep(size_t frameIndex)
             uint32_t name = number < numberOfParameters ? frame.index->block(walked.inputHead).parameter(number).index() : frame.index->numberOfValues() + number - numberOfParameters;
             if (name >= frame.references.size())
                 break;
+            Reference carried = carriedValueAtHoistPoint(walked, number);
             if (frame.duplicatedValues)
-                frame.duplicatedValues->noteBoundOnWay(ValueID(name), generator.references[firstCarried + number]);
-            bindInFrame(walked.frameOfConsumer, ValueID(name), generator.references[firstCarried + number]);
+                frame.duplicatedValues->noteBoundOnWay(ValueID(name), carried);
+            bindInFrame(walked.frameOfConsumer, ValueID(name), carried);
         }
     }
 }

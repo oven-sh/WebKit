@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTEffectsDeclared.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTLayout.h"
@@ -33,6 +34,8 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+TypeID tryTypeOfFieldRead(const TypingContext&, TypeID receiver, PropertyKeyID);
+
 static constexpr OpcodeSet accessesByNameWithTypedForms { Opcode::PropGet, Opcode::PropSet, Opcode::PropHas, Opcode::PropDefine };
 static constexpr OpcodeSet accessesUnderPrivateNames = opcodesOfFamily(OperationFamily::PrivateAccess);
 static_assert(accessesUnderPrivateNames == OpcodeSet { Opcode::PrivateGet, Opcode::PrivateSet, Opcode::PrivateDefine, Opcode::PrivateHas });
@@ -57,37 +60,39 @@ struct ReceiversOfTypedAccess {
 enum class CoverageOfTypedAccess : uint8_t { NoReceiver, SomeReceivers, EveryReceiver };
 
 struct FieldOfTypedAccess {
-    CoverageOfTypedAccess coverage { CoverageOfTypedAccess::NoReceiver };
     FieldReference place;
-    bool liesInOneSlot { false };
-    bool liesInOneSlotOfReceiversThatHaveIt { false };
-    bool isMovedOutByNoStore { false };
-    bool isNeverRedefined { true };
-    bool isNeverDeleted { true };
-    bool isRequired { true };
-    bool isStoredByProgram { true };
-    bool takesStoredValue { true };
-    bool isNamedAbove { false };
-    bool mayBeDefinedAbove { false };
-    bool isFilledByEveryConstruction { true };
-    bool isFilledAtEveryRead { true };
-    bool mayBeListedWithoutStorage { false };
-    bool isAppended { false };
-    bool isAppendedByConstructors { true };
-    bool isLaidLate { false };
-    bool holdsNumbersStoredLate { true };
-    bool isOfBirth { true };
-    bool isDeclaredByStores { true };
-    bool isFilledByInitializer { true };
-    bool markAnswersForSlot { true };
-    bool markAnswersForValue { true };
-    bool liesInFormWithMarks { true };
-    bool liesInFormOfNumbersOrBooleans { true };
-    bool liesInOptionalBoolean { true };
-    bool isWrittenWithoutUndefinedAndNull { true };
     LayoutID lastReceiverThatListsIt;
-    bool severalReceiversListIt { false };
+    CoverageOfTypedAccess coverage : 2 { CoverageOfTypedAccess::NoReceiver };
+    bool liesInOneSlot : 1 { false };
+    bool liesInOneSlotOfReceiversThatHaveIt : 1 { false };
+    bool isMovedOutByNoStore : 1 { false };
+    bool isNeverRedefined : 1 { true };
+    bool isNeverDeleted : 1 { true };
+    bool isRequired : 1 { true };
+    bool isStoredByProgram : 1 { true };
+    bool takesStoredValue : 1 { true };
+    bool isNamedAbove : 1 { false };
+    bool mayBeDefinedAbove : 1 { false };
+    bool isFilledByEveryConstruction : 1 { true };
+    bool isFilledAtEveryRead : 1 { true };
+    bool mayBeListedWithoutStorage : 1 { false };
+    bool isAppended : 1 { false };
+    bool isAppendedByConstructors : 1 { true };
+    bool isLaidLate : 1 { false };
+    bool holdsNumbersStoredLate : 1 { true };
+    bool isOfBirth : 1 { true };
+    bool isFilledByConstructors : 1 { true };
+    bool isDeclaredByStores : 1 { true };
+    bool isFilledByInitializer : 1 { true };
+    bool markAnswersForSlot : 1 { true };
+    bool markAnswersForValue : 1 { true };
+    bool liesInFormWithMarks : 1 { true };
+    bool liesInFormOfNumbersOrBooleans : 1 { true };
+    bool liesInOptionalBoolean : 1 { true };
+    bool isWrittenWithoutUndefinedAndNull : 1 { true };
+    bool severalReceiversListIt : 1 { false };
 };
+static_assert(sizeof(FieldOfTypedAccess) == 16);
 
 class WordsListedOnce {
 public:
@@ -137,7 +142,7 @@ private:
 };
 
 struct KeptByTypedAccesses final : Walker::KeptForBuild {
-    Vector<std::optional<std::optional<ReceiversOfTypedAccess>>> receiversOfFamilies;
+    Vector<std::unique_ptr<std::optional<ReceiversOfTypedAccess>>> receiversOfFamilies;
     struct ReceiversOfSet {
         size_t size { 0 };
         FamilyID familyAround;
@@ -352,13 +357,13 @@ static const std::optional<ReceiversOfTypedAccess>& receiversOfFamilyForTypedAcc
     auto& receiversOfFamilies = keptByTypedAccesses(walker).receiversOfFamilies;
     if (receiversOfFamilies.isEmpty())
         receiversOfFamilies.grow(familiesForTypedAccesses(walker).size());
-    std::optional<std::optional<ReceiversOfTypedAccess>>& known = receiversOfFamilies[family.index()];
+    std::unique_ptr<std::optional<ReceiversOfTypedAccess>>& known = receiversOfFamilies[family.index()];
     if (!known) {
         ReceiversOfTypedAccess receivers;
         receivers.set = familiesForTypedAccesses(walker).layoutsOf(family);
         receivers.family = family;
         bool someIsInUse = addMembersInUseForTypedAccess(walker, receivers);
-        known = someIsInUse ? std::optional<ReceiversOfTypedAccess>(WTF::move(receivers)) : std::nullopt;
+        known = makeUniqueWithoutFastMallocCheck<std::optional<ReceiversOfTypedAccess>>(someIsInUse ? std::optional<ReceiversOfTypedAccess>(WTF::move(receivers)) : std::nullopt);
     }
     return *known;
 }
@@ -566,6 +571,15 @@ static bool isWrittenWithoutUndefinedAndNull(TypeArena& types, const auto& decla
     return !(types.at(written).primitives & Primitive::UndefinedOrNull & ~(declared.has(PositionFlags::OmitsUndefined) ? Primitive::Undefined : 0) & ~(declared.has(PositionFlags::OmitsNull) ? Primitive::Null : 0));
 }
 
+static bool constructorMayCallBaseConstructor(const Walker& walker, LayoutID member)
+{
+    const Program& program = walker.program();
+    const Layout& layout = program.at(declaredLayoutOf(program, member));
+    if (!layout.has(LayoutFlags::IsConstructorFunction) || !layout.constructor)
+        return true;
+    return walker.facts().summaries().at(layout.constructor).has(SummaryTrait::MayCallBaseConstructor);
+}
+
 static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key, TypeID stored, bool goesByKeyOrder)
 {
     const Program& program = walker.program();
@@ -580,9 +594,10 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
     bool staysInSlot = true;
     Vector<uint32_t, 16> places;
     bool asksListedMembers = listMembersThatMayHaveKeyForTypedAccess(walker, receivers, key, places);
-    size_t numberAsked = asksListedMembers ? places.size() : receivers.members.size();
+    std::span<const LayoutID> members = receivers.members.span();
+    size_t numberAsked = asksListedMembers ? places.size() : members.size();
     for (size_t asked = 0; asked < numberAsked; ++asked) {
-        LayoutID member = receivers.members[asksListedMembers ? places[asked] : asked];
+        LayoutID member = members[asksListedMembers ? places[asked] : asked];
         std::optional<FieldIndex> index = slots.findField(program, member, key);
         bool isDeclared = !index && findField(program, member, key);
         if (index || isDeclared) {
@@ -604,7 +619,8 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         bool mayBeListedWithoutStorage = slot.hasStorage() && slot.isOutOfLine() && slot.mayExistWithoutStorage;
         field.mayBeListedWithoutStorage |= mayBeListedWithoutStorage;
         bool mayLackStorage = !slot.hasStorage() || (mayBeListedWithoutStorage && !goesByKeyOrder);
-        if (OptionSet<FieldForm> form = walker.facts().field(reference).formOfValue; !form.isEmpty())
+        FieldFacts facts = walker.facts().field(reference);
+        if (OptionSet<FieldForm> form = facts.formOfValue; !form.isEmpty())
             holdsPlainValue &= !stored && !form.contains(FieldForm::IsAccessor);
         holdsPlainValue &= (!recordOrNull || recordOrNull->form.isEmpty() || (!stored && !recordOrNull->form.contains(FieldForm::IsAccessor))) && !slot.holdsAccessor && !mayLackStorage && (slot.representation != SlotRepresentation::DeferredClosure || !stored || (slot.type && types.isSubset(stored, slot.type)));
 
@@ -615,13 +631,14 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         field.liesInFormOfNumbersOrBooleans &= holdsBoxedNumbers || !traitsOf(slot.representation).holdsCell;
         field.liesInOptionalBoolean &= slot.representation == SlotRepresentation::OptionalBoolean;
         staysInSlot &= fieldStaysInSlot(program, slot) && (!recordOrNull || recordOrNull->form.isEmpty());
-        field.isNeverRedefined &= walker.facts().field(reference).stability.contains(FieldStability::IsNeverRedefined);
-        field.isNeverDeleted &= walker.facts().field(reference).stability.contains(FieldStability::IsNeverDeleted);
+        field.isNeverRedefined &= facts.stability.contains(FieldStability::IsNeverRedefined);
+        field.isNeverDeleted &= facts.stability.contains(FieldStability::IsNeverDeleted);
         field.isFilledByEveryConstruction &= cell.isFilled;
         field.isFilledAtEveryRead &= cell.isFilledAtEveryRead;
         field.markAnswersForSlot &= slot.isFilledAtBirth;
         field.markAnswersForValue &= walker.plan().layout(member).holdsRawValueFromBirth(*index);
         field.isOfBirth &= cell.isOfBirth || (recordOrNull && recordOrNull->flags.contains(FieldFlags::IsInherited) && cellOfFieldForTypedAccess(link, declarationOf(program, reference)).isOfBirth);
+        field.isFilledByConstructors = field.isFilledByConstructors && field.isOfBirth && (cell.isOfBirth || constructorMayCallBaseConstructor(walker, member));
         if (stored)
             field.takesStoredValue &= (takesEveryValue || (slot.type && types.isSubset(stored, slot.type))) && (!slot.provenType || types.isSubset(stored, slot.provenType));
         if (!recordOrNull) {
@@ -648,13 +665,13 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
 
         bool isMethodOfClass = layout.kind == LayoutKind::Instance && record.flags.contains(FieldFlags::IsMethod);
         field.isStoredByProgram &= !isMethodOfClass && !record.flags.contains(FieldFlags::IsNeverWritten);
-        bool isRequiredByWrittenType = record.originLayout && record.originField && fieldAt(program, { record.originLayout, *record.originField }).flags.contains(FieldFlags::IsRequired);
-        const auto& declared = (record.originLayout && record.originField ? fieldAt(program, { record.originLayout, *record.originField }) : record).declared;
+        const Field& origin = record.originLayout && record.originField ? fieldAt(program, { record.originLayout, *record.originField }) : record;
+        const auto& declared = origin.declared;
         TypeID written = declared.written();
         field.isWrittenWithoutUndefinedAndNull &= isWrittenWithoutUndefinedAndNull(types, declared);
         field.isFilledByInitializer = field.isFilledByInitializer && !cell.isOfBirth && layout.kind == LayoutKind::Instance && walker.facts().linked().fieldsFilledByInitializers.names(program, member, key) && isBornWithoutFields(walker, member);
         field.isDeclaredByStores &= layout.kind == LayoutKind::Instance && (!written || types.at(written).isAnything() || !declared.isGuarded());
-        bool isRequired = record.flags.contains(FieldFlags::IsRequired) || isRequiredByWrittenType || layout.kind == LayoutKind::Container;
+        bool isRequired = record.flags.contains(FieldFlags::IsRequired) || origin.flags.contains(FieldFlags::IsRequired) || layout.kind == LayoutKind::Container;
         if (!isRequired && field.isRequired && layout.kind == LayoutKind::Instance && isRequiredByParentForTypedAccess(program, member, key)) {
             isRequired = true;
             walker.count(StatisticID::FieldsRequiredByParents);
@@ -880,6 +897,8 @@ TypeID typeReadByNameOffObjectsOf(const Program& program, const LinkTables& link
     if (!plan && isAppended && program.at(layout).has(LayoutFlags::IsOfCreatedObject))
         return types.withPrimitives(types.withoutPrimitives(atDoors, Primitive::Absent), Primitive::Undefined);
     bool isNamedAbove = record && record->flags.contains(FieldFlags::IsMethod);
+    if (!plan && !isNamedAbove && cell.leavesOutWhatArrives)
+        return types.withPrimitives(types.withoutPrimitives(atDoors, Primitive::Absent), Primitive::Undefined);
     if (isNamedAbove || possibleChangesForbid(possibleChangesForTypedAccess(link, layout), TypedAccess::ReadsSlotThatMayBeEmpty))
         return { };
     if (nothingAnswersAboveObjectsOfForTypedAccess(program, link, layout, key))
@@ -906,12 +925,20 @@ static bool mayFindSlotEmptyInTypedAccess(const Walker& walker, const ReceiversO
 
 static bool emptySlotTakesPrimitiveAbove(const Walker& walker, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
-    if ((!field.isAppended && !field.isDeclaredByStores) || field.isNamedAbove || !field.isMovedOutByNoStore || field.coverage != CoverageOfTypedAccess::EveryReceiver || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty))
+    if ((!field.isAppended && !field.isDeclaredByStores) || field.isNamedAbove || field.mayBeListedWithoutStorage || !field.isMovedOutByNoStore || field.coverage != CoverageOfTypedAccess::EveryReceiver || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty))
         return false;
     const Program& program = walker.program();
     const LinkTables& link = linkTablesForTypedAccesses(walker);
+    const SlotPlan& slots = walker.plan().slots();
     return std::ranges::all_of(receivers.members, [&](LayoutID member) {
-        return !!typeOfPrimitivesAboveObjectsOf(program, link, const_cast<Walker&>(walker).types(), member, key);
+        TypeArena& types = const_cast<Walker&>(walker).types();
+        TypeID above = typeOfPrimitivesAboveObjectsOf(program, link, types, member, key);
+        if (!above)
+            return false;
+        std::optional<FieldIndex> index = slots.findField(program, member, key);
+        SlotRepresentation form = index ? slots.slot(member, *index).representation : SlotRepresentation::JSValue;
+        bool holdsOnlyCells = form != SlotRepresentation::JSValue && traitsOf(form).holdsCell;
+        return !holdsOnlyCells || !(types.at(above).primitives & Primitive::Number);
     });
 }
 
@@ -1528,7 +1555,7 @@ std::optional<FilledSlot> findFilledSlot(Walker& walker, TypeID typeOfObject, Pr
     FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
     if (findsNothingForTypedAccess(walker, *receivers, field, key) || field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || slotHoldsMarkForTypedAccess(walker, *receivers, key))
         return std::nullopt;
-    if (!field.isFilledAtEveryRead || !field.isMovedOutByNoStore)
+    if (!field.isFilledAtEveryRead || !field.isFilledByEveryConstruction || !field.isMovedOutByNoStore)
         return std::nullopt;
     return FilledSlot { field.place, receivers->set };
 }
@@ -1546,17 +1573,34 @@ std::optional<FilledSlot> findPermanentlyFilledSlot(Walker& walker, TypeID typeO
     return FilledSlot { field.place, receivers->set };
 }
 
+static bool isBeingConstructedInTypedAccess(Walker& walker, Reference object)
+{
+    static constexpr OpcodeSet constructions { Opcode::NewObject, Opcode::SuperConstruct, Opcode::SuperConstructList };
+    if (!object.isValue())
+        return false;
+    const Function& function = walker.program().at(walker.currentFunction());
+    const Code& code = walker.code();
+    ValueID cell = underlyingCellOf(code, object.id());
+    if (function.constructedClass && !code.isConstant(cell) && constructions.contains(code.at(cell).opcode))
+        return true;
+    std::optional<unsigned> thisParameter = function.thisParameterIndex();
+    if (!thisParameter || !takesObjectBeingMade(walker, function))
+        return false;
+    Reference made = walker.referenceOf(walker.currentBodyIndex().block(entryBlock).parameter(*thisParameter));
+    return made && made.isValue() && underlyingCellOf(code, made.id()) == cell;
+}
+
 std::optional<FilledSlot> findFilledSlotOf(Walker& walker, Reference object, PropertyKeyID key)
 {
     TypeID typeOfObject = walker.typeOf(object);
-    if (std::optional<FilledSlot> filled = findFilledSlot(walker, typeOfObject, key))
+    if (std::optional<FilledSlot> filled = findFilledSlot(walker, typeOfObject, key); filled && !isBeingConstructedInTypedAccess(walker, object))
         return filled;
     return findKnown(walker, KnownNote::FilledSlot, object, { }, key.bits()) ? findPermanentlyFilledSlot(walker, typeOfObject, key) : std::nullopt;
 }
 
 static bool slotStaysFilledForTypedAccess(const Walker& walker, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
-    return field.coverage == CoverageOfTypedAccess::EveryReceiver && field.liesInOneSlot && field.isMovedOutByNoStore && field.isNeverDeleted && field.isNeverRedefined && !field.mayBeListedWithoutStorage && !field.isFilledAtEveryRead && !slotHoldsMarkForTypedAccess(walker, receivers, key);
+    return field.coverage == CoverageOfTypedAccess::EveryReceiver && field.liesInOneSlot && field.isMovedOutByNoStore && field.isNeverDeleted && field.isNeverRedefined && !field.mayBeListedWithoutStorage && !(field.isFilledAtEveryRead && field.isFilledByEveryConstruction) && !slotHoldsMarkForTypedAccess(walker, receivers, key);
 }
 
 static void noteFilledSlotForTypedAccess(Walker& walker, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
@@ -1590,6 +1634,84 @@ void noteFilledSlot(Walker& walker, Reference object, PropertyKeyID key)
 {
     if (slotStaysFilled(walker, walker.typeOf(object), key))
         noteKnown(walker, KnownNote::FilledSlot, object, { }, key.bits(), LocationMasks(), 1);
+}
+
+static bool isNewCellItselfForTypedAccess(const Code& code, Reference object)
+{
+    return object.isValue() && !code.isConstant(object.id()) && underlyingCellOf(code, object.id()) == object.id() && allocatesNewCell(code.at(object.id()));
+}
+
+static bool storeMayChangeSlotOfForTypedAccess(Walker& walker, Reference object, Reference other)
+{
+    TypeID typeOfOther = walker.typeOf(other);
+    if (typeOfOther && !walker.types().mayBeSameObject(walker.typeOf(object), typeOfOther))
+        return false;
+    return !walker.isInvariantInInnermostLoop(other) || mayBeSameObject(walker, object, other);
+}
+
+static Reference buildStoreNotingAliasesForTypedAccess(Walker& walker, Draft&& store, Walker::AliasedSlots& aliases)
+{
+    bool keepsAliases = walker.isInLoop() && !walker.coldCopyDepth() && !walker.isUnreachable();
+    uint32_t firstBuilt = walker.code().numberOfValues();
+    Reference built;
+    {
+        SetForScope noted(walker.aliasedSlotsOfStore(), keepsAliases && store.opcode == Opcode::PutSlot ? &aliases : nullptr);
+        built = walker.build(WTF::move(store));
+    }
+    if (aliases.slots.isEmpty())
+        return built;
+    unsigned numberOfStores = 0;
+    bool writesElsewhere = false;
+    for (uint32_t record = firstBuilt; record < walker.code().numberOfValues(); ++record) {
+        const Operation& operation = walker.code().at(ValueID(record));
+        if (!operation.block() || !(operation.traits().mayWriteObservableState() || operation.traits().mayRunOtherCode()))
+            continue;
+        if (operation.opcode == Opcode::PutSlot)
+            ++numberOfStores;
+        else
+            writesElsewhere = true;
+    }
+    if (numberOfStores != 1 || writesElsewhere)
+        aliases.slots.clear();
+    return built;
+}
+
+static void noteStoreIntoSlotForTypedAccess(Walker& walker, Reference object, Reference stored, const Walker::AliasedSlots& aliases, Origin origin)
+{
+    FieldReference place = aliases.place;
+    walker.state().invalidateAliasedSlots(object, place, isNewCellItselfForTypedAccess(walker.code(), object), scopedLambda<bool(Reference)>([&](Reference other) {
+        return storeMayChangeSlotOfForTypedAccess(walker, object, other);
+    }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
+        return isOfLayoutAlone(walker, named, layout);
+    }));
+    walker.state().noteSlot(object, place, stored);
+
+    for (const Walker::AliasedSlot& alias : aliases.slots) {
+        if (walker.hasFailed() || walker.isUnreachable())
+            return;
+        if (!object.isValue() || underlyingCellOf(walker.code(), alias.object.id()) == underlyingCellOf(walker.code(), object.id()))
+            continue;
+        if (!stored.isValue() || walker.representationOf(stored) != walker.representationOf(alias.held))
+            continue;
+        Draft comparison(Opcode::StrictEq, origin);
+        walker.chooseConservativeFields(comparison);
+        comparison.setLeftOperand(object);
+        comparison.setRightOperand(alias.object);
+        Reference isSame = walker.build(WTF::move(comparison));
+        if (!isSame || !isSame.isValue() || walker.hasFailed() || walker.isUnreachable())
+            return;
+        BlockID same = walker.addBlock(BlockFrequency::Rare);
+        BlockID different = walker.addBlock();
+        BlockID meeting = walker.addBlock();
+        Reference held = walker.addParameter(meeting, walker.types().unionOf(walker.typeOf(stored), walker.typeOf(alias.held)), walker.representationOf(stored));
+        walker.branch(isSame, same, different);
+        walker.continueIn(same);
+        walker.jumpTo(meeting, singleElementSpan(stored));
+        walker.continueIn(different);
+        walker.jumpTo(meeting, singleElementSpan(alias.held));
+        walker.continueIn(meeting);
+        walker.state().noteSlot(alias.object, place, held);
+    }
 }
 
 static bool updatesOwnValueForTypedAccess(const Code& code, Reference stored, Reference held)
@@ -1720,8 +1842,65 @@ static TypedForm buildClassPrototypeReadForTypedAccess(Walker& walker, const Bod
     return TypedForm::Built;
 }
 
+static VariableID findVariableReadOffNamespaceForTypedAccess(const Walker& walker, TypeID typeOfObject, PropertyKeyID key)
+{
+    constexpr OptionSet<ModuleFlags> flagsOfModulesWithOtherNamespaces { ModuleFlags::MayBeReevaluated, ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsLoadedByLoader };
+    const Program& program = walker.program();
+    Type type = typeOfObject ? walker.types().at(typeOfObject) : Type();
+    if (!typeOfObject || type.primitives || !type.layouts || !type.hasOnlyLayouts() || type.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow) || !program.moduleInstances.isEmpty())
+        return { };
+    LayoutID layout = singleLayoutOf(walker.types(), type);
+    if (!layout || program.at(layout).kind != LayoutKind::ModuleNamespace)
+        return { };
+    ModuleID id = program.at(layout).namespaceOf;
+    if (!id || program.layoutOfWholeNamespace(id) != layout)
+        return { };
+    const Module& module = program.at(id);
+    if (module.kind != ModuleKind::SourceText || module.flags.containsAny(flagsOfModulesWithOtherNamespaces) || std::ranges::any_of(module.requests, &ModuleRequest::isDynamicStarExport))
+        return { };
+    std::optional<uint32_t> index = program.at(layout).findField(key);
+    VariableID variable = index && *index < module.exports.size() ? program.findCompiledExport(id, *index) : VariableID();
+    return variable && !walker.plan().deferredDefinitions().findDeferred(variable) ? variable : VariableID();
+}
+
+static TypedForm buildReadOffNamespaceForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, PropertyKeyID key)
+{
+    VariableID variable = findVariableReadOffNamespaceForTypedAccess(walker, operands.typeOfObject, key);
+    if (!variable)
+        return TypedForm::None;
+    if (operands.areOnlyTypes)
+        return TypedForm::Built;
+    if (walker.isUnreachable())
+        return TypedForm::None;
+    Origin origin = walker.originOf(value);
+    origin.isTailCall = false;
+    Draft read(Opcode::GetModuleVariable, origin);
+    read.setVariable(variable);
+    walker.chooseConservativeFields(read);
+    if (Walker::initialPrimitiveOf(walker.program(), variable) && !walker.plan().variable(variable).function)
+        read.setReturnsRawSlot(true);
+    Reference found = walker.build(WTF::move(read));
+    if (found && found.isValue() && !walker.isUnreachable() && walker.types().at(walker.typeOf(found)).primitives & Primitive::Absent) {
+        Draft check(Opcode::CheckInitialized, origin);
+        walker.chooseConservativeFields(check);
+        check.setValueOperand(found);
+        check.setName(walker.program().at(key).text);
+        found = walker.build(WTF::move(check));
+    }
+    if (found && walker.checksProofsOf(ProofSource::RememberedFact)) {
+        Draft readByName = walker.draftOf(value);
+        readByName.inputValueGiven = { };
+        walker.chooseConservativeFields(readByName);
+        walker.checkThatMemoryAnswersAsBelieved(found, WTF::move(readByName));
+    }
+    walker.bind(value.id(), found);
+    return TypedForm::Built;
+}
+
 static TypedForm buildReadForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, PropertyKeyID key)
 {
+    if (TypedForm form = buildReadOffNamespaceForTypedAccess(walker, value, operands, key); form != TypedForm::None)
+        return form;
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, operands.typeOfObject);
     if (!receivers) {
         if (TypedForm form = buildClassPrototypeReadForTypedAccess(walker, value, operands, key); form != TypedForm::None)
@@ -1908,7 +2087,7 @@ static TypedForm buildReadForTypedAccess(Walker& walker, const BodyValue& value,
     Draft draft = draftOfSlotOperationForTypedAccess(walker, value, opcodeOfRead, object, *receivers, key);
     if (markAnswers && field.markAnswersForValue && opcodeOfRead == Opcode::GetSlot)
         draft.setHoldsDeclaredType(true);
-    Reference carried = opcodeOfRead == Opcode::GetSlot && (isFilledByConstructions || isKnownFilled) && !markAnswers ? walker.readCarriedField(draft, field.place, isFilledByConstructions) : Reference();
+    Reference carried = opcodeOfRead == Opcode::GetSlot && (isFilledByConstructions || isKnownFilled) && !markAnswers ? walker.readCarriedField(draft, field.place, scopedLambda<bool()>([&] { return isFilledForBodyBeingReadInTypedAccess(walker, *receivers, field, value.objectOperand(), key); })) : Reference();
     Reference read = carried ? carried : walker.build(WTF::move(draft));
     readScopeBesideSlotForTypedAccess(walker, walker.originOf(value), read);
     walker.bind(value.id(), read);
@@ -1947,7 +2126,8 @@ Reference readMethodAboveProvenObject(Walker& walker, Reference object, Property
     return walker.build(WTF::move(read), &effects);
 }
 
-Reference readFilledFieldOfProvenObject(Walker& walker, Reference object, PropertyKeyID key, Origin origin)
+template<typename Functor>
+static Reference readFieldOfProvenObjectIfFilledForTypedAccess(Walker& walker, Reference object, PropertyKeyID key, Origin origin, const Functor& isFilledWhereRead)
 {
     if (!walker.has(Mechanism::TypedOperations) || !object || !object.isValue() || walker.isUnreachable())
         return { };
@@ -1958,7 +2138,7 @@ Reference readFilledFieldOfProvenObject(Walker& walker, Reference object, Proper
     if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || slotHoldsMarkForTypedAccess(walker, *receivers, key))
         return { };
     Reference held = valueInSlotForTypedAccess(walker, object, field);
-    bool isFilled = (field.isFilledAtEveryRead && field.isMovedOutByNoStore) || (provesSlotFilledForTypedAccess(walker, held, key) && !possibleChangesForbid(receivers->possibleChanges, TypedAccess::ReadsFilledSlot));
+    bool isFilled = (field.isMovedOutByNoStore && isFilledWhereRead(*receivers, field)) || (provesSlotFilledForTypedAccess(walker, held, key) && !possibleChangesForbid(receivers->possibleChanges, TypedAccess::ReadsFilledSlot));
     if (!isFilled)
         return { };
     if (held && walker.has(Mechanism::Folding))
@@ -1970,6 +2150,24 @@ Reference readFilledFieldOfProvenObject(Walker& walker, Reference object, Proper
     if (read)
         walker.state().noteSlot(object, field.place, read);
     return read;
+}
+
+Reference readFilledFieldOfProvenObject(Walker& walker, Reference object, PropertyKeyID key, Origin origin)
+{
+    return readFieldOfProvenObjectIfFilledForTypedAccess(walker, object, key, origin, [](const ReceiversOfTypedAccess&, const FieldOfTypedAccess& field) {
+        return field.isFilledAtEveryRead;
+    });
+}
+
+Reference readFieldFilledInFrontOfLoop(Walker& walker, Reference object, ValueID objectInBody, PropertyKeyID key, Origin origin)
+{
+    return readFieldOfProvenObjectIfFilledForTypedAccess(walker, object, key, origin, [&](const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field) {
+        if (!field.isFilledAtEveryRead)
+            return false;
+        if (objectInBody)
+            return isFilledForBodyBeingReadInTypedAccess(walker, receivers, field, objectInBody, key);
+        return field.isFilledByEveryConstruction && !takesObjectBeingMade(walker, walker.program().at(walker.currentFunction()));
+    });
 }
 
 static std::optional<FieldOfTypedAccess> findSlotField(Walker& walker, Reference object, PropertyKeyID key)
@@ -2066,7 +2264,62 @@ Reference buildHoistedFieldRead(Walker& walker, const BodyValue& read, Reference
     return walker.build(WTF::move(held));
 }
 
-static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Origin readOrigin, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field)
+static bool onlyArraysAreSeenStored(Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
+{
+    TypeArena& types = walker.types();
+    return std::ranges::all_of(receivers.members.span(), [&](LayoutID member) {
+        std::optional<FieldReference> field = findField(walker.program(), member, key);
+        const LinkedCell* seen = field ? walker.facts().held().findCellOfField(declarationOf(walker.program(), *field)) : nullptr;
+        if (!seen || !seen->proven)
+            return false;
+        std::span<const ClassPart> parts = classPartsOf(types, types.at(seen->proven));
+        return !parts.empty() && std::ranges::all_of(parts, [](const ClassPart& part) { return part.builtinClass == BuiltinClasses::Array; });
+    });
+}
+
+static bool isFieldExpectedToHoldArray(Walker& walker, TypeID holder, PropertyKeyID key)
+{
+    if (!walker.has(Mechanism::Guesses) || !walker.opensGuesses())
+        return false;
+    TypeArena& types = walker.types();
+    TypingContext expecting { walker.program(), types, walker.positionsKnowingNothing(), TypeLevel::Expected };
+    TypeID expected = tryTypeOfFieldRead(expecting, holder, key);
+    return expected && !types.isUninformative(expected) && hasKind(types, types.withoutNullish(expected), OperandKind::Array);
+}
+
+static bool loopOfReadStoresElements(Walker& walker, const BodyValue& read)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    LoopID loop = index.loopOf(index.blockOf(read.id()));
+    return loop && std::ranges::any_of(walker.listAccessesOfLoop(loop), [&](const Walker::ListAccessesInBlock& listed) {
+        return index.loopOf(listed.block) == loop && std::ranges::any_of(listed.accesses, [&](ValueID access) {
+            return index.opcodeOf(access) == Opcode::ElemSet;
+        });
+    });
+}
+
+static Reference narrowToArray(Walker& walker, Reference value, Origin origin, BlockID otherwise)
+{
+    Draft question(Opcode::TypeTest, origin);
+    question.setValueOperand(value);
+    question.setTestedType(walker.types().builtinClass(BuiltinClasses::Array));
+    Reference isArray = walker.build(WTF::move(question));
+    if (!isArray || !isArray.isValue() || walker.isUnreachable() || walker.hasFailed())
+        return { };
+    BlockID passed = walker.addBlock();
+    walker.branch(isArray, passed, otherwise);
+    walker.continueIn(passed);
+    if (walker.isUnreachable())
+        return { };
+    Draft proof(Opcode::Narrowed, origin);
+    proof.setValueOperand(value);
+    proof.setTestOperand(isArray);
+    proof.setOperandIndex(OperandIndex::TypeTest::value);
+    proof.setIsOnTakenEdge(true);
+    return walker.build(WTF::move(proof));
+}
+
+static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Origin readOrigin, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, bool mayBeExpectedAlone)
 {
     if (std::optional<uint64_t> known = findKnown(walker, KnownNote::FieldArrayInPreheader, object, { }, key.index()))
         return Reference::fromBits(static_cast<uint32_t>(*known));
@@ -2078,7 +2331,10 @@ static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Or
     walker.chooseConservativeFields(held);
     fillSlotOperationForTypedAccess(held, object, receivers, key);
     TypeID type = walker.resultTypeOf(held);
-    if (!type || !hasKind(walker.types(), walker.types().withoutNullish(type), OperandKind::Array))
+    if (!type)
+        return { };
+    bool isExpectedToHoldArray = mayBeExpectedAlone && walker.types().isUninformative(type) && isFieldExpectedToHoldArray(walker, walker.typeOf(object), key) && onlyArraysAreSeenStored(walker, receivers, key);
+    if (!isExpectedToHoldArray && !hasKind(walker.types(), walker.types().withoutNullish(type), OperandKind::Array))
         return { };
     Draft test(Opcode::IsSlotFilled, origin);
     walker.chooseConservativeFields(test);
@@ -2090,12 +2346,15 @@ static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Or
     BlockID empty = walker.addBlock(BlockFrequency::Rare);
     walker.branch(isFilled, filled, empty);
     Vector<Walker::JoinArm, 2> arms;
+    walker.continueIn(filled);
+    Reference value = walker.isUnreachable() ? Reference() : walker.build(WTF::move(held));
+    if (value && isExpectedToHoldArray)
+        value = narrowToArray(walker, value, origin, empty);
+    if (value && !walker.isUnreachable())
+        arms.append({ walker.currentBlock(), { value } });
     walker.continueIn(empty);
     if (!walker.isUnreachable())
         arms.append({ empty, { walker.constant(Draft(Opcode::Undefined)) } });
-    walker.continueIn(filled);
-    if (Reference value = walker.isUnreachable() ? Reference() : walker.build(WTF::move(held)))
-        arms.append({ filled, { value } });
     std::array<Reference, 1> array;
     if (walker.hasFailed() || !walker.joinArms(arms.span(), walker.addBlock(), array) || !array[0].isValue())
         return { };
@@ -2146,7 +2405,7 @@ static Reference readNullishHolderFieldArray(Walker& walker, const BodyValue& re
         proof.setOperandIndex(OperandIndex::TypeTest::value);
         proof.setIsOnTakenEdge(true);
         Reference holder = walker.build(WTF::move(proof));
-        Reference held = holder && holder.isValue() ? readFieldArrayInPreheader(walker, key, origin, holder, *receivers, field) : Reference();
+        Reference held = holder && holder.isValue() ? readFieldArrayInPreheader(walker, key, origin, holder, *receivers, field, loopOfReadStoresElements(walker, read)) : Reference();
         if (walker.hasFailed())
             return { };
         if (!walker.isUnreachable())
@@ -2199,8 +2458,8 @@ Reference readFilledFieldInPreheader(Walker& walker, const BodyValue& read, Refe
     if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || slotHoldsMarkForTypedAccess(walker, *receivers, key))
         return { };
     if (!isFilledForBodyBeingReadInTypedAccess(walker, *receivers, field, read.objectOperand(), key)) {
-        Reference filled = mustHoldArray ? Reference() : readFilledFieldOfProvenObject(walker, object, key, walker.originOf(read));
-        return filled || !mayCheckSlot || read.opcode() != Opcode::PropGet ? filled : readFieldArrayInPreheader(walker, read.key(), walker.originOf(read), object, *receivers, field);
+        Reference filled = mustHoldArray ? Reference() : readFieldFilledInFrontOfLoop(walker, object, read.objectOperand(), key, walker.originOf(read));
+        return filled || !mayCheckSlot || read.opcode() != Opcode::PropGet ? filled : readFieldArrayInPreheader(walker, read.key(), walker.originOf(read), object, *receivers, field, loopOfReadStoresElements(walker, read));
     }
     if (Reference held = valueInSlotForTypedAccess(walker, object, field))
         return held;
@@ -2228,7 +2487,7 @@ Reference readFieldArrayOfHolder(Walker& walker, Reference object, PropertyKeyID
         return { };
     if (Reference held = valueInSlotForTypedAccess(walker, object, field))
         return held;
-    return readFieldArrayInPreheader(walker, key, origin, object, *receivers, field);
+    return readFieldArrayInPreheader(walker, key, origin, object, *receivers, field, false);
 }
 
 FunctionID findMethodInSightOfProvenType(Walker& walker, TypeID proven, PropertyKeyID key)
@@ -2354,7 +2613,7 @@ static bool findEveryOwnName(Walker& walker, TypeID typeOfObject, Vector<Propert
     if (program.at(layout).kind != LayoutKind::Record || fields.empty() || fields.size() > mostTextsToldApart || link.numberOfAppendedKeysOfPlan(layout) || !walker.plan().slots().layout(layout).appendedKeys.isEmpty())
         return false;
     for (const Field& listed : fields) {
-        if (!listed.key || program.at(listed.key).kind != PropertyKeyKind::Text || !isLookedUpAsNameForTypedAccess(program, listed.key))
+        if (!listed.key || program.at(listed.key).kind != PropertyKeyKind::Text || !isLookedUpAsNameForTypedAccess(program, listed.key) || walker.mustHideNameOfTypes(listed.key))
             return false;
         FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, listed.key, { }, true);
         bool slotAnswers = field.coverage == CoverageOfTypedAccess::EveryReceiver && field.liesInOneSlot && field.isMovedOutByNoStore && !field.mayBeListedWithoutStorage
@@ -2920,9 +3179,31 @@ static void askAgainGuardsAboveReceiversForTypedAccess(Walker& walker, const Rec
     walker.askGuardsAgainWhereTheyAreLeanedOn(remembered.span(), origin);
 }
 
+static bool testOfOneClassShowedThatGuardHolds(const Walker& walker, const MemberConditionRecord& guard)
+{
+    if (guard.kind != MemberConditionKind::MemberUnchanged)
+        return false;
+    Reference test = walker.state().testOfGuardOfReads(guard.layout, guard.key, guard.side);
+    if (!test || !test.isValue())
+        return false;
+    const Operation& asked = walker.code().at(test.id());
+    if (asked.opcode != Opcode::AreMembersUnchanged && asked.opcode != Opcode::FindsDeclaredMember)
+        return false;
+    for (MemberConditionRecord condition : asked.conditions()) {
+        if (condition.kind != guard.kind || condition.layout != guard.layout || condition.side != guard.side || liesInThread(condition.key))
+            return false;
+    }
+    return true;
+}
+
 void checkGuardsThatAreRemembered(Walker& walker, std::span<const MemberConditionRecord> remembered, Origin origin)
 {
     if (!walker.checksProofs() || remembered.empty() || walker.isUnreachable())
+        return;
+    bool someMayNotHaveBegun = std::ranges::any_of(remembered, [&](const MemberConditionRecord& condition) {
+        return walker.program().at(condition.layout).has(LayoutFlags::IsConstructorFunction) && !walker.state().guardsHaveBegun(condition.layout) && !testOfOneClassShowedThatGuardHolds(walker, condition);
+    });
+    if (someMayNotHaveBegun)
         return;
     Draft test(Opcode::AreMembersUnchanged, origin);
     test.setConditions(remembered);
@@ -2950,6 +3231,37 @@ static bool mayFindSlotEmptyBehindLooksInTypedRead(const Walker& walker, const R
     if (!emptySlotSaysThatPropertyIsMissing || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty, knownOfCell))
         return false;
     return lookupPassesAboveReceiversForTypedAccess(walker, receivers, field, key, LookupAbove::OfRead, stateAskedAboutGuards);
+}
+
+bool narrowEffectsOfStoreThatRunsNoCode(Walker& walker, const Draft& store, Effects& effects)
+{
+    if (!effects.mayCallUnknownCode || !walker.has(Mechanism::TypedOperations))
+        return false;
+    Reference object = store.objectOperand();
+    TypeID proven = object && object.isValue() ? walker.typeOf(object) : TypeID();
+    if (!proven || !walker.types().at(proven).isObject() || !walker.types().at(proven).hasOnlyLayouts())
+        return false;
+    std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, proven);
+    if (!receivers)
+        return false;
+    PropertyKeyID key = store.key();
+    FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
+    if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || !mayCreateInTypedStore(walker, *receivers, field, key, false, factsOfExtensibleObject, &walker.state()))
+        return false;
+
+    constexpr AbstractHeapSet heapsUnderKeys { AbstractHeap::ObjectFields, AbstractHeap::NamedProperties };
+    Effects ofStore = declaredBoundOf(NamedEffectSet::DefinesProperty);
+    ofStore.merge(declaredBoundOf(NamedEffectSet::UsesRuntime));
+    ofStore.reads.add(AbstractHeapSet { AbstractHeap::PrototypeLinks, AbstractHeap::MemberGuards });
+    ofStore.writes.remove(heapsUnderKeys);
+    ofStore.writes.add(walker.program(), MemoryLocation::objectField(key));
+    ofStore.writes.add(walker.program(), MemoryLocation::at(AbstractHeap::NamedProperties, key.index()));
+    ofStore.writes.add(AbstractHeap::WrittenTypes);
+    ofStore.mayThrow = ThrowEffect(true);
+    if (store.opcode != Opcode::PropSet)
+        ofStore.merge(declaredEffectsOfOperation(walker.program(), store.opcode, store));
+    effects.intersect(ofStore);
+    return true;
 }
 
 static bool readNeedsGuards(const ReceiversOfTypedAccess& receivers, OptionSet<CellFact> askedOfCell)
@@ -3207,12 +3519,33 @@ static bool looksAtCellShowThatReadFindsNothing(const Walker& walker, const Rece
     return everyMemberMayBeAsked && askAheadAboutReadThatFindsNothing(walker, receivers, field, key);
 }
 
+static bool isReadForArithmeticInTypedAccess(const Walker& walker, const BodyValue& read)
+{
+    static constexpr OpcodeSet operatorsThatGiveNumbers { Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Negate, Opcode::Increment, Opcode::Decrement };
+    static constexpr OpcodeSet operatorsOnNumbers = allRelations | operatorsThatGiveNumbers;
+    static constexpr OpcodeSet numbers = operatorsThatGiveNumbers | OpcodeSet { Opcode::Integer, Opcode::Double };
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID value = read.id();
+    ValueID user = index.onlyUsingValue(value);
+    while (user && !index.isParameter(user) && opcodesThatStateTypes.contains(index.opcodeOf(user))) {
+        value = user;
+        user = index.onlyUsingValue(user);
+    }
+    if (!user || index.isParameter(user))
+        return false;
+    if (index.opcodeOf(user) != Opcode::Add)
+        return operatorsOnNumbers.contains(index.opcodeOf(user));
+    BodyValue sum = index.value(user);
+    ValueID other = index.stripCasts(sum.operand(sum.operand(0) == value ? 1 : 0));
+    return other && !index.isParameter(other) && numbers.contains(index.opcodeOf(other));
+}
+
 static TypedForm buildReadThatFindsNothingBehindLooksForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
     if (value.opcode() != Opcode::PropGet || value.isFreeName())
         return TypedForm::None;
     if (operands.areOnlyTypes) {
-        if (isReadForCallAloneInTypedAccess(walker, value))
+        if (isReadForCallAloneInTypedAccess(walker, value) || isReadForArithmeticInTypedAccess(walker, value))
             return TypedForm::None;
         return paysToLookAtCellWhereReadFindsNothing(walker, value, operands.typeOfObject) && looksAtCellShowThatReadFindsNothing(walker, receivers, field, key) ? TypedForm::BuiltBehindLookAtCell : TypedForm::None;
     }
@@ -4058,12 +4391,13 @@ static bool findAccessorDeclaredAboveObjectsOf(const Walker& walker, LayoutID me
     return false;
 }
 
-static std::optional<MemberConditionRecord> findAssignedGetterCondition(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
+static std::optional<MemberConditionRecord> findAssignedAccessorCondition(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key, bool isStore)
 {
     LayoutID only;
     for (LayoutID member : receivers.members) {
         LayoutID classLayout = declaredLayoutOf(walker.program(), member);
-        if ((only && classLayout != only) || !findChosenAssignedAccessor(walker, classLayout, key).getter)
+        AssignedMember accessor = findChosenAssignedAccessor(walker, classLayout, key);
+        if ((only && classLayout != only) || !(isStore ? accessor.setter : accessor.getter))
             return std::nullopt;
         only = classLayout;
     }
@@ -4089,7 +4423,7 @@ static FunctionID findHalfRunBehindLooksForTypedAccess(Walker& walker, const Bod
             return { };
         halfOfAll = half;
     }
-    if (halfOfAll && !closureTableHoldsMethodForTypedAccess(walker, halfOfAll) && (isStore || !walker.isInLoop() || !findAssignedGetterCondition(walker, receivers, key)))
+    if (halfOfAll && !closureTableHoldsMethodForTypedAccess(walker, halfOfAll) && !findAssignedAccessorCondition(walker, receivers, key, isStore))
         return { };
     return halfOfAll && accessorAdmitsDirectCall(walker, halfOfAll) && walker.facts().linked().mayBeMentionedBy(walker.unit(), halfOfAll) ? halfOfAll : FunctionID();
 }
@@ -4129,10 +4463,11 @@ static TypedForm buildAccessToAccessorBehindLooksForTypedAccess(Walker& walker, 
         return TypedForm::None;
     Reference closureOfHalf;
     if (!closureTableHoldsMethodForTypedAccess(walker, half)) {
-        std::optional<MemberConditionRecord> condition = findAssignedGetterCondition(walker, receivers, key);
+        bool isStore = value.opcode() == Opcode::PropSet;
+        std::optional<MemberConditionRecord> condition = findAssignedAccessorCondition(walker, receivers, key, isStore);
         if (!condition || !state.isMemberAssigned(condition->layout, key))
             return TypedForm::None;
-        std::optional<uint64_t> known = findKnown(walker, KnownNote::AssignedMemberClosure, state.assignedMemberTest(condition->layout, key));
+        std::optional<uint64_t> known = findKnown(walker, KnownNote::AssignedMemberClosure, state.assignedMemberTest(condition->layout, key), { }, isStore);
         closureOfHalf = known ? Reference::fromBits(static_cast<uint32_t>(*known)) : Reference();
         if (!closureOfHalf || singleFunctionOf(walker.types(), walker.types().at(walker.typeOf(closureOfHalf))) != half)
             return TypedForm::None;
@@ -4518,6 +4853,12 @@ bool findsMethodReadOffPrototypeOfClass(Walker& walker, const BodyValue& readOfP
     return true;
 }
 
+bool readsMethodOffPrototypeForCallAlone(Walker& walker, const BodyValue& readOfMethod)
+{
+    std::optional<MethodReadOffPrototypeOfClass> found = findMethodReadOffPrototypeOfClass(walker, readOfMethod);
+    return found && found->readOfMethod == readOfMethod.id() && found->conditions.isEmpty();
+}
+
 static TypedForm buildReadsOfMethodOffPrototypeOfClassForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands)
 {
     if (value.opcode() != Opcode::PropGet || walker.isUnreachable())
@@ -4600,7 +4941,8 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
     if (end > walker.endOfStretchBeingWalked() || !home)
         return false;
     bool paysBytesForTime = walker.isInLoop() || walker.isCurrentFrameRecursive();
-    bool armsHoldCall = paysBytesForTime || end - begin == 3;
+    bool armsHoldCall = (paysBytesForTime || end - begin == 3) && index.value(call).as<Opcode::Call>().thisValueOperand();
+    armsHoldCall = armsHoldCall && end <= walker.limitOfStretchInFrontOfSteps(index.block(inputBlock), end) && mayAllBeInStretchOfArms(walker, read.index() + 1, call.index());
     if (!armsHoldCall)
         end = placeOfRead + 1;
 
@@ -4707,7 +5049,9 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
         for (ValueID argument : callAsWritten.argumentsOperands())
             arguments.append(walker.referenceOf(argument));
         bindMethod();
-        if (!callFunctionDirectly(walker, index.value(call), method, walker.referenceOf(callAsWritten.thisValueOperand()), arguments.span(), paysBytesForTime ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No))
+        // `const f = super.m; f()` has none.
+        ValueID thisValue = callAsWritten.thisValueOperand();
+        if (!callFunctionDirectly(walker, index.value(call), method, thisValue ? walker.referenceOf(thisValue) : Reference(), arguments.span(), paysBytesForTime ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No))
             walker.walkStretch(inputBlock, end - 1, end);
     }
     if (walker.hasFailed())
@@ -5156,6 +5500,55 @@ static bool isGivenBySuperCall(const Walker& walker, ValueID object)
     return isConstructedRepeatedly && index.value(root).as<Opcode::NewObject>().prototypeOperand();
 }
 
+static bool isThisOfConstructorFunction(const Walker& walker, ValueID object)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID root = valueBehindOtherNamesForTypedAccess(index, object, walker.facts().summaries().at(walker.currentFunction()).otherNamesOfObjectsBeingMade.span());
+    if (!root || !index.isParameter(root) || index.blockOf(root) != entryBlock || !classOfConstructorFunction(walker.program(), walker.currentFunction()))
+        return false;
+    std::optional<unsigned> thisParameter = walker.program().at(walker.currentFunction()).thisParameterIndex();
+    return thisParameter && root == index.block(entryBlock).parameter(*thisParameter);
+}
+
+static bool isOneOfSeveralStoresOnThis(const Walker& walker, const BodyValue& store)
+{
+    if (walker.depthOfCopies() && !walker.isInRepeatedCode())
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (store.id().index() >= index.numberOfValues() || !isThisOfConstructorFunction(walker, store.objectOperand()))
+        return false;
+    BodyBlock block = index.block(index.blockOf(store.id()));
+    const uint32_t first = block.firstValue().index();
+    const uint32_t end = first + block.numberOfValues();
+    auto isStoreOnThis = [&](ValueID id) {
+        return storesByNameIntoSlots.contains(index.opcodeOf(id)) && isThisOfConstructorFunction(walker, index.value(id).objectOperand());
+    };
+    auto isConstant = [&](uint32_t place) {
+        return primitiveConstants.contains(index.opcodeOf(ValueID(place)));
+    };
+    uint32_t before = store.id().index();
+    while (before > first && isConstant(before - 1))
+        --before;
+    if (before > first && isStoreOnThis(ValueID(before - 1)))
+        return true;
+    uint32_t after = store.id().index() + 1;
+    while (after < end && isConstant(after))
+        ++after;
+    return after < end && isStoreOnThis(ValueID(after));
+}
+
+static std::optional<FieldInKnownOrder> findFieldInKnownOrderOfEveryReceiver(const Walker&, std::span<const LayoutID> receivers, PropertyKeyID, uint32_t orderWord);
+
+static bool isMissingInKnownOrder(const Walker& walker, ValueID written, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
+{
+    Reference object = walker.referenceOf(written);
+    std::optional<uint32_t> orderWord = object && object.isValue() ? walker.state().orderWordOf(object) : std::nullopt;
+    if (!orderWord)
+        return false;
+    std::optional<FieldInKnownOrder> found = findFieldInKnownOrderOfEveryReceiver(walker, receivers.members.span(), key, *orderWord);
+    return found && !found->isListed;
+}
+
 static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const BodyValue& value, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key, bool isDefinition)
 {
     OptionSet<CellFact> toOverwrite = factsRequiredToOverwrite(receivers, isDefinition);
@@ -5165,7 +5558,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
     std::optional<OptionSet<CellFact>> toCreate = smallestSufficientCellFacts([&](OptionSet<CellFact> facts) {
         return mayCreateInTypedStore(walker, receivers, field, key, isDefinition, facts, nullptr);
     });
-    bool asksWhatIsAboveObject = !toCreate && !isDefinition && isGivenBySuperCall(walker, value.objectOperand());
+    bool asksWhatIsAboveObject = !toCreate && !isDefinition && (isGivenBySuperCall(walker, value.objectOperand()) || isOneOfSeveralStoresOnThis(walker, value));
     if (asksWhatIsAboveObject) {
         toCreate = smallestSufficientCellFacts([&](OptionSet<CellFact> facts) {
             return mayCreateInTypedStore(walker, receivers, field, key, false, facts, nullptr, LookupAbove::OfStore, true);
@@ -5177,7 +5570,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
         return { TypedForm::Built, { }, true };
 
     bool isStoredByInitializer = walker.facts().linked().initializerMethods.get(walker.currentFunction().index());
-    bool slotIsLikelyFilled = paysToLookAtSlotForTypedAccess(walker, field, key) && !field.isAppended && (field.isOfBirth || (field.isFilledByInitializer && !isStoredByInitializer)) && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand());
+    bool slotIsLikelyFilled = paysToLookAtSlotForTypedAccess(walker, field, key) && !field.isAppended && (field.isFilledByConstructors || (field.isFilledByInitializer && !isStoredByInitializer)) && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand()) && !isMissingInKnownOrder(walker, value.objectOperand(), receivers, key);
     bool isLateNumber = !slotIsLikelyFilled && (field.isAppended || !field.isOfBirth) && field.holdsNumbersStoredLate && paysToLookAtSlotForTypedAccess(walker, field, key, true) && updatesSlotForTypedAccess(walker, value, key)
         && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand());
     auto isFilledBeforeLoop = [&] {
@@ -5486,21 +5879,15 @@ static TypedForm buildStoreForTypedAccess(Walker& walker, const BodyValue& value
     }
     Reference overwritten = isDefinition ? Reference() : arrayFreedByStoreInTypedAccess(walker, value, object, *receivers, field, key);
     uint32_t firstBuilt = walker.code().numberOfValues();
-    Reference built = walker.build(WTF::move(store));
+    Walker::AliasedSlots aliases { field.place };
+    Reference built = buildStoreNotingAliasesForTypedAccess(walker, WTF::move(store), aliases);
     stored = slotValueAfterStep(walker, firstBuilt, opcode, key, stored);
     if (overwritten && !walker.isUnreachable())
         releaseListInTypedAccess(walker, value, overwritten);
     if (storesByNameIntoSlots.contains(value.opcode()))
         walker.bind(value.id(), built);
 
-    TypeID typeOfObject = walker.typeOf(object);
-    walker.state().invalidateAliasedSlots(object, field.place, scopedLambda<bool(Reference)>([&](Reference other) {
-        TypeID typeOfOther = walker.typeOf(other);
-        return !typeOfOther || walker.types().mayBeSameObject(typeOfObject, typeOfOther);
-    }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
-        return isOfLayoutAlone(walker, named, layout);
-    }));
-    walker.state().noteSlot(object, field.place, stored);
+    noteStoreIntoSlotForTypedAccess(walker, object, stored, aliases, walker.originOf(value));
     noteFilledSlotForTypedAccess(walker, object, *receivers, field, key);
     if (opcode == Opcode::PutSlotOrAdd)
         walker.state().noteOrderWord(object, orderWordAfter);
@@ -5771,17 +6158,11 @@ static TypedForm buildAccessUnderPrivateNameForTypedAccess(Walker& walker, const
                 draft.setOrderWordAfter(OrderWord(*orderWordAfter));
         }
         uint32_t firstBuilt = walker.code().numberOfValues();
-        walker.bind(value.id(), walker.build(WTF::move(draft)));
+        Walker::AliasedSlots aliases { field.place };
+        walker.bind(value.id(), buildStoreNotingAliasesForTypedAccess(walker, WTF::move(draft), aliases));
         stored = slotValueAfterStep(walker, firstBuilt, store, key, stored);
 
-        TypeID typeOfObject = walker.typeOf(object);
-        walker.state().invalidateAliasedSlots(object, field.place, scopedLambda<bool(Reference)>([&](Reference other) {
-            TypeID typeOfOther = walker.typeOf(other);
-            return !typeOfOther || walker.types().mayBeSameObject(typeOfObject, typeOfOther);
-        }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
-            return isOfLayoutAlone(walker, named, layout);
-        }));
-        walker.state().noteSlot(object, field.place, stored);
+        noteStoreIntoSlotForTypedAccess(walker, object, stored, aliases, walker.originOf(value));
         if (store == Opcode::PutSlotOrAdd) {
             walker.state().noteOrderWord(object, orderWordAfter);
             bool wasUnfinished = !walker.state().cellFacts(object).contains(CellFact::BearsNoMark);
@@ -5833,7 +6214,7 @@ static TypedForm buildAccessUnderPrivateNameForTypedAccess(Walker& walker, const
     if (isFilledByConstructions)
         filledWhereverObjectIs.emplace(walker);
     Draft draft = draftOfSlotOperationForTypedAccess(walker, value, Opcode::GetSlot, object, *receivers, key);
-    Reference carried = isFilledByConstructions ? walker.readCarriedField(draft, field.place) : Reference();
+    Reference carried = isFilledByConstructions ? walker.readCarriedField(draft, field.place, scopedLambda<bool()>([&] { return isFilledForBodyBeingReadInTypedAccess(walker, *receivers, field, value.objectOperand(), key); })) : Reference();
     Reference read = carried ? carried : walker.build(WTF::move(draft));
     walker.bind(value.id(), read);
     if (read) {
@@ -6484,7 +6865,12 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
     Vector<MemberConditionRecord, 8> conditions;
     WordsListedOnce conditionsListed;
     Vector<std::pair<ValueID, FunctionID>, 2> methodsReadOffHolder;
-    Vector<std::pair<PropertyKeyID, FunctionID>, 2> gettersReadOffHolder;
+    struct AccessorReadOffHolder {
+        PropertyKeyID key;
+        FunctionID function;
+        bool isSetter;
+    };
+    Vector<AccessorReadOffHolder, 2> accessorsReadOffHolder;
     bool someStoreCreates = false;
     bool asksWhatIsAboveObject = false;
     PropertyKeyID firstKeyCreated;
@@ -6504,7 +6890,7 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         if (!half)
             return false;
         if (!closureTableHoldsMethodForTypedAccess(walker, half))
-            gettersReadOffHolder.append({ key, half });
+            accessorsReadOffHolder.append({ key, half, access.opcode() == Opcode::PropSet });
         if (std::optional<OptionSet<CellFact>> askedByAccess = findAccessorCellFacts(walker, *receivers, key))
             asked.add(*askedByAccess);
         for (LayoutID member : receivers->members) {
@@ -6704,20 +7090,32 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
             return;
         noteKnown(walker, KnownNote::StoresPassAbove, { }, object, 0, LocationMasks(AbstractHeapSet { AbstractHeap::ShapeWords, AbstractHeap::NamedProperties, AbstractHeap::PrototypeLinks }), 1, true);
     }
-    for (auto [key, getter] : gettersReadOffHolder) {
-        std::optional<MemberConditionRecord> condition = findAssignedGetterCondition(walker, *receivers, key);
+    for (auto [key, function, isSetter] : accessorsReadOffHolder) {
+        std::optional<MemberConditionRecord> condition = findAssignedAccessorCondition(walker, *receivers, key, isSetter);
         if (!condition || walker.isUnreachable())
             return;
+        bool readsGetterSetter = !!findChosenAssignedAccessor(walker, condition->layout, key).setter;
         Draft member(Opcode::GetAssignedMember, origin);
         walker.chooseConservativeFields(member);
         member.setConditions(singleElementSpan(*condition));
+        member.setReadsGetterSetter(readsGetterSetter);
         Reference found = walker.build(WTF::move(member));
         if (!found || !found.isValue())
             return;
-        Reference closure = checkClosureOf(walker, found, getter, origin, continueIfCheckPasses);
+        if (readsGetterSetter) {
+            Draft half(Opcode::GetGetterOfAccessorOrUndefined, origin);
+            walker.chooseConservativeFields(half);
+            half.setValueOperand(found);
+            half.setReadsSetter(isSetter);
+            Walker::SpecializedPreheaderScope preheaderScope(walker, walker.isInvariantInSpecializedVersion(found, Walker::IterationPurity::EffectFree), Walker::IterationPurity::EffectFree);
+            found = walker.build(WTF::move(half));
+            if (!found || !found.isValue())
+                return;
+        }
+        Reference closure = checkClosureOf(walker, found, function, origin, continueIfCheckPasses);
         if (!closure)
             return;
-        noteKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(condition->layout, key), { }, 0, declaredBoundInTable(Opcode::AreMembersUnchanged).reads, closure.bits());
+        noteKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(condition->layout, key), { }, isSetter, declaredBoundInTable(Opcode::AreMembersUnchanged).reads, closure.bits());
     }
     for (auto [id, method] : methodsReadOffHolder) {
         BodyValue read = walker.asWalked(index.value(id));
@@ -6967,7 +7365,10 @@ static FunctionID findMethodCalledOnThis(const Walker& walker, LayoutID layout, 
     ValueID callee = valueBehindOtherNamesForTypedAccess(body, body.value(site).as<Opcode::Call>().calleeOperand());
     if (!callee || body.isParameter(callee) || body.opcodeOf(callee) != Opcode::PropGet)
         return { };
-    return link.findWrittenMethod(walker.program(), layout, body.value(callee).key());
+    PropertyKeyID key = body.value(callee).key();
+    if (FunctionID written = link.findWrittenMethod(walker.program(), layout, key))
+        return written;
+    return link.findMethodAssignedToPrototype(walker.program(), layout, key);
 }
 
 static void appendKeysStoredOnThis(const Walker& walker, LayoutID layout, FunctionID method, Vector<PropertyKeyID, 32>& keys, unsigned remainingDepth)
@@ -6997,6 +7398,59 @@ static void appendKeysStoredOnThis(const Walker& walker, LayoutID layout, Functi
     }
 }
 
+static void appendKeysStoredByMethodsCalledInConstructor(const Walker& walker, LayoutID layout, FunctionID constructor, Vector<PropertyKeyID, 32>& keys)
+{
+    std::optional<unsigned> thisParameter = walker.program().at(constructor).thisParameterIndex();
+    const BodyIndex* body = walker.facts().bodies().find(constructor);
+    if (!thisParameter || !body || !body->opcodes().contains(Opcode::Call))
+        return;
+    Vector<PropertyKeyID, 32> storedByMethods;
+    for (uint32_t place = 0; place < body->numberOfValues(); ++place) {
+        ValueID id(place);
+        if (body->isParameter(id) || body->opcodeOf(id) != Opcode::Call)
+            continue;
+        ValueID receiver = body->value(id).as<Opcode::Call>().thisValueOperand();
+        receiver = receiver ? valueBehindOtherNamesForTypedAccess(*body, receiver) : ValueID();
+        if (!receiver || !body->isParameter(receiver) || body->blockOf(receiver) != entryBlock || receiver.index() != *thisParameter)
+            continue;
+        if (FunctionID method = findMethodCalledOnThis(walker, layout, constructor, *body, id))
+            appendKeysStoredOnThis(walker, layout, method, storedByMethods, 1);
+    }
+    if (storedByMethods.isEmpty())
+        return;
+    Vector<FieldIndex, 32> fields;
+    for (const Vector<PropertyKeyID, 32>* listed : { &keys, &storedByMethods }) {
+        for (PropertyKeyID key : *listed) {
+            if (std::optional<FieldIndex> field = walker.plan().slots().findField(walker.program(), layout, key); field && walker.plan().keyOrders().firstContinuationCreating(layout, singleElementSpan(*field)))
+                fields.append(*field);
+        }
+    }
+    if (walker.plan().keyOrders().findOrderWordOfShortestBeginningThatLists(layout, fields.span()))
+        keys.appendVector(storedByMethods);
+}
+
+static bool isMadeWhereWaysMeetForOrderWord(Walker& walker, const BodyIndex& index, ValueID written, LayoutID layout)
+{
+    if (!written || !index.isParameter(written))
+        return false;
+    BlockID block = index.blockOf(written);
+    if (block == entryBlock || index.isLoopHead(block) || index.isEnteredByHandlerEdge(block))
+        return false;
+    uint32_t position = written.index() - index.block(block).parameter(0).index();
+    bool someWayMakesObjectOfLayout = false;
+    for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, block)) {
+        std::span<const ValueID> arguments = edge.target.arguments();
+        ValueID made = position < arguments.size() ? valueBehindOtherNamesForTypedAccess(index, arguments[position]) : ValueID();
+        if (!made || index.isParameter(made))
+            return false;
+        bool makesObjectOfLayout = index.opcodeOf(made) == Opcode::NewObject && index.value(made).as<Opcode::NewObject>().layout() == layout;
+        if (!makesObjectOfLayout && index.opcodeOf(made) != Opcode::Call)
+            return false;
+        someWayMakesObjectOfLayout |= makesObjectOfLayout;
+    }
+    return someWayMakesObjectOfLayout;
+}
+
 std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, ValueID firstOfStretch, std::span<const ValueID> stores, Reference object, TypeID typeOfObject)
 {
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, typeOfObject ? typeOfObject : walker.typeOf(object));
@@ -7012,7 +7466,7 @@ std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, Value
         LayoutID allocated = index.value(written).as<Opcode::NewObject>().layout();
         return !allocated || walker.program().at(allocated).kind != LayoutKind::Instance;
     };
-    bool isThisBeingMade = written && !isLiteral() && isBeingMadeByBodyBeingReadInTypedAccess(walker, written);
+    bool isThisBeingMade = (written && !isLiteral() && isBeingMadeByBodyBeingReadInTypedAccess(walker, written)) || isMadeWhereWaysMeetForOrderWord(walker, index, written, layout);
     bool isAnswerOfCallOfBody = written && !index.isParameter(written) && (index.opcodeOf(written) == Opcode::Call || index.opcodeOf(written) == Opcode::CallDirect || index.opcodeOf(written) == Opcode::Construct);
     auto isAnswerOfCall = [&](ValueID value) {
         return value && !index.isParameter(value) && (index.opcodeOf(value) == Opcode::Call || index.opcodeOf(value) == Opcode::CallDirect || index.opcodeOf(value) == Opcode::Construct);
@@ -7039,6 +7493,7 @@ std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, Value
         } else if (FunctionID constructor = isAnswerOfCallOfBody ? walker.program().at(layout).constructor : FunctionID()) {
             walker.count(StatisticID::OrdersBehindConstructions);
             appendKeysFilledByConstruction(walker.facts().summaries().at(constructor), keysFoundForThisRow);
+            appendKeysStoredByMethodsCalledInConstructor(walker, layout, constructor, keysFoundForThisRow);
         } else if (written && !index.isParameter(written) && OpcodeSet { Opcode::SuperConstruct, Opcode::SuperConstructList }.contains(index.opcodeOf(written)))
             appendKeysFilledByBases(walker, keysFoundForThisRow);
     }
@@ -7184,16 +7639,23 @@ void Walker::finishBirthWhereLiteralEnds(const BodyValue& end)
     if (walker.state().cellFacts(object).contains(CellFact::BearsNoMark))
         return;
     const Code& code = walker.code();
-    bool isDefinedByLongWaySomewhere = false;
-    for (uint32_t built = object.id().index() + 1; built < code.numberOfValues() && !isDefinedByLongWaySomewhere; ++built)
-        isDefinedByLongWaySomewhere = code.at(ValueID(built)).opcode == Opcode::PropDefine && code.at(ValueID(built)).objectOperand() == object.id();
-    if (!isDefinedByLongWaySomewhere)
-        return;
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, walker.typeOf(object));
     if (!receivers || receivers->members.size() != 1)
         return;
     LayoutID layout = receivers->members[0];
     const Plan& plan = walker.plan();
+    auto definesFieldOfBirth = [&](const Operation& definition) {
+        static constexpr OpcodeSet definitions { Opcode::PropDefine, Opcode::PutSlotOrAdd };
+        if (!definitions.contains(definition.opcode) || definition.objectOperand() != object.id())
+            return false;
+        std::optional<FieldIndex> field = plan.slots().findField(walker.program(), layout, definition.key());
+        return definition.opcode == Opcode::PropDefine || (field && plan.slot(layout, *field).isFilledAtBirth);
+    };
+    bool isFilledBehindAllocation = false;
+    for (uint32_t built = object.id().index() + 1; built < code.numberOfValues() && !isFilledBehindAllocation; ++built)
+        isFilledBehindAllocation = definesFieldOfBirth(code.at(ValueID(built)));
+    if (!isFilledBehindAllocation)
+        return;
     uint32_t numberOfFields = plan.layout(layout).numberOfFields();
     BitVector isOfBirth(numberOfFields);
     size_t numberOfBirth = 0;
@@ -7554,6 +8016,8 @@ static std::optional<Vector<FieldIndex, 8>> fieldsOfTargetForCopyInTypedAccess(c
         callsGetter |= isAccessor;
         std::optional<FieldReference> field = findField(program, target, key);
         if (!field || field->layout != target || !isPlainPropertyForCopyInTypedAccess(walker, *field))
+            return std::nullopt;
+        if (conflictsWithDefinitionAfterSpread(walker, copy, { source, index }, target, key))
             return std::nullopt;
         copied.append(index);
         fieldsOfTarget.append(field->field);

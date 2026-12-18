@@ -921,6 +921,9 @@ private:
             static_cast<unsigned>(PropertyAttribute::CustomValue)
         );
 
+        if (Options::useSourcePhaseImports())
+            dollar->putDirect(vm, Identifier::fromString(vm, "AbstractModuleSource"_s), abstractModuleSourceConstructor());
+
         JSObject* agent = JSFinalObject::create(vm, plainObjectStructure);
         dollar->putDirect(vm, Identifier::fromString(vm, "agent"_s), agent);
         
@@ -1073,7 +1076,7 @@ private:
         return Base::putDirectCustomAccessor(vm, propertyName, value, attributes);
     }
 
-    static JSPromise* moduleLoaderImportModule(JSGlobalObject*, JSModuleLoader*, JSString*, RefPtr<ScriptFetchParameters>, const SourceOrigin&, bool deferred);
+    static JSPromise* moduleLoaderImportModule(JSGlobalObject*, JSModuleLoader*, JSString*, RefPtr<ScriptFetchParameters>, const SourceOrigin&, ModulePhase);
     static Identifier moduleLoaderResolve(JSGlobalObject*, JSModuleLoader*, JSValue, JSValue, RefPtr<ScriptFetcher>, bool useImportMap);
     static JSPromise* moduleLoaderFetch(JSGlobalObject*, JSModuleLoader*, JSValue, const String&, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
     static JSObject* moduleLoaderCreateImportMetaProperties(JSGlobalObject*, JSModuleLoader*, JSValue, JSModuleRecord*, RefPtr<ScriptFetcher>);
@@ -1240,7 +1243,7 @@ static URL absoluteFileURL(const String& fileName)
     return URL(directoryName, fileName);
 }
 
-JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, JSModuleLoader* loader, JSString* moduleNameValue, RefPtr<ScriptFetchParameters> fetchParams, const SourceOrigin& sourceOrigin, bool deferred)
+JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, JSModuleLoader* loader, JSString* moduleNameValue, RefPtr<ScriptFetchParameters> fetchParams, const SourceOrigin& sourceOrigin, ModulePhase phase)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1263,15 +1266,21 @@ JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, 
 
     auto referrerKey = Identifier::fromString(vm, referrer.string());
 #if USE(BUN_JSC_ADDITIONS)
-    auto* result = loader->requestImportModule(globalObject, Identifier::fromString(vm, specifier), referrerKey, WTF::move(fetchParams), nullptr, deferred, loader->asyncEvaluationOrderForKey(referrerKey));
+    auto* result = loader->requestImportModule(globalObject, Identifier::fromString(vm, specifier), referrerKey, WTF::move(fetchParams), nullptr, phase, loader->asyncEvaluationOrderForKey(referrerKey));
 #else
-    auto* result = loader->requestImportModule(globalObject, Identifier::fromString(vm, specifier), referrerKey, WTF::move(fetchParams), nullptr, deferred);
+    auto* result = loader->requestImportModule(globalObject, Identifier::fromString(vm, specifier), referrerKey, WTF::move(fetchParams), nullptr, phase);
 #endif
     if (scope.exception()) [[unlikely]]
         return rejectWithCaughtException();
 
     return result;
 }
+
+#if ENABLE(WEBASSEMBLY)
+// Test262 expects the host to resolve this specifier to a module that has a source representation.
+// https://github.com/tc39/test262/blob/main/INTERPRETING.md
+static constexpr auto test262ModuleSourceSpecifier = "<module source>"_s;
+#endif
 
 Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSModuleLoader*, JSValue keyValue, JSValue referrerValue, RefPtr<ScriptFetcher>, bool)
 {
@@ -1285,6 +1294,11 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
     if (key.isSymbol())
         return key;
 
+#if ENABLE(WEBASSEMBLY)
+    if (Options::useSourcePhaseImports() && key == test262ModuleSourceSpecifier)
+        return key;
+#endif
+
 #if ENABLE(AOT)
     // Bun: the loader requests a compiled module by its key.
     if (AOT::Shell::isCompiledModuleKey(key.string()))
@@ -1295,9 +1309,12 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
         String specifier = key.impl();
         auto filePrefix = "file://"_s;
 #if OS(WINDOWS)
-        // Bun: file:///D:/x is D:\x. With "file://" cut off it is "/D:/x", which isAbsolutePath() does not take for one.
-        if (specifier.startsWith(filePrefix))
-            specifier = URL({ }, specifier).fileSystemPath();
+        // Bun: the loader resolves its keys again. A file URL that names no drive has no absolute path.
+        if (specifier.startsWith(filePrefix)) {
+            URL resolved { { }, specifier };
+            if (resolved.isValid())
+                return Identifier::fromString(vm, resolved.string());
+        }
 #else
         if (specifier.startsWith(filePrefix))
             specifier = specifier.substringSharingImpl(filePrefix.length());
@@ -1650,6 +1667,17 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
 
     String moduleKey = key.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
+
+#if ENABLE(WEBASSEMBLY)
+    if (moduleKey == test262ModuleSourceSpecifier) {
+        Vector<uint8_t> emptyModule { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
+        auto source = SourceCode(WebAssemblySourceProvider::create(WTF::move(emptyModule), SourceOrigin { }, WTF::move(moduleKey)));
+        auto* sourceCode = JSSourceCode::create(vm, WTF::move(source));
+        scope.release();
+        promise->resolve(globalObject, vm, sourceCode);
+        return promise;
+    }
+#endif
 
 #if ENABLE(AOT)
     // Bun: an image contains every module that it names.
@@ -2947,7 +2975,7 @@ JSC_DEFINE_HOST_FUNCTION(functionOpenFile, (JSGlobalObject* globalObject, CallFr
     URL filePath = computeFilePath(vm, globalObject, callFrame);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
-    FILE* descriptor = fopen(filePath.fileSystemPath().ascii().data(), "r");
+    FILE* descriptor = posixFopen(FileSystem::fileSystemRepresentation(filePath.fileSystemPath()), "r"_s);
     if (!descriptor)
         return throwVMException(globalObject, scope, createURIError(globalObject, makeString("Could not open file at "_s, filePath.string(), " fopen had error: "_s, safeStrerror(errno))));
 
@@ -4335,8 +4363,26 @@ static void startTimeoutThreadIfNeeded(VM& vm)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+// shell/BTI.ld. Weak, because an embedder may link this object without such a script.
+extern "C" __attribute__((weak)) char jsc_bti_text_begin[];
+extern "C" __attribute__((weak)) char jsc_bti_text_end[];
+
+static void enableBTIOnExecutable()
+{
+    if (!jsc_bti_text_begin)
+        return;
+    char* begin = WTF::roundDownToMultipleOf(pageSize(), jsc_bti_text_begin);
+    mprotect(begin, jsc_bti_text_end - begin, protectionForCodeWithBTI());
+}
+#endif
+
 int main(int argc, char** argv)
 {
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    enableBTIOnExecutable();
+#endif
+
 #if OS(DARWIN)
 #if __has_include(<libproc.h>)
     // Let the kernel kill us when OOM

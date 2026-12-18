@@ -417,6 +417,7 @@ void Allocator::letGoOfWorkingLists()
     m_resultsDefinedAtEndOfPredecessor.letGo(m_arena);
     m_numbersOfBlocksThatReadFrom.letGo(m_arena);
     m_numbersOfDominatedBlocks.letGo(m_arena);
+    m_placesInDominatorTree.letGo(m_arena);
     for (ArenaVector<uint32_t>& nearest : m_nearestDominatorsWithCall)
         nearest.letGo(m_arena);
     m_immediateDominators.letGo(m_arena);

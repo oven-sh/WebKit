@@ -37,7 +37,6 @@
 #import "WKWebViewInternal.h"
 #import "WebPageProxy.h"
 #import <Foundation/Foundation.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/WeakObjCPtr.h>
 
 class DownloadClient final : public API::DownloadClient {
@@ -113,7 +112,7 @@ private:
         }).get()];
     }
 
-    void decideDestinationWithSuggestedFilename(WebKit::DownloadProxy& download, const WebCore::ResourceResponse& response, const WTF::String& suggestedFilename, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String)>&& completionHandler) final
+    void decideDestinationWithSuggestedFilename(WebKit::DownloadProxy& download, const WebCore::ResourceResponse& response, const WTF::String& suggestedFilename, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String&&)>&& completionHandler) final
     {
         RetainPtr delegate = m_delegate.get();
         if (!delegate)
@@ -351,10 +350,10 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
     return downloadProgress.autorelease();
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKDownload);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKDownload.class, self))
-        return;
     SUPPRESS_UNRETAINED_ARG _download->~DownloadProxy();
     [super dealloc];
 }

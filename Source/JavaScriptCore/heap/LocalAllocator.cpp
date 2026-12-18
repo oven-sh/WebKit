@@ -28,6 +28,7 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "AllocatingScope.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "CompleteSubspace.h"
 #include "FreeListInlines.h"
 #include "GCDeferralContext.h"
@@ -201,6 +202,8 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
             // Another thread may take what this one lets go of.
             while (!block && heap.tryUseReserveOfExhaustedCage(m_directory->subspace()->alignedMemoryAllocator()))
                 block = m_directory->tryAllocateBlock(heap);
+            if (!block)
+                block = MarkedBlockCage::tryAllocateAgain([&] { return m_directory->tryAllocateBlock(heap); });
         }
         if (!block) {
             if (failureMode == AllocationFailureMode::Assert) {
@@ -262,8 +265,23 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
             return result;
     }
     
+    bool mayStealBlock = Options::stealEmptyBlocksFromOtherAllocators();
+#if BUSE(HARDENED_MALLOC)
+    MarkedSpace& space = m_directory->markedSpace();
+    if (AlignedMemoryAllocator* allocator = m_directory->subspace()->alignedMemoryAllocator(); allocator == space.heap().cagedAllocator.get()) {
+        // An empty block stays with its kind (RetiredCellMemory.h). It retires instead of being stolen, so that its pages can make up for those that the
+        // caller is about to touch. The IncrementalSweeper would retire it too, but does not run on a busy thread.
+        if (mayStealBlock && !m_directory->retiredBlocks().hasResidentPiece()) {
+            if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
+                block->sweep(nullptr);
+                space.freeBlock(block);
+            }
+        }
+        return nullptr;
+    }
+#endif
     // A block that the list of this directory has no room for is not taken from another directory.
-    if (Options::stealEmptyBlocksFromOtherAllocators() && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
+    if (mayStealBlock && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
         AlignedMemoryAllocator* allocator = m_directory->m_subspace->alignedMemoryAllocator();
         if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
             RELEASE_ASSERT(block->alignedMemoryAllocator() == allocator);

@@ -312,7 +312,8 @@ static void testHelpersStartEagerlyWithoutCompiledCode()
     test.heap().addMarkingConstraint(makeUnique<SimpleMarkingConstraint>(
         "Hd"_s, "Helper Demand of a Test"_s,
         MarkingConstraintExecutorPair([](AbstractSlotVisitor&) { }, [&](SlotVisitor&) {
-            demandWhileMarking = HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand;
+            // The greatest: helpers that left the collection in a concurrent phase come back with the next work, which can be behind this.
+            demandWhileMarking = std::max(demandWhileMarking.load(), HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand);
         }),
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,

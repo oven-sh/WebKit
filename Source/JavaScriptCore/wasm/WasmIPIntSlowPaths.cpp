@@ -60,7 +60,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <limits>
 #include <wtf/LEBDecoder.h>
 
-namespace JSC { namespace IPInt {
+namespace JSC::IPInt {
 
 #define WASM_RETURN_TWO(first, second) do { \
         return encodeResult(first, second); \
@@ -387,7 +387,7 @@ WASM_IPINT_EXTERN_CPP_DECL(epilogue_osr, CallFrame* callFrame)
 }
 #endif
 
-static void copyExceptionStackToPayload(const Wasm::RTT& tagType, const IPIntStackEntry* stackPointer, FixedVector<uint64_t>& payload)
+static void copyExceptionStackToPayload(const Wasm::RTT& tagType, const IPIntStackEntry* stackPointer, JSWebAssemblyException::Payload& payload)
 {
     unsigned payloadIndex = payload.size();
     for (unsigned i = 0; i < tagType.argumentCount(); ++i) {
@@ -401,7 +401,7 @@ static void copyExceptionStackToPayload(const Wasm::RTT& tagType, const IPIntSta
     ASSERT(!payloadIndex);
 }
 
-static void copyExceptionPayloadToStack(const Wasm::RTT& tagType, const FixedVector<uint64_t>& payload, IPIntStackEntry* stackPointer)
+static void copyExceptionPayloadToStack(const Wasm::RTT& tagType, const JSWebAssemblyException::Payload& payload, IPIntStackEntry* stackPointer)
 {
     unsigned payloadIndex = payload.size();
     for (unsigned i = 0; i < tagType.argumentCount(); ++i) {
@@ -507,7 +507,7 @@ WASM_IPINT_EXTERN_CPP_DECL(throw_exception, CallFrame* callFrame, IPIntStackEntr
     JSGlobalObject* globalObject = instance->realm();
     Ref<const Wasm::Tag> tag = instance->tag(exceptionIndex);
 
-    FixedVector<uint64_t> values(tag->parameterBufferSize());
+    JSWebAssemblyException::Payload values(tag->parameterBufferSize());
     copyExceptionStackToPayload(tag->type(), arguments, values);
 
     ASSERT(tag->type().returnsVoid());
@@ -1545,7 +1545,7 @@ WASM_IPINT_EXTERN_CPP_DECL(handle_debugger_trap_if_needed, CallFrame* callFrame,
     IPINT_RETURN(static_cast<EncodedJSValue>(static_cast<uint32_t>(resumeOpcode)));
 }
 
-} } // namespace JSC::IPInt
+} // namespace JSC::IPInt
 
 #endif
 

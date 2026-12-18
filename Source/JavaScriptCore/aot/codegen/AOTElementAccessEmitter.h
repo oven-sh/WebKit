@@ -169,6 +169,7 @@ public:
     enum class NaNIndexMode : bool { TakeSlowPath, ProduceOutOfBoundsIndex };
     Integer indexOrElse(ValueID position, bool keyIsIntegral, LBasicBlock isNotAnIndex, NaNIndexMode = NaNIndexMode::TakeSlowPath);
     std::optional<Boxed> wordOfPosition(ValueID position);
+    Condition isIndex(Integer truncated, Number, bool keyIsIntegral, NaNIndexMode);
     Integer wordToIndexOrElse(Boxed, bool keyIsIntegral, LBasicBlock isNotAnIndex, NaNIndexMode);
     Integer indexOfAccessOrElse(const ValueContext& access, LBasicBlock isNotAnIndex, NaNIndexMode = NaNIndexMode::TakeSlowPath);
     enum class PositionUses : bool { One, OneOrSharedIndex };
@@ -264,7 +265,7 @@ public:
     TypedPointer elementBelowNamedLength(const ValueContext& access);
 private:
     std::optional<TypedArrayElements> typedArrayElementsNamedBy(const ValueContext&, CellPointer view);
-    std::optional<TypedArrayElements> findElementsReadBefore(const ValueContext& access, CellPointer view);
+    std::optional<TypedArrayElements> findElementsReadBefore(CellPointer view);
     void askViewWherePositionIsNotBelowNamedLength(LBasicBlock isNotBelow, const ScopeFork&, const ValueContext& access, CellPointer view, Integer index, LBasicBlock outside, LBasicBlock otherwise);
     CellPointer viewOnSlowPath(const ValueContext& access, CellPointer view);
     bool becomesIndexWithoutTest(const ValueContext& access);

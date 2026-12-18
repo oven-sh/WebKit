@@ -162,9 +162,7 @@ void InspectorPageAgent::disableInternal(DisableReason reason)
     Ref { m_instrumentingAgents.get() }->setEnabledPageAgent(nullptr);
 
     std::ignore = setShowPaintRects(false);
-#if !PLATFORM(IOS_FAMILY)
     std::ignore = setShowRulers(false);
-#endif
     std::ignore = overrideUserAgent(nullString());
     // Under Site Isolation a frontend teardown can be this process going away in a process swap while
     // the override is still live in the page's other processes, so clear it here only. An explicit
@@ -717,14 +715,12 @@ void InspectorPageAgent::searchInResources(const String& text, std::optional<boo
     callback->sendSuccess(WTF::move(result));
 }
 
-#if !PLATFORM(IOS_FAMILY)
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setShowRulers(bool showRulers)
 {
     protect(overlay())->setShowRulers(showRulers);
 
     return { };
 }
-#endif
 
 Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setShowPaintRects(bool show)
 {
@@ -739,15 +735,16 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setShowPaintRects(b
     return { };
 }
 
-void InspectorPageAgent::domContentEventFired()
+void InspectorPageAgent::domContentEventFired(LocalFrame& frame)
 {
-    m_isFirstLayoutAfterOnLoad = true;
-    m_frontendDispatcher->domContentEventFired(timestamp());
+    if (frame.isMainFrame())
+        m_isFirstLayoutAfterOnLoad = true;
+    m_frontendDispatcher->domContentEventFired(timestamp(), frameId(&frame));
 }
 
-void InspectorPageAgent::loadEventFired()
+void InspectorPageAgent::loadEventFired(LocalFrame& frame)
 {
-    m_frontendDispatcher->loadEventFired(timestamp());
+    m_frontendDispatcher->loadEventFired(timestamp(), frameId(&frame));
 }
 
 void InspectorPageAgent::frameNavigated(LocalFrame& frame)
@@ -1069,9 +1066,49 @@ void InspectorPageAgent::snapshotNode(Inspector::Protocol::DOM::NodeId nodeId, c
     callback->sendSuccess(encodeDataURL(WTF::move(snapshot), "image/png"_s));
 }
 
-void InspectorPageAgent::snapshotRect(int x, int y, int width, int height, Inspector::Protocol::Page::CoordinateSystem coordinateSystem, Ref<SnapshotRectCallback>&& callback)
+auto InspectorPageAgent::snapshotParameters(std::optional<double>&& scale, std::optional<Inspector::Protocol::GenericTypes::ImageFormat>&& format, std::optional<int>&& quality) -> Inspector::Protocol::ErrorStringOr<SnapshotParameters>
 {
-    SnapshotOptions options { { }, PixelFormat::BGRA8, ColorSpace::SRGB() };
+    if (scale && !(*scale > 0 && std::isfinite(*scale)))
+        return makeUnexpected("Scale must be greater than 0"_s);
+
+    if (quality && (*quality < 0 || *quality > 100))
+        return makeUnexpected("Quality must be between 0 and 100"_s);
+
+    SnapshotParameters parameters;
+    if (scale)
+        parameters.scale = *scale;
+
+    switch (format.value_or(Inspector::Protocol::GenericTypes::ImageFormat::PNG)) {
+    case Inspector::Protocol::GenericTypes::ImageFormat::PNG:
+        parameters.mimeType = "image/png"_s;
+        break;
+    case Inspector::Protocol::GenericTypes::ImageFormat::JPEG:
+        parameters.mimeType = "image/jpeg"_s;
+        parameters.quality = quality.value_or(80) / 100.0;
+        break;
+    case Inspector::Protocol::GenericTypes::ImageFormat::WebP:
+        parameters.mimeType = "image/webp"_s;
+        // The encoders make a lossless image for a quality of 1.
+        parameters.quality = quality.value_or(100) / 100.0;
+        break;
+    }
+
+    // Not all ports can encode all formats. For example, CoreGraphics has no WebP encoder.
+    if (!MIMETypeRegistry::isSupportedImageMIMETypeForEncoding(parameters.mimeType))
+        return makeUnexpected("Image format is not supported"_s);
+
+    return parameters;
+}
+
+void InspectorPageAgent::snapshotRect(int x, int y, int width, int height, Inspector::Protocol::Page::CoordinateSystem coordinateSystem, std::optional<double>&& scale, std::optional<Inspector::Protocol::GenericTypes::ImageFormat>&& format, std::optional<int>&& quality, Ref<SnapshotRectCallback>&& callback)
+{
+    auto parameters = snapshotParameters(WTF::move(scale), WTF::move(format), WTF::move(quality));
+    if (!parameters) {
+        callback->sendFailure(parameters.error());
+        return;
+    }
+
+    SnapshotOptions options { { }, PixelFormat::BGRA8, ColorSpace::SRGB(), parameters->scale };
     if (coordinateSystem == Inspector::Protocol::Page::CoordinateSystem::Viewport)
         options.flags.add(SnapshotFlags::InViewCoordinates);
 
@@ -1087,7 +1124,7 @@ void InspectorPageAgent::snapshotRect(int x, int y, int width, int height, Inspe
         callback->sendFailure("Could not capture snapshot"_s);
         return;
     }
-    callback->sendSuccess(encodeDataURL(WTF::move(snapshot), "image/png"_s));
+    callback->sendSuccess(encodeDataURL(WTF::move(snapshot), parameters->mimeType, parameters->quality));
 }
 
 #if ENABLE(WEB_ARCHIVE) && USE(CF)

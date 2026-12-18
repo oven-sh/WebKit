@@ -675,12 +675,14 @@ static std::optional<FormOfInstanceOf> planFormOfInstanceOf(const Walker& walker
     ChainsForInstanceOf chains = followChainsForInstanceOf(walker, considered.span(), tested->layout);
     Vector<LayoutID, 8> instancesOutsideHierarchy = chains.instances;
     const ClassHierarchyNumbering* hierarchy = nullptr;
-    bool canUseHierarchy = maySpendBytesForTimeInInstanceOf(walker) && mayBuildArmsForInstanceOf(walker) && (!tested->isConstructorFunction || (walker.plan().hasClassRecord(tested->layout) && hasOneClassObjectForInstanceOf(walker, tested->layout)));
+    const bool maySpendBytes = maySpendBytesForTimeInInstanceOf(walker);
+    const bool testsSubclassShapes = !maySpendBytes && tested->isConstructorFunction && !program.layoutsExpectedBelow(tested->layout).empty();
+    bool canUseHierarchy = (maySpendBytes || testsSubclassShapes) && mayBuildArmsForInstanceOf(walker) && (!tested->isConstructorFunction || (walker.plan().hasClassRecord(tested->layout) && hasOneClassObjectForInstanceOf(walker, tested->layout)));
     if ((!areAllConsidered || chains.hasUndecidedLayouts) && canUseHierarchy && (!chains.instances.isEmpty() || areAllConsidered))
         hierarchy = findClassHierarchyNumbering(walker, tested->layout, expectedOfValue);
     bool hierarchyHasSiblings = false;
     bool hierarchyDecidesEveryShape = false;
-    if (areAllConsidered && chains.hasUndecidedLayouts && valueHasLayoutPrototype && value.isObject() && canUseHierarchy) {
+    if (areAllConsidered && chains.hasUndecidedLayouts && valueHasLayoutPrototype && value.isObject() && canUseHierarchy && maySpendBytes) {
         const ClassHierarchyNumbering* found = findClassHierarchyNumbering(walker, tested->layout, typeOfValue);
         hierarchyDecidesEveryShape = found && std::ranges::all_of(considered, [&](LayoutID layout) {
             return std::ranges::binary_search(found->layouts, layout);
@@ -742,7 +744,13 @@ static std::optional<FormOfInstanceOf> planFormOfInstanceOf(const Walker& walker
         }
     }
     form.hierarchyDecidesEveryShape = hierarchyDecidesEveryShape;
-    if (hierarchy && (form.instances || hierarchyDecidesEveryShape)) {
+    if (hierarchy && form.instances && !maySpendBytes) {
+        auto [first, end] = hierarchy->subtreeRanges.get(form.tested.index());
+        for (const MemberConditionRecord& link : hierarchy->links) {
+            if (uint32_t place = hierarchy->subtreeRanges.get(link.layout.index()).first; place > first && place < end)
+                addConditionOfInstanceOf(form.conditions, link);
+        }
+    } else if (hierarchy && (form.instances || hierarchyDecidesEveryShape)) {
         form.hierarchyGuards = hierarchy->links.span();
         if (!form.missMeansFalse && hierarchyHasSiblings) {
             uint32_t placeOfTested = hierarchy->subtreeRanges.get(form.tested.index()).first;

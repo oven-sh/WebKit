@@ -36,7 +36,7 @@
 #include <wtf/LEBDecoder.h>
 #include <wtf/LEBEncoder.h>
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace B3;
 using namespace DFG;
@@ -110,7 +110,7 @@ void OSRExitValues::encode(const Operands<ExitValue>& values, const Bag<ExitTime
     m_numberOfTmps = values.numberOfTmps();
 
     Vector<ExitTimeObjectMaterialization*, 4> materializations = materializationTable(materializationBag);
-    Vector<EncodedJSValue>& constants = jitCode.osrExitConstants;
+    auto& constants = jitCode.osrExitConstants;
     Vector<uint8_t, 128> bytes;
     for (unsigned index = 0; index < values.size(); ++index) {
         const ExitValue& value = values[index];
@@ -381,6 +381,6 @@ unsigned OSRExitStream::indexForEntranceOffset(uintptr_t entranceOffset, const J
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)

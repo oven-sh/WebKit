@@ -30,12 +30,12 @@
 
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DataSection);
 
 DataSection::DataSection(size_t size)
-    : m_data(fastZeroedMalloc(size))
+    : m_data(StorageMalloc::zeroedMalloc(size))
     , m_size(size)
 {
 }
@@ -50,7 +50,7 @@ void DataSection::dump(PrintStream& out) const
     out.print("DataSection at ", RawPointer(m_data), " with ", m_size, " bytes.");
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

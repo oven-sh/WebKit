@@ -176,8 +176,10 @@ void growVectorFor(StubAssembler&, const VectorGrowth&, GPRReg neededLength, Jum
 
 void loadTextOfIndexForTrap(StubAssembler&, GPRReg base, GPRReg key, GPRReg storage, GPRReg index, GPRReg text, JumpList& hasNoText);
 void loadKeptTextOfIndex(StubAssembler&, GPRReg key, GPRReg storage, GPRReg index, GPRReg text, JumpList& hasNoText);
+void replaceImmediateKeyWithString(StubAssembler&, GPRReg key, GPRReg string, JumpList& isNoImmediate);
 
 Jump branchIfBarrierIsNeeded(StubAssembler&, GPRReg owner, GPRReg scratch);
+Jump branchIfOwnerIsInFrame(StubAssembler&, GPRReg scratch);
 void returnAfterAddingExtraProperty(StubAssembler&, GPRReg object, std::optional<GPRReg> extraProperties, GPRReg scratch);
 Label returnAfterStoring(StubAssembler&, GPRReg owner, GPRReg value);
 
@@ -201,6 +203,7 @@ void callNativeFunctionAndReturn(StubAssembler&, CodeSpecializationKind, GPRReg 
 
 enum class StackIsTested : bool { No, Yes };
 void toCodeAddress(StubAssembler&, GPRReg word, GPRReg scratch, StackIsTested);
+void jumpToCodeOfWord(StubAssembler&, GPRReg word, GPRReg scratch, StackIsTested);
 void checkStubOperands(StubKey target, std::span<const GPRReg>);
 inline void checkStubOperands(StubKey target, std::initializer_list<GPRReg> registers) { checkStubOperands(target, std::span<const GPRReg>(registers.begin(), registers.end())); }
 

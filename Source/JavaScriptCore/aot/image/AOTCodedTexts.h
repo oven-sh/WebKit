@@ -26,6 +26,8 @@ public:
 
     uint32_t count() const { return m_count; }
     JS_EXPORT_PRIVATE Vector<uint8_t, 64> at(uint32_t number) const;
+    // Nothing if the text, or one before it in its group, doesn't fit.
+    std::optional<std::span<const uint8_t>> tryRead(uint32_t number, std::span<uint8_t> room) const;
     JS_EXPORT_PRIVATE std::span<const uint8_t> bytesOfGroup(uint32_t group) const;
 
     static bool canHold(std::span<const uint8_t> text);

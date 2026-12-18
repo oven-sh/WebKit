@@ -43,7 +43,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodePattern);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ByteDisjunction);
@@ -551,7 +551,7 @@ public:
             return true;
 
         if (characterClass->m_table && ch < CharacterClass::tableSize)
-            return static_cast<bool>(characterClass->m_table[ch]);
+            return static_cast<bool>(characterClass->m_table[ch] & (1 << characterClass->m_tableBit));
 
         if (characterClass->m_latin1Table && isLatin1(ch))
             return static_cast<bool>(characterClass->m_latin1Table->data[ch]);
@@ -2242,6 +2242,8 @@ public:
             }
 
             context->matchBegin = input.getPos();
+            // Nothing backtracks into a lookaround that has matched, so the contexts of the groups in it are still there.
+            allocatorPool = allocatorPool->dealloc(reinterpret_cast<char*>(context) + DisjunctionContext::allocationSize(disjunction->m_frameSize));
 
             while (currentTerm().alternative.onceThrough) {
                 int next = currentTerm().alternative.next;
@@ -3441,7 +3443,7 @@ void ByteTermDumper::dumpDisjunction(ByteDisjunction* disjunction, unsigned nest
     m_lineIndent = savedLineIndent;
 }
 
-NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source)
+NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source, bool countsWhatJITCounts)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, byteCompile);
     if (pattern.m_analysis != PatternAnalysis::Performed)
@@ -3453,7 +3455,7 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     auto flatProgram = compileFlatProgram(pattern);
     if (!flatProgram) {
         dataLogLnIf(Options::dumpCompiledRegExpPatterns() || Options::verboseRegExpCompilation(), "Runs in the bytecode interpreter: ", description(flatProgram.error()));
-        auto bytecode = ByteCompiler(pattern, ByteCompiler::Counts::WhatJITCounts).compile(allocator, lock, errorCode);
+        auto bytecode = ByteCompiler(pattern, countsWhatJITCounts ? ByteCompiler::Counts::WhatJITCounts : ByteCompiler::Counts::WhatBytecodeCounts).compile(allocator, lock, errorCode);
         if (bytecode) {
             bytecode->m_flatProgramDecline = flatProgram.error();
             if (!requiredTexts.isEmpty())
@@ -3474,11 +3476,15 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
         if (requiredTexts.isEmpty() && !textsBehindRuns.isEmpty()) {
             dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", textsBehindRuns.size(), " texts that every match holds once its attempts have come far");
             (*flatProgram)->setRequiredTextsAskedLate(textsBehindRuns);
+            if (auto& program = (*flatProgram)->programThatStepsBackwardByCharacter)
+                program->setRequiredTextsAskedLate(textsBehindRuns);
         }
     }
     if (!requiredTexts.isEmpty()) {
         dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", requiredTexts.size(), " texts that every match holds");
         (*flatProgram)->setRequiredTexts(requiredTexts);
+        if (auto& program = (*flatProgram)->programThatStepsBackwardByCharacter)
+            program->setRequiredTexts(requiredTexts);
     }
     if (textOfEveryMatch && ((*flatProgram)->triesOnlyOnce || textOfEveryMatch->isForFirstAttemptOnly) && !(*flatProgram)->isEnteredOutOfLine && !(*flatProgram)->jitCountsTurns && textOfEveryMatch->greatestDistance == RequiredText::unbounded && !textOfEveryMatch->knowsUnitsInFront) {
         // An attempt that comes to the text at a known place fails there sooner than a search ends.
@@ -3609,7 +3615,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     if (auto droppingResult = matchDroppingFrames(bytecode, input, start, droppingOutput.mutableSpan().data()))
         validateFlatProgramResult(program, input, start, { *droppingResult, droppingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
-    if (const FlatProgram* second = program.programThatFindsEndsOfRuns.get()) {
+    for (const FlatProgram* second : { program.programThatFindsEndsOfRuns.get(), program.programThatStepsBackwardByCharacter.get() }) {
+        if (!second)
+            continue;
         for (FlatMatchPolicy policy : { FlatMatchPolicy::HandsOverEarly, FlatMatchPolicy::RemembersFromStart }) {
             Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
             JSRegExpResult secondResult = matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data(), policy);
@@ -3623,7 +3631,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     if (!countingResult || bytecodeResult == JSRegExpResult::ErrorNoMemory)
         return;
     validateFlatProgramResult(program, input, start, { *countingResult, countingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
-    if (remainingTurns != bytecodeRemainingTurns) {
+    // In a lookbehind the JIT and the flat program test whether an alternative has room before it begins, and so begin fewer turns than the bytecode, which finds out term by term.
+    bool hasLookbehind = bytecode->m_source.contains("(?<="_s) || bytecode->m_source.contains("(?<!"_s);
+    if (remainingTurns != bytecodeRemainingTurns && !hasLookbehind) {
         dataLogLn("validateRegExpFlatProgram: turns differ at start ", start, ": flat program ", matchLimit - remainingTurns, " interpreter ", matchLimit - bytecodeRemainingTurns);
         dataLogLn("  pattern: ", bytecode->m_source);
         dataLogLn("  subject: ", input);
@@ -3631,11 +3641,31 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     }
 }
 
-// A flat program keeps a frame for each turn of a repeated group, and gives up where they pass Options::maxRegExpStackSize(). It counts every frame that it resumes, and gives up at
-// matchLimit, which the JIT reaches later or never. Neither is an answer: the match is made again in a form that gives it up only where the JIT does.
+// A flat program keeps a frame for each turn of a repeated group, and gives up where they pass Options::maxRegExpStackSize(). Where the JIT counts turns
+// it counts every frame that it resumes, and gives up at matchLimit, which the JIT reaches later. Neither is an answer: the match is made again in a form that gives it up only where the JIT does.
 static bool hasGivenUp(JSRegExpResult flatResult)
 {
     return flatResult == JSRegExpResult::ErrorNoMemory || flatResult == JSRegExpResult::ErrorHitLimit || flatResult == JSRegExpResult::JITCodeFailure;
+}
+
+// The steps of a program that keeps a table are no measure of those of the JIT, so they are not counted against its limit.
+static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output)
+{
+    if (!program.memoRows)
+        return offsetNoMatch;
+    JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersBehindMatchLimit);
+    return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+}
+
+bool remembersFailedSearches(const BytecodePattern& bytecode)
+{
+    return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
+}
+
+NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, interpretBehindMatchLimit);
+    return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output) : offsetNoMatch;
 }
 
 static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
@@ -3647,8 +3677,11 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
-        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns))
+        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns)) {
+            if (*result == JSRegExpResult::ErrorHitLimit)
+                return matchRememberingFailedSearches(program, input, start, output);
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+        }
     }
     if (flatResult == JSRegExpResult::ErrorNoMemory) {
         if (auto result = matchDroppingFrames(bytecode, input, start, output))
@@ -3671,7 +3704,10 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    if (result == JSRegExpResult::ErrorHitLimit)
+        return matchRememberingFailedSearches(program, input, start, output);
+    return matchStart;
 }
 
 static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
@@ -3744,7 +3780,6 @@ static_assert(sizeof(BackTrackInfoParenthesesOnce) == (YarrStackSpaceForBackTrac
 static_assert(sizeof(BackTrackInfoParenthesesTerminal) == (YarrStackSpaceForBackTrackInfoParenthesesTerminal * sizeof(uintptr_t)));
 static_assert(sizeof(Interpreter<char16_t>::BackTrackInfoParentheses) <= (YarrStackSpaceForBackTrackInfoParentheses * sizeof(uintptr_t)));
 
-
-} }
+}
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

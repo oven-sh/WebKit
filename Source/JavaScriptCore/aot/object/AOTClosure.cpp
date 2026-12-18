@@ -114,8 +114,10 @@ void ScopeInHeapSnapshot::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(cell, visitor);
     JSCell* closure = uncheckedDowncast<ScopeInHeapSnapshot>(cell)->m_closure;
     visitor.appendUnbarriered(closure);
-    if (visitor.isAnalyzingHeap())
-        visitReferencesOfClosure(closure, visitor);
+    if (visitor.isAnalyzingHeap()) {
+        HiddenAppender<Visitor> appender(visitor);
+        visitReferencesOfClosure(closure, appender);
+    }
 }
 
 DEFINE_VISIT_CHILDREN(ScopeInHeapSnapshot);
@@ -235,8 +237,9 @@ template<typename Visitor>
 void Closure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     Base::visitChildren(cell, visitor);
+    HiddenAppender<Visitor> appender(visitor);
     if (!visitScopeInHeapSnapshot(cell, visitor))
-        visitFields(uncheckedDowncast<Closure>(cell), visitor);
+        visitFields(uncheckedDowncast<Closure>(cell), appender);
 }
 
 DEFINE_VISIT_CHILDREN(Closure);
@@ -260,11 +263,17 @@ JSC_DEFINE_HOST_FUNCTION(callClassConstructor, (JSGlobalObject* globalObject, Ca
     return JSValue::encode(throwException(globalObject, scope, createConstructorCalledWithoutNewError(globalObject, kind, name)));
 }
 
+static ALWAYS_INLINE CallData callDataOf(const JSCell* cell, const void* StubWords::* entrypoint)
+{
+    JSGlobalObject* realm = cell->structure()->realm();
+    return CallData::forCompiledCode(realm->aotInstance()->stubs.*entrypoint, realm);
+}
+
 CallData Closure::getCallData(JSCell* cell)
 {
     ASSERT(uncheckedDowncast<Closure>(cell)->kind().isConstructor == !!(uncheckedDowncast<Closure>(cell)->entry() >> ClosureWord::isNotCallableBit));
     if (!(uncheckedDowncast<Closure>(cell)->entry() >> ClosureWord::isNotCallableBit))
-        return CallData::forCompiledCode(closureEntrypoint().taggedPtr(), cell->structure()->realm());
+        return callDataOf(cell, &StubWords::closureEntrypoint);
     return nativeCallData(callClassConstructor);
 }
 
@@ -1070,7 +1079,8 @@ template<typename Visitor>
 void SlimClosure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     SlimClosure* closure = uncheckedDowncast<SlimClosure>(cell);
-    if (!visitScopeInHeapSnapshot(cell, visitor) && !tryVisitFields(closure, visitor)) {
+    HiddenAppender<Visitor> appender(visitor);
+    if (!visitScopeInHeapSnapshot(cell, visitor) && !tryVisitFields(closure, appender)) {
         visitor.didRace(cell, "SlimClosure::reify");
         return;
     }
@@ -1084,8 +1094,9 @@ void ReifiedSlimClosure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     ReifiedSlimClosure* closure = uncheckedDowncast<ReifiedSlimClosure>(cell);
     Base::visitChildren(cell, visitor);
+    HiddenAppender<Visitor> appender(visitor);
     if (!visitScopeInHeapSnapshot(cell, visitor))
-        visitFields(closure, visitor);
+        visitFields(closure, appender);
 }
 
 DEFINE_VISIT_CHILDREN(ReifiedSlimClosure);
@@ -1112,12 +1123,12 @@ size_t SlimClosure::estimatedSize(JSCell* cell, VM&)
 
 CallData SlimClosure::getCallData(JSCell* cell)
 {
-    return CallData::forCompiledCode(slimClosureEntrypoint().taggedPtr(), cell->structure()->realm());
+    return callDataOf(cell, &StubWords::slimClosureEntrypoint);
 }
 
 CallData ReifiedSlimClosure::getCallData(JSCell* cell)
 {
-    return CallData::forCompiledCode(slimClosureEntrypoint().taggedPtr(), cell->structure()->realm());
+    return callDataOf(cell, &StubWords::slimClosureEntrypoint);
 }
 
 CallData SlimClosure::getConstructData(JSCell* cell)

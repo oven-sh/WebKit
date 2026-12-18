@@ -20,6 +20,8 @@
 #include "JSGenerator.h"
 #include "JSIteratorHelper.h"
 #include "JSIteratorHelperPrototype.h"
+#include "JSMapIterator.h"
+#include "MapIteratorPrototypeInlines.h"
 #include "JSRegExpStringIterator.h"
 
 namespace JSC { namespace AOT {
@@ -100,7 +102,6 @@ static JSValue resumeBytecodeGenerator(JSGlobalObject* globalObject, VM& vm, JSG
     arguments.append(jsNumber(state));
     arguments.append(value);
     arguments.append(jsNumber(static_cast<int32_t>(mode)));
-    arguments.append(field(JSGenerator::Field::Frame).get());
     ASSERT(!arguments.hasOverflowed());
     JSValue result = call(globalObject, body, JSC::getCallData(body), field(JSGenerator::Field::This).get(), arguments);
     if (Exception* exception = scope.exception()) [[unlikely]] {
@@ -128,10 +129,25 @@ JSC_DEFINE_JIT_OPERATION(operationAOTResumeGenerator, EncodedJSValue, (Instance*
     OPERATION_RETURN(scope, encodedJSValue());
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTStepMatchIterator, EncodedJSValue, (Instance* instance, EncodedJSValue encodedIterator))
+JSC_DEFINE_JIT_OPERATION(operationAOTStepNativeIterator, EncodedJSValue, (Instance* instance, EncodedJSValue encodedIterator))
 {
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTStepMatchIterator);
-    auto* iterator = uncheckedDowncast<JSRegExpStringIterator>(JSValue::decode(encodedIterator).asCell());
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTStepNativeIterator);
+    JSCell* stepped = JSValue::decode(encodedIterator).asCell();
+    if (auto* iterator = dynamicDowncast<JSMapIterator>(stepped)) {
+        if (iterator->kind() != IterationKind::Entries) {
+            JSValue element;
+            bool hasElement = iterator->next(globalObject, element);
+            OPERATION_RETURN(scope, JSValue::encode(hasElement ? element : JSValue(vm.orderedHashTableSentinel())));
+        }
+        auto entry = iterator->nextWithAdvance(vm);
+        if (entry.key.isEmpty())
+            OPERATION_RETURN(scope, JSValue::encode(vm.orderedHashTableSentinel()));
+        JSArray* pair = constructArrayPair(globalObject, entry.key, entry.value);
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        instance->iteration.reusedEntryPair = pair;
+        OPERATION_RETURN(scope, JSValue::encode(pair));
+    }
+    auto* iterator = uncheckedDowncast<JSRegExpStringIterator>(stepped);
     if (iterator->isDone())
         OPERATION_RETURN(scope, JSValue::encode(jsNull()));
     JSValue match = iterator->nextImpl(globalObject);
@@ -232,8 +248,10 @@ void installGeneratorMethodsForCompiledGenerators(JSGlobalObject* realm)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsGeneratorSuspendedAtStart, size_t, (Instance*, JSCell* cell))
 {
-    auto* generator = dynamicDowncast<Generator>(cell);
-    return generator && generator->isSuspendedAtStart();
+    if (auto* compiled = dynamicDowncast<Generator>(cell))
+        return compiled->isSuspendedAtStart();
+    auto* bytecodeGenerator = dynamicDowncast<JSGenerator>(cell);
+    return bytecodeGenerator && bytecodeGenerator->internalField(JSGenerator::Field::State).get().asInt32() == static_cast<int32_t>(JSGenerator::State::Init);
 }
 
 } } // namespace JSC::AOT

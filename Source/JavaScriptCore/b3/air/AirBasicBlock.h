@@ -35,7 +35,7 @@
 #include <wtf/SequesteredMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 template<typename> class GenericBlockInsertionSet;
 
@@ -50,7 +50,7 @@ class BasicBlock {
     WTF_MAKE_NONCOPYABLE(BasicBlock);
 public:
     static constexpr bool mayLiveInArena = true;
-    void* operator new(size_t size, Arena* arena) { return arena ? arena->allocate(size, alignof(BasicBlock)) : SequesteredArenaMalloc::malloc(size); }
+    void* operator new(size_t size, Arena* arena) { return arena ? arena->allocate(size, alignof(BasicBlock)) : WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(BasicBlock, SequesteredArenaMalloc, size); }
     void operator delete(void* memory, Arena* arena)
     {
         if (!arena)
@@ -195,6 +195,7 @@ inline DeepBasicBlockDump deepDump(const BasicBlock* block)
     return DeepBasicBlockDump(block);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace Air
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

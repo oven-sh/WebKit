@@ -11,6 +11,7 @@
 #include "AOTAccessEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCallPlan.h"
+#include "AOTClosureTestEmitter.h"
 #include "AOTConstantEmitter.h"
 #include "AOTGuardEmitter.h"
 #include "AOTIRProgram.h"
@@ -130,22 +131,30 @@ void ClassEmitter::generateGetConstructPrototype(const ValueContext& value)
     auto readByOperation = [&](bool isOnRarePath) {
         return callOperation<CellPointer>(value, RuntimeOperation::GetConstructPrototype, { newTarget }, { .isOnRarePath = isOnRarePath });
     };
-    if (!newTargetIsAlwaysProgramFunction(typeOf(value->newTargetOperand()))) {
-        define(value, readByOperation(false));
-        return;
-    }
-
+    bool isProgramFunction = newTargetIsAlwaysProgramFunction(typeOf(value->newTargetOperand()));
     LayoutID classLayout = declaredLayoutOf(m_program, value->layout());
-    FunctionID constructor = singleFunctionOf(types(), typeOf(value->newTargetOperand()));
+    FunctionID constructor = isProgramFunction ? singleFunctionOf(types(), typeOf(value->newTargetOperand())) : classLayout ? m_program.at(classLayout).constructor : FunctionID();
     AccessContext context { m_program, WalkFacts(m_facts), m_plan, types(), { } };
-    bool guardAnswers = constructor &&m_program.at(constructor).constructedClass == classLayout && isConstructorPrototypeGuarded(context, classLayout);
+    bool isClass = classLayout && !m_program.at(classLayout).has(LayoutFlags::IsConstructorFunction);
+    bool guardAnswers = constructor && m_program.at(constructor).constructedClass == classLayout && (isClass || isConstructorPrototypeGuarded(context, classLayout));
     if (std::optional<Word32> rank = guardAnswers ? rankOfClassWithOnePrototypeObject(value) : std::nullopt) {
         m_out.noteFormOf(readsOfPrototypes, Form::Open, StateOfKnowledge::PrototypeInTable);
         LBasicBlock guardHolds = newBlock();
         LBasicBlock wordIsFilled = newBlock();
         LBasicBlock readsProperty = newBlock();
         Join<CellPointer> join(m_out);
-        branch(emitter<GuardEmitter>().holds(classLayout, ClassSide::Static, m_program.keyOf(BuiltinNames::prototype)), { normalEdge(guardHolds), rareEdge(readsProperty) });
+        if (!isProgramFunction) {
+            LBasicBlock isCellBlock = newBlock();
+            LBasicBlock isConstructorBlock = newBlock();
+            branch(isCell(newTarget), { normalEdge(isCellBlock), rareEdge(readsProperty) });
+            m_out.appendTo(isCellBlock);
+            branch(emitter<ClosureTestEmitter>().isClosureOf(unboxCell(newTarget), constructor), { normalEdge(isConstructorBlock), normalEdge(readsProperty) });
+            m_out.appendTo(isConstructorBlock);
+        }
+        if (isClass)
+            m_out.jump(guardHolds);
+        else
+            branch(emitter<GuardEmitter>().holds(classLayout, ClassSide::Static, m_program.keyOf(BuiltinNames::prototype)), { normalEdge(guardHolds), rareEdge(readsProperty) });
 
         m_out.appendTo(guardHolds);
         static_assert(sizeof(JSCell*) == 1u << logScale(ScalePtr));
@@ -157,8 +166,13 @@ void ClassEmitter::generateGetConstructPrototype(const ValueContext& value)
         join.add(prototypeInTable);
 
         m_out.appendTo(readsProperty);
-        join.add(readByOperation(true));
+        join.add(readByOperation(isProgramFunction));
         define(value, join.finish());
+        return;
+    }
+
+    if (!isProgramFunction) {
+        define(value, readByOperation(false));
         return;
     }
 

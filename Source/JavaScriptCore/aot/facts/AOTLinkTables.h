@@ -96,6 +96,7 @@ struct LinkedCell {
     bool keepsAccessorOnceLaid { false };
     bool isOnlyGivenUndefinedByMakers { false };
     bool isLeftUndefinedByMakers { false };
+    bool isLeftUndefinedByItsClass { false };
     bool isGivenUndefinedOrNullInSight { false };
     bool isGivenByNoMaker { false };
     bool isKeptFromComparisons { false };
@@ -392,11 +393,26 @@ struct LinkedNativeCallResult {
     TypeID proven;
 };
 
+struct LinkedCopyOfRecord {
+    FunctionID function;
+    ValueID site;
+    TypeID records;
+};
+
 struct LinkedContentsAtOperation {
     FunctionID function;
     ValueID site;
     TypeID key;
     TypeID value;
+};
+
+struct LinkedNameWithoutCallees {
+    FunctionID function;
+    PropertyKeyID name;
+    /// No function that was lost sight of may be called either, and the name is only read to be called.
+    bool isOnlyReadForCallsWithoutCallee { false };
+
+    friend constexpr auto operator<=>(const LinkedNameWithoutCallees&, const LinkedNameWithoutCallees&) = default;
 };
 
 struct LinkedReceiverAsMade {
@@ -497,6 +513,7 @@ struct LookupsPastProgramObjects {
     BitVector namesCalledWithOperands;
     BitVector namesCalledByNativeCodeOffUnseenObjects;
     BitVector namesSpelledByProgram;
+    BitVector namesThatBecomeTexts;
     BitVector builtinsRead;
     BitVector builtinsCalled;
     BitVector builtinsConstructed;
@@ -555,6 +572,7 @@ struct LookupsPastProgramObjects {
     bool lostBuiltinsReachUnseen { false };
     bool readsUnderKeysNobodyKnows { false };
     bool readsUnderNamesThatLoopsGave { false };
+    bool readsOffFunctionsUnderKeysNobodyKnows { false };
     HashSet<uint64_t> readsOfProgramUnderKeysNobodyKnows;
     bool wereRuntimeNamesDeferred { false };
     BitVector staticallyUsedBuiltins;
@@ -670,6 +688,7 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedAccess> accessesUnderOneKey;
     Vector<PropertyKeyID> symbolsWithPreparation;
     bool everySymbolOfLibraryMayHavePreparation { true };
+    bool takesNamesFromTables { false };
     bool lookupUnderKeyMayRunPreparation(const Program&, PropertyKeyID) const;
     Vector<LinkedGetterAtRead> gettersExpectedAtReads;
     Vector<LinkedKeyOfAccessor> keysOfAccessors;
@@ -687,9 +706,12 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedCoroutine> coroutines;
     const LinkedCoroutine* findCoroutine(FunctionID) const;
     Vector<LinkedResultOfRead> resultsOfReadsByKey;
+    Vector<LinkedResultOfRead> claims;
     Vector<LinkedNativeCallResult> nativeCallResults;
+    Vector<LinkedCopyOfRecord> copiesOfRecords;
     BitVector nativeFunctionCallers;
     Vector<LinkedContentsAtOperation> contentsAtOperations;
+    Vector<LinkedNameWithoutCallees> namesWithoutCallees;
     Vector<LinkedReceiverAsMade> receiversThatStayAsMade;
     Vector<LinkedReceiverAsMade> receiversThatNobodyChanges;
     Vector<LinkedReceiverAsMade> iterablesThatStayAsMade;
@@ -722,6 +744,7 @@ struct LinkTables : LinkedFirstStores {
     BitVector functionsInElements;
     bool isCalledInLoops(FunctionID function) const { return functionsCalledInLoops.get(function.index()) || functionsInElements.get(function.index()); }
     BitVector functionsCalledByValueInLoops;
+    BitVector functionsNearLoops;
     BitVector functionsCalledByComparators;
     BitVector constructorsCalledInLoops;
     BitVector constructorsCalledInNestedIterations;
@@ -808,6 +831,7 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedInitialNames> initialNames;
     BitVector computedLiterals;
     BitVector singletonRecords;
+    BitVector layoutsThatGetLateFields;
     void sortInitialNames();
     Vector<uint32_t> firstRunOfMakersOfLayout;
     Vector<uint32_t> firstKeyOfRunOfMakers;
@@ -857,6 +881,8 @@ struct LinkTables : LinkedFirstStores {
     HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> classesStoredUnderNames;
     static constexpr uint64_t layoutAndName(LayoutID layout, PropertyKeyID key) { return static_cast<uint64_t>(layout.index()) << 32 | key.bits(); }
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> typedArraysHeldUnderNames;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> typedArraysInListsUnderNames;
+    static constexpr uint64_t moduleAndName(ModuleID module, PropertyKeyID key) { return static_cast<uint64_t>(module.index()) << 32 | key.bits(); }
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> classesPassedToParameters;
     std::span<const LinkedParameter> parametersOf(FunctionID id) const LIFETIME_BOUND { return parameters.span().subspan(function(id).firstParameter, function(id).numberOfParameters); }
     std::span<const FunctionID> referrersOf(FunctionID node) const LIFETIME_BOUND { return referrers.span().subspan(firstReferrer[node.index()], firstReferrer[node.index() + 1] - firstReferrer[node.index()]); }
@@ -1090,6 +1116,21 @@ struct LinkTables : LinkedFirstStores {
         });
         return found ? found->proven : TypeID();
     }
+    TypeID recordsMadeByCopy(FunctionID function, ValueID site) const
+    {
+        const LinkedCopyOfRecord* found = findListedUnder(copiesOfRecords.span(), placeOfSite(function, site), [](const LinkedCopyOfRecord& copy) {
+            return placeOfSite(copy.function, copy.site);
+        });
+        return found ? found->records : TypeID();
+    }
+    /** What Link says of any value, where it is checked at run time. */
+    TypeID claimOf(FunctionID function, ValueID site) const
+    {
+        const LinkedResultOfRead* found = findListedUnder(claims.span(), placeOfSite(function, site), [](const LinkedResultOfRead& claim) {
+            return placeOfSite(claim.function, claim.site);
+        });
+        return found ? found->proven : TypeID();
+    }
     TypeID resultOfReadByKey(FunctionID function, ValueID site) const
     {
         const LinkedResultOfRead* found = findListedUnder(resultsOfReadsByKey.span(), placeOfSite(function, site), [](const LinkedResultOfRead& read) {
@@ -1103,6 +1144,17 @@ struct LinkTables : LinkedFirstStores {
             return placeOfSite(contents.function, contents.site);
         });
     }
+    const LinkedNameWithoutCallees* findNameWithoutCallees(FunctionID function, PropertyKeyID name) const
+    {
+        auto found = std::ranges::lower_bound(namesWithoutCallees, LinkedNameWithoutCallees { function, name });
+        return found != namesWithoutCallees.end() && found->function == function && found->name == name ? &*found : nullptr;
+    }
+    bool callsByNameHaveNoCallee(FunctionID function, PropertyKeyID name) const
+    {
+        const LinkedNameWithoutCallees* found = findNameWithoutCallees(function, name);
+        return found && found->isOnlyReadForCallsWithoutCallee;
+    }
+    bool callsByNameEnterNoBuiltin(FunctionID function, PropertyKeyID name) const { return findNameWithoutCallees(function, name); }
     bool receiverStaysAsMadeAt(FunctionID function, ValueID site) const
     {
         auto placeOf = [](const LinkedReceiverAsMade& listed) {
@@ -1131,6 +1183,7 @@ struct LinkTables : LinkedFirstStores {
     MemberFound findMember(const Program&, LayoutID, ClassSide, PropertyKeyID) const;
     MemberFound findMethodStoredFirst(const Program&, LayoutID, PropertyKeyID) const;
     FunctionID findWrittenMethod(const Program&, LayoutID, PropertyKeyID) const;
+    FunctionID findMethodAssignedToPrototype(const Program&, LayoutID, PropertyKeyID) const;
     bool findFunctionsLaidAbove(const Program&, LayoutID, PropertyKeyID, Vector<FunctionID, 4>&) const;
     bool findPrimitivesStoredInSuperclasses(const Program&, LayoutID, PropertyKeyID, Vector<TypeID, 4>&, bool* mayStopStores = nullptr) const;
     bool mayBeLaidOnPrototypeUnderUnknownKey(const Program&, LayoutID constructorFunction, PropertyKeyID) const;
@@ -1182,6 +1235,8 @@ bool callsOfBuiltinComeBack(const Program&, BuiltinID);
 bool classHolderIsMadeWithName(const Program&, ClassSide, PropertyKeyID);
 
 bool isGlobalObject(const Program&, const LinkTables&, const ThinSummary&, uint32_t node, uint32_t globalObject);
+
+bool constructorIsOnlyInspected(const Program&, const BodyIndex&, ValueID read);
 
 } } } // namespace JSC::AOT::Typed
 

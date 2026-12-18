@@ -306,10 +306,8 @@ private:
         if (!table)
             return false;
         Vector<SwitchTarget, 8> targets;
-        for (const SwitchCase* switchCase : cases) {
-            m_strings.recordInlined(switchCase->string);
+        for (const SwitchCase* switchCase : cases)
             targets.append(SwitchTarget { static_cast<int64_t>(targets.size()), switchCase->target });
-        }
         bool isString = m_comparesNamesFirst || (!(type.primitives & ~Primitive::AnyString) && !type.hasObjects());
         LValue operand = subject.value();
         if (m_comparesNamesFirst) {
@@ -429,8 +427,6 @@ private:
         auto wordOf = [&](const SwitchCase& switchCase) -> uint64_t {
             return littleEndianWordAt(bytesOf(switchCase.text, is8Bit).span(), word->offset, word->width);
         };
-        for (const SwitchCase* switchCase : group)
-            m_strings.recordInlined(switchCase->string);
         Integer loaded = zeroExtended(loadWord(view, *word));
         ensureStillAliveHere(view.owner);
 
@@ -588,8 +584,8 @@ std::optional<CodeGenerator::LiteralChain> CodeGenerator::findLiteralChain(Block
     static constexpr size_t minComparisons = 3;
     static constexpr size_t minComparisonsForTable = 6;
     const bool isInLoop = code().at(id).isInLoop;
-    const bool goesByTable = !isInLoop && !usesLoopForms(id);
-    if ((goesByTable && isInRecursion(id)) || isLayingOutTurns() || m_keepsValuesInHeapFrame)
+    const bool goesByTable = !isInLoop && !usesLoopForms(id) && !isInRecursion(id);
+    if (isLayingOutTurns() || m_keepsValuesInHeapFrame)
         return std::nullopt;
     const TypeArena& types = inputs().types;
     auto canSwitchOn = [&](const ComparisonWithLiteral& comparison) {
@@ -630,7 +626,7 @@ std::optional<CodeGenerator::LiteralChain> CodeGenerator::findLiteralChain(Block
             if (value == test)
                 return true;
             chain.names.append({ behind, value });
-            return opcodesThatNameTheirOperand.contains(opcodeOf(value));
+            return opcodesThatNameTheirOperand.contains(opcodeOf(value)) && !passThroughChecks.contains(opcodeOf(value));
         });
         if (!onlyCompares) {
             chain.names.shrink(numberOfNames);

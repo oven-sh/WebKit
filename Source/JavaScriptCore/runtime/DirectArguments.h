@@ -53,7 +53,7 @@ public:
     static CompleteSubspace* subspaceFor(VM& vm)
     {
         static_assert(CellType::needsDestruction == DoesNotNeedDestruction);
-        return &vm.heap.cellSpace;
+        return &vm.heap.arrayWithStorageSpace(); // As in AOT::generateCreateMappedArguments().
     }
 
     // Creates an arguments object but leaves it uninitialized. This is dangerous if we GC right

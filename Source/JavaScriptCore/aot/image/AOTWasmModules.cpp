@@ -223,6 +223,7 @@ public:
             const Vector<uint32_t>& targets = procedure.jumpTable(table).targetOffsets;
             RELEASE_ASSERT(place + targets.size() * sizeof(int32_t) <= bytes.size());
             for (size_t entry = 0; entry < targets.size(); ++entry) {
+                RELEASE_ASSERT(isValidIndirectJumpTarget(bytes, targets[entry]));
                 int32_t distance = static_cast<int32_t>(targets[entry]) - static_cast<int32_t>(place);
                 memcpySpan(bytes.subspan(place + entry * sizeof(int32_t), sizeof(int32_t)), asByteSpan(distance));
             }
@@ -333,10 +334,16 @@ private:
     bool m_isOutOfReach { false };
 };
 
+// Such a memory is never a signaling one, so each function has the code that checks and no other.
+static bool hasOnlyCheckingCode(const Wasm::ModuleInformation& info)
+{
+    return info.memoryCount() && info.memory(0).isMemory64();
+}
+
 static std::optional<uint32_t> findGlobalToPass(const Wasm::ModuleInformation& info)
 {
     bool mayUseBaselineTier = info.m_usesTailCalls.loadRelaxed() || info.m_usesLegacyExceptions.loadRelaxed() || info.m_usesModernExceptions.loadRelaxed();
-    if (!info.memoryCount() || mayUseBaselineTier)
+    if (!info.memoryCount() || hasOnlyCheckingCode(info) || mayUseBaselineTier)
         return std::nullopt;
     for (uint32_t index = 0; index < info.globals.size(); ++index) {
         const Wasm::GlobalInformation& global = info.globals[index];
@@ -510,6 +517,11 @@ struct WasmModuleCompiler {
 
     WasmFunctionFailure compileFunction(Wasm::FunctionCodeIndex functionIndex, Wasm::ImageCodeFlavor flavor, BuildContext& buildContext, WasmFunctionCode& result) const
     {
+        if (flavor == Wasm::ImageCodeFlavor::Trapping && hasOnlyCheckingCode(info)) {
+            WasmFunctionFailure failure = compileFunction(functionIndex, Wasm::ImageCodeFlavor::Checking, buildContext, result);
+            result.dependsOnFlavor = false;
+            return failure;
+        }
         bool usesOptimizingTier = flavor == Wasm::ImageCodeFlavor::Trapping || !info.memoryCount();
         if (usesOptimizingTier && !usesGCTypes && !info.usesSIMD(functionIndex)) {
             WasmFunctionCode optimized;
@@ -560,8 +572,10 @@ struct WasmModuleCompiler {
         result.handlers.reserveInitialCapacity((*compiled)->exceptionHandlers.size());
         for (const Wasm::UnlinkedHandlerInfo& handler : (*compiled)->exceptionHandlers) {
             uint32_t place = 0;
-            if (handler.m_type != Wasm::HandlerType::Delegate)
+            if (handler.m_type != Wasm::HandlerType::Delegate) {
                 place = buffer.linkBuffer().offsetOf(context.catchEntrypoints[numberOfEntrypointsTaken++]);
+                RELEASE_ASSERT(isValidIndirectJumpTarget(buffer.bytes(), place));
+            }
             result.handlers.append(Wasm::HandlerInImage { static_cast<uint32_t>(handler.m_type), handler.m_start, handler.m_end, handler.m_tryDepth, handler.m_exceptionIndexOrDelegateTarget, place });
         }
         RELEASE_ASSERT(numberOfEntrypointsTaken == context.catchEntrypoints.size());
@@ -605,6 +619,7 @@ struct WasmModuleCompiler {
         };
         auto generateWithoutRelocations = [&](ASCIILiteral what, uint32_t index, const auto& emit) -> Vector<uint8_t> {
             RelocatableCode stub = generate(what, index, [&](CCallHelpers& jit, RelocationRecorder&) {
+                jit.emitIndirectCallTarget();
                 emit(jit);
             });
             RELEASE_ASSERT(stub.relocations.isEmpty());
@@ -622,6 +637,7 @@ struct WasmModuleCompiler {
             recorder.jump({ SymbolSpace::WebAssembly, Wasm::imageSymbolOf(Wasm::ImageStub::ThrowException) });
         });
         stubOf(Wasm::ImageStub::CatchRunway) = generate("stub"_s, 2, [](CCallHelpers& jit, RelocationRecorder&) {
+            jit.emitIndirectJumpTarget();
             Wasm::emitCatchInWasm(jit);
         });
         stubOf(Wasm::ImageStub::FaultWithoutFrame) = generate("stub"_s, 3, [](CCallHelpers& jit, RelocationRecorder&) {
@@ -704,8 +720,7 @@ static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReaso
     if (source.size() > Wasm::maxModuleSize)
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::UsesCodeInImage::No));
-    Wasm::ensureWorklist().enqueue(plan.get());
-    plan->waitForCompletion();
+    Wasm::Module::completeSync(plan.get());
     if (plan->failed())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::Module> validated = Wasm::Module::create(plan.get());
@@ -744,7 +759,8 @@ static void compileFunctions(std::span<const std::unique_ptr<PendingWasmModule>>
             auto& body = module->compiler.info.functions[Wasm::FunctionCodeIndex(function)];
             uint32_t bodySize = safeCast<uint32_t>(body.end - body.start);
             tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Trapping });
-            tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Checking });
+            if (!hasOnlyCheckingCode(module->compiler.info))
+                tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Checking });
         }
     }
     std::ranges::stable_sort(tasks, std::ranges::greater { }, &WasmFunctionTask::bodySize);
@@ -863,6 +879,7 @@ namespace {
 struct ModuleUnits {
     uint32_t append(const RelocatableCode& code, std::optional<Wasm::ImageCodeFlavor> flavor = std::nullopt, uint32_t directEntry = 0, uint32_t directEntryWithZero = 0)
     {
+        RELEASE_ASSERT(!flavor || isValidIndirectCallTarget(code.bytes.span(), 0));
         units.append(LinkUnit { code.bytes.span(), code.relocations.span(), codeUnitAlignment });
         flavors.append(flavor);
         directEntries.append({ directEntry, directEntryWithZero });
@@ -871,6 +888,7 @@ struct ModuleUnits {
 
     uint32_t append(const Vector<uint8_t>& bytes)
     {
+        RELEASE_ASSERT(isValidIndirectCallTarget(bytes.span(), 0));
         units.append(LinkUnit { bytes.span(), { }, codeUnitAlignment });
         flavors.append(std::nullopt);
         directEntries.append({ 0, 0 });

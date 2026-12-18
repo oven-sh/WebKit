@@ -75,10 +75,10 @@ void emitFillJob(StubAssembler& jit, const JobOperands& operands, const JobRegis
     jit.store64(next, Address(queue, MicrotaskQueue::offsetOfEnd()));
 }
 
-void emitPublishJob(StubAssembler& jit, InternalMicrotask task, JSPromise::Status status, const JobRegisters& registers)
+void emitPublishJob(StubAssembler& jit, InternalMicrotask task, JSPromise::Status status, const JobRegisters& registers, uint8_t flags)
 {
     const auto [queue, slot, next, scratch] = registers;
-    const uint64_t taskAndStatus = static_cast<uint64_t>(task) | static_cast<uint64_t>(status) << 8;
+    const uint64_t taskAndStatus = static_cast<uint64_t>(task) | static_cast<uint64_t>(static_cast<uint8_t>(status) | flags) << 8;
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), scratch);
     jit.or64(TrustedImm64(static_cast<int64_t>(taskAndStatus << promiseFlagsShift)), scratch);
     jit.store64(scratch, Address(slot, QueuedTask::offsetOfDispatcher()));
@@ -161,11 +161,8 @@ void emitTakePerformMicrotaskJob(StubAssembler& jit, const HeadJobRegisters& reg
     isLeftToJobLoop.append(branchIfNotFunctionType(jit, function, scratch));
     isLeftToJobLoop.append(jit.branchTest64(CCallHelpers::NonZero, argumentOfJob(slot, 2)));
     isLeftToJobLoop.append(jit.branchTest64(CCallHelpers::NonZero, argumentOfJob(slot, 3)));
-    isLeftToJobLoop.append(jit.branch64(CCallHelpers::NotEqual, argumentOfJob(slot, 1), TrustedImm64(JSValue::ValueUndefined)));
-    Jump hasNoAsyncContext = emitBranchIfTracksNoAsyncContext(jit, scratch);
-    emitLoadCurrentAsyncContext(jit, scratch);
-    isLeftToJobLoop.append(jit.branch64(CCallHelpers::NotEqual, scratch, TrustedImm64(JSValue::ValueUndefined)));
-    hasNoAsyncContext.link(&jit);
+    emitPutAsyncContextOfJobInPlace(jit, argumentOfJob(slot, 1), scratch, function, isLeftToJobLoop);
+    jit.load64(argumentOfJob(slot, 0), function);
     emitDequeueHeadJob(jit, queue, scratch);
 }
 
@@ -176,6 +173,7 @@ void emitTakeFunctionResumeJob(StubAssembler& jit, const HeadJobRegisters& regis
     jit.load64(argumentOfJob(slot, 2), saved);
     jit.load32(Address(saved, JSCell::structureIDOffset()), scratch);
     isLeftToJobLoop.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
+    isLeftToJobLoop.append(jit.branchTest32(CCallHelpers::Zero, Address(saved, SavedFrame::offsetOfLiveSlotMapOffsetPlusOne())));
     emitPutAsyncContextOfJobInPlace(jit, argumentOfJob(slot, 3), scratch, value, isLeftToJobLoop);
     jit.load64(argumentOfJob(slot, 1), value);
     emitDequeueHeadJobAndPrefetch(jit, queue, scratch, PrefetchedJobs::FunctionResumes);

@@ -151,7 +151,7 @@ bool MachineThreads::tryCopyOtherThreadStacks(const AbstractLocker& locker, void
     *size = 0;
 
     auto& currentThread = Thread::currentSingleton();
-    const ListHashSet<Ref<Thread>>& threads = m_threadGroup->threads(locker);
+    const OrderedHashSet<Ref<Thread>>& threads = m_threadGroup->threads(locker);
     auto isOtherThread = [&](const Ref<Thread>& thread) {
         return thread.ptr() != &currentThread && thread.ptr() != &conductorThread;
     };
@@ -216,7 +216,7 @@ static void growBuffer(size_t size, void** buffer, size_t* capacity)
         fastFree(*buffer);
 
     *capacity = WTF::roundUpToMultipleOf(WTF::pageSize(), size * 2);
-    *buffer = fastMalloc(*capacity);
+    *buffer = StorageMalloc::malloc(*capacity);
 }
 
 void MachineThreads::gatherConservativeRoots(ConservativeRoots& conservativeRoots, JITStubRoutineSet& jitStubRoutines, CodeBlockSet& codeBlocks, CurrentThreadState* conductingMutatorState, Thread* conductorThread)

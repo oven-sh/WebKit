@@ -166,12 +166,12 @@ static Vector<uint8_t> encodeSlotHandlers(const StubBlob& blob)
     offsets.reserveInitialCapacity(sizeof(SlotHandlers) / sizeof(void*));
     for (SlotHandlerTable table : allSlotHandlerTables) {
         for (Slot::Kind kind : slotKindsWithHandlers)
-            offsets.append(blob.offsetOf(slotHandlerFor(table, kind)).value_or(offsetOfAbsentStub));
+            offsets.append(blob.offsetForIndirectCall(slotHandlerFor(table, kind)).value_or(offsetOfAbsentStub));
     }
     for (AnswerHandlerTable table : allAnswerHandlerTables) {
         const std::array handlers = answerHandlerKeys(table);
         for (unsigned bits = 0; bits < numberOfSlotKindsWithHandlers; ++bits)
-            offsets.append(bits < handlers.size() ? blob.offsetOf(handlers[bits]).value_or(offsetOfAbsentStub) : offsetOfAbsentStub);
+            offsets.append(bits < handlers.size() ? blob.offsetForIndirectCall(handlers[bits]).value_or(offsetOfAbsentStub) : offsetOfAbsentStub);
     }
     return bytesOf(offsets);
 }
@@ -257,6 +257,8 @@ OptionSet<ImageFlag> flagsForUnseenCode(const Typed::Facts& facts, const Compile
     RELEASE_ASSERT(!facts.unseenCodeCanRun() || facts.linked().unseenCodeCanRun);
     if (facts.unseenCodeCanRun() || facts.unseenScriptsCanRun())
         flags.add(ImageFlag::AdmitsUnknownJavaScript);
+    if (facts.linked().takesNamesFromTables)
+        flags.add(ImageFlag::TakesNamesFromTables);
     if (facts.setsMainModulePath())
         flags.add(ImageFlag::SetsMainModulePath);
     const Typed::Program& program = facts.program();
@@ -875,6 +877,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             if (context.options().obfuscates())
                 hidePathsOfModules(program, inputs.facts, inputs.plan, context);
             internPiecesOfModulePaths(program);
+            internTextsOfEngineNames(program);
             steps.didFinish("hide paths of modules, intern pieces of paths"_s);
             internTextsMadeByFunctions(program, result.functions, context);
             steps.didFinish("intern texts made by functions"_s);
@@ -1132,6 +1135,8 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             StepTimes steps(context, nameOfLaneSteps);
             sections[ImageSection::FaultSites] = encodeFaultSites(functions, result.layout.bodyStarts.span(), context);
             steps.didFinish("encode fault sites"_s);
+            sections[ImageSection::InlinedStrings] = encodeInlinedStrings(findInlinedStrings(program, functions, numbers).span(), context.parallelLoops());
+            steps.didFinish("encode inlined strings"_s);
         },
     });
     times.didFinish("lanes behind the layout of code"_s);

@@ -36,8 +36,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace MachineContext {
+namespace JSC::MachineContext {
 
 template<typename T = void*> T stackPointer(const PlatformRegisters&);
 
@@ -405,8 +404,20 @@ inline std::optional<CodePtr<PlatformRegistersPCPtrTag>> instructionPointer(cons
     return std::nullopt;
 }
 
+// If the interrupted instruction is the target of an indirect branch, the new one would have to be a BTI.
+inline void clearBranchType(PlatformRegisters& regs)
+{
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    constexpr uint64_t branchTypeMask = 3 << 10; // PSTATE.BTYPE
+    regs.machineContext.pstate &= ~branchTypeMask;
+#else
+    UNUSED_PARAM(regs);
+#endif
+}
+
 inline void setInstructionPointer(PlatformRegisters& regs, CodePtr<CFunctionPtrTag> value)
 {
+    clearBranchType(regs);
 #if USE(PLATFORM_REGISTERS_WITH_PROFILE)
     WTF_WRITE_PLATFORM_REGISTERS_PC_WITH_PROFILE(regs, value.taggedPtr());
 #elif USE(DARWIN_REGISTER_MACROS)
@@ -418,6 +429,7 @@ inline void setInstructionPointer(PlatformRegisters& regs, CodePtr<CFunctionPtrT
 
 inline void setInstructionPointer(PlatformRegisters& regs, void* value)
 {
+    clearBranchType(regs);
 #if USE(PLATFORM_REGISTERS_WITH_PROFILE)
     WTF_WRITE_PLATFORM_REGISTERS_PC_WITH_PROFILE(regs, value);
 #elif USE(DARWIN_REGISTER_MACROS) && HAVE(HARDENED_MACH_EXCEPTIONS) && CPU(ARM64E)
@@ -857,7 +869,6 @@ inline void* llintInstructionPointer(const mcontext_t& machineContext)
 #endif // HAVE(MACHINE_CONTEXT)
 #endif // !ENABLE(C_LOOP)
 
-}
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

@@ -747,7 +747,7 @@ String canonicalizeUnicodeLocaleID(const ASCIICString& tag)
 String canonicalizeUnicodeLocaleID(const StringView tag)
 {
     ASSERT(tag.containsOnlyASCII());
-    return canonicalizeUnicodeLocaleID(tag.ascii());
+    return canonicalizeUnicodeLocaleID(makeLossyASCIICString(tag));
 }
 
 Vector<String> canonicalizeLocaleList(JSGlobalObject* globalObject, JSValue locales)
@@ -1179,7 +1179,7 @@ Vector<String> numberingSystemsForLocale(const String& locale)
     });
 
     UErrorCode status = U_ZERO_ERROR;
-    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(locale.ascii().data(), &status));
+    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(makeLossyASCIICString(locale).data(), &status));
     ASSERT(U_SUCCESS(status));
     auto defaultSystemName = String::fromLatin1(unumsys_getName(defaultSystem.get()));
 
@@ -1191,7 +1191,7 @@ Vector<String> numberingSystemsForLocale(const String& locale)
 String defaultNumberingSystemForLocale(const String& dataLocale)
 {
     UErrorCode status = U_ZERO_ERROR;
-    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(dataLocale.ascii().data(), &status));
+    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(makeLossyASCIICString(dataLocale).data(), &status));
     ASSERT(U_SUCCESS(status));
     return String::fromLatin1(unumsys_getName(defaultSystem.get()));
 }
@@ -1199,7 +1199,7 @@ String defaultNumberingSystemForLocale(const String& dataLocale)
 String defaultCalendarForLocale(const String& dataLocale)
 {
     UErrorCode status = U_ZERO_ERROR;
-    auto calendars = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_getKeywordValuesForLocale("calendar", dataLocale.ascii().data(), false, &status));
+    auto calendars = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_getKeywordValuesForLocale("calendar", makeLossyASCIICString(dataLocale).data(), false, &status));
     ASSERT(U_SUCCESS(status));
     int32_t length;
     const char* name = uenum_next(calendars.get(), &length, &status);
@@ -2083,14 +2083,13 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
         {
             UErrorCode status = U_ZERO_ERROR;
             auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZoneIDEnumeration(UCAL_ZONE_TYPE_CANONICAL, nullptr, nullptr, &status));
-            ASSERT(U_SUCCESS(status));
-            int32_t count = uenum_count(enumeration.get(), &status);
-            ASSERT(U_SUCCESS(status));
-            primaryNames.reserveInitialCapacity(count);
-            for (int32_t index = 0; index < count; ++index) {
-                int32_t length = 0;
-                const char* pointer = uenum_next(enumeration.get(), &length, &status);
-                ASSERT(U_SUCCESS(status));
+            if (U_FAILURE(status)) [[unlikely]] {
+                // One name without a canonical form fails the enumeration above. This one has all the names.
+                status = U_ZERO_ERROR;
+                enumeration.reset(ucal_openTimeZones(&status));
+            }
+            int32_t length = 0;
+            while (const char* pointer = uenum_next(enumeration.get(), &length, &status)) {
                 StringView timeZone(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
                 if (!isValidTimeZoneNameFromICUTimeZone(timeZone))
                     continue;

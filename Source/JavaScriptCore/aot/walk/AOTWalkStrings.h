@@ -74,7 +74,6 @@ bool isRangeOfPieceInOrder(Walker&, const PieceOfString&);
 Reference buildLengthOfPiece(Walker&, const PieceOfString&, Origin);
 std::optional<PieceOfString> pieceReadInLoop(Walker&, Reference text, Origin);
 Reference codePointOfCharacterInSight(Walker&, Reference character);
-Reference buildOnlyCharacter(Walker&, Reference string, Origin);
 void noteCodePointBesideCharacter(Walker&, Reference character, Reference codePoint);
 Reference buildLengthOfCharacterInSight(Walker&, Reference character, Origin);
 Reference buildLengthOnlyJoin(Walker&, ValueID text, Origin, Vector<ValueID, 2>& joinsThatFailWhereReaderFails);
@@ -94,6 +93,7 @@ Reference buildParsedIntegerOfRange(Walker&, const PieceOfString&, Reference rad
 Reference buildSearchForAtomOfRegExp(Walker&, const BodyValue& call, BuiltinOverloadID, const RegExpWrittenForCall&, Reference string, Origin);
 
 bool buildCharacterByIndex(Walker&, const BodyValue&, const InputsOfTypedOperation&);
+void readCharactersInFrontOfLoop(Walker&, BlockID inputHead, const Effects& effectsOfLoop);
 bool readsCharacterOfText(InlineBuiltin);
 bool buildEqualityOnStrings(Walker&, const BodyValue&, const InputsOfTypedOperation&);
 bool buildRelationOnStrings(Walker&, const BodyValue&, const InputsOfTypedOperation&);

@@ -28,6 +28,7 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "BlockDirectoryInlines.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "Collector.h"
 #include "Heap.h"
 #include "HeapInlines.h"
@@ -141,6 +142,25 @@ MarkedBlock::Handle* BlockDirectory::findBlockForAllocation(LocalAllocator& allo
     }
 }
 
+#if BUSE(HARDENED_MALLOC)
+RetiredMemory& BlockDirectory::retiredBlocks()
+{
+    markedSpace().heap().assertIsAccessHolder();
+    return m_retiredBlocks;
+}
+
+void BlockDirectory::retire(void* blockSpace)
+{
+    retiredBlocks().add(markedSpace(), blockSpace);
+}
+
+void BlockDirectory::releaseRetiredMemory()
+{
+    while (void* blockSpace = m_retiredBlocks.tryTake(markedSpace()))
+        subspace()->alignedMemoryAllocator()->freeAlignedMemory(blockSpace);
+}
+#endif
+
 MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
 {
     bool hasBlocks = m_blocks.size() > m_freeBlockIndices.size();
@@ -148,8 +168,18 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
     // didAddBlock() and addBlock(), where it may not. A block that they have no room for is not made.
     bool hasRoomForBlock = !MarkedBlockCage::isRequired() || heap.cage().willAddBlock(heap.vm(), *this);
     MarkedBlock::Handle* handle = nullptr;
-    if (hasRoomForBlock) [[likely]]
-        handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes);
+    if (hasRoomForBlock) [[likely]] {
+        void* blockSpace = nullptr;
+#if BUSE(HARDENED_MALLOC)
+        if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
+            blockSpace = retiredBlocks().tryTake(markedSpace());
+#endif
+        handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
+#if BUSE(HARDENED_MALLOC)
+        if (!handle && blockSpace) [[unlikely]]
+            retiredBlocks().add(markedSpace(), blockSpace);
+#endif
+    }
     if (!handle) {
         if (MarkedBlockCage::isRequired()) {
             // Where the set or the list has no room, the heap of Structures is not what is full.

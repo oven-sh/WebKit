@@ -436,7 +436,7 @@ private:
     public:
         static OutOfLineList* create(unsigned capacity)
         {
-            return new (NotNull, fastMalloc(sizeof(OutOfLineList) + capacity * sizeof(T))) OutOfLineList(0, capacity);
+            return new (NotNull, WTF_MALLOC_FOR_CLASS(OutOfLineList, sizeof(OutOfLineList) + capacity * sizeof(T))) OutOfLineList(0, capacity);
         }
         
         static void destroy(OutOfLineList* list)

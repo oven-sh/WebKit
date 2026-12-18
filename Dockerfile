@@ -52,6 +52,7 @@ RUN ( apt-get update || \
     git \
     python3 \
     python3-pip \
+    unzip \
     xz-utils \
     ninja-build \
     software-properties-common \
@@ -88,6 +89,17 @@ RUN curl -fsSL --retry 5 --retry-connrefused \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
     && rm /tmp/node.tar.xz \
     && node --version
+
+# Install Bun (for offlineasm and JavaScriptCore's other generators). The `generators` job of ci.yml reads these two ARGs.
+ARG BUN_VERSION=1.4.4
+ARG BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+RUN curl -fsSL --retry 5 --retry-connrefused \
+        "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" \
+        -o /tmp/bun.zip \
+    && echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - \
+    && unzip -qj /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin \
+    && rm /tmp/bun.zip \
+    && bun --version
 
 # Install modern CMake for Ubuntu
 ARG CMAKE_VERSION=4.4.4
@@ -153,8 +165,6 @@ RUN export ARCH_PATH="x86_64-linux-gnu" \
 # Install additional WebKit build dependencies
 RUN apt-get update && apt-get install -y \
     libxml2-dev \
-    ruby \
-    ruby-dev \
     bison \
     gawk \
     perl \
@@ -416,7 +426,7 @@ ENV RELEASE_FLAGS=${RELEASE_FLAGS}
 # little: one caller is enough. So jsc must also hold no copy of glibc's always-inline wrappers (memcpy.inline, ...): a
 # wrapper that was not inlined cannot see the size of the destination, and calls the plain function.
 #
-# Where HARDENING_FLAGS has -mbranch-protection=pac-ret: Tools/Scripts/check-signed-return-addresses.py.
+# Where HARDENING_FLAGS has -mbranch-protection=pac-ret: Tools/Scripts/check-signed-return-addresses.py, and with +bti check-indirect-branch-targets.py.
 #
 # clang searches C_INCLUDE_PATH (gcc-13's builtin-header dir) before its own
 # resource dir, so C TUs including <immintrin.h> (mimalloc static.c, -march=nehalem)
@@ -435,7 +445,7 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
     if [ -n "$ENABLE_SANITIZERS" ]; then \
         export ENABLE_ASSERTS="ON"; \
     fi && \
-    # Programs (perl, ruby, python) are the container's, never the sysroot's: those are aarch64 and cannot run here.
+    # Programs (perl, bun, python) are the container's, never the sysroot's: those are aarch64 and cannot run here.
     CROSS_CMAKE="" && \
     if [ "$LINUX_ARCH" = aarch64 ]; then \
         CROSS_CMAKE="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_SYSROOT=$SYSROOT_AARCH64 -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"; \
@@ -503,6 +513,7 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
         ! llvm-nm --defined-only $WEBKIT_OUT_DIR/bin/jsc | grep -E ' [a-z_0-9]+\.inline(\.llvm\.[0-9]+)?$' || { echo "error: these _FORTIFY_SOURCE wrappers were not inlined, so they check nothing" >&2; exit 1; }; \
     fi && \
     case "$HARDENING_FLAGS" in *-mbranch-protection=pac-ret*) python3 /webkit/Tools/Scripts/check-signed-return-addresses.py $WEBKIT_OUT_DIR/bin/jsc ;; esac && \
+    case "$HARDENING_FLAGS" in *-mbranch-protection=*bti*) python3 /webkit/Tools/Scripts/check-indirect-branch-targets.py $WEBKIT_OUT_DIR/bin/jsc ;; esac && \
     cp -r $WEBKIT_OUT_DIR/lib/*.a /output/lib && \
     cp $WEBKIT_OUT_DIR/*.h /output/include && \
     cp -r $WEBKIT_OUT_DIR/bin /output/bin && \

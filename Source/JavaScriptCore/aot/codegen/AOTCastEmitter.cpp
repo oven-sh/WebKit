@@ -140,6 +140,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES ValueID CastEmitter::unboxingBehindTestForInt32(c
         return false;
     };
     for (ValueID id : m_code.valuesOf(taken.to)) {
+        if (generator().keepsValuesInHeapFrame() && m_code.at(id).traits().maySuspend())
+            break;
         ValueID user = mayUnboxLater && m_code.at(id).opcode == Opcode::Narrowed ? m_code.onlyUserOf(id) : id;
         const Operation& unboxing = m_code.at(user ? user : id);
         if (unboxing.opcode != Opcode::Unbox || (unboxing.representation != Representation::Int32 && unboxing.representation != Representation::Int64))
@@ -454,6 +456,8 @@ ValueID CastEmitter::sumAfterNumberTest(const ValueContext& test)
         const Edge& fails = m_code.at(end.notTaken());
         if (!passes.arguments().empty() || !fails.arguments().empty() || m_code.at(fails.to).frequency != BlockFrequency::Rare || generator().singlePredecessorOf(passes.to) != from || generator().leavesTurnLaidOut(passes.to))
             return { };
+        if (isAfterOtherTest && fails.to != m_code.at(m_code.at(test.block()).terminator.notTaken()).to)
+            return { };
         ValueID next;
         for (ValueID id : m_code.valuesOf(passes.to)) {
             if (m_code.at(id).opcode != Opcode::Narrowed) {
@@ -475,7 +479,7 @@ ValueID CastEmitter::sumAfterNumberTest(const ValueContext& test)
             return takesNumber && isBoxedSum ? next : ValueID();
         }
         bool testsOtherOperand = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number && m_code.useCountOf(number) == 1;
-        if (isAfterOtherTest || !testsOtherOperand)
+        if (isAfterOtherTest || !testsOtherOperand || m_code.valuesOf(passes.to).back() != next)
             return { };
         from = passes.to;
         condition = next;

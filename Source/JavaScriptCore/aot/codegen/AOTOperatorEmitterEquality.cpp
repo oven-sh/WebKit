@@ -119,6 +119,8 @@ public:
         if (zero.opcode != Opcode::Integer || zero.integer())
             return { };
         ValueID dividend = divided.dividendOperand();
+        if (!generator().mayReadNonOperand(dividend))
+            return { };
         Representation representation = representationOf(dividend);
         Range dividends = typeOf(dividend).integers;
         Range divisors = typeOf(divided.divisorOperand()).integers;
@@ -229,6 +231,8 @@ public:
             Condition areSame = equal(leftInteger->value, rightInteger->value);
             if (leftInteger->mayBeMarker && rightInteger->mayBeMarker && (leftInteger->markerIsNaN || rightInteger->markerIsNaN))
                 areSame = logicalAnd(areSame, logicalNot(integers.isMarker(Operand(Representation::OptionalInt64, leftInteger->value.value()))));
+            if ((leftInteger->isRounded || rightInteger->isRounded) && (typeOf(leftInteger->isRounded ? left : right).primitives & Primitive::WholeNumber))
+                areSame = logicalAnd(areSame, logicalNot(integers.isMarker(Operand(Representation::OptionalInt64, (leftInteger->isRounded ? rightInteger : leftInteger)->value.value()))));
             if (emittersCheckProofs()) {
                 Condition areEqual = equal(numberOrNaN(value, left), numberOrNaN(value, right));
                 if (get(left).is<OptionalNumber>() && get(right).is<OptionalNumber>())

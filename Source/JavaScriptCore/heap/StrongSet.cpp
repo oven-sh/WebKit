@@ -41,7 +41,7 @@ StrongBlock::StrongBlock(StrongSet* strongSet)
 
 StrongBlock* StrongBlock::create(StrongSet* strongSet)
 {
-    void* memory = fastCompactAlignedMalloc(blockSize, blockSize);
+    void* memory = WTF_COMPACT_ALIGNED_MALLOC_FOR_CLASS(StrongBlock, blockSize, blockSize);
     return new (NotNull, memory) StrongBlock(strongSet);
 }
 

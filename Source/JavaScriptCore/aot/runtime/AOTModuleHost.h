@@ -406,6 +406,8 @@ JS_EXPORT_PRIVATE bool wasLoadedByPreloadHook(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool wasRunByPreloadHook(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void setNeedsMockReinstall(JSGlobalObject*, ModuleID, bool waits = true);
 JS_EXPORT_PRIVATE bool evaluateLinkedModuleBeforeMock(JSGlobalObject*, ModuleID, bool displacesEarlierMock, bool displacesModule, bool keepsOriginalIntact);
+JS_EXPORT_PRIVATE bool isRequestedBesideCommonJSModule(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE Vector<String, 2> importersLoadedWithRunningCommonJSModule(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE JSPromise* pendingEvaluation(JSGlobalObject*, ModuleID, bool hasAlreadyWaited);
 JS_EXPORT_PRIVATE JSPromise* pendingEvaluationInGraph(JSGlobalObject*, ModuleID file);
 JS_EXPORT_PRIVATE void countMockCall(JSGlobalObject*, std::optional<ModuleID>, ASCIILiteral otherwise, ASCIILiteral call, ASCIILiteral factory);
@@ -522,7 +524,7 @@ JS_EXPORT_PRIVATE JSValue mockedModuleEvaluationError(JSGlobalObject*, ModuleID)
 JS_EXPORT_PRIVATE bool runMocksInGraph(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void didChangePlugins(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool setMock(JSGlobalObject*, ModuleID, JSObject* mock, JSValue requireReturnValue, bool keepsEarlierMockForImporters = false);
-JS_EXPORT_PRIVATE bool tryKeepOriginalIntact(JSGlobalObject*, ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed = false);
+JS_EXPORT_PRIVATE bool tryKeepOriginalIntact(JSGlobalObject*, ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed = false, bool isPatchedByPreload = false);
 JS_EXPORT_PRIVATE bool hasIntactOriginal(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void displaceEntryParent(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void reportReloadableFileKept(JSGlobalObject*, ModuleID);

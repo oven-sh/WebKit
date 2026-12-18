@@ -31,6 +31,7 @@
 
 #include "CallFrameInlines.h"
 #include "CodeBlockHash.h"
+#include "DFGCommon.h"
 #include "DirectEvalCodeCache.h"
 #include "ICStatusMap.h"
 #include "JSCell.h"
@@ -81,7 +82,7 @@ struct StringJumpTable;
 enum class AccessType : int8_t;
 enum class CompilationResult : uint8_t;
 enum class JITType : uint8_t;
-enum ReoptimizationMode { DontCountReoptimization, CountReoptimization };
+enum ReoptimizationMode : uint8_t { DontCountReoptimization, CountReoptimization };
 
 #if ENABLE(JIT)
 namespace DFG {
@@ -300,6 +301,7 @@ public:
     void getICStatusMap(ICStatusMap& result);
     
 #if ENABLE(JIT)
+    RefPtr<BaselineJITCode> sharedBaselineCode();
     void setupWithUnlinkedBaselineCode(Ref<BaselineJITCode>);
 
     static constexpr ptrdiff_t offsetOfJITData() { return OBJECT_OFFSETOF(CodeBlock, m_jitData); }
@@ -686,6 +688,11 @@ public:
 
 #if ENABLE(JIT)
     NODELETE unsigned numberOfDFGCompiles();
+    void noteUncountedReoptimization()
+    {
+        if (m_uncountedReoptimizations < maxUncountedReoptimizationsForStatistics)
+            m_uncountedReoptimizations++;
+    }
 
     NODELETE int32_t codeTypeThresholdMultiplier() const;
 
@@ -747,7 +754,7 @@ public:
 
     void forceOptimizationSlowPathConcurrently();
 
-    void setOptimizationThresholdBasedOnCompilationResult(CompilationResult);
+    void setOptimizationThresholdBasedOnCompilationResult(CompilationResult, ReoptimizationMode = CountReoptimization);
     
     NODELETE BytecodeIndex bytecodeIndexForExit(BytecodeIndex) const;
     uint32_t osrExitCounter() const { return m_osrExitCounter; }
@@ -869,12 +876,24 @@ public:
     // concurrent compilation threads finish what they're doing.
     mutable ConcurrentJSLock m_lock;
 
+    // Two bytes of eight bits each. The counters are byte-typed so that MSVC packs them with the bools, and no field
+    // lies across the two bytes, so that no compiler takes a third: the fields behind them keep their offsets.
 #if ENABLE(JIT)
-    uint8_t m_capabilityLevelState : 2; // DFG::CapabilityLevel. Byte-typed so MSVC packs it with the bools below.
+    uint8_t m_capabilityLevelState : 2 { DFG::CapabilityLevelNotSet }; // DFG::CapabilityLevel
+    static constexpr unsigned uncountedReoptimizationsBits = 2;
+    uint8_t m_uncountedExitReoptimizations : uncountedReoptimizationsBits { 0 };
+    uint8_t m_uncountedWatchpointReoptimizations : uncountedReoptimizationsBits { 0 };
+    static constexpr unsigned maxUncountedReoptimizations = 3;
+    static_assert(maxUncountedReoptimizations < (1u << uncountedReoptimizationsBits));
 #endif
-
     bool m_didFailJITCompilation : 1;
     bool m_didFailFTLCompilation : 1;
+
+#if ENABLE(JIT)
+    static constexpr unsigned uncountedReoptimizationsForStatisticsBits = 6;
+    uint8_t m_uncountedReoptimizations : uncountedReoptimizationsForStatisticsBits { 0 };
+    static constexpr unsigned maxUncountedReoptimizationsForStatistics = (1u << uncountedReoptimizationsForStatisticsBits) - 1;
+#endif
     bool m_hasBeenCompiledWithFTL : 1;
     bool m_isJettisoned : 1;
 
@@ -955,6 +974,8 @@ protected:
 #endif
 #if ENABLE(DFG_JIT)
     void tallyFrequentExitSites();
+    enum class OnlyCoverageExits : bool { No, Yes };
+    bool hasOnlyExitedInOwnCode(OnlyCoverageExits);
 #else
     void tallyFrequentExitSites() { }
 #endif

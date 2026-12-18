@@ -260,9 +260,9 @@ macro findHashedSlot(instance, structureID, uid, makeKey, entry, scratch, miss)
     move uid, scratch
     lshifti constexpr AOT::HashedSlot::uidHashShift, scratch
     addi scratch, entry
+    makeKey(uid, entry)
     andq InstanceHashedSlotOffsetMask[instance], entry
     addp InstanceHashedSlots[instance], entry
-    makeKey(uid)
     bpneq uid, HashedSlotKey[entry], .secondWay
     bieq structureID, SlotStructureID[entry], .found
 .secondWay:
@@ -280,10 +280,11 @@ macro findHashedSlot(instance, structureID, uid, makeKey, entry, scratch, miss)
 .found:
 end
 
-macro makeKeyOfRead(uid)
+macro makeKeyOfRead(uid, entry)
 end
 
-macro makeKeyOfStore(uid)
+macro makeKeyOfStore(uid, entry)
+    addi constexpr (AOT::HashedSlot::offsetForAccess(AOT::SlotAccess::Store)), entry
     orp constexpr AOT::SlotAccess::Store, uid
 end
 
@@ -4666,6 +4667,10 @@ else
     const CalleeFrameAtEntry = -CallerFrameAndPCSize
 end
 
+# Compiled code calls these too, where no bytecode is left to run, so they lie beside the trampolines.
+endSectionPart()
+section "trampolines"
+
 global _llint_aot_char_code_at_thunk
 _llint_aot_char_code_at_thunk:
     loadi CalleeFrameAtEntry + ArgumentCountIncludingThis + LowWordOffset[sp], t0
@@ -5390,6 +5395,9 @@ _llint_aot_set_add_thunk:
     addInThunk(constexpr JSSetType, 1, macro (value) move ValueEmpty, value end, .setAddHostFunction)
 .setAddHostFunction:
     jmp _llint_native_call_trampoline
+
+endSectionPart()
+section "bytecode"
 end
 
 if not C_LOOP

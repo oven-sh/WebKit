@@ -27,6 +27,7 @@
 #include "PureNaN.h"
 #include <atomic>
 #include <cmath>
+#include <wtf/FastMalloc.h>
 #include <wtf/Forward.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/HashTraits.h>
@@ -37,8 +38,20 @@
 
 namespace JSC {
 class JSCell;
+class JSValue;
+enum class Unknown;
+template<typename T, typename Traits> class WriteBarrier;
 }
 WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE(JSC::JSCell);
+
+namespace WTF {
+template<> struct AllocatorOfElements<JSC::JSValue> {
+    using Type = ValuesMalloc;
+};
+template<> struct AllocatorOfElements<JSC::WriteBarrier<JSC::Unknown, RawValueTraits<JSC::Unknown>>> {
+    using Type = ValuesMalloc;
+};
+}
 
 namespace JSC {
 

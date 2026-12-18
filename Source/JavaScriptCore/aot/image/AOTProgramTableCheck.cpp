@@ -183,7 +183,7 @@ static BoundsOfTablePart landmarkOfTablePart(const ProgramTables& tables, TableP
     case TablePartID::FieldTable:
         return boundsOf(ProgramTableIndex::fieldTable);
     case TablePartID::Statics:
-        return boundsOf(ProgramTableIndex::staticsLayout);
+        return boundsOf(ProgramTableIndex::staticsRuns);
     case TablePartID::Functions:
         return boundsOf(ProgramTableIndex::functionRecordNumbers);
     case TablePartID::FunctionSources:
@@ -373,14 +373,22 @@ static void checkModuleTables(const JoinedTables& check)
         case ModuleStartStepData::Operation::AbandonOnThrow:
         case ModuleStartStepData::Operation::ResumeLoadOnThrow:
             return step.operand() < numberOfModules && !step.hasFlag();
+        case ModuleStartStepData::Operation::CallStartsOfRequests:
+        case ModuleStartStepData::Operation::UpToRequest:
+            return step.operand() <= tables.moduleRequests().size() && !step.hasFlag();
         }
         return false;
     };
+    bool requestsHaveEnds = true;
+    for (size_t index = 1; index < steps.size(); ++index) {
+        bool namesFirst = steps[index - 1].operation() == ModuleStartStepData::Operation::CallStartsOfRequests;
+        requestsHaveEnds &= namesFirst == (steps[index].operation() == ModuleStartStepData::Operation::UpToRequest) && (!namesFirst || steps[index - 1].operand() < steps[index].operand());
+    }
     bool everyRowBeginsBehindAnEnd = std::ranges::all_of(starts, [&](uint32_t firstStep) {
         return firstStep < steps.size() && (!firstStep || steps[firstStep - 1].endsRow());
     });
     bool hasRowsOfPlan = starts.empty() ? steps.empty() : starts.size() == numberOfModules && !steps.empty() && !steps.front().bits && steps.back().endsRow();
-    check.expect(hasRowsOfPlan && everyRowBeginsBehindAnEnd && std::ranges::all_of(steps, namesWhatExists), "TableOutOfBounds"_s, { }, "moduleStartSteps"_s);
+    check.expect(hasRowsOfPlan && everyRowBeginsBehindAnEnd && requestsHaveEnds && std::ranges::all_of(steps, namesWhatExists), "TableOutOfBounds"_s, { }, "moduleStartSteps"_s);
 
     std::span<const UncompiledModuleData> uncompiledModules = tables.modulesOfUncompiledCode();
     bool listsUncompiledCode = std::ranges::is_sorted(uncompiledModules, { }, &UncompiledModuleData::module) && std::ranges::all_of(uncompiledModules, [&](const UncompiledModuleData& entry) {
@@ -628,6 +636,47 @@ static void checkFunctionTables(const JoinedTables& check)
         auto entries = spanReinterpretCast<const FunctionSourceEntry>(check.bytes.subspan(sources.numberOfEntries ? sources.entriesOffset : 0, sizeOfEntries));
         check.expect(std::ranges::is_sorted(entries, { }, [](const FunctionSourceEntry& entry) -> uint32_t { return entry.function; }), "TableNotSorted"_s, { }, "functionSources"_s);
         check.expect(std::ranges::all_of(entries, [&](const FunctionSourceEntry& entry) { return entry.start < entry.end && entry.end <= sources.sourceSize; }), "TableOutOfBounds"_s, { }, "functionSources"_s);
+    }
+}
+
+static void checkStateOfLibraryModules(const JoinedTables& check)
+{
+    using Kind = StateOfLibraryModuleData::Kind;
+    auto isLibraryModule = [&](ModuleID module) {
+        return module && check.program.at(module).kind == ModuleKind::RuntimeSource;
+    };
+    auto isListed = [&](ModuleID module, Kind kind, uint32_t place) {
+        auto states = std::ranges::equal_range(check.tables.stateOfLibraryModules(), module.index(), { }, &StateOfLibraryModuleData::module);
+        return std::ranges::any_of(states, [&](const StateOfLibraryModuleData& state) {
+            return state.kind() == kind && state.first <= place && place - state.first < state.count;
+        });
+    };
+
+    for (uint32_t index = 0; index < check.program.functions.size(); ++index) {
+        FunctionID id(index);
+        ModuleID module = check.program.at(id).module;
+        uint32_t cell = check.numbers.closureCellNumber(id);
+        if (cell && isLibraryModule(module))
+            check.expect(isListed(module, Kind::Closures, cell), "StateOfLibraryModuleIsNotListed"_s, id);
+    }
+
+    for (uint32_t index = 0; index < check.program.layouts.size(); ++index) {
+        LayoutID id(index);
+        FunctionID constructor = check.program.at(id).constructor;
+        ModuleID module = constructor ? check.program.at(constructor).module : ModuleID();
+        if (check.plan.hasClassRecord(id) && isLibraryModule(module))
+            check.expect(isListed(module, Kind::Classes, index), "StateOfLibraryModuleIsNotListed"_s, id);
+    }
+
+    const Vector<PlacedVariable>& variables = check.numbers.statics().variables;
+    for (uint32_t index = 0; index < variables.size(); ++index) {
+        VariableID id(index);
+        if (!variables[index].hasWordInStatics() || check.plan.promotedEnvironments().find(id))
+            continue;
+        ModuleID module = check.program.at(id).module;
+        bool isAlwaysStoredFirst = check.encoder.facts.variable(id).location.initialization != Typed::InitializationState::Unknown;
+        if (!isAlwaysStoredFirst && isLibraryModule(module))
+            check.expect(isListed(module, Kind::Variables, variables[index].offset), "StateOfLibraryModuleIsNotListed"_s, module);
     }
 }
 
@@ -1408,6 +1457,7 @@ void checkProgramTables(const TableInputs& inputs, const ImageNumbers& numbers, 
     checkModuleTables(check);
     checkRowsNamedByNumber(check);
     checkFunctionTables(check);
+    checkStateOfLibraryModules(check);
     if (!build.diagnostics().hasErrors())
         checkNamesForHeapSnapshots(check);
     checkListedFunctions(check);

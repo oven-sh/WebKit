@@ -193,6 +193,8 @@ bool BuiltinCallEmitter::isEmittedWithBlock(BlockID block, BlockID later)
     const Block& second = code.at(later);
     if (first.frequency != second.frequency || first.isInLoop != second.isInLoop || !generator().blockDominates(block, later))
         return false;
+    if (EdgeID handler = code.handlerOf(block); handler && generator().blockDominates(block, code.at(handler).to))
+        return false;
     if (!first.isInLoop)
         return true;
     BlockID head = second.terminator.kind == TerminatorKind::Jump ? code.at(second.terminator.next()).to : BlockID();

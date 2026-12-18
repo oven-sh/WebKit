@@ -35,6 +35,7 @@
 #include "CyclicModuleRecord.h"
 #include "Error.h"
 #include "ExceptionHelpers.h"
+#include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSMapInlines.h"
@@ -52,6 +53,7 @@
 #endif
 #include "ObjectConstructor.h"
 #include "SyntheticModuleRecord.h"
+#include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/text/MakeString.h>
@@ -109,6 +111,7 @@ void AbstractModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(thisObject, visitor);
     visitor.append(thisObject->m_moduleLoader);
     visitor.append(thisObject->m_moduleEnvironment);
+    visitor.append(thisObject->m_sourceEnvironment);
     visitor.append(thisObject->m_moduleNamespaceObject);
     visitor.append(thisObject->m_deferredNamespaceObject);
     visitor.append(thisObject->m_cycleRoot);
@@ -121,14 +124,16 @@ void AbstractModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_asyncParentModules.begin(), thisObject->m_asyncParentModules.end());
     for (const auto& [key, loadedModule] : thisObject->m_loadedModules)
         visitor.append(loadedModule.m_module);
-#if ENABLE(AOT)
-    if (thisObject->vm().hasCompiledCode() && !thisObject->inherits<AOT::ModuleRecord>()) {
-        for (const auto& resolution : thisObject->m_resolutionCache.values())
-            visitor.appendUnbarriered(resolution.moduleRecord);
-        for (const auto& resolution : thisObject->m_linkedImports.values())
-            visitor.appendUnbarriered(resolution.moduleRecord);
-    }
+#if USE(BUN_JSC_ADDITIONS)
+    for (const auto& resolution : thisObject->m_prelinkedImportResolutions)
+        visitor.appendUnbarriered(resolution.moduleRecord);
 #endif
+#if ENABLE(AOT)
+    for (const auto& resolution : thisObject->m_linkedImports.values())
+        visitor.appendUnbarriered(resolution.moduleRecord);
+#endif
+    for (const auto& resolution : thisObject->m_resolutionCache.values())
+        visitor.appendUnbarriered(resolution.moduleRecord);
 }
 
 DEFINE_VISIT_CHILDREN(AbstractModuleRecord);
@@ -186,6 +191,9 @@ void AbstractModuleRecord::appendRequestedModule(const Identifier& moduleName, R
 void AbstractModuleRecord::addStarExportEntry(const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType)
 {
     m_starExportEntries.add({ moduleName.impl(), moduleRequestType });
+#if USE(BUN_JSC_ADDITIONS)
+    m_reexportsNames = true;
+#endif
 }
 
 void AbstractModuleRecord::addImportEntry(const ImportEntry& entry)
@@ -198,6 +206,9 @@ void AbstractModuleRecord::addImportEntry(const ImportEntry& entry)
 
 void AbstractModuleRecord::addExportEntry(const ExportEntry& entry)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    m_reexportsNames |= entry.type == ExportEntry::Type::Indirect;
+#endif
     bool isNewEntry = m_exportEntries.add(entry.exportName.impl(), entry).isNewEntry;
     UNUSED_PARAM(isNewEntry);
     // This is guaranteed by the parser.
@@ -238,7 +249,12 @@ auto AbstractModuleRecord::ExportEntry::createIndirect(const Identifier& exportN
 
 auto AbstractModuleRecord::ExportEntry::createNamespace(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType) -> ExportEntry
 {
-    return ExportEntry { Type::Namespace, moduleRequestType, exportName, moduleName, Identifier(), Identifier() };
+    return ExportEntry { Type::Namespace, moduleRequestType, exportName, moduleName, Identifier::fromUid(*std::bit_cast<SymbolImpl*>(&Symbols::starNamespacePrivateName)), Identifier() };
+}
+
+auto AbstractModuleRecord::ExportEntry::createSource(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType) -> ExportEntry
+{
+    return ExportEntry { Type::Source, moduleRequestType, exportName, moduleName, Identifier::fromUid(*std::bit_cast<SymbolImpl*>(&Symbols::starSourcePrivateName)), Identifier() };
 }
 
 auto AbstractModuleRecord::Resolution::notFound() -> Resolution
@@ -267,7 +283,7 @@ bool AbstractModuleRecord::Resolution::isSameBinding(const Resolution& other) co
     return false;
 }
 
-AbstractModuleRecord* AbstractModuleRecord::hostResolveImportedModule(JSGlobalObject*, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType)
+AbstractModuleRecord* AbstractModuleRecord::hostResolveImportedModule(JSGlobalObject* globalObject, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType)
 {
     if (auto iter = m_loadedModules.find(ModuleMapKey { moduleName.impl(), moduleRequestType }); iter != m_loadedModules.end())
         return iter->value.m_module.get();
@@ -277,11 +293,15 @@ AbstractModuleRecord* AbstractModuleRecord::hostResolveImportedModule(JSGlobalOb
     if (m_prelinked) {
         for (unsigned i = 0; i < m_requestedModules.size(); ++i) {
             const ModuleRequest& request = m_requestedModules[i];
-            if (request.m_specifier.impl() == moduleName.impl() && request.type() == moduleRequestType)
-                return prelinkedRequestedModule(i);
+            if (request.m_specifier.impl() == moduleName.impl() && request.type() == moduleRequestType) {
+                if (AbstractModuleRecord* record = prelinkedRequestedModule(i))
+                    return record;
+            }
         }
     }
 #endif
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    throwTypeError(globalObject, scope, makeString("Imported module '"_s, StringView(moduleName.impl()), "' is not loaded."_s));
     return nullptr;
 }
 
@@ -307,7 +327,10 @@ void AbstractModuleRecord::convertPrelinkedToEager()
 {
     ASSERT(m_prelinked && !m_prelinkedEntriesMaterialized);
     materializePrelinkedEntries();
-    m_prelinkedImportResolutions.clear();
+    {
+        Locker locker { cellLock() };
+        m_prelinkedImportResolutions.clear();
+    }
     m_prelinked = nullptr;
     m_prelinkedEntriesMaterialized = false;
 }
@@ -490,8 +513,10 @@ auto AbstractModuleRecord::tryResolveImportPrelinked(JSGlobalObject* globalObjec
 {
     const PrelinkedModuleGraph::Import* import = &entry;
     auto imports = m_prelinked->imports(prelinkedModule());
-    if (m_prelinkedImportResolutions.size() != imports.size()) [[unlikely]]
+    if (m_prelinkedImportResolutions.size() != imports.size()) [[unlikely]] {
+        Locker locker { cellLock() };
         m_prelinkedImportResolutions = FixedVector<Resolution>(imports.size());
+    }
     Resolution& memo = m_prelinkedImportResolutions[import - imports.data()];
     if (memo.moduleRecord || memo.type != Resolution::Type::Resolved) [[likely]]
         return memo;
@@ -500,8 +525,13 @@ auto AbstractModuleRecord::tryResolveImportPrelinked(JSGlobalObject* globalObjec
         resolution = Resolution::notFound();
     else
         resolution = prelinkedResolution(globalObject, import->resolution(), import->resolvedModule, import->resolvedLocalSid, import->request(), import->importNameSid);
-    if (resolution && (resolution->type == Resolution::Type::Resolved || resolution->type == Resolution::Type::NotFound))
-        memo = *resolution;
+    if (resolution && (resolution->type == Resolution::Type::Resolved || resolution->type == Resolution::Type::NotFound)) {
+        {
+            Locker locker { cellLock() };
+            memo = *resolution;
+        }
+        vm().writeBarrier(this);
+    }
     return resolution;
 }
 
@@ -591,6 +621,24 @@ void AbstractModuleRecord::setImportedModule(JSGlobalObject* globalObject, const
     m_loadedModules.set(key, LoadedModuleRequest { vm, request, record, this });
 }
 
+#if ENABLE(AOT)
+void AbstractModuleRecord::forgetCachedResolutions()
+{
+    Locker locker { cellLock() };
+    m_resolutionCache.clear();
+}
+
+void AbstractModuleRecord::forgetRequests()
+{
+    Locker locker { cellLock() };
+    m_loadedModules.clear();
+#if USE(BUN_JSC_ADDITIONS)
+    m_resolvedRequests.clear();
+#endif
+    m_requestedModules.clear();
+}
+#endif
+
 auto AbstractModuleRecord::resolveImport(JSGlobalObject* globalObject, const Identifier& localName, AbstractModuleRecord** requestedModule) -> Resolution
 {
 #if USE(BUN_JSC_ADDITIONS)
@@ -627,7 +675,7 @@ auto AbstractModuleRecord::resolveImportByName(JSGlobalObject* globalObject, con
         return Resolution::notFound();
 
     const ImportEntry& importEntry = *optionalImportEntry;
-    if (importEntry.type == AbstractModuleRecord::ImportEntryType::Namespace)
+    if (importEntry.type == AbstractModuleRecord::ImportEntryType::Namespace || importEntry.type == AbstractModuleRecord::ImportEntryType::Source)
         return Resolution::notFound();
 
     AbstractModuleRecord* importedModule = hostResolveImportedModule(globalObject, importEntry.moduleRequest, importEntry.moduleRequestType);
@@ -729,17 +777,11 @@ auto AbstractModuleRecord::tryGetCachedResolution(UniquedStringImpl* exportName)
 
 void AbstractModuleRecord::cacheResolution(UniquedStringImpl* exportName, const Resolution& resolution)
 {
-#if ENABLE(AOT)
-    if (vm().hasCompiledCode() && !inherits<AOT::ModuleRecord>()) {
-        {
-            Locker locker { cellLock() };
-            m_resolutionCache.add(exportName, resolution);
-        }
-        vm().writeBarrier(this);
-        return;
+    {
+        Locker locker { cellLock() };
+        m_resolutionCache.add(exportName, resolution);
     }
-#endif
-    m_resolutionCache.add(exportName, resolution);
+    vm().writeBarrier(this);
 }
 
 #if ENABLE(AOT)
@@ -1278,10 +1320,11 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
                 continue;
             }
 
-            case ExportEntry::Type::Namespace: {
+            case ExportEntry::Type::Namespace:
+            case ExportEntry::Type::Source: {
                 AbstractModuleRecord* importedModuleRecord = moduleRecord->hostResolveImportedModule(globalObject, exportEntry.moduleName, exportEntry.moduleRequestType);
                 RETURN_IF_EXCEPTION(scope, Resolution::error());
-                Resolution resolution { Resolution::Type::Resolved, importedModuleRecord, vm.propertyNames->starNamespacePrivateName };
+                Resolution resolution { Resolution::Type::Resolved, importedModuleRecord, exportEntry.importName };
                 if (!mergeToCurrentTop(resolution))
                     return Resolution::ambiguous();
                 continue;
@@ -1433,10 +1476,11 @@ auto AbstractModuleRecord::resolveExportByName(JSGlobalObject* globalObject, con
         case ExportEntry::Type::Local:
             ASSERT(!entry.localName.isNull());
             return Resolution { Resolution::Type::Resolved, this, bindingName(entry) };
-        case ExportEntry::Type::Namespace: {
+        case ExportEntry::Type::Namespace:
+        case ExportEntry::Type::Source: {
             AbstractModuleRecord* importedModuleRecord = hostResolveImportedModule(globalObject, entry.moduleName, entry.moduleRequestType);
             RETURN_IF_EXCEPTION(scope, Resolution::error());
-            return Resolution { Resolution::Type::Resolved, importedModuleRecord, vm.propertyNames->starNamespacePrivateName };
+            return Resolution { Resolution::Type::Resolved, importedModuleRecord, entry.importName };
         }
         case ExportEntry::Type::Indirect:
             if (std::optional<Resolution> cachedResolution = tryGetCachedResolution(exportName.impl()))
@@ -1472,7 +1516,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
 
 #if ASSERT_ENABLED
     if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(this))
-        ASSERT(cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked);
+        ASSERT(cyclic->status() != CyclicModuleRecord::Status::New);
 #endif
 
     // https://tc39.es/ecma262/#sec-getmodulenamespace
@@ -1580,10 +1624,11 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
             case ExportEntry::Type::Local:
                 candidate = { Resolution::Type::Resolved, moduleRecord, moduleRecord->bindingName(exportEntry) };
                 break;
-            case ExportEntry::Type::Namespace: {
+            case ExportEntry::Type::Namespace:
+            case ExportEntry::Type::Source: {
                 AbstractModuleRecord* importedModuleRecord = moduleRecord->hostResolveImportedModule(globalObject, exportEntry.moduleName, exportEntry.moduleRequestType);
                 RETURN_IF_EXCEPTION(scope, nullptr);
-                candidate = { Resolution::Type::Resolved, importedModuleRecord, vm.propertyNames->starNamespacePrivateName };
+                candidate = { Resolution::Type::Resolved, importedModuleRecord, exportEntry.importName };
                 break;
             }
             case ExportEntry::Type::Indirect:
@@ -1709,6 +1754,73 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
     return moduleNamespaceObject;
 }
 
+// The environment of materializeSourceEnvironment() has one variable, the binding "*source*".
+static constexpr unsigned sourceBindingOffset = 0;
+
+static JSModuleEnvironment* createSourceEnvironment(JSGlobalObject* globalObject, AbstractModuleRecord* moduleRecord, JSObject* source)
+{
+    VM& vm = globalObject->vm();
+    SymbolTable* symbolTable = SymbolTable::create(vm);
+    auto offset = symbolTable->takeNextScopeOffset(NoLockingNecessary);
+    ASSERT(offset.offset() == sourceBindingOffset);
+    symbolTable->add(NoLockingNecessary, vm.propertyNames->starSourcePrivateName.impl(), SymbolTableEntry(VarOffset(offset)));
+
+    auto* environment = JSModuleEnvironment::create(vm, globalObject, nullptr, symbolTable, jsTDZValue(), moduleRecord);
+    environment->variableAt(offset).set(vm, environment, source);
+    return environment;
+}
+
+JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
+{
+#if ENABLE(WEBASSEMBLY)
+    if (auto* wasmModuleRecord = dynamicDowncast<WebAssemblyModuleRecord>(this))
+        return wasmModuleRecord->moduleSource();
+#endif
+#if USE(BUN_JSC_ADDITIONS)
+    // The host makes the module source of any other record. The binding "*source*" keeps what the host gave, so the host
+    // makes it once. Until then each source phase import asks again, and gets what the host throws.
+    if (m_sourceEnvironment)
+        return m_sourceEnvironment->variableAt(ScopeOffset(sourceBindingOffset)).get().getObject();
+    if (auto* hostModuleSource = globalObject->globalObjectMethodTable()->moduleLoaderModuleSource) {
+        VM& vm = globalObject->vm();
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        JSObject* source = hostModuleSource(globalObject, moduleLoader(), moduleKey(), this);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (source)
+            m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));
+        return source;
+    }
+#else
+    UNUSED_PARAM(globalObject);
+#endif
+    return nullptr;
+}
+
+void AbstractModuleRecord::materializeSourceEnvironment(JSGlobalObject* globalObject)
+{
+    if (m_sourceEnvironment)
+        return;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSObject* source = moduleSource(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+    ASSERT(source);
+#if USE(BUN_JSC_ADDITIONS)
+    // moduleSource() made the environment for a module source of the host.
+    if (m_sourceEnvironment)
+        return;
+#endif
+    m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));
+}
+
+JSModuleEnvironment* AbstractModuleRecord::environmentForBinding(const Identifier& localName)
+{
+    if (localName == vm().propertyNames->starSourcePrivateName)
+        return m_sourceEnvironment.get();
+    return m_moduleEnvironment.get();
+}
+
 // https://tc39.es/proposal-defer-import-eval/#sec-GatherAsynchronousTransitiveDependencies
 void AbstractModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, HashSet<AbstractModuleRecord*>& seen)
 {
@@ -1752,7 +1864,7 @@ void AbstractModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashS
         //   8.b. Let additionalModules be GatherAsynchronousTransitiveDependencies(requiredModule, seen).
         //   8.c. For each Module Record m of additionalModules, do
         //     8.c.i. If result does not contain m, then append m to result.
-        for (auto& request : cyclic->requestedModules() | std::views::reverse)
+        for (auto& request : cyclic->requestedModulesToLink() | std::views::reverse)
             stack.append(JSModuleLoader::getImportedModule(cyclic, request));
     }
     // 9. Return result.
@@ -1810,7 +1922,7 @@ bool AbstractModuleRecord::readyForSyncExecution(HashSet<AbstractModuleRecord*>&
         // 9. For each ModuleRequest Record request of module.[[RequestedModules]], do
         //   9.a. Let requiredModule be GetImportedModule(module, request).
         //   9.b. If ReadyForSyncExecution(requiredModule, seen) is false, return false.
-        for (const ModuleRequest& request : cyclic->requestedModules())
+        for (const ModuleRequest& request : cyclic->requestedModulesToLink())
             stack.append(JSModuleLoader::getImportedModule(cyclic, request));
     }
     // 10. Return true.
@@ -1880,9 +1992,32 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if USE(BUN_JSC_ADDITIONS)
     {
-        HashSet<AbstractModuleRecord*> visited;
-        generateDeferredSyntheticModules(globalObject, visited);
+        LinkPreparation preparation(moduleLoader());
+#if ENABLE(AOT)
+        preparation.listsImportersOfWholeGraph = vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
+#endif
+        generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
+#if ENABLE(AOT)
+        if (preparation.listsImportersOfWholeGraph) {
+            AOT::ModuleRecord::listImporters(globalObject, this, preparation);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+#endif
+        readLazyExports(globalObject, preparation);
+        if (moduleLoader()->someModuleLacksLazyExport() && !scope.exception()) [[unlikely]]
+            readLazyExportsOfLinkedModules(globalObject);
+        if (scope.exception()) [[unlikely]] {
+#if ENABLE(AOT)
+            if (globalObject->aotInstance())
+                AOT::ModuleRecord::didFailLink(globalObject);
+#endif
+            return;
+        }
+#if ENABLE(AOT)
+        if (preparation.listsImportersOfWholeGraph)
+            AOT::ModuleRecord::willLinkListedModules(globalObject);
+#endif
     }
 #endif
 #if ENABLE(AOT)
@@ -1891,6 +2026,7 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
             AOT::ModuleLinkingStack stack;
+            AOT::LinkScope linkScope(globalObject);
             scope.release();
             compiled->innerModuleLinking(globalObject, stack, 0, WTF::move(scriptFetcher));
             return;
@@ -2116,6 +2252,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         case InternalMicrotask::ModuleLoadReturnModuleKey:
         case InternalMicrotask::ModuleLoadStoreError:
         case InternalMicrotask::ImportModuleNamespace:
+        case InternalMicrotask::ImportModuleSource:
         case InternalMicrotask::DynamicImportLoadSettled:
         case InternalMicrotask::DynamicImportEvaluateSettled:
         case InternalMicrotask::DynamicImportDeferLoadSettled:
@@ -2179,6 +2316,11 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
     if (auto status = module->status(); status == Status::EvaluatingAsync || status == Status::Evaluated) {
         // 2.a. If module.[[EvaluationError]] is EMPTY, return index.
         JSValue evaluationError = module->evaluationError();
+#if USE(BUN_JSC_ADDITIONS)
+        // The rest of its cycle was reset, see resetModulesOfRefusedRequires().
+        if (CyclicModuleRecord* root = module->cycleRoot(); root && root->status() == Status::Linked && !evaluationError) [[unlikely]]
+            RELEASE_AND_RETURN(scope, root->innerModuleEvaluation(globalObject, stack, index, referrerAsyncOrder, dynamicImportPromise));
+#endif
         if (!evaluationError)
             RELEASE_AND_RETURN(scope, index);
         // 2.b. Otherwise, return ? module.[[EvaluationError]].
@@ -2206,7 +2348,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
     // 10. Let evaluationList be a new empty List.
     OrderedHashSet<AbstractModuleRecord*> evaluationList;
     // 11. For each ModuleRequest Record request of module.[[RequestedModules]], do
-    for (const ModuleRequest& request : module->requestedModules()) {
+    for (const ModuleRequest& request : module->requestedModulesToLink()) {
         // 11.a. Let requiredModule be GetImportedModule(module, request).
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
         // 11.b. If request.[[Phase]] is defer, then
@@ -2267,7 +2409,14 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
                 cyclic = requiredModule->cycleRoot();
                 requiredModule = cyclic;
                 // 12.b.iv.2. Assert: requiredModule.[[Status]] is either EVALUATING-ASYNC or EVALUATED.
+#if USE(BUN_JSC_ADDITIONS)
+                // A cycle that was reset runs again, and this module of it had run before, see resetModulesOfRefusedRequires().
+                if (cyclic->status() == Status::Evaluating && stack.contains(cyclic)) [[unlikely]]
+                    module->setDFSAncestorIndex(std::min(module->dfsAncestorIndex(), cyclic->dfsAncestorIndex()));
+                ASSERT(cyclic->status() == Status::Evaluating || cyclic->status() == Status::EvaluatingAsync || cyclic->status() == Status::Evaluated);
+#else
                 ASSERT(cyclic->status() == Status::EvaluatingAsync || cyclic->status() == Status::Evaluated);
+#endif
                 // 12.b.iv.3. If requiredModule.[[EvaluationError]] is not empty, return ? requiredModule.[[EvaluationError]].
                 if (JSValue error = cyclic->evaluationError()) {
                     scope.throwException(globalObject, error);
@@ -2357,7 +2506,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 // This is its own pass ahead of InnerModuleLinking because a generator runs user code, and user code can require() an
 // ES module that imports back into this graph. Such a load links and evaluates; started from inside InnerModuleLinking
 // it would find the records on the outer linking stack in the LINKING state and treat them as linked.
-void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* globalObject, HashSet<AbstractModuleRecord*>& visited)
+void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* globalObject, LinkPreparation& preparation)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2366,22 +2515,209 @@ void AbstractModuleRecord::generateDeferredSyntheticModules(JSGlobalObject* glob
         RELEASE_AND_RETURN(scope, synthetic->runDeferredGenerator(globalObject));
 #if ENABLE(AOT)
     if (auto* compiled = AOT::compiledModule(vm, this))
-        RELEASE_AND_RETURN(scope, compiled->generateDeferredSyntheticModules(globalObject, visited));
+        RELEASE_AND_RETURN(scope, compiled->generateDeferredSyntheticModules(globalObject, preparation));
 #endif
 
     // Everything below a record that has been linked went through this pass when that link started.
     auto* module = dynamicDowncast<CyclicModuleRecord>(this);
     if (!module || module->status() != CyclicModuleRecord::Status::Unlinked)
         return;
-    if (!visited.add(this).isNewEntry)
+    if (!preparation.visited.add(this).isNewEntry)
         return;
 
-    for (const ModuleRequest& request : module->requestedModules()) {
+    Vector<LinkPreparation::Request, 8> requests;
+    bool requestsLazyExports = false;
+    for (const ModuleRequest& request : module->requestedModulesToLink()) {
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
         checkSafeToRecurse(globalObject, scope);
         RETURN_IF_EXCEPTION(scope, void());
-        requiredModule->generateDeferredSyntheticModules(globalObject, visited);
+        requiredModule->generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(requiredModule)) {
+            if (synthetic->hasLazyExports()) {
+                requestsLazyExports = true;
+                requests.append({ request.m_specifier.impl(), request.type(), true, synthetic });
+            }
+        } else if (requiredModule->mayReexportLazyExports() && !isPrelinked())
+            requests.append({ request.m_specifier.impl(), request.type(), false, requiredModule });
+    }
+    if (requestsLazyExports && !moduleLoader()->hasReexportedLazyExports() && reexportsNamesOfOtherModules())
+        moduleLoader()->setHasReexportedLazyExports();
+    if (!preparation.listsImportersOfWholeGraph)
+        preparation.append(module, requests.span());
+}
+
+AbstractModuleRecord::LinkPreparation::LinkPreparation(JSModuleLoader* loader)
+    : loader(loader)
+    , around(loader->innermostLinkPreparation())
+{
+    loader->setInnermostLinkPreparation(this);
+}
+
+AbstractModuleRecord::LinkPreparation::~LinkPreparation()
+{
+    loader->setInnermostLinkPreparation(around);
+}
+
+bool AbstractModuleRecord::LinkPreparation::isPreparedByLinkAround(AbstractModuleRecord* module)
+{
+    LinkPreparation* innermost = module->moduleLoader()->innermostLinkPreparation();
+    for (LinkPreparation* preparation = innermost ? innermost->around : nullptr; preparation; preparation = preparation->around) {
+        if (preparation->visited.contains(module))
+            return true;
+    }
+    return false;
+}
+
+void AbstractModuleRecord::LinkPreparation::append(CyclicModuleRecord* module, std::span<const Request> requestsOfModule)
+{
+    modules.append(module);
+    for (const Request& request : requestsOfModule)
+        requestedModules.append(request.module);
+    requests.append(requestsOfModule);
+    endsOfRequests.append(requests.size());
+}
+
+void AbstractModuleRecord::LinkPreparation::appendWithRequests(CyclicModuleRecord* module)
+{
+    Vector<Request, 8> requestsOfModule;
+    for (const ModuleRequest& request : module->requestedModulesToLink()) {
+        AbstractModuleRecord* requestedModule = JSModuleLoader::getImportedModule(module, request);
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(requestedModule)) {
+            if (synthetic->hasLazyExports())
+                requestsOfModule.append({ request.m_specifier.impl(), request.type(), true, synthetic });
+        } else if (requestedModule->mayReexportLazyExports() && !module->isPrelinked())
+            requestsOfModule.append({ request.m_specifier.impl(), request.type(), false, requestedModule });
+    }
+    append(module, requestsOfModule.span());
+}
+
+void AbstractModuleRecord::LinkPreparation::appendCompiledModule(uint32_t number)
+{
+    modules.append(jsNumber(number));
+    endsOfRequests.append(requests.size());
+}
+
+void AbstractModuleRecord::LinkPreparation::clearImporters()
+{
+    modules.overflowCheckNotNeeded();
+    modules.clear();
+    requestedModules.overflowCheckNotNeeded();
+    requestedModules.clear();
+    requests.clear();
+    endsOfRequests.clear();
+}
+
+std::optional<uint32_t> AbstractModuleRecord::LinkPreparation::compiledModuleAt(size_t index) const
+{
+    JSValue module = modules.at(index);
+    return module.isUInt32() ? std::optional(module.asUInt32()) : std::nullopt;
+}
+
+CyclicModuleRecord* AbstractModuleRecord::LinkPreparation::moduleAt(size_t index) const
+{
+    return uncheckedDowncast<CyclicModuleRecord>(modules.at(index));
+}
+
+auto AbstractModuleRecord::LinkPreparation::requestsAt(size_t index) const -> std::span<const Request>
+{
+    unsigned start = index ? endsOfRequests[index - 1] : 0;
+    return requests.subspan(start, endsOfRequests[index] - start);
+}
+
+bool AbstractModuleRecord::reexportsNamesOfOtherModules() const
+{
+    if (isPrelinked()) {
+        const PrelinkedModuleGraph& graph = *prelinkedGraph();
+        for (const auto& entry : graph.exports(prelinkedModule())) {
+            if (entry.kind() == PrelinkedModuleGraph::ExportKind::Indirect)
+                return true;
+        }
+        return !graph.starExports(prelinkedModule()).empty();
+    }
+    return m_reexportsNames;
+}
+
+// Reads the lazy exports that the modules of the graph import. That runs getters, which can be the program's own, so it comes
+// before InnerModuleLinking like the generators above, also in a graph whose link then fails. The generators come first: only
+// then is it known what a module exports.
+void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const LinkPreparation& preparation)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!preparation.modules.size())
+        return;
+    bool mayImportThroughOthers = vm.hasCompiledCode() || preparation.loader->hasReexportedLazyExports();
+    for (size_t index = 0; index < preparation.modules.size(); ++index) {
+#if ENABLE(AOT)
+        if (std::optional<uint32_t> number = preparation.compiledModuleAt(index)) {
+            AOT::ModuleRecord::readDeferredExportsOfImporter(globalObject, *number);
+            RETURN_IF_EXCEPTION(scope, void());
+            continue;
+        }
+#endif
+        CyclicModuleRecord* module = preparation.moduleAt(index);
+#if ENABLE(AOT)
+        if (auto* compiled = AOT::compiledModule(vm, module)) {
+            compiled->readDeferredExportsOfImports(preparation);
+            RETURN_IF_EXCEPTION(scope, void());
+            continue;
+        }
+#endif
+        module->setDidReadLazyExportsOfImports();
+        std::span<const LinkPreparation::Request> requests = preparation.requestsAt(index);
+        if (!std::ranges::any_of(requests, &LinkPreparation::Request::hasLazyExports) && !(mayImportThroughOthers && (!requests.empty() || module->isPrelinked())))
+            continue;
+        // A getter may have loaded and linked it.
+        if (module->status() != CyclicModuleRecord::Status::Unlinked)
+            continue;
+        module->readLazyExportsOfImports(globalObject, requests, mayImportThroughOthers);
+        JSModuleLoader::attachErrorInfo(globalObject, scope, module, module->moduleKey(), module->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
+// The pass above looks at modules that are to be linked. One that was linked without the value of an export, as the getter of that
+// was running, and has none since the getter threw, is linked already.
+void AbstractModuleRecord::readLazyExportsOfLinkedModules(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    MarkedArgumentBuffer modulesWithoutExport;
+    HashSet<AbstractModuleRecord*> visited { this };
+    Vector<AbstractModuleRecord*, 16> found { this };
+    while (!found.isEmpty()) {
+        auto* module = dynamicDowncast<CyclicModuleRecord>(found.takeLast());
+        if (!module)
+            continue;
+        if (module->wasLinkedWithoutLazyExport())
+            modulesWithoutExport.append(module);
+        for (const ModuleRequest& request : module->requestedModulesToLink()) {
+            AbstractModuleRecord* requested = module->prelinkedRequestedModule(request);
+            if (!requested) {
+                auto loaded = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
+                if (loaded == module->loadedModules().end())
+                    continue;
+                requested = loaded->value.m_module.get();
+            }
+            if (visited.add(requested).isNewEntry)
+                found.append(requested);
+        }
+    }
+    modulesWithoutExport.overflowCheckNotNeeded();
+    for (size_t index = 0; index < modulesWithoutExport.size(); ++index) {
+        auto* module = uncheckedDowncast<CyclicModuleRecord>(modulesWithoutExport.at(index));
+        // Set again where a getter that is running is passed by once more.
+        module->setWasLinkedWithoutLazyExport(false);
+        module->readLazyExportsOfImports(globalObject, { }, true);
+        if (!scope.exception()) [[likely]]
+            continue;
+        // The link under way doesn't need the export, and the next one asks again.
+        module->setWasLinkedWithoutLazyExport(true);
+        if (!scope.clearExceptionExceptTermination())
+            return;
     }
 }
 #endif
@@ -2440,7 +2776,7 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
     // 8. Append module to stack.
     stack.append(module);
     // 9. For each ModuleRequest Record request of module.[[RequestedModules]], do
-    for (const ModuleRequest& request : module->requestedModules()) {
+    for (const ModuleRequest& request : module->requestedModulesToLink()) {
         // 9.a. Let requiredModule be GetImportedModule(module, request).
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
         checkSafeToRecurse(globalObject, scope);
@@ -2463,6 +2799,14 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
             }
         }
     }
+#if ENABLE(AOT)
+    // The list that was made ahead of the link doesn't have this module.
+    if (vm.hasCompiledCode() && !module->didReadLazyExportsOfImports()) [[unlikely]] {
+        ASSERT(!AOT::ModuleRecord::isLinkListed(globalObject));
+        module->readLazyExportsOfImports(globalObject, { }, true);
+        RETURN_IF_EXCEPTION(scope, invalid);
+    }
+#endif
     // 10. Perform ? module.InitializeEnvironment().
     module->initializeEnvironment(globalObject, scriptFetcher);
     JSModuleLoader::attachErrorInfo(globalObject, scope, module, module->moduleKey(), module->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);
@@ -2484,7 +2828,7 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
             // 13.b.iii. Assert: requiredModule is a Cyclic Module Record.
             auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(requiredModule);
             // 13.b.iv. Set requiredModule.[[Status]] to LINKED.
-            cyclic->setStatus(Status::Linked);
+            cyclic->finishLinking(vm, Status::Linked);
             // 13.b.v. If requiredModule and module are the same Module Record, set done to true.
             done = requiredModule == module;
         } while (!done);
@@ -2551,6 +2895,31 @@ void AbstractModuleRecord::appendAsyncParentModule(VM& vm, AbstractModuleRecord*
     m_asyncParentModules.append({ vm, this, parentModule });
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+void AbstractModuleRecord::shrinkAsyncParentModules(size_t size)
+{
+    Locker locker { cellLock() };
+    m_asyncParentModules.shrink(size);
+}
+
+void AbstractModuleRecord::removeAsyncParentModules(const HashMap<CyclicModuleRecord*, int>& parents)
+{
+    Locker locker { cellLock() };
+    m_asyncParentModules.removeAllMatching([&](const WriteBarrier<AbstractModuleRecord>& parent) {
+        return parents.contains(uncheckedDowncast<CyclicModuleRecord>(parent.get()));
+    });
+}
+
+void AbstractModuleRecord::resetAsyncEvaluation()
+{
+    shrinkAsyncParentModules(0);
+    m_cycleRoot.clear();
+    m_asyncEvaluationOrder = { };
+    m_topLevelCapability.clear();
+    m_pendingAsyncDependencies = std::nullopt;
+}
+#endif
+
 void AbstractModuleRecord::dump()
 {
     dataLog("\nAnalyzing ModuleRecord key(", printableName(m_moduleKey), ")\n");
@@ -2579,6 +2948,10 @@ void AbstractModuleRecord::dump()
 
         case ExportEntry::Type::Namespace:
             dataLog("      [Namespace] ", "export(", printableName(exportEntry.exportName), "), module(", printableName(exportEntry.moduleName), ")\n");
+            break;
+
+        case ExportEntry::Type::Source:
+            dataLog("      [Source] ", "export(", printableName(exportEntry.exportName), "), module(", printableName(exportEntry.moduleName), ")\n");
             break;
         }
     }

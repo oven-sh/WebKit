@@ -885,7 +885,7 @@ HashSet<WebCore::ProcessIdentifier> WebsiteDataStore::activeWebProcesses() const
             if (process->isPrewarmed() || process->websiteDataStore() != this)
                 continue;
 
-            if (process->pageCount() || process->provisionalPageCount() || process->isRunningServiceWorkers())
+            if (process->pageCount() || process->provisionalPageCount() || process->isRunningServiceWorkers() || process->hasSharedWorkerClientProcessWithPages())
                 identifiers.add(process->coreProcessIdentifier());
         }
     }
@@ -2479,6 +2479,9 @@ WebsiteDataStoreParameters WebsiteDataStore::parameters()
     networkSessionParameters.mockPushSubscriptionOriginsForTesting = m_configuration->mockPushSubscriptionOriginsForTesting();
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     networkSessionParameters.isDeclarativeWebPushEnabled = m_configuration->isDeclarativeWebPushEnabled();
+#endif
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    networkSessionParameters.isBuiltInNotificationsEnabled = m_configuration->isBuiltInNotificationsEnabled();
 #endif
 #if PLATFORM(COCOA)
     networkSessionParameters.proxyConfigData = m_proxyConfigData;

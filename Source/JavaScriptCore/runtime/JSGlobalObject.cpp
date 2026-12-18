@@ -33,6 +33,8 @@
 #include "JSGlobalObject.h"
 
 #include "AOTRemovableFeature.h"
+#include "AbstractModuleSourceConstructor.h"
+#include "AbstractModuleSourcePrototype.h"
 #include "AggregateError.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
@@ -484,7 +486,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonParse, (JSGlobalObject* globalObject, CallFrame* ca
     auto json = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    return JSValue::encode(JSONParse(globalObject, json));
+    return JSValue::encode(callRemovable<RemovableFeature::JSONParse, RemovedFeatureStub::Throw, static_cast<JSValue (*)(JSGlobalObject*, StringView)>(JSONParse)>(globalObject, json));
 }
 
 JSC_DEFINE_HOST_FUNCTION(jsonStringify, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -995,8 +997,8 @@ JSGlobalObject::~JSGlobalObject()
 {
     clearWeakTickets();
 #if ENABLE(REMOTE_INSPECTOR)
-    protect(inspectorController())->globalObjectDestroyed();
-    m_inspectorDebuggable->globalObjectDestroyed();
+    if (m_inspectorController) [[likely]]
+        disconnectInspectorController();
 #endif
 
     if (m_debugger)
@@ -1133,10 +1135,7 @@ void JSGlobalObject::init(VM& vm)
 #endif
 
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorController = makeUnique<Inspector::JSGlobalObjectInspectorController>(*this);
-    lazyInitialize(m_inspectorDebuggable, JSGlobalObjectDebuggable::create(*this));
-    m_inspectorDebuggable->init();
-    m_consoleClient = protect(inspectorController())->consoleClient().get();
+    createInspectorController();
 #endif
 
     m_functionPrototype.set(vm, this, FunctionPrototype::create(vm, FunctionPrototype::createStructure(vm, this, jsNull()))); // The real prototype will be set once ObjectPrototype is created.
@@ -1217,6 +1216,17 @@ void JSGlobalObject::init(VM& vm)
         [] (const Initializer<JSFunction>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 0, init.vm.propertyNames->builtinNames().entriesPublicName().string(), mapProtoFuncEntries, ImplementationVisibility::Public, JSMapEntriesIntrinsic));
         });
+    // Shared by for-of loops and spreads over a Map or Set without storage, which finish on their first step.
+    m_exhaustedMapIterator.initLater(
+        [](const Initializer<JSMapIterator>& init) {
+            JSMap* map = JSMap::create(init.vm, init.owner->mapStructure());
+            init.set(JSMapIterator::create(init.vm, init.owner->mapIteratorStructure(), map, IterationKind::Entries));
+        });
+    m_exhaustedSetIterator.initLater(
+        [](const Initializer<JSSetIterator>& init) {
+            JSSet* set = JSSet::create(init.vm, init.owner->setStructure());
+            init.set(JSSetIterator::create(init.vm, init.owner->setIteratorStructure(), set, IterationKind::Values));
+        });
     m_setProtoValuesFunction.initLater(
         [] (const Initializer<JSFunction>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 0, init.vm.propertyNames->builtinNames().valuesPublicName().string(), setProtoFuncValues, ImplementationVisibility::Public, JSSetValuesIntrinsic));
@@ -1268,6 +1278,21 @@ void JSGlobalObject::init(VM& vm)
             thrower->freeze(init.vm);
             init.set(GetterSetter::create(init.vm, init.owner, thrower, thrower));
         });
+    m_abstractModuleSourcePrototype.initLater(
+        [](const Initializer<AbstractModuleSourcePrototype>& init) {
+            init.set(AbstractModuleSourcePrototype::create(init.vm, init.owner, AbstractModuleSourcePrototype::createStructure(init.vm, init.owner, init.owner->m_objectPrototype.get())));
+
+            // Make sure that the constructor gets initialized, too.
+            init.owner->m_abstractModuleSourceConstructor.get(init.owner);
+        });
+    m_abstractModuleSourceConstructor.initLater(
+        [](const Initializer<AbstractModuleSourceConstructor>& init) {
+            AbstractModuleSourcePrototype* prototype = init.owner->m_abstractModuleSourcePrototype.get(init.owner);
+            auto* constructor = AbstractModuleSourceConstructor::create(init.vm, AbstractModuleSourceConstructor::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()), prototype);
+            prototype->putDirectWithoutTransition(init.vm, init.vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+            init.set(constructor);
+        });
+
     m_typedArrayProto.initLater(
         [] (const Initializer<JSTypedArrayViewPrototype>& init) {
             init.set(JSTypedArrayViewPrototype::create(init.vm, init.owner, JSTypedArrayViewPrototype::createStructure(init.vm, init.owner, init.owner->m_objectPrototype.get())));
@@ -1793,6 +1818,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 
     m_defaultCollator.initLater(
         [] (const Initializer<IntlCollator>& init) {
+            JSC_BEGIN_REMOVABLE_ENTRY_POINT(IntlCollation, Abort, void)
             JSGlobalObject* globalObject = init.owner;
             VM& vm = init.vm;
             auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1801,6 +1827,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             RETURN_IF_EXCEPTION(scope, void());
             init.set(collator);
             globalObject->m_canDoASCIIUCADUCETLocaleCompare = collator->canDoASCIIUCADUCETComparison();
+            JSC_END_REMOVABLE_ENTRY_POINT
         });
 
     m_defaultDateTimeFormat.initLater(
@@ -2116,6 +2143,9 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::asyncFunctionDrive)].initLater([] (const Initializer<JSCell>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 2, "asyncFunctionDrive"_s, asyncFunctionDrive, ImplementationVisibility::Private));
         });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::resizeAsyncFunctionGenerator)].initLater([] (const Initializer<JSCell>& init) {
+            init.set(JSFunction::create(init.vm, init.owner, 1, "resizeAsyncFunctionGenerator"_s, resizeAsyncFunctionGenerator, ImplementationVisibility::Private));
+        });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::newHandledRejectedPromise)].initLater([] (const Initializer<JSCell>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 1, "newHandledRejectedPromise"_s, newHandledRejectedPromise, ImplementationVisibility::Private));
         });
@@ -2174,10 +2204,10 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             init.set(JSFunction::create(init.vm, init.owner, 1, "typedArrayViewPrivateFuncIsResizableOrGrowableSharedTypedArrayView"_s, typedArrayViewPrivateFuncIsResizableOrGrowableSharedTypedArrayView, ImplementationVisibility::Private));
         });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::typedArrayFromFast)].initLater([] (const Initializer<JSCell>& init) {
-            init.set(JSFunction::create(init.vm, init.owner, 2, "typedArrayViewTypedArrayFromFast"_s, typedArrayViewPrivateFuncTypedArrayFromFast, ImplementationVisibility::Private));
+            init.set(JSFunction::create(init.vm, init.owner, 2, "typedArrayViewTypedArrayFromFast"_s, JSC_REGISTERED_HOST_FUNCTION(typedArrayViewPrivateFuncTypedArrayFromFast), ImplementationVisibility::Private));
         });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayFromFastWithoutMapFn)].initLater([] (const Initializer<JSCell>& init) {
-        init.set(JSFunction::create(init.vm, init.owner, 2, "arrayFromFastWithoutMapFn"_s, arrayConstructorPrivateFromFastWithoutMapFn, ImplementationVisibility::Private));
+        init.set(JSFunction::create(init.vm, init.owner, 2, "arrayFromFastWithoutMapFn"_s, JSC_REGISTERED_HOST_FUNCTION(arrayConstructorPrivateFromFastWithoutMapFn), ImplementationVisibility::Private));
     });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::isDetached)].initLater([] (const Initializer<JSCell>& init) {
             init.set(JSFunction::create(init.vm, init.owner, 1, "typedArrayViewIsDetached"_s, typedArrayViewPrivateFuncIsDetached, ImplementationVisibility::Private));
@@ -2372,7 +2402,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             [] (LazyClassStructure::Initializer& init) { \
                 init.setPrototype(capitalName##Prototype::create(init.vm, init.global, capitalName##Prototype::createStructure(init.vm, init.global, init.global->prototypeBase ## Prototype()))); \
                 init.setStructure(instanceType::createStructure(init.vm, init.global, init.prototype)); \
-                auto* constructorPrototype = strcmp(#prototypeBase, "error") == 0 ? init.global->m_errorStructure.constructor(init.global) : init.global->functionPrototype(); \
+                JSObject* constructorPrototype = init.global->prototypeBase ## ConstructorBase(); \
                 init.setConstructor(capitalName ## Constructor::create(init.vm, capitalName ## Constructor::createStructure(init.vm, init.global, constructorPrototype), uncheckedDowncast<capitalName ## Prototype>(init.prototype))); \
             }); \
     }
@@ -3063,6 +3093,7 @@ void JSGlobalObject::fireWatchpointAndMakeAllArrayStructuresSlowPut(VM& vm)
     // isHavingABadTime() returns true. The concurrent JIT relies on this.
     m_havingABadTimeWatchpointSet->fireAll(vm, "Having a bad time");
     ASSERT(isHavingABadTime()); // The watchpoint is what tells us that we're having a bad time.
+    m_regExpGlobalData.substringGlobalAtomCache().clearMatchesButterfly();
 };
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -3079,6 +3110,11 @@ void JSGlobalObject::haveABadTime(VM& vm)
 
     if (isHavingABadTime())
         return;
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
+#endif
 
     DeferGC deferGC(vm);
 
@@ -3213,6 +3249,11 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
         return;
     }
 
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
+#endif
+
     DeferGC deferGC(vm);
 
     m_typedArraysInterceptIndexedStores = true;
@@ -3267,6 +3308,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
     visitor.append(thisObject->m_globalThis);
 
+    visitor.append(thisObject->m_structureOfStackTraceLimit);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContextData);
     visitor.append(thisObject->m_internalFieldTupleStructure);
@@ -3346,6 +3388,8 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_arrayProtoValuesFunction.visit(visitor);
     thisObject->m_asyncFromSyncIteratorProtoNextFunction.visit(visitor);
     thisObject->m_mapProtoEntriesFunction.visit(visitor);
+    thisObject->m_exhaustedMapIterator.visit(visitor);
+    thisObject->m_exhaustedSetIterator.visit(visitor);
     thisObject->m_setProtoValuesFunction.visit(visitor);
     thisObject->m_stringProtoSymbolIteratorFunction.visit(visitor);
     visitor.append(thisObject->m_objectProtoValueOfFunction);
@@ -3502,6 +3546,8 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_promiseSpeciesGetterSetter);
     visitor.append(thisObject->m_unhandledRejectionCallback);
 
+    thisObject->m_abstractModuleSourcePrototype.visit(visitor);
+    thisObject->m_abstractModuleSourceConstructor.visit(visitor);
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
@@ -3880,6 +3926,42 @@ void JSGlobalObject::installTypedArrayIteratorProtocolWatchpoint(JSObject* base,
     typedArrayPrototypeSymbolIteratorAbsenceWatchpoint(typedArrayType)->install(vm);
 }
 
+JSObject* JSGlobalObject::abstractModuleSourcePrototype() const
+{
+    return m_abstractModuleSourcePrototype.get(this);
+}
+
+JSObject* JSGlobalObject::abstractModuleSourceConstructor() const
+{
+    return m_abstractModuleSourceConstructor.get(this);
+}
+
+#if ENABLE(WEBASSEMBLY)
+JSObject* JSGlobalObject::webAssemblyModuleBasePrototype() const
+{
+    if (Options::useSourcePhaseImports())
+        return abstractModuleSourcePrototype();
+    return objectPrototype();
+}
+
+JSObject* JSGlobalObject::objectConstructorBase() const
+{
+    return functionPrototype();
+}
+
+JSObject* JSGlobalObject::errorConstructorBase() const
+{
+    return m_errorStructure.constructor(this);
+}
+
+JSObject* JSGlobalObject::webAssemblyModuleBaseConstructorBase() const
+{
+    if (Options::useSourcePhaseImports())
+        return abstractModuleSourceConstructor();
+    return functionPrototype();
+}
+#endif
+
 void JSGlobalObject::installTypedArrayPrototypeIteratorProtocolWatchpoint(JSTypedArrayViewPrototype* prototype)
 {
     VM& vm = this->vm();
@@ -4036,7 +4118,11 @@ void JSGlobalObject::setInspectable(bool inspectable)
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
+    if (!m_inspectorDebuggable) [[unlikely]]
+        return;
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
     m_inspectorDebuggable->setInspectable(inspectable);
+    JSC_END_REMOVABLE_ENTRY_POINT
 #else
     UNUSED_PARAM(inspectable);
 #endif
@@ -4046,7 +4132,7 @@ bool JSGlobalObject::inspectable() const
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
-    return m_inspectorDebuggable->inspectable();
+    return m_inspectorDebuggable && m_inspectorDebuggable->inspectable();
 #else
     return false;
 #endif
@@ -4055,7 +4141,8 @@ bool JSGlobalObject::inspectable() const
 void JSGlobalObject::setIsITML()
 {
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorDebuggable->setIsITML();
+    if (m_inspectorDebuggable)
+        m_inspectorDebuggable->setIsITML();
 #endif
 }
 
@@ -4064,7 +4151,8 @@ void JSGlobalObject::setName(const String& name)
     m_name = name;
 
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorDebuggable->update();
+    if (m_inspectorDebuggable) [[likely]]
+        m_inspectorDebuggable->update();
 #endif
 }
 
@@ -4246,7 +4334,20 @@ std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
         return Options::defaultErrorStackTraceLimit();
 
     VM& vm = this->vm();
-    JSValue value = errorConstructor->getDirect(vm, vm.propertyNames->stackTraceLimit);
+    JSValue value;
+    if (errorConstructor->structureID() == m_structureOfStackTraceLimit.value()) [[likely]]
+        value = errorConstructor->getDirect(m_offsetOfStackTraceLimit);
+    else {
+        Structure* structure = errorConstructor->structure();
+        PropertyOffset offset = structure->get(vm, vm.propertyNames->stackTraceLimit);
+        if (offset == invalidOffset)
+            return std::nullopt;
+        value = errorConstructor->getDirect(offset);
+        if (!structure->isDictionary()) {
+            m_structureOfStackTraceLimit.set(vm, this, structure);
+            m_offsetOfStackTraceLimit = offset;
+        }
+    }
     if (!value.isNumber())
         return std::nullopt;
 
@@ -4390,6 +4491,31 @@ void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExec
 Inspector::JSGlobalObjectInspectorController& JSGlobalObject::inspectorController() const
 {
     return *m_inspectorController.get();
+}
+
+void JSGlobalObject::createInspectorController()
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, ReturnDefault, void)
+    m_inspectorController = makeUnique<Inspector::JSGlobalObjectInspectorController>(*this);
+    lazyInitialize(m_inspectorDebuggable, JSGlobalObjectDebuggable::create(*this));
+    m_inspectorDebuggable->init();
+    m_consoleClient = protect(inspectorController())->consoleClient().get();
+    JSC_END_REMOVABLE_ENTRY_POINT
+}
+
+void JSGlobalObject::disconnectInspectorController()
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    protect(inspectorController())->globalObjectDestroyed();
+    m_inspectorDebuggable->globalObjectDestroyed();
+    JSC_END_REMOVABLE_ENTRY_POINT
+}
+
+void JSGlobalObject::InspectorControllerDeleter::operator()(Inspector::JSGlobalObjectInspectorController* controller) const
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    delete controller;
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 #endif
 

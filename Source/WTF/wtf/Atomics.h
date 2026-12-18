@@ -834,7 +834,28 @@ public:
         return pointer;
 #endif
     }
-    
+
+    // Loads through consume(pointer) and makes this dependency depend on the loaded value. Unlike
+    // loadAndFence() it does not hide the pointer, so this dependency must not be default-constructed
+    // or already used to load from the same pointer.
+    template<typename T>
+    T consumeLoadAndFence(const T* pointer)
+    {
+        static_assert((std::is_integral_v<T> || std::is_pointer_v<T>) && sizeof(T) <= sizeof(InternalDependencyType));
+#if CPU(ARM64)
+        InternalDependencyType value = toInternalDependencyType(*consume(pointer));
+        *this = fence(value);
+        if constexpr (std::is_pointer_v<T>)
+            return reinterpret_cast<T>(static_cast<uintptr_t>(opaque(value)));
+        else
+            return static_cast<T>(opaque(value));
+#else
+        T value;
+        *this = loadAndFence(consume(pointer), value);
+        return value;
+#endif
+    }
+
 private:
     InternalDependencyType m_value;
 };

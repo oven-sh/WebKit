@@ -268,7 +268,7 @@ void Thread::resume(const ThreadSuspendLocker&)
 
 size_t Thread::getRegisters(const ThreadSuspendLocker&, PlatformRegisters& registers)
 {
-    registers.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
+    registers.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL | CONTEXT_FLOATING_POINT;
     GetThreadContext(m_handle, &registers);
     return sizeof(CONTEXT);
 }

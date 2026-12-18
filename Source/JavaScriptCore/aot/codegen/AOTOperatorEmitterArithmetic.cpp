@@ -134,7 +134,7 @@ public:
                 return sub(left, mul(quotient, right));
             }
             if (takesSmallQuotient(value, right))
-                return remainderOfSmallQuotient(left, right);
+                return remainderOfSmallQuotient(left, right, typeOf(value->leftOperand()).integers);
             return remainderOfNonNegative(left, right, typeOf(value->leftOperand()).integers.maximum);
         case ArithmeticOperator::Div:
         case ArithmeticOperator::Pow:
@@ -214,7 +214,7 @@ public:
         m_out.branch(isOrdinary.value(), normalEdge(divides), rareEdge(doesNotDivide));
 
         m_out.appendToArm(divides, fork);
-        T remainder = shared ? sub(dividend, mul(quotientOfOperands(value, *shared, dividend, divisor), divisor)) : (std::is_same_v<T, Integer> || !mayBeNegative) && takesSmallQuotient(value, divisor) ? remainderOfSmallQuotient(dividend, divisor) : signedRemainder(dividend, divisor);
+        T remainder = shared ? sub(dividend, mul(quotientOfOperands(value, *shared, dividend, divisor), divisor)) : (std::is_same_v<T, Integer> || !mayBeNegative) && takesSmallQuotient(value, divisor) ? remainderOfSmallQuotient(dividend, divisor, dividends) : signedRemainder(dividend, divisor);
         auto noteQuotientOfArm = [&](Integer ofArm) {
             quotients.append(m_out.anchor(ofArm.value()));
         };
@@ -748,7 +748,7 @@ private:
     }
 
     template<typename T>
-    T remainderOfSmallQuotient(T dividend, T divisor)
+    T remainderOfSmallQuotient(T dividend, T divisor, Range dividends)
     {
         build().statistics().count(StatisticID::RemaindersOfSmallQuotients);
         LBasicBlock subtracts = newBlock();
@@ -759,6 +759,13 @@ private:
         T lessened = sub(dividend, divisor);
         join.add(select(lessThan(lessened, constant<T>(0)), dividend, lessened));
         m_out.appendTo(divides);
+        if constexpr (std::is_same_v<T, Integer>) {
+            bool divisorFitsInt32 = dividends.minimum >= 0 && dividends.isSubsetOf(Range::int32());
+            if (divisorFitsInt32) {
+                join.add(zeroExtended(binary<Word32>(&Output::mod, low32(dividend), low32(divisor))));
+                return join.finish();
+            }
+        }
         join.add(binary<T>(&Output::mod, dividend, divisor));
         return join.finish();
     }
@@ -1173,9 +1180,25 @@ Boxed OperatorEmitter::sumOfBoxedNumbers(ArithmeticOperator op, Operand left, co
     RELEASE_ASSERT(op == ArithmeticOperator::Add || op == ArithmeticOperator::Sub);
     RELEASE_ASSERT(left.is<Boxed>() || right.is<Boxed>());
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
+    auto isWiderThanInt32 = [](Operand operand) {
+        return !operand.is<Boxed>() && !operand.is<Word32>();
+    };
+    auto integerBehind = [](Operand operand) -> std::optional<Integer> {
+        if (operand.is<Integer>())
+            return operand.as<Integer>();
+        LValue number = operand.value;
+        return number->opcode() == Machine::IToD && number->child(0)->type() == Machine::Int64 ? std::optional(Integer(number->child(0))) : std::nullopt;
+    };
+    auto wordOfWideTerm = [&](Operand operand) {
+        std::optional<Integer> integer = integerBehind(operand);
+        return integer ? low32(*integer) : conversions.truncateToWord(operand.as<Number>());
+    };
     auto int32Of = [&](Operand operand) {
+        if (isWiderThanInt32(operand))
+            return signExtended(wordOfWideTerm(operand));
         return signExtended(operand.is<Boxed>() ? int32InBox(operand.as<Boxed>()) : operand.as<Word32>());
     };
+    bool hasWideTerm = isWiderThanInt32(left) || isWiderThanInt32(right);
     Boxed tested = left.is<Boxed>() ? left.as<Boxed>() : right.as<Boxed>();
     if (left.is<Boxed>() && right.is<Boxed>())
         tested = Boxed(m_out.bitAnd(left.value, right.value));
@@ -1184,6 +1207,12 @@ Boxed OperatorEmitter::sumOfBoxedNumbers(ArithmeticOperator op, Operand left, co
     LBasicBlock numberCase = newBlock();
     Join<Boxed> join(m_out);
     Condition areInt32 = isInt32(tested);
+    for (Operand operand : { left, right }) {
+        if (!isWiderThanInt32(operand))
+            continue;
+        Word32 word = wordOfWideTerm(operand);
+        areInt32 = logicalAnd(areInt32, integerBehind(operand) ? equal(signExtended(word), *integerBehind(operand)) : equal(conversions.bitsOf(toNumber(word)), conversions.bitsOf(operand.as<Number>())));
+    }
     ScopeFork fork = m_out.forkScope();
     m_out.branch(areInt32.value(), normalEdge(int32Case), unlikelyEdge(numberCase));
 
@@ -1199,8 +1228,10 @@ Boxed OperatorEmitter::sumOfBoxedNumbers(ArithmeticOperator op, Operand left, co
         m_out.branch(isNumber(check.value).value(), normalEdge(holdsNumber), check.failing);
         m_out.appendTo(holdsNumber);
     }
-    bool oneAloneWasAsked = left.is<Boxed>() != right.is<Boxed>();
+    bool oneAloneWasAsked = !hasWideTerm && left.is<Boxed>() != right.is<Boxed>();
     auto numberIn = [&](Operand operand, const Type& type) {
+        if (operand.is<Integer>())
+            return toNumber(operand.as<Integer>());
         if (!oneAloneWasAsked || !operand.is<Boxed>())
             return asNumber(operand, type);
         if (type.isNumber())

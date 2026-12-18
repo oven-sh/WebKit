@@ -36,6 +36,7 @@
 #include "CompleteSubspaceInlines.h"
 #include "CollectorInlines.h"
 #include "ConservativeRoots.h"
+#include "Debugger.h"
 #include "DeferGCInlines.h"
 #include "EdenGCActivityCallback.h"
 #include "EvalExecutable.h"
@@ -116,6 +117,7 @@
 #include "TypeProfilerLog.h"
 #include "UnlinkedEvalCodeBlock.h"
 #include "VM.h"
+#include "VMInlines.h"
 #include "VerifierSlotVisitor.h"
 #include "WasmCallee.h"
 #include "WeakMapImplInlines.h"
@@ -383,7 +385,10 @@ Heap::Heap(VM& vm, HeapType heapType)
     , webAssemblyTagHeapCellType(IsoHeapCellType::Args<JSWebAssemblyTag>())
 #endif
     // AlignedMemoryAllocators
-    , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>())
+    , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(FastMallocAlignedMemoryAllocator::Purpose::Auxiliary))
+#if BUSE(HARDENED_MALLOC)
+    , fastMallocCellAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(FastMallocAlignedMemoryAllocator::Purpose::Cells))
+#endif
     , primitiveGigacageAllocator(makeUnique<GigacageAlignedMemoryAllocator>(Gigacage::Primitive))
     , structureAllocator(makeUnique<StructureAlignedMemoryAllocator>())
     , cagedAllocator(MarkedBlockCage::isEnabled() ? makeUnique<CagedAlignedMemoryAllocator>() : nullptr)
@@ -393,6 +398,12 @@ Heap::Heap(VM& vm, HeapType heapType)
     , auxiliarySpace("Auxiliary"_s, *this, auxiliaryHeapCellType, fastMallocAllocator.get()) // Hash:0x96255ba1
     , immutableButterflyAuxiliarySpace("ImmutableButterfly JSCellWithIndexingHeader"_s, *this, immutableButterflyHeapCellType, cellAllocator()) // Hash:0xaadcb3c1
     , cellSpace("JSCell"_s, *this, cellHeapCellType, cellAllocator()) // Hash:0xadfb5a79
+#if BUSE(HARDENED_MALLOC)
+    , arrayWithStorageCellSpace("JSArray with storage"_s, *this, cellHeapCellType, cellAllocator())
+    , bigIntCellSpace("JSBigInt"_s, *this, cellHeapCellType, cellAllocator())
+    , savedFrameCellSpace("AOT SavedFrame"_s, *this, cellHeapCellType, cellAllocator())
+    , compactTableCellSpace("AOT CompactTable"_s, *this, cellHeapCellType, cellAllocator())
+#endif
     , destructibleObjectSpace("JSDestructibleObject"_s, *this, destructibleObjectHeapCellType, cellAllocator()) // Hash:0x4f5ed7a9
     FOR_EACH_JSC_COMMON_ISO_SUBSPACE(INIT_SERVER_ISO_SUBSPACE)
     FOR_EACH_JSC_STATIC_STRUCTURE_ISO_SUBSPACE(INIT_SERVER_STRUCTURE_ISO_SUBSPACE)
@@ -404,6 +415,7 @@ Heap::Heap(VM& vm, HeapType heapType)
 {
     if (Options::forceFencedBarrier()) {
         m_mutatorShouldBeFenced = true;
+        m_concurrentReaderCount.store(1);
         m_barrierThreshold = tautologicalThreshold;
     }
 
@@ -424,6 +436,8 @@ Heap::Heap(VM& vm, HeapType heapType)
 
 Heap::~Heap()
 {
+    ASSERT(m_concurrentReaderCount.load() == m_mutatorShouldBeFenced);
+
     // Scribble m_worldState to make it clear that the heap has already been destroyed if we crash in checkConn
     m_worldState.store(0xbadbeeffu);
 
@@ -447,7 +461,13 @@ MarkedBlockCage& Heap::cage()
 
 AlignedMemoryAllocator* Heap::cellAllocator()
 {
-    return MarkedBlockCage::isEnabled() ? static_cast<AlignedMemoryAllocator*>(cagedAllocator.get()) : fastMallocAllocator.get();
+    if (MarkedBlockCage::isEnabled())
+        return cagedAllocator.get();
+#if BUSE(HARDENED_MALLOC)
+    return fastMallocCellAllocator.get();
+#else
+    return fastMallocAllocator.get(); // Directories of one allocator take each other's empty blocks.
+#endif
 }
 
 void Heap::dumpHeapStatisticsAtVMDestruction()
@@ -1305,39 +1325,63 @@ void Heap::deleteAllUnlinkedCodeBlocks(DeleteAllCodeEffort effort, OptionSet<Unl
     HeapIterationScope heapIterationScope(*this);
 #if USE(BUN_JSC_ADDITIONS)
     if (returnsCodeToCache) {
-        // A generator or an async function that is suspended resumes in the code it is suspended in: its CodeBlock may have
-        // been jettisoned for old age, so nothing links against that code now, but it is about to be linked again, and
-        // decoding it again first would only hand the resumed activation new copies of everything it already has.
-        // Suspended, or not started yet: the state is a resume point (not negative). One that is running has a CodeBlock,
-        // and one that has finished is Completed, or for an async function, which never gets there, still Executing.
-        HashSet<UnlinkedFunctionExecutable*> suspended;
-        auto addIfSuspended = [&] (JSValue state, JSValue next) {
-            if (!state.isInt32() || state.asInt32() < static_cast<int32_t>(JSGenerator::State::Init))
-                return;
-            auto* function = dynamicDowncast<JSFunction>(next);
-            if (!function || function->isHostOrBuiltinFunction())
-                return;
-            suspended.add(function->jsExecutable()->unlinkedExecutable());
-        };
-        auto addSuspendedIn = [&]<typename GeneratorType>(IsoSubspace* space) {
-            if (!space)
-                return;
-            space->forEachLiveCell([&] (HeapCell* cell, HeapCell::Kind) {
-                auto* generator = static_cast<GeneratorType*>(cell);
-                addIfSuspended(generator->internalField(GeneratorType::Field::State).get(), generator->internalField(GeneratorType::Field::Next).get());
-            });
-        };
-        addSuspendedIn.template operator()<JSGenerator>(m_generatorSpace.get());
-        addSuspendedIn.template operator()<JSAsyncGenerator>(m_asyncGeneratorSpace.get());
-        addSuspendedIn.template operator()<JSAsyncFunctionGenerator>(m_asyncFunctionGeneratorSpace.get());
-
-        // Executables decoded from a cache are not in the set below; it only tracks the ones holding generated code.
+        // Only the body of a generator or of an async function can be suspended, so all other code goes back at once. A body
+        // that has code to give back waits until it is known which bodies are suspended: that takes a walk over the whole
+        // cell space, which a VM without such a body is spared.
+        // (Executables decoded from a cache are not in the set below; it only tracks the ones holding generated code.)
+        Vector<UnlinkedFunctionExecutable*> bodies;
         unlinkedFunctionExecutableSpaceAndSet.space.forEachLiveCell(
             [&] (HeapCell* cell, HeapCell::Kind) {
                 auto* executable = static_cast<UnlinkedFunctionExecutable*>(cell);
+                if (!isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()))
+                    executable->returnCodeToCache(vm, linkedAgainst);
+                else if (executable->holdsCodeOfPersistentPayload())
+                    bodies.append(executable);
+            });
+        if (!bodies.isEmpty()) {
+            // A generator or an async function that is suspended resumes in the code it is suspended in: its CodeBlock may have
+            // been jettisoned for old age, so nothing links against that code now, but it is about to be linked again, and
+            // decoding it again first would only hand the resumed activation new copies of everything it already has.
+            // Suspended, or not started yet: the state is a resume point (not negative). One that is running has a CodeBlock,
+            // and one that has finished is Completed, or for an async function, which never gets there, still Executing.
+            HashSet<UnlinkedFunctionExecutable*> suspended;
+            auto addIfSuspended = [&] (JSValue state, JSValue next) {
+                if (!state.isInt32() || state.asInt32() < static_cast<int32_t>(JSGenerator::State::Init))
+                    return;
+                auto* function = dynamicDowncast<JSFunction>(next);
+                if (!function || function->isHostOrBuiltinFunction())
+                    return;
+                suspended.add(function->jsExecutable()->unlinkedExecutable());
+            };
+            auto addIfSuspendedGenerator = [&]<typename GeneratorType>(JSCell* cell) {
+                auto* generator = uncheckedDowncast<GeneratorType>(cell);
+                addIfSuspended(generator->internalField(GeneratorType::Field::State).get(), generator->internalField(GeneratorType::Field::Next).get());
+            };
+            // A generator holds the locals of its suspended body, so it has no size of its own and lies in the cell space, among other cells.
+            cellSpace.forEachLiveCell([&] (HeapCell* heapCell, HeapCell::Kind kind) {
+                if (!isJSCellKind(kind))
+                    return;
+                auto* cell = static_cast<JSCell*>(heapCell);
+                switch (cell->type()) {
+                case JSGeneratorType:
+                    addIfSuspendedGenerator.template operator()<JSGenerator>(cell);
+                    break;
+                case JSAsyncGeneratorType:
+                    addIfSuspendedGenerator.template operator()<JSAsyncGenerator>(cell);
+                    break;
+                case JSAsyncFunctionGeneratorType:
+                    addIfSuspendedGenerator.template operator()<JSAsyncFunctionGenerator>(cell);
+                    break;
+                default:
+                    break;
+                }
+            });
+
+            for (UnlinkedFunctionExecutable* executable : bodies) {
                 if (!suspended.contains(executable))
                     executable->returnCodeToCache(vm, linkedAgainst);
-            });
+            }
+        }
     }
 #endif
     if (which.contains(UnlinkedCodeToDelete::Generated)) {
@@ -1498,6 +1542,12 @@ void Heap::sweepSynchronously()
     }
     m_objectSpace.sweepBlocks();
     m_objectSpace.shrink();
+#if BUSE(HARDENED_MALLOC)
+    // Not all of them: when memory is short this runs after every collection. The rest is left to the timer that sweepBlocks() has stopped.
+    m_objectSpace.retiredPages().releaseSurplus();
+    if (!m_objectSpace.retiredPages().isEmpty())
+        m_sweeper->startSweeping(*this);
+#endif
     // collectNow() can get here after the mutator, conducting, has already begun the next collection.
     // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
     if (!m_objectSpace.isMarking()) {
@@ -2013,6 +2063,9 @@ void Heap::collectNow(Synchronousness synchronousness, GCRequest request)
             dataLogIf(Options::logGC(), "]\n");
         }
         m_objectSpace.assertNoUnswept();
+#if BUSE(HARDENED_MALLOC)
+        m_objectSpace.retiredPages().releaseAll();
+#endif
         return;
     } }
     RELEASE_ASSERT_NOT_REACHED();
@@ -2058,8 +2111,18 @@ void Heap::stopThePeriphery()
 
     m_worldIsStopped = true;
 
-    if (auto* shadowChicken = vm().shadowChicken())
-        shadowChicken->update(vm(), vm().topCallFrame);
+    if (auto* shadowChicken = vm().shadowChicken()) {
+        bool isDebugging = Options::alwaysUseShadowChicken();
+        vm().forEachDebugger([&] (Debugger& debugger) {
+            isDebugging |= debugger.isAttached() || debugger.isPaused(); // It can still read its frames if it detaches in a pause.
+        });
+        // Functions that were compiled for a debugger go on logging after it has detached. Nobody reads that, and the
+        // log and the shadow stack would keep the scopes of functions that have returned alive.
+        if (isDebugging)
+            shadowChicken->update(vm(), vm().topCallFrame);
+        else
+            shadowChicken->reset();
+    }
 
     m_objectSpace.stopAllocating();
 }
@@ -2417,7 +2480,8 @@ void Heap::sweepAndClearCachesInEpilogue()
         cache->age(m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full ? CollectionScope::Full : CollectionScope::Eden);
 
     if (m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full) {
-        vm().jsonCache().clearStrings();
+        if (JSONCache* cache = vm().jsonCacheIfUsed())
+            cache->clearStrings();
         // Compiled code reads these tables itself. They have a fixed size, so what they keep is bounded.
         if (!Options::runsCompiledImage())
             vm().numericStrings.clearOnGarbageCollection();
@@ -2427,7 +2491,8 @@ void Heap::sweepAndClearCachesInEpilogue()
     vm().nonLatin1SingleCharacterStringCache.clear();
     if (auto* cache = vm().stringSplitCache())
         cache->clear();
-    vm().jsonCache().clearJSStrings();
+    if (JSONCache* cache = vm().jsonCacheIfUsed())
+        cache->clearJSStrings();
 
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
     // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.
@@ -3004,6 +3069,10 @@ StoredCellLog& Heap::storedCellLog()
 
 bool Heap::isOutsideCage(AlignedMemoryAllocator* allocator) const
 {
+#if BUSE(HARDENED_MALLOC)
+    if (allocator == fastMallocCellAllocator.get())
+        return true;
+#endif
     return allocator == fastMallocAllocator.get() || allocator == primitiveGigacageAllocator.get();
 }
 
@@ -3628,6 +3697,7 @@ void Heap::allowCollection() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 
 void Heap::setMutatorShouldBeFenced(bool value)
 {
+    m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
     m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
 #if ENABLE(AOT)

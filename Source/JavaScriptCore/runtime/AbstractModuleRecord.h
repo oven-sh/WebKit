@@ -28,12 +28,16 @@
 #include "Identifier.h"
 #include "JSGenerator.h"
 #include "JSInternalFieldObjectImpl.h"
+#include "MarkedVector.h"
 #include "ModuleMap.h"
+#include "ModulePhase.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "PrelinkedModuleGraph.h"
 #endif
 #include "ScriptFetchParameters.h"
 #include "ScriptFetcher.h"
+#include <ranges>
+#include <span>
 #include <wtf/FixedVector.h>
 #include <wtf/Markable.h>
 #include <wtf/OrderedHashMap.h>
@@ -43,6 +47,7 @@
 namespace JSC {
 
 class CyclicModuleRecord;
+class SyntheticModuleRecord;
 class JSModuleEnvironment;
 class JSModuleLoader;
 class JSModuleNamespaceObject;
@@ -71,7 +76,16 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    using Argument = JSGenerator::Argument;
+    enum class Argument : int32_t {
+        ThisValue = static_cast<int32_t>(JSGenerator::Argument::ThisValue),
+        Generator = static_cast<int32_t>(JSGenerator::Argument::Generator),
+        State = static_cast<int32_t>(JSGenerator::Argument::State),
+        Value = static_cast<int32_t>(JSGenerator::Argument::Value),
+        ResumeMode = static_cast<int32_t>(JSGenerator::Argument::ResumeMode),
+        Frame,
+        NumberOfArguments = Frame,
+    };
+
     using State = JSGenerator::State;
     using ResumeMode = JSGenerator::ResumeMode;
 
@@ -95,11 +109,13 @@ public:
             Local,
             Indirect,
             Namespace,
+            Source,
         };
 
         NODELETE static ExportEntry createLocal(const Identifier& exportName, const Identifier& localName);
         NODELETE static ExportEntry createIndirect(const Identifier& exportName, const Identifier& importName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
         NODELETE static ExportEntry createNamespace(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
+        NODELETE static ExportEntry createSource(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
 
         Type type;
         ScriptFetchParameters::Type moduleRequestType { ScriptFetchParameters::Type::JavaScript };
@@ -109,8 +125,6 @@ public:
         Identifier localName;
     };
 
-    enum class ModulePhase : uint8_t { Evaluation, Defer };
-
     enum class ImportEntryType {
         Single,
 #if USE(BUN_JSC_ADDITIONS)
@@ -118,6 +132,7 @@ public:
         SingleTypeScript,
 #endif
         Namespace,
+        Source,
     };
     struct ImportEntry {
         ImportEntryType type;
@@ -209,6 +224,7 @@ public:
     JSModuleLoader* moduleLoader() const { return m_moduleLoader.get(); }
     ScriptFetchParameters::Type moduleType() const;
     const Vector<ModuleRequest>& requestedModules() const LIFETIME_BOUND { return m_requestedModules; }
+    auto requestedModulesToLink() const LIFETIME_BOUND { return m_requestedModules | std::views::filter([](const ModuleRequest& request) { return request.m_phase != ModulePhase::Source; }); }
     ModuleMap<LoadedModuleRequest>& loadedModules() LIFETIME_BOUND { return m_loadedModules; }
     const ModuleMap<LoadedModuleRequest>& loadedModules() const LIFETIME_BOUND { return m_loadedModules; }
 #if USE(BUN_JSC_ADDITIONS)
@@ -237,6 +253,11 @@ public:
     void setPendingAsyncDependencies(std::optional<int> newDependencies) { m_pendingAsyncDependencies = newDependencies; }
 
     void appendAsyncParentModule(VM&, AbstractModuleRecord*);
+#if USE(BUN_JSC_ADDITIONS)
+    void shrinkAsyncParentModules(size_t);
+    void removeAsyncParentModules(const HashMap<CyclicModuleRecord*, int>&);
+    void resetAsyncEvaluation();
+#endif
     void setTopLevelCapability(VM&, JSPromise*);
     void clearTopLevelCapability() { m_topLevelCapability.clear(); }
     void setHasTLA(bool);
@@ -307,6 +328,18 @@ public:
 #endif
     JS_EXPORT_PRIVATE JSObject* moduleNamespaceObject(JSGlobalObject*, ModulePhase = ModulePhase::Evaluation);
 
+    // Returns nullptr if the module does not have a source representation.
+    // Bun: a record that is not a WebAssembly module gets its module source from the host
+    // (GlobalObjectMethodTable::moduleLoaderModuleSource), which can throw.
+    JSObject* moduleSource(JSGlobalObject*);
+
+    // A module that is imported only at the source phase is not linked, so it does not have a module environment.
+    // This creates the place where the binding "*source*" of a Resolution lives. It is called when a module that has
+    // a source phase import of this module is linked, which comes before any read of a re-export of that import.
+    void materializeSourceEnvironment(JSGlobalObject*);
+
+    JSModuleEnvironment* environmentForBinding(const Identifier& localName);
+
     void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, HashSet<AbstractModuleRecord*>& seen);
     bool readyForSyncExecution();
     bool readyForSyncExecution(HashSet<AbstractModuleRecord*>& seen);
@@ -328,7 +361,50 @@ public:
 
     void link(JSGlobalObject*, RefPtr<ScriptFetcher> = nullptr);
 #if USE(BUN_JSC_ADDITIONS)
-    void generateDeferredSyntheticModules(JSGlobalObject*, HashSet<AbstractModuleRecord*>& visited);
+    // What runs code of the program for a link, all of it before InnerModuleLinking: no module is LINKING while such code runs,
+    // so what that code loads and links itself finds every module either linked or not begun.
+    struct LinkPreparation {
+        // For the link that begins with this preparation, inside of which a getter may begin another one.
+        LinkPreparation(JSModuleLoader*);
+        ~LinkPreparation();
+        LinkPreparation(const LinkPreparation&) = delete;
+        LinkPreparation& operator=(const LinkPreparation&) = delete;
+        static bool isPreparedByLinkAround(AbstractModuleRecord*);
+
+        JSModuleLoader* const loader;
+        LinkPreparation* const around;
+        HashSet<AbstractModuleRecord*> visited;
+        // Dependencies first, as InnerModuleLinking finishes them. A getter may take a module out of the graph.
+        MarkedVector<JSValue, 8> modules;
+        // The requests of each module whose imports can end at a lazy export, by where the last of them is: those of modules that
+        // have such exports, and those of modules that hand on names of others.
+        struct Request {
+            UniquedStringImpl* specifier;
+            ScriptFetchParameters::Type type;
+            bool hasLazyExports;
+            AbstractModuleRecord* module;
+        };
+        Vector<Request, 8> requests;
+        Vector<unsigned, 8> endsOfRequests;
+        MarkedVector<JSValue, 8> requestedModules;
+        // For a graph of compiled modules and others: AOT::Modules::listImporters() goes over all of it once and lists them.
+        bool listsImportersOfWholeGraph { false };
+
+        void append(CyclicModuleRecord*, std::span<const Request> = { });
+        void appendWithRequests(CyclicModuleRecord*);
+        void appendCompiledModule(uint32_t number);
+        void clearImporters();
+        CyclicModuleRecord* moduleAt(size_t) const;
+        std::optional<uint32_t> compiledModuleAt(size_t) const;
+        std::span<const Request> requestsAt(size_t) const LIFETIME_BOUND;
+    };
+    void generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation&);
+    static void readLazyExports(JSGlobalObject*, const LinkPreparation&);
+    void readLazyExportsOfLinkedModules(JSGlobalObject*);
+    enum class LazyExportState : uint8_t { HasValue, IsBeingRead, HasNoValue };
+    bool reexportsNamesOfOtherModules() const;
+    bool mayReexportLazyExports() const { return m_reexportsNames || isPrelinked(); }
+    void setMayReexportLazyExports() { m_reexportsNames = true; }
     static bool importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency);
 #endif
     JS_EXPORT_PRIVATE JSValue evaluate(JSGlobalObject*, JSValue sentValue, JSValue resumeMode);
@@ -367,6 +443,11 @@ public:
     bool isCompiledOriginal() const { return m_isCompiledOriginal; }
     void setIsCompiledOriginal(VM&, JSObject* source);
     bool hasExportsSource() const { return m_hasLiveExports || m_isCompiledOriginal; }
+    // The host said, with the source it gave the loader (SourceProvider::moduleHasHostSource), that it can make a module
+    // source object for this module. GlobalObjectMethodTable::moduleLoaderModuleSource makes it when a source phase
+    // import first asks, so a module that nothing imports at the source phase pays nothing.
+    bool hasHostModuleSource() const { return m_hasHostModuleSource; }
+    void setHasHostModuleSource() { m_hasHostModuleSource = true; }
     const Identifier& bindingName(const ExportEntry& entry) const { return m_isCompiledOriginal ? entry.exportName : entry.localName; }
     // Null until the embedder sets it. Reading an export before that throws a TDZ error.
     JSObject* liveExportsSource() const { return m_liveExportsSource.get(); }
@@ -414,7 +495,8 @@ protected:
     void initializePrelinked(VM&, Ref<PrelinkedModuleGraph>&&, uint32_t moduleIndex);
 #endif
 #if ENABLE(AOT)
-    void forgetCachedResolutions() { m_resolutionCache.clear(); }
+    void forgetCachedResolutions();
+    void forgetRequests();
     void recordLinkedImport(UniquedStringImpl* localName, const Resolution&);
 #endif
 
@@ -478,6 +560,7 @@ private:
 
 protected:
     WriteBarrier<JSModuleEnvironment> m_moduleEnvironment;
+    WriteBarrier<JSModuleEnvironment> m_sourceEnvironment;
 
     ModuleMap<LoadedModuleRequest> m_loadedModules;
 #if USE(BUN_JSC_ADDITIONS)
@@ -499,13 +582,13 @@ protected:
 #if USE(BUN_JSC_ADDITIONS)
     bool m_prelinkedEntriesMaterialized { false };
     bool m_hasLiveExports { false };
+    bool m_reexportsNames { false };
     bool m_isCompiledOriginal { false };
+    bool m_hasHostModuleSource { false };
     WriteBarrier<JSObject> m_liveExportsSource;
     uint32_t m_prelinkedIndex { 0 };
     RefPtr<PrelinkedModuleGraph> m_prelinked;
-    // By import index, filled per import on its first resolveImport (at/after Link, so a memoized target is already
-    // reachable through the loader's table or, once that slot is forgotten, [[LoadedModules]] -- JSModuleLoader::pinPrelinkedEdges);
-    // { Resolved, null } = unfilled.
+    // By import index, filled per import on its first resolveImport; { Resolved, null } = unfilled. Guarded by cellLock().
     FixedVector<Resolution> m_prelinkedImportResolutions;
 #endif
 };

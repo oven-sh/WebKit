@@ -102,6 +102,8 @@ void applyNumbersToFunctions(LinkedFunctions&, const ImageNumbers&, BuildContext
 void checkUncheckedStackUsage(const LinkedFunctions&, const ResolvedCallees&, BuildContext&);
 JS_EXPORT_PRIVATE WebAssemblyImageInputs compileWebAssemblyModules(const Typed::Program&, const CodeTemplates&, BuildContext&, const BitVector* stringsInImage = nullptr, std::unique_ptr<EarlyWasmModules> = nullptr, const LinkedFunctions* = nullptr);
 JS_EXPORT_PRIVATE std::unique_ptr<EarlyWasmModules> compileWebAssemblyFiles(const Typed::Program&, BuildContext&);
+Vector<std::span<const uint8_t>> findInlinedStrings(const Typed::Program&, const LinkedFunctions&, const ImageNumbers&);
+Vector<uint8_t> encodeInlinedStrings(std::span<const std::span<const uint8_t>>, const ParallelLoops&);
 Vector<uint8_t> encodeSymbols(const Typed::Program&, const BuiltImage&, BuildContext&);
 void writeMapFile(const UTF8CString& path, const Typed::Program&, const BuiltImage&, BuildContext&);
 Vector<uint8_t> encodeRowsOfMapFile(const Typed::Program&, const BuiltImage&);

@@ -98,7 +98,7 @@ IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -7266,9 +7266,17 @@ private:
             case Double:
                 append(MoveDouble, cCallResult(m_code, cCall, 0), resultDst0);
                 break;
-            case Int32:
-                append(Move32, cCallResult(m_code, cCall, 0), resultDst0);
+            case Int32: {
+                Tmp result = cCallResult(m_code, cCall, 0);
+                // RegisterPolicy::zeroExtended does not speak of C functions, which leave anything in the upper half.
+                if (m_procedure.policy().air.registers.zeroExtended.contains(result.reg(), IgnoreVectors)) {
+                    Tmp wide = m_code.newTmp(GP);
+                    append(Move, result, wide);
+                    result = wide;
+                }
+                append(Move32, result, resultDst0);
                 break;
+            }
             case Int64:
                 append(Move, cCallResult(m_code, cCall, 0), resultDst0);
                 break;
@@ -7947,7 +7955,7 @@ void lowerToAir(Procedure& procedure)
     Air::fixSpillsAfterTerminals(procedure.code());
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #if !ASSERT_ENABLED
 IGNORE_RETURN_TYPE_WARNINGS_END

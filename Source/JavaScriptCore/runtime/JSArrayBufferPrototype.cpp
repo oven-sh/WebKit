@@ -349,12 +349,11 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
 
     if (!isResizable && newByteLength == arrayBuffer->impl()->byteLength()) {
         // We should just transfer!
-        ArrayBufferContents contents;
-        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]] {
+        auto newBuffer = ArrayBuffer::tryCreateByTransfer(vm, *arrayBuffer->impl());
+        if (!newBuffer) [[unlikely]] {
             throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
             return nullptr;
         }
-        auto newBuffer = ArrayBuffer::create(WTF::move(contents));
         return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(newBuffer));
     }
 
@@ -364,12 +363,11 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
             return nullptr;
         }
 
-        ArrayBufferContents contents;
-        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]] {
+        auto newBuffer = ArrayBuffer::tryCreateByTransfer(vm, *arrayBuffer->impl());
+        if (!newBuffer) [[unlikely]] {
             throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
             return nullptr;
         }
-        auto newBuffer = ArrayBuffer::create(WTF::move(contents));
         if (!newBuffer->resize(vm, newByteLength)) {
             throwVMRangeError(globalObject, scope, makeString("ArrayBuffer resize failed with new byte length "_s, newByteLength));
             return nullptr;

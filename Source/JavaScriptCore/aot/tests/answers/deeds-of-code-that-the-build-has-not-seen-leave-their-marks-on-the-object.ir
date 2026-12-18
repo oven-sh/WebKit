@@ -26,7 +26,7 @@
 # REDEFINES-NEXT: 57 18
 # REDEFINES-NEXT: beside its slot 8
 # REDEFINES-NEXT: TypeError
-# REDEFINES-NEXT: slot extraProperties fieldOutsideSlot 14
+# REDEFINES-NEXT: slot extraProperties 14
 # REDEFINES-NEXT: 4 counter:FieldsEvictedByRedefinition, 1 field:L1.2:FieldsEvictedByRedefinition:int32, 3 field:L1.2:FieldsEvictedByRedefinition:GetterSetterType
 # REDEFINES-NEXT: exited with 0
 # RUN(RELINKS): run-in-shell --aotCountsPath=/dev/null const counted = () => { const lines = aotRuntimeCounters().split("\n"), kept = []; for (let i = 0; i < lines.length; i++) { const line = lines[i]; if (!line.startsWith("0") && (line.includes("FieldsEvicted") || line.includes("ObjectsGiven") || line.includes("ObjectPrototypesChanged"))) kept[kept.length] = line.split("\t").join(" "); } return kept.join(", "); }; globalThis.register = (make, read, between, inLoop, belowCalls, copyLabel, storeAgain) => { const relink = h => { Object.setPrototypeOf(h, { twice() { return 100; } }); }; const h = make(); print(inLoop(h, relink), aotMarksOfObject(h), read(h), read(make())); const above = make(); const below = Object.create(above); print(aotMarksOfObject(above), read(below), storeAgain(below), read(above), read(below)); print(counted()); };

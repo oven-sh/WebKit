@@ -13,6 +13,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTOperationContext.h"
+#include "AOTTypeTestEmitter.h"
 #include <algorithm>
 #include <bit>
 #include <ranges>
@@ -74,6 +75,7 @@ private:
     std::optional<size_t> streamReadBeforeRow(ValueID) const;
     bool findStreams();
     bool findStream(ValueID access, ValueID list, ValueID storage, ValueID position, bool isStore);
+    bool liesOnEveryPath(BlockID) const;
     bool carriesChain() const;
     bool onlyIndexesElements(ValueID parameter) const;
     std::optional<RowIndex> rowIndexOf(ValueID, unsigned depth = 0) const;
@@ -211,8 +213,12 @@ bool InterleavingFinder::findDependentOperations()
                 m_found.readsBeforeRow.append({ value, *stream });
                 continue;
             }
-            if (operation.opcode == Opcode::CheckProof)
+            if (operation.opcode == Opcode::CheckProof) {
+                Representation form = representationOf(operation.valueOperand());
+                if (!operation.isLeftToTestBehind() && form != Representation::JSValue && !numberRepresentations.contains(form) && !optionalRepresentations.contains(form))
+                    return false;
                 continue;
+            }
             if (!operation.traits().isPure())
                 return false;
         }
@@ -270,6 +276,19 @@ bool InterleavingFinder::findStream(ValueID access, ValueID list, ValueID storag
     return true;
 }
 
+bool InterleavingFinder::liesOnEveryPath(BlockID block) const
+{
+    size_t place = m_loop.turn.find(block);
+    bool isPassedBy = false;
+    for (size_t earlier = 0; earlier < place; ++earlier) {
+        m_code.forEachEdgeOf(m_loop.turn[earlier], [&](EdgeID, const Edge& edge) {
+            size_t target = m_loop.turn.find(edge.to);
+            isPassedBy |= target != notFound && target > place;
+        });
+    }
+    return !isPassedBy;
+}
+
 bool InterleavingFinder::findStreams()
 {
     for (BlockID block : m_loop.turn) {
@@ -282,7 +301,7 @@ bool InterleavingFinder::findStreams()
                     return false;
                 break;
             case Opcode::PutDoubleIndex:
-                if (m_found.store || !findStream(value, operation.arrayOperand(), operation.storageOperand(), operation.positionOperand(), true))
+                if (m_found.store || !liesOnEveryPath(block) || !findStream(value, operation.arrayOperand(), operation.storageOperand(), operation.positionOperand(), true))
                     return false;
                 m_found.store = value;
                 break;
@@ -308,18 +327,33 @@ bool InterleavingFinder::onlyIndexesElements(ValueID parameter) const
             });
             if (!readsIndex)
                 continue;
-            if (steps.contains(operation.opcode)) {
+            if (steps.contains(operation.opcode) || m_loop.relationsOfCounterBelowBound.contains(value)) {
                 indexes.append(value);
                 continue;
             }
+            if (operation.opcode == Opcode::PutDoubleIndex && indexes.contains(operation.valueOperand()))
+                return false;
             if (m_loop.accessesUnderCounterBelowBound.contains(value) || operation.opcode == Opcode::PutDoubleIndex)
                 continue;
             if (operation.opcode == Opcode::GetArrayElement && (operation.isPresent() || operation.isInBounds()))
                 continue;
-            if (m_loop.relationsOfCounterBelowBound.contains(value))
-                continue;
             return false;
         }
+        const Terminator& end = m_code.at(block).terminator;
+        if (end.kind == TerminatorKind::Switch && indexes.contains(end.subjectOperand()))
+            return false;
+        if (end.kind == TerminatorKind::Branch && indexes.contains(end.conditionOperand()) && !m_loop.relationsOfCounterBelowBound.contains(end.conditionOperand()))
+            return false;
+        bool isHandedOn = false;
+        m_code.forEachEdgeOf(block, [&](EdgeID, const Edge& edge) {
+            if (edge.to != m_head && !m_loop.turn.contains(edge.to))
+                return;
+            std::span<const ValueID> takers = m_code.at(edge.to).parameters();
+            for (size_t index = 0; index < edge.arguments().size(); ++index)
+                isHandedOn |= takers[index] != parameter && (edge.to != m_head || m_generator.m_values[takers[index].index()]) && indexes.contains(edge.arguments()[index]);
+        });
+        if (isHandedOn)
+            return false;
     }
     return true;
 }
@@ -502,6 +536,11 @@ void CodeGenerator::generateNextRow(const Interleaving& nest, LBasicBlock isNoRo
         m_out.branch(condition, normalEdge(holds), normalEdge(isNoRow));
         m_out.appendTo(holds);
     };
+    auto requireType = [&](Operand operand, TypeID from, TypeID to) {
+        TypeTestEmitter& tests = emitter<TypeTestEmitter>();
+        if (!inputs().types.isSubset(from, to))
+            require(tests.emitBoolean(operand, tests.planFor(from, operand.representation, to)).value());
+    };
     for (BlockID block : nest.blocksBeforeRow) {
         for (ValueID value : code().valuesOf(block)) {
             if (!nest.dependentOperations.contains(value))
@@ -527,11 +566,17 @@ void CodeGenerator::generateNextRow(const Interleaving& nest, LBasicBlock isNoRo
                 require(m_out.below(index.value(), length));
                 LValue element = m_out.loadDouble(emitter<ElementAccessEmitter>().doubleElement(storage, index.value()));
                 require(m_out.doubleEqual(element, element));
+                requireType(Number(element), TypeTable::number, inputs().types.intersectionOf(typeIDOf(value), TypeTable::number));
                 m_values[value.index()] = emitter<ConversionEmitter>().box(context, Operand(Number(element)), typeOf(value)).value();
                 addressesRead.append(m_out.add(storage, m_out.shl(index.value(), 3)));
                 if (m_checksAllocation) [[unlikely]]
                     m_out.clearDeclaredAccesses();
                 continue;
+            }
+            if (operation.opcode == Opcode::CheckProof && !operation.isLeftToTestBehind()) {
+                ValueContext context(block, value, operation, nullptr);
+                SetForScope<const OperationContext*> whileChecking(m_operation, &context);
+                requireType(get(operation.valueOperand()), operation.typeWithoutProof(), operation.checkedType());
             }
             if (operation.opcode == Opcode::CheckProof || operation.opcode == Opcode::LoopHint)
                 continue;
@@ -713,6 +758,18 @@ void CodeGenerator::layOutInterleaved(const CountedLoop& loop, Interleaving& nes
             LValue greatest = m_out.add(m_out.add(wide(entry[held.indexOfParameter]), held.step > 0 ? numberOfIterations : m_out.constInt64(0)), m_out.constInt64(held.offset - (held.step > 0 ? 1 : 0)));
             return m_out.lessThan(greatest, m_out.zeroExt(get(held.length).value, Machine::Int64));
         };
+        for (const ElementStream& stream : nest.streams) {
+            auto hasSameElements = [&](const ElementStream& other) {
+                return other.storage == stream.storage && other.indexOfParameter == stream.indexOfParameter && other.offset == stream.offset;
+            };
+            if (&stream != std::ranges::find_if(nest.streams, hasSameElements))
+                continue;
+            LValue length = m_out.zeroExt(m_out.load32(get(stream.storage).value, heaps().Butterfly_publicLength), Machine::Int64);
+            require(m_out.belowOrEqual(numberOfIterations, length));
+            LValue lastStart = m_out.sub(length, numberOfIterations);
+            for (const Values& entry : entries)
+                require(m_out.belowOrEqual(m_out.add(entry[stream.indexOfParameter], m_out.constInt64(stream.offset)), lastStart));
+        }
         for (const Values& entry : entries) {
             bool isTestedByLastVersion = nest.rowsAreEvenlySpaced && &entry != &entries.last();
             for (const SteppedIndex& held : loop.steppedIndexes) {
@@ -818,6 +875,8 @@ void CodeGenerator::layOutInterleaved(const CountedLoop& loop, Interleaving& nes
         for (ValueID parameter : code().at(block).parameters())
             phisOfWrittenTurn.append({ parameter, m_values[parameter.index()] });
     }
+    if (m_followsNumbersOutOfBytes)
+        m_blocksBegun.quickSet(head.index());
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
     m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
@@ -1491,6 +1550,8 @@ void CodeGenerator::distributeLoop(const LoopDistribution& loop)
     Vector<LBasicBlock, 4> blocksOfWrittenTurn;
     for (BlockID block : loop.turn)
         blocksOfWrittenTurn.append(m_blocks[block.index()]);
+    if (m_followsNumbersOutOfBytes)
+        m_blocksBegun.quickSet(head.index());
 
     m_out.appendTo(blockFor(head));
     m_out.setOrigin(Machine::Origin());

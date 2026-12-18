@@ -12,6 +12,7 @@
 #include "AOTBuildContext.h"
 #include "AOTBuiltinIDs.h"
 #include "AOTIRProgram.h"
+#include "AOTLinkStrings.h"
 #include "AOTNameClass.h"
 #include <algorithm>
 #include <optional>
@@ -115,6 +116,17 @@ void LinkFlow::indexConstructorFunctions()
     });
     for (uint32_t index : helperCandidates)
         m_prototypeHelperCandidates.quickSet(index);
+
+    m_functionsStoringUnderParameters.ensureSize(program.functions.size());
+    if (!program.admitsReplacedBuiltins) {
+        for (uint32_t index : findIndicesInParallel(build.parallelLoops(), static_cast<unsigned>(program.functions.size()), [&](unsigned index) {
+            const ThinSummary& summary = summaries.at(FunctionID(index));
+            return std::ranges::any_of(summary.accesses, [&](const SummaryAccess& access) {
+                return access.kind == SummaryAccess::Kind::Store && !access.key && access.keyNode != noSummaryNode && summary.nodes[access.keyNode].kind == SummaryNode::Kind::Parameter;
+            });
+        }))
+            m_functionsStoringUnderParameters.quickSet(index);
+    }
 
     BitVector classesWithFollowedPrototypes = findClassesWithFollowedPrototypes();
     for (size_t index = 0; index < numberOfLayouts; ++index) {
@@ -262,7 +274,7 @@ BitVector LinkFlow::findClassesWithFollowedPrototypes()
         for (const StoreUnderComputedKey& store : found.computedStores) {
             for (PropertyKeyID key : findComputedStoreNames(store.function, store.site).names)
                 namesOnPrototypes.append({ store.written, key });
-            if (storesUnderListedNames(store.function, store.site))
+            if (storesUnderListedNames(store.function, store.site) || affixesOfStore(store.function, store.site))
                 namesOnPrototypes.append({ store.written, PropertyKeyID() });
         }
     }
@@ -566,6 +578,9 @@ LayoutID LinkFlow::findConstructedParent(const ConstructedPrototype& constructed
     }
     if (!isOfConstructorFunction(parent) || escapedLayouts.get(parent.index()) || escapedLayouts.get(constructed.below.index()) || lostLayouts.get(parent.index()))
         return { };
+    // A store under a computed key may come to the instance that is laid, and only names are handed on to the prototype.
+    if (possibleChanges[parent.index()].contains(LayoutChange::ChangesPrototype))
+        return { };
     LinkType prototype;
     prototype.objects = LinkType::Objects::Prototype;
     prototype.layout = parent;
@@ -661,6 +676,8 @@ void LinkFlow::noteNameMayInterceptStores(uint32_t record)
         return;
     LayoutID layout = m_namesOnPrototypes[record].layout;
     PropertyKeyID key = m_namesOnPrototypes[record].key;
+    if (!key)
+        return;
     auto noteFieldBelow = [&](LayoutID below) {
         if (std::optional<uint32_t> field = program.at(below).findField(key))
             noteFieldMayBeEmpty({ below, *field });
@@ -698,6 +715,16 @@ FlowNodeID LinkFlow::storedOnPrototypeOf(LayoutID layout, PropertyKeyID key, boo
         ++m_numberOfPrototypeStores;
     if (isByDescriptor || prototypeMayInterceptStores(*this, layout))
         noteNameMayInterceptStores(record);
+    return m_namesOnPrototypes[record].storedInSight;
+}
+
+FlowNodeID LinkFlow::storedOnPrototypeUnderUnknownKey(LayoutID layout)
+{
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    uint32_t record = recordOfNameOnPrototype(layout, { });
+    m_namesOnPrototypes[record].isStoredIntoFromOutside = true;
+    if (!std::exchange(m_namesOnPrototypes[record].isStoredInto, true))
+        ++m_numberOfPrototypeStores;
     return m_namesOnPrototypes[record].storedInSight;
 }
 
@@ -1558,6 +1585,7 @@ private:
     using Step = PrototypeHelper::Step;
 
     Operand operandAt(uint32_t node) const { return node == noSummaryNode ? Operand() : m_operands[node]; }
+    Operand operandStoredFrom(uint32_t node) const { return m_operandsThatMayBePrimitives.get(node) ? Operand { Operand::Kind::Unknown, 0 } : operandAt(node); }
     bool isOther(uint32_t node) const { return operandAt(node).isOther(); }
     bool mayPass(const Operand&, TypeID passes) const;
     FunctionID functionKeptIn(VariableID);
@@ -1567,6 +1595,8 @@ private:
     FunctionID functionNamedBy(uint32_t node) { return node == noSummaryNode ? FunctionID() : functionNamedBy(m_id, node); }
     bool isUsedElsewhere(FunctionID surrogate);
     bool nothingRunsBetween(ValueID first, ValueID last) const;
+    static bool constructsObjectOfStore(const BodyIndex&, ValueID construction, ValueID store);
+    bool storesPrimitiveAfterConstructions(const SummaryAccess&, FunctionID surrogate);
     bool isConstructionBySurrogate(const SummaryCall&);
     bool isCreation(const SummaryCall& call) const { return call.callee == SummaryCall::Callee::Builtin && m_program.builtins().canonicalID(call.builtin) == m_program.builtins().canonicalID(Builtins::ObjectCreate); }
     bool setsPrototype(const SummaryCall&) const;
@@ -1600,11 +1630,13 @@ private:
     const Function& m_function;
     const ThinSummary& m_summary;
     Vector<Operand, 32> m_operands;
+    BitVector m_operandsThatMayBePrimitives;
     PropertyKeyID m_prototypeKey;
     PrototypeHelper m_helper;
     struct ParentOfSurrogate {
         Operand parent;
         ValueID site;
+        uint32_t subject { noSummaryNode };
     };
     HashMap<uint32_t, ParentOfSurrogate, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_parentsOfSurrogates;
     HashMap<uint32_t, FunctionID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_functionsKeptInVariables;
@@ -1632,12 +1664,8 @@ FunctionID LinkFlow::PrototypeHelperReader::findFunctionKeptIn(VariableID id) co
     if (variable.owner || !variable.flags.contains(VariableFlags::IsImmutable) || !module.body || module.kind == ModuleKind::RuntimeSource
         || variable.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance }))
         return { };
-    if (std::ranges::contains(module.exports, id, &ModuleExport::variable) || std::ranges::contains(module.syntheticExports, id, &SyntheticExport::variable))
+    if (m_flow.isExportedVariable(id))
         return { };
-    for (const EvalScope& scope : m_program.evalScopes) {
-        if (std::ranges::contains(scope.bindings, id, &EvalBinding::variable))
-            return { };
-    }
     if (variable.initialization == VariableInitialization::Function)
         return variable.function;
     FunctionID kept;
@@ -1683,9 +1711,17 @@ bool LinkFlow::PrototypeHelperReader::isUsedElsewhere(FunctionID surrogate)
     ModuleID module = m_program.at(surrogate).module;
     for (uint32_t other = 0; other < m_program.functions.size(); ++other) {
         FunctionID user(other);
-        if (m_program.at(user).module != module || user == m_id || !m_program.at(user).hasBody())
+        if (user == m_id || !m_program.at(user).hasBody())
             continue;
         const ThinSummary& summary = m_flow.summaries.at(user);
+        if (m_program.at(user).module != module) {
+            bool importsSurrogate = summary.holdsNodesOf(SummaryNode::Kind::Variable) && std::ranges::any_of(summary.nodes, [&](const SummaryNode& node) {
+                return node.kind == SummaryNode::Kind::Variable && node.first < m_program.variables.size() && m_program.variables[node.first].module == module && functionKeptIn(VariableID(node.first)) == surrogate;
+            });
+            if (importsSurrogate)
+                return true;
+            continue;
+        }
         for (uint32_t index = 0; index < summary.nodes.size(); ++index) {
             if (functionNamedBy(user, index) != surrogate)
                 continue;
@@ -1714,6 +1750,29 @@ bool LinkFlow::PrototypeHelperReader::nothingRunsBetween(ValueID first, ValueID 
 {
     auto runsBetween = [&](const auto& found) { return found.site && found.site.index() > first.index() && found.site.index() < last.index(); };
     return std::ranges::none_of(m_summary.accesses, runsBetween) && std::ranges::none_of(m_summary.calls, runsBetween) && std::ranges::none_of(m_summary.changes, runsBetween) && std::ranges::none_of(m_summary.operators, runsBetween);
+}
+
+bool LinkFlow::PrototypeHelperReader::constructsObjectOfStore(const BodyIndex& index, ValueID construction, ValueID store)
+{
+    if (index.opcodeOf(construction) != Opcode::Construct || index.opcodeOf(store) != Opcode::PropSet)
+        return false;
+    auto construct = index.value(construction).as<Opcode::Construct>();
+    ValueID newTarget = construct.newTargetOperand() ? construct.newTargetOperand() : construct.calleeOperand();
+    return index.stripCasts(newTarget) == index.stripCasts(index.value(store).as<Opcode::PropSet>().objectOperand());
+}
+
+bool LinkFlow::PrototypeHelperReader::storesPrimitiveAfterConstructions(const SummaryAccess& store, FunctionID surrogate)
+{
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(m_id);
+    if (!index || !store.site || store.value == noSummaryNode)
+        return false;
+    const SummaryNode& stored = m_summary.nodes[store.value];
+    if (stored.kind != SummaryNode::Kind::Constant || !holdsOnlyPrimitives(TypeID::fromBits(stored.first)))
+        return false;
+    return std::ranges::all_of(m_constructionsLaid, [&](uint32_t place) {
+        const SummaryCall& call = m_summary.calls[place];
+        return functionNamedBy(call.subject) != surrogate || (call.site.index() < store.site.index() && index->blockOf(call.site) == index->blockOf(store.site));
+    });
 }
 
 bool LinkFlow::PrototypeHelperReader::isConstructionBySurrogate(const SummaryCall& call)
@@ -1791,12 +1850,23 @@ bool LinkFlow::PrototypeHelperReader::findOperands()
                 grows |= meet(index, { Operand::Kind::PrototypeOfParameter, operandAt(access.subject).parameter });
         }
     }
+    for (bool grows = true; std::exchange(grows, false);) {
+        for (const SummaryEdge& edge : m_summary.edges) {
+            if (m_operands[edge.to].isOther() || m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result)
+                continue;
+            const SummaryNode& from = m_summary.nodes[edge.from];
+            bool isPrimitive = from.kind == SummaryNode::Kind::Constant && holdsOnlyPrimitives(TypeID::fromBits(from.first));
+            if (isPrimitive || m_operandsThatMayBePrimitives.get(edge.from))
+                grows |= m_operandsThatMayBePrimitives.add(edge.to);
+            if (!isPrimitive && (isOther(edge.from) || m_operands[edge.from].kind == Operand::Kind::Unknown))
+                grows |= meet(edge.to, { Operand::Kind::Unknown, 0 });
+        }
+    }
     for (const SummaryEdge& edge : m_summary.edges) {
-        if (m_operands[edge.to].isOther() || !m_operands[edge.from].isOther() || m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result)
-            continue;
-        const SummaryNode& from = m_summary.nodes[edge.from];
-        if (from.kind != SummaryNode::Kind::Constant || !holdsOnlyPrimitives(TypeID::fromBits(from.first)))
-            m_operands[edge.to] = { Operand::Kind::Unknown, 0 };
+        const SummaryNode& to = m_summary.nodes[edge.to];
+        auto captured = to.kind == SummaryNode::Kind::Capture && to.second ? m_captures.find({ to.second - 1, to.first }) : m_captures.end();
+        if (captured != m_captures.end() && captured->value != operandStoredFrom(edge.from))
+            return false;
     }
     return true;
 }
@@ -1891,7 +1961,7 @@ bool LinkFlow::PrototypeHelperReader::asksOwnName(const SummaryCall& call)
 bool LinkFlow::PrototypeHelperReader::isUsed(uint32_t node) const
 {
     return isUsedOutsideResult(node) || std::ranges::any_of(m_summary.edges, [&](const SummaryEdge& edge) { return edge.from == node; })
-        || std::ranges::any_of(m_summary.returnStatements, [&](const SummaryReturn& returned) { return returned.node == node; })
+        || std::ranges::any_of(m_summary.returnStatements(), [&](const SummaryRecordBehindTests& returned) { return returned.index == node; })
         || std::ranges::any_of(m_summary.members, [&](const SummaryMember& member) { return member.value == node; })
         || std::ranges::any_of(m_summary.inspections, [&](const ThinSummary::Inspection& inspection) { return inspection.subject == node; })
         || std::ranges::any_of(m_summary.copiesOfMembers, [&](const SummaryCopyOfMembers& copy) { return copy.target == node || copy.source == node; })
@@ -1906,7 +1976,7 @@ bool LinkFlow::PrototypeHelperReader::isUsedOutsideResult(uint32_t node) const
         return named == node;
     };
     auto isReturned = [&](const SummaryEdge& edge) {
-        return m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result || std::ranges::any_of(m_summary.returnStatements, [&](const SummaryReturn& returned) { return returned.node == edge.to; });
+        return m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result || std::ranges::any_of(m_summary.returnStatements(), [&](const SummaryRecordBehindTests& returned) { return returned.index == edge.to; });
     };
     return std::ranges::any_of(m_summary.edges, [&](const SummaryEdge& edge) { return names(edge.from) && !isReturned(edge); }) || std::ranges::any_of(m_summary.arguments, names)
         || std::ranges::any_of(m_summary.accesses, [&](const SummaryAccess& access) { return names(access.subject) || names(access.receiver) || names(access.keyNode) || (names(access.value) && access.kind != SummaryAccess::Kind::Read); })
@@ -2042,6 +2112,9 @@ bool LinkFlow::PrototypeHelperReader::takeStoresOfSurrogate(Operand child, Funct
         step.object = child;
         step.key = access.key;
         const SummaryNode& stored = summary.nodes[access.value];
+        // `this` is the prototype being laid. `new.target` and the callee hold the parent's.
+        if (stored.kind == SummaryNode::Kind::Parameter || isThis(access.value))
+            return false;
         if (stored.kind == SummaryNode::Kind::Capture && !stored.second) {
             auto captured = m_captures.find({ surrogate.index(), stored.first });
             if (captured != m_captures.end())
@@ -2062,7 +2135,7 @@ bool LinkFlow::PrototypeHelperReader::takeObjectLaid(Operand child, uint32_t pla
     Operand prototypeOfChild { Operand::Kind::PrototypeOfParameter, child.parameter };
     Operand parent;
     if (isCreation(call)) {
-        parent = operandAt(m_summary.arguments[call.firstArgument]);
+        parent = operandStoredFrom(m_summary.arguments[call.firstArgument]);
         if (parent.isOther()) {
             uint32_t node = m_summary.arguments[call.firstArgument];
             bool holdsNullAlone = m_summary.nodes[node].kind == SummaryNode::Kind::Join && std::ranges::all_of(m_summary.edges, [&](const SummaryEdge& edge) {
@@ -2078,6 +2151,8 @@ bool LinkFlow::PrototypeHelperReader::takeObjectLaid(Operand child, uint32_t pla
         if (!isLinkedFirst || !takeStoresOfSurrogate(prototypeOfChild, surrogate))
             return false;
         bool isMadeHere = m_summary.nodes[call.subject].kind == SummaryNode::Kind::Closure;
+        if (found->value.subject != call.subject || (isMadeHere && !constructsObjectOfStore(*index, call.site, found->value.site)))
+            return false;
         if (!isMadeHere && (!nothingRunsBetween(found->value.site, call.site) || isUsedElsewhere(surrogate)))
             return false;
         parent = found->value.parent;
@@ -2103,7 +2178,7 @@ bool LinkFlow::PrototypeHelperReader::readAccess(const SummaryAccess& access)
     bool isPrototypeProperty = access.key == m_prototypeKey;
     switch (access.kind) {
     case SummaryAccess::Kind::Read:
-        return subject.isOther() || (subject.kind == Operand::Kind::Parameter && isPrototypeProperty) || readsCopiedName(access);
+        return subject.isOther() || (operandStoredFrom(access.subject).kind == Operand::Kind::Parameter && isPrototypeProperty) || readsCopiedName(access);
     case SummaryAccess::Kind::Has:
         return subject.isOther();
     case SummaryAccess::Kind::Define:
@@ -2113,10 +2188,10 @@ bool LinkFlow::PrototypeHelperReader::readAccess(const SummaryAccess& access)
     }
     if (copiesName(access))
         return true;
-    Operand value = operandAt(access.value);
+    Operand value = operandStoredFrom(access.value);
     if (subject.isOther()) {
         if (FunctionID surrogate = isPrototypeProperty && value.kind == Operand::Kind::PrototypeOfParameter ? functionNamedBy(access.subject) : FunctionID())
-            return m_parentsOfSurrogates.add(surrogate.index(), ParentOfSurrogate { value, access.site }).isNewEntry;
+            return m_parentsOfSurrogates.add(surrogate.index(), ParentOfSurrogate { value, access.site, access.subject }).isNewEntry;
         return value.isOther();
     }
     if (subject.kind == Operand::Kind::Unknown || value.kind == Operand::Kind::Unknown || !access.key)
@@ -2145,7 +2220,7 @@ bool LinkFlow::PrototypeHelperReader::readAccess(const SummaryAccess& access)
 bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change)
 {
     Operand subject = operandAt(change.subject);
-    Operand value = operandAt(change.valueInSight);
+    Operand value = operandStoredFrom(change.valueInSight);
     if (subject.kind == Operand::Kind::Unknown || value.kind == Operand::Kind::Unknown || !isOther(change.other) || !change.key || change.keyNode != noSummaryNode || !change.descriptorIsInSight || !change.descriptorLaysNoAccessor || change.laysAccessorAsWritten)
         return false;
     NameClass nameClass = m_flow.nameClassOf(change.key);
@@ -2153,7 +2228,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
     if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || isPrivateNameInLink(m_program, change.key))
         return false;
     if (change.valueInSight == noSummaryNode)
-        return change.descriptorSetsFlagsAlone;
+        return change.descriptorSetsFlagsAlone && isPrototypeProperty && subject.kind == Operand::Kind::Parameter;
     if (isPrototypeProperty)
         return false;
     Step step;
@@ -2161,6 +2236,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
     step.object = subject;
     step.value = value;
     step.key = change.key;
+    step.isByDescriptor = true;
     if (value.isOther())
         step.stored = m_flow.nodeOf(m_id, change.valueInSight);
     add(step);
@@ -2170,7 +2246,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
 bool LinkFlow::PrototypeHelperReader::readChange(const SummaryChange& change)
 {
     Operand subject = operandAt(change.subject);
-    Operand other = operandAt(change.other);
+    Operand other = operandStoredFrom(change.other);
     for (uint32_t node : { change.keyNode, change.getter, change.getterInSight, change.setterInSight }) {
         if (!isOther(node))
             return false;
@@ -2207,8 +2283,10 @@ bool LinkFlow::PrototypeHelperReader::readCall(uint32_t place)
             return false;
     }
     bool passesOperand = false;
-    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument)
-        passesOperand |= !isOther(m_summary.arguments[call.firstArgument + argument]) && !isKnownNonFunction(call, argument);
+    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument) {
+        Operand passed = operandAt(m_summary.arguments[call.firstArgument + argument]);
+        passesOperand |= !passed.isOther() && !(passed.kind == Operand::Kind::Parameter && isKnownNonFunction(call, argument));
+    }
     if (!passesOperand)
         return true;
     if (call.passesList || call.isConstruction || call.isMadeByProtocol || call.passesOnGatheredArguments)
@@ -2232,6 +2310,14 @@ bool LinkFlow::PrototypeHelperReader::readCall(uint32_t place)
     step.kind = Step::Kind::CallsFunction;
     step.call = place;
     step.resultIsUsed = resultIsUsed;
+    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument) {
+        uint32_t node = m_summary.arguments[call.firstArgument + argument];
+        if (isOther(node) || m_summary.nodes[node].kind == SummaryNode::Kind::Parameter)
+            continue;
+        if (argument >= 64)
+            return false;
+        step.argumentsThatAreNotParameters |= 1ull << argument;
+    }
     add(step);
     return true;
 }
@@ -2287,6 +2373,7 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (!readCall(call))
             return none;
     }
+    Vector<uint32_t, 2> laidBefore;
     for (const SummaryAccess& access : m_summary.accesses) {
         Operand subject = operandAt(access.subject);
         if (access.kind != SummaryAccess::Kind::Store || access.isToContents() || access.key != m_prototypeKey || subject.kind != Operand::Kind::Parameter)
@@ -2301,9 +2388,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (access.value == noSummaryNode || !findObjectsLaid(access.value, laid))
             return none;
         for (uint32_t call : laid) {
-            if (!takeObjectLaid(subject, call))
+            if (laidBefore.contains(call) || !takeObjectLaid(subject, call))
                 return none;
         }
+        laidBefore.appendVector(laid);
     }
     for (uint32_t index = 0; index < m_summary.nodes.size(); ++index) {
         FunctionID named = functionNamedBy(index);
@@ -2315,8 +2403,12 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
             continue;
         if (!isSurrogate || std::ranges::any_of(m_summary.edges, [&](const SummaryEdge& edge) { return edge.from == index; }) || std::ranges::contains(m_summary.arguments, index))
             return none;
+        bool isConstructed = std::ranges::any_of(m_constructionsLaid, [&](uint32_t place) { return functionNamedBy(m_summary.calls[place].subject) == named; });
+        if (!isConstructed && m_summary.nodes[index].kind != SummaryNode::Kind::Closure && isUsedElsewhere(named))
+            return none;
         for (const SummaryAccess& access : m_summary.accesses) {
-            bool storesPrototype = access.subject == index && access.kind == SummaryAccess::Kind::Store && access.key == m_prototypeKey;
+            bool storesPrototype = access.subject == index && access.kind == SummaryAccess::Kind::Store && access.key == m_prototypeKey
+                && (access.site == m_parentsOfSurrogates.get(named.index()).site || storesPrimitiveAfterConstructions(access, named));
             if ((access.subject == index && !storesPrototype) || access.receiver == index || access.value == index || access.keyNode == index)
                 return none;
         }
@@ -2337,6 +2429,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
     }
     for (uint32_t place : m_constructionsLaid)
         m_helper.surrogates.append(functionNamedBy(m_summary.calls[place].subject));
+    for (uint32_t holder : m_parentsOfSurrogates.keys()) {
+        if (!m_helper.surrogates.contains(FunctionID(holder)))
+            return none;
+    }
     readResult();
     auto take = [&](const Operand& operand) {
         if (!operand.isOther() && !m_helper.parameters.contains(operand.parameter))
@@ -2353,8 +2449,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
             take(operandAt(m_summary.arguments[call.firstArgument + argument]));
     }
     m_helper.isOne = !m_helper.steps.isEmpty();
-    if (m_helper.result == PrototypeHelper::Result::IsParameter && !m_helper.parameters.contains(m_helper.returnedParameter))
+    if (m_helper.result == PrototypeHelper::Result::IsParameter && !m_helper.parameters.contains(m_helper.returnedParameter)) {
         m_helper.result = PrototypeHelper::Result::IsOther;
+        m_helper.returnsParameterNoStepTakes = true;
+    }
     return WTF::move(m_helper);
 }
 
@@ -2413,6 +2511,7 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
             taken.value = functionOf(step.value);
             taken.valueIsPrototype = step.value.kind == Operand::Kind::PrototypeOfParameter;
             taken.key = step.key;
+            taken.isByDescriptor = step.isByDescriptor;
             taken.stored = step.value.kind == Operand::Kind::Parameter ? helperEntered.arguments[step.value.parameter] : step.stored;
             if (step.kind == PrototypeHelper::Step::Kind::AsksOwnName && step.stored)
                 watch(step.stored);
@@ -2493,13 +2592,15 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
         for (FunctionID function : functions) {
             const Function& record = program.at(function);
             const PrototypeHelper* called = knownPrototypeHelper(function);
-            if (!called || (step.resultIsUsed && called->result != PrototypeHelper::Result::IsOther))
+            if (!called || (step.resultIsUsed && (called->result != PrototypeHelper::Result::IsOther || called->returnsParameterNoStepTakes)))
                 return HelperProgress::GivesUp;
             HelperEntered inner;
             inner.helper = called;
             inner.function = function;
             inner.arguments.fill(unseen(), record.numberOfEntryParameters());
             for (uint32_t position = 0; position < record.numberOfPositionalParameters(); ++position) {
+                if (position < 64 && (step.argumentsThatAreNotParameters >> position & 1))
+                    return HelperProgress::GivesUp;
                 if (std::optional<uint32_t> operand = operandOfArgument(position); operand && helper.parameters.contains(*operand))
                     inner.arguments[record.firstParameterIndex() + position] = helperEntered.arguments[*operand];
             }
@@ -2594,6 +2695,8 @@ bool LinkFlow::takePrototypeHelperStep(const PrototypeHelperStep& step)
     case PrototypeHelper::Step::Kind::StoresName: {
         if (step.valueIsPrototype && !classOfValue)
             return false;
+        if (step.isByDescriptor && step.objectIsPrototype && nameClassOf(step.key) != NameClass::Constructor)
+            storedOnPrototypeOf(child, step.key, false, true, true);
         uint64_t place = static_cast<uint64_t>(child.index()) << 32 | step.key.bits();
         uint64_t stored = static_cast<uint64_t>(step.valueIsPrototype) << 33 | static_cast<uint64_t>(step.objectIsPrototype) << 32 | (step.valueIsPrototype ? classOfValue.index() : step.stored.index());
         if (!m_namesStoredByHelpers.add({ place, stored }).isNewEntry)

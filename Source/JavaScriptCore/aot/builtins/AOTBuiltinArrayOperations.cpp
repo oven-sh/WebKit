@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "AOTArrayAllocationProfile.h"
+#include "AOTAtomListTable.h"
 
 #if ENABLE(AOT)
 
@@ -132,17 +133,19 @@ static ALWAYS_INLINE CharacterType* appendFlatString(CharacterType* destination,
 template<typename CharacterType>
 static NEVER_INLINE CharacterType* appendRope(CharacterType* destination, const CharacterType* endOfRoom, JSString* rope)
 {
-    if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-        const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
-        const StringImpl* secondImpl = second->tryGetValueImpl();
-        constexpr bool takes16Bit = !std::is_same_v<CharacterType, Latin1Character>;
-        if (firstImpl && secondImpl && (takes16Bit || (firstImpl->is8Bit() && secondImpl->is8Bit())))
-            return appendFlatString(appendFlatString(destination, *firstImpl), *secondImpl);
-    }
     unsigned length = rope->length();
     if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
+        if (!rope->isSubstring()) {
+            if (Latin1Character* afterRope = tryWriteRopeOfFlatParts(uncheckedDowncast<JSRopeString>(rope), destination, endOfRoom))
+                return afterRope;
+        }
         if (tryWriteRope(rope, destination, endOfRoom)) [[likely]]
             return destination + length;
+    } else if (JSString* second = !rope->isSubstring() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
+        const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
+        const StringImpl* secondImpl = second->tryGetValueImpl();
+        if (firstImpl && secondImpl)
+            return appendFlatString(appendFlatString(destination, *firstImpl), *secondImpl);
     }
     rope->resolveToBuffer(std::span { destination, length });
     return destination + length;
@@ -205,10 +208,7 @@ static ALWAYS_INLINE JSString* joinFewStrings(VM& vm, StringImpl* const* string,
                 end[unit] = source[unit];
         };
         if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
-            if (length > sizeof(uint64_t))
-                memcpy(end, appended.span8().data(), length);
-            else
-                append(appended.span8().data());
+            copyIntoRoom(appended.span8().data(), length, end, std::to_address(buffer.end()) - end);
         } else if (appended.is8Bit())
             append(appended.span8().data());
         else if (length == 2)
@@ -244,12 +244,38 @@ static ALWAYS_INLINE bool isJoinOfFewStrings(const JSString& text, StringImpl* c
     }
 }
 
+static ALWAYS_INLINE std::span<JSString*> placesOfKeptText(std::span<JSString*> texts, unsigned hash)
+{
+    static constexpr unsigned ways = 2;
+    return texts.subspan((hash ^ hash >> 6) % (texts.size() / ways) * ways, ways);
+}
+
+static ALWAYS_INLINE JSString* findKeptText(std::span<JSString*> places, NOESCAPE const Invocable<bool(const JSString&)> auto& isSought)
+{
+    for (JSString*& place : places) {
+        if (!place)
+            return nullptr;
+        if (isSought(*place)) {
+            std::swap(place, places.front());
+            return places.front();
+        }
+    }
+    return nullptr;
+}
+
+static ALWAYS_INLINE void keepText(std::span<JSString*> places, JSString* text)
+{
+    for (size_t place = places.size(); --place;)
+        places[place] = places[place - 1];
+    places.front() = text;
+}
+
 template<bool hasSeparator>
 static NEVER_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, JSArray* array, Latin1Character separator)
 {
     static constexpr unsigned maxKeptStringUnits = 64;
     VM& vm = globalObject->vm();
-    static constexpr unsigned mostStrings = 16;
+    static constexpr unsigned mostStrings = 32;
     static constexpr unsigned mostUnits = 512;
     Butterfly& butterfly = *array->butterfly();
     unsigned count = butterfly.publicLength();
@@ -283,13 +309,18 @@ static NEVER_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, JS
     if constexpr (hasSeparator) {
         if (sharedFlags && units <= maxKeptStringUnits) {
             auto& texts = State::of(globalObject).textsOfFewStrings;
-            uintptr_t mixed = std::bit_cast<uintptr_t>(strings[0]) >> 4 ^ std::bit_cast<uintptr_t>(endOfStrings[-1]) >> 5;
-            JSString*& kept = texts[(mixed ^ mixed >> 6) % texts.size()];
-            if (kept && isJoinOfFewStrings(*kept, strings.data(), endOfStrings, separator, units))
+            auto hashOf = [](const StringImpl& part) ALWAYS_INLINE_LAMBDA {
+                return part.hasHash() ? part.existingHash() : static_cast<unsigned>(std::bit_cast<uintptr_t>(&part) >> 4);
+            };
+            std::span<JSString*> places = placesOfKeptText(texts, hashOf(*strings[0]) ^ hashOf(*endOfStrings[-1]) >> 5 ^ units);
+            JSString* kept = findKeptText(places, [&](const JSString& text) ALWAYS_INLINE_LAMBDA {
+                return isJoinOfFewStrings(text, strings.data(), endOfStrings, separator, units);
+            });
+            if (kept)
                 return kept;
             JSString* joined = joinFewStrings<Latin1Character, hasSeparator>(vm, strings.data(), endOfStrings, separator, units);
             if (joined)
-                kept = joined;
+                keepText(places, joined);
             return joined;
         }
     }
@@ -300,6 +331,11 @@ static ALWAYS_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, J
 {
     if (!hasContiguous(array->indexingType()) && !hasInt32(array->indexingType())) [[unlikely]]
         return nullptr;
+    if (Butterfly& butterfly = *array->butterfly(); butterfly.publicLength()) {
+        JSValue first = butterfly.contiguous().data()[0].get();
+        if (first && first.isString() && asString(first)->isRope())
+            return nullptr;
+    }
     if (!separatorOrNull)
         return tryJoinFewStrings<true>(globalObject, array, ',');
     StringImpl* separator = separatorOrNull->tryGetValueImpl();
@@ -333,7 +369,7 @@ static ALWAYS_INLINE bool canJoinNestedList(JSArray* outer, JSValue element)
 static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject, JSArray* array, std::span<const Latin1Character> separator)
 {
     static constexpr unsigned mostElements = 32;
-    static constexpr unsigned mostUnits = 256;
+    static constexpr unsigned mostUnits = 1024;
     static constexpr unsigned mostUnitsOfNumber = 32;
     static constexpr unsigned maxKeptStringUnits = 64;
     VM& vm = globalObject->vm();
@@ -355,12 +391,11 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
         unsigned ropeLength = rope->length();
         if (!rope->is8Bit() || end > limit || ropeLength > static_cast<size_t>(limit - end))
             return false;
-        if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-            const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
-            const StringImpl* secondImpl = second->tryGetValueImpl();
-            if (firstImpl && secondImpl && firstImpl->is8Bit() && secondImpl->is8Bit()) {
-                hasRopePairs = true;
-                return append(firstImpl->span8()) && append(secondImpl->span8());
+        if (!rope->isSubstring()) {
+            if (Latin1Character* afterRope = tryWriteRopeOfFlatParts(uncheckedDowncast<JSRopeString>(rope), end, std::to_address(units.end()))) {
+                hasRopePairs |= !thirdPartOf(rope);
+                end = afterRope;
+                return true;
             }
         }
         if (!tryWriteRope(rope, end, std::to_address(units.end())))
@@ -441,20 +476,26 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
     std::span<const Latin1Character> text { units.data(), end };
     if (text.size() < 2)
         return text.empty() ? jsEmptyString(vm) : jsSingleCharacterString(vm, text.front());
-    JSString** kept = nullptr;
+    std::span<JSString*> places;
     if (text.size() <= maxKeptStringUnits) {
         auto& texts = State::of(globalObject).textsOfFewStrings;
-        unsigned mixed = text.front() ^ text[text.size() / 2] << 2 ^ text.back() << 4 ^ text.size();
-        kept = &texts[(mixed ^ mixed >> 6) % texts.size()];
-        if (*kept) {
-            StringImpl* impl = (*kept)->tryGetValueImpl();
-            if (impl && impl->is8Bit() && WTF::equal(impl->span8(), text))
-                return *kept;
-        }
+        places = placesOfKeptText(texts, text.front() ^ text[text.size() / 2] << 2 ^ text.back() << 4 ^ text.size());
+        JSString* kept = findKeptText(places, [&](const JSString& other) ALWAYS_INLINE_LAMBDA {
+            const StringImpl* impl = other.tryGetValueImpl();
+            return impl && impl->is8Bit() && WTF::equal(impl->span8(), text);
+        });
+        if (kept)
+            return kept;
     }
-    JSString* joined = jsNontrivialString(vm, String { text });
-    if (kept)
-        *kept = joined;
+    std::span<Latin1Character> copy;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(text.size(), copy);
+    if (!impl) [[unlikely]]
+        return nullptr;
+    memcpySpan(copy, text);
+    if (places.empty())
+        return jsNontrivialString(vm, String { impl.releaseNonNull() });
+    JSString* joined = jsShortString(vm, impl.releaseNonNull());
+    keepText(places, joined);
     return joined;
 }
 
@@ -1168,6 +1209,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySearchOfAnyValue, EncodedJSValue, (Ins
     if (searched.isString() && startsInArray && isJSArray(receiver) && hasContiguous(asArray(receiver)->indexingType())) {
         JSArray* array = asArray(receiver);
         JSString* text = asString(searched);
+        if (fromIndex.isUndefined() && isCopyOnWrite(array->indexingMode()) && !JSCellButterfly::isOutsideHeap(array->butterfly())) {
+            if (const auto* storage = JSCellButterfly::fromButterfly(array->butterfly()); storage->perCellBit()) {
+                auto view = text->view(globalObject);
+                OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+                if (view->is8Bit()) {
+                    std::optional<unsigned> found = findInAtomListTable(*storage, view->span8());
+                    OPERATION_RETURN(scope, JSValue::encode(answersIndex ? jsNumber(found ? static_cast<int32_t>(*found) : -1) : jsBoolean(!!found)));
+                }
+            }
+        }
         unsigned textLength = text->length();
         unsigned length = array->butterfly()->publicLength();
         const WriteBarrier<Unknown>* elements = array->butterfly()->contiguous().data();
@@ -1455,8 +1506,8 @@ static std::span<Key> radixSortKeys(std::span<Key> keys, std::span<Key> scratch)
     auto digitOf = [](Key key, unsigned pass) -> unsigned {
         return static_cast<unsigned>(key >> (pass * radixDigitBits)) & (radixDigitCount - 1);
     };
-    void* memory = nullptr;
-    if (!tryFastZeroedMalloc(numberOfPasses * sizeof(CountsOfPass)).getValue(memory))
+    void* memory = StorageMalloc::tryZeroedMalloc(numberOfPasses * sizeof(CountsOfPass));
+    if (!memory)
         return { };
     auto counts = std::span { static_cast<CountsOfPass*>(memory), numberOfPasses };
     for (Key key : keys) {
@@ -1482,8 +1533,8 @@ template<typename Key, typename Element>
 static bool sortElementsByKey(std::span<Element> elements, NOESCAPE const auto& tryMakeKey, NOESCAPE const auto& elementOf)
 {
     bool usesDigits = elements.size() >= minRadixSortedLength<Key> && elements.size() <= std::numeric_limits<uint32_t>::max();
-    void* memory = nullptr;
-    if (!tryFastMalloc((usesDigits ? 2 : 1) * elements.size() * sizeof(Key)).getValue(memory))
+    void* memory = BufferMalloc::tryMalloc((usesDigits ? 2 : 1) * elements.size() * sizeof(Key)); // Raw numbers.
+    if (!memory)
         return false;
     auto keys = std::span { static_cast<Key*>(memory), elements.size() };
     bool hasKeys = true;
@@ -1629,18 +1680,26 @@ template<typename Key>
 static bool sortElementsByKeys(std::span<EncodedJSValue> elements, NOESCAPE const auto& tryMakeKey)
 {
     size_t length = elements.size();
-    void* memory = nullptr;
-    if (length > std::numeric_limits<uint32_t>::max() || !tryFastMalloc(length * (sizeof(Key) + sizeof(EncodedJSValue))).getValue(memory))
+    if (length > std::numeric_limits<uint32_t>::max())
         return false;
-    auto keys = std::span { static_cast<Key*>(memory), length };
+    void* memoryOfKeys = BufferMalloc::tryMalloc(length * sizeof(Key)); // Raw numbers, which have memory of their own.
+    if (!memoryOfKeys)
+        return false;
+    void* memoryOfElements = ValuesMalloc::tryMalloc(length * sizeof(EncodedJSValue));
+    if (!memoryOfElements) {
+        fastFree(memoryOfKeys);
+        return false;
+    }
+    auto keys = std::span { static_cast<Key*>(memoryOfKeys), length };
     bool hasKeys = true;
     for (size_t i = 0; i < length && hasKeys; ++i)
         hasKeys = tryMakeKey(i, keys[i]);
     if (hasKeys) {
         std::sort(keys.begin(), keys.end());
-        moveElementsToSortedPlaces(elements, std::span<const Key>(keys), reinterpret_cast<EncodedJSValue*>(static_cast<Key*>(memory) + length));
+        moveElementsToSortedPlaces(elements, std::span<const Key>(keys), static_cast<EncodedJSValue*>(memoryOfElements));
     }
-    fastFree(memory);
+    fastFree(memoryOfElements);
+    fastFree(memoryOfKeys);
     return hasKeys;
 }
 
@@ -1746,11 +1805,11 @@ static bool isConcatenatedAsElement(VM& vm, JSGlobalObject* globalObject, JSObje
 {
     if (object->type() == ArrayType || object->type() == DerivedArrayType || object->type() == ProxyObjectType)
         return false;
+    DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
     bool isFound = object->getPropertySlot(globalObject, vm.propertyNames->isConcatSpreadableSymbol, slot);
-    scope.assertNoException();
-    return !isFound && !slot.isTaintedByOpaqueObject();
+    return !scope.exception() && !isFound && !slot.isTaintedByOpaqueObject();
 }
 
 static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* first, JSValue argument)
@@ -1830,6 +1889,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayConcatGeneric, EncodedJSValue, (Instan
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayConcatGeneric);
     if (JSArray* result = tryConcatFast(vm, globalObject, array, JSValue::decode(argument))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(result));
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeConcat, array, JSValue::decode(argument))));
 }
 

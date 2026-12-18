@@ -76,7 +76,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
 
-namespace JSC { namespace Wasm { namespace BBQJITImpl {
+namespace JSC::Wasm::BBQJITImpl {
 
 Location Location::fromArgumentLocation(ArgumentLocation argLocation, TypeKind)
 {
@@ -3292,6 +3292,7 @@ void BBQJIT::emitCatchPrologue()
 void BBQJIT::emitCatchAllImpl(ControlData& dataCatch)
 {
     m_catchEntrypoints.append(m_jit.label());
+    m_jit.emitIndirectJumpTarget();
     emitCatchPrologue();
     bind(this->exception(dataCatch), Location::fromGPR(GPRInfo::returnValueGPR));
     Stack emptyStack { };
@@ -3301,6 +3302,7 @@ void BBQJIT::emitCatchAllImpl(ControlData& dataCatch)
 void BBQJIT::emitCatchImpl(ControlData& dataCatch, const RTT& exceptionSignature, ResultList& results)
 {
     m_catchEntrypoints.append(m_jit.label());
+    m_jit.emitIndirectJumpTarget();
     emitCatchPrologue();
     bind(this->exception(dataCatch), Location::fromGPR(GPRInfo::returnValueGPR));
     Stack emptyStack { };
@@ -3374,6 +3376,7 @@ void BBQJIT::emitCatchTableImpl(ControlData& entryData, ControlType::TryTableTar
 
     JIT_COMMENT(m_jit, "catch handler");
     m_catchEntrypoints.append(m_jit.label());
+    m_jit.emitIndirectJumpTarget();
     m_exceptionHandlers.append({ handlerType, entryData.tryStart(), m_callSiteIndex, 0, m_tryCatchDepth, target.tag });
     emitCatchPrologue();
 
@@ -5388,7 +5391,8 @@ void BBQJIT::emitLoadStructure(GPRReg cell, GPRReg dest)
         return;
     }
     GPRReg base = m_jit.scratchRegister();
-    ASSERT(noOverlap(base, cell, dest));
+    // A constant that is cast is in the register that the structure goes to.
+    ASSERT(noOverlap(base, cell) && noOverlap(base, dest));
     m_jit.load32(Address(cell, JSCell::structureIDOffset()), dest);
     loadImagePointer(m_jit, GPRInfo::wasmContextInstancePointer, ImagePointerTable::structureIDBase, base);
     m_jit.or64(base, dest);
@@ -5521,7 +5525,7 @@ void BBQJIT::linkTableInImage(MacroAssembler::Label table, Vector<Box<CCallHelpe
     });
 }
 
-} } } // namespace JSC::Wasm::BBQJITImpl
+} // namespace JSC::Wasm::BBQJITImpl
 
 #endif // ENABLE(WEBASSEMBLY_BBQJIT)
 

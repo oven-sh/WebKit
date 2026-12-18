@@ -143,6 +143,7 @@ void emitMoveRegistersSavedInFrame(StubAssembler&, GPRReg word, unsigned shift, 
 void emitSiteContinuationNote(StubAssembler&);
 
 void emitBranchUnlessHolds(StubAssembler&, const AwaitCondition&, const AwaitRegisters&, JumpList& doesNotHold);
+inline constexpr int32_t maxBytesOfAwaitingFrames = 128 * KB;
 void emitBranchUnlessFrameMayContinue(StubAssembler&, const AwaitRegisters&, JumpList& mustSuspend);
 #if CPU(X86_64)
 struct AwaitedResultRegisters { GPRReg returnAddress, awaitStub, scratch; };
@@ -193,7 +194,7 @@ void emitPutAsyncContextOfJobInPlace(StubAssembler&, std::optional<Address> cont
 void emitDequeueHeadJob(StubAssembler&, GPRReg queue, GPRReg scratch);
 enum class PrefetchedJobs : uint8_t { Reactions, ThenableResolutions, Resolutions, FunctionResumes };
 void emitDequeueHeadJobAndPrefetch(StubAssembler&, GPRReg queue, GPRReg scratch, PrefetchedJobs);
-void emitPublishJob(StubAssembler&, InternalMicrotask, JSPromise::Status, const JobRegisters&);
+void emitPublishJob(StubAssembler&, InternalMicrotask, JSPromise::Status, const JobRegisters&, uint8_t flags = 0);
 enum class ReactionJob : uint8_t { HasNoAsyncContext, HasAsyncContext };
 void emitTakeReactionJob(StubAssembler&, ReactionJob, const HeadJobRegisters&, GPRReg promise, GPRReg handler, GPRReg argument, JumpList& isLeftToJobLoop);
 void emitTakePerformMicrotaskJob(StubAssembler&, const HeadJobRegisters&, GPRReg function, JumpList& isLeftToJobLoop);

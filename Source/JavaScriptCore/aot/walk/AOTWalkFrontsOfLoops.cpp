@@ -9,6 +9,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTEffectsOfOperations.h"
 #include "AOTIRProgram.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
@@ -176,7 +177,25 @@ void Walker::noteReadThatCouldStandInFront(const OpenLoop& loop, const LocationM
     }
 }
 
-BitVector Walker::blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::span<const ValueID> ranOtherCode)
+static BlockID blockWhereEqualityWithFixedValueHolds(const BodyIndex& index, LoopID loop, const BodyTerminator& terminator)
+{
+    if (terminator.kind() != TerminatorKind::Branch || terminator.taken().block() == terminator.notTaken().block())
+        return { };
+    static constexpr OpcodeSet equalities { Opcode::StrictEq, Opcode::Eq };
+    static constexpr OpcodeSet literals { Opcode::String, Opcode::Integer, Opcode::Double };
+    ValueID condition = index.stripCasts(terminator.as<TerminatorKind::Branch>().conditionOperand());
+    if (!condition || index.isParameter(condition) || !equalities.contains(index.opcodeOf(condition)))
+        return { };
+    bool hasFixedOperand = false;
+    index.value(condition).forEachOperand([&](ValueID operand, uint32_t) {
+        ValueID compared = operand ? index.stripCasts(operand) : ValueID();
+        bool isLiteral = compared && !index.isParameter(compared) && literals.contains(index.opcodeOf(compared));
+        hasFixedOperand |= compared && (isLiteral || !index.isInLoop(index.blockOf(compared), loop));
+    });
+    return hasFixedOperand ? terminator.taken().block() : BlockID();
+}
+
+BitVector Walker::blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::span<const ValueID> ranOtherCode, QuietTurns turns)
 {
     const BodyIndex& index = currentBodyIndex();
     LoopID loop = index.loopOf(inputHead);
@@ -192,8 +211,12 @@ BitVector Walker::blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::s
     waiting.append(inputHead);
     while (!waiting.isEmpty()) {
         BlockID block = waiting.takeLast();
-        for (BodyTarget target : index.terminator(block).targets()) {
+        BodyTerminator terminator = index.terminator(block);
+        BlockID unlikelyTarget = turns == QuietTurns::WhereEqualitiesFail ? blockWhereEqualityWithFixedValueHolds(index, loop, terminator) : BlockID();
+        for (BodyTarget target : terminator.targets()) {
             BlockID next = target.block();
+            if (unlikelyTarget && next == unlikelyTarget)
+                continue;
             if (next == inputHead && !reachesBackEdge.get(block.index())) {
                 reachesBackEdge.set(block.index());
                 continue;
@@ -936,6 +959,13 @@ Reference Walker::buildUnswitchCondition(uint32_t openLoop, ValueID written, uns
         test.setTestedType(operation.testedType());
         return build(WTF::move(test));
     }
+    if (isBinary) {
+        // The loop may never come to the comparison.
+        std::array<TypeID, 2> operandTypes { typeOf(left), typeOf(right) };
+        Effects effects = effectsOfOperator(typing(), operation.opcode(), operandTypes, TypeTable::boolean);
+        if (effects.mayThrowByRule() || effects.mayRunOtherCode())
+            return { };
+    }
     return buildOperatorForStrings(*this, operation.opcode(), left, right, m_origin);
 }
 
@@ -1067,7 +1097,16 @@ bool Walker::someIterationLeavesStringsUnchanged(BlockID inputHead, std::span<co
                 passedBy.append(name.value);
         }
     }
-    return blocksThatSomeQuietTurnPassesThrough(inputHead, passedBy.span()).get(inputHead.index());
+    auto isCallThatIsNotCopied = [&](const BodyValue& call) {
+        if (call.opcode() == Opcode::CallDirect)
+            return !copyOfCalleeCalledInLoopPays(*this, call.as<Opcode::CallDirect>().function(), call.as<Opcode::CallDirect>().argumentsOperands().size());
+        return call.opcode() == Opcode::Call && expectedCallees(*this, call) && !hasFewExpectedCallees(*this, call);
+    };
+    for (ValueID ran : m_operationsThatRanOtherCodeOfRow) {
+        if (ran && ran.index() < index.numberOfValues() && !index.isParameter(ran) && isCallThatIsNotCopied(index.value(ran)))
+            passedBy.append(ran);
+    }
+    return blocksThatSomeQuietTurnPassesThrough(inputHead, passedBy.span(), QuietTurns::WhereEqualitiesFail).get(inputHead.index());
 }
 
 bool Walker::someTextGrowsInQuietTurn(BlockID inputHead, std::span<const GrowingText> texts, const TrialVisit& trialVisit)

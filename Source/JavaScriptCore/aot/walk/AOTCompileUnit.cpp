@@ -30,9 +30,12 @@
 #include "AOTFacts.h"
 #include "AOTOpcodeSets.h"
 #include <algorithm>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <wtf/DataLog.h>
 #include <wtf/ScopedLambda.h>
+#include <wtf/Seconds.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 
@@ -48,6 +51,7 @@ WalkOptions walkOptionsOf(const BuildContext& build)
     const AOT::CompileOptions& options = build.options();
     return {
         .takesNotes = AOT::hasFlag(options.reports, Wire::ReportSet::Flow) || AOT::hasFlag(options.reports, Wire::ReportSet::AccessCounts) || AOT::hasFlag(options.reports, Wire::ReportSet::Allocations),
+        .onlyCountsNotes = AOT::hasFlag(options.reports, Wire::ReportSet::AccessCounts) && !AOT::hasFlag(options.reports, Wire::ReportSet::Flow) && !AOT::hasFlag(options.reports, Wire::ReportSet::Allocations),
         .verifiesCode = isCheckingBuild || options.verifiesCode,
         .hidesNames = options.obfuscates(),
         .checksProofs = !!sourcesOfProofsCheckedUnder(options.testing),
@@ -452,6 +456,37 @@ static bool isBehindTypeThatNeverArrives(TypeArena& types, const Code& code, con
     });
 }
 
+static bool functionNeverRuns(const Function& function, std::span<const LinkedParameter> parameters)
+{
+    for (size_t place = 0; place < parameters.size(); ++place) {
+        if (parameters[place].nothingArrives && function.entryParameterKind(place) == EntryParameter::Parameter)
+            return true;
+    }
+    return false;
+}
+
+static bool contradictsExpectedParameterTypes(TypeArena& types, const Code& code, std::span<const LinkedParameter> parameters, uint32_t parametersTakenAsExpected, const Operation& operation)
+{
+    return std::ranges::any_of(operation.operands(), [&](ValueID operand) {
+        std::optional<size_t> place = operand ? placeOfEntryParameter(code, parameters, operand) : std::nullopt;
+        if (!place || *place >= 32 || !(parametersTakenAsExpected >> *place & 1))
+            return false;
+        TypeID expected = parameters[*place].writtenOrSeenToArrive();
+        return expected && !types.overlap(code.at(operand).type, expected);
+    });
+}
+
+static bool argumentsNeverArriveAsExpected(TypeArena& types, std::span<const LinkedParameter> parameters, uint32_t parametersTakenAsExpected)
+{
+    for (size_t place = 0; place < parameters.size() && place < 32; ++place) {
+        TypeID expected = parameters[place].writtenOrSeenToArrive();
+        TypeID proven = parameters[place].proven;
+        if ((parametersTakenAsExpected >> place & 1) && expected && proven && !types.overlap(proven, expected))
+            return true;
+    }
+    return false;
+}
+
 static AbstractHeapSet heapsWrittenThroughTarget(const Program& program, TypeArena& types, const Code& code, std::span<const LinkedParameter> parameters, const Operation& operation)
 {
     static constexpr OpcodeSet copies { Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::FillElements };
@@ -464,6 +499,29 @@ static AbstractHeapSet heapsWrittenThroughTarget(const Program& program, TypeAre
     return isTypedView(typedArrayTypeOf(BuiltinTypeContext { program, types }, target)) ? AbstractHeapSet { AbstractHeap::TypedArrayElements } : allHeaps;
 }
 
+static bool isCallWithoutCallee(const WalkInputs& inputs, const Code& code, const Operation& operation)
+{
+    static constexpr OpcodeSet formsOfBuiltinCall { Opcode::CallBuiltin, Opcode::CallInline };
+    static constexpr OpcodeSet callsByName { Opcode::Call, Opcode::CallList };
+    if (!formsOfBuiltinCall.contains(operation.opcode))
+        return false;
+    Origin origin = operation.origin();
+    FunctionID function = origin.inlineFrame ? code.inlineFrames()[origin.inlineFrame].callee : code.unit().function;
+    const BodyIndex* body = inputs.facts.bodies().find(function);
+    bool hasNoCallee = false;
+    for (uint32_t block = 0; body && block < body->numberOfBlocks(); ++block) {
+        for (BodyValue call : body->block(BlockID(block)).values()) {
+            if (!callsByName.contains(call.opcode()) || call.position() != origin.position)
+                continue;
+            ValueID callee = body->stripCasts(call.calleeOperand());
+            if (!callee || body->isParameter(callee) || body->opcodeOf(callee) != Opcode::PropGet || !inputs.facts.linked().callsByNameHaveNoCallee(function, body->value(callee).key()))
+                return false;
+            hasNoCallee = true;
+        }
+    }
+    return hasNoCallee;
+}
+
 static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeArena& types, const Code& code)
 {
     CodeUnit unit = code.unit();
@@ -472,18 +530,22 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
     const LinkTables& tables = inputs.facts.linked();
     const LinkedFunction& linked = tables.function(unit.function);
     std::span<const LinkedParameter> parameters = unit.role == CodeRole::Body ? tables.parametersOf(unit.function) : std::span<const LinkedParameter>();
+    if (functionNeverRuns(inputs.program.at(unit.function), parameters))
+        return { };
     Effects counted = linked.effectsOnReturn();
     counted.merge(linked.effectsOnThrow());
     const LinkedEffectsGivenArguments* given = code.isEntryThatWalksBody() ? nullptr : tables.known.findEffectsGivenArguments(unit.function);
     Effects countedGivenArguments = given ? given->onReturn : Effects::none();
     if (given)
         countedGivenArguments.merge(given->onThrow);
+    if (inputs.options.ignoresBranchHints || inputs.options.shufflesBlockFrequencies) [[unlikely]]
+        given = nullptr;
+    if (given && argumentsNeverArriveAsExpected(types, parameters, given->parametersTakenAsExpected))
+        given = nullptr;
     if (inputs.options.understatedEffects) [[unlikely]] {
         UnderstatedEffects row = UnderstatedEffects::decode(inputs.options.understatedEffects);
         row.cut(KindOfEffectsRow::Summary, unit.function.index(), given ? countedGivenArguments : counted);
     }
-    if (inputs.options.ignoresBranchHints || inputs.options.shufflesBlockFrequencies) [[unlikely]]
-        given = nullptr;
     ClosuresThatCalledParametersHold leftToCaller;
     if (given && given->parametersCalled)
         leftToCaller = findClosuresThatCalledParametersHold(inputs, types, code, given->parametersCalled);
@@ -496,11 +558,11 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
         AbstractHeapSet written = heapsWrittenThroughTarget(inputs.program, types, code, parameters, operation);
         String part = findPartThatLinkHasNotCounted(code, operation, counted, written);
         ASCIILiteral summary = "Link's effects of the function"_s;
-        if (part.isNull() && given && code.at(operation.block()).frequency == BlockFrequency::Normal && !leftToCaller.run(operation)) {
+        if (part.isNull() && given && code.at(operation.block()).frequency == BlockFrequency::Normal && !leftToCaller.run(operation) && !contradictsExpectedParameterTypes(types, code, parameters, given->parametersTakenAsExpected, operation)) {
             part = findPartThatLinkHasNotCounted(code, operation, countedGivenArguments, written);
             summary = "Link's effects of the function given its arguments"_s;
         }
-        if (part.isNull() || isBehindTypeThatNeverArrives(types, code, inputs.program.at(unit.function), parameters, operation))
+        if (part.isNull() || isBehindTypeThatNeverArrives(types, code, inputs.program.at(unit.function), parameters, operation) || isCallWithoutCallee(inputs, code, operation))
             continue;
         return makeString('f', unit.function.index(), " v"_s, index, " ("_s, nameOf(operation.opcode), ") "_s, part, ", and "_s, summary, " say that it does not"_s);
     }
@@ -721,7 +783,7 @@ private:
             } else if (TypeID provenByLink = isUnitOfCallee ? TypeID() : m_inputs.facts.typeOfEntryParameter(callee, place).proven; provenByLink && m_types.isSubset(provenByLink, left))
                 continue;
             if (isUnitOfCallee && !walksInputBody(m_code.role()) && m_code.role() != CodeRole::ParameterGuard)
-                believed = m_types.testablePartOf(believed);
+                believed = m_inputs.facts.typeThatEntryByValueMayTestFor(m_types, callee, m_types.testablePartOf(believed));
             if (!operand) {
                 if (place >= passedOperands.size() && isPositional && m_types.isSubset(TypeTable::undefined, believed))
                     continue;
@@ -834,21 +896,14 @@ static bool isDominatedByFirstStore(const WalkInputs& inputs, FunctionID unit, V
         FunctionID function = toVisit.takeLast();
         if (inputs.program.at(function).module != module || inputs.program.at(function).isModuleBody() || seen.set(function.index()))
             continue;
-        const ThinSummary& summary = inputs.facts.summaries().at(function);
-        for (const SummaryNode& node : summary.nodes) {
-            if (node.kind == SummaryNode::Kind::Closure)
-                toVisit.append(FunctionID(node.first));
-            if (node.kind != SummaryNode::Kind::Variable)
-                continue;
-            if (node.first == variable.index())
+        ThinSummaries::NamesInBody names = inputs.facts.summaries().namesInBody(function);
+        for (VariableID named : names.variables) {
+            if (named == variable)
                 return true;
-            if (FunctionID declared = inputs.program.variables[node.first].function)
+            if (FunctionID declared = inputs.program.variables[named.index()].function)
                 toVisit.append(declared);
         }
-        for (const SummaryCall& call : summary.calls) {
-            if (call.callee == SummaryCall::Callee::Binding && call.function)
-                toVisit.append(call.function);
-        }
+        toVisit.append(names.functions);
     }
     return false;
 }
@@ -1053,7 +1108,7 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     }
 
     work.setStep("sweep"_s);
-    SweepTotals swept = Sweep(*m_roomsOfSweep).run(SweepInputs { inputs.program, inputs.facts, inputs.plan, m_types, inputs.options.shouldMisfoldBranchInSweep, inputs.options.shouldDropEdgeInSweep }, code);
+    SweepTotals swept = Sweep(*m_roomsOfSweep).run(SweepInputs { inputs.program, inputs.facts, inputs.plan, m_types, inputs.options.shouldMisfoldBranchInSweep, inputs.options.shouldDropEdgeInSweep, inputs.options.checksEffects }, code);
 
     if (inputs.options.verifiesCode) {
         work.setStep("verify"_s);
@@ -1147,7 +1202,11 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     if (uint32_t doors = m_walker->unsatisfiableProofCheckCount())
         counters.count(StatisticID::UnsatisfiableProofChecks, doors);
 
-    if (inputs.options.takesNotes && notesAreTakenOfCompileUnit(unit.role)) {
+    if (inputs.options.onlyCountsNotes && notesAreTakenOfCompileUnit(unit.role)) {
+        uint32_t numberOfValuesInDouble = countNotesOfSweptCode(m_types, inputs.program, code, m_countedNotes);
+        if (unit.role != CodeRole::ParameterGuard)
+            counters.count(StatisticID::ValuesInDouble, numberOfValuesInDouble);
+    } else if (inputs.options.takesNotes && notesAreTakenOfCompileUnit(unit.role)) {
         WalkNotes notes = notesOfSweptCode(m_types, code, AOT::hasFlag(m_build.options().reports, Wire::ReportSet::AccessCounts), AOT::hasFlag(m_build.options().reports, Wire::ReportSet::Flow) && AOT::hasFlag(m_build.options().reports, Wire::ReportSet::AccessCounts));
         if (unit.role != CodeRole::ParameterGuard)
             counters.count(StatisticID::ValuesInDouble, notes.numberOfValuesInDouble);
@@ -1450,7 +1509,7 @@ std::optional<CompiledCode> CompileWorker::compileEntryByHand(CodeUnit unit)
         TypeID believed = inputs.facts.typeBelievedOfEntryParameter(m_types, unit.function, entryParameter, known);
         if (!m_types.at(believed).isJavaScriptValue())
             return { };
-        TypeID asked = m_types.testablePartOf(believed);
+        TypeID asked = inputs.facts.typeThatEntryByValueMayTestFor(m_types, unit.function, m_types.testablePartOf(believed));
         return m_types.isSubset(TypeTable::anything, asked) ? TypeID() : asked;
     }), m_totals, nobodyEnters);
     if (!compiled || !compiled->unit) {
@@ -1464,9 +1523,21 @@ std::optional<CompiledCode> CompileWorker::compileEntryByHand(CodeUnit unit)
     return compiled;
 }
 
+[[noreturn]] static NEVER_INLINE void waitUntilProcessIsStopped()
+{
+    static std::once_flag saysSo;
+    std::call_once(saysSo, [] {
+        dataLogLn("AOT: waiting in walk");
+    });
+    while (true)
+        sleep(1_s);
+}
+
 std::optional<CompiledCode> CompileWorker::compile(CodeUnit unit)
 {
     CurrentWorkScope work(m_inputs.walk.program, unit.function, "walk"_s);
+    if (AOT::hasFlag(m_build.options().testing, Wire::TestingSwitch::WaitInWalk)) [[unlikely]]
+        waitUntilProcessIsStopped();
 
     m_arena->reset();
     if (std::optional<CompiledCode> straight = compileStraight(unit))

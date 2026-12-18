@@ -54,12 +54,14 @@ void MethodOfGettingAValueProfile::emitReportGeneratorLocals(CCallHelpers& jit, 
     }
 
     CodeBlock* profiledBlock = jit.baselineCodeBlockFor(m_codeOrigin);
-    if (profiledBlock->instructions().at(codeOrigin->bytecodeIndex())->is<OpSaveGeneratorLocals>())
+    // From op_save_generator_locals on, the scope has the locals of another yield. op_ret follows it.
+    auto exitInstruction = profiledBlock->instructions().at(codeOrigin->bytecodeIndex());
+    if (exitInstruction->is<OpSaveGeneratorLocals>() || exitInstruction->is<OpRet>())
         return;
 
     auto instruction = profiledBlock->instructions().at(m_codeOrigin.bytecodeIndex());
-    VirtualRegister scope = remapOperand(inlineCallFrame, instruction->as<OpRestoreGeneratorLocals>().m_scope).virtualRegister();
-    jit.loadPtr(CCallHelpers::addressFor(scope), GPRInfo::argumentGPR2);
+    VirtualRegister frame = remapOperand(inlineCallFrame, instruction->as<OpRestoreGeneratorLocals>().m_frame).virtualRegister();
+    jit.loadPtr(CCallHelpers::addressFor(frame), GPRInfo::argumentGPR2);
     jit.setupArguments<decltype(operationOSRExitReportGeneratorLocals)>(CCallHelpers::TrustedImmPtr(profiledBlock), CCallHelpers::TrustedImmPtr(instruction.ptr()), GPRInfo::argumentGPR2);
     jit.prepareCallOperation(vm);
     jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(operationOSRExitReportGeneratorLocals)), GPRInfo::nonArgGPR0);

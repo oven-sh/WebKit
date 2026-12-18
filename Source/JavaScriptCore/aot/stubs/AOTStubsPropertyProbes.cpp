@@ -206,8 +206,7 @@ static Jump branchUnlessEntryHasName(StubAssembler& jit, const FieldTableProbe& 
     return hasOtherName;
 #else
     jit.load32(fieldTableEntry(probe), probe.index);
-    jit.lshift32(probe.name, TrustedImm32(FieldTableEntry::nameShift), probe.table);
-    jit.xor32(probe.table, probe.index);
+    jit.xorLeftShift32(probe.index, probe.name, TrustedImm32(FieldTableEntry::nameShift), probe.index);
     return jit.branch32(CCallHelpers::Above, probe.index, TrustedImm32(FieldTableEntry::maxFormAndOperand));
 #endif
 }
@@ -1186,7 +1185,7 @@ void generatePutValueThatSlotRefuses(StubAssembler& jit)
     jit.load32(orderWord, scratch);
     cannot.append(jit.branch32(CCallHelpers::NotEqual, memberOfExit(OBJECT_OFFSETOF(FieldExit, orderWordBefore)), scratch));
     cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
-    cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    cannot.append(branchIfOwnerIsInFrame(jit, scratch));
     cannot.append(jit.branchTest8(CCallHelpers::Zero, memberOfExit(OBJECT_OFFSETOF(FieldExit, widthOfSlot))));
     cannot.append(jit.branchIfOther(value, scratch));
     jit.load32(memberOfExit(OBJECT_OFFSETOF(FieldExit, offsetOfSlot)), offsetOfSlot);
@@ -1304,7 +1303,7 @@ void repeatFieldExitFoundBySlotAndReturn(StubAssembler& jit, const FieldExitBySl
     jit.load32(orderWord, scratch);
     cannot.append(jit.branch32(CCallHelpers::NotEqual, memberOfExit(OBJECT_OFFSETOF(FieldExit, orderWordBefore)), scratch));
     cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
-    cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    cannot.append(branchIfOwnerIsInFrame(jit, scratch));
     cannot.append(jit.branchIfOther(r.value, scratch));
     jit.load32(memberOfExit(OBJECT_OFFSETOF(FieldExit, extraPropertiesBefore)), scratch);
     cannot.append(jit.branchTest32(CCallHelpers::Zero, scratch));
@@ -1836,12 +1835,14 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
     jit.urshift32(TrustedImm32(HashedSlot::structureHashShift), r.header);
 #if CPU(X86_64)
     auto inEntry = [&](ptrdiff_t offset) { return BaseIndex(r.scratch, r.entry, CCallHelpers::TimesOne, static_cast<int32_t>(offset)); };
-    jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift)), r.entry);
+    jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift), static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
     jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.hashedSlotOffsetMask)), r.entry);
     jit.loadPtr(Address(instanceGPR, offsetOfTable), r.scratch);
 #else
     auto inEntry = [&](ptrdiff_t offset) { return Address(r.header, static_cast<int32_t>(offset)); };
     jit.addLeftShift32(r.header, r.uid, TrustedImm32(HashedSlot::uidHashShift), r.entry);
+    if (access != SlotAccess::Read)
+        jit.add32(TrustedImm32(static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
     jit.loadPair64(instanceGPR, TrustedImm32(offsetOfTable), r.scratch, r.header);
     jit.and64(r.header, r.entry);
 #endif
@@ -2012,7 +2013,7 @@ static void loadValueOfHolderBySlot(StubAssembler& jit, const CachedSlot& slot, 
 void loadOwnValueBySlot(StubAssembler& jit, const CachedSlot& slot, GPRReg receiver, GPRReg storage, GPRReg wordIndex, GPRReg result)
 {
     RELEASE_ASSERT(slot.form() == SlotForm::Slot && Slot::payloadOf(slot.kind()) == SlotPayload::Holder);
-    RELEASE_ASSERT(noOverlap(receiver, storage, wordIndex) && noOverlap(slot.header(), storage));
+    RELEASE_ASSERT(noOverlap(receiver, wordIndex) && noOverlap(storage, wordIndex) && noOverlap(slot.header(), storage));
     jit.move(receiver, storage);
     loadValueOfHolderBySlot(jit, slot, storage, wordIndex, result);
 }

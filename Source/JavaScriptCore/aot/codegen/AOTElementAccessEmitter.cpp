@@ -449,6 +449,8 @@ void ElementAccessEmitter::stopUnlessDoubleIsOf(const OperationContext& context,
     TypeID numbers = types().intersectionOf(proven, TypeTable::number);
     if (numbers == TypeID(TypeTable::number))
         return;
+    if (!emittersCheckProofs() && numbers == types().withoutPrimitives(TypeTable::number, Primitive::FractionalNumber))
+        return;
     if (context.valueID() && !emittersCheckProofs() && m_code.at(context.valueID()).representation == Representation::Double && isTruncatedAlone(context.valueID()))
         return;
     RELEASE_ASSERT(!context.valueID() || !static_cast<const ValueContext&>(context).value().traits().isRemovableWhenUnused());
@@ -489,7 +491,10 @@ bool ElementAccessEmitter::boxIsMadeInFormOfType(ValueID id) const
 {
     while (opcodeOf(id) == Opcode::Narrowed)
         id = operationAt(id).valueOperand();
-    return opcodeOf(id) == Opcode::Box || opcodeOf(id) == Opcode::Integer;
+    if (opcodeOf(id) != Opcode::Box)
+        return opcodeOf(id) == Opcode::Integer;
+    Representation boxed = representationOf(operationAt(id).operand(0));
+    return boxed != Representation::Double && boxed != Representation::OptionalDouble;
 }
 
 void ElementAccessEmitter::storeWordOfOperand(const OperationContext& context, ValueID stored, Boxed word, const ArrayElements& elements, Integer index)
@@ -556,7 +561,7 @@ std::optional<Integer> ElementAccessEmitter::indexBesideWholeNumber(ValueID posi
 
     Integer truncated = emitter<ConversionEmitter>().truncateUnchecked(Number(whole));
     if (isNotAnIndex && !isX86_64())
-        branchUnless(equal(toNumber(truncated), Number(whole)), isNotAnIndex);
+        branchUnless(equal(Number(whole), Number(whole)), isNotAnIndex);
     int64_t step = static_cast<int64_t>(addend);
     return add(truncated, integer(sum.opcode == Opcode::Add ? step : -step));
 }
@@ -573,6 +578,15 @@ std::optional<Boxed> ElementAccessEmitter::wordOfPosition(ValueID position)
     return in<Boxed>(unboxed.valueOperand());
 }
 
+Condition ElementAccessEmitter::isIndex(Integer truncated, Number number, bool keyIsIntegral, NaNIndexMode nanMode)
+{
+    if (keyIsIntegral)
+        return equal(number, number);
+    if (isX86_64() && nanMode == NaNIndexMode::ProduceOutOfBoundsIndex)
+        return equalOrUnordered(toNumber(truncated), number);
+    return equal(toNumber(truncated), number);
+}
+
 Integer ElementAccessEmitter::wordToIndexOrElse(Boxed word, bool keyIsIntegral, LBasicBlock isNotAnIndex, NaNIndexMode nanMode)
 {
     return either<Integer>(isInt32(word), [&] {
@@ -581,7 +595,7 @@ Integer ElementAccessEmitter::wordToIndexOrElse(Boxed word, bool keyIsIntegral, 
         Number number = unboxDouble(word);
         Integer index = emitter<ConversionEmitter>().truncateUnchecked(number);
         if (isNotAnIndex && (!keyIsIntegral || !isX86_64()))
-            branchUnless(isX86_64() && nanMode == NaNIndexMode::ProduceOutOfBoundsIndex ? equalOrUnordered(toNumber(index), number) : equal(toNumber(index), number), isNotAnIndex);
+            branchUnless(isIndex(index, number, keyIsIntegral, nanMode), isNotAnIndex);
         return index;
     });
 }
@@ -617,10 +631,8 @@ Integer ElementAccessEmitter::indexOrElse(ValueID position, bool keyIsIntegral, 
         if (std::optional<Integer> beside = keyIsIntegral ? indexBesideWholeNumber(position, number, isNotAnIndex) : std::nullopt)
             return *beside;
         Integer index = emitter<ConversionEmitter>().truncateUnchecked(number);
-        if (isNotAnIndex && (!keyIsIntegral || !isX86_64())) {
-            bool truncatesNaNOutOfBounds = isX86_64() && nanMode == NaNIndexMode::ProduceOutOfBoundsIndex;
-            branchUnless(truncatesNaNOutOfBounds ? equalOrUnordered(toNumber(index), number) : equal(toNumber(index), number), isNotAnIndex);
-        }
+        if (isNotAnIndex && (!keyIsIntegral || !isX86_64()))
+            branchUnless(isIndex(index, number, keyIsIntegral, nanMode), isNotAnIndex);
         return index;
     }
     case Representation::Unchosen:
@@ -960,7 +972,7 @@ std::optional<ElementAccessEmitter::IndexBesideConstant> ElementAccessEmitter::i
         const Operation& definition = operationAt(definitionOf(position));
         for (uint32_t operandIndex = 0; operandIndex < definition.numberOfOperands(); ++operandIndex) {
             ValueID operand = definition.operand(operandIndex);
-            if (operand && representationOf(operand) == Representation::Int32 && generator().isGenerated(operand) && get(operand).value == index)
+            if (operand && representationOf(operand) == Representation::Int32 && generator().isGenerated(operand) && generator().mayReadNonOperand(operand) && get(operand).value == index)
                 return operand;
         }
         return { };
@@ -988,7 +1000,7 @@ std::optional<Integer> ElementAccessEmitter::indexAboveSharedIndex(ValueID posit
         return std::nullopt;
     ValueID least = isLeast ? position : sum.operand(0);
     int64_t distance = isLeast ? 0 : operationAt(sum.operand(1)).integer();
-    if (distance < 0 || distance > std::numeric_limits<int16_t>::max() || !generator().isGenerated(least) || representationOf(least) != Representation::Int32 || typeOf(least).integers.minimum < 0)
+    if (distance < 0 || distance > std::numeric_limits<int16_t>::max() || !generator().isGenerated(least) || !generator().mayReadNonOperand(least) || representationOf(least) != Representation::Int32 || typeOf(least).integers.minimum < 0)
         return std::nullopt;
     static constexpr unsigned fewestUsesOfSharedIndex = 3;
     LValue word = get(least).value;
@@ -1009,7 +1021,7 @@ Integer ElementAccessEmitter::indexInsideLength(ValueID position, PositionUses u
     if (word->opcode() == Machine::Trunc) {
         const Operation& definition = operationAt(definitionOf(position));
         ValueID integer = definition.opcode == Opcode::NarrowInteger ? definition.valueOperand() : ValueID();
-        if (integer && generator().isGenerated(integer)) {
+        if (integer && generator().isGenerated(integer) && generator().mayReadNonOperand(integer)) {
             LValue wide = get(integer).value;
             if (wide == word->child(0) || (wide->opcode() == Machine::ZExt32 && wide->child(0) == word))
                 return Integer(wide);

@@ -787,6 +787,12 @@ static void nameStorageOfLiteralOfNumbersInChoices(Walker& walker, Draft& list)
             list.setLiteralStorage(ArrayLiteralStorage::ByElements);
         return;
     }
+    const BodyIndex& index = walker.currentBodyIndex();
+    bool isHandedOnByLoop = isOnlyHandedOn && !isMadeByCall && !index.isParameter(list.inputValueGiven) && index.loopOf(index.blockOf(list.inputValueGiven));
+    if (!areInt32 && !numbersAreWritten && !holdsNumbersInLoops && isHandedOnByLoop && elementsMayBeInt32(walker, list)) {
+        list.setLiteralStorage(ArrayLiteralStorage::ByElements);
+        return;
+    }
     if (!areInt32)
         list.setArrayStorage(ArrayStorage::Double);
     else if (isOnlyHandedOn || holdsNumbersInLoops || isMadeByCall)
@@ -964,6 +970,53 @@ static bool canLieInSharedStorageInChoices(const DataNode& element)
 bool tableOfImageHoldsData(Walker& walker, DataID data)
 {
     return surveyDataInChoices(walker, data).tableOfImageHoldsIt;
+}
+
+static bool hasMoreNodesInChoices(const DataNode& root, uint32_t most)
+{
+    Vector<const DataNode*, 16> nodes { &root };
+    uint32_t number = 0;
+    while (!nodes.isEmpty()) {
+        const DataNode& node = *nodes.takeLast();
+        if (++number > most)
+            return true;
+        if (const auto* array = node.tryAs<DataNode::Array>()) {
+            for (const DataNode& element : array->elements)
+                nodes.append(&element);
+        } else if (const auto* object = node.tryAs<DataNode::Object>()) {
+            for (const DataMember& member : object->members)
+                nodes.append(&member.value);
+        }
+    }
+    return false;
+}
+
+static bool isWrittenOutAsLargeLiteralInChoices(Walker& walker, DataID data)
+{
+    return data && !tableOfImageHoldsData(walker, data) && hasMoreNodesInChoices(walker.program().at(data).root, maxNodesOfExpandedData);
+}
+
+bool writesOutLargeLiteral(Walker& walker, const BodyIndex& body)
+{
+    const DeferredDefinitions& definitions = walker.plan().deferredDefinitions();
+    if (!body.holdsAnyOf(OpcodeSet { Opcode::Data, Opcode::GetModuleVariable }))
+        return false;
+    for (uint32_t block = 0; block < body.numberOfBlocks(); ++block) {
+        for (BodyValue operation : body.block(BlockID(block)).values()) {
+            if (operation.opcode() == Opcode::Data) {
+                if (isWrittenOutAsLargeLiteralInChoices(walker, operation.as<Opcode::Data>().data()))
+                    return true;
+                continue;
+            }
+            const DeferredVariable* deferred = operation.opcode() == Opcode::GetModuleVariable && operation.variable() ? definitions.findDeferred(operation.variable()) : nullptr;
+            if (!deferred || !deferred->made || deferred->opcode != Opcode::Data)
+                continue;
+            const BodyIndex* bodyOfDefinition = walker.facts().bodies().find(deferred->body);
+            if (bodyOfDefinition && isWrittenOutAsLargeLiteralInChoices(walker, bodyOfDefinition->value(deferred->made).as<Opcode::Data>().data()))
+                return true;
+        }
+    }
+    return false;
 }
 
 static bool holdsNothingYetInChoices(const DataNode& element)

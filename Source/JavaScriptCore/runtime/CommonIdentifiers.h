@@ -422,10 +422,10 @@
     macro(generatorState) \
     macro(generatorValue) \
     macro(generatorResumeMode) \
-    macro(generatorFrame) \
     macro(meta) \
     macro(starDefault) \
     macro(starNamespace) \
+    macro(starSource) \
     macro(undefined) \
 
 namespace JSC {

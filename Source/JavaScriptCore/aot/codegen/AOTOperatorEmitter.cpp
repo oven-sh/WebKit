@@ -132,7 +132,10 @@ Operand OperatorEmitter::arithmeticResult(const ValueContext& value, ArithmeticO
             m_out.noteForm(Form::Open, StateOfKnowledge::Numbers);
         if (value.representation() == Representation::JSValue) {
             auto termOfBoxedSum = [&](ValueID term) -> Operand {
-                return representationOf(term) == Representation::Int32 ? get(term) : Operand(in<Boxed>(term));
+                Representation representation = representationOf(term);
+                if (representation == Representation::Int32 || (!m_code.isConstant(term) && (representation == Representation::Int64 || representation == Representation::Double)))
+                    return get(term);
+                return Operand(in<Boxed>(term));
             };
             Operand x = termOfBoxedSum(left);
             Operand y = termOfBoxedSum(right);
@@ -306,6 +309,11 @@ ValueID OperatorEmitter::zeroComparedWithRemainder(BlockID block, ValueID remain
         zero = operationAt(zero).valueOperand();
     if (!isBigInt(zero) || bigIntValues().mayBeInFrame(zero))
         return { };
+    if (m_code.hasSuspensions()) {
+        std::span<const ValueID> values = m_code.valuesOf(block);
+        if (std::any_of(std::ranges::find(values, remainder), values.end(), [&](ValueID value) { return operationAt(value).traits().maySuspend(); }))
+            return { };
+    }
     const Edge& taken = m_code.at(terminator.taken());
     const Edge& notTaken = m_code.at(terminator.notTaken());
     const Block& other = m_code.at(notTaken.to);
@@ -357,6 +365,8 @@ std::span<const ValueID> OperatorEmitter::valuesWithZerosAhead(BlockID block, st
         while (place < values.size() && values[place] != zero)
             ++place;
         if (place == values.size() || std::ranges::any_of(operationAt(zero).operands(), [&](ValueID operand) { return std::ranges::contains(values.subspan(index, place - index), operand); }))
+            continue;
+        if (!std::ranges::all_of(values.subspan(index + 1, place - index - 1), [&](ValueID passed) { return operationAt(passed).traits().isUnobservable(); }))
             continue;
         storage.shrink(0);
         storage.append(values);
@@ -566,9 +576,52 @@ bool OperatorEmitter::speaksForNumber(ValueID operand, unsigned depth)
     return made.opcode == Opcode::Add && (speaksForNumber(made.operand(0), depth - 1) || speaksForNumber(made.operand(1), depth - 1));
 }
 
+bool OperatorEmitter::runsRepeatedlyInPlace(const ValueContext& value)
+{
+    return (generator().isInLoop(value.block()) || m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index())) && !standsInRareBlock(value);
+}
+
+bool OperatorEmitter::stepsInPlace(const ValueContext& value)
+{
+    return runsRepeatedlyInPlace(value) || (m_facts.linked().functionsCalledInLoops.get(m_unit.function.index()) && !standsInRareBlock(value));
+}
+
+bool OperatorEmitter::isKeyOfExpectedView(ValueID sum)
+{
+    if (m_code.useCountOf(sum) != 1)
+        return false;
+    ValueID user = m_code.onlyUserOf(sum);
+    if (!user || (m_code.at(user).opcode != Opcode::ElemGet && m_code.at(user).opcode != Opcode::ElemSet))
+        return false;
+    const Operation& access = m_code.at(user);
+    return access.propertyOperand() == sum && access.expectedElements() != ExpectedElements::Anything && access.expectedElements() != ExpectedElements::Characters;
+}
+
+static constexpr int64_t greatestMultiplierInPlace = 1 << 20;
+
+bool OperatorEmitter::multipliesInt32InPlace(const ValueContext& value)
+{
+    if (!runsRepeatedlyInPlace(value))
+        return false;
+    const Type& left = typeOf(value->leftOperand());
+    const Type& right = typeOf(value->rightOperand());
+    auto isMultiplier = [](const Type& type) {
+        return type.isInteger() && type.integers.isSingleValue() && type.integers.minimum >= 1 && type.integers.minimum <= greatestMultiplierInPlace;
+    };
+    return left.primitives & Primitive::Integer && right.primitives & Primitive::Integer && (isMultiplier(left) || isMultiplier(right));
+}
+
 bool OperatorEmitter::sumsInt32sInPlace(const ValueContext& value, ArithmeticOperator op)
 {
-    if ((op != ArithmeticOperator::Add && op != ArithmeticOperator::Sub) || (!generator().isInLoop(value.block()) && !m_facts.linked().functionsReachedByRecursion.get(m_unit.function.index())) || standsInRareBlock(value))
+    if (op == ArithmeticOperator::Mul)
+        return multipliesInt32InPlace(value);
+    if (op != ArithmeticOperator::Add && op != ArithmeticOperator::Sub)
+        return false;
+    if (op == ArithmeticOperator::Add && runsRepeatedlyInPlace(value) && isKeyOfExpectedView(value.id()))
+        return typeOf(value->leftOperand()).primitives & Primitive::Integer && typeOf(value->rightOperand()).primitives & Primitive::Integer;
+    bool runsRepeatedly = generator().isInLoop(value.block()) || m_facts.linked().functionsReachedByRecursion.get(m_unit.function.index())
+        || m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index());
+    if (!runsRepeatedly || standsInRareBlock(value))
         return false;
     if (op == ArithmeticOperator::Add && !speaksForNumber(value->leftOperand()) && !speaksForNumber(value->rightOperand()))
         return false;
@@ -593,11 +646,33 @@ Boxed OperatorEmitter::sumOfAnyValues(const ValueContext& value, ArithmeticOpera
     m_out.appendToArm(int32Case, fork);
     Integer x = signExtended(int32InBox(left));
     Integer y = signExtended(int32InBox(right));
-    Integer exact = op == ArithmeticOperator::Add ? add(x, y) : sub(x, y);
-    join.add(emitter<ConversionEmitter>().boxInteger(exact, { 2 * static_cast<int64_t>(INT32_MIN), 2 * static_cast<int64_t>(INT32_MAX) + 1 }));
+    if (op == ArithmeticOperator::Mul)
+        join.add(emitter<ConversionEmitter>().boxInteger(mul(x, y), { greatestMultiplierInPlace * INT32_MIN, greatestMultiplierInPlace * INT32_MAX }));
+    else {
+        Integer exact = op == ArithmeticOperator::Add ? add(x, y) : sub(x, y);
+        join.add(emitter<ConversionEmitter>().boxInteger(exact, { 2 * static_cast<int64_t>(INT32_MIN), 2 * static_cast<int64_t>(INT32_MAX) + 1 }));
+    }
 
     m_out.appendToArm(otherCase, fork);
     join.add(arithmeticOnBoxedOperands(value, op, left, right));
+    return join.finishBehind(fork);
+}
+
+Boxed OperatorEmitter::stepOfAnyValue(const ValueContext& value, UnaryOperator op, Boxed operand)
+{
+    LBasicBlock int32Case = newBlock();
+    LBasicBlock otherCase = newBlock();
+    Join<Boxed> join(m_out);
+    Condition holdsInt32 = isInt32(operand);
+    ScopeFork fork = m_out.forkScope();
+    m_out.branch(holdsInt32.value(), normalEdge(int32Case), unlikelyEdge(otherCase));
+
+    m_out.appendToArm(int32Case, fork);
+    Integer stepped = add(signExtended(int32InBox(operand)), integer(op == UnaryOperator::Increment ? 1 : -1));
+    join.add(emitter<ConversionEmitter>().boxInteger(stepped, { static_cast<int64_t>(INT32_MIN) - 1, static_cast<int64_t>(INT32_MAX) + 1 }));
+
+    m_out.appendToArm(otherCase, fork);
+    join.add(Boxed(callStub(value, unaryOperation(traitsOfUnaryOperator(op).stub), { operand.value() }).first));
     return join.finishBehind(fork);
 }
 
@@ -707,6 +782,8 @@ Operand OperatorEmitter::unaryResult(const ValueContext& value, UnaryOperator op
     switch (value->form()) {
     case OperatorForm::Generic:
         m_out.noteForm(Form::Closed, StateOfKnowledge::Generic);
+        if ((op == UnaryOperator::Increment || op == UnaryOperator::Decrement) && typeOf(operand).primitives & Primitive::Integer && stepsInPlace(value))
+            return stepOfAnyValue(value, op, in<Boxed>(operand));
         return Boxed(callStub(value, unaryOperation(traitsOfUnaryOperator(op).stub), { in<Boxed>(operand).value() }).first);
     case OperatorForm::Integers:
         m_out.noteForm(Form::Open, StateOfKnowledge::Integers);
@@ -884,7 +961,24 @@ void OperatorEmitter::generateToNumeric(const ValueContext& value)
 {
     define(value, convertedToNumber(value, [&](Boxed operand) -> Operand {
         m_out.noteForm(Form::Closed, StateOfKnowledge::Generic);
-        return Boxed(callStub(value, unaryOperation(UnaryOperationForm::ToNumeric), { operand.value() }).first);
+        auto callStubForOperand = [&] {
+            return Boxed(callStub(value, unaryOperation(UnaryOperationForm::ToNumeric), { operand.value() }).first);
+        };
+        if (!(typeOf(value->valueOperand()).primitives & Primitive::Number) || !stepsInPlace(value))
+            return callStubForOperand();
+        LBasicBlock numberCase = newBlock();
+        LBasicBlock otherCase = newBlock();
+        Join<Boxed> join(m_out);
+        Condition holdsNumber = isNumber(operand);
+        ScopeFork fork = m_out.forkScope();
+        m_out.branch(holdsNumber.value(), normalEdge(numberCase), unlikelyEdge(otherCase));
+
+        m_out.appendToArm(numberCase, fork);
+        join.add(operand);
+
+        m_out.appendToArm(otherCase, fork);
+        join.add(callStubForOperand());
+        return join.finishBehind(fork);
     }));
 }
 

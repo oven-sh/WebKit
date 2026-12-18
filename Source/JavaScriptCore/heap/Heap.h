@@ -251,8 +251,6 @@ class Heap;
     v(apiValueWrapperSpace, cellHeapCellType, JSAPIValueWrapper) \
     v(arrayBufferSpace, cellHeapCellType, JSArrayBuffer) \
     v(arrayIteratorSpace, cellHeapCellType, JSArrayIterator) \
-    v(asyncGeneratorSpace, cellHeapCellType, JSAsyncGenerator) \
-    v(asyncFunctionGeneratorSpace, cellHeapCellType, JSAsyncFunctionGenerator) \
     v(bigInt64ArraySpace, cellHeapCellType, JSBigInt64Array) \
     v(bigIntObjectSpace, cellHeapCellType, BigIntObject) \
     v(bigUint64ArraySpace, cellHeapCellType, JSBigUint64Array) \
@@ -273,7 +271,6 @@ class Heap;
     v(float64ArraySpace, cellHeapCellType, JSFloat64Array) \
     v(functionRareDataSpace, destructibleCellHeapCellType, FunctionRareData) \
     v(functionWithFieldsSpace, cellHeapCellType, JSFunctionWithFields) \
-    v(generatorSpace, cellHeapCellType, JSGenerator) \
     v(globalObjectSpace, globalObjectHeapCellType, JSGlobalObject) \
     v(injectedScriptHostSpace, injectedScriptHostSpaceHeapCellType, Inspector::JSInjectedScriptHost) \
     v(int8ArraySpace, cellHeapCellType, JSInt8Array) \
@@ -525,6 +522,7 @@ public:
     // 2. Use this API may trigger JSRopeString::resolveRope. If this API need
     // to be used when resolving a rope string, then make sure to call this API
     // after the rope string is completely resolved.
+    static bool shouldReportExtraMemory(size_t size) { return size > minExtraMemory; }
     void reportExtraMemoryAllocated(const JSCell* cell, size_t size)
     {
         if (size > minExtraMemory)
@@ -676,6 +674,26 @@ public:
     
     bool mutatorShouldBeFenced() const { return m_mutatorShouldBeFenced; }
     const bool* addressOfMutatorShouldBeFenced() const LIFETIME_BOUND { return &m_mutatorShouldBeFenced; }
+
+    // True while the collector or an optimizing compiler may follow pointers that the mutator stores.
+    bool hasConcurrentReaders() const { return m_concurrentReaderCount.loadRelaxed(); }
+    const void* addressOfConcurrentReaderCount() const LIFETIME_BOUND { return &m_concurrentReaderCount; }
+
+    // Must be created by the mutator, before it hands work to the reader. Any thread can destroy it.
+    class ConcurrentReaderScope {
+        WTF_MAKE_NONCOPYABLE(ConcurrentReaderScope);
+    public:
+        explicit ConcurrentReaderScope(Heap& heap)
+            : m_heap(heap)
+        {
+            m_heap.m_concurrentReaderCount.exchangeAdd(1);
+        }
+
+        ~ConcurrentReaderScope() { m_heap.m_concurrentReaderCount.exchangeSub(1); }
+
+    private:
+        Heap& m_heap;
+    };
     
     unsigned barrierThreshold() const { return m_barrierThreshold; }
     const unsigned* addressOfBarrierThreshold() const LIFETIME_BOUND { return &m_barrierThreshold; }
@@ -1044,6 +1062,7 @@ private:
 #endif
 
     Lock m_weakBlockLock;
+    Atomic<uint32_t> m_concurrentReaderCount { 0 }; // Fills padding so that the allocators after it keep their alignment.
     DoublyLinkedList<WeakBlock> m_detachedWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
     DoublyLinkedList<WeakBlock> m_pooledWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
     unsigned m_pooledWeakBlockCount WTF_GUARDED_BY_LOCK(m_weakBlockLock) { 0 };
@@ -1219,6 +1238,9 @@ public:
 
     // AlignedMemoryAllocators
     std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocAllocator;
+#if BUSE(HARDENED_MALLOC)
+    std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocCellAllocator;
+#endif
     std::unique_ptr<GigacageAlignedMemoryAllocator> primitiveGigacageAllocator;
     std::unique_ptr<StructureAlignedMemoryAllocator> structureAllocator;
     std::unique_ptr<CagedAlignedMemoryAllocator> cagedAllocator;
@@ -1248,6 +1270,23 @@ public:
     
     // Whenever possible, use subspaceFor<CellType>(vm) to get one of these subspaces.
     CompleteSubspace cellSpace;
+#if BUSE(HARDENED_MALLOC)
+    CompleteSubspace arrayWithStorageCellSpace;
+    CompleteSubspace bigIntCellSpace;
+    CompleteSubspace savedFrameCellSpace;
+    CompleteSubspace compactTableCellSpace;
+
+    // Each of these kinds of cells lies apart from the other cells.
+    CompleteSubspace& arrayWithStorageSpace() LIFETIME_BOUND { return arrayWithStorageCellSpace; }
+    CompleteSubspace& bigIntSpace() LIFETIME_BOUND { return bigIntCellSpace; }
+    CompleteSubspace& savedFrameSpace() LIFETIME_BOUND { return savedFrameCellSpace; }
+    CompleteSubspace& compactTableSpace() LIFETIME_BOUND { return compactTableCellSpace; }
+#else
+    CompleteSubspace& arrayWithStorageSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& bigIntSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& savedFrameSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& compactTableSpace() LIFETIME_BOUND { return cellSpace; }
+#endif
     CompleteSubspace destructibleObjectSpace;
 
 #define DECLARE_ISO_SUBSPACE(name, heapCellType, type) \

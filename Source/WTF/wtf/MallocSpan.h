@@ -38,6 +38,7 @@ namespace WTF {
 
 template<typename T, typename Malloc = FastMalloc> class MallocSpan : public AllocSpanMixin<T> {
     WTF_MAKE_CONFIGURABLE_ALLOCATED(Malloc);
+    using ElementsMalloc = MallocForElements<T, Malloc>;
 public:
     MallocSpan() = default;
 
@@ -70,17 +71,17 @@ public:
 
     static MallocSpan malloc(size_t sizeInBytes)
     {
-        return MallocSpan { Malloc::malloc(sizeInBytes), sizeInBytes };
+        return MallocSpan { ElementsMalloc::malloc(sizeInBytes), sizeInBytes };
     }
 
     static MallocSpan zeroedMalloc(size_t sizeInBytes)
     {
-        return MallocSpan { Malloc::zeroedMalloc(sizeInBytes), sizeInBytes };
+        return MallocSpan { ElementsMalloc::zeroedMalloc(sizeInBytes), sizeInBytes };
     }
 
     static MallocSpan alignedMalloc(size_t alignment, size_t sizeInBytes)
     {
-        return MallocSpan { Malloc::alignedMalloc(alignment, sizeInBytes), sizeInBytes };
+        return MallocSpan { ElementsMalloc::alignedMalloc(alignment, sizeInBytes), sizeInBytes };
     }
 
     static MallocSpan tryAlloc(size_t sizeInBytes)
@@ -90,7 +91,7 @@ public:
 
     static MallocSpan tryMalloc(size_t sizeInBytes)
     {
-        auto* ptr = Malloc::tryMalloc(sizeInBytes);
+        auto* ptr = ElementsMalloc::tryMalloc(sizeInBytes);
         if (!ptr)
             return { };
         return MallocSpan { ptr, sizeInBytes };
@@ -98,7 +99,7 @@ public:
 
     static MallocSpan tryZeroedMalloc(size_t sizeInBytes)
     {
-        auto* ptr = Malloc::tryZeroedMalloc(sizeInBytes);
+        auto* ptr = ElementsMalloc::tryZeroedMalloc(sizeInBytes);
         if (!ptr)
             return { };
         return MallocSpan { ptr, sizeInBytes };
@@ -106,7 +107,7 @@ public:
 
     static MallocSpan tryAlignedMalloc(size_t alignment, size_t sizeInBytes)
     {
-        auto* ptr = Malloc::tryAlignedMalloc(alignment, sizeInBytes);
+        auto* ptr = ElementsMalloc::tryAlignedMalloc(alignment, sizeInBytes);
         if (!ptr)
             return { };
         return MallocSpan { ptr, sizeInBytes };
@@ -115,7 +116,7 @@ public:
     void realloc(size_t newSizeInBytes)
     {
         RELEASE_ASSERT(!(newSizeInBytes % sizeof(T)));
-        MallocSpan other { Malloc::realloc(this->leakSpan().data(), newSizeInBytes), newSizeInBytes };
+        MallocSpan other { ElementsMalloc::realloc(this->leakSpan().data(), newSizeInBytes), newSizeInBytes };
         this->swap(other);
     }
 

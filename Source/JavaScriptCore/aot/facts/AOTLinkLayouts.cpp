@@ -607,8 +607,21 @@ static bool layWhatIsWrittenOnOneClosureInLinkLayouts(LinkFlow& flow, const Obse
         return false;
     if (!halvesInSightTakeNoReceiverInLinkLayouts(flow, change))
         return false;
-    if (change.setterInSight)
-        flow.addEdge(flow.laidOnClosuresOf(subject.function, change.key), flow.unseen());
+    if (!change.setterInSight)
+        return true;
+    auto handToSetter = [&](FunctionID holder) {
+        if (holder && flow.followsNamesOnClosuresOf(holder, change.key))
+            flow.addEdge(flow.laidOnClosuresOf(holder, change.key), flow.unseen());
+    };
+    handToSetter(subject.function);
+    // The functions below may inherit the setter, and a helper may copy the names of those above through it.
+    if (LayoutID made = flow.layoutOfConstructorFunction(subject.function)) {
+        for (LayoutID below : flow.program.layoutsExpectedBelow(made))
+            handToSetter(flow.program.at(below).constructor);
+        size_t stepsLeft = flow.program.layouts.size();
+        for (LayoutID above = flow.program.at(made).base; above && stepsLeft--; above = flow.program.at(above).base)
+            handToSetter(flow.program.at(above).constructor);
+    }
     return true;
 }
 
@@ -712,13 +725,33 @@ static bool defineDescriptorAccessorInLinkLayouts(LinkFlow& flow, const Observed
     if (!canHold)
         return false;
     bool areLaid = true;
+    bool setterIsFoundUnseen = false;
     forEachLayoutInType(flow, change.subject, [&](LayoutID layout) {
         std::optional<FieldReference> listed = findField(flow.program, layout, change.key);
-        areLaid &= (listed || !change.setterInSight) && defineAccessorHalvesInLinkLayouts(flow, change, layout);
+        // A store under a computed name finds a setter that the layout does not list, and does not tell its value to the link.
+        setterIsFoundUnseen |= !listed && change.setterInSight;
+        areLaid &= defineAccessorHalvesInLinkLayouts(flow, change, layout);
         if (areLaid)
             flow.arrive(listed ? flow.field(*listed) : flow.appendedField(layout, change.key), flow.fromTypeID(TypeTable::undefined));
     });
-    return areLaid && (change.subject.objects != LinkType::Objects::Layout || !allocationInBodyFillsFieldInLinkLayouts(flow, change));
+    if (!areLaid || (change.subject.objects == LinkType::Objects::Layout && allocationInBodyFillsFieldInLinkLayouts(flow, change)))
+        return false;
+    if (setterIsFoundUnseen)
+        handToUnseenCodeInLinkLayouts(flow, change.setterInSight, flow.typeAt(change.setterInSight));
+    return true;
+}
+
+static PropertyKeyID keyOfTextPassedToDefinitionInLinkLayouts(const LinkFlow& flow, const ObservedChangeInLinkLayouts& change)
+{
+    const BodyIndex* index = bodiesLookedAt(flow.looks).find(change.function);
+    ValueID site = flow.summaries.at(change.function).changes[change.record].site;
+    if (!index || index->isParameter(site) || index->opcodeOf(site) != Opcode::Call)
+        return { };
+    std::span<const ValueID> arguments = index->value(site).as<Opcode::Call>().argumentsOperands();
+    ValueID passed = arguments.size() > 1 && arguments[1] ? index->stripCasts(arguments[1]) : ValueID();
+    if (!passed || index->isParameter(passed) || index->opcodeOf(passed) != Opcode::String)
+        return { };
+    return flow.program.types.find(PropertyKey { .kind = PropertyKeyKind::Text, .text = index->value(passed).as<Opcode::String>().string() }).value_or(PropertyKeyID());
 }
 
 static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeInLinkLayouts& change)
@@ -727,6 +760,17 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
     whatCanBeDefinedOn.primitives = 0;
     if (whatCanBeDefinedOn.isNever())
         return;
+    bool namesObjects = change.subject.objects == LinkType::Objects::Layout || change.subject.objects == LinkType::Objects::Set || change.subject.objects == LinkType::Objects::Family;
+    if (change.subject.builtin && namesObjects && change.key && change.descriptorIsInSight && change.descriptorLaysNoAccessor) {
+        ObservedChangeInLinkLayouts ofObjects = change;
+        ofObjects.subject.builtin = { };
+        ObservedChangeInLinkLayouts ofBuiltin = change;
+        ofBuiltin.subject = { };
+        ofBuiltin.subject.builtin = change.subject.builtin;
+        observeDefinitionInLinkLayouts(flow, ofObjects);
+        observeDefinitionInLinkLayouts(flow, ofBuiltin);
+        return;
+    }
     bool namesFunctionsAlone = change.subject.functions != LinkType::Functions::None && change.subject.objects == LinkType::Objects::None && change.subject.classes == LinkType::Classes::None && !change.subject.builtin && !change.subject.hasUnknownObjects && !change.subject.holdsLostBuiltins;
     if (change.descriptorSetsFlagsAlone && change.key == flow.program.keyOf(BuiltinNames::prototype) && namesFunctionsAlone)
         return;
@@ -770,7 +814,9 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
     }
     if (change.getterEscapesOnlyThroughLink && !accessorIsKnown)
         handToUnseenCodeInLinkLayouts(flow, change.getterInSight, flow.typeAt(change.getterInSight));
-    if (change.descriptorIsInSight && namesObjectsOfLayoutsAlone && handObjectToHalvesInSightInLinkLayouts(flow, change)) {
+    bool isUnderTextWithoutStableKey = change.keyIsWritten && !change.key;
+    PropertyKeyID keyOfText = isUnderTextWithoutStableKey ? keyOfTextPassedToDefinitionInLinkLayouts(flow, change) : PropertyKeyID();
+    if (change.descriptorIsInSight && namesObjectsOfLayoutsAlone && (!isUnderTextWithoutStableKey || keyOfText) && handObjectToHalvesInSightInLinkLayouts(flow, change)) {
         forEachLayoutInType(flow, change.subject, [&](LayoutID layout) {
             if (std::optional<FieldReference> field = change.descriptorLaysNoAccessor || !change.key ? std::nullopt : findField(flow.program, layout, change.key)) {
                 flow.noteFieldGivenAccessorByDescriptorInSight(*field);
@@ -784,6 +830,13 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
                 flow.note(LinkFlow::Note::LayoutDefinedOnUnderKeyThatIsNotWritten, layout.index());
             if (!change.key) {
                 flow.addEdge(flow.unseen(), flow.extraPropertyStoreNode(layout));
+                if (keyOfText)
+                    flow.addEdge(flow.unseen(), flow.appendedField(layout, keyOfText));
+                if (!change.setterInSight)
+                    return;
+                flow.addEdge(flow.extraPropertyStoreNode(layout), flow.unseen());
+                if (keyOfText)
+                    flow.addEdge(flow.appendedField(layout, keyOfText), flow.unseen());
                 return;
             }
             if (change.setterInSight && !accessorIsKnown) {
@@ -1147,8 +1200,31 @@ static void observeNewHeirInLinkLayouts(LinkFlow& flow, const ObservedChangeInLi
     notePrototypesLaidAboveOtherObjects(flow, change.subject);
 }
 
-static NodesStoredInLinkLayouts nodesLaidUnderAnyKeyByCopyInLinkLayouts(LinkFlow& flow, const LinkType& subject, bool definesWhatItCopies)
+// The literal defines these fields after the spread, so nobody reads what the spread stores in them.
+static bool hasFieldsOverwrittenAfterSpreadInLinkLayouts(const LinkFlow& flow, const LinkType& subject, const SummaryChange& copy)
 {
+    return copy.fieldsOverwrittenAfterSpread && copy.definesWhatItCopies && subject.objects == LinkType::Objects::Layout && flow.program.at(subject.layout).kind == LayoutKind::Record;
+}
+
+static bool isOverwrittenAfterSpread(const SummaryChange& copy, uint32_t field)
+{
+    return field < 64 && copy.fieldsOverwrittenAfterSpread >> field & 1;
+}
+
+static NodesStoredInLinkLayouts nodesLaidUnderAnyKeyByCopyInLinkLayouts(LinkFlow& flow, const LinkType& subject, const SummaryChange& copy, bool definesWhatItCopies)
+{
+    if (hasFieldsOverwrittenAfterSpreadInLinkLayouts(flow, subject, copy) && !listsAccessorInLinkLayouts(flow, subject.layout)) {
+        NodesStoredInLinkLayouts nodes;
+        nodes.append(FlowNodeID());
+        const auto& fields = flow.program.at(subject.layout).fields;
+        for (uint32_t field = 0; field < fields.size(); ++field) {
+            if (isOverwrittenAfterSpread(copy, field) || !fields[field].key || isPrivateNameInLink(flow.program, fields[field].key))
+                continue;
+            flow.noteLateFieldStore({ subject.layout, field });
+            nodes.append(flow.field({ subject.layout, field }));
+        }
+        return nodes;
+    }
     if (subject.objects != LinkType::Objects::Layout && subject.objects != LinkType::Objects::Set)
         return nodesStoredUnderInLinkLayouts(flow, subject, { }, definesWhatItCopies ? LinkFlow::Lays::Defines : LinkFlow::Lays::Assigns);
     NodesStoredInLinkLayouts nodes;
@@ -1290,7 +1366,7 @@ static bool copyFieldByFieldInLinkLayouts(LinkFlow& flow, FunctionID function, u
     bool keepsTies = subject.objects == LinkType::Objects::Layout && !flow.tellsObserversOnceMore();
     NodesStoredInLinkLayouts underAnyKey;
     if (!assignsNamesOfRecords)
-        underAnyKey = nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, definesWhatItCopies);
+        underAnyKey = nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, flow.summaries.at(function).changes[record], definesWhatItCopies);
     const SummaryChange& copy = flow.summaries.at(function).changes[record];
     bool isSpread = copy.definesWhatItCopies && !appendsNames;
     bool namesAppendedFields = !appendsNames && namesAppendedFieldsInLinkLayouts(subject, other, copy);
@@ -1516,6 +1592,8 @@ bool LinkFlow::followsCopySpelledByLoop(const LinkType& target, const LinkType& 
         });
         return areInstances;
     };
+    if (source.primitives & LinkType::closed(Primitive::All) & ~Primitive::UndefinedOrNull)
+        return false;
     if (!source.isNever() && !((hasOnlyRecords(source) || hasOnlyInstances(source)) && listSameNames(source)))
         return false;
     if (hasOnlyRecords(target))
@@ -1694,7 +1772,9 @@ static CopyWaitsForInLinkLayouts observeCopyInLinkLayouts(LinkFlow& flow, const 
     if (definesWhatItCopies && change.otherNode && !holdsOnlyObjectsWithListedOwnValuesInLinkLayouts(flow, other))
         handToUnseenCodeInLinkLayouts(flow, change.otherNode, other);
     if (!definesWhatItCopies || copiesWhatNobodyLists || read) {
-        for (FlowNodeID stored : nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, definesWhatItCopies)) {
+        for (FlowNodeID stored : nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, flow.summaries.at(change.function).changes[change.record], definesWhatItCopies)) {
+            if (!stored)
+                stored = unseen;
             if (copiesWhatNobodyLists)
                 flow.arrive(stored, anything);
             if (read)
@@ -1809,6 +1889,38 @@ bool LinkFlow::storesCopiedNamesOnPrototype(const FlowObserver& observer, const 
     return true;
 }
 
+static bool isOfPlainRecordsInLinkLayouts(const LinkFlow& flow, const LinkType& type)
+{
+    if (type.objects != LinkType::Objects::Layout && type.objects != LinkType::Objects::Set)
+        return false;
+    if (type.hasUnknownObjects || type.holdsLostBuiltins || type.builtin || type.functions != LinkType::Functions::None || type.classes != LinkType::Classes::None || type.primitives)
+        return false;
+    bool arePlain = true;
+    flow.forEachLayoutOf(type, [&](LayoutID layout) {
+        const Layout& record = flow.program.at(layout);
+        arePlain = arePlain && record.kind == LayoutKind::Record && !record.fields.isEmpty() && !record.writtenBuiltinBase && !record.computedKeyCount && !record.has(LayoutFlags::HasMembersWithoutLayout) && !record.has(LayoutFlags::IsOfCreatedObject)
+            && std::ranges::all_of(record.fields, [](const Field& field) { return field.form.isEmpty(); });
+    });
+    return arePlain;
+}
+
+void LinkFlow::giveObjectMadeByCopy(FunctionID function, const SummaryChange& change)
+{
+    FlowNodeID made = nodeOf(function, change.subject);
+    const LinkType copied = typeAt(nodeOf(function, change.other));
+    if (copied.isNever())
+        return;
+    if (isOfPlainRecordsInLinkLayouts(*this, copied))
+        arrive(made, copied);
+    else
+        arriveFromSource(made, TypeID(TypeTable::object));
+}
+
+bool LinkFlow::copyKeepsLayouts(FunctionID function, const SummaryChange& change) const
+{
+    return change.kind == SummaryChange::Kind::CopiesInto && change.makesObjectItCopiesInto && isOfPlainRecordsInLinkLayouts(*this, typeAt(nodeOf(function, change.subject)));
+}
+
 void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
 {
     switch (observer.kind) {
@@ -1831,6 +1943,8 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     case FlowObserver::Kind::PassedToBeLinked:
     case FlowObserver::Kind::OperandOnlyLookedAt:
     case FlowObserver::Kind::KeysAreListed:
+    case FlowObserver::Kind::TestedParameter:
+    case FlowObserver::Kind::KeyOfMember:
     case FlowObserver::Kind::FieldIsOnlyAsked:
         RELEASE_ASSERT_NOT_REACHED();
     }
@@ -1842,6 +1956,11 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
         return type;
     };
     const SummaryChange& record = summaries.at(observer.function).changes[observer.record];
+    if (record.makesObjectItCopiesInto) {
+        giveObjectMadeByCopy(observer.function, record);
+        if (copyKeepsLayouts(observer.function, record))
+            return;
+    }
     if (record.keyNode == noSummaryNode && !typeObservedBefore().isNever() && withoutKindsOfPrimitives(typeObservedBefore()) == withoutKindsOfPrimitives(now) && typeObservedBefore().hasDirectUnknownObjects() == now.hasDirectUnknownObjects()
         && !(typeObservedBefore().directPrimitives() & texts) == !(now.directPrimitives() & texts) && typeObservedBefore().directPart().isNever() == now.directPart().isNever())
         return;
@@ -1892,7 +2011,9 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     noteLossOfLightFormAmong(change.subject);
     noteLossOfLightFormAmong(change.other);
     if (record.kind != SummaryChange::Kind::BecomesPrototype) {
-        if (change.subject.builtin && !isSpelledInBody(observer.function, record.subject))
+        bool laysNewValue = record.kind == SummaryChange::Kind::DefinesByDescriptor && record.key && record.descriptorIsInSight && record.descriptorLaysNoAccessor && change.subject.builtin
+            && !findOwnMember(program, program.builtins().canonicalID(change.subject.builtin), record.key) && listsEveryMemberUnder(program, program.builtins().canonicalID(change.subject.builtin), record.key);
+        if (change.subject.builtin && !laysNewValue && !isSpelledInBody(observer.function, record.subject))
             note(Note::BuiltinUsedViaFlow, program.builtins().canonicalID(change.subject.builtin).index());
         if (change.other.builtin && !isSpelledInBody(observer.function, record.other))
             note(Note::BuiltinUsedViaFlow, program.builtins().canonicalID(change.other.builtin).index());
@@ -2700,12 +2821,7 @@ private:
         if (call == summary.calls.end() || call->site != site || call->callee != SummaryCall::Callee::Name || call->isConstruction || call->isMadeByProtocol || !call->receiver || call->receiver == noSummaryNode)
             return { };
         const LinkFlow::CalleesOfCall& callees = m_flow.calleesOfCallsAsSettled()[m_flow.firstCallOfFunction[caller.index()] + (call - summary.calls.begin())];
-        const BuiltinTable& table = m_program.builtins();
-        bool entersOthers = std::ranges::any_of(callees.builtins(), [&](BuiltinID entered) {
-            BuiltinID builtin = table.canonicalID(entered);
-            return builtin != table.canonicalID(Builtins::FunctionPrototypeApply) && builtin != table.canonicalID(Builtins::FunctionPrototypeCall);
-        });
-        if (entersOthers || callees.mayEnterUnseen || callees.mayEnterLost || !callees.shared().isEmpty() || callees.listed().size() > 1)
+        if (m_flow.entersBuiltinBesidesCallAndApply(callees) || callees.mayEnterUnseen || callees.mayEnterLost || !callees.shared().isEmpty() || callees.listed().size() > 1)
             return { };
         isUnknownYet = callees.listed().isEmpty();
         if (isUnknownYet || callees.builtins().isEmpty())
@@ -2934,7 +3050,7 @@ private:
 
     bool mayRunAccessor(PropertyKeyID key) const
     {
-        if (m_flow.namesMayBeIncomplete(m_made, ClassSide::Prototype) || m_program.nameClassOf(key) == NameClass::Proto)
+        if (m_flow.mayFindUnlistedMember(m_made, key) || m_program.nameClassOf(key) == NameClass::Proto)
             return true;
         const PropertyKey& record = m_program.at(key);
         if (record.kind == PropertyKeyKind::Text && m_program.isOpenedSomewhere(record.text))
@@ -3144,7 +3260,6 @@ public:
         : m_flow(flow)
         , m_program(flow.program)
         , m_made(made)
-        , m_namesMayBeIncomplete(flow.namesMayBeIncomplete(made, ClassSide::Prototype))
         , m_goesToEnds(follows == Follows::UntilEnds)
     {
     }
@@ -3301,7 +3416,7 @@ private:
     {
         m_lookedUp.append(key);
         m_hasLookedUpNameThatEveryClassHides |= classHolderIsMadeWithName(m_program, ClassSide::Prototype, key);
-        if (m_namesMayBeIncomplete || m_program.nameClassOf(key) == NameClass::Proto)
+        if (m_flow.mayFindUnlistedMember(m_made, key) || m_program.nameClassOf(key) == NameClass::Proto)
             return Found::Accessor;
         const PropertyKey& record = m_program.at(key);
         if (record.kind == PropertyKeyKind::Text && m_program.isOpenedSomewhere(record.text))
@@ -3325,7 +3440,6 @@ private:
     const LinkFlow& m_flow;
     const Program& m_program;
     LayoutID m_made;
-    bool m_namesMayBeIncomplete;
     bool m_goesToEnds;
     bool m_hasGoneThroughRow { false };
     bool m_hasLookedUpNameThatEveryClassHides { false };
@@ -3713,6 +3827,42 @@ bool LinkFlow::canCopySkipField(LayoutID layout) const
     uint32_t index = layout.index();
     return possibleChanges[index].containsAny({ LayoutChange::LosesProperty, LayoutChange::GetsAccessor }) || layoutsDefinedOnUnderWrittenKeys.get(index) || layoutsDefinedOnUnderKeysThatAreNotWritten.get(index)
         || layoutsGivenAccessorsByDescriptorsInSight.get(index) || layoutsWithKnownAccessors.get(index) || lostLayouts.get(index) || escapedLayouts.get(index) || m_parserAllocatedLayouts.quickGet(index);
+}
+
+bool LinkFlow::escapeCopiesThatMaySkipFields()
+{
+    if (!m_copiesThatMakeObjects) {
+        m_copiesThatMakeObjects.emplace();
+        for (uint32_t index = 0; index < program.functions.size(); ++index) {
+            const ThinSummary& summary = summaries.at(FunctionID(index));
+            for (uint32_t change = 0; change < summary.changes.size(); ++change) {
+                if (summary.changes[change].makesObjectItCopiesInto)
+                    m_copiesThatMakeObjects->append({ FunctionID(index), change });
+            }
+        }
+    }
+    bool letsGo = false;
+    m_copiesThatMakeObjects->removeAllMatching([&](const std::pair<FunctionID, uint32_t>& copy) {
+        auto [function, record] = copy;
+        if (!reached.get(function.index()))
+            return false;
+        const SummaryChange& change = summaries.at(function).changes[record];
+        const LinkType made = typeAt(nodeOf(function, change.subject));
+        if (made.isNever())
+            return false;
+        if (!copyKeepsLayouts(function, change))
+            return true;
+        bool maySkipField = false;
+        forEachLayoutOf(made, [&](LayoutID layout) {
+            maySkipField |= canCopySkipField(layout);
+        });
+        if (!maySkipField)
+            return false;
+        arriveFromSource(nodeOf(function, change.subject), TypeID(TypeTable::object));
+        letsGo = true;
+        return true;
+    });
+    return letsGo;
 }
 
 bool LinkFlow::markFieldsSkippedByCopies()
@@ -4168,7 +4318,7 @@ static bool isConstantUndefinedOrNullInLinkLayouts(const SummaryNode& node)
     return node.kind == SummaryNode::Kind::Constant && (TypeID::fromBits(node.first) == TypeID(TypeTable::undefined) || TypeID::fromBits(node.first) == TypeID(TypeTable::null));
 }
 
-enum class TraitOfWriteInLinkLayouts : uint8_t {
+enum class TraitOfWriteInLinkLayouts : uint16_t {
     ComesAfterConstruction = 1 << 0,
     AddsWhatIsNotListed = 1 << 1,
     MayRunSetter = 1 << 2,
@@ -4177,6 +4327,7 @@ enum class TraitOfWriteInLinkLayouts : uint8_t {
     FillsObjectBeingConstructed = 1 << 5,
     BringsUndefinedOrNull = 1 << 6,
     MayChangePrototype = 1 << 7,
+    FillsObjectInsideItsConstructor = 1 << 8,
 };
 
 class OnlyFunctionsInLinkLayouts {
@@ -4245,6 +4396,7 @@ private:
     enum class Numbers : uint8_t { AsHeld, ByKindAlone, AsSlotHolds, AsVariableHolds };
     TypeID claimedTypeAt(FlowNodeID, Numbers = Numbers::AsHeld);
     bool claimLeavesOutWhatArrivesAt(FlowNodeID) const;
+    bool holdsSeveralKindsOfPrimitives(TypeID);
     TypeID namingSymbolAt(FlowNodeID, TypeID);
     TypeID claimedTypeAtEither(FlowNodeID, FlowNodeID);
     TypeID typeEstablishedOf(const DeclaredType&) const;
@@ -4342,6 +4494,7 @@ private:
     bool canNameAppendedField(LayoutID, PropertyKeyID) const;
     bool isListedByClassBelow(LayoutID, PropertyKeyID) const;
     bool noteNameNotListed(LayoutID, PropertyKeyID);
+    bool spreadsRecordsIntoRecords(const LinkType& subject, FunctionID, const SummaryChange&) const;
     bool isStoredOnlyAtAllocation(LayoutID, PropertyKeyID) const;
     void noteStoreOnPrototypeObjects(const LinkType&, PropertyKeyID);
     FunctionID findMethodOnlyFromClass(LayoutID, PropertyKeyID) const;
@@ -4349,6 +4502,7 @@ private:
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesStoredAtAllocations;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesStoredElsewhere;
     bool m_storedObjectIsAllocatedInBody { false };
+    bool m_storedObjectIsAllocatedInModuleBody { false };
     void noteNamesWrittenOfLayouts();
     void noteNamesThatMakersGive();
     uint32_t findMakingInFrontOfRun(uint32_t);
@@ -4363,6 +4517,10 @@ private:
     void appendFields();
     void noteStoreOfMaker(const ThinSummary&, const SummaryAccess&, PropertyKeyID);
     void noteLateFieldsFilledByAccess(FunctionID, const ThinSummary&, const SummaryAccess&, PropertyKeyID, const LinkType& subject);
+    void noteLateFieldStoredOnEveryPath(FunctionID, ValueID site, LayoutID);
+    void noteLateFieldStoredInNewObject(FunctionID, ValueID site, LayoutID);
+    void noteLateFieldsOfFunctionsCalledOnEveryTurn();
+    void leaveOutLayoutsMadeAtSeveralSites(BitVector& layouts) const;
     void findLateFieldsFilledTogether();
     Traits traitsOfStoreOfMaker(FunctionID, const ThinSummary&, const SummaryAccess&) const;
     void finishRunsOfMakersIn(FunctionID);
@@ -4373,6 +4531,7 @@ private:
     void writeLayouts();
     void gatherAtDeclarationsOfFields();
     void writeFields();
+    TypeID builtinClassStoredUnderName(LayoutID, PropertyKeyID);
     void writeAppendedFields();
     void writeVariables();
     void writeCaptures();
@@ -4617,12 +4776,15 @@ private:
             uint32_t elements = laid >> shiftOfElements;
             uint32_t madeElements = made >> shiftOfElements;
             laid = builtinAmongMadeClasses(laid) | (!elements ? madeElements : !madeElements ? elements : severalElements) << shiftOfElements;
-        } else if (!laid || (isBuiltinAmongMadeClasses(laid) && builtinAmongMadeClasses(laid) == array && isTypedArrayAmongMadeClasses(made)))
+        } else if (isListOfTypedArrays(laid, made))
+            return;
+        else if (!laid || isListOfTypedArrays(made, laid) || (isBuiltinAmongMadeClasses(laid) && builtinAmongMadeClasses(laid) == array && isTypedArrayAmongMadeClasses(made)))
             laid = made;
         else if (!isBuiltinAmongMadeClasses(made) || builtinAmongMadeClasses(made) != array || !isTypedArrayAmongMadeClasses(laid))
             laid = severalClasses;
     }
     bool isTypedArrayAmongMadeClasses(uint32_t made) const { return isBuiltinAmongMadeClasses(made) && isTypedView(m_program.builtins().typedArrayTypeOf(BuiltinClassID(builtinAmongMadeClasses(made) - 1))); }
+    bool isListOfTypedArrays(uint32_t list, uint32_t element) const { return isTypedArrayAmongMadeClasses(element) && list == ((BuiltinClassID(BuiltinClasses::Array).index() + 1) | builtinAmongMadeClasses(element) << shiftOfElements); }
     uint32_t elementsOfArraysFilledIn(FunctionID);
     TypeID storedElementClass(uint32_t cell)
     {
@@ -4632,6 +4794,7 @@ private:
     }
     Vector<uint32_t> m_classesThatMakersLayInFields;
     void noteTypedArraysStoredUnderNames();
+    void noteTypedArraysPutIntoListsUnderNames();
     HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_typedArraysStoredUnderNames;
     HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_typedArraysStoredInVariables;
     LayoutID knownClassFilledAt(FunctionID, const ThinSummary&, uint32_t node);
@@ -4646,6 +4809,8 @@ private:
     };
     ReturnedClasses findReturnedClasses(FunctionID) const;
     uint32_t classReturnedByCall(FunctionID caller, const SummaryCall&, uint32_t numberOfCall, AsksForElements);
+    uint32_t typedArrayReturnedByBuiltin(const SummaryCall&) const;
+    uint32_t arrayOfTypedArraysMappedBy(const ThinSummary&, const SummaryCall&);
     Lock m_lockOfReturnedClasses;
     HashMap<uint32_t, ReturnedClasses, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_returnedClasses;
     Vector<std::pair<uint32_t, uint32_t>> m_copiesBetweenFields;
@@ -4673,6 +4838,7 @@ private:
     BitVector m_keysOfTestedFields;
     BitVector m_fieldsGivenUndefinedByMakers;
     BitVector m_fieldsFilledByConstructors;
+    BitVector m_fieldsFilledInsideConstructors;
     BitVector m_fieldsGivenUndefinedOrNullLate;
     BitVector m_fieldsGivenUndefinedOrNullByMakers;
     BitVector m_fieldsGivenValuesByMakers;
@@ -4688,7 +4854,7 @@ private:
     BitVector m_lostFamiliesGivenValuesUnderEveryKey;
     BitVector m_fieldsReadInFrontOfDefinition;
     HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_keysReadInFrontOfDefinitionThroughLost;
-    HashMap<uint64_t, uint8_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_writesNotedThroughFamilies;
+    HashMap<uint64_t, uint16_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_writesNotedThroughFamilies;
 
     static constexpr uint32_t formsOfDataProperties = [] {
         uint32_t forms = 0;
@@ -4722,6 +4888,7 @@ private:
         bool isStoredUnderWrittenName { false };
         bool isStoredByMaker { false };
         bool isStoredBehindMaker { false };
+        bool isOneOfManyDefinedBehindMaker { false };
         OptionSet<FieldForm> formToPlanFor() const
         {
             uint32_t forms = formsThatDescriptorsCreate;
@@ -4732,16 +4899,18 @@ private:
             return OptionSet<FieldForm>::fromRaw(static_cast<uint8_t>(WTF::ctz(forms)));
         }
 
-        bool isRequiredByTypeOfThis() const { return (isRequiredBySomeTypeOfThis && !isOptionalInSomeTypeOfThis) || isGivenByConstructor || isGivenBySecondConstructor || isLaidOnObjectsOfLibrary || isStoredThroughWhatIsExpected || isBroughtByCopy || isStoredByModuleLoop || hasDefaultOnPrototype || isStoredUnderListedKey || !formToPlanFor().isEmpty(); }
+        bool isRequiredByTypeOfThis() const { return (isRequiredBySomeTypeOfThis && !isOptionalInSomeTypeOfThis) || isGivenByConstructor || isGivenBySecondConstructor || isLaidOnObjectsOfLibrary || isStoredThroughWhatIsExpected || isBroughtByCopy || isStoredByModuleLoop || hasDefaultOnPrototype || isStoredUnderListedKey || (!isOneOfManyDefinedBehindMaker && !formToPlanFor().isEmpty()); }
     };
     Vector<NameNotListed> m_namesNotListed;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatConstructorsStore;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesDefinedOverAccessors;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesLaidOnObjectsOfLibrary;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesStoredThroughWhatIsExpected;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatMakersStore;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatMembersAboveStore;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatHoldersLeaveToHeirs;
     const SummaryAccess* m_definitionAtHand { nullptr };
+    bool m_getterLeavesValueOnReceiver { false };
     bool m_accessorOfLiteralIsAtHand { false };
     static constexpr uint32_t formNobodyKnows = 1u << 16;
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_formsLaidInListedFields;
@@ -4818,6 +4987,9 @@ private:
     void addCalledMethods(FunctionID, uint32_t object, LayoutID, Vector<FunctionID, 8>& methods) const;
     void noteLateFieldsOfMethods();
     Vector<LateFieldsFilled, 2> m_lateFieldsFilledInFunction;
+    Vector<std::pair<FunctionID, LayoutID>> m_lateFieldsStoredByFunctionsOnEveryPath;
+    static constexpr uint32_t mostLateStoresOfFunction = 16;
+    uint32_t m_numberOfLateStoresInFunction { 0 };
     Vector<LateFieldsFilled> m_lateFieldsFilled;
     Vector<RunOfMaker, 4> m_runsOfMakersInFunction;
     static constexpr size_t longestListGoneThrough = 8;
@@ -4909,6 +5081,7 @@ WriterOfLinkLayouts::WriterOfLinkLayouts(const LinkFlow& flow, LinkTables& table
     m_keysOfTestedFields.ensureSize(m_program.types.numberOfPropertyKeys());
     m_fieldsGivenUndefinedByMakers.ensureSize(tables.fields.size());
     m_fieldsFilledByConstructors.ensureSize(tables.fields.size());
+    m_fieldsFilledInsideConstructors.ensureSize(tables.fields.size());
     m_fieldsGivenUndefinedOrNullLate.ensureSize(tables.fields.size());
     m_fieldsGivenUndefinedOrNullByMakers.ensureSize(tables.fields.size());
     m_fieldsGivenValuesByMakers.ensureSize(tables.fields.size());
@@ -4951,6 +5124,18 @@ TypeID WriterOfLinkLayouts::claimedTypeAt(FlowNodeID node, Numbers numbers)
         }
     }
     return type.isNever() ? TypeID() : typesTurned().turnUnlessAnything(m_flow, types(), type);
+}
+
+bool WriterOfLinkLayouts::holdsSeveralKindsOfPrimitives(TypeID type)
+{
+    if (!type || !holdsOnlyPrimitives(type))
+        return false;
+    // One `+` gives a number, a BigInt or a string.
+    constexpr uint16_t sums = Primitive::Number | Primitive::BigInt | Primitive::AnyString;
+    unsigned numberOfKinds = 0;
+    for (uint16_t kind : { sums, uint16_t(Primitive::Boolean), uint16_t(Primitive::AnySymbol) })
+        numberOfKinds += !!(types().at(type).primitives & kind);
+    return numberOfKinds > 1;
 }
 
 bool WriterOfLinkLayouts::claimLeavesOutWhatArrivesAt(FlowNodeID node) const
@@ -5013,8 +5198,13 @@ uint32_t WriterOfLinkLayouts::whatIsMadeInSightAt(FunctionID id, const ThinSumma
         const SummaryCall& call = summary.calls[made.first];
         if (made.second || call.newTarget != noSummaryNode)
             return 0;
-        if (!call.isConstruction)
+        if (!call.isConstruction) {
+            if (uint32_t returned = typedArrayReturnedByBuiltin(call))
+                return returned;
+            if (uint32_t mapped = asksForElements == AsksForElements::Yes ? arrayOfTypedArraysMappedBy(summary, call) : 0)
+                return mapped;
             return classReturnedByCall(id, call, made.first, asksForElements);
+        }
         if (call.callee == SummaryCall::Callee::Builtin) {
             BuiltinClassID builtinClass = call.builtin ? classMadeByHeritage(m_program.builtins(), call.builtin) : BuiltinClassID();
             return builtinClass ? builtinClass.index() + 1 : 0;
@@ -5093,6 +5283,44 @@ void WriterOfLinkLayouts::noteTypedArraysStoredUnderNames()
                 noteWhatMakerLays(m_typedArraysStoredInVariables.add(to.first, 0).iterator->value, builtinClass.index() + 1);
         }
     }
+}
+
+void WriterOfLinkLayouts::noteTypedArraysPutIntoListsUnderNames()
+{
+    Vector<uint32_t> functionsMakingTypedArrays = findIndicesInParallel(m_flow.loopsOfReading(), static_cast<unsigned>(m_program.functions.size()), [&](unsigned index) {
+        return m_flow.reached.get(index) && m_program.at(FunctionID(index)).module && std::ranges::any_of(m_flow.summaries.at(FunctionID(index)).calls, [&](const SummaryCall& call) {
+            BuiltinClassID builtinClass = call.isConstruction && call.callee == SummaryCall::Callee::Builtin && call.builtin ? classMadeByHeritage(m_program.builtins(), call.builtin) : BuiltinClassID();
+            return builtinClass && isTypedArrayAmongMadeClasses(builtinClass.index() + 1);
+        });
+    });
+    PropertyKeyID push = m_program.keyOf(BuiltinNames::push);
+    for (uint32_t index : functionsMakingTypedArrays) {
+        FunctionID id(index);
+        const ThinSummary& summary = m_flow.summaries.at(id);
+        auto nameRead = [&](uint32_t node) -> PropertyKeyID {
+            if (node == noSummaryNode || summary.nodes[node].kind != SummaryNode::Kind::ResultOfAccess)
+                return { };
+            const SummaryAccess& read = summary.accesses[summary.nodes[node].first];
+            return read.kind == SummaryAccess::Kind::Read && !read.isToContents() && read.key && !liesInThread(read.key) ? read.key : PropertyKeyID();
+        };
+        auto note = [&](uint32_t list, uint32_t element) {
+            PropertyKeyID name = nameRead(list);
+            if (uint32_t made = name ? whatIsMadeInSightAt(id, summary, element, AsksForElements::No) : 0)
+                noteWhatMakerLays(m_tables.typedArraysInListsUnderNames.add(LinkTables::moduleAndName(m_program.at(id).module, name), 0).iterator->value, made);
+        };
+        for (const SummaryAccess& access : summary.accesses) {
+            if (access.kind == SummaryAccess::Kind::Store && !access.key)
+                note(access.subject, access.value);
+        }
+        for (const SummaryCall& call : summary.calls) {
+            bool isPush = call.callee == SummaryCall::Callee::Name ? call.key == push : call.callee == SummaryCall::Callee::Value && nameRead(call.subject) == push;
+            if (isPush && !call.isConstruction && !call.passesList && call.numberOfArguments)
+                note(call.receiver, summary.arguments[call.firstArgument]);
+        }
+    }
+    m_tables.typedArraysInListsUnderNames.removeIf([&](const auto& stored) {
+        return !isTypedArrayAmongMadeClasses(stored.value);
+    });
 }
 
 uint32_t WriterOfLinkLayouts::numbersOfConstant(const SummaryNode& node) const
@@ -5313,7 +5541,12 @@ auto WriterOfLinkLayouts::findReturnedClasses(FunctionID id) const -> ReturnedCl
             edges.append(Edge { target.block(), block, targetIndex++, target.arguments() });
     }
     std::ranges::stable_sort(edges, { }, &Edge::to);
+    const ThinSummary& summary = m_flow.summaries.at(id);
     auto classMadeAt = [&](const BodyValue& value) -> uint32_t {
+        if (value.opcode() == Opcode::Call) {
+            auto call = std::ranges::find(summary.calls, value.id(), &SummaryCall::site);
+            return call != summary.calls.end() && !call->isConstruction ? typedArrayReturnedByBuiltin(*call) : 0;
+        }
         if (value.opcode() == Opcode::NewArray || (value.opcode() == Opcode::Data && m_program.at(value.as<Opcode::Data>().data()).root.tryAs<DataNode::Array>()))
             return BuiltinClassID(BuiltinClasses::Array).index() + 1;
         if (value.opcode() != Opcode::Construct)
@@ -5351,6 +5584,48 @@ auto WriterOfLinkLayouts::findReturnedClasses(FunctionID id) const -> ReturnedCl
         result.classes.append(returned);
     }
     return result;
+}
+
+uint32_t WriterOfLinkLayouts::typedArrayReturnedByBuiltin(const SummaryCall& call) const
+{
+    BuiltinID builtin = call.builtin ? call.builtin : call.expectsCalleeItself ? call.expectedBuiltin : BuiltinID();
+    if (!builtin)
+        return 0;
+    const BuiltinTable& builtins = m_program.builtins();
+    BuiltinClassID returned;
+    for (const BuiltinOverload& overload : builtins.overloadsOf(builtins.canonicalID(builtin))) {
+        if (!overload.result.type)
+            return 0;
+        const BuiltinType& type = builtins.at(overload.result.type);
+        if (type.isNever())
+            continue;
+        if (type.isAnything() || !type.primitives.isEmpty() || type.parts.size() != 1 || type.parts[0].kind != BuiltinTypePartKind::Instance || (returned && returned != type.parts[0].builtinClass))
+            return 0;
+        returned = type.parts[0].builtinClass;
+    }
+    uint32_t made = returned ? returned.index() + 1 : 0;
+    return isTypedArrayAmongMadeClasses(made) ? made : 0;
+}
+
+uint32_t WriterOfLinkLayouts::arrayOfTypedArraysMappedBy(const ThinSummary& summary, const SummaryCall& call)
+{
+    if (call.callee != SummaryCall::Callee::Name || call.key != m_program.keyOf(BuiltinNames::map) || call.passesList || !call.numberOfArguments)
+        return 0;
+    uint32_t callback = summary.arguments[call.firstArgument];
+    if (callback == noSummaryNode || summary.nodes[callback].kind != SummaryNode::Kind::Closure)
+        return 0;
+    uint32_t elements = 0;
+    {
+        Locker locker { m_lockOfReturnedClasses };
+        const ReturnedClasses& returned = m_returnedClasses.ensure(summary.nodes[callback].first, [&] {
+            return findReturnedClasses(FunctionID(summary.nodes[callback].first));
+        }).iterator->value;
+        for (const ReturnedClass& returnedClass : returned.classes)
+            noteWhatMakerLays(elements, returnedClass.made);
+    }
+    if (!isTypedArrayAmongMadeClasses(elements))
+        return 0;
+    return (BuiltinClassID(BuiltinClasses::Array).index() + 1) | builtinAmongMadeClasses(elements) << shiftOfElements;
 }
 
 uint32_t WriterOfLinkLayouts::elementsOfArraysFilledIn(FunctionID id)
@@ -6067,8 +6342,9 @@ static bool holdsFollowedInstances(const LinkFlow& flow, const LinkType& type)
 NEVER_INLINE bool WriterOfLinkLayouts::appendStoresUnderNames(FunctionID id, const ThinSummary& summary, const SummaryAccess& access, Vector<SummaryAccess>& stores)
 {
     Vector<PropertyKeyID, 16> names(m_flow.findNamesOfStore(id, access));
-    const LinkType& holders = typeAt(id, access.subject);
+    LinkType holders = typeAt(id, access.subject);
     if (!names.isEmpty()) {
+        holders.builtin = { };
         bool holdsPrototypes = holders.objects == LinkType::Objects::Prototype || holders.objects == LinkType::Objects::Prototypes;
         if (!holdsPrototypes && !m_flow.holdsOnlyPlainRecords(holders) && !holdsInstancesOfOneClass(m_flow, holders) && !holdsFollowedInstances(m_flow, holders))
             return false;
@@ -6207,6 +6483,8 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtAccesses(FunctionID id, const Thin
             if (std::optional<FieldReference> found = findField(m_program, constructed, access.key)) {
                 (traits.contains(Trait::FillsObjectBeingConstructed) ? m_fieldsFilledByConstructors : m_fieldsGivenUndefinedByMakers).quickSet(cellOf(*found));
                 m_layoutsGivenUndefinedByMakers.quickSet(constructed.index());
+                if (traits.contains(Trait::FillsObjectBeingConstructed))
+                    m_fieldsFilledInsideConstructors.quickSet(cellOf(*found));
             }
         }
         NumberOperands operands;
@@ -6271,9 +6549,13 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtAccesses(FunctionID id, const Thin
         }
         m_definitionAtHand = access.kind == SummaryAccess::Kind::Define ? &access : nullptr;
         const SummaryNode& stored = summary.nodes[access.subject];
+        m_getterLeavesValueOnReceiver = m_program.at(id).kind == FunctionKind::Getter && stored.kind == SummaryNode::Kind::Parameter && stored.first == m_program.at(id).thisParameterIndex();
         m_storedObjectIsAllocatedInBody = access.kind == SummaryAccess::Kind::Store && (access.subjectIsMadeInBody || (stored.kind == SummaryNode::Kind::ResultOfCall && summary.calls[stored.first].isConstruction));
+        m_storedObjectIsAllocatedInModuleBody = m_storedObjectIsAllocatedInBody && m_program.at(id).isModuleBody();
         noteWrite(subject, key, traits);
         m_storedObjectIsAllocatedInBody = false;
+        m_storedObjectIsAllocatedInModuleBody = false;
+        m_getterLeavesValueOnReceiver = false;
         if (m_flow.mayStoreIntoOlderObjectThatSuperCallAnswered(id, access))
             noteStoreIntoOlderObject(id, access, key, traits);
         m_definitionAtHand = nullptr;
@@ -6283,6 +6565,7 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtAccesses(FunctionID id, const Thin
             m_lateFieldsFilled.append(WTF::move(filled));
     }
     m_lateFieldsFilledInFunction.shrink(0);
+    m_numberOfLateStoresInFunction = 0;
     if (!m_runsOfMakersInFunction.isEmpty() || m_asksWhatBodyHandsOn)
         finishRunsOfMakersIn(id);
     if (!m_runsOnObjectsInFieldsInFunction.isEmpty())
@@ -6350,7 +6633,9 @@ WriterOfLinkLayouts::Traits WriterOfLinkLayouts::traitsOfStoreOfMaker(FunctionID
         return { };
     if (isConstantUndefinedInLinkLayouts(summary.nodes[access.value]))
         return Trait::GivesUndefinedToObjectBeingMade;
-    return isConstructing ? Traits { Trait::FillsObjectBeingConstructed } : Traits { };
+    if (!isConstructing)
+        return { };
+    return subject.kind == SummaryNode::Kind::ResultOfCall ? Traits { Trait::FillsObjectBeingConstructed } : Traits { Trait::FillsObjectBeingConstructed, Trait::FillsObjectInsideItsConstructor };
 }
 
 static ValueID stripChecksInLinkLayouts(const BodyIndex& index, ValueID value)
@@ -6439,12 +6724,20 @@ void WriterOfLinkLayouts::noteLateFieldsFilledByAccess(FunctionID id, const Thin
 {
     const SummaryNode& stored = summary.nodes[access.subject];
     bool isAllocatedHere = stored.kind == SummaryNode::Kind::Allocation || (stored.kind == SummaryNode::Kind::ResultOfCall && summary.calls[stored.first].isConstruction);
-    if (!key || access.kind != SummaryAccess::Kind::Store || access.isPartOfConstruction || isAllocatedHere || subject.objects != LinkType::Objects::Layout || findField(m_program, subject.layout, key))
+    if (!key || access.kind != SummaryAccess::Kind::Store || subject.objects != LinkType::Objects::Layout || findField(m_program, subject.layout, key))
+        return;
+    if (isAllocatedHere) {
+        if (access.site)
+            noteLateFieldStoredInNewObject(id, access.site, subject.layout);
+        return;
+    }
+    if (access.isPartOfConstruction)
         return;
     if (stored.kind == SummaryNode::Kind::Parameter && stored.first == m_program.at(id).thisParameterIndex())
         m_lateFieldsOfMethods.append({ subject.layout, id, key });
     if (!access.site)
         return;
+    noteLateFieldStoredOnEveryPath(id, access.site, subject.layout);
     size_t place = m_lateFieldsFilledInFunction.findIf([&](const LateFieldsFilled& filled) {
         return filled.layout == subject.layout;
     });
@@ -6456,6 +6749,95 @@ void WriterOfLinkLayouts::noteLateFieldsFilledByAccess(FunctionID id, const Thin
     }
     if (Vector<std::pair<PropertyKeyID, ValueID>, 8>& stores = m_lateFieldsFilledInFunction[place].stores; stores.size() < maxFieldsInOrder)
         stores.append({ key, access.site });
+}
+
+void WriterOfLinkLayouts::noteLateFieldStoredOnEveryPath(FunctionID id, ValueID site, LayoutID layout)
+{
+    if (m_program.at(layout).kind != LayoutKind::Record || m_tables.layoutsThatGetLateFields.get(layout.index()))
+        return;
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
+    if (!index || index->isParameter(site) || m_numberOfLateStoresInFunction++ >= mostLateStoresOfFunction)
+        return;
+    BlockID block = index->blockOf(site);
+    if (!runsOnEveryPath(id, *index, block))
+        return;
+    if (index->loopOf(block))
+        m_tables.layoutsThatGetLateFields.set(layout.index());
+    else if (m_lateFieldsStoredByFunctionsOnEveryPath.isEmpty() || m_lateFieldsStoredByFunctionsOnEveryPath.last() != std::pair { id, layout })
+        m_lateFieldsStoredByFunctionsOnEveryPath.append({ id, layout });
+}
+
+void WriterOfLinkLayouts::noteLateFieldStoredInNewObject(FunctionID id, ValueID site, LayoutID layout)
+{
+    if (m_program.at(layout).kind != LayoutKind::Record || m_tables.layoutsThatGetLateFields.get(layout.index()))
+        return;
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
+    if (!index || index->isParameter(site) || index->opcodeOf(site) != Opcode::PropSet || m_numberOfLateStoresInFunction++ >= mostLateStoresOfFunction)
+        return;
+    ValueID object = index->stripCasts(index->value(site).objectOperand());
+    bool isInBlockOfObject = !index->isParameter(object) && index->blockOf(object) == index->blockOf(site);
+    if (isInBlockOfObject || runsOnEveryPath(id, *index, index->blockOf(site)))
+        m_tables.layoutsThatGetLateFields.set(layout.index());
+}
+
+void WriterOfLinkLayouts::noteLateFieldsOfFunctionsCalledOnEveryTurn()
+{
+    static constexpr uint32_t mostCallsOfFunction = 16;
+    if (m_lateFieldsStoredByFunctionsOnEveryPath.isEmpty())
+        return;
+    BitVector functionsThatStore(m_program.functions.size());
+    for (auto [function, layout] : m_lateFieldsStoredByFunctionsOnEveryPath)
+        functionsThatStore.quickSet(function.index());
+    BitVector functionsCalledOnEveryTurn(m_program.functions.size());
+    auto callees = m_flow.calleesOfCallsAsSettled();
+    for (uint32_t number = 0; number < m_program.functions.size(); ++number) {
+        FunctionID caller(number);
+        const BodyIndex* index = m_flow.reached.get(number) ? bodiesLookedAt(m_flow.looks).find(caller) : nullptr;
+        if (!index || !index->hasLoops() || index->hasIrreducibleFlow())
+            continue;
+        const ThinSummary& summary = m_flow.summaries.at(caller);
+        uint32_t numberOfCallsLookedAt = 0;
+        for (uint32_t call = 0; call < summary.calls.size() && numberOfCallsLookedAt < mostCallsOfFunction; ++call) {
+            if (!summary.calls[call].isInLoop)
+                continue;
+            ValueID site = summary.calls[call].site;
+            auto listed = callees[m_flow.firstCallOfFunction[number] + call].listed();
+            bool callsOneThatStores = std::ranges::any_of(listed, [&](FunctionID callee) { return functionsThatStore.quickGet(callee.index()) && !functionsCalledOnEveryTurn.quickGet(callee.index()); });
+            if (!callsOneThatStores || !site || index->isParameter(site) || !index->loopOf(index->blockOf(site)))
+                continue;
+            ++numberOfCallsLookedAt;
+            if (!runsOnEveryPath(caller, *index, index->blockOf(site)))
+                continue;
+            for (FunctionID callee : listed)
+                functionsCalledOnEveryTurn.quickSet(callee.index());
+        }
+    }
+    for (auto [function, layout] : m_lateFieldsStoredByFunctionsOnEveryPath) {
+        if (functionsCalledOnEveryTurn.quickGet(function.index()))
+            m_tables.layoutsThatGetLateFields.set(layout.index());
+    }
+}
+
+void WriterOfLinkLayouts::leaveOutLayoutsMadeAtSeveralSites(BitVector& layouts) const
+{
+    BitVector functions;
+    for (const AllocatedLayout& allocated : m_allocatedLayouts) {
+        if (layouts.get(allocated.layout.index()))
+            functions.set(allocated.function.index());
+    }
+    BitVector layoutsMade;
+    for (size_t function : functions) {
+        const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(FunctionID(function));
+        for (uint32_t block = 0; index && block < index->numberOfBlocks(); ++block) {
+            for (BodyValue value : index->block(BlockID(block)).values()) {
+                LayoutID layout = value.opcode() == Opcode::NewObject ? value.as<Opcode::NewObject>().layout() : LayoutID();
+                if (!layout || !layouts.get(layout.index()))
+                    continue;
+                if (layoutsMade.set(layout.index()))
+                    layouts.clear(layout.index());
+            }
+        }
+    }
 }
 
 BlockID WriterOfLinkLayouts::blockAboveReturns(FunctionID id, const BodyIndex& index) const
@@ -7078,6 +7460,8 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
                     m_tables.recordsThatSpreadsFill.set(filled.index());
             });
         }
+        if (m_flow.copyKeepsLayouts(id, change))
+            continue;
         if (change.kind == SummaryChange::Kind::DefinesByDescriptor && !change.key && (change.getter != noSummaryNode || change.setter != noSummaryNode || storesAccessorIntoDescriptorInLinkLayouts(m_program, summary, change)))
             noteComputedAccessorsOn(subject);
         if (change.kind == SummaryChange::Kind::ChangesPrototype && change.other != noSummaryNode && subject.objects == LinkType::Objects::Layout) {
@@ -7146,11 +7530,14 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
             }
             noteWriteOfPrototypeProperty(subject, { });
             noteNameDefinedPastLists(subject, { }, change.definesWhatItCopies);
+            auto noteIsBroughtByCopy = [&](LayoutID target, PropertyKeyID key) {
+                if (auto noted = m_pairsNotListed.find(static_cast<uint64_t>(target.index()) << 32 | key.bits()); noted != m_pairsNotListed.end())
+                    m_namesNotListed[noted->value].isBroughtByCopy = true;
+            };
             auto noteNameCopied = [&](PropertyKeyID key) {
                 noteWrite(subject, key, { Trait::AddsWhatIsNotListed, Trait::ComesAfterConstruction, Trait::MayGiveValue });
                 m_flow.forEachLayoutOf(subject, [&](LayoutID target) {
-                    if (auto noted = m_pairsNotListed.find(static_cast<uint64_t>(target.index()) << 32 | key.bits()); noted != m_pairsNotListed.end())
-                        m_namesNotListed[noted->value].isBroughtByCopy = true;
+                    noteIsBroughtByCopy(target, key);
                 });
             };
             if (!change.definesWhatItCopies && change.other != noSummaryNode && m_flow.assignedNamesOfRecords(subject, typeAt(id, change.other))) {
@@ -7162,7 +7549,41 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
                 });
                 break;
             }
-            noteWrite(subject, { }, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
+            if (hasFieldsOverwrittenAfterSpreadInLinkLayouts(m_flow, subject, change) && !subject.hasUnknownObjects) {
+                const auto& fields = m_program.at(subject.layout).fields;
+                for (uint32_t field = 0; field < fields.size(); ++field) {
+                    if (fields[field].key && !isOverwrittenAfterSpread(change, field))
+                        noteWrite(subject, fields[field].key, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
+                }
+            } else
+                noteWrite(subject, { }, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
+            if (spreadsRecordsIntoRecords(subject, id, change)) {
+                const LinkType spread = typeAt(id, change.other);
+                Vector<PropertyKeyID> names;
+                HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numberOfSourcesWithName;
+                uint32_t numberOfSources = 0;
+                forEachLayoutInType(m_flow, spread, [&](LayoutID source) {
+                    ++numberOfSources;
+                    for (const LinkFlow::OwnValue& value : m_flow.findOwnValues(source)) {
+                        if (value.key && !numberOfSourcesWithName.add(value.key.bits(), 0).iterator->value++)
+                            names.append(value.key);
+                    }
+                });
+                // A name that some copies lack would lie out of line, and filling it there costs more than a second object does.
+                bool everySourceBringsEveryName = !spread.primitives && std::ranges::all_of(names, [&](PropertyKeyID name) {
+                    return numberOfSourcesWithName.get(name.bits()) == numberOfSources;
+                });
+                if (everySourceBringsEveryName) {
+                    m_flow.forEachLayoutOf(subject, [&](LayoutID target) {
+                        for (PropertyKeyID name : names) {
+                            if (findField(m_program, target, name))
+                                continue;
+                            noteWriteInto(target, name, { Trait::AddsWhatIsNotListed, Trait::ComesAfterConstruction, Trait::MayGiveValue });
+                            noteIsBroughtByCopy(target, name);
+                        }
+                    });
+                }
+            }
             if (change.isSpelledByLoop) {
                 const LinkType& sources = typeAt(id, change.other);
                 forEachLayoutInType(m_flow, sources, [&](LayoutID source) {
@@ -7176,6 +7597,17 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
         }
         }
     }
+}
+
+bool WriterOfLinkLayouts::spreadsRecordsIntoRecords(const LinkType& subject, FunctionID id, const SummaryChange& copy) const
+{
+    if (!copy.definesWhatItCopies || copy.isSpelledByLoop || copy.other == noSummaryNode || (subject.objects != LinkType::Objects::Layout && subject.objects != LinkType::Objects::Set))
+        return false;
+    bool fillsRecordsAlone = true;
+    m_flow.forEachLayoutOf(subject, [&](LayoutID target) {
+        fillsRecordsAlone &= m_program.at(target).kind == LayoutKind::Record;
+    });
+    return fillsRecordsAlone && m_flow.assignedNamesOfRecords(subject, typeAt(id, copy.other));
 }
 
 void WriterOfLinkLayouts::noteChangeOfClosure(const LinkType& subject, PropertyKeyID key)
@@ -7217,10 +7649,12 @@ void WriterOfLinkLayouts::findClassesThatOnlyTheirMembersName()
     auto runsInitializer = [&](const SummaryCall& call) {
         return call.callee == SummaryCall::Callee::Binding && call.function && m_program.at(call.function).kind == FunctionKind::Initializer;
     };
-    for (size_t index : m_flow.reached) {
-        FunctionID maker(static_cast<uint32_t>(index));
-        if (std::ranges::none_of(m_flow.summaries.at(maker).calls, runsInitializer))
-            continue;
+    unsigned numberOfFunctions = static_cast<unsigned>(m_program.functions.size());
+    Vector<uint32_t> functionsRunningInitializers = findIndicesInParallel(m_flow.loopsOfReading(), numberOfFunctions, [&](unsigned index) {
+        return m_flow.reached.get(index) && std::ranges::any_of(m_flow.summaries.at(FunctionID(index)).calls, runsInitializer);
+    });
+    for (uint32_t index : functionsRunningInitializers) {
+        FunctionID maker(index);
         m_program.at(maker).body.forEachBlock([&](const BodyBlock& block) {
             BitVector parts;
             Vector<FunctionID, 16> members;
@@ -7282,13 +7716,17 @@ void WriterOfLinkLayouts::findClassesThatOnlyTheirMembersName()
             }
         });
     }
-    for (size_t index : m_flow.reached) {
-        for (const SummaryNode& node : m_flow.summaries.at(FunctionID(static_cast<uint32_t>(index))).nodes) {
+    Vector<uint32_t> initializersOfClassesNamedElsewhere = collectInParallel<uint32_t>(m_flow.loopsOfReading(), numberOfFunctions, [&](unsigned index, Vector<uint32_t>& named) {
+        if (!m_flow.reached.get(index))
+            return;
+        for (const SummaryNode& node : m_flow.summaries.at(FunctionID(index)).nodes) {
             FunctionID initializer = node.kind == SummaryNode::Kind::Variable ? m_initializersBehindVariables[node.first] : FunctionID();
             if (initializer && initializer != initializersAbove[index] && makers[initializer.index()].index() != index)
-                m_initializersOfClassesThatOnlyMembersName.clear(initializer.index());
+                named.append(initializer.index());
         }
-    }
+    });
+    for (uint32_t initializer : initializersOfClassesNamedElsewhere)
+        m_initializersOfClassesThatOnlyMembersName.clear(initializer);
 }
 
 void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
@@ -8323,8 +8761,9 @@ void WriterOfLinkLayouts::noteAccessorAssignedToClass(FunctionID id, const ThinS
 {
     if (change.kind == SummaryChange::Kind::DefinesByDescriptor && change.laysAccessorAsWritten && change.key && change.other != noSummaryNode && m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls) {
         LayoutID decorated = findDecoratedClass(id, change.site);
-        if (FunctionID getter = decorated ? findOnlyFunctionAt(id, change.other) : FunctionID()) {
-            noteAccessorAssignedToClass(id, change.site, decorated, change.key, getter, { });
+        if (FunctionID function = decorated ? findOnlyFunctionAt(id, change.other) : FunctionID()) {
+            bool isSetter = change.definesDecoratorSetter;
+            noteAccessorAssignedToClass(id, change.site, decorated, change.key, isSetter ? FunctionID() : function, isSetter ? function : FunctionID());
             noteAssignmentOutsideClass(id, change.site, decorated, change.key, { });
         }
     }
@@ -8581,7 +9020,7 @@ void WriterOfLinkLayouts::noteWrite(const LinkType& subject, PropertyKeyID key, 
     case LinkType::Objects::Family: {
         bool comesFromDescriptor = (m_definitionAtHand && m_definitionAtHand->isByDescriptor) || m_changeByDescriptorIsAtHand || m_accessorOfLiteralIsAtHand;
         if (!comesFromDescriptor) {
-            uint8_t& noted = m_writesNotedThroughFamilies.add(static_cast<uint64_t>(subject.family.index()) << 32 | key.bits(), 0).iterator->value;
+            uint16_t& noted = m_writesNotedThroughFamilies.add(static_cast<uint64_t>(subject.family.index()) << 32 | key.bits(), 0).iterator->value;
             if ((noted & traits.toRaw()) == traits.toRaw())
                 return;
             noted |= traits.toRaw();
@@ -8704,7 +9143,9 @@ void WriterOfLinkLayouts::noteWriteInto(LayoutID layout, PropertyKeyID key, Trai
         if (!traits.contains(Trait::AddsWhatIsNotListed) || (traits.contains(Trait::MayRunSetter) && comesToAccessorAbove(layout, key)))
             return;
         bool isFieldOfClassBelow = !traits.contains(Trait::ComesAfterConstruction) && isListedByClassBelow(layout, key);
-        if (!(mayComeToObject && !isFieldOfClassBelow && noteNameNotListed(layout, key))) {
+        // `F.prototype = Object.assign(new Base, { .. })`: the names of one object are not listed for every object of the classes that extend its class.
+        bool isNameOfOneObject = m_storedObjectIsAllocatedInModuleBody && m_program.at(layout).kind == LayoutKind::Instance && !m_program.layoutsExpectedBelow(layout).empty();
+        if (!(mayComeToObject && !isFieldOfClassBelow && !isNameOfOneObject && noteNameNotListed(layout, key))) {
             changes.add(LayoutChange::GainsProperty);
             m_layoutsExtendedAlone.quickSet(layout.index());
             m_tables.namesStoredBesideFields.append({ layout, key });
@@ -8734,8 +9175,11 @@ void WriterOfLinkLayouts::noteWriteInto(LayoutID layout, PropertyKeyID key, Trai
         m_fieldsGivenUndefinedByMakers.quickSet(cellOf(*found));
         m_layoutsGivenUndefinedByMakers.quickSet(layout.index());
     }
-    if (traits.contains(Trait::FillsObjectBeingConstructed))
+    if (traits.contains(Trait::FillsObjectBeingConstructed)) {
         m_fieldsFilledByConstructors.quickSet(cellOf(*found));
+        if (traits.contains(Trait::FillsObjectInsideItsConstructor))
+            m_fieldsFilledInsideConstructors.quickSet(cellOf(*found));
+    }
     if (traits.contains(Trait::BringsUndefinedOrNull))
         (traits.contains(Trait::ComesAfterConstruction) ? m_fieldsGivenUndefinedOrNullLate : m_fieldsGivenUndefinedOrNullByMakers).quickSet(cellOf(*found));
     else if (traits.contains(Trait::FillsObjectBeingConstructed))
@@ -8768,8 +9212,8 @@ bool WriterOfLinkLayouts::canNameAppendedField(LayoutID layout, PropertyKeyID ke
         current = base ? base : m_heritages[current.index()];
     }
     bool isInstanceOfClass = m_program.at(layout).kind == LayoutKind::Instance && !m_program.at(layout).has(LayoutFlags::IsOfCreatedObject);
-    bool constructorStoresOverMethod = isInstanceOfClass && (m_namesThatConstructorsStore.contains(layoutAndKey) || isStoredOnlyAtAllocation(layout, key));
-    if (mayBeElementKey(nameClass) || nameClass == NameClass::Proto || (!constructorStoresOverMethod && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer()) || m_flow.mayLieOnPrototypeAbove(layout, key, countsKeysThatNobodyKnows, LinkFlow::PrimitivesOnPrototypes::AreIgnoredWithObjects))
+    bool isLaidOverMember = isInstanceOfClass && (m_namesDefinedOverAccessors.contains(layoutAndKey) || m_namesThatConstructorsStore.contains(layoutAndKey) || isStoredOnlyAtAllocation(layout, key));
+    if (mayBeElementKey(nameClass) || nameClass == NameClass::Proto || (!isLaidOverMember && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer()) || m_flow.mayLieOnPrototypeAbove(layout, key, countsKeysThatNobodyKnows, LinkFlow::PrimitivesOnPrototypes::AreIgnoredWithObjects))
         return false;
     LayoutID heritage = m_heritages[layout.index()];
     return !isWrittenOnPrototypeAbove(layout, key) && (!heritage || (!m_flow.findMembers(heritage, ClassSide::Prototype, key).mayAnswer() && !m_flow.mayLieOnPrototypeAbove(heritage, key, countsKeysThatNobodyKnows)));
@@ -8837,6 +9281,9 @@ bool WriterOfLinkLayouts::noteNameNotListed(LayoutID layout, PropertyKeyID key)
 {
     if (m_program.at(layout).kind == LayoutKind::Instance && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer())
         (m_storedObjectIsAllocatedInBody ? m_namesStoredAtAllocations : m_namesStoredElsewhere).add(static_cast<uint64_t>(layout.index()) << 32 | key.bits());
+    // Such a getter runs once for an object, and a read that finds the field empty pays for that run alone.
+    if (m_definitionAtHand && m_definitionAtHand->standsOnEveryWayToReturn && m_getterLeavesValueOnReceiver && comesToAccessorAbove(layout, key))
+        m_namesDefinedOverAccessors.add(static_cast<uint64_t>(layout.index()) << 32 | key.bits());
     if (!canHoldAppendedFields(layout) || !canNameAppendedField(layout, key))
         return false;
     auto added = m_pairsNotListed.add(static_cast<uint64_t>(layout.index()) << 32 | key.bits(), static_cast<uint32_t>(m_namesNotListed.size()));
@@ -9021,8 +9468,10 @@ void WriterOfLinkLayouts::noteNamesThatMakersGive()
                 PropertyKeyID key = run.keys[index];
                 if (std::optional<uint32_t> place = placeOfName(layout, key))
                     m_namesNotListed[*place].isGivenBySecondConstructor |= extensionCostFactor * numbersOfMakers.get(makersWithName(first->body, key.bits() + 1)) >= numbersOfMakers.get(makersWithName(first->body, anyName));
-                else if (std::optional<FieldReference> listed = index < 64 && run.keysOnlyGivenUndefined >> index & 1 ? std::nullopt : findField(m_program, layout, key))
+                else if (std::optional<FieldReference> listed = index < 64 && run.keysOnlyGivenUndefined >> index & 1 ? std::nullopt : findField(m_program, layout, key)) {
                     m_fieldsFilledByConstructors.quickSet(cellOf(*listed));
+                    m_fieldsFilledInsideConstructors.quickSet(cellOf(*listed));
+                }
             }
         };
         if (const LayoutsOfRun& known = run.layouts.isEmpty() ? first->layouts : run.layouts; !known.isEmpty()) {
@@ -9170,7 +9619,18 @@ void WriterOfLinkLayouts::appendFields()
         size_t first = next;
         while (next < m_namesNotListed.size() && m_namesNotListed[next].layout.index() == index)
             ++next;
-        std::span<const NameNotListed> names = m_namesNotListed.span().subspan(first, next - first);
+        size_t numberListed = m_program.layouts[index].fields.size();
+        size_t mostOutOfLine = maxAppendedFieldsOf(numberListed);
+        // One literal makes the exports of every CommonJS module of a bundle, and each module defines names of its own on them.
+        auto isDefinedBehindMaker = [](const NameNotListed& name) {
+            return name.isStoredBehindMaker && !name.formToPlanFor().isEmpty();
+        };
+        std::span<NameNotListed> namesOfLayout = m_namesNotListed.mutableSpan().subspan(first, next - first);
+        if (static_cast<size_t>(std::ranges::count_if(namesOfLayout, isDefinedBehindMaker)) > mostOutOfLine && !isSingletonRecord(LayoutID(index))) {
+            for (NameNotListed& name : namesOfLayout)
+                name.isOneOfManyDefinedBehindMaker = isDefinedBehindMaker(name);
+        }
+        std::span<const NameNotListed> names = namesOfLayout;
         auto append = [&](const NameNotListed& name) {
             if (name.isRequiredBySomeWrittenType)
                 m_tables.appendedFieldsThatSomeWrittenTypeRequires.set(m_tables.appendedKeys.size());
@@ -9191,10 +9651,8 @@ void WriterOfLinkLayouts::appendFields()
             }
             m_formsOfAppendedKeys.append(name.formToPlanFor());
         };
-        size_t numberListed = m_program.layouts[index].fields.size();
         size_t roomInKeyOrder = maxFieldsInOrder - std::min<size_t>(maxFieldsInOrder, numberListed);
         size_t numberOutOfLine = names.size() - std::ranges::count_if(names, &NameNotListed::isRequiredByTypeOfThis);
-        size_t mostOutOfLine = maxAppendedFieldsOf(numberListed);
         bool isSingleton = numberOutOfLine > mostOutOfLine && isSingletonRecord(LayoutID(index));
         if (isSingleton)
             m_tables.singletonRecords.set(index);
@@ -9242,6 +9700,8 @@ void WriterOfLinkLayouts::appendFields()
         }
     }
     findLateFieldsFilledTogether();
+    noteLateFieldsOfFunctionsCalledOnEveryTurn();
+    leaveOutLayoutsMadeAtSeveralSites(m_tables.layoutsThatGetLateFields);
     m_tables.appendedFields.fill(LinkedCell { }, m_tables.appendedKeys.size());
     for (size_t place = 0; place < m_formsOfAppendedKeys.size(); ++place)
         m_tables.appendedFields[place].formThatDefinitionsCreate = m_formsOfAppendedKeys[place];
@@ -9517,6 +9977,14 @@ void WriterOfLinkLayouts::writeRunsBehindTaggedMakers()
     }
 }
 
+TypeID WriterOfLinkLayouts::builtinClassStoredUnderName(LayoutID layout, PropertyKeyID key)
+{
+    auto stored = m_tables.classesStoredUnderNames.find(LinkTables::layoutAndName(layout, key));
+    if (stored == m_tables.classesStoredUnderNames.end() || stored->value == LinkTables::numbersStoredUnderName || stored->value == LinkTables::integersStoredUnderName)
+        return { };
+    return types().withPrimitives(types().builtinClass(BuiltinClassID(builtinAmongMadeClasses(stored->value) - 1)), Primitive::UndefinedOrNull);
+}
+
 void WriterOfLinkLayouts::writeAppendedFields()
 {
     for (uint32_t index = 0; index < m_tables.layouts.size(); ++index) {
@@ -9539,6 +10007,10 @@ void WriterOfLinkLayouts::writeAppendedFields()
             bool holdsInt32sAlone = m_flow.reading() == WhatUnseenCodeDoes::Anything && !(held.primitives & Primitive::Double) && (held.counts == LinkType::Counts::BelowTwoTo31 || held.counts == LinkType::Counts::Int32);
             cell.proven = held.isNever() ? TypeID(TypeTable::never) : claimedTypeAt(node, holdsInt32sAlone ? Numbers::AsHeld : Numbers::ByKindAlone);
             cell.leavesOutWhatArrives = claimLeavesOutWhatArrivesAt(node);
+            if (TypeID made = m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls ? builtinClassStoredUnderName(id, keys[place]) : TypeID(); made && (!cell.proven || types().isUninformative(cell.proven) || (types().at(cell.proven).primitives & Primitive::All) == Primitive::All)) {
+                cell.proven = made;
+                cell.leavesOutWhatArrives = true;
+            }
             cell.keepsAccessorOnceLaid = cell.proven && !m_flow.lostLayouts.get(index) && m_flow.reading() == WhatUnseenCodeDoes::Anything && m_isRedefinedByWrittenDefinitionsAlone.quickGet(index)
                 && m_appendedKeysThatDescriptorsAloneWrite.get(m_tables.firstAppendedFieldOfLayout[index] + place) && cell.formThatDefinitionsCreate.containsAll({ FieldForm::IsAccessor, FieldForm::IsNotConfigurable });
         }
@@ -9676,7 +10148,8 @@ void WriterOfLinkLayouts::writeLayouts()
         linked.isAllocated = mayBeAllocated(id);
         const Layout& layout = m_program.at(id);
         bool isOfClass = layout.kind == LayoutKind::Instance && layout.constructor && !layout.isDerived() && isClassConstructorOf(m_program.at(layout.constructor).kind);
-        linked.isMadeInSight = !isOfClass || m_flow.constructedClasses.get(index);
+        bool isOfClassLeftOut = layout.kind == LayoutKind::Instance && layout.base && !layout.constructor && !layout.isDerived();
+        linked.isMadeInSight = isOfClass ? m_flow.constructedClasses.get(index) : !isOfClassLeftOut;
         linked.hasLockableInstances = m_flow.hasLockableInstances(id);
         linked.possibleChanges = LinkedLayout { }.possibleChanges;
         linked.listsEveryMemberAbove = !m_flow.namesMayBeIncomplete(id, ClassSide::Prototype);
@@ -9946,7 +10419,7 @@ void WriterOfLinkLayouts::gatherAtDeclarationsOfFields()
                 m_fieldsGivenUndefinedByMakers.quickSet(declaration);
             if (cell != declaration && m_fieldsFilledByConstructors.quickGet(cell))
                 m_fieldsFilledByConstructors.quickSet(declaration);
-            for (BitVector* given : { &m_fieldsGivenUndefinedOrNullLate, &m_fieldsGivenUndefinedOrNullByMakers, &m_fieldsGivenValuesByMakers }) {
+            for (BitVector* given : { &m_fieldsFilledInsideConstructors, &m_fieldsGivenUndefinedOrNullLate, &m_fieldsGivenUndefinedOrNullByMakers, &m_fieldsGivenValuesByMakers }) {
                 if (cell != declaration && given->quickGet(cell))
                     given->quickSet(declaration);
             }
@@ -9961,7 +10434,7 @@ void WriterOfLinkLayouts::gatherAtDeclarationsOfFields()
             continue;
         size_t firstCell = m_tables.firstFieldOfLayout[index];
         if (noted.isEmpty()) {
-            for (const BitVector* set : { &std::as_const(m_fieldsWithUnseenWriters), &std::as_const(m_fieldsWrittenLate), &m_flow.fieldsWrittenAfterConstruction, &m_flow.fieldsThatUnseenCodeMayWrite, &std::as_const(m_fieldsGivenUndefinedByMakers), &std::as_const(m_fieldsFilledByConstructors), &std::as_const(m_fieldsGivenUndefinedOrNullLate), &std::as_const(m_fieldsGivenUndefinedOrNullByMakers), &std::as_const(m_fieldsGivenValuesByMakers) })
+            for (const BitVector* set : { &std::as_const(m_fieldsWithUnseenWriters), &std::as_const(m_fieldsWrittenLate), &m_flow.fieldsWrittenAfterConstruction, &m_flow.fieldsThatUnseenCodeMayWrite, &std::as_const(m_fieldsGivenUndefinedByMakers), &std::as_const(m_fieldsFilledByConstructors), &std::as_const(m_fieldsFilledInsideConstructors), &std::as_const(m_fieldsGivenUndefinedOrNullLate), &std::as_const(m_fieldsGivenUndefinedOrNullByMakers), &std::as_const(m_fieldsGivenValuesByMakers) })
                 noted.append(SetBitsInOrderForLinkLayouts(*set));
         }
         for (const SetBitsInOrderForLinkLayouts& set : noted) {
@@ -10015,6 +10488,8 @@ void WriterOfLinkLayouts::writeFields()
                     arrived = byDescriptors ? types().unionOf(arrived, byDescriptors) : TypeID();
                 }
             }
+            if (m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls && holdsSeveralKindsOfPrimitives(arrived) && m_flow.unseenObjectsArriveAt(node))
+                arrived = TypeID();
             if (m_program.layouts[index].isEnvironment())
                 arrived = namingSymbolAt(node, arrived);
             bool saysWhatMakersLay = false;
@@ -10148,7 +10623,7 @@ void WriterOfLinkLayouts::writeFields()
             liesBesideAccessors |= cell.liesBesideWhatDescriptorsDefine && everyConstructionIsSeen && !m_tables.layouts[index].possibleChanges.contains(LayoutChange::LosesProperty);
             cell.isDeletedByName = m_flow.fieldsDeletedByName.get(cellOf(reference)) || m_flow.fieldsDeletedByName.get(declaration);
             cell.isFilled = ((keepsWhatConstructionsFill && !cell.isDeletedByName) || liesBesideAccessors || (everyConstructionIsSeen && isPrivateNameInLink(m_program, record.key))) && !m_flow.fieldsGivenAccessorsByDescriptorsInSight.get(cellOf(reference)) && record.key && record.form.isEmpty() && !m_flow.fieldsThatMayBeEmpty.get(cellOf(reference))
-                && (arrivesAtDeclaration[declaration] & somethingArrives) && !(m_flow.typeAt(m_flow.field(reference)).primitives & Primitive::Absent);
+                && (arrivesAtDeclaration[declaration] & somethingArrives) && (record.flags.contains(FieldFlags::IsBrand) || !(m_flow.typeAt(m_flow.field(reference)).primitives & Primitive::Absent));
             bool parsersMayLeaveItOut = m_isMadeByParsers.quickGet(index) && !record.flags.contains(FieldFlags::IsRequired);
             cell.isOfBirth = constructionsAreFollowed && isAllocated && record.key && record.form.isEmpty() && !parsersMayLeaveItOut && !record.flags.contains(FieldFlags::MayBeDefinedAbove) && !m_flow.fieldsNotOfBirth.get(cellOf(reference));
             cell.isKeptFromComparisons = isPrivateNameInLink(m_program, record.key) && !m_flow.isInspectedByComparisonOfPrivateFields(m_flow.field(declarationOf(m_program, reference)));
@@ -10156,6 +10631,7 @@ void WriterOfLinkLayouts::writeFields()
                 && !(isLost && m_keysReadInFrontOfDefinitionThroughLost.contains(record.key.bits()));
             cell.isFilled &= !m_flow.fieldsFilledAfterConstructions.get(cellOf(reference));
             cell.isLeftUndefinedByMakers = isGivenUndefinedByMakers && m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledByConstructors.quickGet(declaration);
+            cell.isLeftUndefinedByItsClass = isGivenUndefinedByMakers && m_program.layouts[index].kind == LayoutKind::Instance && m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledInsideConstructors.quickGet(declaration);
             cell.isGivenUndefinedOrNullInSight = m_fieldsGivenUndefinedOrNullLate.quickGet(declaration) || (m_fieldsGivenUndefinedOrNullByMakers.quickGet(declaration) && !m_fieldsGivenValuesByMakers.quickGet(declaration));
             cell.isGivenByNoMaker = isRecordThatIsMade && !m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledByConstructors.quickGet(declaration)
                 && !hasKnownAccessor.quickGet(cellOf(reference)) && !hasKnownAccessor.quickGet(declaration);
@@ -10500,6 +10976,7 @@ void WriterOfLinkLayouts::lookAtSummaries()
     if (m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls) {
         m_classesThatMakersLayInFields.fill(0, m_tables.fields.size());
         noteTypedArraysStoredUnderNames();
+        noteTypedArraysPutIntoListsUnderNames();
     }
     m_fieldFactsFromEdges.whatMakersLayInFields.fill(0, m_classesThatMakersLayInFields.size());
     if (m_flow.reading() == WhatUnseenCodeDoes::Anything) {
@@ -10534,6 +11011,7 @@ void WriterOfLinkLayouts::lookAtSummaries()
         m_fieldsWrittenWithoutDefinition.merge(m_fieldFactsFromEdges.fieldsGivenValues);
     m_fieldsGivenUndefinedByMakers.merge(m_fieldFactsFromEdges.fieldsGivenUndefinedByMakers);
     m_fieldsFilledByConstructors.merge(m_fieldFactsFromEdges.fieldsFilledByConstructors);
+    m_fieldsFilledInsideConstructors.merge(m_fieldFactsFromEdges.fieldsFilledByConstructors);
     m_fieldsWrittenLate.merge(m_fieldFactsFromEdges.fieldsWrittenLate);
     m_layoutsGivenUndefinedByMakers.merge(m_fieldFactsFromEdges.layoutsGivenUndefinedByMakers);
     for (size_t cell : m_fieldFactsFromEdges.fieldsGivenValues) {

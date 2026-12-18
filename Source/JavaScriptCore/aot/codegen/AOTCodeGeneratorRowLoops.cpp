@@ -17,6 +17,7 @@
 #include "AOTOperationContext.h"
 #include "AOTStubsArrays.h"
 #include "AOTThrowEmitter.h"
+#include "AOTTypeTestEmitter.h"
 #include "AOTVectorOutput.h"
 #include "CompleteSubspace.h"
 #include <algorithm>
@@ -28,7 +29,7 @@ namespace JSC { namespace AOT { namespace Typed {
 struct RowLoop {
     enum class Form : uint8_t { Sum, ColumnSum, Map, Gather, Nest };
     struct Step {
-        enum class Kind : uint8_t { Value, Name, OwnTest, Test, Row, Element };
+        enum class Kind : uint8_t { Value, Name, OwnTest, Test, Row, Element, Check };
         Kind kind { Kind::Value };
         BlockID block;
         ValueID value;
@@ -149,16 +150,16 @@ private:
                 value = at(value).valueOperand();
                 isChanged = true;
             }
-            for (const auto& [name, source] : m_aliases) {
-                if (name == value) {
-                    value = source;
-                    isChanged = true;
-                }
+            if (auto source = value ? m_sources.find(value) : m_sources.end(); source != m_sources.end()) {
+                value = source->value;
+                isChanged = true;
             }
         }
         return value;
     }
     bool isCongruent(ValueID first, ValueID second) const;
+    uint32_t shapeOf(const Operation&) const;
+    void addAlias(ValueID name, ValueID source);
     bool isInLoop(ValueID value) const
     {
         BlockID home = isConstant(value) ? BlockID() : m_code.blockOf(value);
@@ -197,6 +198,7 @@ private:
     bool exploreBody(const Edge&, const Body& before);
     bool isPartOf(const Body&, ValueID access, ValueID term) const;
     bool addOperation(BlockID, ValueID);
+    bool isBoxed(ValueID value) const { return at(value).representation == Representation::Cell || at(value).representation == Representation::JSValue; }
     bool isPointer(ValueID value) const { return at(value).representation == Representation::Cell || (at(value).representation == Representation::JSValue && m_generator.typeOf(value).isObject()); }
     bool isPosition(ValueID value) const { return at(value).representation == Representation::Int32 || (at(value).representation == Representation::Int64 && m_generator.typeOf(value).integers.minimum >= 0); }
     bool addInnerOperation(Body&, BlockID, ValueID);
@@ -220,8 +222,9 @@ private:
         size_t names;
         size_t converted;
         size_t stepsAtEnd;
+        ValueID store;
     };
-    Place place() const { return { m_path.size(), m_aliases.size(), m_found.stepsBefore.size(), m_found.stepsAfter.size(), m_namesOfRows.size(), m_converted.size(), m_found.stepsAtEnd.size() }; }
+    Place place() const { return { m_path.size(), m_aliases.size(), m_found.stepsBefore.size(), m_found.stepsAfter.size(), m_namesOfRows.size(), m_converted.size(), m_found.stepsAtEnd.size(), m_found.store }; }
     void restorePlace(const Place&, bool hadInnerLoop);
 
     static constexpr unsigned mostBlocks = 64;
@@ -241,6 +244,12 @@ private:
     const RowLoopFinder* m_outer { nullptr };
     Vector<BlockID, 64> m_path;
     Vector<std::pair<ValueID, ValueID>, 16> m_aliases;
+    HashMap<ValueID, ValueID> m_sources;
+    struct PlacedValue {
+        ValueID value;
+        size_t place { 0 };
+    };
+    HashMap<uint32_t, Vector<PlacedValue, 1>, WTF::IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_valuesBeforeByShape;
     Vector<ValueID, 16> m_namesOfRows;
     Vector<ValueID, 4> m_converted;
     RowLoop m_found;
@@ -259,6 +268,20 @@ bool RowLoopFinder::isCongruent(ValueID first, ValueID second) const
             return false;
     }
     return true;
+}
+
+uint32_t RowLoopFinder::shapeOf(const Operation& operation) const
+{
+    uint32_t shape = static_cast<uint32_t>(operation.opcode);
+    for (ValueID operand : operation.operands())
+        shape = WTF::pairIntHash(shape, representative(operand).bits());
+    return shape & std::numeric_limits<int32_t>::max();
+}
+
+void RowLoopFinder::addAlias(ValueID name, ValueID source)
+{
+    if (m_sources.add(name, source).isNewEntry)
+        m_aliases.append({ name, source });
 }
 
 bool RowLoopFinder::stepsByOne(ValueID passedOn, ValueID counter) const
@@ -288,12 +311,14 @@ const CodeGenerator::RowGuard* RowLoopFinder::findGuard(BlockID presenceBlock, u
 void RowLoopFinder::restorePlace(const Place& place, bool hadInnerLoop)
 {
     m_path.shrink(place.path);
-    m_aliases.shrink(place.aliases);
+    while (m_aliases.size() > place.aliases)
+        m_sources.remove(m_aliases.takeLast().first);
     m_found.stepsBefore.shrink(place.stepsBefore);
     m_found.stepsAfter.shrink(place.stepsAfter);
     m_namesOfRows.shrink(place.names);
     m_converted.shrink(place.converted);
     m_found.stepsAtEnd.shrink(place.stepsAtEnd);
+    m_found.store = place.store;
     if (hadInnerLoop)
         return;
     m_found.innerHead = { };
@@ -303,7 +328,6 @@ void RowLoopFinder::restorePlace(const Place& place, bool hadInnerLoop)
     m_found.sum = { };
     m_found.nextSum = { };
     m_found.firstSum = { };
-    m_found.store = { };
     m_found.nested = nullptr;
     m_nestedBlocks.shrink(0);
 }
@@ -458,8 +482,14 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         m_found.stepsAfter.append({ Step::Kind::Value, block, value, { }, true, 0 });
         return true;
     }
-    if (operation.opcode == Opcode::CheckProof)
+    if (operation.opcode == Opcode::CheckProof) {
+        if (operation.isLeftToTestBehind())
+            return true;
+        if (m_found.store || isBehindNested() || !isBoxed(operation.valueOperand()))
+            return false;
+        steps().append({ Step::Kind::Check, block, value, { }, true, 0 });
         return true;
+    }
     if (operation.opcode == Opcode::RequireObjectCoercible && !m_found.store) {
         if (isBehindNested() || m_isNest || at(operation.valueOperand()).representation != Representation::JSValue || operation.representation != Representation::JSValue || !m_generator.typeOf(value).isObject())
             return false;
@@ -482,13 +512,17 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
     if (m_found.store)
         return true;
     if (!m_found.innerHead && operation.opcode != Opcode::Parameter && !operation.operands().empty()) {
-        for (const Step& step : m_found.stepsBefore) {
-            if (step.kind == Step::Kind::Value && isCongruent(value, step.value)) {
-                m_aliases.append({ value, step.value });
-                m_found.stepsBefore.append({ Step::Kind::Name, block, value, step.value, true, 0 });
+        auto& valuesOfShape = m_valuesBeforeByShape.add(shapeOf(operation), Vector<PlacedValue, 1>()).iterator->value;
+        for (const PlacedValue& earlier : valuesOfShape) {
+            bool stillStands = earlier.place < m_found.stepsBefore.size() && m_found.stepsBefore[earlier.place].value == earlier.value && m_found.stepsBefore[earlier.place].kind == Step::Kind::Value;
+            if (stillStands && isCongruent(value, earlier.value)) {
+                addAlias(value, earlier.value);
+                m_found.stepsBefore.append({ Step::Kind::Name, block, value, earlier.value, true, 0 });
                 return true;
             }
         }
+        if (!isBehindNested())
+            valuesOfShape.append({ value, m_found.stepsBefore.size() });
     }
     Step step { Step::Kind::Value, block, value, { }, true, 0 };
     if (isBehindNested())
@@ -502,6 +536,14 @@ bool RowLoopFinder::addInnerOperation(Body& body, BlockID block, ValueID value)
 {
     static constexpr OpcodeSet looksAtRows { Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::HasArrayStorage, Opcode::Narrowed, Opcode::Unbox, Opcode::WidenInteger, Opcode::NarrowInteger };
     const Operation& operation = at(value);
+    if (operation.opcode == Opcode::CheckProof) {
+        if (operation.isLeftToTestBehind())
+            return true;
+        if (m_found.sum || !body.stores.isEmpty() || !isInvariant(value) || !isBoxed(operation.valueOperand()))
+            return false;
+        body.decisions.append({ Step::Kind::Check, block, value, { }, true, 0 });
+        return true;
+    }
     if (operation.opcode == Opcode::PutDoubleIndex) {
         if (m_found.sum || !operation.isInBounds() || passed(operation.positionOperand()) != m_found.innerCounter || !isInvariant(operation.arrayOperand()) || at(operation.arrayOperand()).representation != Representation::Cell || body.stores.size() == 2)
             return false;
@@ -573,7 +615,7 @@ bool RowLoopFinder::isImpliedInnerTest(const Body& body, ValueID test) const
 bool RowLoopFinder::hasImpliedTests(Body& body) const
 {
     auto isOfLists = [&](ValueID list) {
-        return std::ranges::any_of(body.reads, [&](const ElementRead& read) { return representative(read.list) == representative(list); })
+        return std::ranges::any_of(body.reads, [&](const ElementRead& read) { return !read.isColumn && representative(read.list) == representative(list); })
             || std::ranges::any_of(body.stores, [&](const ElementStore& store) { return representative(store.list) == representative(list); });
     };
     return std::ranges::all_of(body.impliedTests, [&](ValueID condition) {
@@ -583,7 +625,7 @@ bool RowLoopFinder::hasImpliedTests(Body& body) const
         if (operation.opcode == Opcode::StrictEq)
             return std::ranges::any_of(body.stores, [&](const ElementStore& store) { return passed(store.number) == passed(operation.leftOperand()); });
         size_t read = operation.opcode == Opcode::TypeTest ? body.reads.findIf([&](const ElementRead& found) { return found.access == operation.valueOperand(); })
-            : body.reads.findIf([&](const ElementRead& found) { return representative(found.list) == representative(operation.arrayOperand()); });
+            : body.reads.findIf([&](const ElementRead& found) { return representative(found.list) == representative(operation.arrayOperand()) && passed(at(found.access).positionOperand()) == passed(operation.positionOperand()); });
         if (read != notFound)
             body.checkedReads.append(body.reads[read].access);
         return read != notFound;
@@ -811,7 +853,7 @@ bool RowLoopFinder::follow(const Edge& edge)
             restorePlace(place, hadInnerLoop);
             return false;
         }
-        m_aliases.append({ parameter, argument });
+        addAlias(parameter, argument);
         steps().append({ Step::Kind::Name, id, parameter, argument, true, 0 });
     }
     if (visit(id))
@@ -891,15 +933,14 @@ bool RowLoopFinder::dependsOnCounter(ValueID value, unsigned depth) const
         return true;
     if (!isInLoop(value) || value == m_found.innerCounter || (m_found.nested && (value == m_found.nested->counter || value == m_found.nested->innerCounter)))
         return false;
-    if (opcodeOf(value) == Opcode::Parameter) {
-        for (std::span<const Step> steps : { m_found.stepsBefore.span(), m_found.stepsAfter.span(), m_found.stepsInFront.span(), m_found.stepsWithSum.span() }) {
-            for (const Step& named : steps) {
-                if (named.kind == Step::Kind::Name && named.value == value)
-                    return dependsOnCounter(named.source, depth + 1);
-            }
+    for (std::span<const Step> steps : { m_found.stepsBefore.span(), m_found.stepsAfter.span(), m_found.stepsInFront.span(), m_found.stepsWithSum.span() }) {
+        for (const Step& named : steps) {
+            if (named.kind == Step::Kind::Name && named.value == value)
+                return dependsOnCounter(named.source, depth + 1);
         }
-        return true;
     }
+    if (opcodeOf(value) == Opcode::Parameter)
+        return true;
     return std::ranges::any_of(at(value).operands(), [&](ValueID operand) { return dependsOnCounter(operand, depth + 1); });
 }
 
@@ -1303,6 +1344,7 @@ private:
     void leave(const Exit&);
     void emitExits();
     void emitSteps(std::span<const Step>, const Exit&);
+    void emitCheck(BlockID, ValueID check, LBasicBlock fails);
     void emitRowElement(const Step&, const Exit&);
     void emitElementStore(const Step&, const Exit&);
     void emitPoll();
@@ -1424,6 +1466,19 @@ LValue RowLoopEmitter::emitRowCell(const RowGuard& guard, LValue storage, LValue
     return row;
 }
 
+void RowLoopEmitter::emitCheck(BlockID block, ValueID check, LBasicBlock fails)
+{
+    const Operation& operation = m_code.at(check);
+    Operand checked { Representation::JSValue, valueOf(operation.valueOperand(), block) };
+    ValueContext context = m_generator.contextOf(block, check);
+    SetForScope<const OperationContext*> whileChecking(m_generator.m_operation, &context);
+    TypeTestEmitter& tests = m_generator.emitter<TypeTestEmitter>();
+    LBasicBlock passes = m_out.newBlock();
+    ScopeFork fork = m_out.forkScope();
+    tests.emitPerFunctionBranch(checked, tests.planFor(operation.typeWithoutProof(), Representation::JSValue, operation.checkedType()), { normalEdge(passes), unlikelyEdge(fails) });
+    m_out.appendToJoin(passes, fork);
+}
+
 void RowLoopEmitter::emitRowElement(const Step& step, const Exit& exit)
 {
     const Operation& operation = m_code.at(step.value);
@@ -1460,6 +1515,12 @@ void RowLoopEmitter::emitSteps(std::span<const Step> steps, const Exit& exit)
 {
     for (const Step& step : steps) {
         switch (step.kind) {
+        case Step::Kind::Check: {
+            LBasicBlock fails = m_out.newBlock();
+            m_exits.append({ fails, exit });
+            emitCheck(step.block, step.value, fails);
+            break;
+        }
         case Step::Kind::Element:
             emitRowElement(step, exit);
             break;
@@ -1536,7 +1597,8 @@ RowLoopEmitter::Base RowLoopEmitter::requireKindAndLength(const ElementRead& rea
     if (m_code.at(read.access).admitsInt32Storage())
         leaveUnless((kind == ArrayStorage::Double ? m_elements.numericListHoldsDoubles(list) : m_elements.numericListHoldsInt32s(list)).value(), otherKind);
     ArrayElements elements = m_elements.elementsOf(list);
-    leaveUnless(m_out.aboveOrEqual(m_elements.publicLengthAsWord(elements).value(), length), tooShort);
+    LValue publicLength = length->type() == Machine::Int64 ? m_elements.publicLength(elements).value() : m_elements.publicLengthAsWord(elements).value();
+    leaveUnless(m_out.aboveOrEqual(publicLength, length), tooShort);
     return { elements.butterfly.value(), cell };
 }
 
@@ -1625,6 +1687,7 @@ Vector<LValue, 6> RowLoopEmitter::emitScalarElements(ArrayStorage kind, std::spa
 
 LValue RowLoopEmitter::emitCountedRows(const RowGuard& guard, LValue needed, LValue array)
 {
+    leaveUnless(m_elements.hasShape(m_elements.indexingMode(CellPointer(array), arrayStorageTestMask), arrayStorageFormOf(ArrayStorage::Contiguous)).value(), m_front);
     LBasicBlock check = m_out.newBlock();
     LBasicBlock begins = m_out.newBlock();
     LBasicBlock fails = m_out.newBlock();
@@ -1663,6 +1726,10 @@ LValue RowLoopEmitter::emitCountedRows(const RowGuard& guard, LValue needed, LVa
     m_out.branch(m_out.notZero64(row), normalEdge(isPresent), unlikelyEdge(fails));
     m_out.appendTo(isPresent);
     for (BlockID block : guard.checkBlocks) {
+        for (ValueID value : m_code.valuesOf(block)) {
+            if (m_generator.opcodeOf(value) == Opcode::CheckProof && !m_code.at(value).isLeftToTestBehind())
+                emitCheck(block, value, fails);
+        }
         ValueID test = m_generator.testReadByBranchAlone(block, m_code.at(block).terminator);
         LBasicBlock passes = m_out.newBlock();
         name(test, nullptr);
@@ -2130,7 +2197,6 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
             m_out.upsilon(firstSum, sums.last());
         }
         LValue endOfColumns = m_out.add(counter, m_out.constantOfType(type, width));
-        LValue lengthNeeded = m_out.castToInt32(endOfColumns);
         m_out.upsilon(m_out.constInt64(0), index);
         m_out.jump(normalEdge(terms));
 
@@ -2138,7 +2204,7 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
         LValue cell = emitRowCell(guard, holder->second, index);
         Vector<Base, 6> bases = m_bases;
         size_t firstOfColumn = m_body->reads.findIf([](const ElementRead& read) { return read.isColumn; });
-        Base row = requireKindAndLength(m_body->reads[firstOfColumn], cell, kind, lengthNeeded, exitTo(otherKind, counter), written);
+        Base row = requireKindAndLength(m_body->reads[firstOfColumn], cell, kind, endOfColumns, exitTo(otherKind, counter), written);
         for (size_t read = 0; read < m_body->reads.size(); ++read) {
             if (m_body->reads[read].isColumn)
                 bases[read] = row;
@@ -2362,7 +2428,7 @@ void RowLoopEmitter::emitBodies()
         }
         for (size_t place = entries[index].place; place < body.decisions.size(); ++place) {
             const Step& step = body.decisions[place];
-            if (step.kind == Step::Kind::Value) {
+            if (step.kind == Step::Kind::Value || step.kind == Step::Kind::Check) {
                 emitSteps(std::span(&step, 1), m_front);
                 if (m_generator.m_hasFailed)
                     return;
@@ -2562,6 +2628,7 @@ void RowLoopEmitter::emitFrontOfNested(const RowLoop& nest, const Exit& front)
 
 void RowLoopEmitter::emitGatherOfNest(std::span<const Base> stores, std::pair<LValue, LValue> storedRows, const Exit& exit)
 {
+    RELEASE_ASSERT(exit.counter->type() == Machine::Int32);
     LValue column = counterIn64Bits(exit.counter);
     Vector<Base, 6> bases = m_bases;
     bool readsColumn = false;
@@ -2662,6 +2729,7 @@ LValue RowLoopEmitter::emitTermsOfRow(LValue place, LValue firstTerm, LValue num
     if (read.isColumn) {
         const RowGuard& guard = m_generator.m_rows->guards[*m_loop.innerGuard];
         LValue holder = std::ranges::find(m_storagesOfHolders, *m_loop.innerGuard, &std::pair<unsigned, LValue>::first)->second;
+        RELEASE_ASSERT(m_code.at(m_loop.counter).representation == Representation::Int32);
         LValue column = counterIn64Bits(valueOf(m_loop.counter, m_loop.head));
         LValue lengthNeeded = m_out.castToInt32(m_out.add(column, 1));
         emitLoop(numberOfTerms, [&](LValue index) {
@@ -3359,7 +3427,7 @@ bool ArrayAllocationLoopFinder::add(ValueID value)
     static constexpr OpcodeSet names { Opcode::Narrowed, Opcode::Unbox, Opcode::Box, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::Increment };
     const Operation& operation = at(value);
     if (names.contains(operation.opcode))
-        return true;
+        return operation.opcode != Opcode::Increment || operation.traits().isPure();
     if (operation.opcode == Opcode::NewArrayOfGiven) {
         Representation given = at(operation.givenOperand()).representation;
         if (m_found.allocation || (given != Representation::JSValue && given != Representation::Int32) || !isAvailableBefore(operation.givenOperand()))
@@ -3558,7 +3626,7 @@ void ArrayAllocationLoopEmitter::emit(LValue first, LBasicBlock written, LValue 
     constexpr ptrdiff_t offsetOfAllocators = CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeof(Allocator);
     LValue sizeStep = m_out.lShr(m_out.add(capacity, 1), 1);
     const Machine::AbstractHeap& allocators = m_generator.heaps().entire(AbstractHeap::AllocatorState);
-    LValue allocator = m_out.load64(m_out.baseIndex(allocators, loadInstanceWord(AOT_INSTANCE_OFFSET(allocation.cellSpace)), sizeStep, ScaleEight, offsetOfAllocators));
+    LValue allocator = m_out.load64(m_out.baseIndex(allocators, loadInstanceWord(AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), sizeStep, ScaleEight, offsetOfAllocators));
     leaveUnless(m_out.notZero64(allocator));
     if (m_generator.m_rows)
         m_generator.zeroRowCounts();

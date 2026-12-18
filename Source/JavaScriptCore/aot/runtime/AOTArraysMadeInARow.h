@@ -20,7 +20,7 @@ class ArraysMadeInARow {
 public:
     ArraysMadeInARow(VM& vm, Structure* structure, unsigned length, unsigned vectorLength)
         : m_vm(vm)
-        , m_allocator(vm.cellSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength), AllocatorForMode::EnsureAllocator))
+        , m_allocator(vm.heap.arrayWithStorageSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength), AllocatorForMode::EnsureAllocator))
         , m_header(cellHeaderFor(structure))
         , m_length(length)
         , m_vectorLength(vectorLength)

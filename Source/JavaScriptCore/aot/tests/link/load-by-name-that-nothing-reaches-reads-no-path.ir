@@ -2,7 +2,7 @@
 # main.js: function never(name) { return require(name); }
 # with every mechanism withheld Link leaves reach and claims nothing else (function-that-nothing-enters.ir), and no code is made for the function then either: the same holds
 # RUN: summary f1 mechanisms=all
-# CHECK: may-read-path-of-any-module
+# CHECK: reads-paths-of m0
 # RUN(LINK): link functions layouts mechanisms=all
 # LINK: function f1 unreached
 # LINK: path-unread m0

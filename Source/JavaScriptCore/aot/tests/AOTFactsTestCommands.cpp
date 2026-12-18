@@ -219,6 +219,8 @@ static ASCIILiteral nameInFactsText(SummaryTrait trait)
         return "SuspendsAfterStart"_s;
     case SummaryTrait::CallsAccessorDefiner:
         return "CallsAccessorDefiner"_s;
+    case SummaryTrait::MayCallBaseConstructor:
+        return "MayCallBaseConstructor"_s;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -2274,7 +2276,7 @@ static void runFeaturesCommand(TestCommandContext& context)
         return;
     IRPrinter printer(context.out, stage.program());
     for (const FeatureUseRecord& record : facts->featureUses()) {
-        if (record.builtin == Wire::none)
+        if (record.builtin == Wire::none || record.feature == static_cast<uint32_t>(RemovableFeature::BuiltinFunctions))
             continue;
         context.out.print("feature "_s);
         printFeature(context.out, record.feature);

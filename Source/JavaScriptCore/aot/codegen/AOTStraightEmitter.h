@@ -111,11 +111,7 @@ public:
     CodeRecords& records() { return m_records; }
     MentionList& mentions() { return m_records.mentions; }
     RelocationRecorder& relocations() { return m_records.relocations; }
-    void recordInlined(std::span<const uint8_t> programString)
-    {
-        if (m_records.inlinedStrings.areRecorded()) [[unlikely]]
-            m_records.inlinedStrings.append(programString);
-    }
+    void recordInlined(std::span<const uint8_t> programString) { m_records.inlinedStrings.append(programString); }
     BodyBlock currentBlock() const { return m_block; }
     bool isNeverEntered(BlockID block) const { return !m_blocksNeverEntered.empty() && std::ranges::binary_search(m_blocksNeverEntered, block); }
 
@@ -171,6 +167,7 @@ public:
     void defineDouble(const BodyValue& value) { defineDouble(value, resultFPR); }
     void defineSameAs(const BodyValue&, ValueID);
     bool isReadByBranchAlone(const BodyValue&) const;
+    void defineTruthInFlags(const BodyValue&);
     void defineTest(const BodyValue&, StraightTest);
     void throwIfEmpty(const BodyValue& check, ValueID checked, const ThrowSite&);
     void defineConstant(const BodyValue&);
@@ -185,6 +182,15 @@ public:
 
     void callStub(const BodyValue&, StubKey, std::initializer_list<StraightArgument>, const StraightCallOptions& = { });
     void callStub(Origin, StubKey, std::span<const StraightArgument>, const StraightCallOptions&);
+    struct LiteralWithAccessors {
+        ValueID lastDefinition;
+        Vector<uint32_t, 16> keysAndFunctions;
+    };
+    const LiteralWithAccessors* literalWhoseAccessorsEndWith(ValueID definition) const
+    {
+        auto found = std::ranges::find(m_literalsWithAccessors, definition, &LiteralWithAccessors::lastDefinition);
+        return found == m_literalsWithAccessors.end() ? nullptr : &*found;
+    }
     void callOperation(const BodyValue&, RuntimeOperation, std::initializer_list<StraightArgument>, const StraightCallOptions& = { });
     void callOperation(Origin, RuntimeOperation, std::span<const StraightArgument>, const StraightCallOptions&);
     void callByConvention(const BodyValue&, StubKey, std::span<const StraightArgument> stubOperands, std::optional<StraightArgument> callee, std::optional<StraightArgument> thisValue, std::span<const ValueID> arguments, const StraightCallOptions&);
@@ -283,10 +289,11 @@ private:
         MacroAssembler::Label* label;
     };
 
-    enum class FormInRegister : uint8_t { Boxed, ZeroOrOne, Test };
+    enum class FormInRegister : uint8_t { Boxed, ZeroOrOne, Test, Flags };
 
     static const OpcodeSet& opcodesWithStraightForm();
     void findValuesNobodyReads();
+    void findLiteralsWithAccessors();
     bool isReadByNobody(ValueID value) const { return value.index() < m_valuesNobodyReads.size() && m_valuesNobodyReads.quickGet(value.index()); }
     bool mayCallOnlyCalleeDirectly(const BodyValue&, ValueID& checkThatPasses);
     bool callsOnlyCalleeDirectly(ValueID call) const { return call.index() < m_callsOfOnlyCallees.size() && m_callsOfOnlyCallees.quickGet(call.index()); }
@@ -319,6 +326,8 @@ private:
     void generateSwitch(BodyBlock, const BodyTerminator&);
     void generateLandingPads(unsigned bytesBelowFrameRecord);
     HandlerType handlerTypeOf(BlockID handler) const;
+    HandlerType recordedHandlerTypeOf(BlockID handler);
+    void findHandlersThatSeeNothing();
     ValueID resultAt(const BodyValue& producer, uint32_t index) const;
     void moveBetweenSlots(std::span<const std::pair<ValueID, ValueID>>);
     CCallHelpers::Address addressOfSlot(ValueID);
@@ -338,6 +347,7 @@ private:
     void bringAll(std::span<const StraightArgument>, NOESCAPE const Invocable<GPRReg(size_t)> auto& registerOf, ArgumentMoves* leftToThunk = nullptr);
     bool leavesArgumentsToThunk(StubKey, const StraightCallOptions&) const;
     void branchOnCondition(ValueID condition, bool jumpsIfTrue, BlockID);
+    CCallHelpers::Jump branchOnTruthOfAnyValue(ValueID, bool jumpsIfTrue);
     bool givesBoolean(ValueID) const;
     enum class ImmediateOfThunk : bool { IsMovedBySite, IsMovedByThunk };
     void emitCallInstruction(StubKey, const StubSignature&, OptionalIndex site, OptionalIndex firstRead, const StraightCallOptions&, const ArgumentMoves& = { }, ImmediateOfThunk = ImmediateOfThunk::IsMovedBySite);
@@ -374,6 +384,9 @@ private:
     Vector<CCallHelpers::Label, 32> m_labels;
     Vector<JumpToBlock, 32> m_jumps;
     Vector<LandingPad, 4> m_landingPads;
+    bool m_knowsHandlersThatSeeNothing { false };
+    BitVector m_handlersThatThrowUnseen;
+    BitVector m_handlersThatDropUnseen;
     uint32_t m_landingPadOfBlockPlusOne { 0 };
     ValueID m_valueInRegister;
     ValueID m_valueTakenOutOfRegister;
@@ -387,6 +400,7 @@ private:
     bool m_hasHandlers { false };
     BitVector m_blocksGenerated;
     BitVector m_valuesNobodyReads;
+    Vector<LiteralWithAccessors> m_literalsWithAccessors;
     BitVector m_callsOfOnlyCallees;
     std::span<const BlockID> m_blocksNeverEntered;
     uint32_t m_wordsOfScratchArea { 0 };

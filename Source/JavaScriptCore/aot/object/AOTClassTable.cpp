@@ -36,6 +36,7 @@
 #include "AOTVMState.h"
 #include "BrandedStructure.h"
 #include "AbstractSlotVisitorInlines.h"
+#include "ArrayConstructor.h"
 #include "ArrayPrototype.h"
 #include "DeferTermination.h"
 #include "FunctionPrototype.h"
@@ -45,13 +46,16 @@
 #include "JSCInlines.h"
 #include "JSMapInlines.h"
 #include "JSSetInlines.h"
+#include "MapConstructor.h"
 #include "ObjectConstructor.h"
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
+#include "SetConstructor.h"
 #include "SlotVisitorInlines.h"
 #include "TopExceptionScope.h"
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Scope.h>
+#include <wtf/SetForScope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -77,8 +81,18 @@ static JSCell*& prototypeCellOf(State& state, const LayoutData& classLayout)
     return state.instance.classes.classPrototypes[state.tables.rankOfClass(classLayout.index)];
 }
 
+// Pages of these that nothing is written to cost no memory.
+template<typename Span>
+static Span allocateZeroedTable(ZeroedTableArena& arena)
+{
+    return Span { arena.allocate<typename Span::element_type>(Span::extent), Span::extent };
+}
+
 ClassTable::ClassTable(State& state)
-    : m_state(state)
+    : m_thisBesideCallees(allocateZeroedTable<decltype(m_thisBesideCallees)>(state.tableArena))
+    , m_calleesConstructedOnce(allocateZeroedTable<decltype(m_calleesConstructedOnce)>(state.tableArena))
+    , m_locationsOfPrivateNames(allocateZeroedTable<decltype(m_locationsOfPrivateNames)>(state.tableArena))
+    , m_state(state)
     , m_tables(state.tables)
 {
     state.instance.classes.classPrototypes = state.tableArena.allocate<JSCell*>(m_tables.numberOfClasses());
@@ -92,11 +106,11 @@ ClassTable::ClassTable(State& state)
     state.caches->addClearedEachCollection("prototypes of class objects"_s, asWritableBytes(std::span { m_prototypesOfClassObjects }));
     state.caches->addClearedEachCollection("this beside callees"_s, asWritableBytes(std::span { m_thisBesideCallees }));
     state.caches->addClearedEachCollection("callees constructed once"_s, asWritableBytes(std::span { m_calleesConstructedOnce }));
+    state.caches->addClearedEachCollection("locations of private names"_s, asWritableBytes(std::span { m_locationsOfPrivateNames }));
     state.caches->addClearedEachCollection("instances below Object"_s, asWritableBytes(std::span { m_instancesBelowObject }));
     state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(m_lastEvaluation)));
     state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { m_structuresWithBrandsOfHeirs }));
     state.caches->addClearedEachCollection("templates of heirs"_s, asWritableBytes(std::span { m_heirTemplates }));
-    m_brandsOfHeirs.fill(nullptr, m_tables.numberOfClasses());
 }
 
 ClassTable::~ClassTable() = default;
@@ -112,12 +126,29 @@ Symbol* ClassTable::brandOfHeirsFor(VM& vm, JSCell* parent, JSCell* newTarget)
     if (!constructor || m_state.builtinCells->findObject(constructor) != parent)
         return nullptr;
     uint32_t rank = m_tables.rankOfClass(classLayout->index);
-    if (Symbol* brand = m_brandsOfHeirs[rank])
+    if (Symbol* brand = m_brandsOfHeirs.get(rank))
         return brand;
     Symbol* brand = Symbol::create(vm, PrivateSymbolImpl::create(*StringImpl::empty()).get());
     m_state.immortalCells->add(brand);
-    m_brandsOfHeirs[rank] = brand;
+    m_brandsOfHeirs.add(rank, brand);
     return brand;
+}
+
+static bool constructsCellsOf(JSCell* constructor, Structure* structure)
+{
+    JSGlobalObject* realm = structure->realm();
+    JSType type = structure->typeInfo().type();
+    switch (type) {
+    case JSMapType:
+        return constructor->inherits<MapConstructor>() && constructor->structure()->realm() == realm;
+    case JSSetType:
+        return constructor->inherits<SetConstructor>() && constructor->structure()->realm() == realm;
+    case ArrayType:
+    case DerivedArrayType:
+        return constructor == realm->arrayConstructor();
+    default:
+        return isTypedArrayType(type) && constructor == realm->typedArrayConstructorConcurrently(typedArrayType(type));
+    }
 }
 
 Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell* newTarget, Structure* structure)
@@ -128,11 +159,11 @@ Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell*
     Symbol* brand = brandOfHeirsFor(vm, parent, newTarget);
     bool holdsProperties = brand && m_tables.at<PropertiesOfHeirsData>(uncheckedDowncast<Closure>(newTarget)->classData()->classData().propertiesOfHeirsOffset)->numberOfNames;
     auto* classObject = dynamicDowncast<Closure>(newTarget);
-    bool isOfClass = classObject && classObject->classData() && isDefinedByClass(*classObject->classData());
+    bool isOfClass = classObject && classObject->classData() && isDefinedByClass(*classObject->classData()) && constructsCellsOf(parent, structure);
     last = { parent, newTarget, structure, brand ? Structure::setBrandTransition(vm, structure, brand) : structure, nullptr, nullptr, 0, holdsProperties, isOfClass };
     if (isOfClass && (structure->typeInfo().type() == JSMapType || structure->typeInfo().type() == JSSetType))
         cacheEmptyCollectionTemplate(vm, parent, newTarget, structure, last.withBrand);
-    if (brand && isTypedArrayType(structure->typeInfo().type()) && !isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()))
+    if (brand && isTypedArrayType(structure->typeInfo().type()) && constructsCellsOf(parent, structure) && !isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()))
         rememberTemplateOfViews(parent, newTarget, structure, last.withBrand);
     return last.withBrand;
 }
@@ -197,7 +228,7 @@ JSArray* ClassTable::tryCreateArrayOfHeir(VM& vm, JSCell* newTarget, Structure* 
         constexpr uint32_t allocationsBetweenReviews = 64;
         static_assert(!(propertyRoomOfArray % MarkedSpace::sizeStep) && sizeof(JSArray) == MarkedSpace::sizeStep);
         uint64_t hole = last.learnedShape == DoubleShape ? std::bit_cast<uint64_t>(PNaN) : JSValue::encode(JSValue());
-        const uint8_t* allocators = std::bit_cast<const uint8_t*>(&vm.cellSpace()) + CompleteSubspace::offsetOfAllocatorForSizeStep() + (2 + propertyRoom / MarkedSpace::sizeStep) * sizeof(Allocator);
+        const uint8_t* allocators = std::bit_cast<const uint8_t*>(&vm.heap.arrayWithStorageSpace()) + CompleteSubspace::offsetOfAllocatorForSizeStep() + (2 + propertyRoom / MarkedSpace::sizeStep) * sizeof(Allocator);
         m_heirTemplates[subclassTemplateIndex(newTarget)] = { newTarget, last.parent, allocators, propertyRoom, allocationsBetweenReviews, last.withoutBrand->id().bits(), 0, { { cellHeaderFor(last.ofNewArrays), hole } } };
     }
     return array;
@@ -405,7 +436,7 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         return false;
     if (structure->isWatchingReplacement() || structure->mayBePrototype() || structure->mayHaveImmutableProperties() || isCopyOnWrite(structure->indexingMode()))
         return false;
-    Symbol* brand = m_brandsOfHeirs[m_tables.rankOfClass(classLayout.index)];
+    Symbol* brand = m_brandsOfHeirs.get(m_tables.rankOfClass(classLayout.index));
     if (!brand || !structure->isBrandedStructure() || !uncheckedDowncast<BrandedStructure>(structure)->checkBrand(brand))
         return false;
     const BuiltinTable& table = BuiltinTable::singleton();
@@ -453,9 +484,9 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         }
         unsigned attributes = 0;
         std::optional<PropertyOffset> own = structure->getWithoutMaterializing(identifiers.uid(name), attributes);
-        if (!own || !isOutOfLineOffset(*own) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || mayLieOutsideStructure(identifiers.uid(name)))
+        if (!own || !isValidOffset(*own) || (isInlineOffset(*own) && !isError) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || mayLieOutsideStructure(identifiers.uid(name)))
             return false;
-        int32_t displacement = static_cast<int32_t>(offsetInButterfly(*own) * static_cast<intptr_t>(sizeof(EncodedJSValue)));
+        int32_t displacement = isInlineOffset(*own) ? static_cast<int32_t>(offsetRelativeToBase(*own)) : static_cast<int32_t>(offsetInButterfly(*own) * static_cast<intptr_t>(sizeof(EncodedJSValue)));
         int32_t learned = displacementsOfFields[displacementsInStructure.size()];
         if (learned && learned != displacement)
             return false;
@@ -647,6 +678,8 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
         return nullptr;
     }
 
+    const bool isOutermost = !m_isDefiningClassOfConstructorFunction;
+    SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
     registerClassPrototype(classLayout, prototype);
     prototype->structure()->dropTransitionChain(vm);
     if (const LayoutData* base = assumedBaseOf(classLayout))
@@ -655,6 +688,8 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
     armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
     checkParentOfPrototypeObject(classLayout, prototype);
     updateAssignedMembersOfHeirs(classLayout);
+    if (isOutermost)
+        defineLinkedSubclasses(vm, classLayout);
     return prototype;
 }
 
@@ -706,6 +741,10 @@ bool ClassTable::tryHoldClassObjectWhileReached(const LayoutData& constructed, F
 template<typename Visitor>
 void ClassTable::visitRoots(Visitor& visitor)
 {
+    for (const AssignedMemberData& member : m_tables.assignedMembers()) {
+        if (member.holdsValue)
+            visitor.appendUnbarriered(JSValue::decode(m_state.statics->at<EncodedJSValue>(byteOffsetOfClassGuardBit(member.guardBit))));
+    }
     auto visitPrototypeOf = [&](const EvaluationHeldWhileReached& evaluation) {
         if (!evaluation.classObject || evaluation.classObject == m_markOfEvaluationThatDied)
             return;

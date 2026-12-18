@@ -152,7 +152,6 @@ void emitBranchUnlessFrameMayContinue(StubAssembler& jit, const AwaitRegisters& 
 }
 
 static constexpr Address resumableFrameAddress(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.resumableFrame));
-static constexpr int32_t maxBytesOfAwaitingFrames = 128 * KB;
 
 static void emitBranchUnlessCallIsAwaited(StubAssembler& jit, ReturnAddressToLookAt returnAddress, GPRReg awaitStub, GPRReg scratch, JumpList& otherwise, unsigned sizeOfHeadOfAwaitStub = 0)
 {
@@ -195,7 +194,7 @@ void emitBranchUnlessResultIsAwaited(StubAssembler& jit, Address returnAddressOn
 {
     const auto [returnAddress, awaitStub, scratch] = registers;
     jit.loadPtr(returnAddressOnStack, returnAddress);
-    jit.loadStubAddress(awaitBySavingFrame(), awaitStub);
+    jit.loadStubAddressForComparison(awaitBySavingFrame(), awaitStub);
     emitBranchUnlessCallIsAwaited(jit, ReturnAddressToLookAt::alreadyIn(returnAddress), awaitStub, scratch, otherwise, sizeOfHeadOfStub(entryInFrontOfStub));
 }
 
@@ -212,7 +211,7 @@ void emitReturnFulfillmentIfTakenInsteadOfPromise(StubAssembler& jit, GPRReg val
     jit.returnToCaller();
 
     isNotAwaited.link(&jit);
-    jit.loadStubAddress(handlerOfJobReturn(), registers.scratch);
+    jit.loadStubAddressForComparison(handlerOfJobReturn(), registers.scratch);
     needsPromise.append(jit.branchPtr(CCallHelpers::NotEqual, registers.returnAddress, registers.scratch));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), registers.returnAddress);
     needsPromise.append(branchIfWatchpointSetIsNotWatched(jit, Address(registers.returnAddress, OBJECT_OFFSETOF(JSGlobalObject, m_promiseThenWatchpointSet)), registers.scratch));
@@ -236,7 +235,7 @@ static void emitBranchUnlessCallersAwait(StubAssembler& jit, const AwaitingCalle
     jit.loadPtr(Address(vm, VM::topEntryFrameOffset()), scratch);
     jit.subPtr(fp, scratch);
     otherwise.append(jit.branch64(CCallHelpers::Above, scratch, TrustedImm32(maxBytesOfAwaitingFrames)));
-    jit.loadStubAddress(awaitCallBySavingFrame(), awaitStub);
+    jit.loadStubAddressForComparison(awaitCallBySavingFrame(), awaitStub);
     jit.move(fp, frame);
     Label nextFrame = jit.label();
     emitBranchUnlessCallIsAwaited(jit, ReturnAddressToLookAt::load(jit, frame, returnAddress), awaitStub, scratch, otherwise);
@@ -630,7 +629,7 @@ AssemblyHelpers::FreeListRefill emitAllocateSavedFrame(StubAssembler& jit, Corou
 
     static_assert(MarkedSpace::sizeStep == 2 * sizeof(uint64_t) && !(sizeof(SavedFrame) % MarkedSpace::sizeStep));
     constexpr ptrdiff_t offsetOfAllocatorWithoutWords = CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeof(SavedFrame) / MarkedSpace::sizeStep * sizeof(Allocator);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.savedFrameSpace)), allocator);
     jit.loadPtr(BaseIndex(allocator, count, CCallHelpers::TimesFour, offsetOfAllocatorWithoutWords), allocator);
     jit.lshift32(TrustedImm32(16), skippedAtBottom);
     jit.or32(skippedAtBottom, count);
@@ -1124,7 +1123,7 @@ void emitRunGeneratorJobWhenSettled(StubAssembler& jit, InternalMicrotask task, 
     case GeneratorSuspension::AsyncAwait:
     case GeneratorSuspension::AsyncYield:
     case GeneratorSuspension::AsyncYieldAfterAwait:
-        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))), saved);
+        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))), saved);
         return jit.branchIfNotCell(saved);
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -1139,7 +1138,6 @@ static void emitStoreSavedFrame(StubAssembler& jit, GeneratorSuspension form, GP
     case GeneratorSuspension::AsyncAwait:
     case GeneratorSuspension::AsyncYield:
     case GeneratorSuspension::AsyncYieldAfterAwait:
-        jit.store64(saved, Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))));
         jit.store64(saved, Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))));
         return;
     }
@@ -1211,7 +1209,7 @@ void generateSuspendGenerator(StubAssembler& jit)
         emitBranchUnlessFrameMayContinue(jit, registers, mustSuspend);
         jit.move(value, awaited);
         emitLoadSettledValue(jit, registers, value, mustSuspend, mustSuspend);
-        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))), cursor);
+        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))), cursor);
         jit.store8(TrustedImm32(SavedFrame::hasPassedAwaitOnStackFlag), Address(cursor, SavedFrame::offsetOfFlags()));
         emitReturnAwaitedValue(jit, siteWord);
         mustSuspend.link(&jit);

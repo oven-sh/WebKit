@@ -39,6 +39,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if USE(MIMALLOC)
+#include <bmalloc/MimallocDomains.h>
 #include <bmalloc/mimalloc.h>
 #endif
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -248,6 +249,9 @@ ReservedRangeHeap* ReservedRangeHeap::tryCreate(const Request& request)
 
 void* ReservedRangeHeap::tryReserveRandomWindow(size_t size, size_t alignment, OSAllocator::Usage usage, bool isWritable)
 {
+#if BUSE(HARDENED_MALLOC)
+    RELEASE_ASSERT(bmalloc::MimallocDomains::endOfWindows() <= lowestRandomAddress);
+#endif
     uintptr_t firstWindow = (lowestRandomAddress + alignment - 1) / alignment;
     uintptr_t endWindow = highestRandomAddress / alignment;
     for (unsigned attempt = 0; attempt < maxRandomPlacements && firstWindow < endWindow; ++attempt) {
@@ -598,6 +602,11 @@ bool ReservedRangeHeap::tryAddSegment(size_t allocationSize)
 #if OS(LINUX) && USE(MIMALLOC)
     size_t size = std::max(minSize, roundUpToMultipleOf<mallocChunkSize>(reservedSize() / 2));
     size_t left = addressSpaceLeft();
+#if BUSE(HARDENED_MALLOC)
+    // malloc reserves nothing ahead, and does not map the last of what the limit leaves.
+    left = std::min(left, bmalloc::MimallocDomains::roomForSmallBlocks());
+    size = std::max(minSize, std::min(size, bmalloc::MimallocDomains::room() / 2 / mallocChunkSize * mallocChunkSize));
+#endif
     if (left < minSize + addressSpaceToLeaveBesideSegment)
         return false;
     size = std::min(size, (left - addressSpaceToLeaveBesideSegment) / mallocChunkSize * mallocChunkSize);

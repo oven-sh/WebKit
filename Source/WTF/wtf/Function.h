@@ -51,6 +51,10 @@ template<typename, typename, typename...> class CallableWrapper;
 
 template<typename CallableType, typename Out, typename... In>
 class CallableWrapper : public CallableWrapperBase<Out, In...> {
+#if BUSE(HARDENED_MALLOC)
+    // Where operator new is declared decides the heap (WTF_MALLOC_FOR_CLASS): with that of the base alone, every callable would share one.
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CallableWrapper);
+#endif
 public:
     explicit CallableWrapper(CallableType&& callable)
         : m_callable(WTF::move(callable)) { }

@@ -137,6 +137,11 @@ private:
 class ArrayBufferContents final {
     WTF_MAKE_NONCOPYABLE(ArrayBufferContents);
 public:
+    enum class InitializationPolicy : uint8_t {
+        ZeroInitialize,
+        DontInitialize
+    };
+
     ArrayBufferContents() = default;
     ArrayBufferContents(void* data, size_t sizeInBytes, std::optional<size_t> maxByteLength, ArrayBufferDestructorFunction&&);
     ArrayBufferContents(std::span<const uint8_t> data, std::optional<size_t> maxByteLength, ArrayBufferDestructorFunction&&);
@@ -144,6 +149,10 @@ public:
     ArrayBufferContents(void* data, size_t sizeInBytes, size_t maxByteLength, Ref<BufferMemoryHandle>&&);
 
     JS_EXPORT_PRIVATE static std::optional<ArrayBufferContents> fromSpan(std::span<const uint8_t>);
+
+    // For tests. Blocks that were handed over and did not lie among bytes: moved there, or (not ours to free, or others still use them) left where they were.
+    JS_EXPORT_PRIVATE static std::atomic<size_t> s_adoptedBlocksMoved;
+    JS_EXPORT_PRIVATE static std::atomic<size_t> s_borrowedBlocksAmongOtherData;
 
     ArrayBufferContents(ArrayBufferContents&& other)
     {
@@ -229,11 +238,6 @@ private:
 
     friend class ArrayBuffer;
 
-    enum class InitializationPolicy : uint8_t {
-        ZeroInitialize,
-        DontInitialize
-    };
-
     void tryAllocate(size_t numElements, unsigned elementByteSize, InitializationPolicy);
     
     void makeShared();
@@ -250,6 +254,10 @@ private:
 };
 
 class ArrayBuffer final : public GCIncomingRefCounted<ArrayBuffer> {
+#if BUSE(HARDENED_MALLOC)
+    // tryCreate asks under the name of this class (WTF_TRY_MALLOC_FOR_CLASS). With the operator new of the base, new would ask under another.
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ArrayBuffer);
+#endif
 public:
 #if defined(__swift__) && !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
     // FIXME: rdar://165684636 means we have to define these at this level of the
@@ -275,10 +283,16 @@ public:
     static RefArrayBuffer createFromSpan(NOESCAPE std::span<const uint8_t> span) { return create(span); }
 #endif
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> create(ArrayBufferContents&&);
+    JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreateFromContents(ArrayBufferContents&&);
+    // The source stays as it is if there is no memory for the new object.
+    static RefPtr<ArrayBuffer> tryCreateByTransfer(VM&, ArrayBuffer& source);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createAdopted(std::span<const uint8_t>);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createFromBytes(std::span<const uint8_t> data, ArrayBufferDestructorFunction&&);
+    // For bytes that other code goes on reading or writing until the destructor runs. (createFromBytes may move them, and run the destructor at once.)
+    JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createFromBytesInPlace(std::span<const uint8_t> data, ArrayBufferDestructorFunction&&);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createShared(Ref<SharedArrayBufferContents>&&, bool forceFixedLengthIfWasm = true);
-    JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength = std::nullopt);
+    // Given a VM (whose lock the caller holds), a buffer that can grow and finds no room collects and tries once more. Only with BUSE(HARDENED_MALLOC).
+    JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength = std::nullopt, ArrayBufferContents::InitializationPolicy = ArrayBufferContents::InitializationPolicy::ZeroInitialize, VM* = nullptr);
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(ArrayBuffer&);
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(std::span<const uint8_t> = { });
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreateShared(VM&, size_t numElements, unsigned elementByteSize, size_t maxByteLength);
@@ -349,7 +363,6 @@ public:
 private:
     static Ref<ArrayBuffer> create(size_t numElements, unsigned elementByteSize, ArrayBufferContents::InitializationPolicy);
     static Ref<ArrayBuffer> createInternal(ArrayBufferContents&&, const void*, size_t);
-    static RefPtr<ArrayBuffer> tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength, ArrayBufferContents::InitializationPolicy);
     ArrayBuffer(ArrayBufferContents&&);
     NODELETE inline size_t clampIndex(double index) const;
     NODELETE static inline size_t clampValue(double x, size_t left, size_t right);

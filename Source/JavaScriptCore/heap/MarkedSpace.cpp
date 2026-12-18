@@ -220,7 +220,21 @@ void MarkedSpace::freeMemory()
             static_cast<IsoSubspace&>(subspace).destroyLowerTierPreciseFreeList();
         return IterationStatus::Continue;
     });
+#if BUSE(HARDENED_MALLOC)
+    releaseRetiredMemory();
+#endif
 }
+
+#if BUSE(HARDENED_MALLOC)
+void MarkedSpace::releaseRetiredMemory()
+{
+    forEachSubspace([&](Subspace& subspace) {
+        subspace.releaseRetiredMemory();
+        return IterationStatus::Continue;
+    });
+    ASSERT(m_retiredPages.isEmpty());
+}
+#endif
 
 void MarkedSpace::lastChanceToFinalize()
 {
@@ -289,6 +303,10 @@ bool MarkedSpace::tryMakeRoomForPreciseAllocation()
 
 void MarkedSpace::sweepPreciseAllocations()
 {
+#if BUSE(HARDENED_MALLOC)
+    // The cycle that has ended had no use for these. What retires below is what the next one allocates from, so it stays however much it is.
+    m_retiredPages.releaseSurplus();
+#endif
     RELEASE_ASSERT(m_preciseAllocationsNurseryOffset == m_preciseAllocations.size());
     unsigned srcIndex = m_preciseAllocationsNurseryOffsetForSweep;
     unsigned dstIndex = srcIndex;

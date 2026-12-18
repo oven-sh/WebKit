@@ -1420,7 +1420,10 @@ static bool calleeOnlyLooksAtFreshCell(Walker& walker, const Draft& call, const 
     uint32_t numberOfNamedOperands = call.numberOfNamedOperands();
     if (call.opcode != Opcode::CallDirect || operand.isHeldByClosure || operand.operandIndex < numberOfNamedOperands || !returnsResultOfFunction(call.role()) || call.numberOfBoundArguments())
         return false;
-    return linkTablesForEscapeAnalysis(walker).onlyLooksAtWhatArrivesAt(call.function(), operand.operandIndex - numberOfNamedOperands) && nothingButOwnFieldsAnswersFor(walker.program(), walker.code().at(operand.object.id()));
+    const Operation& made = walker.code().at(operand.object.id());
+    if (!linkTablesForEscapeAnalysis(walker).onlyLooksAtWhatArrivesAt(call.function(), operand.operandIndex - numberOfNamedOperands) || !nothingButOwnFieldsAnswersFor(walker.program(), made))
+        return false;
+    return std::ranges::none_of(walker.plan().layout(made.layout()).slots, &PlacedSlot::holdsAccessor);
 }
 
 static bool laysNullAboveFreshObject(Walker& walker, const Draft& draft, const FreshOperandOfEscapeAnalysis& operand)

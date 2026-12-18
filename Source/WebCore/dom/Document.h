@@ -110,7 +110,7 @@ class TextEncoding;
 namespace WebCore {
 
 class AXObjectCache;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 class AXCustomColorModeController;
 #endif
 class AppHighlightStorage;
@@ -321,7 +321,6 @@ struct FocusOptions;
 struct ImportNodeOptions;
 struct IntersectionObserverData;
 struct OwnerPermissionsPolicyData;
-struct QuerySelectorResults;
 struct SecurityPolicyViolationEventInit;
 struct StartViewTransitionOptions;
 struct ViewTransitionParams;
@@ -412,6 +411,23 @@ struct CachedSetInnerHTML {
     ElementName contextElementName;
 };
 
+struct QuerySelectorResults {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(QuerySelectorResults);
+public:
+    static constexpr unsigned maxSize = 8;
+
+    struct Entry {
+        String selector;
+        Variant<Ref<NodeList>, RefPtr<Element>> result;
+        AtomString classNameToMatch;
+    };
+
+    Entry* find(const String& selector);
+    void add(Entry&&);
+
+    Vector<Entry, maxSize> entries;
+};
+
 enum class DimensionsCheck : uint8_t {
     Left = 1 << 0,
     Top = 1 << 1,
@@ -481,8 +497,8 @@ public:
     virtual ~Document();
 
     // FrameDestructionObserver.
-    void ref() const final { ContainerNode::ref(); }
-    void deref() const final { ContainerNode::deref(); }
+    SWIFT_UNSAFE void ref() const final { ContainerNode::ref(); }
+    SWIFT_UNSAFE void deref() const final { ContainerNode::deref(); }
 
     // Nodes belonging to this document increase referencingNodeCount -
     // these are enough to keep the document from being destroyed, but
@@ -591,7 +607,10 @@ public:
     void whenVisible(Function<void()>&&);
 
     WEBCORE_EXPORT ExceptionOr<Ref<Element>> createElementForBindings(const AtomString& tagName);
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     ExceptionOr<Ref<Element>> createElementForBindings(const AtomString& tagName, Variant<String, ElementCreationOptions>&&);
+#endif
     WEBCORE_EXPORT Ref<DocumentFragment> createDocumentFragment();
     WEBCORE_EXPORT Ref<Text> createTextNode(String&& data);
     WEBCORE_EXPORT Ref<Comment> createComment(String&& data);
@@ -601,7 +620,10 @@ public:
     WEBCORE_EXPORT ExceptionOr<Ref<Attr>> createAttributeNS(const AtomString& namespaceURI, const AtomString& qualifiedName, bool shouldIgnoreNamespaceChecks = false);
     WEBCORE_EXPORT ExceptionOr<Ref<Node>> importNode(Node& nodeToImport, Variant<bool, ImportNodeOptions>&&);
     WEBCORE_EXPORT ExceptionOr<Ref<Element>> createElementNS(const AtomString& namespaceURI, const AtomString& qualifiedName);
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     ExceptionOr<Ref<Element>> createElementNS(const AtomString& namespaceURI, const AtomString& qualifiedName, Variant<String, ElementCreationOptions>&&);
+#endif
 
     WEBCORE_EXPORT Ref<Element> createElement(const QualifiedName&, bool createdByParser, CustomElementRegistry* = nullptr);
 
@@ -1025,9 +1047,6 @@ public:
 #endif
 
     const Color& themeColor();
-
-    void setTextColor(const Color& color) { m_textColor = color; }
-    const Color& textColor() const LIFETIME_BOUND { return m_textColor; }
 
     Color linkColor(const Style::ComputedStyle&, StyleColorOptionsPurpose) const;
     Color visitedLinkColor(const Style::ComputedStyle&, StyleColorOptionsPurpose) const;
@@ -1476,7 +1495,7 @@ public:
 
     void updateAccessibilityObjectRegions();
     void updateEventRegions();
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void updateAXCustomColorModeTextBackdrops();
 #endif
 
@@ -1737,7 +1756,7 @@ public:
 
     void didAssociateFormControl(Element&);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorModeController* axCustomColorModeControllerIfExists() LIFETIME_BOUND { return m_axCustomColorModeController.get(); }
     const AXCustomColorModeController* axCustomColorModeControllerIfExists() const LIFETIME_BOUND { return m_axCustomColorModeController.get(); }
     AXCustomColorModeController& axCustomColorModeController();
@@ -1824,6 +1843,7 @@ public:
     void setActiveSpeechRecognition(SpeechRecognition*);
     MediaProducerMediaStateFlags mediaState() const { return m_mediaState; }
     void noteUserInteractionWithMediaElement();
+    void noteUserDidEnableMediaElementAudio(const Document&);
     NODELETE bool isCapturing() const;
     WEBCORE_EXPORT void updateIsPlayingMedia();
 
@@ -1898,8 +1918,11 @@ public:
     void unobserveForContainIntrinsicSize(Element&);
     void resetObservationSizeForContainIntrinsicSize(Element&);
 
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     using StartViewTransitionCallbackOptions = Variant<RefPtr<JSViewTransitionUpdateCallback>, StartViewTransitionOptions>;
     RefPtr<ViewTransition> startViewTransition(StartViewTransitionCallbackOptions&&);
+#endif
     NODELETE WEBCORE_EXPORT ViewTransition* activeViewTransition() const;
     bool activeViewTransitionCapturedDocumentElement() const;
     void setActiveViewTransition(RefPtr<ViewTransition>&&);
@@ -2512,7 +2535,6 @@ private:
     Color m_applicationManifestThemeColor;
     Color m_applicationManifestThemeColorDark;
 
-    Color m_textColor { Color::black };
     Color m_linkColor;
     Color m_visitedLinkColor;
     Color m_activeLinkColor;
@@ -2741,7 +2763,7 @@ private:
     Markable<WallTime> m_overrideLastModified;
 
     WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_associatedFormControls;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     std::unique_ptr<AXCustomColorModeController> m_axCustomColorModeController;
 #endif
 

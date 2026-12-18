@@ -44,6 +44,7 @@
 #include "JSWebAssembly.h"
 #include "Microtask.h"
 #include "ModuleAnalyzer.h"
+#include "ModuleGraphWalk.h"
 #include "ModuleLoadingContext.h"
 #include "ModuleRegistryEntry.h"
 #include "Nodes.h"
@@ -54,6 +55,7 @@
 #include "SyntheticModuleRecord.h"
 #include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
+#include "WeakInlines.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
@@ -398,7 +400,7 @@ void JSModuleLoader::fetchSynchronously(JSGlobalObject* globalObject, JSPromise*
 }
 #endif
 
-JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identifier& specifier, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, int64_t referrerAsyncOrder, const String& referrer, AbstractModuleRecord* providedRecord)
+JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identifier& specifier, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, int64_t referrerAsyncOrder, const String& referrer, AbstractModuleRecord* providedRecord, ModulePhase phase)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -413,9 +415,17 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
 #endif
 
     if (ModuleRegistryEntry* entry = getRegisteredMayBeNull(specifier, type)) {
+#if USE(BUN_JSC_ADDITIONS)
+        if (phase != ModulePhase::Source)
+            entry->setIsRequestedAtSourcePhaseOnly(false);
+#endif
         if (entry->fetchError())
             removeFailedFetchEntry(entry);
         else {
+            // The source phase comes before linking and evaluation, so errors from these do not matter to it once the module has a record.
+            if (phase == ModulePhase::Source && entry->record())
+                RELEASE_AND_RETURN(scope, entry->ensureModulePromise(globalObject));
+
             JSValue error = entry->error(globalObject);
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (error)
@@ -451,9 +461,9 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
     }
 
 #if USE(BUN_JSC_ADDITIONS)
-    AbstractModuleRecord::ModuleRequest request { specifier, WTF::move(contextParameters) };
+    AbstractModuleRecord::ModuleRequest request { specifier, WTF::move(contextParameters), phase };
 #else
-    AbstractModuleRecord::ModuleRequest request { specifier, ScriptFetchParameters::create(type) };
+    AbstractModuleRecord::ModuleRequest request { specifier, ScriptFetchParameters::create(type), phase };
 #endif
     auto* context = ModuleLoadingContext::create(vm, this, request, WTF::move(scriptFetcher), flags, referrerAsyncOrder);
 
@@ -522,7 +532,7 @@ static String moduleReferrer(const Identifier& referrerKey)
     return referrerKey.string();
 }
 
-JSPromise* JSModuleLoader::requestImportModule(JSGlobalObject* globalObject, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, bool deferred, int64_t referrerAsyncOrder)
+JSPromise* JSModuleLoader::requestImportModule(JSGlobalObject* globalObject, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, ModulePhase phase, int64_t referrerAsyncOrder)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -530,25 +540,23 @@ JSPromise* JSModuleLoader::requestImportModule(JSGlobalObject* globalObject, con
     Identifier resolved = resolve(globalObject, moduleName, referrer, scriptFetcher, /* useImportMap */ true);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    RELEASE_AND_RETURN(scope, requestImportModuleForKey(globalObject, resolved, referrer, WTF::move(parameters), WTF::move(scriptFetcher), deferred, referrerAsyncOrder));
+    RELEASE_AND_RETURN(scope, requestImportModuleForKey(globalObject, resolved, referrer, WTF::move(parameters), WTF::move(scriptFetcher), phase, referrerAsyncOrder));
 }
 
-JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObject, const Identifier& resolvedKey, const Identifier& referrer, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, bool deferred, int64_t referrerAsyncOrder, AbstractModuleRecord* providedRecord, JSPromise* resultPromise)
+JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObject, const Identifier& resolvedKey, const Identifier& referrer, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, ModulePhase phase, int64_t referrerAsyncOrder, AbstractModuleRecord* providedRecord, JSPromise* resultPromise)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     OptionSet<ModuleLoadFlag> flags { ModuleLoadFlag::Evaluate, ModuleLoadFlag::Dynamic };
-    if (deferred)
-        flags.add(ModuleLoadFlag::Deferred);
     // Per "fetch an import() module script graph", the referring script's base URL is the fetch's referrer.
-    JSPromise* promise = loadModule(globalObject, resolvedKey, WTF::move(parameters), WTF::move(scriptFetcher), flags, referrerAsyncOrder, moduleReferrer(referrer), providedRecord);
+    JSPromise* promise = loadModule(globalObject, resolvedKey, WTF::move(parameters), WTF::move(scriptFetcher), flags, referrerAsyncOrder, moduleReferrer(referrer), providedRecord, phase);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     if (!resultPromise)
         resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
     resultPromise->markAsHandled();
-    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ImportModuleNamespace, resultPromise, jsUndefined());
+    promise->performPromiseThenWithInternalMicrotask(vm, phase == ModulePhase::Source ? InternalMicrotask::ImportModuleSource : InternalMicrotask::ImportModuleNamespace, resultPromise, jsUndefined());
 
     return resultPromise;
 }
@@ -616,7 +624,7 @@ std::expected<RefPtr<ScriptFetchParameters>, JSPromise*> JSModuleLoader::fetchPa
     return fetchParams;
 }
 
-JSPromise* JSModuleLoader::importModule(JSGlobalObject* globalObject, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, bool deferred)
+JSPromise* JSModuleLoader::importModule(JSGlobalObject* globalObject, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, ModulePhase phase)
 {
     dataLogLnIf(Options::dumpModuleLoadingState(), "Loader [import] ", printableModuleKey(globalObject, moduleName));
 
@@ -629,7 +637,7 @@ JSPromise* JSModuleLoader::importModule(JSGlobalObject* globalObject, JSString* 
         return fetchParams.error();
 
     if (globalObject->globalObjectMethodTable()->moduleLoaderImportModule)
-        RELEASE_AND_RETURN(scope, globalObject->globalObjectMethodTable()->moduleLoaderImportModule(globalObject, this, moduleName, WTF::move(*fetchParams), referrer, deferred));
+        RELEASE_AND_RETURN(scope, globalObject->globalObjectMethodTable()->moduleLoaderImportModule(globalObject, this, moduleName, WTF::move(*fetchParams), referrer, phase));
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
     auto moduleNameString = moduleName->value(globalObject);
@@ -739,7 +747,7 @@ AbstractModuleRecord* JSModuleLoader::getImportedModule(AbstractModuleRecord* re
     // 1. Let records be a List consisting of each LoadedModuleRequest Record r of referrer.[[LoadedModules]] such that ModuleRequestsEqual(r, request) is true.
     auto iter = referrer->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
     // 2. Assert: records has exactly one element, since LoadRequestedModules has completed successfully on referrer prior to invoking this abstract operation.
-    ASSERT(iter != referrer->loadedModules().end());
+    RELEASE_ASSERT(iter != referrer->loadedModules().end());
     // 3. Let record be the sole element of records.
     // 4. Return record.[[Module]].
     return iter->value.m_module.get();
@@ -863,6 +871,12 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         else {
 #endif
         // 8. Let url be the result of resolving a module specifier given referencingScript and moduleRequest.[[Specifier]], catching any exceptions. If they throw an exception, let resolutionError be the thrown exception.
+#if ENABLE(AOT)
+        auto* compiledReferrer = record && !useImportMap ? AOT::compiledModule(vm, record) : nullptr;
+        if (compiledReferrer && compiledReferrer->takeKeyOfCompiledRequest(specifier))
+            resolved = specifier;
+        else
+#endif
         resolved = resolve(globalObject, specifier, referrerKey, scriptFetcher, useImportMap);
 #if ENABLE(AOT)
         if (hasUncompiledReferrer && !scope.exception())
@@ -896,15 +910,32 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 #endif
 
         moduleMapKey.first = resolved.impl();
+#if ENABLE(AOT)
+        if (m_realmWithLoadsWithoutCells) [[unlikely]] {
+            addEntryIfLoadedWithoutCells(resolved);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+        }
+#endif
 
         if (auto iter = m_moduleMap.find(moduleMapKey); iter != m_moduleMap.end())
             mapEntry = iter->value.get();
     } else
         resolved = specifier;
 
+#if USE(BUN_JSC_ADDITIONS)
+    // A fetch that failed while only source phase imports asked for the module says nothing to a later request
+    // (failLoadWithoutModuleSource()), so this request fetches the module again, as loadModule() does.
+    if (mapEntry && mapEntry->isRequestedAtSourcePhaseOnly() && mapEntry->fetchError()) {
+        removeFailedFetchEntry(mapEntry);
+        mapEntry = nullptr;
+    }
+#endif
+
     if (mapEntry) {
 #if USE(BUN_JSC_ADDITIONS)
         ASSERT(mapEntry->status() != ModuleRegistryEntry::Status::New || (!mapEntry->record() && !mapEntry->loadPromise()));
+        if (moduleRequest.m_phase != ModulePhase::Source)
+            mapEntry->setIsRequestedAtSourcePhaseOnly(false);
 #else
         ASSERT(mapEntry->status() != ModuleRegistryEntry::Status::New);
 #endif
@@ -962,27 +993,31 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                     // mode). Replay that step inline. The queued
                     // normal-microtask copy will see modulePromise already
                     // settled and bail in moduleRegistryFetchSettled's handler.
-#if ENABLE(AOT)
-                    SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
-#endif
-                    JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result());
+                    bool hasFailed = failLoadWithoutModuleSource(globalObject, mapEntry, fetchPromise->result(), modulePromise);
                     RETURN_IF_EXCEPTION(scope, nullptr);
-                    if (makePromise->status() == JSPromise::Status::Fulfilled) {
+                    if (!hasFailed) {
 #if ENABLE(AOT)
-                        // makeModule() ran the module, and a nested load stored its own record in the entry.
-                        if (auto* compiled = mapEntry->record() ? dynamicDowncast<AOT::ModuleRecord>(makePromise->result()) : nullptr) {
-                            compiled->didReplaceRecordInRegistry();
-                            RETURN_IF_EXCEPTION(scope, nullptr);
-                        }
+                        SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
 #endif
-                        // Making the record of a CommonJS module runs the module. A synchronous load that the module starts may come back to this entry and settle it.
-                        if (modulePromise->status() == JSPromise::Status::Pending) {
-                            mapEntry->fetchComplete(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
-                            modulePromise->fulfillPromise(vm, makePromise->result());
-                        } else
-                            mapEntry->replaceRecord(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
-                    } else if (makePromise->status() == JSPromise::Status::Rejected && modulePromise->status() == JSPromise::Status::Pending)
-                        modulePromise->rejectPromise(vm, makePromise->result());
+                        JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result());
+                        RETURN_IF_EXCEPTION(scope, nullptr);
+                        if (makePromise->status() == JSPromise::Status::Fulfilled) {
+#if ENABLE(AOT)
+                            // makeModule() ran the module, and a nested load stored its own record in the entry.
+                            if (auto* compiled = mapEntry->record() ? dynamicDowncast<AOT::ModuleRecord>(makePromise->result()) : nullptr) {
+                                compiled->didReplaceRecordInRegistry();
+                                RETURN_IF_EXCEPTION(scope, nullptr);
+                            }
+#endif
+                            // Making the record of a CommonJS module runs the module. A synchronous load that the module starts may come back to this entry and settle it.
+                            if (modulePromise->status() == JSPromise::Status::Pending) {
+                                mapEntry->fetchComplete(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
+                                modulePromise->fulfillPromise(vm, makePromise->result());
+                            } else
+                                mapEntry->replaceRecord(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
+                        } else if (makePromise->status() == JSPromise::Status::Rejected && modulePromise->status() == JSPromise::Status::Pending)
+                            modulePromise->rejectPromise(vm, makePromise->result());
+                    }
                 }
                 // The reactions above were diverted to the sync queue but
                 // haven't *run* yet — they'll run when the caller's
@@ -994,10 +1029,23 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         }
 #endif
 
+        // A source phase import needs the record of the module only, so it does not wait for a load of the requests of the module.
+        bool isSourcePhase = moduleRequest.m_phase == ModulePhase::Source;
 #if USE(BUN_JSC_ADDITIONS)
-        JSPromise* promise = isReloadingRoot ? nullptr : mapEntry->loadedPromise(globalObject);
+        JSPromise* promise = isReloadingRoot || isSourcePhase ? nullptr : mapEntry->loadedPromise(globalObject);
+        if (promise && !deferredPromise && vm.hasCompiledCode() && vm.synchronousModuleQueue() && promise->status() == JSPromise::Status::Pending && mapEntry->status() == ModuleRegistryEntry::Status::EvaluationFailed && payload->inherits<ModuleGraphLoadingState>()) {
+            // The step that rejects this promise may be queued where this synchronous load does not drain it.
+            JSValue error = mapEntry->error(globalObject);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            if (CyclicModuleRecord* module = referrer.getModule())
+                module->removeResolvedRequest(moduleRequest);
+            JSPromise* rejected = JSPromise::create(vm, globalObject->promiseStructure());
+            rejected->markAsHandled();
+            rejected->reject(vm, error);
+            return rejected;
+        }
 #else
-        JSPromise* promise = mapEntry->loadPromise();
+        JSPromise* promise = isSourcePhase ? nullptr : mapEntry->loadPromise();
 #endif
         if (promise && (!deferredPromise || mapEntry->record())) {
             if (mapEntry->record() && !deferredPromise) {
@@ -1012,7 +1060,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                 finishLoadingImportedModule(globalObject, referrer, moduleRequest, payload, mapEntry->record(), scriptFetcher);
                 RETURN_IF_EXCEPTION(scope, nullptr);
             } else {
-                auto* context = ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Cached, referrer, moduleRequest, payload, mapEntry, scriptFetcher);
+                auto* context = ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Finish, referrer, moduleRequest, payload, mapEntry, scriptFetcher);
                 JSPromise* resultPromise = deferredPromise ? deferredPromise : JSPromise::create(vm, globalObject->promiseStructure());
                 resultPromise->markAsHandled();
                 promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadStep, resultPromise, context);
@@ -1024,9 +1072,12 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     } else {
 #if ENABLE(AOT)
         if (auto file = vm.hasCompiledCode() ? AOT::ModuleRecord::findEvaluatingCommonJSModule(globalObject, resolved) : std::nullopt) [[unlikely]]
-            return AOT::ModuleRecord::deferRequest(globalObject, *file, ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Cached, referrer, moduleRequest, payload, nullptr, scriptFetcher), useImportMap);
+            return AOT::ModuleRecord::deferRequest(globalObject, *file, ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Finish, referrer, moduleRequest, payload, nullptr, scriptFetcher), useImportMap);
 #endif
         mapEntry = ModuleRegistryEntry::create(vm, this, resolved, type, scriptFetcher);
+#if USE(BUN_JSC_ADDITIONS)
+        mapEntry->setIsRequestedAtSourcePhaseOnly(moduleRequest.m_phase == ModulePhase::Source);
+#endif
         Locker locker { cellLock() };
         m_moduleMap.add(moduleMapKey, WriteBarrier<ModuleRegistryEntry>(vm, this, mapEntry));
         didAddModuleMapEntry(type);
@@ -1065,6 +1116,31 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     }
     JSPromise* modulePromise = mapEntry->ensureModulePromise(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
+
+    // https://tc39.es/proposal-source-phase-imports/#sec-InnerModuleLoading
+    // A source phase import needs the record of the module only. The requests of the module are not loaded, so the module
+    // does not get a load of its own (Step::Main): FinishLoadingImportedModule is called as soon as the module is parsed.
+    // (A dynamic source phase import does not come here. It is handled by the ImportModuleSource microtask.)
+    if (moduleRequest.m_phase == ModulePhase::Source) {
+        ASSERT(record);
+        if (mapEntry->record() && !deferredPromise) {
+            finishLoadingImportedModule(globalObject, referrer, moduleRequest, payload, mapEntry->record(), scriptFetcher);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            return modulePromise;
+        }
+
+        auto* context = ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Finish, referrer, moduleRequest, payload, mapEntry, scriptFetcher);
+        JSPromise* resultPromise = deferredPromise ? deferredPromise : JSPromise::create(vm, globalObject->promiseStructure());
+        resultPromise->markAsHandled();
+        modulePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadStep, resultPromise, context);
+#if ENABLE(AOT)
+        if (vm.hasCompiledCode()) {
+            AOT::ModuleRecord::didRequestModule(globalObject, resolved, payload);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+        }
+#endif
+        return resultPromise;
+    }
 
     auto* context = ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Main, referrer, moduleRequest, payload, mapEntry, scriptFetcher);
     JSPromise* loadPromise = deferredPromise ? deferredPromise : JSPromise::create(vm, globalObject->promiseStructure());
@@ -1106,10 +1182,35 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Module
     return resultPromise;
 }
 
+static void endModuleLoading(JSGlobalObject* globalObject, ModuleGraphLoadingState& state, AbstractModuleRecord* module)
+{
+    // 5. If state.[[PendingModulesCount]] = 0, then
+    VM& vm = globalObject->vm();
+    // 5.a. Set state.[[IsLoading]] to false.
+    state.setIsLoading(false);
+    // 5.b. For each Cyclic Module Record loaded of state.[[Visited]], do
+#if ENABLE(AOT)
+    // Modules that share a root state stay New until the whole load ends, so other loads keep visiting them.
+    if (!state.hasRootState())
+#endif
+    state.iterateVisited([](CyclicModuleRecord* loaded) {
+        // 5.b.i. If loaded.[[Status]] is NEW, set loaded.[[Status]] to UNLINKED.
+        if (loaded->status() == CyclicModuleRecord::Status::New)
+            loaded->setStatus(CyclicModuleRecord::Status::Unlinked);
+    });
+    // 5.c. Perform ! Call(state.[[PromiseCapability]].[[Resolve]], undefined, « undefined »).
+    state.promise()->fulfill(vm, module);
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::ModuleRecord::didSettleLoad(globalObject, state);
+#endif
+}
+
 void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGraphLoadingState *state, AbstractModuleRecord* startModule)
 {
-    // InnerModuleLoading(state, module)
+    // InnerModuleLoading(state, module, loadType)
     // https://tc39.es/ecma262/#sec-InnerModuleLoading
+    // https://tc39.es/proposal-source-phase-imports/#sec-InnerModuleLoading
     //
     // The spec phrases this recursively, with HostLoadImportedModule re-entering
     // via FinishLoadingImportedModule -> ContinueModuleLoading. That re-entry
@@ -1119,150 +1220,128 @@ void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGrap
     // function entry / throw-scope / dynamicDowncast dominates. We instead drain
     // a worklist on the state: ContinueModuleLoading enqueues, and the outermost
     // call drains. Same observable [[Visited]] / [[PendingModulesCount]].
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    walkModules(
+        *state, startModule,
+        [&](AbstractModuleRecord* module) {
+            ModuleVisit visit = visitModule(globalObject, state, module);
+            EXCEPTION_ASSERT(!!scope.exception() == (visit == ModuleVisit::Threw));
+            return visit;
+        },
+        [&](AbstractModuleRecord* module) {
+            scope.release();
+            endModuleLoading(globalObject, *state, module);
+        });
+}
 
+ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGraphLoadingState* state, AbstractModuleRecord* module)
+{
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    state->enqueueInnerLoad(startModule);
-    if (state->drainingInnerLoad())
-        RELEASE_AND_RETURN(scope, void());
-    state->setDrainingInnerLoad(true);
-
-    AbstractModuleRecord* module;
-    while ((module = state->takeInnerLoad())) {
-        // 1. Assert: state.[[IsLoading]] is true.
-        ASSERT(state->isLoading());
-        // 2. If module is a Cyclic Module Record, module.[[Status]] is NEW, and state.[[Visited]] does not contain module, then
-        // (containsVisited first — it's the cheap pointer-hash check that fails
-        //  fast for the common already-seen case before we pay for the dyncast.)
-        if (!state->containsVisited(module)) {
-            auto* cyclic = dynamicDowncast<CyclicModuleRecord>(module);
+    // 1. Assert: state.[[IsLoading]] is true.
+    ASSERT(state->isLoading());
+    // 2. If module is a Cyclic Module Record, module.[[Status]] is NEW, and state.[[Visited]] does not contain module, then
+    // (containsVisited first — it's the cheap pointer-hash check that fails
+    //  fast for the common already-seen case before we pay for the dyncast.)
+    if (state->containsVisited(module))
+        return ModuleVisit::IsOver;
+    auto* cyclic = dynamicDowncast<CyclicModuleRecord>(module);
 #if ENABLE(AOT)
-            if (state->hasRootState() && cyclic && cyclic->status() == CyclicModuleRecord::Status::New && !state->markVisitedInRootState(vm, cyclic)) {
-                if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(cyclic)) {
-                    compiled->countLoaderStep();
-                    cyclic = nullptr;
-                }
-            }
-#endif
-            if (cyclic && cyclic->status() == CyclicModuleRecord::Status::New) {
-                // 2.a. Append module to state.[[Visited]].
-                state->appendVisited(vm, cyclic);
-#if ENABLE(AOT)
-                if (auto* compiled = AOT::compiledModule(vm, cyclic)) {
-                    compiled->willLoadRequests(*state);
-                    RETURN_IF_EXCEPTION(scope, void());
-                    // A CommonJS module that this module imports ran inside willLoadRequests() and already resumed this load.
-                    if (compiled->takeReentrantlyResumedLoad(*state)) {
-                        if (state->isLoading())
-                            continue;
-                        state->setDrainingInnerLoad(false);
-                        RELEASE_AND_RETURN(scope, void());
-                    }
-                }
-#endif
-                // 2.b. Let requestedModulesCount be the number of elements in module.[[RequestedModules]].
-                size_t requestedModulesCount = module->requestedModules().size();
-                // 2.c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
-                state->setPendingModulesCount(state->pendingModulesCount() + requestedModulesCount);
-                // 2.d. For each ModuleRequest Record request of module.[[RequestedModules]], do
-                for (const AbstractModuleRecord::ModuleRequest& request : module->requestedModules()) {
-                    // 2.d.i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
-                    // 2.d.i.1. Let error be ThrowCompletion(a newly created SyntaxError object).
-                    // 2.d.i.2. Perform ContinueModuleLoading(state, error).
-                    // (Not possible.)
-                    // 2.d.ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record record such that ModuleRequestsEqual(record, request) is true, then
-                    AbstractModuleRecord* loaded = nullptr;
-#if USE(BUN_JSC_ADDITIONS)
-                    loaded = module->prelinkedRequestedModule(request);
-#endif
-                    if (!loaded) {
-                        if (auto iter = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iter != module->loadedModules().end())
-                            loaded = iter->value.m_module.get();
-                    }
-                    if (loaded) {
-                        // 2.d.ii.1. Perform InnerModuleLoading(state, record.[[Module]]).
-                        if (state->containsVisited(loaded))
-                            state->setPendingModulesCount(state->pendingModulesCount() - 1);
-                        else
-                            state->enqueueInnerLoad(loaded);
-                        if (!state->isLoading())
-                            break;
-                        continue;
-                    }
-                    // 2.d.iii. Else,
-                    // 2.d.iii.1. Perform HostLoadImportedModule(module, request, state.[[HostDefined]], state).
-                    unsigned loadedModulesCountBefore = module->loadedModules().size();
-                    bool useImportMap = true;
-#if ENABLE(AOT)
-                    auto* compiled = AOT::compiledModule(vm, cyclic);
-                    useImportMap = !compiled;
-                    uint8_t flagsBefore = compiled ? compiled->willLoadImportedModule(request.m_specifier) : 0;
-#endif
-                    JSPromise* promise = hostLoadImportedModule(globalObject, cyclic, request, state, state->scriptFetcher(), useImportMap);
-#if ENABLE(AOT)
-                    if (compiled)
-                        compiled->didLoadImportedModule(flagsBefore);
-#endif
-                    if (scope.exception()) [[unlikely]] {
-                        state->setDrainingInnerLoad(false);
-                        return;
-                    }
-                    // 2.d.iii.2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule, which re-enters the graph loading process through ContinueModuleLoading.
-                    //
-                    // If module.[[LoadedModules]] grew across the HostLoadImportedModule call, the requested
-                    // module was loaded synchronously, which means it was already loaded before. In that case
-                    // there is no need to attach a ModuleGraphLoadingError reaction, so we skip it.
-                    bool needsErrorReaction = module->loadedModules().size() == loadedModulesCountBefore;
-#if ENABLE(AOT)
-                    // Creating the record of a CommonJS module evaluates it, and its require() may load other requests of this module meanwhile.
-                    if (vm.hasCompiledCode())
-                        needsErrorReaction = !module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() });
-#endif
-                    ASSERT(vm.hasCompiledCode() || module->loadedModules().size() <= loadedModulesCountBefore + 1);
-                    ASSERT(needsErrorReaction != module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }));
-                    if (needsErrorReaction)
-                        promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, state);
-                    // 2.d.iv. If state.[[IsLoading]] is false, return UNUSED.
-                    if (!state->isLoading())
-                        break;
-                }
-                if (!state->isLoading()) {
-                    state->setDrainingInnerLoad(false);
-                    RELEASE_AND_RETURN(scope, void());
-                }
-            }
-        }
-        // 3. Assert: state.[[PendingModulesCount]] ≥ 1.
-        ASSERT(state->pendingModulesCount() >= 1);
-        // 4. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] - 1.
-        state->setPendingModulesCount(state->pendingModulesCount() - 1);
-        // 5. If state.[[PendingModulesCount]] = 0, then
-        if (!state->pendingModulesCount()) {
-            // 5.a. Set state.[[IsLoading]] to false.
-            state->setIsLoading(false);
-            // 5.b. For each Cyclic Module Record loaded of state.[[Visited]], do
-#if ENABLE(AOT)
-            // Modules that share a root state stay New until the whole load ends, so other loads keep visiting them.
-            if (!state->hasRootState())
-#endif
-            state->iterateVisited([](CyclicModuleRecord* loaded) {
-                // 5.b.i. If loaded.[[Status]] is NEW, set loaded.[[Status]] to UNLINKED.
-                if (loaded->status() == CyclicModuleRecord::Status::New)
-                    loaded->setStatus(CyclicModuleRecord::Status::Unlinked);
-            });
-            // 5.c. Perform ! Call(state.[[PromiseCapability]].[[Resolve]], undefined, « undefined »).
-            state->promise()->fulfill(vm, module);
-#if ENABLE(AOT)
-            if (vm.hasCompiledCode())
-                AOT::ModuleRecord::didSettleLoad(globalObject, *state);
-#endif
-            break;
+    if (state->hasRootState() && cyclic && cyclic->status() == CyclicModuleRecord::Status::New && !state->markVisitedInRootState(vm, cyclic)) {
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(cyclic)) {
+            compiled->countLoaderStep();
+            cyclic = nullptr;
         }
     }
-    // 6. Return UNUSED.
-    state->setDrainingInnerLoad(false);
-    scope.release();
+#endif
+    if (cyclic && cyclic->status() == CyclicModuleRecord::Status::New) {
+        // 2.a. Append module to state.[[Visited]].
+        state->appendVisited(vm, cyclic);
+#if ENABLE(AOT)
+        if (auto* compiled = AOT::compiledModule(vm, cyclic)) {
+            compiled->willLoadRequests(*state);
+            RETURN_IF_EXCEPTION(scope, ModuleVisit::Threw);
+            // A CommonJS module that this module imports ran inside willLoadRequests() and already resumed this load.
+            if (compiled->takeReentrantlyResumedLoad(*state))
+                return state->isLoading() ? ModuleVisit::WasResumed : ModuleVisit::EndedLoad;
+        }
+#endif
+        // 2.b. Let requestedModulesCount be the number of elements in module.[[RequestedModules]].
+        size_t requestedModulesCount = module->requestedModules().size();
+        // 2.c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
+        state->setPendingModulesCount(state->pendingModulesCount() + requestedModulesCount);
+        // 2.d. For each ModuleRequest Record request of module.[[RequestedModules]], do
+        for (unsigned index = 0; index < requestedModulesCount; ++index) {
+            if (index >= module->requestedModules().size()) [[unlikely]] {
+                state->setPendingModulesCount(state->pendingModulesCount() - (requestedModulesCount - index));
+                break;
+            }
+            const AbstractModuleRecord::ModuleRequest request = module->requestedModules()[index];
+            // 2.d.i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
+            // 2.d.i.1. Let error be ThrowCompletion(a newly created SyntaxError object).
+            // 2.d.i.2. Perform ContinueModuleLoading(state, error).
+            // (Not possible.)
+            // 2.d.ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record record such that ModuleRequestsEqual(record, request) is true, then
+            AbstractModuleRecord* loaded = nullptr;
+#if USE(BUN_JSC_ADDITIONS)
+            loaded = module->prelinkedRequestedModule(index);
+#endif
+            if (!loaded) {
+                if (auto iter = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); iter != module->loadedModules().end())
+                    loaded = iter->value.m_module.get();
+            }
+            if (loaded) {
+                // 2.d.ii.1. If request.[[Phase]] is SOURCE, let innerLoadType be SINGLE; else let innerLoadType be RECURSIVE-LOAD.
+                // 2.d.ii.2. Perform InnerModuleLoading(state, record.[[Module]], innerLoadType).
+                // (A SINGLE load does not walk the requests of its module. Like a module that was visited, it only counts down.)
+                if (request.m_phase == ModulePhase::Source || state->containsVisited(loaded))
+                    state->setPendingModulesCount(state->pendingModulesCount() - 1);
+                else
+                    state->enqueueInnerLoad(loaded);
+                if (!state->isLoading())
+                    break;
+                continue;
+            }
+            // 2.d.iii. Else,
+            // 2.d.iii.1. Perform HostLoadImportedModule(module, request, state.[[HostDefined]], state).
+            unsigned loadedModulesCountBefore = module->loadedModules().size();
+            bool useImportMap = true;
+#if ENABLE(AOT)
+            auto* compiled = AOT::compiledModule(vm, cyclic);
+            useImportMap = !compiled;
+            uint8_t flagsBefore = compiled ? compiled->willLoadImportedModule(request.m_specifier) : 0;
+#endif
+            JSPromise* promise = hostLoadImportedModule(globalObject, cyclic, request, state, state->scriptFetcher(), useImportMap);
+#if ENABLE(AOT)
+            if (compiled)
+                compiled->didLoadImportedModule(flagsBefore);
+#endif
+            if (scope.exception()) [[unlikely]]
+                return ModuleVisit::Threw;
+            // 2.d.iii.2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule, which re-enters the graph loading process through ContinueModuleLoading.
+            //
+            // If module.[[LoadedModules]] grew across the HostLoadImportedModule call, the requested
+            // module was loaded synchronously, which means it was already loaded before. In that case
+            // there is no need to attach a ModuleGraphLoadingError reaction, so we skip it.
+            bool needsErrorReaction = module->loadedModules().size() == loadedModulesCountBefore;
+#if ENABLE(AOT)
+            // Creating the record of a CommonJS module evaluates it, and its require() may load other requests of this module meanwhile.
+            if (vm.hasCompiledCode())
+                needsErrorReaction = !module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() });
+#endif
+            ASSERT(vm.hasCompiledCode() || module->loadedModules().size() <= loadedModulesCountBefore + 1);
+            ASSERT(needsErrorReaction != module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }));
+            if (needsErrorReaction)
+                promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, state);
+            // 2.d.iv. If state.[[IsLoading]] is false, return UNUSED.
+            if (!state->isLoading())
+                break;
+        }
+        if (!state->isLoading())
+            return ModuleVisit::EndedLoad;
+    }
+    return ModuleVisit::IsOver;
 }
 
 void JSModuleLoader::finishLoadingImportedModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, ModuleCompletion result, RefPtr<ScriptFetcher> scriptFetcher)
@@ -1330,14 +1409,16 @@ void JSModuleLoader::finishLoadingImportedModule(JSGlobalObject* globalObject, c
 
     // 2. If payload is a GraphLoadingState Record, then
     if (auto* state = dynamicDowncast<ModuleGraphLoadingState>(payload)) {
-        // 2.a. Perform ContinueModuleLoading(payload, result).
-        continueModuleLoading(globalObject, state, result);
+        // 2.a. Perform ContinueModuleLoading(payload, moduleRequest.[[Phase]], result).
+        continueModuleLoading(globalObject, state, moduleRequest.m_phase, result);
         RETURN_IF_EXCEPTION(scope, void());
     // 3. Else,
     } else {
-        // 3.a. Perform ContinueDynamicImport(payload, result).
+        // 3.a. Perform ContinueDynamicImport(payload, moduleRequest.[[Phase]], result).
+        // (Dynamic source phase imports do not come here. They are handled by the ImportModuleSource microtask.)
+        ASSERT(moduleRequest.m_phase != ModulePhase::Source);
         auto* dynamicPayload = uncheckedDowncast<ModuleLoaderPayload>(payload);
-        continueDynamicImport(globalObject, dynamicPayload, result, WTF::move(scriptFetcher));
+        continueDynamicImport(globalObject, dynamicPayload, moduleRequest.m_phase, result, WTF::move(scriptFetcher));
         RETURN_IF_EXCEPTION(scope, void());
     }
 
@@ -1345,10 +1426,11 @@ void JSModuleLoader::finishLoadingImportedModule(JSGlobalObject* globalObject, c
     scope.release();
 }
 
-void JSModuleLoader::continueModuleLoading(JSGlobalObject* globalObject, ModuleGraphLoadingState *state, ModuleCompletion moduleCompletion)
+void JSModuleLoader::continueModuleLoading(JSGlobalObject* globalObject, ModuleGraphLoadingState *state, ModulePhase phase, ModuleCompletion moduleCompletion)
 {
-    // ContinueModuleLoading(state, moduleCompletion)
+    // ContinueModuleLoading(state, phase, moduleCompletion)
     // https://tc39.es/ecma262/#sec-ContinueModuleLoading
+    // https://tc39.es/proposal-source-phase-imports/#sec-ContinueModuleLoading
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1358,38 +1440,29 @@ void JSModuleLoader::continueModuleLoading(JSGlobalObject* globalObject, ModuleG
         RELEASE_AND_RETURN(scope, void());
     // 2. If moduleCompletion is a normal completion, then
     if (auto* module = std::get_if<AbstractModuleRecord*>(&moduleCompletion)) {
-        // 2.a. Perform InnerModuleLoading(state, moduleCompletion.[[Value]]).
+#if ENABLE(AOT)
+        if (state->isForLoadWithoutCells()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, AOT::ModuleRecord::didLoadRequest(globalObject, *state, *module));
+#endif
+        // 2.a. If phase is SOURCE, let loadType be SINGLE; else let loadType be RECURSIVE-LOAD.
+        // 2.b. Perform InnerModuleLoading(state, moduleCompletion.[[Value]], loadType).
         // Per-edge fast path: most calls land here with a module that's already
         // visited (E >> V); skip the dyncast+enqueue and just decrement.
-        if (state->containsVisited(*module)) {
-            ASSERT(state->pendingModulesCount() > 1 || !state->drainingInnerLoad());
-            state->setPendingModulesCount(state->pendingModulesCount() - 1);
-            if (!state->pendingModulesCount()) {
-                state->setIsLoading(false);
-#if ENABLE(AOT)
-                // Same as step 5.b of innerModuleLoading().
-                if (!state->hasRootState())
-#endif
-                state->iterateVisited([](CyclicModuleRecord* loaded) {
-                    if (loaded->status() == CyclicModuleRecord::Status::New)
-                        loaded->setStatus(CyclicModuleRecord::Status::Unlinked);
-                });
-                state->promise()->fulfill(vm, *module);
-#if ENABLE(AOT)
-                if (vm.hasCompiledCode()) {
-                    AOT::ModuleRecord::didSettleLoad(globalObject, *state);
-                    RETURN_IF_EXCEPTION(scope, void());
-                }
-#endif
-            }
-        } else if (state->drainingInnerLoad())
-            state->enqueueInnerLoad(*module);
-        else {
+        // A SINGLE load does not walk the requests of its module either.
+        if (phase != ModulePhase::Source && !state->containsVisited(*module))
             innerModuleLoading(globalObject, state, *module);
-            RETURN_IF_EXCEPTION(scope, void());
-        }
+        else if (!state->takePendingModule())
+            endModuleLoading(globalObject, *state, *module);
+        RETURN_IF_EXCEPTION(scope, void());
     // 3. Else,
     } else {
+#if ENABLE(AOT)
+        if (vm.hasCompiledCode()) {
+            state = AOT::ModuleRecord::stateOfFailedLoad(globalObject, *state);
+            if (!state->isLoading())
+                RELEASE_AND_RETURN(scope, void());
+        }
+#endif
         // 3.a. Set state.[[IsLoading]] to false.
         state->setIsLoading(false);
 #if ENABLE(AOT)
@@ -1405,9 +1478,9 @@ void JSModuleLoader::continueModuleLoading(JSGlobalObject* globalObject, ModuleG
     scope.release();
 }
 
-void JSModuleLoader::continueDynamicImport(JSGlobalObject* globalObject, ModuleLoaderPayload* payload, ModuleCompletion completion, RefPtr<ScriptFetcher> scriptFetcher)
+void JSModuleLoader::continueDynamicImport(JSGlobalObject* globalObject, ModuleLoaderPayload* payload, ModulePhase phase, ModuleCompletion completion, RefPtr<ScriptFetcher> scriptFetcher)
 {
-    // ContinueDynamicImport(promiseCapability, moduleCompletion)
+    // ContinueDynamicImport(promiseCapability, phase, moduleCompletion)
     // https://tc39.es/ecma262/#sec-ContinueDynamicImport
 
     VM& vm = globalObject->vm();
@@ -1429,7 +1502,8 @@ void JSModuleLoader::continueDynamicImport(JSGlobalObject* globalObject, ModuleL
     JSPromise* loadPromise = loadRequestedModules(globalObject, module, WTF::move(scriptFetcher));
     RETURN_IF_EXCEPTION(scope, void());
     // 4-8. Link and evaluate using microtask dispatch instead of closures.
-    loadPromise->performPromiseThenWithInternalMicrotask(vm, payload->deferred() ? InternalMicrotask::DynamicImportDeferLoadSettled : InternalMicrotask::DynamicImportLoadSettled, module, payload);
+    ASSERT(payload->deferred() == (phase == ModulePhase::Defer));
+    loadPromise->performPromiseThenWithInternalMicrotask(vm, phase == ModulePhase::Defer ? InternalMicrotask::DynamicImportDeferLoadSettled : InternalMicrotask::DynamicImportLoadSettled, module, payload);
     // 9. Return UNUSED.
     scope.release();
 }
@@ -1456,7 +1530,7 @@ JSPromise* JSModuleLoader::loadRequestedModules(JSGlobalObject* globalObject, Ab
 #else
     UNUSED_PARAM(parentState);
 #endif
-    // 4. Perform InnerModuleLoading(state, module).
+    // 4. Perform InnerModuleLoading(state, module, RECURSIVE-LOAD).
     innerModuleLoading(globalObject, state, module);
 #if ENABLE(AOT)
     if (scope.exception() && vm.hasCompiledCode()) [[unlikely]]
@@ -1471,6 +1545,10 @@ ModuleRegistryEntry* JSModuleLoader::ensureRegistered(JSGlobalObject* globalObje
 {
     VM& vm = globalObject->vm();
 
+#if ENABLE(AOT)
+    if (m_realmWithLoadsWithoutCells) [[unlikely]]
+        addEntryIfLoadedWithoutCells(key);
+#endif
     ModuleMapKey moduleMapKey { key.impl(), type };
 
     if (auto iter = m_moduleMap.find(moduleMapKey); iter != m_moduleMap.end())
@@ -1489,8 +1567,20 @@ ModuleRegistryEntry* JSModuleLoader::getRegisteredMayBeNull(const Identifier& ke
 {
     if (auto iter = m_moduleMap.find({ key.impl(), type }); iter != m_moduleMap.end())
         return iter->value.get();
+#if ENABLE(AOT)
+    if (m_realmWithLoadsWithoutCells && type == ScriptFetchParameters::Type::JavaScript) [[unlikely]]
+        return addEntryIfLoadedWithoutCells(key);
+#endif
     return nullptr;
 }
+
+#if ENABLE(AOT)
+ModuleRegistryEntry* JSModuleLoader::addEntryIfLoadedWithoutCells(const Identifier& key)
+{
+    AOT::ModuleRecord::giveCells(m_realmWithLoadsWithoutCells, key);
+    return m_moduleMap.get({ key.impl(), ScriptFetchParameters::Type::JavaScript }).get();
+}
+#endif
 
 #if USE(BUN_JSC_ADDITIONS)
 void JSModuleLoader::setPrelinkedModuleGraph(Ref<PrelinkedModuleGraph>&& graph)
@@ -1514,6 +1604,13 @@ void JSModuleLoader::setPrelinkedRecord(VM& vm, uint32_t moduleIndex, AbstractMo
     m_prelinkedRecords[moduleIndex].set(vm, this, record);
 }
 
+void JSModuleLoader::didCreatePrelinkedRecord(AbstractModuleRecord* record)
+{
+    if (m_prelinkedImporters.size() == m_prelinkedImporters.capacity())
+        m_prelinkedImporters.removeAllMatching([](auto& importer) { return !importer; });
+    m_prelinkedImporters.append(Weak<AbstractModuleRecord>(record));
+}
+
 // A graph edge importer -> target is normally held only by this table (AbstractModuleRecord::prelinkedRequestedModule).
 // Before a slot is cleared, put the edges that touch it into the records' own [[LoadedModules]], as they would be for
 // ordinary records: the leaving record keeps its targets, and its importers keep it (their memoized import resolutions
@@ -1524,22 +1621,28 @@ void JSModuleLoader::pinPrelinkedEdges(uint32_t moduleIndex)
     if (!leaving)
         return;
     pinPrelinkedEdgesOf(leaving, PrelinkedModuleGraph::noModule);
-    for (auto& slot : m_prelinkedRecords) {
-        if (slot && slot.get() != leaving)
-            pinPrelinkedEdgesOf(slot.get(), moduleIndex);
+    for (auto& importer : m_prelinkedImporters) {
+        if (importer && importer.get() != leaving)
+            pinPrelinkedEdgesOf(importer.get(), moduleIndex);
     }
 }
 
 // importer's edges to onlyTarget (noModule: to every module) whose target is still in the table.
 void JSModuleLoader::pinPrelinkedEdgesOf(AbstractModuleRecord* importer, uint32_t onlyTarget)
 {
+    if (!importer->isPrelinked() || importer->prelinkedGraph() != m_prelinkedGraph)
+        return;
+    bool isInTable = prelinkedRecord(importer->prelinkedIndex()) == importer;
     auto requests = m_prelinkedGraph->requests(importer->prelinkedModule());
     for (unsigned i = 0; i < requests.size(); ++i) {
         uint32_t target = requests[i].moduleIndex;
         if (target == PrelinkedModuleGraph::noModule || (onlyTarget != PrelinkedModuleGraph::noModule && target != onlyTarget))
             continue;
-        if (AbstractModuleRecord* record = prelinkedRecordForResolution(target))
-            importer->setImportedModule(importer->globalObject(), importer->requestedModules()[i], record);
+        const auto& request = importer->requestedModules()[i];
+        if (!isInTable && importer->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }))
+            continue;
+        if (AbstractModuleRecord* record = importer->prelinkedRecordForResolution(importer->globalObject(), target))
+            importer->setImportedModule(importer->globalObject(), request, record);
     }
 }
 
@@ -1556,9 +1659,9 @@ void JSModuleLoader::forgetPrelinkedRecordsWithKey(UniquedStringImpl* keyOrNullF
 {
     if (!keyOrNullForAll) {
         // Every slot leaves: pin each edge once, from its importer, while all the targets are still in the table.
-        for (auto& slot : m_prelinkedRecords) {
-            if (slot)
-                pinPrelinkedEdgesOf(slot.get(), PrelinkedModuleGraph::noModule);
+        for (auto& importer : m_prelinkedImporters) {
+            if (importer)
+                pinPrelinkedEdgesOf(importer.get(), PrelinkedModuleGraph::noModule);
         }
     }
     for (unsigned i = 0; i < m_prelinkedRecords.size(); ++i) {
@@ -1710,12 +1813,101 @@ void JSModuleLoader::drainSynchronousModuleQueue(JSGlobalObject* globalObject)
     tasks.shrink(0);
 }
 
+void JSModuleLoader::didLinkWithoutLazyExport(AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name)
+{
+    size_t index = m_missingLazyExports.findIf([&](const MissingLazyExport& missing) {
+        return missing.exporter.get() == exporter && missing.name == name;
+    });
+    if (index == notFound) {
+        index = m_missingLazyExports.size();
+        m_missingLazyExports.append({ Weak<AbstractModuleRecord>(exporter), name, { } });
+    }
+    auto& importers = m_missingLazyExports[index].importers;
+    if (importers.size() == importers.capacity()) {
+        HashSet<AbstractModuleRecord*> seen;
+        importers.removeAllMatching([&](const Weak<AbstractModuleRecord>& known) {
+            return !known || !seen.add(known.get()).isNewEntry;
+        });
+    }
+    importers.append(Weak<AbstractModuleRecord>(importer));
+}
+
+// Forgets the exports that have their value by now, and those that no module imports any more.
+bool JSModuleLoader::findMissingLazyExport()
+{
+    using LazyExportState = AbstractModuleRecord::LazyExportState;
+    bool isMissing = false;
+    m_missingLazyExports.removeAllMatching([&](const MissingLazyExport& missing) {
+        AbstractModuleRecord* exporter = missing.exporter.get();
+        if (!exporter || std::ranges::none_of(missing.importers, [](const Weak<AbstractModuleRecord>& importer) { return !!importer; }))
+            return true;
+        LazyExportState state = LazyExportState::HasValue;
+        if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(exporter))
+            state = synthetic->stateOfLazyExport(missing.name);
+#if ENABLE(AOT)
+        else
+            state = AOT::ModuleRecord::stateOfDeferredExport(exporter, missing.name);
+#endif
+        isMissing |= state == LazyExportState::HasNoValue;
+        return state == LazyExportState::HasValue;
+    });
+    return isMissing;
+}
+
+// Modules that a require() has begun to evaluate and that it then was refused. What an import() has asked for isn't one of them.
+static void markModulesOfRefusedRequire(VM& vm, AbstractModuleRecord* root, int64_t firstOrder)
+{
+    Vector<AbstractModuleRecord*, 8> work { root };
+    while (!work.isEmpty()) {
+        auto* module = dynamicDowncast<CyclicModuleRecord>(work.takeLast());
+        if (!module || module->wasRequireRefused() || module->wasEvaluatedByImport() || module->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+            continue;
+        auto order = module->asyncEvaluationOrder();
+        if (!order.hasOrder() || order.order() < firstOrder)
+            continue;
+#if ENABLE(AOT)
+        if (AOT::compiledModule(vm, module))
+            continue; // Modules::markRefusedEvaluation()
+#else
+        UNUSED_PARAM(vm);
+#endif
+        module->setWasRequireRefused(true);
+        for (const AbstractModuleRecord::ModuleRequest& request : module->requestedModules()) {
+            if (AbstractModuleRecord* requested = module->prelinkedRequestedModule(request))
+                work.append(requested);
+            else if (auto loaded = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); loaded != module->loadedModules().end())
+                work.append(loaded->value.m_module.get());
+        }
+    }
+}
+
 JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& scriptFetcher)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     VM::SynchronousModuleQueueScope queue(vm);
+
+    int64_t firstOrder = vm.incrementModuleAsyncEvaluationCount();
+    auto rootOfLoad = [&, type = parameters ? parameters->type() : ScriptFetchParameters::Type::JavaScript]() -> CyclicModuleRecord* {
+        ModuleRegistryEntry* entry = getRegisteredMayBeNull(moduleName, type);
+        return entry && entry->record() ? dynamicDowncast<CyclicModuleRecord>(entry->record()) : nullptr;
+    };
+    CyclicModuleRecord* rootBefore = rootOfLoad();
+    unsigned evaluateCallsBefore = rootBefore ? rootBefore->numberOfEvaluateCalls() : 0;
+    CyclicModuleRecord* refusedBefore = rootBefore && rootBefore->cycleRoot() && rootBefore->cycleRoot()->wasRequireRefused() ? rootBefore->cycleRoot() : nullptr;
+    // The caller gets an error if the root is still evaluating. Other loads may have asked for the root while this one went on.
+    auto noteRefusal = [&](JSPromise* promise, unsigned numberOfOwnLoads) {
+        CyclicModuleRecord* root = promise->status() == JSPromise::Status::Pending ? rootOfLoad() : nullptr;
+        if (!root || root->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+            return;
+        unsigned evaluateCalls = root->numberOfEvaluateCalls() - (root == rootBefore ? evaluateCallsBefore : 0);
+        if (evaluateCalls > numberOfOwnLoads)
+            return;
+        markModulesOfRefusedRequire(vm, root, firstOrder);
+        if (refusedBefore && !refusedBefore->wasEvaluatedByImport())
+            refusedBefore->setWasRequireRefused(true);
+    };
 
     // The root is linked once the load promise in its entry settles. If another load created that promise and has already made the
     // record, the ModuleLoadStep that settles it is on the normal microtask queue or in the queue of an outer synchronous load.
@@ -1731,8 +1923,8 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
         // A graph that imports a CommonJS module that is still evaluating finishes loading when that module finishes.
         if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(entry->record()); compiled && compiled->importsEvaluatingCommonJSModule())
             return false;
-        // It is not blocked if an import() started the root's load and the step that loads the root's own requests is queued in an outer synchronous load.
-        for (auto* outer = vm.m_synchronousModuleQueue->prev; outer; outer = outer->prev) {
+        // It is not blocked if an import() inside an outer synchronous load started the root's load and the step that loads the root's own requests is queued there.
+        for (auto* outer = entry->wasLoadStartedSynchronously() ? vm.m_synchronousModuleQueue->prev : nullptr; outer; outer = outer->prev) {
             for (const VM::SynchronousModuleTask& step : outer->tasks) {
                 if (step.task != InternalMicrotask::ModuleLoadStep || uncheckedDowncast<JSPromise>(step.arg0)->status() != JSPromise::Status::Pending)
                     continue;
@@ -1750,16 +1942,19 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
     RETURN_IF_EXCEPTION(scope, result);
     drainSynchronousModuleQueue(globalObject);
     RETURN_IF_EXCEPTION(scope, result);
-    if (result->status() != JSPromise::Status::Pending || !wasLoadAlreadyPending || !isBlockedOnAnotherLoad())
+    if (result->status() != JSPromise::Status::Pending || !wasLoadAlreadyPending || !isBlockedOnAnotherLoad()) {
+        noteRefusal(result, 1);
         return result;
+    }
     // Load the root again. This time the load queues its own steps, starting from the module promise.
     // Otherwise require() throws where it runs between the loader steps of an import() of the same module, or between a mock factory and the loader steps of the import() that called the factory. See Bun's test/aot/parallel-test-runs/a-require-of-a-module-whose-load-an-import-has-begun.
     SetForScope rootBeingReloaded(m_rootBeingReloaded, moduleName.impl());
     result = loadModule(globalObject, moduleName, WTF::move(parameters), WTF::move(scriptFetcher), { ModuleLoadFlag::Evaluate });
     RETURN_IF_EXCEPTION(scope, result);
 
-    scope.release();
     drainSynchronousModuleQueue(globalObject);
+    RETURN_IF_EXCEPTION(scope, result);
+    noteRefusal(result, 2);
     return result;
 }
 
@@ -1771,6 +1966,34 @@ extern "C" __attribute__((weak)) EncodedJSValue Bun__analyzeTranspiledModule(JSG
     VM& vm = globalObject->vm();
     promise->reject(vm, createError(globalObject, makeString("Bun__analyzeTranspiledModule is not implemented"_s)));
     return JSValue::encode(promise);
+}
+
+bool JSModuleLoader::failLoadWithoutModuleSource(JSGlobalObject* globalObject, ModuleRegistryEntry* entry, JSValue moduleData, JSPromise* modulePromise)
+{
+    auto* jsSourceCode = entry->isRequestedAtSourcePhaseOnly() ? dynamicDowncast<JSSourceCode>(moduleData) : nullptr;
+    if (!jsSourceCode)
+        return false;
+    // makeModule() runs the generator of such a source, and the generator of a CommonJS module runs the module.
+    SourceProvider* provider = jsSourceCode->sourceCode().provider();
+    if (provider->sourceType() != SourceProviderSourceType::Synthetic || provider->moduleHasHostSource() || provider->moduleHasLiveExports())
+        return false;
+    auto* hostModuleSource = globalObject->globalObjectMethodTable()->moduleLoaderModuleSource;
+    if (!hostModuleSource)
+        return false;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    hostModuleSource(globalObject, this, entry->key(), nullptr);
+    Exception* exception = scope.exception();
+    if (!exception)
+        return false;
+    JSValue error = exception->value();
+    TRY_CLEAR_EXCEPTION(scope, true);
+    if (auto* errorInstance = dynamicDowncast<ErrorInstance>(error))
+        attachErrorInfo(globalObject, errorInstance, nullptr, entry->key(), entry->moduleType(), ModuleFailure::Kind::Instantiation);
+    entry->setFetchError(globalObject, error);
+    modulePromise->reject(vm, error);
+    return true;
 }
 #endif
 
@@ -1855,9 +2078,12 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
 #if USE(BUN_JSC_ADDITIONS)
     case SourceProviderSourceType::Synthetic: {
         SyntheticSourceProvider* syntheticSourceProvider = reinterpret_cast<SyntheticSourceProvider*>(sourceCode.provider());
+        bool hasHostModuleSource = syntheticSourceProvider->moduleHasHostSource();
         if (syntheticSourceProvider->isDeferred()) {
             RELEASE_ASSERT(!hasLiveExports);
             auto* moduleRecord = SyntheticModuleRecord::createWithDeferredGenerator(globalObject, this, moduleKey, Ref { *syntheticSourceProvider });
+            if (hasHostModuleSource)
+                moduleRecord->setHasHostModuleSource();
             scope.release();
             promise->fulfill(vm, moduleRecord);
             return promise;
@@ -1871,6 +2097,8 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         auto lazyExports = hasLiveExports ? SyntheticModuleRecord::LazyExports::Live : SyntheticModuleRecord::LazyExports::ReadOnce;
         auto* moduleRecord = SyntheticModuleRecord::tryCreateWithExportNamesAndValues(globalObject, this, moduleKey, exportNames, args, lazyExportsSource, lazyExports);
         RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
+        if (hasHostModuleSource)
+            moduleRecord->setHasHostModuleSource();
 
         scope.release();
         promise->fulfill(vm, moduleRecord);

@@ -21,7 +21,6 @@
 #include "AOTRuntimeTable.h"
 #include "AOTSchemaRuntimeOperations.h"
 #include "AOTSlotAccess.h"
-#include "AOTSort.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
 #include "DeferGCInlines.h"
@@ -38,9 +37,9 @@
 
 namespace JSC { namespace AOT {
 
-static AbstractModuleRecord::ModulePhase phaseOfNamespaceExport(const ModuleExportData& moduleExport)
+static ModulePhase phaseOfNamespaceExport(const ModuleExportData& moduleExport)
 {
-    return moduleExport.isDeferred ? AbstractModuleRecord::ModulePhase::Defer : AbstractModuleRecord::ModulePhase::Evaluation;
+    return moduleExport.isDeferred ? ModulePhase::Defer : ModulePhase::Evaluation;
 }
 
 Environment* Modules::currentInstance(ModuleID module) const
@@ -205,8 +204,7 @@ ModuleNamespace* Modules::mockNamespaceForLoad(ModuleID target)
     LoadedModule& held = ensureLoaded(file);
     bool isPending = isMockPending(file) && !(activeMock(file) && isMockLingering(file));
     JSObject* standing = isPending ? nullptr : activeMock(file);
-    Reference<JSObject*>& stored = isPending ? held.pendingMockWord : held.mockWord;
-    if (JSObject* word = stored)
+    if (JSObject* word = isPending ? held.pendingMockWord.get() : held.mockWord.get())
         return uncheckedDowncast<ModuleNamespace>(word);
     ModuleNamespace* word = nullptr;
     if (standing) {
@@ -224,7 +222,10 @@ ModuleNamespace* Modules::mockNamespaceForLoad(ModuleID target)
         ensureUninitializedMock();
     }
     word->setMockWord();
-    stored.set(*this, word);
+    if (isPending)
+        held.pendingMockWord.set(*this, word);
+    else
+        held.mockWord.set(*this, word);
     return word;
 }
 
@@ -1579,19 +1580,19 @@ bool Modules::isNameOfReleasedLoad(ModuleID module, unsigned index, Environment*
     return resolved.mockWord && resolved.mockWord->isLoadWord() && resolved.mockWord->hasExport(identifier(resolved.nameInMock).impl());
 }
 
-auto Modules::collectStarExports(ModuleID module, Environment* instance) -> Vector<DynamicExport>
+auto Modules::collectStarExports(ModuleID module, Environment* instance) -> DynamicExportList
 {
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    Vector<DynamicExport> result;
+    DynamicExportList result;
     if (!vm.isSafeToRecurse()) [[unlikely]] {
         throwStackOverflowError(realm, scope);
         return result;
     }
     if (!isLinkedInstance(module, instance))
         return result;
-    Vector<std::pair<Identifier, JSObject*>> found;
+    DynamicExportList found;
     for (ModuleRequestData star : m_table.dynamicStars(module)) {
         const ModuleLinkData* link = findModuleLink(module, star.targetModule());
         ModuleNamespace* word = link ? mockWord(*link, instance) : nullptr;
@@ -1613,22 +1614,20 @@ auto Modules::collectStarExports(ModuleID module, Environment* instance) -> Vect
             std::optional<unsigned> own = m_table.findExport(module, name.impl());
             bool isOwn = own && !(m_table.exports(module)[*own].isHiddenUntilInitialized && isLeftOut(module, *own, TablesBehindStars::MayLackName) && !isNameOfReleasedLoad(module, *own, instance));
             if (!isOwn && !(link && reexportsNameOf(link->targetModule(), name, module)))
-                found.append({ name, source });
+                found.append({ name, JSValue(), source });
         }
     }
     IdentifierSet listed;
     BindingSearch search;
-    for (auto& [name, source] : found) {
-        if (!listed.add(name.impl()).isNewEntry)
+    for (const DynamicExport& entry : found.span()) {
+        if (!listed.add(entry.name.impl()).isNewEntry)
             continue;
-        bool isAmbiguous = isAmbiguousInLinks(module, name, instance, search);
+        bool isAmbiguous = isAmbiguousInLinks(module, entry.name, instance, search);
         RETURN_IF_EXCEPTION(scope, { });
         if (!isAmbiguous)
-            result.append({ name, JSValue(), source });
+            result.append(entry);
     }
-    AOT::sort(result, [](const DynamicExport& a, const DynamicExport& b) {
-        return codePointCompare(StringView(*a.name.impl()), StringView(*b.name.impl())) < 0;
-    });
+    result.sortByName();
     return result;
 }
 
@@ -3231,6 +3230,20 @@ void Modules::forgetLoad(ModuleID module)
         m_momentsLoadedAnew.remove(anew);
     }
     m_earlierMomentsLoadedAnew.remove(module);
+    auto forgetLinksIn = [&](LinksBeforeLoad& before) {
+        before.moments.removeAllMatching([&](const auto& entry) {
+            auto& [each, moment] = entry;
+            if (each == module && moment)
+                didGiveUpMomentLinked(moment->moment);
+            return each == module;
+        });
+        before.modulesReleasedByLoader.clear(module.index());
+        before.importersOfMockThatEnded.clear(module.index());
+    };
+    for (LinksBeforeLoad* before = m_linksBeforeLoadInFlight; before; before = before->outer)
+        forgetLinksIn(*before);
+    for (LinksOfLoadThatMayFail& links : m_linksOfLoadsThatMayFail)
+        forgetLinksIn(links.before);
     auto isOfImporter = [&](uint64_t pair) {
         return static_cast<uint32_t>(pair) == module.index();
     };
@@ -3741,7 +3754,7 @@ void restorePreloadInstances(JSGlobalObject* realm)
 JSC_DEFINE_JIT_OPERATION(operationAOTInstanceNamespace, EncodedJSValue, (Instance* instance, JSCell* moduleInstance, uint32_t module, uint32_t phase))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTInstanceNamespace);
-    Modules::ModulePhase requested = static_cast<ImportPhase>(phase) == ImportPhase::Defer ? Modules::ModulePhase::Defer : Modules::ModulePhase::Evaluation;
+    ModulePhase requested = static_cast<ImportPhase>(phase) == ImportPhase::Defer ? ModulePhase::Defer : ModulePhase::Evaluation;
     OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).instanceNamespace(ModuleID(module), uncheckedDowncast<Environment>(moduleInstance), requested)));
 }
 

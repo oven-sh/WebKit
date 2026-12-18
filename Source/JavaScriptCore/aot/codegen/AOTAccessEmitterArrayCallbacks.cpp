@@ -526,6 +526,15 @@ const Operation* AccessEmitter::findClosurePassed(ValueID argument) const
     return made.opcode == Opcode::NewClosure ? &made : nullptr;
 }
 
+bool AccessEmitter::isBooleanPassed(ValueID argument) const
+{
+    while (operationAt(argument).opcode == Opcode::Box || operationAt(argument).opcode == Opcode::Upcast)
+        argument = operationAt(argument).operand(0);
+    const BuiltinTable& table = m_program.builtins();
+    const Operation& passed = operationAt(argument);
+    return passed.opcode == Opcode::Builtin && table.canonicalID(passed.builtin()) == table.canonicalID(Builtins::Boolean);
+}
+
 std::optional<uint32_t> AccessEmitter::siteOfCallback(FunctionID callback, const BodyIndex& index, ValueID readByCallback)
 {
     BodyValue read = index.value(readByCallback);
@@ -549,9 +558,25 @@ LValue AccessEmitter::distanceOfCallbackSite(FunctionID callback, const BodyInde
     return zeroExtended(numberOf(*site)).value();
 }
 
+static bool isMadeInStretchOf(const Code& code, const Operation& closure, const ValueContext& call)
+{
+    unsigned numberFound = 0;
+    for (ValueID id : code.valuesOf(call.block())) {
+        const Operation& operation = code.at(id);
+        numberFound += id == call.id() || &operation == &closure;
+        if (numberFound == 2)
+            return true;
+        if (numberFound && operation.traits().maySuspend())
+            return false;
+    }
+    return false;
+}
+
 LValue AccessEmitter::valueUsedByCallback(const ValueContext& call, const Operation& closure, const Function& callback, const BodyIndex& index, ValueID compared)
 {
     if (index.isParameter(compared)) {
+        if (m_generator.keepsValuesInHeapFrame() && !isMadeInStretchOf(m_code, closure, call))
+            return nullptr;
         std::span<const ValueID> captures = closure.capturesOperands();
         BodyBlock entry = index.block(entryBlock);
         uint32_t firstCapture = callback.numberOfEntryParametersBefore(EntryParameter::Capture);
@@ -688,8 +713,39 @@ std::optional<StubKey> AccessEmitter::chooseCallbackStub(const ValueContext& cal
     return stub;
 }
 
+std::optional<StubKey> AccessEmitter::chooseStubOfBoolean(CompiledMethodOfArray method, uint32_t flags, Vector<LValue, 8>& arguments)
+{
+    if (arguments.size() != 1)
+        return std::nullopt;
+    StubKey stub;
+    switch (method) {
+    case CompiledMethodOfArray::Filter:
+        stub = filterArray(CallbackSource::Element, ElementTest::IsTrue);
+        break;
+    case CompiledMethodOfArray::Map:
+        stub = mapArrayToTest(CallbackSource::Element, ElementTest::IsTrue);
+        break;
+    case CompiledMethodOfArray::Every:
+        flags |= ArrayCallbackFlags::testIsNegated;
+        [[fallthrough]];
+    case CompiledMethodOfArray::Some:
+    case CompiledMethodOfArray::Find:
+    case CompiledMethodOfArray::FindIndex:
+        stub = searchArray(CallbackSource::Element, ElementTest::IsTrue);
+        break;
+    default:
+        return std::nullopt;
+    }
+    arguments.append(m_out.int64Zero);
+    arguments.append(m_out.constInt64(ArrayCallbackFlags::encode(method, flags)));
+    build().statistics().count(StatisticID::ArrayCallbacksRunByStubs);
+    return stub;
+}
+
 std::optional<StubKey> AccessEmitter::tryCallbackStub(const ValueContext& call, CompiledMethodOfArray method, uint8_t lentArguments, Vector<LValue, 8>& arguments)
 {
+    if (!lentArguments && !arguments.isEmpty() && !m_program.admitsInspector && m_code.at(call.block()).frequency != BlockFrequency::Rare && isBooleanPassed(call->argumentsOperands()[0]))
+        return chooseStubOfBoolean(method, 0, arguments);
     if (arguments.isEmpty() || (lentArguments && lentArguments != onlyFirstArgumentIsLent) || !canUseCallbackStubs(call))
         return std::nullopt;
     const Operation* closure = findClosurePassed(call->argumentsOperands()[0]);
@@ -698,6 +754,9 @@ std::optional<StubKey> AccessEmitter::tryCallbackStub(const ValueContext& call, 
 
 std::optional<CompiledMethodOfArray> AccessEmitter::methodOfArrayNamed(PropertyKeyID key) const
 {
+    // The callback stubs test the array, not what Array.prototype holds under the key.
+    if (m_program.admitsReplacedBuiltins)
+        return std::nullopt;
     const BuiltinTable& table = m_program.builtins();
     BuiltinName name = isSymbolOfRealm(key) || liesInThread(key) ? BuiltinName() : m_program.builtinNameOf(key);
     BuiltinID member = name ? table.findOwnMember(table.canonicalID(Builtins::ArrayPrototype), name) : BuiltinID();
@@ -707,6 +766,11 @@ std::optional<CompiledMethodOfArray> AccessEmitter::methodOfArrayNamed(PropertyK
 std::optional<StubKey> AccessEmitter::tryCallbackStubOfAnyReceiver(const ValueContext& call, PropertyKeyID key, uint8_t lentArguments, Vector<LValue, 8>& arguments)
 {
     std::span<const ValueID> passed = call->argumentsOperands();
+    if (!call->methodOfReceiverAsMade() && !lentArguments && passed.size() == 1 && canUseCallbackStubs(call) && isBooleanPassed(passed[0])) {
+        std::optional<CompiledMethodOfArray> method = methodOfArrayNamed(key);
+        arguments.append(undefined().value());
+        return method ? chooseStubOfBoolean(*method, ArrayCallbackFlags::onlyTries, arguments) : std::nullopt;
+    }
     if (call->methodOfReceiverAsMade() || lentArguments != onlyFirstArgumentIsLent || passed.size() > maxArgumentCountOfCompiledMethodOfArray || !canUseCallbackStubs(call))
         return std::nullopt;
     const Operation* closure = findClosurePassed(passed[0]);
