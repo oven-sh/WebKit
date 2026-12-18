@@ -669,6 +669,27 @@ static String percentEncodeCharacters(const StringType& input, bool(*shouldEncod
             }
             return builder.toString();
         }, input);
+        if (!result && input.is8Bit()) [[unlikely]] {
+            // tryGetUTF8() takes two bytes for each Latin-1 character as the size of its buffer, and reports no memory
+            // when that is more than a Vector holds. The UTF-8 form of a Latin-1 character is that character or two
+            // bytes, so this encodes from the characters. The builder crashes if the result does not fit in a String.
+            StringBuilder builder;
+            auto append = [&](char c) {
+                if (shouldEncode(c))
+                    builder.append('%', upperNibbleToASCIIHexDigit(c), lowerNibbleToASCIIHexDigit(c));
+                else
+                    builder.append(c);
+            };
+            for (Latin1Character character : input.span8()) {
+                if (isASCII(character))
+                    append(character);
+                else {
+                    append(0xC0 | (character >> 6));
+                    append(0x80 | (character & 0x3F));
+                }
+            }
+            return builder.toString();
+        }
         RELEASE_ASSERT(result);
         return result.value();
     };
