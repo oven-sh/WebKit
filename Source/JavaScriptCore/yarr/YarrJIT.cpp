@@ -3121,10 +3121,16 @@ class YarrGenerator final : public YarrJITInfo {
 #if CPU(X86_64)
         leaveWhenOutOfReads(m_jit.branchSub32(MacroAssembler::Signed, amount, readsLeft()));
 #else
+        // Many runs take nothing, as the last one of /^\s*(.*?)\s*$/ does at most places. Passing over the count takes one instruction then. On x86-64 it would take as many as the count.
+        MacroAssembler::Jump hasReadNothing;
+        if (amount != m_regs.index)
+            hasReadNothing = m_jit.branchTest32(MacroAssembler::Zero, amount);
         m_jit.load32(readsLeft(), m_regs.regT0);
         m_jit.sub32(amount, m_regs.regT0);
         m_jit.store32(m_regs.regT0, readsLeft());
         leaveWhenOutOfReads(m_jit.branchTest32(MacroAssembler::Signed, m_regs.regT0));
+        if (hasReadNothing.isSet())
+            hasReadNothing.link(&m_jit);
 #endif
 #else
         UNUSED_PARAM(op);
