@@ -396,12 +396,13 @@ bool JSArrayBufferView::pinStorage()
 {
     if (isDetached())
         return false;
-    if (m_mode == OversizeTypedArray) {
+    // Each thread has a VM of its own, and any of them may create the ArrayBuffer.
+    if (m_mode == OversizeTypedArray && !threadsEnabled()) {
         vm().m_pinnedViewsWithoutArrayBuffer.add(this);
         return true;
     }
     ArrayBuffer* buffer = possiblySharedBuffer();
-    if (!buffer)
+    if (!buffer || (threadsEnabled() && buffer->isDetached()))
         return false;
     if (!buffer->isShared())
         buffer->pin();
