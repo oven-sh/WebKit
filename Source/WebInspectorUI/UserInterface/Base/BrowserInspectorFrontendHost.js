@@ -93,7 +93,7 @@ if (!window.InspectorFrontendHost) {
             let url = "ws" in queryParams ? "ws://" + queryParams.ws : null;
             if (!url) {
                 url = location.hash.slice(1);
-                if (url && (!url.startsWith("ws://") && !url.startsWith("ws://"))) {
+                if (url && (!url.startsWith("ws://") && !url.startsWith("wss://"))) {
                     url = "ws://" + url;
                 }
             }
