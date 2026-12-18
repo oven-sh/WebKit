@@ -11477,6 +11477,11 @@ bool ModuleRecord::takeMainPromiseSplit()
     return hasWalkedRequests() && modules().takeMainPromiseSplit(m_module);
 }
 
+bool ModuleRecord::takeSplitMainPromise()
+{
+    return modules().takeSplitMainPromise(m_module);
+}
+
 JSPromise* ModuleRecord::evaluateMainModule(JSPromise* evaluation)
 {
     return modules().evaluateMainModule(m_module, evaluation);

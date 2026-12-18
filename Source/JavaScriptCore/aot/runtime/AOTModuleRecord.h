@@ -161,6 +161,7 @@ public:
     bool isLoadedByLoader();
     bool importsEvaluatingCommonJSModule();
     bool takeMainPromiseSplit();
+    bool takeSplitMainPromise();
     JSPromise* evaluateMainModule(JSPromise* evaluation);
     static void didEvaluateModulesInJob(JSGlobalObject*);
     static Vector<CyclicModuleRecord*> recordsOfProgram(JSGlobalObject*);

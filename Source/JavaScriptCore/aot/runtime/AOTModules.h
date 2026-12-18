@@ -1381,7 +1381,14 @@ public:
     bool takeMainModuleLoadStep(ModuleID module) { return isEntryPointOfRealm(module) && !std::exchange(m_didTakeMainModuleLoadStep, true); }
     void willBeLoadedByImport(ModuleID module) { m_didTakeMainModuleLoadStep |= isEntryPointOfRealm(module); }
     bool isLoadedByLoader(ModuleID module) const { return data(module).isLoadedByLoader(); }
-    bool takeMainPromiseSplit(ModuleID module) { return isEntryPointOfRealm(module) && !m_didTakeMainModuleLoadStep && !std::exchange(m_didSplitMainLoadPromise, true); }
+    bool takeMainPromiseSplit(ModuleID module)
+    {
+        if (!isEntryPointOfRealm(module) || m_didTakeMainModuleLoadStep || std::exchange(m_didSplitMainLoadPromise, true))
+            return false;
+        m_hasSplitPromiseInMainEntry = true;
+        return true;
+    }
+    bool takeSplitMainPromise(ModuleID module) { return isEntryPointOfRealm(module) && std::exchange(m_hasSplitPromiseInMainEntry, false); }
     JSPromise* evaluateMainModule(ModuleID entryPoint, JSPromise* evaluation);
     bool mainModuleWaitsForItsImport() const { return !!m_capabilityOfMainModule; }
     void runMainModuleThatWaited();
@@ -3200,6 +3207,7 @@ private:
     BitVector m_dataFilesImportedByUncompiledCode;
     bool m_didTakeMainModuleLoadStep { false };
     bool m_didSplitMainLoadPromise { false };
+    bool m_hasSplitPromiseInMainEntry { false };
     ModuleID m_importOfMainModule;
     Strong<JSPromise> m_evaluationOfImportOfMainModule;
     Strong<JSPromise> m_capabilityOfMainModule;

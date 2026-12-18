@@ -1148,8 +1148,17 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 
     modulePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadStep, loadPromise, context);
 
-    if (!deferredPromise || !mapEntry->loadPromise())
+    if (!deferredPromise || !mapEntry->loadPromise()) {
+#if ENABLE(AOT)
+        // Modules that imported the entry point while its graph was loading wait for a promise that only settles as the promise in the entry, see above.
+        JSPromise* replaced = vm.hasCompiledCode() ? mapEntry->loadPromise() : nullptr;
+        if (replaced && replaced->status() == JSPromise::Status::Pending && mapEntry->record()) [[unlikely]] {
+            if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(mapEntry->record()); compiled && compiled->takeSplitMainPromise())
+                replaced->pipeFrom(vm, loadPromise);
+        }
+#endif
         mapEntry->setLoadPromise(vm, loadPromise);
+    }
 
 #if ENABLE(AOT)
     if (vm.hasCompiledCode()) {
