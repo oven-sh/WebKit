@@ -347,7 +347,8 @@ public:
         m_mocksCalledInTestFile.clearAll();
         m_modulesRequestedByCalls.clearAll();
         m_runsHeldByTestFile.clearAll();
-        m_filesMockedByTestFile.clearAll();
+        m_walkOfHeldRuns = { };
+        m_filesMockedByEndedTestFile = std::exchange(m_filesMockedByTestFile, { });
         m_filesHiddenByMocks.clearAll();
         m_factoriesCalledWhenNamed.clear();
         if (!std::exchange(m_hasBegunTestFile, true)) {
@@ -1266,7 +1267,7 @@ public:
     bool isMockUnseen(ModuleID module) const { return m_unseenMocks.get(fileOf(module).index()); }
     bool isEvictedWithOriginal(ModuleID) const;
     bool wasActualKeyFetched(ModuleID file) const;
-    void willEndMocksOfTestFile(std::span<const ModuleID> mocked);
+    void willEndMocksOfTestFile(std::span<const ModuleID> mocked, std::span<const ModuleID> mockedByPreload);
     void didEndMocksOfTestFile() { m_originalsRestoredAfterPass = std::nullopt; }
     void willRestoreOriginal(ModuleID module)
     {
@@ -4067,7 +4068,15 @@ private:
     HashMap<ModuleID, RunFromBeforeMocks> m_releasedRunsFromBeforeMocks;
     BitVector m_modulesRequestedByCalls;
     BitVector m_runsHeldByTestFile;
+    struct WalkOfHeldRuns {
+        uint64_t timesModulesWereSetBack { 0 };
+        BitVector reached { };
+        BitVector testFileImportersDone { };
+        Vector<uint32_t> unfinished { };
+    };
+    WalkOfHeldRuns m_walkOfHeldRuns;
     BitVector m_filesMockedByTestFile;
+    BitVector m_filesMockedByEndedTestFile;
     // Of those, what an earlier test file had loaded and this one has only seen the mock of.
     BitVector m_filesHiddenByMocks;
     bool m_isEndingMocksOfTestFile { false };
@@ -4079,6 +4088,7 @@ private:
     HashSet<std::pair<ModuleID, ModuleID>> m_requiresWhileEvaluating;
     // A mock of a module that exports them again has patched exports of these.
     BitVector m_modulesPatchedThroughOthers;
+    ModuleIndexSet m_modulesWithFieldsBeforeMock;
     BitVector m_restoredModules;
     bool m_hasMockEnded { false };
     BitVector m_originalsRestoredAtUnmock;

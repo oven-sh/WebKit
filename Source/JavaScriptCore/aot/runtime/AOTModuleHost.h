@@ -491,7 +491,7 @@ JS_EXPORT_PRIVATE void evictAbandonedModules(JSGlobalObject*);
 JS_EXPORT_PRIVATE void didPatchPendingMock(JSGlobalObject*, ModuleID mocked);
 JS_EXPORT_PRIVATE bool wasEvictedOnceLoaded(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isOriginalEvicted(JSGlobalObject*, ModuleID);
-JS_EXPORT_PRIVATE void willEndMocksOfTestFile(JSGlobalObject*, std::span<const ModuleID> mocked);
+JS_EXPORT_PRIVATE void willEndMocksOfTestFile(JSGlobalObject*, std::span<const ModuleID> mocked, std::span<const ModuleID> mockedByPreload);
 JS_EXPORT_PRIVATE void didEndMocksOfTestFile(JSGlobalObject*);
 JS_EXPORT_PRIVATE void didRequireOwnOriginal(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool takeRequirerOfOwnOriginal(JSGlobalObject*, ModuleID);

@@ -1821,12 +1821,13 @@ void Modules::restoreCapturedExports(ModuleID holder)
 bool Modules::handOriginalOn(const std::pair<Environment*, uint32_t>& field, JSValue original)
 {
     bool isPatched = false;
-    for (auto& other : m_loaded.values()) {
-        auto kept = other->fieldsBeforeMock.find(field);
-        if (kept == other->fieldsBeforeMock.end())
+    for (uint32_t module : m_modulesWithFieldsBeforeMock) {
+        LoadedModule& other = ensureLoaded(ModuleID(module));
+        auto kept = other.fieldsBeforeMock.find(field);
+        if (kept == other.fieldsBeforeMock.end())
             continue;
-        kept->value = original ? original : JSValue(other->variablesBeforeMock.get());
-        other->fieldsPatchedOverOtherMock.remove(field);
+        kept->value = original ? original : JSValue(other.variablesBeforeMock.get());
+        other.fieldsPatchedOverOtherMock.remove(field);
         isPatched = true;
     }
     if (isPatched)
@@ -1860,6 +1861,7 @@ void Modules::restorePatchedExports(ModuleID file)
             if (std::optional<uint32_t> encoded = parseIndex(place); encoded && kept != JSValue(variables))
                 ProgramStatics::writeVariable(m_instance, SlotData::decode(*encoded), kept);
         }
+        m_modulesWithFieldsBeforeMock.remove(file.index());
         auto patchedOverOtherMock = std::exchange(loaded.fieldsPatchedOverOtherMock, { });
         for (auto& [field, kept] : std::exchange(loaded.fieldsBeforeMock, { })) {
             loaded.holdsValueOfMockThatEnded |= kept == JSValue(variables);

@@ -3478,6 +3478,9 @@ void Modules::keepRunFromBeforeMocks(ModuleID module)
     Environment* instance = currentInstance(module);
     if (!instance || status(module) != ModuleStatus::Evaluated)
         return;
+    // The original that a mock has set aside goes for good with that mock.
+    if (isUnderActualKey(module) || hasIntactOriginal(module))
+        return;
     RunFromBeforeMocks run { .momentOfLoad = momentLinked(module), .entryParent = m_entryParents.getOptional(module).value_or(ModuleID()) };
     if (!m_linkMoments.isEmpty()) {
         run.linkMoment = m_linkMoments[module.index()];
@@ -3644,6 +3647,7 @@ void Modules::restoreRunsFromBeforeMocks()
         releaseImportersOf(module, ReleasedImporters::All);
         tryReleaseModule(module);
     }
+    Vector<ModuleID> restored;
     m_releasedRunsFromBeforeMocks.removeIf([&](auto& entry) {
         ModuleID module = entry.key;
         const RunFromBeforeMocks& run = entry.value;
@@ -3651,9 +3655,21 @@ void Modules::restoreRunsFromBeforeMocks()
         if (hasReplacement(module))
             return false;
         restoreRunFromBeforeMocks(module, run);
+        restored.append(module);
         m_modulesFromBeforeMocks.set(module.index());
         return true;
     });
+    // If something that one of them uses was replaced meanwhile, the next test file would get two copies of that.
+    auto usesReplacedModule = [&](ModuleID module) {
+        return std::ranges::any_of(m_table.moduleLinks(module), [&](const ModuleLinkData& link) { return isLinkedToCurrentEntry(module, link.targetModule()) == false; });
+    };
+    while (restored.removeAllMatching([&](ModuleID module) {
+        if (!usesReplacedModule(module))
+            return false;
+        m_modulesFromBeforeMocks.clear(module.index());
+        tryReleaseModule(module);
+        return true;
+    })) { }
     // What ran under a mock has read the exports that it patched, also from the module that declares them.
     for (size_t module : std::exchange(m_modulesPatchedThroughOthers, { }))
         releaseImportersOf(moduleWithExportsOf(ModuleID(module)), ReleasedImporters::All);

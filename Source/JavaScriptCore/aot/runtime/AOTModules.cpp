@@ -1737,7 +1737,8 @@ auto Modules::replaceExport(ModuleID module, UniquedStringImpl* name, JSValue va
                     mocked.variablesBeforeMock.set(*this, createTableOfExports());
                 JSValue replaced = readField(instance, field.slot);
                 std::pair place { instance, field.slot.encoded() };
-                bool isPatchedByOtherMock = std::ranges::any_of(m_loaded.values(), [&](auto& loaded) { return loaded->fieldsBeforeMock.contains(place); });
+                bool isPatchedByOtherMock = std::ranges::any_of(m_modulesWithFieldsBeforeMock, [&](uint32_t other) { return ensureLoaded(ModuleID(other)).fieldsBeforeMock.contains(place); });
+                m_modulesWithFieldsBeforeMock.add(m_moduleBeingPatched->index());
                 if (mocked.fieldsBeforeMock.add(place, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get())).isNewEntry && isPatchedByOtherMock)
                     mocked.fieldsPatchedOverOtherMock.add(place);
                 if (ModuleID declaring = fileOf(m_table.exportedField(moduleExport).declaringModule()); declaring != fileOf(*m_moduleBeingPatched))
@@ -9062,6 +9063,7 @@ void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&
     for (auto& entry : std::exchange(m_releasedRunsFromBeforeMocks, { }))
         ensureLoaded(entry.key).runFromBeforeMocks.set(*this, nullptr);
     m_runsHeldByTestFile.clearAll();
+    m_walkOfHeldRuns = { };
     m_requestsUnderMocks.clear();
     for (size_t index : std::exchange(m_libraryModulesWithStoresShown, BitVector())) {
         if (ModuleID module(index); !isMocked(module) && !activeMock(module))
