@@ -246,6 +246,8 @@ static JSObject* tryDescribeProperties(JSGlobalObject* globalObject, JSObject* o
         return nullptr;
     if (object->structure()->mayHaveImmutableProperties())
         return nullptr;
+    if (!isCompiled && object->structure()->maxOffset() == invalidOffset)
+        return constructEmptyObject(globalObject);
 
     Vector<UniquedStringImpl*, 24> names;
     Vector<unsigned, 24> attributes;
@@ -298,12 +300,10 @@ JSValue objectConstructorGetOwnPropertyDescriptors(JSGlobalObject* globalObject,
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode()) {
-        JSObject* descriptors = tryDescribeProperties(globalObject, object);
-        RETURN_IF_EXCEPTION(scope, { });
-        if (descriptors)
-            return descriptors;
-    }
+    JSObject* describedByStructure = tryDescribeProperties(globalObject, object);
+    RETURN_IF_EXCEPTION(scope, { });
+    if (describedByStructure)
+        return describedByStructure;
 #endif
     PropertyNameArrayBuilder properties(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
     object->methodTable()->getOwnPropertyNames(object, globalObject, properties, DontEnumPropertiesMode::Include);
@@ -1220,7 +1220,7 @@ static JSValue defineProperties(JSGlobalObject* globalObject, JSObject* object, 
 #undef RETURN_IF_EXCEPTION_CLEARING_OVERFLOW
 
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && takesEveryNewProperty(object)) {
+    if (!descriptors.isEmpty() && takesEveryNewProperty(object)) {
         bool arePlain = std::ranges::all_of(descriptors, [](const PropertyDescriptor& descriptor) {
             return descriptor.isDataDescriptor() && descriptor.value() && !descriptor.attributes();
         });
