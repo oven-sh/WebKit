@@ -214,7 +214,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     bool isBehindLimitOrHasImageCode() const
     {
 #if ENABLE(AOT)
-        return m_state >= JITCodeBehindLimit && m_state <= ImageCodeBehindLimit;
+        return m_state >= ImageCode && m_state <= ImageCodeBehindLimit;
 #else
         return m_state == JITCodeBehindLimit;
 #endif
@@ -299,14 +299,16 @@ private:
     void crashIfLiteralIsInterpreted() const;
 #endif
 
-    // The states with code stand together, and so do those of isBehindLimitOrHasImageCode().
+    // The states with code stand together, and so do those of isBehindLimitOrHasImageCode(). A match compares with ImageCode once to tell it from those in front of it and behind it.
     enum RegExpState : uint8_t {
         ParseError,
         JITCode,
         ByteCode,
-        JITCodeBehindLimit, // Has the code too, but the interpreter had to finish the last search: see YarrCodeBlock::startsInInterpreter().
 #if ENABLE(AOT)
         ImageCode,
+#endif
+        JITCodeBehindLimit, // Has the code too, but the interpreter had to finish the last search: see YarrCodeBlock::startsInInterpreter().
+#if ENABLE(AOT)
         ImageCodeBehindLimit, // The same for code from an image. Compiled code only looks for ImageCode, and calls match() here.
         ImageAtom,
 #endif

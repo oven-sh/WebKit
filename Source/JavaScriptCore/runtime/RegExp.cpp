@@ -577,6 +577,8 @@ std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullO
 NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
     ASSERT(m_state == ImageCodeBehindLimit);
+    if (startOffset > s.length())
+        return -1;
     if (m_regExpJITCode->startsInInterpreter(s.length())) {
         if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector))
             return *start;
@@ -593,11 +595,9 @@ NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* null
 
 int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
-    ASSERT(m_state == ImageCode || m_state == ImageCodeBehindLimit);
+    ASSERT(m_state == ImageCode);
     if (startOffset > s.length())
         return -1;
-    if (m_state == ImageCodeBehindLimit) [[unlikely]]
-        return matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
 
     auto execute = [&](auto subject) -> MatchResult {
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
@@ -778,6 +778,10 @@ void RegExp::setIsBehindLimit(bool isBehindLimit)
 
 NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
 {
+#if ENABLE(AOT)
+    if (m_state == ImageCodeBehindLimit)
+        return matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, ovector.data());
+#endif
     ASSERT(m_state == JITCodeBehindLimit);
     if (m_regExpJITCode->startsInInterpreter(s.length()))
         return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, ovector.data());
@@ -787,6 +791,14 @@ NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObj
 
 NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
 {
+#if ENABLE(AOT)
+    if (m_state == ImageCodeBehindLimit) {
+        Vector<int, 32> offsetVector;
+        offsetVector.grow(offsetVectorSize());
+        int result = matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data());
+        return result >= 0 ? MatchResult(result, offsetVector[1]) : MatchResult::failed();
+    }
+#endif
     ASSERT(m_state == JITCodeBehindLimit);
     if (m_regExpJITCode->startsInInterpreter(s.length()))
         return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset);

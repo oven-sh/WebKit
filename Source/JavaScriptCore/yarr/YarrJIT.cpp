@@ -2983,6 +2983,40 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
 #if !defined(YARR_FOR_IMAGE)
+    // A loop of the body behind which nothing can fail is not gone back into: the search ends with it. Only other loops, which can take nothing, and the ends of groups that are taken once and have one
+    // alternative may stand between it and the end of its alternative of the body. Everything else counts as a thing that can fail.
+    BitVector loopsBehindWhichNothingCanFail() const
+    {
+        BitVector loops;
+        bool canFail = true;
+        for (size_t i = m_ops.size(); i--;) {
+            const YarrOp& op = m_ops[i];
+            switch (op.m_op) {
+            case YarrOpCode::BodyAlternativeNext:
+            case YarrOpCode::BodyAlternativeEnd:
+                canFail = false;
+                break;
+            case YarrOpCode::SimpleNestedAlternativeEnd:
+            case YarrOpCode::ParenthesesSubpatternOnceEnd: {
+                const PatternTerm& group = *op.m_term;
+                if (group.type != PatternTerm::Type::ParenthesesSubpattern || group.quantityType != QuantifierType::FixedCount || group.quantityMaxCount != 1 || group.parentheses.disjunction->m_alternatives.size() != 1)
+                    canFail = true;
+                break;
+            }
+            case YarrOpCode::Term:
+                if (!isLoop(op))
+                    canFail = true;
+                else if (!canFail)
+                    loops.set(i);
+                break;
+            default:
+                canFail = true;
+                break;
+            }
+        }
+        return loops;
+    }
+
     void planReadLimit()
     {
 #if CPU(X86_64) || CPU(ARM64)
@@ -2991,7 +3025,9 @@ class YarrGenerator final : public YarrJITInfo {
         bool runsOnce = firstLoopRunsOnce();
         unsigned assertions = 0;
         bool counts = false;
-        for (YarrOp& op : m_ops) {
+        BitVector loopsAtEnd = loopsBehindWhichNothingCanFail();
+        for (size_t i = 0; i < m_ops.size(); ++i) {
+            YarrOp& op = m_ops[i];
             if (op.m_op == YarrOpCode::ParentheticalAssertionBegin)
                 ++assertions;
             else if (op.m_op == YarrOpCode::ParentheticalAssertionEnd)
@@ -2999,6 +3035,8 @@ class YarrGenerator final : public YarrJITInfo {
             if (!isLoop(op))
                 continue;
             if (std::exchange(runsOnce, false) && !assertions)
+                continue;
+            if (loopsAtEnd.get(i))
                 continue;
             // What an assertion has read is forgotten once it holds.
             bool countsWhenRead = assertions || (op.m_term->quantityType == QuantifierType::Greedy && !op.m_term->possessive());
@@ -3132,7 +3170,7 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
     // Clobbers regT0.
-    void countReads(const YarrOp& op, CountsReads when, MacroAssembler::RegisterID amount)
+    void countReads(const YarrOp& op, CountsReads when, MacroAssembler::RegisterID amount, bool mayBeZero = true)
     {
 #if CPU(X86_64) || CPU(ARM64)
         if (op.m_countsReads != when)
@@ -3143,7 +3181,7 @@ class YarrGenerator final : public YarrJITInfo {
 #else
         // Many runs take nothing, as the last one of /^\s*(.*?)\s*$/ does at most places. Passing over the count takes one instruction then. On x86-64 it would take as many as the count.
         MacroAssembler::Jump hasReadNothing;
-        if (amount != m_regs.index)
+        if (mayBeZero && amount != m_regs.index)
             hasReadNothing = m_jit.branchTest32(MacroAssembler::Zero, amount);
         m_jit.load32(readsLeft(), m_regs.regT0);
         m_jit.sub32(amount, m_regs.regT0);
@@ -3156,7 +3194,36 @@ class YarrGenerator final : public YarrJITInfo {
         UNUSED_PARAM(op);
         UNUSED_PARAM(when);
         UNUSED_PARAM(amount);
+        UNUSED_PARAM(mayBeZero);
 #endif
+    }
+
+    // Whether the loop goes on with what the term in front of it takes once, as that of \d+ does. Where it's tried again, it has mostly read something.
+    bool hasSameTermInFront(size_t opIndex) const
+    {
+        if (!opIndex || m_ops[opIndex - 1].m_op != YarrOpCode::Term)
+            return false;
+        const PatternTerm& term = *m_ops[opIndex].m_term;
+        const PatternTerm& inFront = *m_ops[opIndex - 1].m_term;
+        if (inFront.type != term.type || inFront.quantityType != QuantifierType::FixedCount)
+            return false;
+        if (term.type == PatternTerm::Type::PatternCharacter)
+            return inFront.patternCharacter == term.patternCharacter;
+        return inFront.characterClass == term.characterClass && inFront.invert() == term.invert();
+    }
+
+    // For a loop that has failed and gives everything back. One like \s* is tried again at each place, and reads nothing at most of them. Passing over it takes two instructions, as many as going
+    // back takes without the count. Clobbers regT0.
+    void loadAndCountFailedRun(size_t opIndex, unsigned countSlot, MacroAssembler::RegisterID countRegister)
+    {
+        const YarrOp& op = m_ops[opIndex];
+        bool passesOverEmptyRun = op.m_countsReads == CountsReads::WhenFailed && (isARM64() || !hasSameTermInFront(opIndex));
+        if (passesOverEmptyRun && isX86_64())
+            m_backtrackingState.append(m_jit.branch32(MacroAssembler::Equal, frameAddress().withOffset(countSlot * sizeof(void*)), MacroAssembler::TrustedImm32(0)));
+        loadFromFrame(countSlot, countRegister);
+        if (passesOverEmptyRun && !isX86_64())
+            m_backtrackingState.append(m_jit.branchTest32(MacroAssembler::Zero, countRegister));
+        countReads(op, CountsReads::WhenFailed, countRegister, !passesOverEmptyRun);
     }
 
     // For a loop of an assertion that takes one more character. Clobbers regT0.
@@ -5315,12 +5382,12 @@ class YarrGenerator final : public YarrJITInfo {
                 willCountReadsByIndex(op);
             if (isLatin1(ch) || m_charSize != CharSize::Char8) {
                 MacroAssembler::JumpList endsRun;
-                MacroAssembler::Label nextCharacter(&m_jit);
                 endsRun.append(atEndOfInput());
+                MacroAssembler::Label nextCharacter(&m_jit);
                 endsRun.append(jumpIfCharNotEquals(ch, op.m_checkedOffset - term->inputPosition, character, term->ignoreCase()));
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
                 if (term->quantityMaxCount == quantifyInfinite)
-                    m_jit.jump(nextCharacter);
+                    notAtEndOfInput().linkTo(nextCharacter, &m_jit);
                 endsRun.link(&m_jit);
             }
             if (countsFromSavedStart)
@@ -5341,6 +5408,7 @@ class YarrGenerator final : public YarrJITInfo {
             MacroAssembler::JumpList failures;
             MacroAssembler::Label loop(&m_jit);
             failures.append(atEndOfInput());
+            MacroAssembler::Label loopBehindCheckOfInput(&m_jit);
             if (m_direction == Backward && m_decodeSurrogatePairs && !U_IS_BMP(ch)) {
                 // Backward astral literal: the frontier-adjacent unit must be the
                 // trail; take it, then require and compare the lead below it, taking
@@ -5382,7 +5450,7 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
 
             if (term->quantityMaxCount == quantifyInfinite)
-                m_jit.jump(loop);
+                notAtEndOfInput().linkTo(loopBehindCheckOfInput, &m_jit);
             else
                 m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
 
@@ -5427,8 +5495,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (term->possessive()) {
             // When term is possessive, we do not need to do backtracking.
             // Just rewind index completely and falling through to the next backtracking.
-            loadFromFrame(term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
-            countReads(op, CountsReads::WhenFailed, countRegister);
+            loadAndCountFailedRun(opIndex, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
             if (m_decodeSurrogatePairs && !U_IS_BMP(term->patternCharacter))
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister);
             rewindIndex(countRegister);
@@ -6130,10 +6197,10 @@ class YarrGenerator final : public YarrJITInfo {
             }
             MacroAssembler::JumpList endsRun;
             MacroAssembler::JumpList endsRunAfterOneUnit;
-            MacroAssembler::Label nextCharacter(&m_jit);
             bool checksInputInRoutine = tableForMatchingByRoutine(*term);
             if (!checksInputInRoutine)
                 endsRun.append(atEndOfInput());
+            MacroAssembler::Label nextCharacter(&m_jit);
             bool hasClaimedSecondUnit = readAndMatchCharacterClassTerm(term, op.m_checkedOffset - term->inputPosition, m_regs.index, endsRun, character, scratch, SurrogatePairAdvance::ClaimsSecondUnitBeforeCallerAdvances, checksInputInRoutine ? InputCheck::FailsIfIndexIsLength : InputCheck::DoneByCaller);
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
             if (m_decodeSurrogatePairs && !hasClaimedSecondUnit)
@@ -6141,9 +6208,15 @@ class YarrGenerator final : public YarrJITInfo {
             else
 #endif
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
-            if (term->quantityMaxCount == quantifyInfinite)
-                m_jit.jump(nextCharacter);
-            else if (!endsRunAfterOneUnit.empty())
+            if (term->quantityMaxCount == quantifyInfinite) {
+                if (checksInputInRoutine)
+                    m_jit.jump(nextCharacter);
+                else {
+                    notAtEndOfInput().linkTo(nextCharacter, &m_jit);
+                    if (!endsRunAfterOneUnit.empty())
+                        endsRun.append(m_jit.jump());
+                }
+            } else if (!endsRunAfterOneUnit.empty())
                 endsRun.append(m_jit.jump());
             if (!endsRunAfterOneUnit.empty()) {
                 endsRunAfterOneUnit.link(&m_jit);
@@ -6209,8 +6282,11 @@ class YarrGenerator final : public YarrJITInfo {
 #if defined(YARR_FOR_IMAGE)
         bool checksInputInRoutine = tableForMatchingByRoutine(*term);
         if (!checksInputInRoutine)
+#else
+        constexpr bool checksInputInRoutine = false;
 #endif
         failures.append(atEndOfInput());
+        MacroAssembler::Label loopBehindCheckOfInput(&m_jit);
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (m_direction == Backward && m_decodeSurrogatePairs) {
@@ -6257,10 +6333,13 @@ class YarrGenerator final : public YarrJITInfo {
         }
         m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
 
-        if (term->quantityMaxCount == quantifyInfinite)
+        if (term->quantityMaxCount == quantifyInfinite && checksInputInRoutine)
             m_jit.jump(loop);
         else {
-            m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
+            if (term->quantityMaxCount == quantifyInfinite)
+                notAtEndOfInput().linkTo(loopBehindCheckOfInput, &m_jit);
+            else
+                m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
             if (!failuresDecrementIndex.empty()) {
                 // Don't emit the superfluous jump to the next instruction if we don't have any failuresDecrementIndex jumps to link.
                 failures.append(m_jit.jump());
@@ -6319,8 +6398,7 @@ class YarrGenerator final : public YarrJITInfo {
         // Important thing is possessive in YarrJIT is optional optimization flag: we can leverage this only when we can use it easily.
         // We can completely ignore this flag and still this is OK.
         if (term->possessive() && (!m_decodeSurrogatePairs || term->isFixedWidthCharacterClass())) {
-            loadFromFrame(term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
-            countReads(op, CountsReads::WhenFailed, countRegister);
+            loadAndCountFailedRun(opIndex, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
             if (m_decodeSurrogatePairs && term->characterClass->hasNonBMPCharacters())
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister); // 2 code units per match.
             rewindIndex(countRegister);
