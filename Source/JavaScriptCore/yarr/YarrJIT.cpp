@@ -2973,6 +2973,7 @@ class YarrGenerator final : public YarrJITInfo {
         uint64_t ways { 1 };
         uint64_t tryingEveryWay { 0 }; // As compiled code does.
         uint64_t tryingEachStateOnce { 0 }; // As the interpreter does with its table. It reads a run once for all places, but each end of a run that may go on in several ways, and each turn of a counted group, is a state of its own at each place.
+        uint64_t emptyWays { 0 }; // Of a group: alternatives without a term. The ways leave them out.
     };
 
     // What to take for a run before the analysis has said whether what follows it can begin with a character that it takes: the most that the table can save, or the least.
@@ -3011,6 +3012,12 @@ class YarrGenerator final : public YarrJITInfo {
                 return std::nullopt;
             uint64_t waysToTurn = 1;
             uint64_t waysToAnyTurn = 0;
+            // A turn that takes nothing is the last one, so its ways do not multiply. Where a least number of turns has to be made there may be several.
+            uint64_t waysToEnd = 1;
+            if (!isFixed && !term.quantityMinCount)
+                waysToEnd += turn->emptyWays;
+            else
+                turn->ways = Steps::sum(turn->ways, turn->emptyWays);
             if (turn->ways == 1)
                 waysToAnyTurn = turns;
             else {
@@ -3019,7 +3026,7 @@ class YarrGenerator final : public YarrJITInfo {
                     waysToTurn = Steps::product(waysToTurn, turn->ways);
                 }
             }
-            return Steps { isFixed ? waysToTurn : Steps::sum(waysToAnyTurn, waysToTurn), Steps::product(waysToAnyTurn, turn->tryingEveryWay), Steps::product(turns, turn->tryingEachStateOnce) };
+            return Steps { Steps::product(isFixed ? waysToTurn : Steps::sum(waysToAnyTurn, waysToTurn), waysToEnd), Steps::product(waysToAnyTurn, turn->tryingEveryWay), Steps::product(turns, turn->tryingEachStateOnce) };
         }
         case PatternTerm::Type::NumberedBackReference:
         case PatternTerm::Type::NamedBackReference:
@@ -3032,22 +3039,40 @@ class YarrGenerator final : public YarrJITInfo {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    // Whether each alternative of a group begins with other characters than the rest, as in /(?:a|b){0,64}e/. Then at most one of them matches at a place, and the ways through the group do not add up.
+    // Whether at most one of the two matches at a place: they begin with other characters, as in a|b, or differ at a later one, as in jan|jun or [ab]x|[bc]y.
+    static bool excludeEachOther(const YarrPattern& pattern, const PatternAlternative& one, const PatternAlternative& other)
+    {
+        if (one.m_minimumSize && other.m_minimumSize && pattern.m_firstFollowSets.areDisjoint(one.m_firstSet, other.m_firstSet))
+            return true;
+        auto takesOneCharacter = [](const PatternTerm& term) {
+            return (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
+                && term.quantityType == QuantifierType::FixedCount && term.quantityMaxCount == 1 && term.matchDirection() == Forward;
+        };
+        for (size_t i = 0; i < std::min(one.m_terms.size(), other.m_terms.size()); ++i) {
+            const PatternTerm& termOfOne = one.m_terms[i];
+            const PatternTerm& termOfOther = other.m_terms[i];
+            if (!takesOneCharacter(termOfOne) || !takesOneCharacter(termOfOther))
+                return false;
+            if (pattern.m_firstFollowSets.areDisjoint(termOfOne.m_matchedSet, termOfOther.m_matchedSet))
+                return true;
+        }
+        return false;
+    }
+
+    // Then the ways through a group do not add up. Leaves out the empty alternatives.
     static bool alternativesExcludeEachOther(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings)
     {
         auto& alternatives = disjunction.m_alternatives;
         // Each is compared with each other.
-        constexpr size_t mostAlternativesCompared = 32;
+        constexpr size_t mostAlternativesCompared = 64;
         if (&disjunction == pattern.m_body || alternatives.size() < 2 || alternatives.size() > mostAlternativesCompared)
             return false;
-        if (std::ranges::any_of(alternatives, [](auto& alternative) { return !alternative->m_minimumSize; }))
-            return false;
-        // Only the analysis knows the first characters.
+        // Only the analysis knows what the terms match.
         if (pattern.m_analysis != PatternAnalysis::Performed)
             return savings == SavingsInRuns::Least;
         for (size_t i = 1; i < alternatives.size(); ++i) {
             for (size_t j = 0; j < i; ++j) {
-                if (!pattern.m_firstFollowSets.areDisjoint(alternatives[i]->m_firstSet, alternatives[j]->m_firstSet))
+                if (!alternatives[i]->m_terms.isEmpty() && !alternatives[j]->m_terms.isEmpty() && !excludeEachOther(pattern, *alternatives[i], *alternatives[j]))
                     return false;
             }
         }
@@ -3062,6 +3087,10 @@ class YarrGenerator final : public YarrJITInfo {
         const bool excludeEachOther = alternativesExcludeEachOther(pattern, disjunction, savings);
         Steps result { 0, 0, 0 };
         for (auto& alternative : disjunction.m_alternatives) {
+            if (alternative->m_terms.isEmpty()) {
+                ++result.emptyWays;
+                continue;
+            }
             Steps inAlternative { 1, 0, 0 };
             for (auto& term : alternative->m_terms) {
                 auto steps = stepsFromOnePlace(pattern, term, savings, stackCheck);

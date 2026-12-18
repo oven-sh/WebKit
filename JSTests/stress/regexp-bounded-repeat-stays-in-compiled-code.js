@@ -33,7 +33,13 @@ for (const [regExp, text, found] of [
     [/(?:A|b){0,64}e/i, ab, 65],
     [/(?:[a-c]x?|[^a-e]){0,64}e/, ab, 65],
     [/(?:a|\u{1f600}|\p{Nd}){0,64}e/u, a, 65],
+    [/(?:[ab]x|[bc]y){0,64}e/, "axby".repeat(length / 4), 129],
+    [/(?:jan|jun|jul|j){0,40}e/, "junjanj".repeat(500), 93],
     // Several of them may, or one takes nothing.
+    [/(?:a|){3,20}e/, a, 21],
+    [/(?:(?:a|){0,4}b?){0,9}e/, a, 37],
+    [/(?:a|b|){0,20}e/, ab, 21],
+    [/(?:ab|a[bc]c?){0,11}e/, ab, 23],
     [/(?:[ab]c?|[bc]){0,11}e/, ab, 12],
     [/(?:[ab]b|[ba]a?){0,11}e/, ab, 23],
     [/(?:a|A){0,11}e/i, a, 12],
@@ -90,6 +96,10 @@ if (matchesLeft(/a/) !== undefined && !jscOptions().useExecutableAllocationFuzz)
     const long = "a".repeat(20000);
     for (const regExp of [/(?:ab?){0,64}e/, /(?:ab{0,3}){0,64}e/, /(?:ab??c?){0,64}e/, /((?:a{2}){0,64})(a?)e/, /(?:aa){0,500}e/, /(?:a|aa){0,5}e/, /(?:ab?|c){0,64}e/, /(?:a|b){0,64}e/, /(?:b|c|a|d){0,64}e/, /(?:A|b){0,64}e/i, /(?:a|\u{1f600}){0,64}e/u]) {
         shouldBe(regExp.exec(long), null, `${regExp} in a long text`);
+        shouldBe(matchesLeft(regExp), 0, `matches of ${regExp} that are left`);
+    }
+    for (const [regExp, text] of [[/(?:[ab]x|[bc]y){0,64}e/, "axby"], [/(?:jan|jun|jul|feb){0,64}e/, "junjan"], [/(?:a|){0,60}e/, "a"], [/(?:|b|a){0,60}e/, "ab"]]) {
+        shouldBe(regExp.exec(text.repeat(5000)), null, `${regExp} in a long text`);
         shouldBe(matchesLeft(regExp), 0, `matches of ${regExp} that are left`);
     }
     for (const regExp of [/(?:ab?a?){0,11}e/, /a{0,3000}e/, /(a{0,2}){0,8}e/, /(?:a|a){0,11}e/, /(?:a|aa){0,11}e/, /((a{0,2}){0,2}){0,4}e/]) {
