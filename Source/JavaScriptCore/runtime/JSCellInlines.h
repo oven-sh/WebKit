@@ -257,6 +257,19 @@ ALWAYS_INLINE bool JSCell::isPristine() const
     return TypeInfo::isPristine(inlineTypeFlags());
 }
 
+inline void JSCell::setStructureIDAndType(StructureID structureID, JSType type)
+{
+    constexpr unsigned shiftOfType = 8 * OBJECT_OFFSETOF(JSCell, m_type);
+    constexpr uint64_t changedBits = (0xffull << shiftOfType) | std::numeric_limits<uint32_t>::max();
+    static_assert(!OBJECT_OFFSETOF(JSCell, m_structureID) && sizeof(StructureID) == sizeof(uint32_t));
+    uint64_t bits = (static_cast<uint64_t>(type) << shiftOfType) | structureID.bits();
+    // The state and the lock can change meanwhile.
+    std::bit_cast<WTF::Atomic<uint64_t>*>(this)->transaction([&](uint64_t& header) {
+        header = (header & ~changedBits) | bits;
+        return true;
+    });
+}
+
 ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
 {
     if (ASSERT_ENABLED && isObject())
