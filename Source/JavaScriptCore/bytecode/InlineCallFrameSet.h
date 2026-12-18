@@ -26,6 +26,7 @@
 #pragma once
 
 #include "InlineCallFrame.h"
+#include "ProfilerExecutionCounter.h"
 
 #include <wtf/Bag.h>
 #include <wtf/RefCounted.h>
@@ -41,6 +42,9 @@ public:
     
     InlineCallFrame* add();
 
+    // See operationDidExitForCatchInlinedForDecimals().
+    Profiler::ExecutionCounter& turnsInFramesWithCatch() LIFETIME_BOUND { return m_turnsInFramesWithCatch; }
+
     using FrameBag = Bag<InlineCallFrame, RawPtrTraits<InlineCallFrame>, InlineCallFrameMalloc>;
     typedef FrameBag::iterator iterator;
     iterator begin() LIFETIME_BOUND { return m_frames.begin(); }
@@ -48,6 +52,7 @@ public:
 
 private:
     FrameBag m_frames;
+    Profiler::ExecutionCounter m_turnsInFramesWithCatch;
 };
 
 } // namespace JSC

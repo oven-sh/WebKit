@@ -1,0 +1,48 @@
+# So many that what is alive across them has words of its own in the frame.
+# sink(async (a, b, c, d, pause, seen) => { await pause; await pause; const sum = a.add(b), isLess = sum.lessThan(c), text = sum.toString(); await pause; await pause; await pause; await pause; await pause; await pause; await pause; await pause(); const product = sum.multiply(d); await pause(); seen.push(a, b, c, d, sum, isLess, text, product); });
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalRuns >= 2
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; await show(seen => f(amounts[0], amounts[1], amounts[2], amounts[3], pause, seen)); await show(seen => f({ add: () => amounts[5], toString: () => "other" }, amounts[1], amounts[2], amounts[3], pause, seen)); };
+# CHECK: 0:0.25 1:0.75 2:1.5 3:2.5 4:1 5:true 6:1 7:2.5 spoiled 0
+# CHECK-NEXT: 0:other 1:0.75 2:1.5 3:2.5 4:0.95 5:true 6:0.95 7:2.375 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2 calleeName="sink"
+    v4 = Undefined
+    Return v4
+}
+function f1 module=m0 kind=Arrow flags=[IsAsync] length=6 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}, {type=anything}, {type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything, v2: anything, v3: anything, v4: undefined|null|function, v5: anything):
+    v6 = Await v4, v0, v1, v2, v3, v4, v5
+    v7 = Await v4, v0, v1, v2, v3, v4, v5
+    v8 = PropGet v0 key="add"
+    v9 = Call v8, v0, v1 calleeKey="add" calleeName="a.add"
+    v10 = PropGet v9 key="lessThan"
+    v11 = Call v10, v9, v2 calleeKey="lessThan" calleeName="sum.lessThan"
+    v12 = PropGet v9 key="toString"
+    v13 = Call v12, v9 calleeKey="toString" calleeName="sum.toString"
+    v14 = Await v4, v0, v1, v2, v3, v4, v5
+    v15 = Await v4, v0, v1, v2, v3, v4, v5
+    v16 = Await v4, v0, v1, v2, v3, v4, v5
+    v17 = Await v4, v0, v1, v2, v3, v4, v5
+    v18 = Await v4, v0, v1, v2, v3, v4, v5
+    v19 = Await v4, v0, v1, v2, v3, v4, v5
+    v20 = Await v4, v0, v1, v2, v3, v4, v5
+    v21 = Call v4 calleeName="pause"
+    v22 = Await v21, v0, v1, v2, v3, v4, v5
+    v23 = PropGet v9 key="multiply"
+    v24 = Call v23, v9, v3 calleeKey="multiply" calleeName="sum.multiply"
+    v25 = Call v4 calleeName="pause"
+    v26 = Await v25, v0, v1, v2, v3, v4, v5
+    v27 = PropGet v5 key="push"
+    v28 = Call v27, v5, v0, v1, v2, v3, v9, v11, v13, v24 calleeKey="push" calleeName="seen.push"
+    v29 = Undefined
+    Return v29
+}

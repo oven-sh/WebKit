@@ -105,6 +105,10 @@ public:
     DFG::CommonData common;
     OSRExitStream m_osrExits;
     DFG::OSRExitStubs m_osrExitStubs;
+    // The DFG code that this was compiled from, see CodeBlock::nextCodeBlockInLoops().
+    WriteBarrier<CodeBlock> m_replacedCodeBlock; // Weak, unless the function runs.
+    WriteBarrier<CodeBlock> m_enteringCodeBlock;
+    bool m_hasExitedToCheckpoint { false };
     RegisterAtOffsetList m_calleeSaveRegisters;
     SegmentedVector<OSRExitDescriptor, 8> osrExitDescriptors;
     Vector<EncodedJSValue, 0, CrashOnOverflow, 16, ValuesMalloc> osrExitConstants;

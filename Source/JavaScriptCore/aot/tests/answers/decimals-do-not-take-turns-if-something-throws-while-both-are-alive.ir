@@ -1,0 +1,155 @@
+# The handler is not passed the total, and finds it as it was in front of the sum: in the block of the sum, behind a join and behind a branch.
+# function checked(total, list, check, take) { try { for (const x of list) { const sum = total.add(x); check(); total = sum; } } catch { } take(total); } function behindJoin(total, list, check, take, less) { try { for (const x of list) { const sum = less ? total.subtract(x) : total.add(x); check(); total = sum; } } catch { } take(total); } function inFrontOfBranch(total, list, check, take, less) { try { for (const x of list) { const sum = total.add(x); if (!less) check(); total = sum; } } catch { } take(total); } sink(checked, behindJoin, inFrontOfBranch, new Decimal(0));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalRuns >= 4
+# STATISTIC: DecimalsReused = 0
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, g, h, zero) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; for (const each of [f, g, h]) await show(seen => { for (const less of [false, true]) { let turns = 0; each(zero, amounts, () => { if (++turns == 3) throw 1; }, value => { seen.push(value); }, less); } }); };
+# CHECK: 0:1 1:1 spoiled 0
+# CHECK-NEXT: 0:1 1:-1 spoiled 0
+# CHECK-NEXT: 0:1 1:6 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f2
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]}
+    v4 = NewClosure function=f3
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]}
+    v6 = Builtin builtin=GlobalThis
+    v7 = PropGet v6 key="sink" [isFreeName]
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="Decimal" [isFreeName]
+    v10 = Integer
+    v11 = Construct v9, -, v10 calleeName="Decimal"
+    v12 = Call v7, -, v1, v3, v5, v11 calleeName="sink"
+    v13 = Undefined
+    Return v13
+}
+function f1 name="checked" module=m0 flags=[HasExplicitName] length=4 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|string|Array, v2: undefined|null|function, v3: undefined|null|function):
+    Jump -> next b1()
+  b1() handler=b8(v0):
+    v4 = IteratorOpen v1
+    Jump -> next b2(v0)
+  b2(v5) handler=b8(v5):
+    LoopHint
+    v7 = IteratorResume v4
+    v8 = ResultAt v7
+    v9 = ResultAt v7 index=1
+    Branch v8 -> taken b3(), notTaken b4()
+  b3() handler=b8(v5):
+    Jump -> next b9(v5)
+  b4() handler=b8(v5):
+    Jump -> next b5()
+  b5() handler=b7(v5):
+    v10 = PropGet v5 key="add"
+    v11 = Call v10, v5, v9 calleeKey="add" calleeName="total.add"
+    v12 = Call v2 calleeName="check"
+    v13 = Convert v11 declared={type=anything flags=[IsExpected]}
+    Jump -> next b6()
+  b6() handler=b7(v13):
+    Jump -> next b2(v13)
+  b7(v14) role=IterationCleanup subject=v4 handler=b8(v14):
+    v15 = CatchException
+    IteratorClose v4 completion=Throw
+    Rethrow v15
+  b8(v17) role=CatchHandler:
+    v18 = CatchValue
+    Jump -> next b9(v17)
+  b9(v19):
+    v20 = Call v3, -, v19 calleeName="take"
+    v21 = Undefined
+    Return v21
+}
+function f2 name="behindJoin" module=m0 flags=[HasExplicitName] length=5 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|string|Array, v2: undefined|null|function, v3: undefined|null|function, v4: anything):
+    Jump -> next b1()
+  b1() handler=b11(v0):
+    v5 = IteratorOpen v1
+    Jump -> next b2(v0)
+  b2(v6) handler=b11(v6):
+    LoopHint
+    v8 = IteratorResume v5
+    v9 = ResultAt v8
+    v10 = ResultAt v8 index=1
+    Branch v9 -> taken b3(), notTaken b4()
+  b3() handler=b11(v6):
+    Jump -> next b12(v6)
+  b4() handler=b11(v6):
+    Jump -> next b5()
+  b5() handler=b10(v6):
+    v11 = ToBoolean v4
+    Branch v11 -> taken b6(| 0), notTaken b7(| 0)
+  b6(v12) handler=b10(v6):
+    v13 = PropGet v6 key="subtract"
+    v14 = Call v13, v6, v10 calleeKey="subtract" calleeName="total.subtract"
+    Jump -> next b8(v14)
+  b7(v15) handler=b10(v6):
+    v16 = PropGet v6 key="add"
+    v17 = Call v16, v6, v10 calleeKey="add" calleeName="total.add"
+    Jump -> next b8(v17)
+  b8(v18) handler=b10(v6):
+    v19 = Call v2 calleeName="check"
+    v20 = Convert v18 declared={type=anything flags=[IsExpected]}
+    Jump -> next b9()
+  b9() handler=b10(v20):
+    Jump -> next b2(v20)
+  b10(v21) role=IterationCleanup subject=v5 handler=b11(v21):
+    v22 = CatchException
+    IteratorClose v5 completion=Throw
+    Rethrow v22
+  b11(v24) role=CatchHandler:
+    v25 = CatchValue
+    Jump -> next b12(v24)
+  b12(v26):
+    v27 = Call v3, -, v26 calleeName="take"
+    v28 = Undefined
+    Return v28
+}
+function f3 name="inFrontOfBranch" module=m0 flags=[HasExplicitName] length=5 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|string|Array, v2: undefined|null|function, v3: undefined|null|function, v4: anything):
+    Jump -> next b1()
+  b1() handler=b11(v0):
+    v5 = IteratorOpen v1
+    Jump -> next b2(v0)
+  b2(v6) handler=b11(v6):
+    LoopHint
+    v8 = IteratorResume v5
+    v9 = ResultAt v8
+    v10 = ResultAt v8 index=1
+    Branch v9 -> taken b3(), notTaken b4()
+  b3() handler=b11(v6):
+    Jump -> next b12(v6)
+  b4() handler=b11(v6):
+    Jump -> next b5()
+  b5() handler=b10(v6):
+    v11 = PropGet v6 key="add"
+    v12 = Call v11, v6, v10 calleeKey="add" calleeName="total.add"
+    v13 = ToBoolean v4
+    Branch v13 -> taken b6(| 0), notTaken b7(| 0)
+  b6(v14) handler=b10(v6):
+    Jump -> next b8()
+  b7(v15) handler=b10(v6):
+    v16 = Call v2 calleeName="check"
+    Jump -> next b8()
+  b8() handler=b10(v6):
+    v17 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b9()
+  b9() handler=b10(v17):
+    Jump -> next b2(v17)
+  b10(v18) role=IterationCleanup subject=v5 handler=b11(v18):
+    v19 = CatchException
+    IteratorClose v5 completion=Throw
+    Rethrow v19
+  b11(v21) role=CatchHandler:
+    v22 = CatchValue
+    Jump -> next b12(v21)
+  b12(v23):
+    v24 = Call v3, -, v23 calleeName="take"
+    v25 = Undefined
+    Return v25
+}

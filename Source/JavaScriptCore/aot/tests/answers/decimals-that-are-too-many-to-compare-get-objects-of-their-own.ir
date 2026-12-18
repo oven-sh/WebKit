@@ -1,0 +1,2454 @@
+# The store comes behind the last one that is looked at.
+# const zero = new Decimal(0), one = new Decimal(1), rows = []; for (let i = 0; i < 6; ++i) rows.push({ v: new Decimal(i + 1), w: new Decimal(i), on: i % 3 == 1, n: i }); const out = []; function many(o, l) { for (let i = 0; i < l.length; ++i) { const x = l[i]; out[0] = x.v.add(one); out[1] = x.v.add(one); out[2] = x.v.add(one); out[3] = x.v.add(one); out[4] = x.v.add(one); out[5] = x.v.add(one); out[6] = x.v.add(one); out[7] = x.v.add(one); out[8] = x.v.add(one); out[9] = x.v.add(one); out[10] = x.v.add(one); out[11] = x.v.add(one); out[12] = x.v.add(one); out[13] = x.v.add(one); out[14] = x.v.add(one); out[15] = x.v.add(one); out[16] = x.v.add(one); out[17] = x.v.add(one); out[18] = x.v.add(one); out[19] = x.v.add(one); out[20] = x.v.add(one); out[21] = x.v.add(one); out[22] = x.v.add(one); out[23] = x.v.add(one); out[24] = x.v.add(one); out[25] = x.v.add(one); out[26] = x.v.add(one); out[27] = x.v.add(one); out[28] = x.v.add(one); out[29] = x.v.add(one); out[30] = x.v.add(one); out[31] = x.v.add(one); out[32] = x.v.add(one); out[33] = x.v.add(one); out[34] = x.v.add(one); out[35] = x.v.add(one); out[36] = x.v.add(one); out[37] = x.v.add(one); out[38] = x.v.add(one); out[39] = x.v.add(one); out[40] = x.v.add(one); out[41] = x.v.add(one); out[42] = x.v.add(one); out[43] = x.v.add(one); out[44] = x.v.add(one); out[45] = x.v.add(one); out[46] = x.v.add(one); out[47] = x.v.add(one); out[48] = x.v.add(one); out[49] = x.v.add(one); out[50] = x.v.add(one); out[51] = x.v.add(one); out[52] = x.v.add(one); out[53] = x.v.add(one); out[54] = x.v.add(one); out[55] = x.v.add(one); out[56] = x.v.add(one); out[57] = x.v.add(one); out[58] = x.v.add(one); out[59] = x.v.add(one); out[60] = x.v.add(one); out[61] = x.v.add(one); out[62] = x.v.add(one); out[63] = x.v.add(one); out[64] = x.v.add(one); out[65] = x.v.add(one); out[66] = x.v.add(one); out[67] = x.v.add(one); out[68] = x.v.add(one); out[69] = x.v.add(one); out[70] = x.v.add(one); out[71] = x.v.add(one); out[72] = x.v.add(one); out[73] = x.v.add(one); out[74] = x.v.add(one); out[75] = x.v.add(one); out[76] = x.v.add(one); out[77] = x.v.add(one); out[78] = x.v.add(one); out[79] = x.v.add(one); out[80] = x.v.add(one); out[81] = x.v.add(one); out[82] = x.v.add(one); out[83] = x.v.add(one); out[84] = x.v.add(one); out[85] = x.v.add(one); out[86] = x.v.add(one); out[87] = x.v.add(one); out[88] = x.v.add(one); out[89] = x.v.add(one); out[90] = x.v.add(one); out[91] = x.v.add(one); out[92] = x.v.add(one); out[93] = x.v.add(one); out[94] = x.v.add(one); out[95] = x.v.add(one); out[96] = x.v.add(one); out[97] = x.v.add(one); out[98] = x.v.add(one); out[99] = x.v.add(one); out[100] = x.v.add(one); out[101] = x.v.add(one); out[102] = x.v.add(one); out[103] = x.v.add(one); out[104] = x.v.add(one); out[105] = x.v.add(one); out[106] = x.v.add(one); out[107] = x.v.add(one); out[108] = x.v.add(one); out[109] = x.v.add(one); out[110] = x.v.add(one); out[111] = x.v.add(one); out[112] = x.v.add(one); out[113] = x.v.add(one); out[114] = x.v.add(one); out[115] = x.v.add(one); out[116] = x.v.add(one); out[117] = x.v.add(one); out[118] = x.v.add(one); out[119] = x.v.add(one); out[120] = x.v.add(one); out[121] = x.v.add(one); out[122] = x.v.add(one); out[123] = x.v.add(one); out[124] = x.v.add(one); out[125] = x.v.add(one); out[126] = x.v.add(one); out[127] = x.v.add(one); out[128] = x.v.add(one); out[129] = x.v.add(one); out[130] = x.v.add(one); out[131] = x.v.add(one); out[132] = x.v.add(one); out[133] = x.v.add(one); out[134] = x.v.add(one); out[135] = x.v.add(one); out[136] = x.v.add(one); out[137] = x.v.add(one); out[138] = x.v.add(one); out[139] = x.v.add(one); out[140] = x.v.add(one); out[141] = x.v.add(one); out[142] = x.v.add(one); out[143] = x.v.add(one); out[144] = x.v.add(one); out[145] = x.v.add(one); out[146] = x.v.add(one); out[147] = x.v.add(one); out[148] = x.v.add(one); out[149] = x.v.add(one); out[150] = x.v.add(one); out[151] = x.v.add(one); out[152] = x.v.add(one); out[153] = x.v.add(one); out[154] = x.v.add(one); out[155] = x.v.add(one); out[156] = x.v.add(one); out[157] = x.v.add(one); out[158] = x.v.add(one); out[159] = x.v.add(one); out[160] = x.v.add(one); out[161] = x.v.add(one); out[162] = x.v.add(one); out[163] = x.v.add(one); out[164] = x.v.add(one); out[165] = x.v.add(one); out[166] = x.v.add(one); out[167] = x.v.add(one); out[168] = x.v.add(one); out[169] = x.v.add(one); out[170] = x.v.add(one); out[171] = x.v.add(one); out[172] = x.v.add(one); out[173] = x.v.add(one); out[174] = x.v.add(one); out[175] = x.v.add(one); out[176] = x.v.add(one); out[177] = x.v.add(one); out[178] = x.v.add(one); out[179] = x.v.add(one); out[180] = x.v.add(one); out[181] = x.v.add(one); out[182] = x.v.add(one); out[183] = x.v.add(one); out[184] = x.v.add(one); out[185] = x.v.add(one); out[186] = x.v.add(one); out[187] = x.v.add(one); out[188] = x.v.add(one); out[189] = x.v.add(one); out[190] = x.v.add(one); out[191] = x.v.add(one); out[192] = x.v.add(one); out[193] = x.v.add(one); out[194] = x.v.add(one); out[195] = x.v.add(one); out[196] = x.v.add(one); out[197] = x.v.add(one); out[198] = x.v.add(one); out[199] = x.v.add(one); out[200] = x.v.add(one); out[201] = x.v.add(one); out[202] = x.v.add(one); out[203] = x.v.add(one); out[204] = x.v.add(one); out[205] = x.v.add(one); out[206] = x.v.add(one); out[207] = x.v.add(one); out[208] = x.v.add(one); out[209] = x.v.add(one); out[210] = x.v.add(one); out[211] = x.v.add(one); out[212] = x.v.add(one); out[213] = x.v.add(one); out[214] = x.v.add(one); out[215] = x.v.add(one); out[216] = x.v.add(one); out[217] = x.v.add(one); out[218] = x.v.add(one); out[219] = x.v.add(one); out[220] = x.v.add(one); out[221] = x.v.add(one); out[222] = x.v.add(one); out[223] = x.v.add(one); out[224] = x.v.add(one); out[225] = x.v.add(one); out[226] = x.v.add(one); out[227] = x.v.add(one); out[228] = x.v.add(one); out[229] = x.v.add(one); out[230] = x.v.add(one); out[231] = x.v.add(one); out[232] = x.v.add(one); out[233] = x.v.add(one); out[234] = x.v.add(one); out[235] = x.v.add(one); out[236] = x.v.add(one); out[237] = x.v.add(one); out[238] = x.v.add(one); out[239] = x.v.add(one); out[240] = x.v.add(one); out[241] = x.v.add(one); out[242] = x.v.add(one); out[243] = x.v.add(one); out[244] = x.v.add(one); out[245] = x.v.add(one); out[246] = x.v.add(one); out[247] = x.v.add(one); out[248] = x.v.add(one); out[249] = x.v.add(one); out[250] = x.v.add(one); out[251] = x.v.add(one); out[252] = x.v.add(one); out[253] = x.v.add(one); out[254] = x.v.add(one); out[255] = x.v.add(one); out[256] = x.v.add(one); out[257] = x.v.add(one); out[258] = x.v.add(one); out[259] = x.v.add(one); o.total = o.total.add(x.v); } return o.total; } sink(() => String(many({ total: one }, rows)) + String(out[259]));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 0
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (...all) => { for (const f of all) { try { print(await f()); } catch (error) { print("threw " + error); } } }; sink.turns = 6; sink.every = 3; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { };
+# CHECK: 227
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 module=m0 fields=[{key="total" declared={type=anything} flags=[IsRequired]}] place=6721 ownFieldCount=1
+layout L1 module=m0 fields=[{key="n" declared={type=anything} flags=[IsRequired]}, {key="on" declared={type=anything} flags=[IsRequired]}, {key="v" declared={type=anything} flags=[IsRequired]}, {key="w" declared={type=anything} flags=[IsRequired]}] declaredOrder=[2, 3, 1, 0] place=100 ownFieldCount=4
+variable g0 name="many" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="one" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+variable g2 name="rows" module=m0 declared={type=absent|Array flags=[IsExpected]} flags=[IsImmutable] place=4
+variable g3 name="out" module=m0 declared={type=absent|Array flags=[IsExpected]} flags=[IsImmutable] place=5
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Decimal" [isFreeName]
+    v2 = Integer
+    v3 = Construct v1, -, v2 calleeName="Decimal" @17 @13
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer integer=1
+    v7 = Construct v5, -, v6 calleeName="Decimal" @39 @35
+    PutModuleVariable v7 variable=g1
+    v9 = Data data=d0
+    PutModuleVariable v9 variable=g2
+    v11 = Integer
+    v12 = Convert v11 declared={type=number flags=[IsExpected]}
+    Jump -> next b1(v12)
+  b1(v13):
+    LoopHint
+    v15 = Integer integer=6
+    v16 = Less v13, v15
+    Branch v16 -> taken b2(), notTaken b3()
+  b2():
+    v17 = PropGet v9 key="push" @90
+    v18 = Builtin builtin=GlobalThis
+    v19 = PropGet v18 key="Decimal" [isFreeName]
+    v20 = Integer integer=1
+    v21 = Add v13, v20
+    v22 = Construct v19, -, v21 calleeName="Decimal" @109 @105
+    v23 = Builtin builtin=GlobalThis
+    v24 = PropGet v23 key="Decimal" [isFreeName]
+    v25 = Construct v24, -, v13 calleeName="Decimal" @132 @128
+    v26 = Integer integer=3
+    v27 = Mod v13, v26
+    v28 = Integer integer=1
+    v29 = Eq v27, v28
+    v30 = NewObject -, v22, v25, v29, v13 layout=L1 fields=[2, 3, 1, 0]
+    v31 = FinishObject v30
+    v32 = Call v17, v9, v31 calleeKey="push" calleeName="rows.push" @95
+    v33 = Increment v13
+    v34 = Convert v33 declared={type=number flags=[IsExpected]}
+    Jump -> next b1(v34)
+  b3():
+    v35 = Data data=d1
+    PutModuleVariable v35 variable=g3
+    v37 = Builtin builtin=GlobalThis
+    v38 = PropGet v37 key="sink" [isFreeName]
+    v39 = NewClosure function=f2
+    v40 = Call v38, -, v39 calleeName="sink" @6698
+    v41 = Undefined
+    Return v41
+}
+function f1 name="many" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array):
+    v2 = Integer
+    v3 = Convert v2 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v3)
+  b1(v4):
+    LoopHint
+    v6 = PropGet v1 key="length" @227
+    v7 = Less v4, v6
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = ElemGet v1, v4 @254
+    v9 = GetModuleVariable variable=g3
+    v10 = CheckInitialized v9 name="out"
+    v11 = Integer
+    v12 = PropGet v8 key="v" @269
+    v13 = PropGet v12 key="add" @271
+    v14 = GetModuleVariable variable=g1
+    v15 = CheckInitialized v14 name="one"
+    v16 = Call v13, v12, v15 calleeKey="add" calleeName="x.v.add" @273
+    ElemSet v10, v11, v16
+    v18 = GetModuleVariable variable=g3
+    v19 = CheckInitialized v18 name="out"
+    v20 = Integer integer=1
+    v21 = PropGet v8 key="v" @292
+    v22 = PropGet v21 key="add" @294
+    v23 = GetModuleVariable variable=g1
+    v24 = CheckInitialized v23 name="one"
+    v25 = Call v22, v21, v24 calleeKey="add" calleeName="x.v.add" @296
+    ElemSet v19, v20, v25
+    v27 = GetModuleVariable variable=g3
+    v28 = CheckInitialized v27 name="out"
+    v29 = Integer integer=2
+    v30 = PropGet v8 key="v" @315
+    v31 = PropGet v30 key="add" @317
+    v32 = GetModuleVariable variable=g1
+    v33 = CheckInitialized v32 name="one"
+    v34 = Call v31, v30, v33 calleeKey="add" calleeName="x.v.add" @319
+    ElemSet v28, v29, v34
+    v36 = GetModuleVariable variable=g3
+    v37 = CheckInitialized v36 name="out"
+    v38 = Integer integer=3
+    v39 = PropGet v8 key="v" @338
+    v40 = PropGet v39 key="add" @340
+    v41 = GetModuleVariable variable=g1
+    v42 = CheckInitialized v41 name="one"
+    v43 = Call v40, v39, v42 calleeKey="add" calleeName="x.v.add" @342
+    ElemSet v37, v38, v43
+    v45 = GetModuleVariable variable=g3
+    v46 = CheckInitialized v45 name="out"
+    v47 = Integer integer=4
+    v48 = PropGet v8 key="v" @361
+    v49 = PropGet v48 key="add" @363
+    v50 = GetModuleVariable variable=g1
+    v51 = CheckInitialized v50 name="one"
+    v52 = Call v49, v48, v51 calleeKey="add" calleeName="x.v.add" @365
+    ElemSet v46, v47, v52
+    v54 = GetModuleVariable variable=g3
+    v55 = CheckInitialized v54 name="out"
+    v56 = Integer integer=5
+    v57 = PropGet v8 key="v" @384
+    v58 = PropGet v57 key="add" @386
+    v59 = GetModuleVariable variable=g1
+    v60 = CheckInitialized v59 name="one"
+    v61 = Call v58, v57, v60 calleeKey="add" calleeName="x.v.add" @388
+    ElemSet v55, v56, v61
+    v63 = GetModuleVariable variable=g3
+    v64 = CheckInitialized v63 name="out"
+    v65 = Integer integer=6
+    v66 = PropGet v8 key="v" @407
+    v67 = PropGet v66 key="add" @409
+    v68 = GetModuleVariable variable=g1
+    v69 = CheckInitialized v68 name="one"
+    v70 = Call v67, v66, v69 calleeKey="add" calleeName="x.v.add" @411
+    ElemSet v64, v65, v70
+    v72 = GetModuleVariable variable=g3
+    v73 = CheckInitialized v72 name="out"
+    v74 = Integer integer=7
+    v75 = PropGet v8 key="v" @430
+    v76 = PropGet v75 key="add" @432
+    v77 = GetModuleVariable variable=g1
+    v78 = CheckInitialized v77 name="one"
+    v79 = Call v76, v75, v78 calleeKey="add" calleeName="x.v.add" @434
+    ElemSet v73, v74, v79
+    v81 = GetModuleVariable variable=g3
+    v82 = CheckInitialized v81 name="out"
+    v83 = Integer integer=8
+    v84 = PropGet v8 key="v" @453
+    v85 = PropGet v84 key="add" @455
+    v86 = GetModuleVariable variable=g1
+    v87 = CheckInitialized v86 name="one"
+    v88 = Call v85, v84, v87 calleeKey="add" calleeName="x.v.add" @457
+    ElemSet v82, v83, v88
+    v90 = GetModuleVariable variable=g3
+    v91 = CheckInitialized v90 name="out"
+    v92 = Integer integer=9
+    v93 = PropGet v8 key="v" @476
+    v94 = PropGet v93 key="add" @478
+    v95 = GetModuleVariable variable=g1
+    v96 = CheckInitialized v95 name="one"
+    v97 = Call v94, v93, v96 calleeKey="add" calleeName="x.v.add" @480
+    ElemSet v91, v92, v97
+    v99 = GetModuleVariable variable=g3
+    v100 = CheckInitialized v99 name="out"
+    v101 = Integer integer=10
+    v102 = PropGet v8 key="v" @500
+    v103 = PropGet v102 key="add" @502
+    v104 = GetModuleVariable variable=g1
+    v105 = CheckInitialized v104 name="one"
+    v106 = Call v103, v102, v105 calleeKey="add" calleeName="x.v.add" @504
+    ElemSet v100, v101, v106
+    v108 = GetModuleVariable variable=g3
+    v109 = CheckInitialized v108 name="out"
+    v110 = Integer integer=11
+    v111 = PropGet v8 key="v" @524
+    v112 = PropGet v111 key="add" @526
+    v113 = GetModuleVariable variable=g1
+    v114 = CheckInitialized v113 name="one"
+    v115 = Call v112, v111, v114 calleeKey="add" calleeName="x.v.add" @528
+    ElemSet v109, v110, v115
+    v117 = GetModuleVariable variable=g3
+    v118 = CheckInitialized v117 name="out"
+    v119 = Integer integer=12
+    v120 = PropGet v8 key="v" @548
+    v121 = PropGet v120 key="add" @550
+    v122 = GetModuleVariable variable=g1
+    v123 = CheckInitialized v122 name="one"
+    v124 = Call v121, v120, v123 calleeKey="add" calleeName="x.v.add" @552
+    ElemSet v118, v119, v124
+    v126 = GetModuleVariable variable=g3
+    v127 = CheckInitialized v126 name="out"
+    v128 = Integer integer=13
+    v129 = PropGet v8 key="v" @572
+    v130 = PropGet v129 key="add" @574
+    v131 = GetModuleVariable variable=g1
+    v132 = CheckInitialized v131 name="one"
+    v133 = Call v130, v129, v132 calleeKey="add" calleeName="x.v.add" @576
+    ElemSet v127, v128, v133
+    v135 = GetModuleVariable variable=g3
+    v136 = CheckInitialized v135 name="out"
+    v137 = Integer integer=14
+    v138 = PropGet v8 key="v" @596
+    v139 = PropGet v138 key="add" @598
+    v140 = GetModuleVariable variable=g1
+    v141 = CheckInitialized v140 name="one"
+    v142 = Call v139, v138, v141 calleeKey="add" calleeName="x.v.add" @600
+    ElemSet v136, v137, v142
+    v144 = GetModuleVariable variable=g3
+    v145 = CheckInitialized v144 name="out"
+    v146 = Integer integer=15
+    v147 = PropGet v8 key="v" @620
+    v148 = PropGet v147 key="add" @622
+    v149 = GetModuleVariable variable=g1
+    v150 = CheckInitialized v149 name="one"
+    v151 = Call v148, v147, v150 calleeKey="add" calleeName="x.v.add" @624
+    ElemSet v145, v146, v151
+    v153 = GetModuleVariable variable=g3
+    v154 = CheckInitialized v153 name="out"
+    v155 = Integer integer=16
+    v156 = PropGet v8 key="v" @644
+    v157 = PropGet v156 key="add" @646
+    v158 = GetModuleVariable variable=g1
+    v159 = CheckInitialized v158 name="one"
+    v160 = Call v157, v156, v159 calleeKey="add" calleeName="x.v.add" @648
+    ElemSet v154, v155, v160
+    v162 = GetModuleVariable variable=g3
+    v163 = CheckInitialized v162 name="out"
+    v164 = Integer integer=17
+    v165 = PropGet v8 key="v" @668
+    v166 = PropGet v165 key="add" @670
+    v167 = GetModuleVariable variable=g1
+    v168 = CheckInitialized v167 name="one"
+    v169 = Call v166, v165, v168 calleeKey="add" calleeName="x.v.add" @672
+    ElemSet v163, v164, v169
+    v171 = GetModuleVariable variable=g3
+    v172 = CheckInitialized v171 name="out"
+    v173 = Integer integer=18
+    v174 = PropGet v8 key="v" @692
+    v175 = PropGet v174 key="add" @694
+    v176 = GetModuleVariable variable=g1
+    v177 = CheckInitialized v176 name="one"
+    v178 = Call v175, v174, v177 calleeKey="add" calleeName="x.v.add" @696
+    ElemSet v172, v173, v178
+    v180 = GetModuleVariable variable=g3
+    v181 = CheckInitialized v180 name="out"
+    v182 = Integer integer=19
+    v183 = PropGet v8 key="v" @716
+    v184 = PropGet v183 key="add" @718
+    v185 = GetModuleVariable variable=g1
+    v186 = CheckInitialized v185 name="one"
+    v187 = Call v184, v183, v186 calleeKey="add" calleeName="x.v.add" @720
+    ElemSet v181, v182, v187
+    v189 = GetModuleVariable variable=g3
+    v190 = CheckInitialized v189 name="out"
+    v191 = Integer integer=20
+    v192 = PropGet v8 key="v" @740
+    v193 = PropGet v192 key="add" @742
+    v194 = GetModuleVariable variable=g1
+    v195 = CheckInitialized v194 name="one"
+    v196 = Call v193, v192, v195 calleeKey="add" calleeName="x.v.add" @744
+    ElemSet v190, v191, v196
+    v198 = GetModuleVariable variable=g3
+    v199 = CheckInitialized v198 name="out"
+    v200 = Integer integer=21
+    v201 = PropGet v8 key="v" @764
+    v202 = PropGet v201 key="add" @766
+    v203 = GetModuleVariable variable=g1
+    v204 = CheckInitialized v203 name="one"
+    v205 = Call v202, v201, v204 calleeKey="add" calleeName="x.v.add" @768
+    ElemSet v199, v200, v205
+    v207 = GetModuleVariable variable=g3
+    v208 = CheckInitialized v207 name="out"
+    v209 = Integer integer=22
+    v210 = PropGet v8 key="v" @788
+    v211 = PropGet v210 key="add" @790
+    v212 = GetModuleVariable variable=g1
+    v213 = CheckInitialized v212 name="one"
+    v214 = Call v211, v210, v213 calleeKey="add" calleeName="x.v.add" @792
+    ElemSet v208, v209, v214
+    v216 = GetModuleVariable variable=g3
+    v217 = CheckInitialized v216 name="out"
+    v218 = Integer integer=23
+    v219 = PropGet v8 key="v" @812
+    v220 = PropGet v219 key="add" @814
+    v221 = GetModuleVariable variable=g1
+    v222 = CheckInitialized v221 name="one"
+    v223 = Call v220, v219, v222 calleeKey="add" calleeName="x.v.add" @816
+    ElemSet v217, v218, v223
+    v225 = GetModuleVariable variable=g3
+    v226 = CheckInitialized v225 name="out"
+    v227 = Integer integer=24
+    v228 = PropGet v8 key="v" @836
+    v229 = PropGet v228 key="add" @838
+    v230 = GetModuleVariable variable=g1
+    v231 = CheckInitialized v230 name="one"
+    v232 = Call v229, v228, v231 calleeKey="add" calleeName="x.v.add" @840
+    ElemSet v226, v227, v232
+    v234 = GetModuleVariable variable=g3
+    v235 = CheckInitialized v234 name="out"
+    v236 = Integer integer=25
+    v237 = PropGet v8 key="v" @860
+    v238 = PropGet v237 key="add" @862
+    v239 = GetModuleVariable variable=g1
+    v240 = CheckInitialized v239 name="one"
+    v241 = Call v238, v237, v240 calleeKey="add" calleeName="x.v.add" @864
+    ElemSet v235, v236, v241
+    v243 = GetModuleVariable variable=g3
+    v244 = CheckInitialized v243 name="out"
+    v245 = Integer integer=26
+    v246 = PropGet v8 key="v" @884
+    v247 = PropGet v246 key="add" @886
+    v248 = GetModuleVariable variable=g1
+    v249 = CheckInitialized v248 name="one"
+    v250 = Call v247, v246, v249 calleeKey="add" calleeName="x.v.add" @888
+    ElemSet v244, v245, v250
+    v252 = GetModuleVariable variable=g3
+    v253 = CheckInitialized v252 name="out"
+    v254 = Integer integer=27
+    v255 = PropGet v8 key="v" @908
+    v256 = PropGet v255 key="add" @910
+    v257 = GetModuleVariable variable=g1
+    v258 = CheckInitialized v257 name="one"
+    v259 = Call v256, v255, v258 calleeKey="add" calleeName="x.v.add" @912
+    ElemSet v253, v254, v259
+    v261 = GetModuleVariable variable=g3
+    v262 = CheckInitialized v261 name="out"
+    v263 = Integer integer=28
+    v264 = PropGet v8 key="v" @932
+    v265 = PropGet v264 key="add" @934
+    v266 = GetModuleVariable variable=g1
+    v267 = CheckInitialized v266 name="one"
+    v268 = Call v265, v264, v267 calleeKey="add" calleeName="x.v.add" @936
+    ElemSet v262, v263, v268
+    v270 = GetModuleVariable variable=g3
+    v271 = CheckInitialized v270 name="out"
+    v272 = Integer integer=29
+    v273 = PropGet v8 key="v" @956
+    v274 = PropGet v273 key="add" @958
+    v275 = GetModuleVariable variable=g1
+    v276 = CheckInitialized v275 name="one"
+    v277 = Call v274, v273, v276 calleeKey="add" calleeName="x.v.add" @960
+    ElemSet v271, v272, v277
+    v279 = GetModuleVariable variable=g3
+    v280 = CheckInitialized v279 name="out"
+    v281 = Integer integer=30
+    v282 = PropGet v8 key="v" @980
+    v283 = PropGet v282 key="add" @982
+    v284 = GetModuleVariable variable=g1
+    v285 = CheckInitialized v284 name="one"
+    v286 = Call v283, v282, v285 calleeKey="add" calleeName="x.v.add" @984
+    ElemSet v280, v281, v286
+    v288 = GetModuleVariable variable=g3
+    v289 = CheckInitialized v288 name="out"
+    v290 = Integer integer=31
+    v291 = PropGet v8 key="v" @1004
+    v292 = PropGet v291 key="add" @1006
+    v293 = GetModuleVariable variable=g1
+    v294 = CheckInitialized v293 name="one"
+    v295 = Call v292, v291, v294 calleeKey="add" calleeName="x.v.add" @1008
+    ElemSet v289, v290, v295
+    v297 = GetModuleVariable variable=g3
+    v298 = CheckInitialized v297 name="out"
+    v299 = Integer integer=32
+    v300 = PropGet v8 key="v" @1028
+    v301 = PropGet v300 key="add" @1030
+    v302 = GetModuleVariable variable=g1
+    v303 = CheckInitialized v302 name="one"
+    v304 = Call v301, v300, v303 calleeKey="add" calleeName="x.v.add" @1032
+    ElemSet v298, v299, v304
+    v306 = GetModuleVariable variable=g3
+    v307 = CheckInitialized v306 name="out"
+    v308 = Integer integer=33
+    v309 = PropGet v8 key="v" @1052
+    v310 = PropGet v309 key="add" @1054
+    v311 = GetModuleVariable variable=g1
+    v312 = CheckInitialized v311 name="one"
+    v313 = Call v310, v309, v312 calleeKey="add" calleeName="x.v.add" @1056
+    ElemSet v307, v308, v313
+    v315 = GetModuleVariable variable=g3
+    v316 = CheckInitialized v315 name="out"
+    v317 = Integer integer=34
+    v318 = PropGet v8 key="v" @1076
+    v319 = PropGet v318 key="add" @1078
+    v320 = GetModuleVariable variable=g1
+    v321 = CheckInitialized v320 name="one"
+    v322 = Call v319, v318, v321 calleeKey="add" calleeName="x.v.add" @1080
+    ElemSet v316, v317, v322
+    v324 = GetModuleVariable variable=g3
+    v325 = CheckInitialized v324 name="out"
+    v326 = Integer integer=35
+    v327 = PropGet v8 key="v" @1100
+    v328 = PropGet v327 key="add" @1102
+    v329 = GetModuleVariable variable=g1
+    v330 = CheckInitialized v329 name="one"
+    v331 = Call v328, v327, v330 calleeKey="add" calleeName="x.v.add" @1104
+    ElemSet v325, v326, v331
+    v333 = GetModuleVariable variable=g3
+    v334 = CheckInitialized v333 name="out"
+    v335 = Integer integer=36
+    v336 = PropGet v8 key="v" @1124
+    v337 = PropGet v336 key="add" @1126
+    v338 = GetModuleVariable variable=g1
+    v339 = CheckInitialized v338 name="one"
+    v340 = Call v337, v336, v339 calleeKey="add" calleeName="x.v.add" @1128
+    ElemSet v334, v335, v340
+    v342 = GetModuleVariable variable=g3
+    v343 = CheckInitialized v342 name="out"
+    v344 = Integer integer=37
+    v345 = PropGet v8 key="v" @1148
+    v346 = PropGet v345 key="add" @1150
+    v347 = GetModuleVariable variable=g1
+    v348 = CheckInitialized v347 name="one"
+    v349 = Call v346, v345, v348 calleeKey="add" calleeName="x.v.add" @1152
+    ElemSet v343, v344, v349
+    v351 = GetModuleVariable variable=g3
+    v352 = CheckInitialized v351 name="out"
+    v353 = Integer integer=38
+    v354 = PropGet v8 key="v" @1172
+    v355 = PropGet v354 key="add" @1174
+    v356 = GetModuleVariable variable=g1
+    v357 = CheckInitialized v356 name="one"
+    v358 = Call v355, v354, v357 calleeKey="add" calleeName="x.v.add" @1176
+    ElemSet v352, v353, v358
+    v360 = GetModuleVariable variable=g3
+    v361 = CheckInitialized v360 name="out"
+    v362 = Integer integer=39
+    v363 = PropGet v8 key="v" @1196
+    v364 = PropGet v363 key="add" @1198
+    v365 = GetModuleVariable variable=g1
+    v366 = CheckInitialized v365 name="one"
+    v367 = Call v364, v363, v366 calleeKey="add" calleeName="x.v.add" @1200
+    ElemSet v361, v362, v367
+    v369 = GetModuleVariable variable=g3
+    v370 = CheckInitialized v369 name="out"
+    v371 = Integer integer=40
+    v372 = PropGet v8 key="v" @1220
+    v373 = PropGet v372 key="add" @1222
+    v374 = GetModuleVariable variable=g1
+    v375 = CheckInitialized v374 name="one"
+    v376 = Call v373, v372, v375 calleeKey="add" calleeName="x.v.add" @1224
+    ElemSet v370, v371, v376
+    v378 = GetModuleVariable variable=g3
+    v379 = CheckInitialized v378 name="out"
+    v380 = Integer integer=41
+    v381 = PropGet v8 key="v" @1244
+    v382 = PropGet v381 key="add" @1246
+    v383 = GetModuleVariable variable=g1
+    v384 = CheckInitialized v383 name="one"
+    v385 = Call v382, v381, v384 calleeKey="add" calleeName="x.v.add" @1248
+    ElemSet v379, v380, v385
+    v387 = GetModuleVariable variable=g3
+    v388 = CheckInitialized v387 name="out"
+    v389 = Integer integer=42
+    v390 = PropGet v8 key="v" @1268
+    v391 = PropGet v390 key="add" @1270
+    v392 = GetModuleVariable variable=g1
+    v393 = CheckInitialized v392 name="one"
+    v394 = Call v391, v390, v393 calleeKey="add" calleeName="x.v.add" @1272
+    ElemSet v388, v389, v394
+    v396 = GetModuleVariable variable=g3
+    v397 = CheckInitialized v396 name="out"
+    v398 = Integer integer=43
+    v399 = PropGet v8 key="v" @1292
+    v400 = PropGet v399 key="add" @1294
+    v401 = GetModuleVariable variable=g1
+    v402 = CheckInitialized v401 name="one"
+    v403 = Call v400, v399, v402 calleeKey="add" calleeName="x.v.add" @1296
+    ElemSet v397, v398, v403
+    v405 = GetModuleVariable variable=g3
+    v406 = CheckInitialized v405 name="out"
+    v407 = Integer integer=44
+    v408 = PropGet v8 key="v" @1316
+    v409 = PropGet v408 key="add" @1318
+    v410 = GetModuleVariable variable=g1
+    v411 = CheckInitialized v410 name="one"
+    v412 = Call v409, v408, v411 calleeKey="add" calleeName="x.v.add" @1320
+    ElemSet v406, v407, v412
+    v414 = GetModuleVariable variable=g3
+    v415 = CheckInitialized v414 name="out"
+    v416 = Integer integer=45
+    v417 = PropGet v8 key="v" @1340
+    v418 = PropGet v417 key="add" @1342
+    v419 = GetModuleVariable variable=g1
+    v420 = CheckInitialized v419 name="one"
+    v421 = Call v418, v417, v420 calleeKey="add" calleeName="x.v.add" @1344
+    ElemSet v415, v416, v421
+    v423 = GetModuleVariable variable=g3
+    v424 = CheckInitialized v423 name="out"
+    v425 = Integer integer=46
+    v426 = PropGet v8 key="v" @1364
+    v427 = PropGet v426 key="add" @1366
+    v428 = GetModuleVariable variable=g1
+    v429 = CheckInitialized v428 name="one"
+    v430 = Call v427, v426, v429 calleeKey="add" calleeName="x.v.add" @1368
+    ElemSet v424, v425, v430
+    v432 = GetModuleVariable variable=g3
+    v433 = CheckInitialized v432 name="out"
+    v434 = Integer integer=47
+    v435 = PropGet v8 key="v" @1388
+    v436 = PropGet v435 key="add" @1390
+    v437 = GetModuleVariable variable=g1
+    v438 = CheckInitialized v437 name="one"
+    v439 = Call v436, v435, v438 calleeKey="add" calleeName="x.v.add" @1392
+    ElemSet v433, v434, v439
+    v441 = GetModuleVariable variable=g3
+    v442 = CheckInitialized v441 name="out"
+    v443 = Integer integer=48
+    v444 = PropGet v8 key="v" @1412
+    v445 = PropGet v444 key="add" @1414
+    v446 = GetModuleVariable variable=g1
+    v447 = CheckInitialized v446 name="one"
+    v448 = Call v445, v444, v447 calleeKey="add" calleeName="x.v.add" @1416
+    ElemSet v442, v443, v448
+    v450 = GetModuleVariable variable=g3
+    v451 = CheckInitialized v450 name="out"
+    v452 = Integer integer=49
+    v453 = PropGet v8 key="v" @1436
+    v454 = PropGet v453 key="add" @1438
+    v455 = GetModuleVariable variable=g1
+    v456 = CheckInitialized v455 name="one"
+    v457 = Call v454, v453, v456 calleeKey="add" calleeName="x.v.add" @1440
+    ElemSet v451, v452, v457
+    v459 = GetModuleVariable variable=g3
+    v460 = CheckInitialized v459 name="out"
+    v461 = Integer integer=50
+    v462 = PropGet v8 key="v" @1460
+    v463 = PropGet v462 key="add" @1462
+    v464 = GetModuleVariable variable=g1
+    v465 = CheckInitialized v464 name="one"
+    v466 = Call v463, v462, v465 calleeKey="add" calleeName="x.v.add" @1464
+    ElemSet v460, v461, v466
+    v468 = GetModuleVariable variable=g3
+    v469 = CheckInitialized v468 name="out"
+    v470 = Integer integer=51
+    v471 = PropGet v8 key="v" @1484
+    v472 = PropGet v471 key="add" @1486
+    v473 = GetModuleVariable variable=g1
+    v474 = CheckInitialized v473 name="one"
+    v475 = Call v472, v471, v474 calleeKey="add" calleeName="x.v.add" @1488
+    ElemSet v469, v470, v475
+    v477 = GetModuleVariable variable=g3
+    v478 = CheckInitialized v477 name="out"
+    v479 = Integer integer=52
+    v480 = PropGet v8 key="v" @1508
+    v481 = PropGet v480 key="add" @1510
+    v482 = GetModuleVariable variable=g1
+    v483 = CheckInitialized v482 name="one"
+    v484 = Call v481, v480, v483 calleeKey="add" calleeName="x.v.add" @1512
+    ElemSet v478, v479, v484
+    v486 = GetModuleVariable variable=g3
+    v487 = CheckInitialized v486 name="out"
+    v488 = Integer integer=53
+    v489 = PropGet v8 key="v" @1532
+    v490 = PropGet v489 key="add" @1534
+    v491 = GetModuleVariable variable=g1
+    v492 = CheckInitialized v491 name="one"
+    v493 = Call v490, v489, v492 calleeKey="add" calleeName="x.v.add" @1536
+    ElemSet v487, v488, v493
+    v495 = GetModuleVariable variable=g3
+    v496 = CheckInitialized v495 name="out"
+    v497 = Integer integer=54
+    v498 = PropGet v8 key="v" @1556
+    v499 = PropGet v498 key="add" @1558
+    v500 = GetModuleVariable variable=g1
+    v501 = CheckInitialized v500 name="one"
+    v502 = Call v499, v498, v501 calleeKey="add" calleeName="x.v.add" @1560
+    ElemSet v496, v497, v502
+    v504 = GetModuleVariable variable=g3
+    v505 = CheckInitialized v504 name="out"
+    v506 = Integer integer=55
+    v507 = PropGet v8 key="v" @1580
+    v508 = PropGet v507 key="add" @1582
+    v509 = GetModuleVariable variable=g1
+    v510 = CheckInitialized v509 name="one"
+    v511 = Call v508, v507, v510 calleeKey="add" calleeName="x.v.add" @1584
+    ElemSet v505, v506, v511
+    v513 = GetModuleVariable variable=g3
+    v514 = CheckInitialized v513 name="out"
+    v515 = Integer integer=56
+    v516 = PropGet v8 key="v" @1604
+    v517 = PropGet v516 key="add" @1606
+    v518 = GetModuleVariable variable=g1
+    v519 = CheckInitialized v518 name="one"
+    v520 = Call v517, v516, v519 calleeKey="add" calleeName="x.v.add" @1608
+    ElemSet v514, v515, v520
+    v522 = GetModuleVariable variable=g3
+    v523 = CheckInitialized v522 name="out"
+    v524 = Integer integer=57
+    v525 = PropGet v8 key="v" @1628
+    v526 = PropGet v525 key="add" @1630
+    v527 = GetModuleVariable variable=g1
+    v528 = CheckInitialized v527 name="one"
+    v529 = Call v526, v525, v528 calleeKey="add" calleeName="x.v.add" @1632
+    ElemSet v523, v524, v529
+    v531 = GetModuleVariable variable=g3
+    v532 = CheckInitialized v531 name="out"
+    v533 = Integer integer=58
+    v534 = PropGet v8 key="v" @1652
+    v535 = PropGet v534 key="add" @1654
+    v536 = GetModuleVariable variable=g1
+    v537 = CheckInitialized v536 name="one"
+    v538 = Call v535, v534, v537 calleeKey="add" calleeName="x.v.add" @1656
+    ElemSet v532, v533, v538
+    v540 = GetModuleVariable variable=g3
+    v541 = CheckInitialized v540 name="out"
+    v542 = Integer integer=59
+    v543 = PropGet v8 key="v" @1676
+    v544 = PropGet v543 key="add" @1678
+    v545 = GetModuleVariable variable=g1
+    v546 = CheckInitialized v545 name="one"
+    v547 = Call v544, v543, v546 calleeKey="add" calleeName="x.v.add" @1680
+    ElemSet v541, v542, v547
+    v549 = GetModuleVariable variable=g3
+    v550 = CheckInitialized v549 name="out"
+    v551 = Integer integer=60
+    v552 = PropGet v8 key="v" @1700
+    v553 = PropGet v552 key="add" @1702
+    v554 = GetModuleVariable variable=g1
+    v555 = CheckInitialized v554 name="one"
+    v556 = Call v553, v552, v555 calleeKey="add" calleeName="x.v.add" @1704
+    ElemSet v550, v551, v556
+    v558 = GetModuleVariable variable=g3
+    v559 = CheckInitialized v558 name="out"
+    v560 = Integer integer=61
+    v561 = PropGet v8 key="v" @1724
+    v562 = PropGet v561 key="add" @1726
+    v563 = GetModuleVariable variable=g1
+    v564 = CheckInitialized v563 name="one"
+    v565 = Call v562, v561, v564 calleeKey="add" calleeName="x.v.add" @1728
+    ElemSet v559, v560, v565
+    v567 = GetModuleVariable variable=g3
+    v568 = CheckInitialized v567 name="out"
+    v569 = Integer integer=62
+    v570 = PropGet v8 key="v" @1748
+    v571 = PropGet v570 key="add" @1750
+    v572 = GetModuleVariable variable=g1
+    v573 = CheckInitialized v572 name="one"
+    v574 = Call v571, v570, v573 calleeKey="add" calleeName="x.v.add" @1752
+    ElemSet v568, v569, v574
+    v576 = GetModuleVariable variable=g3
+    v577 = CheckInitialized v576 name="out"
+    v578 = Integer integer=63
+    v579 = PropGet v8 key="v" @1772
+    v580 = PropGet v579 key="add" @1774
+    v581 = GetModuleVariable variable=g1
+    v582 = CheckInitialized v581 name="one"
+    v583 = Call v580, v579, v582 calleeKey="add" calleeName="x.v.add" @1776
+    ElemSet v577, v578, v583
+    v585 = GetModuleVariable variable=g3
+    v586 = CheckInitialized v585 name="out"
+    v587 = Integer integer=64
+    v588 = PropGet v8 key="v" @1796
+    v589 = PropGet v588 key="add" @1798
+    v590 = GetModuleVariable variable=g1
+    v591 = CheckInitialized v590 name="one"
+    v592 = Call v589, v588, v591 calleeKey="add" calleeName="x.v.add" @1800
+    ElemSet v586, v587, v592
+    v594 = GetModuleVariable variable=g3
+    v595 = CheckInitialized v594 name="out"
+    v596 = Integer integer=65
+    v597 = PropGet v8 key="v" @1820
+    v598 = PropGet v597 key="add" @1822
+    v599 = GetModuleVariable variable=g1
+    v600 = CheckInitialized v599 name="one"
+    v601 = Call v598, v597, v600 calleeKey="add" calleeName="x.v.add" @1824
+    ElemSet v595, v596, v601
+    v603 = GetModuleVariable variable=g3
+    v604 = CheckInitialized v603 name="out"
+    v605 = Integer integer=66
+    v606 = PropGet v8 key="v" @1844
+    v607 = PropGet v606 key="add" @1846
+    v608 = GetModuleVariable variable=g1
+    v609 = CheckInitialized v608 name="one"
+    v610 = Call v607, v606, v609 calleeKey="add" calleeName="x.v.add" @1848
+    ElemSet v604, v605, v610
+    v612 = GetModuleVariable variable=g3
+    v613 = CheckInitialized v612 name="out"
+    v614 = Integer integer=67
+    v615 = PropGet v8 key="v" @1868
+    v616 = PropGet v615 key="add" @1870
+    v617 = GetModuleVariable variable=g1
+    v618 = CheckInitialized v617 name="one"
+    v619 = Call v616, v615, v618 calleeKey="add" calleeName="x.v.add" @1872
+    ElemSet v613, v614, v619
+    v621 = GetModuleVariable variable=g3
+    v622 = CheckInitialized v621 name="out"
+    v623 = Integer integer=68
+    v624 = PropGet v8 key="v" @1892
+    v625 = PropGet v624 key="add" @1894
+    v626 = GetModuleVariable variable=g1
+    v627 = CheckInitialized v626 name="one"
+    v628 = Call v625, v624, v627 calleeKey="add" calleeName="x.v.add" @1896
+    ElemSet v622, v623, v628
+    v630 = GetModuleVariable variable=g3
+    v631 = CheckInitialized v630 name="out"
+    v632 = Integer integer=69
+    v633 = PropGet v8 key="v" @1916
+    v634 = PropGet v633 key="add" @1918
+    v635 = GetModuleVariable variable=g1
+    v636 = CheckInitialized v635 name="one"
+    v637 = Call v634, v633, v636 calleeKey="add" calleeName="x.v.add" @1920
+    ElemSet v631, v632, v637
+    v639 = GetModuleVariable variable=g3
+    v640 = CheckInitialized v639 name="out"
+    v641 = Integer integer=70
+    v642 = PropGet v8 key="v" @1940
+    v643 = PropGet v642 key="add" @1942
+    v644 = GetModuleVariable variable=g1
+    v645 = CheckInitialized v644 name="one"
+    v646 = Call v643, v642, v645 calleeKey="add" calleeName="x.v.add" @1944
+    ElemSet v640, v641, v646
+    v648 = GetModuleVariable variable=g3
+    v649 = CheckInitialized v648 name="out"
+    v650 = Integer integer=71
+    v651 = PropGet v8 key="v" @1964
+    v652 = PropGet v651 key="add" @1966
+    v653 = GetModuleVariable variable=g1
+    v654 = CheckInitialized v653 name="one"
+    v655 = Call v652, v651, v654 calleeKey="add" calleeName="x.v.add" @1968
+    ElemSet v649, v650, v655
+    v657 = GetModuleVariable variable=g3
+    v658 = CheckInitialized v657 name="out"
+    v659 = Integer integer=72
+    v660 = PropGet v8 key="v" @1988
+    v661 = PropGet v660 key="add" @1990
+    v662 = GetModuleVariable variable=g1
+    v663 = CheckInitialized v662 name="one"
+    v664 = Call v661, v660, v663 calleeKey="add" calleeName="x.v.add" @1992
+    ElemSet v658, v659, v664
+    v666 = GetModuleVariable variable=g3
+    v667 = CheckInitialized v666 name="out"
+    v668 = Integer integer=73
+    v669 = PropGet v8 key="v" @2012
+    v670 = PropGet v669 key="add" @2014
+    v671 = GetModuleVariable variable=g1
+    v672 = CheckInitialized v671 name="one"
+    v673 = Call v670, v669, v672 calleeKey="add" calleeName="x.v.add" @2016
+    ElemSet v667, v668, v673
+    v675 = GetModuleVariable variable=g3
+    v676 = CheckInitialized v675 name="out"
+    v677 = Integer integer=74
+    v678 = PropGet v8 key="v" @2036
+    v679 = PropGet v678 key="add" @2038
+    v680 = GetModuleVariable variable=g1
+    v681 = CheckInitialized v680 name="one"
+    v682 = Call v679, v678, v681 calleeKey="add" calleeName="x.v.add" @2040
+    ElemSet v676, v677, v682
+    v684 = GetModuleVariable variable=g3
+    v685 = CheckInitialized v684 name="out"
+    v686 = Integer integer=75
+    v687 = PropGet v8 key="v" @2060
+    v688 = PropGet v687 key="add" @2062
+    v689 = GetModuleVariable variable=g1
+    v690 = CheckInitialized v689 name="one"
+    v691 = Call v688, v687, v690 calleeKey="add" calleeName="x.v.add" @2064
+    ElemSet v685, v686, v691
+    v693 = GetModuleVariable variable=g3
+    v694 = CheckInitialized v693 name="out"
+    v695 = Integer integer=76
+    v696 = PropGet v8 key="v" @2084
+    v697 = PropGet v696 key="add" @2086
+    v698 = GetModuleVariable variable=g1
+    v699 = CheckInitialized v698 name="one"
+    v700 = Call v697, v696, v699 calleeKey="add" calleeName="x.v.add" @2088
+    ElemSet v694, v695, v700
+    v702 = GetModuleVariable variable=g3
+    v703 = CheckInitialized v702 name="out"
+    v704 = Integer integer=77
+    v705 = PropGet v8 key="v" @2108
+    v706 = PropGet v705 key="add" @2110
+    v707 = GetModuleVariable variable=g1
+    v708 = CheckInitialized v707 name="one"
+    v709 = Call v706, v705, v708 calleeKey="add" calleeName="x.v.add" @2112
+    ElemSet v703, v704, v709
+    v711 = GetModuleVariable variable=g3
+    v712 = CheckInitialized v711 name="out"
+    v713 = Integer integer=78
+    v714 = PropGet v8 key="v" @2132
+    v715 = PropGet v714 key="add" @2134
+    v716 = GetModuleVariable variable=g1
+    v717 = CheckInitialized v716 name="one"
+    v718 = Call v715, v714, v717 calleeKey="add" calleeName="x.v.add" @2136
+    ElemSet v712, v713, v718
+    v720 = GetModuleVariable variable=g3
+    v721 = CheckInitialized v720 name="out"
+    v722 = Integer integer=79
+    v723 = PropGet v8 key="v" @2156
+    v724 = PropGet v723 key="add" @2158
+    v725 = GetModuleVariable variable=g1
+    v726 = CheckInitialized v725 name="one"
+    v727 = Call v724, v723, v726 calleeKey="add" calleeName="x.v.add" @2160
+    ElemSet v721, v722, v727
+    v729 = GetModuleVariable variable=g3
+    v730 = CheckInitialized v729 name="out"
+    v731 = Integer integer=80
+    v732 = PropGet v8 key="v" @2180
+    v733 = PropGet v732 key="add" @2182
+    v734 = GetModuleVariable variable=g1
+    v735 = CheckInitialized v734 name="one"
+    v736 = Call v733, v732, v735 calleeKey="add" calleeName="x.v.add" @2184
+    ElemSet v730, v731, v736
+    v738 = GetModuleVariable variable=g3
+    v739 = CheckInitialized v738 name="out"
+    v740 = Integer integer=81
+    v741 = PropGet v8 key="v" @2204
+    v742 = PropGet v741 key="add" @2206
+    v743 = GetModuleVariable variable=g1
+    v744 = CheckInitialized v743 name="one"
+    v745 = Call v742, v741, v744 calleeKey="add" calleeName="x.v.add" @2208
+    ElemSet v739, v740, v745
+    v747 = GetModuleVariable variable=g3
+    v748 = CheckInitialized v747 name="out"
+    v749 = Integer integer=82
+    v750 = PropGet v8 key="v" @2228
+    v751 = PropGet v750 key="add" @2230
+    v752 = GetModuleVariable variable=g1
+    v753 = CheckInitialized v752 name="one"
+    v754 = Call v751, v750, v753 calleeKey="add" calleeName="x.v.add" @2232
+    ElemSet v748, v749, v754
+    v756 = GetModuleVariable variable=g3
+    v757 = CheckInitialized v756 name="out"
+    v758 = Integer integer=83
+    v759 = PropGet v8 key="v" @2252
+    v760 = PropGet v759 key="add" @2254
+    v761 = GetModuleVariable variable=g1
+    v762 = CheckInitialized v761 name="one"
+    v763 = Call v760, v759, v762 calleeKey="add" calleeName="x.v.add" @2256
+    ElemSet v757, v758, v763
+    v765 = GetModuleVariable variable=g3
+    v766 = CheckInitialized v765 name="out"
+    v767 = Integer integer=84
+    v768 = PropGet v8 key="v" @2276
+    v769 = PropGet v768 key="add" @2278
+    v770 = GetModuleVariable variable=g1
+    v771 = CheckInitialized v770 name="one"
+    v772 = Call v769, v768, v771 calleeKey="add" calleeName="x.v.add" @2280
+    ElemSet v766, v767, v772
+    v774 = GetModuleVariable variable=g3
+    v775 = CheckInitialized v774 name="out"
+    v776 = Integer integer=85
+    v777 = PropGet v8 key="v" @2300
+    v778 = PropGet v777 key="add" @2302
+    v779 = GetModuleVariable variable=g1
+    v780 = CheckInitialized v779 name="one"
+    v781 = Call v778, v777, v780 calleeKey="add" calleeName="x.v.add" @2304
+    ElemSet v775, v776, v781
+    v783 = GetModuleVariable variable=g3
+    v784 = CheckInitialized v783 name="out"
+    v785 = Integer integer=86
+    v786 = PropGet v8 key="v" @2324
+    v787 = PropGet v786 key="add" @2326
+    v788 = GetModuleVariable variable=g1
+    v789 = CheckInitialized v788 name="one"
+    v790 = Call v787, v786, v789 calleeKey="add" calleeName="x.v.add" @2328
+    ElemSet v784, v785, v790
+    v792 = GetModuleVariable variable=g3
+    v793 = CheckInitialized v792 name="out"
+    v794 = Integer integer=87
+    v795 = PropGet v8 key="v" @2348
+    v796 = PropGet v795 key="add" @2350
+    v797 = GetModuleVariable variable=g1
+    v798 = CheckInitialized v797 name="one"
+    v799 = Call v796, v795, v798 calleeKey="add" calleeName="x.v.add" @2352
+    ElemSet v793, v794, v799
+    v801 = GetModuleVariable variable=g3
+    v802 = CheckInitialized v801 name="out"
+    v803 = Integer integer=88
+    v804 = PropGet v8 key="v" @2372
+    v805 = PropGet v804 key="add" @2374
+    v806 = GetModuleVariable variable=g1
+    v807 = CheckInitialized v806 name="one"
+    v808 = Call v805, v804, v807 calleeKey="add" calleeName="x.v.add" @2376
+    ElemSet v802, v803, v808
+    v810 = GetModuleVariable variable=g3
+    v811 = CheckInitialized v810 name="out"
+    v812 = Integer integer=89
+    v813 = PropGet v8 key="v" @2396
+    v814 = PropGet v813 key="add" @2398
+    v815 = GetModuleVariable variable=g1
+    v816 = CheckInitialized v815 name="one"
+    v817 = Call v814, v813, v816 calleeKey="add" calleeName="x.v.add" @2400
+    ElemSet v811, v812, v817
+    v819 = GetModuleVariable variable=g3
+    v820 = CheckInitialized v819 name="out"
+    v821 = Integer integer=90
+    v822 = PropGet v8 key="v" @2420
+    v823 = PropGet v822 key="add" @2422
+    v824 = GetModuleVariable variable=g1
+    v825 = CheckInitialized v824 name="one"
+    v826 = Call v823, v822, v825 calleeKey="add" calleeName="x.v.add" @2424
+    ElemSet v820, v821, v826
+    v828 = GetModuleVariable variable=g3
+    v829 = CheckInitialized v828 name="out"
+    v830 = Integer integer=91
+    v831 = PropGet v8 key="v" @2444
+    v832 = PropGet v831 key="add" @2446
+    v833 = GetModuleVariable variable=g1
+    v834 = CheckInitialized v833 name="one"
+    v835 = Call v832, v831, v834 calleeKey="add" calleeName="x.v.add" @2448
+    ElemSet v829, v830, v835
+    v837 = GetModuleVariable variable=g3
+    v838 = CheckInitialized v837 name="out"
+    v839 = Integer integer=92
+    v840 = PropGet v8 key="v" @2468
+    v841 = PropGet v840 key="add" @2470
+    v842 = GetModuleVariable variable=g1
+    v843 = CheckInitialized v842 name="one"
+    v844 = Call v841, v840, v843 calleeKey="add" calleeName="x.v.add" @2472
+    ElemSet v838, v839, v844
+    v846 = GetModuleVariable variable=g3
+    v847 = CheckInitialized v846 name="out"
+    v848 = Integer integer=93
+    v849 = PropGet v8 key="v" @2492
+    v850 = PropGet v849 key="add" @2494
+    v851 = GetModuleVariable variable=g1
+    v852 = CheckInitialized v851 name="one"
+    v853 = Call v850, v849, v852 calleeKey="add" calleeName="x.v.add" @2496
+    ElemSet v847, v848, v853
+    v855 = GetModuleVariable variable=g3
+    v856 = CheckInitialized v855 name="out"
+    v857 = Integer integer=94
+    v858 = PropGet v8 key="v" @2516
+    v859 = PropGet v858 key="add" @2518
+    v860 = GetModuleVariable variable=g1
+    v861 = CheckInitialized v860 name="one"
+    v862 = Call v859, v858, v861 calleeKey="add" calleeName="x.v.add" @2520
+    ElemSet v856, v857, v862
+    v864 = GetModuleVariable variable=g3
+    v865 = CheckInitialized v864 name="out"
+    v866 = Integer integer=95
+    v867 = PropGet v8 key="v" @2540
+    v868 = PropGet v867 key="add" @2542
+    v869 = GetModuleVariable variable=g1
+    v870 = CheckInitialized v869 name="one"
+    v871 = Call v868, v867, v870 calleeKey="add" calleeName="x.v.add" @2544
+    ElemSet v865, v866, v871
+    v873 = GetModuleVariable variable=g3
+    v874 = CheckInitialized v873 name="out"
+    v875 = Integer integer=96
+    v876 = PropGet v8 key="v" @2564
+    v877 = PropGet v876 key="add" @2566
+    v878 = GetModuleVariable variable=g1
+    v879 = CheckInitialized v878 name="one"
+    v880 = Call v877, v876, v879 calleeKey="add" calleeName="x.v.add" @2568
+    ElemSet v874, v875, v880
+    v882 = GetModuleVariable variable=g3
+    v883 = CheckInitialized v882 name="out"
+    v884 = Integer integer=97
+    v885 = PropGet v8 key="v" @2588
+    v886 = PropGet v885 key="add" @2590
+    v887 = GetModuleVariable variable=g1
+    v888 = CheckInitialized v887 name="one"
+    v889 = Call v886, v885, v888 calleeKey="add" calleeName="x.v.add" @2592
+    ElemSet v883, v884, v889
+    v891 = GetModuleVariable variable=g3
+    v892 = CheckInitialized v891 name="out"
+    v893 = Integer integer=98
+    v894 = PropGet v8 key="v" @2612
+    v895 = PropGet v894 key="add" @2614
+    v896 = GetModuleVariable variable=g1
+    v897 = CheckInitialized v896 name="one"
+    v898 = Call v895, v894, v897 calleeKey="add" calleeName="x.v.add" @2616
+    ElemSet v892, v893, v898
+    v900 = GetModuleVariable variable=g3
+    v901 = CheckInitialized v900 name="out"
+    v902 = Integer integer=99
+    v903 = PropGet v8 key="v" @2636
+    v904 = PropGet v903 key="add" @2638
+    v905 = GetModuleVariable variable=g1
+    v906 = CheckInitialized v905 name="one"
+    v907 = Call v904, v903, v906 calleeKey="add" calleeName="x.v.add" @2640
+    ElemSet v901, v902, v907
+    v909 = GetModuleVariable variable=g3
+    v910 = CheckInitialized v909 name="out"
+    v911 = Integer integer=100
+    v912 = PropGet v8 key="v" @2661
+    v913 = PropGet v912 key="add" @2663
+    v914 = GetModuleVariable variable=g1
+    v915 = CheckInitialized v914 name="one"
+    v916 = Call v913, v912, v915 calleeKey="add" calleeName="x.v.add" @2665
+    ElemSet v910, v911, v916
+    v918 = GetModuleVariable variable=g3
+    v919 = CheckInitialized v918 name="out"
+    v920 = Integer integer=101
+    v921 = PropGet v8 key="v" @2686
+    v922 = PropGet v921 key="add" @2688
+    v923 = GetModuleVariable variable=g1
+    v924 = CheckInitialized v923 name="one"
+    v925 = Call v922, v921, v924 calleeKey="add" calleeName="x.v.add" @2690
+    ElemSet v919, v920, v925
+    v927 = GetModuleVariable variable=g3
+    v928 = CheckInitialized v927 name="out"
+    v929 = Integer integer=102
+    v930 = PropGet v8 key="v" @2711
+    v931 = PropGet v930 key="add" @2713
+    v932 = GetModuleVariable variable=g1
+    v933 = CheckInitialized v932 name="one"
+    v934 = Call v931, v930, v933 calleeKey="add" calleeName="x.v.add" @2715
+    ElemSet v928, v929, v934
+    v936 = GetModuleVariable variable=g3
+    v937 = CheckInitialized v936 name="out"
+    v938 = Integer integer=103
+    v939 = PropGet v8 key="v" @2736
+    v940 = PropGet v939 key="add" @2738
+    v941 = GetModuleVariable variable=g1
+    v942 = CheckInitialized v941 name="one"
+    v943 = Call v940, v939, v942 calleeKey="add" calleeName="x.v.add" @2740
+    ElemSet v937, v938, v943
+    v945 = GetModuleVariable variable=g3
+    v946 = CheckInitialized v945 name="out"
+    v947 = Integer integer=104
+    v948 = PropGet v8 key="v" @2761
+    v949 = PropGet v948 key="add" @2763
+    v950 = GetModuleVariable variable=g1
+    v951 = CheckInitialized v950 name="one"
+    v952 = Call v949, v948, v951 calleeKey="add" calleeName="x.v.add" @2765
+    ElemSet v946, v947, v952
+    v954 = GetModuleVariable variable=g3
+    v955 = CheckInitialized v954 name="out"
+    v956 = Integer integer=105
+    v957 = PropGet v8 key="v" @2786
+    v958 = PropGet v957 key="add" @2788
+    v959 = GetModuleVariable variable=g1
+    v960 = CheckInitialized v959 name="one"
+    v961 = Call v958, v957, v960 calleeKey="add" calleeName="x.v.add" @2790
+    ElemSet v955, v956, v961
+    v963 = GetModuleVariable variable=g3
+    v964 = CheckInitialized v963 name="out"
+    v965 = Integer integer=106
+    v966 = PropGet v8 key="v" @2811
+    v967 = PropGet v966 key="add" @2813
+    v968 = GetModuleVariable variable=g1
+    v969 = CheckInitialized v968 name="one"
+    v970 = Call v967, v966, v969 calleeKey="add" calleeName="x.v.add" @2815
+    ElemSet v964, v965, v970
+    v972 = GetModuleVariable variable=g3
+    v973 = CheckInitialized v972 name="out"
+    v974 = Integer integer=107
+    v975 = PropGet v8 key="v" @2836
+    v976 = PropGet v975 key="add" @2838
+    v977 = GetModuleVariable variable=g1
+    v978 = CheckInitialized v977 name="one"
+    v979 = Call v976, v975, v978 calleeKey="add" calleeName="x.v.add" @2840
+    ElemSet v973, v974, v979
+    v981 = GetModuleVariable variable=g3
+    v982 = CheckInitialized v981 name="out"
+    v983 = Integer integer=108
+    v984 = PropGet v8 key="v" @2861
+    v985 = PropGet v984 key="add" @2863
+    v986 = GetModuleVariable variable=g1
+    v987 = CheckInitialized v986 name="one"
+    v988 = Call v985, v984, v987 calleeKey="add" calleeName="x.v.add" @2865
+    ElemSet v982, v983, v988
+    v990 = GetModuleVariable variable=g3
+    v991 = CheckInitialized v990 name="out"
+    v992 = Integer integer=109
+    v993 = PropGet v8 key="v" @2886
+    v994 = PropGet v993 key="add" @2888
+    v995 = GetModuleVariable variable=g1
+    v996 = CheckInitialized v995 name="one"
+    v997 = Call v994, v993, v996 calleeKey="add" calleeName="x.v.add" @2890
+    ElemSet v991, v992, v997
+    v999 = GetModuleVariable variable=g3
+    v1000 = CheckInitialized v999 name="out"
+    v1001 = Integer integer=110
+    v1002 = PropGet v8 key="v" @2911
+    v1003 = PropGet v1002 key="add" @2913
+    v1004 = GetModuleVariable variable=g1
+    v1005 = CheckInitialized v1004 name="one"
+    v1006 = Call v1003, v1002, v1005 calleeKey="add" calleeName="x.v.add" @2915
+    ElemSet v1000, v1001, v1006
+    v1008 = GetModuleVariable variable=g3
+    v1009 = CheckInitialized v1008 name="out"
+    v1010 = Integer integer=111
+    v1011 = PropGet v8 key="v" @2936
+    v1012 = PropGet v1011 key="add" @2938
+    v1013 = GetModuleVariable variable=g1
+    v1014 = CheckInitialized v1013 name="one"
+    v1015 = Call v1012, v1011, v1014 calleeKey="add" calleeName="x.v.add" @2940
+    ElemSet v1009, v1010, v1015
+    v1017 = GetModuleVariable variable=g3
+    v1018 = CheckInitialized v1017 name="out"
+    v1019 = Integer integer=112
+    v1020 = PropGet v8 key="v" @2961
+    v1021 = PropGet v1020 key="add" @2963
+    v1022 = GetModuleVariable variable=g1
+    v1023 = CheckInitialized v1022 name="one"
+    v1024 = Call v1021, v1020, v1023 calleeKey="add" calleeName="x.v.add" @2965
+    ElemSet v1018, v1019, v1024
+    v1026 = GetModuleVariable variable=g3
+    v1027 = CheckInitialized v1026 name="out"
+    v1028 = Integer integer=113
+    v1029 = PropGet v8 key="v" @2986
+    v1030 = PropGet v1029 key="add" @2988
+    v1031 = GetModuleVariable variable=g1
+    v1032 = CheckInitialized v1031 name="one"
+    v1033 = Call v1030, v1029, v1032 calleeKey="add" calleeName="x.v.add" @2990
+    ElemSet v1027, v1028, v1033
+    v1035 = GetModuleVariable variable=g3
+    v1036 = CheckInitialized v1035 name="out"
+    v1037 = Integer integer=114
+    v1038 = PropGet v8 key="v" @3011
+    v1039 = PropGet v1038 key="add" @3013
+    v1040 = GetModuleVariable variable=g1
+    v1041 = CheckInitialized v1040 name="one"
+    v1042 = Call v1039, v1038, v1041 calleeKey="add" calleeName="x.v.add" @3015
+    ElemSet v1036, v1037, v1042
+    v1044 = GetModuleVariable variable=g3
+    v1045 = CheckInitialized v1044 name="out"
+    v1046 = Integer integer=115
+    v1047 = PropGet v8 key="v" @3036
+    v1048 = PropGet v1047 key="add" @3038
+    v1049 = GetModuleVariable variable=g1
+    v1050 = CheckInitialized v1049 name="one"
+    v1051 = Call v1048, v1047, v1050 calleeKey="add" calleeName="x.v.add" @3040
+    ElemSet v1045, v1046, v1051
+    v1053 = GetModuleVariable variable=g3
+    v1054 = CheckInitialized v1053 name="out"
+    v1055 = Integer integer=116
+    v1056 = PropGet v8 key="v" @3061
+    v1057 = PropGet v1056 key="add" @3063
+    v1058 = GetModuleVariable variable=g1
+    v1059 = CheckInitialized v1058 name="one"
+    v1060 = Call v1057, v1056, v1059 calleeKey="add" calleeName="x.v.add" @3065
+    ElemSet v1054, v1055, v1060
+    v1062 = GetModuleVariable variable=g3
+    v1063 = CheckInitialized v1062 name="out"
+    v1064 = Integer integer=117
+    v1065 = PropGet v8 key="v" @3086
+    v1066 = PropGet v1065 key="add" @3088
+    v1067 = GetModuleVariable variable=g1
+    v1068 = CheckInitialized v1067 name="one"
+    v1069 = Call v1066, v1065, v1068 calleeKey="add" calleeName="x.v.add" @3090
+    ElemSet v1063, v1064, v1069
+    v1071 = GetModuleVariable variable=g3
+    v1072 = CheckInitialized v1071 name="out"
+    v1073 = Integer integer=118
+    v1074 = PropGet v8 key="v" @3111
+    v1075 = PropGet v1074 key="add" @3113
+    v1076 = GetModuleVariable variable=g1
+    v1077 = CheckInitialized v1076 name="one"
+    v1078 = Call v1075, v1074, v1077 calleeKey="add" calleeName="x.v.add" @3115
+    ElemSet v1072, v1073, v1078
+    v1080 = GetModuleVariable variable=g3
+    v1081 = CheckInitialized v1080 name="out"
+    v1082 = Integer integer=119
+    v1083 = PropGet v8 key="v" @3136
+    v1084 = PropGet v1083 key="add" @3138
+    v1085 = GetModuleVariable variable=g1
+    v1086 = CheckInitialized v1085 name="one"
+    v1087 = Call v1084, v1083, v1086 calleeKey="add" calleeName="x.v.add" @3140
+    ElemSet v1081, v1082, v1087
+    v1089 = GetModuleVariable variable=g3
+    v1090 = CheckInitialized v1089 name="out"
+    v1091 = Integer integer=120
+    v1092 = PropGet v8 key="v" @3161
+    v1093 = PropGet v1092 key="add" @3163
+    v1094 = GetModuleVariable variable=g1
+    v1095 = CheckInitialized v1094 name="one"
+    v1096 = Call v1093, v1092, v1095 calleeKey="add" calleeName="x.v.add" @3165
+    ElemSet v1090, v1091, v1096
+    v1098 = GetModuleVariable variable=g3
+    v1099 = CheckInitialized v1098 name="out"
+    v1100 = Integer integer=121
+    v1101 = PropGet v8 key="v" @3186
+    v1102 = PropGet v1101 key="add" @3188
+    v1103 = GetModuleVariable variable=g1
+    v1104 = CheckInitialized v1103 name="one"
+    v1105 = Call v1102, v1101, v1104 calleeKey="add" calleeName="x.v.add" @3190
+    ElemSet v1099, v1100, v1105
+    v1107 = GetModuleVariable variable=g3
+    v1108 = CheckInitialized v1107 name="out"
+    v1109 = Integer integer=122
+    v1110 = PropGet v8 key="v" @3211
+    v1111 = PropGet v1110 key="add" @3213
+    v1112 = GetModuleVariable variable=g1
+    v1113 = CheckInitialized v1112 name="one"
+    v1114 = Call v1111, v1110, v1113 calleeKey="add" calleeName="x.v.add" @3215
+    ElemSet v1108, v1109, v1114
+    v1116 = GetModuleVariable variable=g3
+    v1117 = CheckInitialized v1116 name="out"
+    v1118 = Integer integer=123
+    v1119 = PropGet v8 key="v" @3236
+    v1120 = PropGet v1119 key="add" @3238
+    v1121 = GetModuleVariable variable=g1
+    v1122 = CheckInitialized v1121 name="one"
+    v1123 = Call v1120, v1119, v1122 calleeKey="add" calleeName="x.v.add" @3240
+    ElemSet v1117, v1118, v1123
+    v1125 = GetModuleVariable variable=g3
+    v1126 = CheckInitialized v1125 name="out"
+    v1127 = Integer integer=124
+    v1128 = PropGet v8 key="v" @3261
+    v1129 = PropGet v1128 key="add" @3263
+    v1130 = GetModuleVariable variable=g1
+    v1131 = CheckInitialized v1130 name="one"
+    v1132 = Call v1129, v1128, v1131 calleeKey="add" calleeName="x.v.add" @3265
+    ElemSet v1126, v1127, v1132
+    v1134 = GetModuleVariable variable=g3
+    v1135 = CheckInitialized v1134 name="out"
+    v1136 = Integer integer=125
+    v1137 = PropGet v8 key="v" @3286
+    v1138 = PropGet v1137 key="add" @3288
+    v1139 = GetModuleVariable variable=g1
+    v1140 = CheckInitialized v1139 name="one"
+    v1141 = Call v1138, v1137, v1140 calleeKey="add" calleeName="x.v.add" @3290
+    ElemSet v1135, v1136, v1141
+    v1143 = GetModuleVariable variable=g3
+    v1144 = CheckInitialized v1143 name="out"
+    v1145 = Integer integer=126
+    v1146 = PropGet v8 key="v" @3311
+    v1147 = PropGet v1146 key="add" @3313
+    v1148 = GetModuleVariable variable=g1
+    v1149 = CheckInitialized v1148 name="one"
+    v1150 = Call v1147, v1146, v1149 calleeKey="add" calleeName="x.v.add" @3315
+    ElemSet v1144, v1145, v1150
+    v1152 = GetModuleVariable variable=g3
+    v1153 = CheckInitialized v1152 name="out"
+    v1154 = Integer integer=127
+    v1155 = PropGet v8 key="v" @3336
+    v1156 = PropGet v1155 key="add" @3338
+    v1157 = GetModuleVariable variable=g1
+    v1158 = CheckInitialized v1157 name="one"
+    v1159 = Call v1156, v1155, v1158 calleeKey="add" calleeName="x.v.add" @3340
+    ElemSet v1153, v1154, v1159
+    v1161 = GetModuleVariable variable=g3
+    v1162 = CheckInitialized v1161 name="out"
+    v1163 = Integer integer=128
+    v1164 = PropGet v8 key="v" @3361
+    v1165 = PropGet v1164 key="add" @3363
+    v1166 = GetModuleVariable variable=g1
+    v1167 = CheckInitialized v1166 name="one"
+    v1168 = Call v1165, v1164, v1167 calleeKey="add" calleeName="x.v.add" @3365
+    ElemSet v1162, v1163, v1168
+    v1170 = GetModuleVariable variable=g3
+    v1171 = CheckInitialized v1170 name="out"
+    v1172 = Integer integer=129
+    v1173 = PropGet v8 key="v" @3386
+    v1174 = PropGet v1173 key="add" @3388
+    v1175 = GetModuleVariable variable=g1
+    v1176 = CheckInitialized v1175 name="one"
+    v1177 = Call v1174, v1173, v1176 calleeKey="add" calleeName="x.v.add" @3390
+    ElemSet v1171, v1172, v1177
+    v1179 = GetModuleVariable variable=g3
+    v1180 = CheckInitialized v1179 name="out"
+    v1181 = Integer integer=130
+    v1182 = PropGet v8 key="v" @3411
+    v1183 = PropGet v1182 key="add" @3413
+    v1184 = GetModuleVariable variable=g1
+    v1185 = CheckInitialized v1184 name="one"
+    v1186 = Call v1183, v1182, v1185 calleeKey="add" calleeName="x.v.add" @3415
+    ElemSet v1180, v1181, v1186
+    v1188 = GetModuleVariable variable=g3
+    v1189 = CheckInitialized v1188 name="out"
+    v1190 = Integer integer=131
+    v1191 = PropGet v8 key="v" @3436
+    v1192 = PropGet v1191 key="add" @3438
+    v1193 = GetModuleVariable variable=g1
+    v1194 = CheckInitialized v1193 name="one"
+    v1195 = Call v1192, v1191, v1194 calleeKey="add" calleeName="x.v.add" @3440
+    ElemSet v1189, v1190, v1195
+    v1197 = GetModuleVariable variable=g3
+    v1198 = CheckInitialized v1197 name="out"
+    v1199 = Integer integer=132
+    v1200 = PropGet v8 key="v" @3461
+    v1201 = PropGet v1200 key="add" @3463
+    v1202 = GetModuleVariable variable=g1
+    v1203 = CheckInitialized v1202 name="one"
+    v1204 = Call v1201, v1200, v1203 calleeKey="add" calleeName="x.v.add" @3465
+    ElemSet v1198, v1199, v1204
+    v1206 = GetModuleVariable variable=g3
+    v1207 = CheckInitialized v1206 name="out"
+    v1208 = Integer integer=133
+    v1209 = PropGet v8 key="v" @3486
+    v1210 = PropGet v1209 key="add" @3488
+    v1211 = GetModuleVariable variable=g1
+    v1212 = CheckInitialized v1211 name="one"
+    v1213 = Call v1210, v1209, v1212 calleeKey="add" calleeName="x.v.add" @3490
+    ElemSet v1207, v1208, v1213
+    v1215 = GetModuleVariable variable=g3
+    v1216 = CheckInitialized v1215 name="out"
+    v1217 = Integer integer=134
+    v1218 = PropGet v8 key="v" @3511
+    v1219 = PropGet v1218 key="add" @3513
+    v1220 = GetModuleVariable variable=g1
+    v1221 = CheckInitialized v1220 name="one"
+    v1222 = Call v1219, v1218, v1221 calleeKey="add" calleeName="x.v.add" @3515
+    ElemSet v1216, v1217, v1222
+    v1224 = GetModuleVariable variable=g3
+    v1225 = CheckInitialized v1224 name="out"
+    v1226 = Integer integer=135
+    v1227 = PropGet v8 key="v" @3536
+    v1228 = PropGet v1227 key="add" @3538
+    v1229 = GetModuleVariable variable=g1
+    v1230 = CheckInitialized v1229 name="one"
+    v1231 = Call v1228, v1227, v1230 calleeKey="add" calleeName="x.v.add" @3540
+    ElemSet v1225, v1226, v1231
+    v1233 = GetModuleVariable variable=g3
+    v1234 = CheckInitialized v1233 name="out"
+    v1235 = Integer integer=136
+    v1236 = PropGet v8 key="v" @3561
+    v1237 = PropGet v1236 key="add" @3563
+    v1238 = GetModuleVariable variable=g1
+    v1239 = CheckInitialized v1238 name="one"
+    v1240 = Call v1237, v1236, v1239 calleeKey="add" calleeName="x.v.add" @3565
+    ElemSet v1234, v1235, v1240
+    v1242 = GetModuleVariable variable=g3
+    v1243 = CheckInitialized v1242 name="out"
+    v1244 = Integer integer=137
+    v1245 = PropGet v8 key="v" @3586
+    v1246 = PropGet v1245 key="add" @3588
+    v1247 = GetModuleVariable variable=g1
+    v1248 = CheckInitialized v1247 name="one"
+    v1249 = Call v1246, v1245, v1248 calleeKey="add" calleeName="x.v.add" @3590
+    ElemSet v1243, v1244, v1249
+    v1251 = GetModuleVariable variable=g3
+    v1252 = CheckInitialized v1251 name="out"
+    v1253 = Integer integer=138
+    v1254 = PropGet v8 key="v" @3611
+    v1255 = PropGet v1254 key="add" @3613
+    v1256 = GetModuleVariable variable=g1
+    v1257 = CheckInitialized v1256 name="one"
+    v1258 = Call v1255, v1254, v1257 calleeKey="add" calleeName="x.v.add" @3615
+    ElemSet v1252, v1253, v1258
+    v1260 = GetModuleVariable variable=g3
+    v1261 = CheckInitialized v1260 name="out"
+    v1262 = Integer integer=139
+    v1263 = PropGet v8 key="v" @3636
+    v1264 = PropGet v1263 key="add" @3638
+    v1265 = GetModuleVariable variable=g1
+    v1266 = CheckInitialized v1265 name="one"
+    v1267 = Call v1264, v1263, v1266 calleeKey="add" calleeName="x.v.add" @3640
+    ElemSet v1261, v1262, v1267
+    v1269 = GetModuleVariable variable=g3
+    v1270 = CheckInitialized v1269 name="out"
+    v1271 = Integer integer=140
+    v1272 = PropGet v8 key="v" @3661
+    v1273 = PropGet v1272 key="add" @3663
+    v1274 = GetModuleVariable variable=g1
+    v1275 = CheckInitialized v1274 name="one"
+    v1276 = Call v1273, v1272, v1275 calleeKey="add" calleeName="x.v.add" @3665
+    ElemSet v1270, v1271, v1276
+    v1278 = GetModuleVariable variable=g3
+    v1279 = CheckInitialized v1278 name="out"
+    v1280 = Integer integer=141
+    v1281 = PropGet v8 key="v" @3686
+    v1282 = PropGet v1281 key="add" @3688
+    v1283 = GetModuleVariable variable=g1
+    v1284 = CheckInitialized v1283 name="one"
+    v1285 = Call v1282, v1281, v1284 calleeKey="add" calleeName="x.v.add" @3690
+    ElemSet v1279, v1280, v1285
+    v1287 = GetModuleVariable variable=g3
+    v1288 = CheckInitialized v1287 name="out"
+    v1289 = Integer integer=142
+    v1290 = PropGet v8 key="v" @3711
+    v1291 = PropGet v1290 key="add" @3713
+    v1292 = GetModuleVariable variable=g1
+    v1293 = CheckInitialized v1292 name="one"
+    v1294 = Call v1291, v1290, v1293 calleeKey="add" calleeName="x.v.add" @3715
+    ElemSet v1288, v1289, v1294
+    v1296 = GetModuleVariable variable=g3
+    v1297 = CheckInitialized v1296 name="out"
+    v1298 = Integer integer=143
+    v1299 = PropGet v8 key="v" @3736
+    v1300 = PropGet v1299 key="add" @3738
+    v1301 = GetModuleVariable variable=g1
+    v1302 = CheckInitialized v1301 name="one"
+    v1303 = Call v1300, v1299, v1302 calleeKey="add" calleeName="x.v.add" @3740
+    ElemSet v1297, v1298, v1303
+    v1305 = GetModuleVariable variable=g3
+    v1306 = CheckInitialized v1305 name="out"
+    v1307 = Integer integer=144
+    v1308 = PropGet v8 key="v" @3761
+    v1309 = PropGet v1308 key="add" @3763
+    v1310 = GetModuleVariable variable=g1
+    v1311 = CheckInitialized v1310 name="one"
+    v1312 = Call v1309, v1308, v1311 calleeKey="add" calleeName="x.v.add" @3765
+    ElemSet v1306, v1307, v1312
+    v1314 = GetModuleVariable variable=g3
+    v1315 = CheckInitialized v1314 name="out"
+    v1316 = Integer integer=145
+    v1317 = PropGet v8 key="v" @3786
+    v1318 = PropGet v1317 key="add" @3788
+    v1319 = GetModuleVariable variable=g1
+    v1320 = CheckInitialized v1319 name="one"
+    v1321 = Call v1318, v1317, v1320 calleeKey="add" calleeName="x.v.add" @3790
+    ElemSet v1315, v1316, v1321
+    v1323 = GetModuleVariable variable=g3
+    v1324 = CheckInitialized v1323 name="out"
+    v1325 = Integer integer=146
+    v1326 = PropGet v8 key="v" @3811
+    v1327 = PropGet v1326 key="add" @3813
+    v1328 = GetModuleVariable variable=g1
+    v1329 = CheckInitialized v1328 name="one"
+    v1330 = Call v1327, v1326, v1329 calleeKey="add" calleeName="x.v.add" @3815
+    ElemSet v1324, v1325, v1330
+    v1332 = GetModuleVariable variable=g3
+    v1333 = CheckInitialized v1332 name="out"
+    v1334 = Integer integer=147
+    v1335 = PropGet v8 key="v" @3836
+    v1336 = PropGet v1335 key="add" @3838
+    v1337 = GetModuleVariable variable=g1
+    v1338 = CheckInitialized v1337 name="one"
+    v1339 = Call v1336, v1335, v1338 calleeKey="add" calleeName="x.v.add" @3840
+    ElemSet v1333, v1334, v1339
+    v1341 = GetModuleVariable variable=g3
+    v1342 = CheckInitialized v1341 name="out"
+    v1343 = Integer integer=148
+    v1344 = PropGet v8 key="v" @3861
+    v1345 = PropGet v1344 key="add" @3863
+    v1346 = GetModuleVariable variable=g1
+    v1347 = CheckInitialized v1346 name="one"
+    v1348 = Call v1345, v1344, v1347 calleeKey="add" calleeName="x.v.add" @3865
+    ElemSet v1342, v1343, v1348
+    v1350 = GetModuleVariable variable=g3
+    v1351 = CheckInitialized v1350 name="out"
+    v1352 = Integer integer=149
+    v1353 = PropGet v8 key="v" @3886
+    v1354 = PropGet v1353 key="add" @3888
+    v1355 = GetModuleVariable variable=g1
+    v1356 = CheckInitialized v1355 name="one"
+    v1357 = Call v1354, v1353, v1356 calleeKey="add" calleeName="x.v.add" @3890
+    ElemSet v1351, v1352, v1357
+    v1359 = GetModuleVariable variable=g3
+    v1360 = CheckInitialized v1359 name="out"
+    v1361 = Integer integer=150
+    v1362 = PropGet v8 key="v" @3911
+    v1363 = PropGet v1362 key="add" @3913
+    v1364 = GetModuleVariable variable=g1
+    v1365 = CheckInitialized v1364 name="one"
+    v1366 = Call v1363, v1362, v1365 calleeKey="add" calleeName="x.v.add" @3915
+    ElemSet v1360, v1361, v1366
+    v1368 = GetModuleVariable variable=g3
+    v1369 = CheckInitialized v1368 name="out"
+    v1370 = Integer integer=151
+    v1371 = PropGet v8 key="v" @3936
+    v1372 = PropGet v1371 key="add" @3938
+    v1373 = GetModuleVariable variable=g1
+    v1374 = CheckInitialized v1373 name="one"
+    v1375 = Call v1372, v1371, v1374 calleeKey="add" calleeName="x.v.add" @3940
+    ElemSet v1369, v1370, v1375
+    v1377 = GetModuleVariable variable=g3
+    v1378 = CheckInitialized v1377 name="out"
+    v1379 = Integer integer=152
+    v1380 = PropGet v8 key="v" @3961
+    v1381 = PropGet v1380 key="add" @3963
+    v1382 = GetModuleVariable variable=g1
+    v1383 = CheckInitialized v1382 name="one"
+    v1384 = Call v1381, v1380, v1383 calleeKey="add" calleeName="x.v.add" @3965
+    ElemSet v1378, v1379, v1384
+    v1386 = GetModuleVariable variable=g3
+    v1387 = CheckInitialized v1386 name="out"
+    v1388 = Integer integer=153
+    v1389 = PropGet v8 key="v" @3986
+    v1390 = PropGet v1389 key="add" @3988
+    v1391 = GetModuleVariable variable=g1
+    v1392 = CheckInitialized v1391 name="one"
+    v1393 = Call v1390, v1389, v1392 calleeKey="add" calleeName="x.v.add" @3990
+    ElemSet v1387, v1388, v1393
+    v1395 = GetModuleVariable variable=g3
+    v1396 = CheckInitialized v1395 name="out"
+    v1397 = Integer integer=154
+    v1398 = PropGet v8 key="v" @4011
+    v1399 = PropGet v1398 key="add" @4013
+    v1400 = GetModuleVariable variable=g1
+    v1401 = CheckInitialized v1400 name="one"
+    v1402 = Call v1399, v1398, v1401 calleeKey="add" calleeName="x.v.add" @4015
+    ElemSet v1396, v1397, v1402
+    v1404 = GetModuleVariable variable=g3
+    v1405 = CheckInitialized v1404 name="out"
+    v1406 = Integer integer=155
+    v1407 = PropGet v8 key="v" @4036
+    v1408 = PropGet v1407 key="add" @4038
+    v1409 = GetModuleVariable variable=g1
+    v1410 = CheckInitialized v1409 name="one"
+    v1411 = Call v1408, v1407, v1410 calleeKey="add" calleeName="x.v.add" @4040
+    ElemSet v1405, v1406, v1411
+    v1413 = GetModuleVariable variable=g3
+    v1414 = CheckInitialized v1413 name="out"
+    v1415 = Integer integer=156
+    v1416 = PropGet v8 key="v" @4061
+    v1417 = PropGet v1416 key="add" @4063
+    v1418 = GetModuleVariable variable=g1
+    v1419 = CheckInitialized v1418 name="one"
+    v1420 = Call v1417, v1416, v1419 calleeKey="add" calleeName="x.v.add" @4065
+    ElemSet v1414, v1415, v1420
+    v1422 = GetModuleVariable variable=g3
+    v1423 = CheckInitialized v1422 name="out"
+    v1424 = Integer integer=157
+    v1425 = PropGet v8 key="v" @4086
+    v1426 = PropGet v1425 key="add" @4088
+    v1427 = GetModuleVariable variable=g1
+    v1428 = CheckInitialized v1427 name="one"
+    v1429 = Call v1426, v1425, v1428 calleeKey="add" calleeName="x.v.add" @4090
+    ElemSet v1423, v1424, v1429
+    v1431 = GetModuleVariable variable=g3
+    v1432 = CheckInitialized v1431 name="out"
+    v1433 = Integer integer=158
+    v1434 = PropGet v8 key="v" @4111
+    v1435 = PropGet v1434 key="add" @4113
+    v1436 = GetModuleVariable variable=g1
+    v1437 = CheckInitialized v1436 name="one"
+    v1438 = Call v1435, v1434, v1437 calleeKey="add" calleeName="x.v.add" @4115
+    ElemSet v1432, v1433, v1438
+    v1440 = GetModuleVariable variable=g3
+    v1441 = CheckInitialized v1440 name="out"
+    v1442 = Integer integer=159
+    v1443 = PropGet v8 key="v" @4136
+    v1444 = PropGet v1443 key="add" @4138
+    v1445 = GetModuleVariable variable=g1
+    v1446 = CheckInitialized v1445 name="one"
+    v1447 = Call v1444, v1443, v1446 calleeKey="add" calleeName="x.v.add" @4140
+    ElemSet v1441, v1442, v1447
+    v1449 = GetModuleVariable variable=g3
+    v1450 = CheckInitialized v1449 name="out"
+    v1451 = Integer integer=160
+    v1452 = PropGet v8 key="v" @4161
+    v1453 = PropGet v1452 key="add" @4163
+    v1454 = GetModuleVariable variable=g1
+    v1455 = CheckInitialized v1454 name="one"
+    v1456 = Call v1453, v1452, v1455 calleeKey="add" calleeName="x.v.add" @4165
+    ElemSet v1450, v1451, v1456
+    v1458 = GetModuleVariable variable=g3
+    v1459 = CheckInitialized v1458 name="out"
+    v1460 = Integer integer=161
+    v1461 = PropGet v8 key="v" @4186
+    v1462 = PropGet v1461 key="add" @4188
+    v1463 = GetModuleVariable variable=g1
+    v1464 = CheckInitialized v1463 name="one"
+    v1465 = Call v1462, v1461, v1464 calleeKey="add" calleeName="x.v.add" @4190
+    ElemSet v1459, v1460, v1465
+    v1467 = GetModuleVariable variable=g3
+    v1468 = CheckInitialized v1467 name="out"
+    v1469 = Integer integer=162
+    v1470 = PropGet v8 key="v" @4211
+    v1471 = PropGet v1470 key="add" @4213
+    v1472 = GetModuleVariable variable=g1
+    v1473 = CheckInitialized v1472 name="one"
+    v1474 = Call v1471, v1470, v1473 calleeKey="add" calleeName="x.v.add" @4215
+    ElemSet v1468, v1469, v1474
+    v1476 = GetModuleVariable variable=g3
+    v1477 = CheckInitialized v1476 name="out"
+    v1478 = Integer integer=163
+    v1479 = PropGet v8 key="v" @4236
+    v1480 = PropGet v1479 key="add" @4238
+    v1481 = GetModuleVariable variable=g1
+    v1482 = CheckInitialized v1481 name="one"
+    v1483 = Call v1480, v1479, v1482 calleeKey="add" calleeName="x.v.add" @4240
+    ElemSet v1477, v1478, v1483
+    v1485 = GetModuleVariable variable=g3
+    v1486 = CheckInitialized v1485 name="out"
+    v1487 = Integer integer=164
+    v1488 = PropGet v8 key="v" @4261
+    v1489 = PropGet v1488 key="add" @4263
+    v1490 = GetModuleVariable variable=g1
+    v1491 = CheckInitialized v1490 name="one"
+    v1492 = Call v1489, v1488, v1491 calleeKey="add" calleeName="x.v.add" @4265
+    ElemSet v1486, v1487, v1492
+    v1494 = GetModuleVariable variable=g3
+    v1495 = CheckInitialized v1494 name="out"
+    v1496 = Integer integer=165
+    v1497 = PropGet v8 key="v" @4286
+    v1498 = PropGet v1497 key="add" @4288
+    v1499 = GetModuleVariable variable=g1
+    v1500 = CheckInitialized v1499 name="one"
+    v1501 = Call v1498, v1497, v1500 calleeKey="add" calleeName="x.v.add" @4290
+    ElemSet v1495, v1496, v1501
+    v1503 = GetModuleVariable variable=g3
+    v1504 = CheckInitialized v1503 name="out"
+    v1505 = Integer integer=166
+    v1506 = PropGet v8 key="v" @4311
+    v1507 = PropGet v1506 key="add" @4313
+    v1508 = GetModuleVariable variable=g1
+    v1509 = CheckInitialized v1508 name="one"
+    v1510 = Call v1507, v1506, v1509 calleeKey="add" calleeName="x.v.add" @4315
+    ElemSet v1504, v1505, v1510
+    v1512 = GetModuleVariable variable=g3
+    v1513 = CheckInitialized v1512 name="out"
+    v1514 = Integer integer=167
+    v1515 = PropGet v8 key="v" @4336
+    v1516 = PropGet v1515 key="add" @4338
+    v1517 = GetModuleVariable variable=g1
+    v1518 = CheckInitialized v1517 name="one"
+    v1519 = Call v1516, v1515, v1518 calleeKey="add" calleeName="x.v.add" @4340
+    ElemSet v1513, v1514, v1519
+    v1521 = GetModuleVariable variable=g3
+    v1522 = CheckInitialized v1521 name="out"
+    v1523 = Integer integer=168
+    v1524 = PropGet v8 key="v" @4361
+    v1525 = PropGet v1524 key="add" @4363
+    v1526 = GetModuleVariable variable=g1
+    v1527 = CheckInitialized v1526 name="one"
+    v1528 = Call v1525, v1524, v1527 calleeKey="add" calleeName="x.v.add" @4365
+    ElemSet v1522, v1523, v1528
+    v1530 = GetModuleVariable variable=g3
+    v1531 = CheckInitialized v1530 name="out"
+    v1532 = Integer integer=169
+    v1533 = PropGet v8 key="v" @4386
+    v1534 = PropGet v1533 key="add" @4388
+    v1535 = GetModuleVariable variable=g1
+    v1536 = CheckInitialized v1535 name="one"
+    v1537 = Call v1534, v1533, v1536 calleeKey="add" calleeName="x.v.add" @4390
+    ElemSet v1531, v1532, v1537
+    v1539 = GetModuleVariable variable=g3
+    v1540 = CheckInitialized v1539 name="out"
+    v1541 = Integer integer=170
+    v1542 = PropGet v8 key="v" @4411
+    v1543 = PropGet v1542 key="add" @4413
+    v1544 = GetModuleVariable variable=g1
+    v1545 = CheckInitialized v1544 name="one"
+    v1546 = Call v1543, v1542, v1545 calleeKey="add" calleeName="x.v.add" @4415
+    ElemSet v1540, v1541, v1546
+    v1548 = GetModuleVariable variable=g3
+    v1549 = CheckInitialized v1548 name="out"
+    v1550 = Integer integer=171
+    v1551 = PropGet v8 key="v" @4436
+    v1552 = PropGet v1551 key="add" @4438
+    v1553 = GetModuleVariable variable=g1
+    v1554 = CheckInitialized v1553 name="one"
+    v1555 = Call v1552, v1551, v1554 calleeKey="add" calleeName="x.v.add" @4440
+    ElemSet v1549, v1550, v1555
+    v1557 = GetModuleVariable variable=g3
+    v1558 = CheckInitialized v1557 name="out"
+    v1559 = Integer integer=172
+    v1560 = PropGet v8 key="v" @4461
+    v1561 = PropGet v1560 key="add" @4463
+    v1562 = GetModuleVariable variable=g1
+    v1563 = CheckInitialized v1562 name="one"
+    v1564 = Call v1561, v1560, v1563 calleeKey="add" calleeName="x.v.add" @4465
+    ElemSet v1558, v1559, v1564
+    v1566 = GetModuleVariable variable=g3
+    v1567 = CheckInitialized v1566 name="out"
+    v1568 = Integer integer=173
+    v1569 = PropGet v8 key="v" @4486
+    v1570 = PropGet v1569 key="add" @4488
+    v1571 = GetModuleVariable variable=g1
+    v1572 = CheckInitialized v1571 name="one"
+    v1573 = Call v1570, v1569, v1572 calleeKey="add" calleeName="x.v.add" @4490
+    ElemSet v1567, v1568, v1573
+    v1575 = GetModuleVariable variable=g3
+    v1576 = CheckInitialized v1575 name="out"
+    v1577 = Integer integer=174
+    v1578 = PropGet v8 key="v" @4511
+    v1579 = PropGet v1578 key="add" @4513
+    v1580 = GetModuleVariable variable=g1
+    v1581 = CheckInitialized v1580 name="one"
+    v1582 = Call v1579, v1578, v1581 calleeKey="add" calleeName="x.v.add" @4515
+    ElemSet v1576, v1577, v1582
+    v1584 = GetModuleVariable variable=g3
+    v1585 = CheckInitialized v1584 name="out"
+    v1586 = Integer integer=175
+    v1587 = PropGet v8 key="v" @4536
+    v1588 = PropGet v1587 key="add" @4538
+    v1589 = GetModuleVariable variable=g1
+    v1590 = CheckInitialized v1589 name="one"
+    v1591 = Call v1588, v1587, v1590 calleeKey="add" calleeName="x.v.add" @4540
+    ElemSet v1585, v1586, v1591
+    v1593 = GetModuleVariable variable=g3
+    v1594 = CheckInitialized v1593 name="out"
+    v1595 = Integer integer=176
+    v1596 = PropGet v8 key="v" @4561
+    v1597 = PropGet v1596 key="add" @4563
+    v1598 = GetModuleVariable variable=g1
+    v1599 = CheckInitialized v1598 name="one"
+    v1600 = Call v1597, v1596, v1599 calleeKey="add" calleeName="x.v.add" @4565
+    ElemSet v1594, v1595, v1600
+    v1602 = GetModuleVariable variable=g3
+    v1603 = CheckInitialized v1602 name="out"
+    v1604 = Integer integer=177
+    v1605 = PropGet v8 key="v" @4586
+    v1606 = PropGet v1605 key="add" @4588
+    v1607 = GetModuleVariable variable=g1
+    v1608 = CheckInitialized v1607 name="one"
+    v1609 = Call v1606, v1605, v1608 calleeKey="add" calleeName="x.v.add" @4590
+    ElemSet v1603, v1604, v1609
+    v1611 = GetModuleVariable variable=g3
+    v1612 = CheckInitialized v1611 name="out"
+    v1613 = Integer integer=178
+    v1614 = PropGet v8 key="v" @4611
+    v1615 = PropGet v1614 key="add" @4613
+    v1616 = GetModuleVariable variable=g1
+    v1617 = CheckInitialized v1616 name="one"
+    v1618 = Call v1615, v1614, v1617 calleeKey="add" calleeName="x.v.add" @4615
+    ElemSet v1612, v1613, v1618
+    v1620 = GetModuleVariable variable=g3
+    v1621 = CheckInitialized v1620 name="out"
+    v1622 = Integer integer=179
+    v1623 = PropGet v8 key="v" @4636
+    v1624 = PropGet v1623 key="add" @4638
+    v1625 = GetModuleVariable variable=g1
+    v1626 = CheckInitialized v1625 name="one"
+    v1627 = Call v1624, v1623, v1626 calleeKey="add" calleeName="x.v.add" @4640
+    ElemSet v1621, v1622, v1627
+    v1629 = GetModuleVariable variable=g3
+    v1630 = CheckInitialized v1629 name="out"
+    v1631 = Integer integer=180
+    v1632 = PropGet v8 key="v" @4661
+    v1633 = PropGet v1632 key="add" @4663
+    v1634 = GetModuleVariable variable=g1
+    v1635 = CheckInitialized v1634 name="one"
+    v1636 = Call v1633, v1632, v1635 calleeKey="add" calleeName="x.v.add" @4665
+    ElemSet v1630, v1631, v1636
+    v1638 = GetModuleVariable variable=g3
+    v1639 = CheckInitialized v1638 name="out"
+    v1640 = Integer integer=181
+    v1641 = PropGet v8 key="v" @4686
+    v1642 = PropGet v1641 key="add" @4688
+    v1643 = GetModuleVariable variable=g1
+    v1644 = CheckInitialized v1643 name="one"
+    v1645 = Call v1642, v1641, v1644 calleeKey="add" calleeName="x.v.add" @4690
+    ElemSet v1639, v1640, v1645
+    v1647 = GetModuleVariable variable=g3
+    v1648 = CheckInitialized v1647 name="out"
+    v1649 = Integer integer=182
+    v1650 = PropGet v8 key="v" @4711
+    v1651 = PropGet v1650 key="add" @4713
+    v1652 = GetModuleVariable variable=g1
+    v1653 = CheckInitialized v1652 name="one"
+    v1654 = Call v1651, v1650, v1653 calleeKey="add" calleeName="x.v.add" @4715
+    ElemSet v1648, v1649, v1654
+    v1656 = GetModuleVariable variable=g3
+    v1657 = CheckInitialized v1656 name="out"
+    v1658 = Integer integer=183
+    v1659 = PropGet v8 key="v" @4736
+    v1660 = PropGet v1659 key="add" @4738
+    v1661 = GetModuleVariable variable=g1
+    v1662 = CheckInitialized v1661 name="one"
+    v1663 = Call v1660, v1659, v1662 calleeKey="add" calleeName="x.v.add" @4740
+    ElemSet v1657, v1658, v1663
+    v1665 = GetModuleVariable variable=g3
+    v1666 = CheckInitialized v1665 name="out"
+    v1667 = Integer integer=184
+    v1668 = PropGet v8 key="v" @4761
+    v1669 = PropGet v1668 key="add" @4763
+    v1670 = GetModuleVariable variable=g1
+    v1671 = CheckInitialized v1670 name="one"
+    v1672 = Call v1669, v1668, v1671 calleeKey="add" calleeName="x.v.add" @4765
+    ElemSet v1666, v1667, v1672
+    v1674 = GetModuleVariable variable=g3
+    v1675 = CheckInitialized v1674 name="out"
+    v1676 = Integer integer=185
+    v1677 = PropGet v8 key="v" @4786
+    v1678 = PropGet v1677 key="add" @4788
+    v1679 = GetModuleVariable variable=g1
+    v1680 = CheckInitialized v1679 name="one"
+    v1681 = Call v1678, v1677, v1680 calleeKey="add" calleeName="x.v.add" @4790
+    ElemSet v1675, v1676, v1681
+    v1683 = GetModuleVariable variable=g3
+    v1684 = CheckInitialized v1683 name="out"
+    v1685 = Integer integer=186
+    v1686 = PropGet v8 key="v" @4811
+    v1687 = PropGet v1686 key="add" @4813
+    v1688 = GetModuleVariable variable=g1
+    v1689 = CheckInitialized v1688 name="one"
+    v1690 = Call v1687, v1686, v1689 calleeKey="add" calleeName="x.v.add" @4815
+    ElemSet v1684, v1685, v1690
+    v1692 = GetModuleVariable variable=g3
+    v1693 = CheckInitialized v1692 name="out"
+    v1694 = Integer integer=187
+    v1695 = PropGet v8 key="v" @4836
+    v1696 = PropGet v1695 key="add" @4838
+    v1697 = GetModuleVariable variable=g1
+    v1698 = CheckInitialized v1697 name="one"
+    v1699 = Call v1696, v1695, v1698 calleeKey="add" calleeName="x.v.add" @4840
+    ElemSet v1693, v1694, v1699
+    v1701 = GetModuleVariable variable=g3
+    v1702 = CheckInitialized v1701 name="out"
+    v1703 = Integer integer=188
+    v1704 = PropGet v8 key="v" @4861
+    v1705 = PropGet v1704 key="add" @4863
+    v1706 = GetModuleVariable variable=g1
+    v1707 = CheckInitialized v1706 name="one"
+    v1708 = Call v1705, v1704, v1707 calleeKey="add" calleeName="x.v.add" @4865
+    ElemSet v1702, v1703, v1708
+    v1710 = GetModuleVariable variable=g3
+    v1711 = CheckInitialized v1710 name="out"
+    v1712 = Integer integer=189
+    v1713 = PropGet v8 key="v" @4886
+    v1714 = PropGet v1713 key="add" @4888
+    v1715 = GetModuleVariable variable=g1
+    v1716 = CheckInitialized v1715 name="one"
+    v1717 = Call v1714, v1713, v1716 calleeKey="add" calleeName="x.v.add" @4890
+    ElemSet v1711, v1712, v1717
+    v1719 = GetModuleVariable variable=g3
+    v1720 = CheckInitialized v1719 name="out"
+    v1721 = Integer integer=190
+    v1722 = PropGet v8 key="v" @4911
+    v1723 = PropGet v1722 key="add" @4913
+    v1724 = GetModuleVariable variable=g1
+    v1725 = CheckInitialized v1724 name="one"
+    v1726 = Call v1723, v1722, v1725 calleeKey="add" calleeName="x.v.add" @4915
+    ElemSet v1720, v1721, v1726
+    v1728 = GetModuleVariable variable=g3
+    v1729 = CheckInitialized v1728 name="out"
+    v1730 = Integer integer=191
+    v1731 = PropGet v8 key="v" @4936
+    v1732 = PropGet v1731 key="add" @4938
+    v1733 = GetModuleVariable variable=g1
+    v1734 = CheckInitialized v1733 name="one"
+    v1735 = Call v1732, v1731, v1734 calleeKey="add" calleeName="x.v.add" @4940
+    ElemSet v1729, v1730, v1735
+    v1737 = GetModuleVariable variable=g3
+    v1738 = CheckInitialized v1737 name="out"
+    v1739 = Integer integer=192
+    v1740 = PropGet v8 key="v" @4961
+    v1741 = PropGet v1740 key="add" @4963
+    v1742 = GetModuleVariable variable=g1
+    v1743 = CheckInitialized v1742 name="one"
+    v1744 = Call v1741, v1740, v1743 calleeKey="add" calleeName="x.v.add" @4965
+    ElemSet v1738, v1739, v1744
+    v1746 = GetModuleVariable variable=g3
+    v1747 = CheckInitialized v1746 name="out"
+    v1748 = Integer integer=193
+    v1749 = PropGet v8 key="v" @4986
+    v1750 = PropGet v1749 key="add" @4988
+    v1751 = GetModuleVariable variable=g1
+    v1752 = CheckInitialized v1751 name="one"
+    v1753 = Call v1750, v1749, v1752 calleeKey="add" calleeName="x.v.add" @4990
+    ElemSet v1747, v1748, v1753
+    v1755 = GetModuleVariable variable=g3
+    v1756 = CheckInitialized v1755 name="out"
+    v1757 = Integer integer=194
+    v1758 = PropGet v8 key="v" @5011
+    v1759 = PropGet v1758 key="add" @5013
+    v1760 = GetModuleVariable variable=g1
+    v1761 = CheckInitialized v1760 name="one"
+    v1762 = Call v1759, v1758, v1761 calleeKey="add" calleeName="x.v.add" @5015
+    ElemSet v1756, v1757, v1762
+    v1764 = GetModuleVariable variable=g3
+    v1765 = CheckInitialized v1764 name="out"
+    v1766 = Integer integer=195
+    v1767 = PropGet v8 key="v" @5036
+    v1768 = PropGet v1767 key="add" @5038
+    v1769 = GetModuleVariable variable=g1
+    v1770 = CheckInitialized v1769 name="one"
+    v1771 = Call v1768, v1767, v1770 calleeKey="add" calleeName="x.v.add" @5040
+    ElemSet v1765, v1766, v1771
+    v1773 = GetModuleVariable variable=g3
+    v1774 = CheckInitialized v1773 name="out"
+    v1775 = Integer integer=196
+    v1776 = PropGet v8 key="v" @5061
+    v1777 = PropGet v1776 key="add" @5063
+    v1778 = GetModuleVariable variable=g1
+    v1779 = CheckInitialized v1778 name="one"
+    v1780 = Call v1777, v1776, v1779 calleeKey="add" calleeName="x.v.add" @5065
+    ElemSet v1774, v1775, v1780
+    v1782 = GetModuleVariable variable=g3
+    v1783 = CheckInitialized v1782 name="out"
+    v1784 = Integer integer=197
+    v1785 = PropGet v8 key="v" @5086
+    v1786 = PropGet v1785 key="add" @5088
+    v1787 = GetModuleVariable variable=g1
+    v1788 = CheckInitialized v1787 name="one"
+    v1789 = Call v1786, v1785, v1788 calleeKey="add" calleeName="x.v.add" @5090
+    ElemSet v1783, v1784, v1789
+    v1791 = GetModuleVariable variable=g3
+    v1792 = CheckInitialized v1791 name="out"
+    v1793 = Integer integer=198
+    v1794 = PropGet v8 key="v" @5111
+    v1795 = PropGet v1794 key="add" @5113
+    v1796 = GetModuleVariable variable=g1
+    v1797 = CheckInitialized v1796 name="one"
+    v1798 = Call v1795, v1794, v1797 calleeKey="add" calleeName="x.v.add" @5115
+    ElemSet v1792, v1793, v1798
+    v1800 = GetModuleVariable variable=g3
+    v1801 = CheckInitialized v1800 name="out"
+    v1802 = Integer integer=199
+    v1803 = PropGet v8 key="v" @5136
+    v1804 = PropGet v1803 key="add" @5138
+    v1805 = GetModuleVariable variable=g1
+    v1806 = CheckInitialized v1805 name="one"
+    v1807 = Call v1804, v1803, v1806 calleeKey="add" calleeName="x.v.add" @5140
+    ElemSet v1801, v1802, v1807
+    v1809 = GetModuleVariable variable=g3
+    v1810 = CheckInitialized v1809 name="out"
+    v1811 = Integer integer=200
+    v1812 = PropGet v8 key="v" @5161
+    v1813 = PropGet v1812 key="add" @5163
+    v1814 = GetModuleVariable variable=g1
+    v1815 = CheckInitialized v1814 name="one"
+    v1816 = Call v1813, v1812, v1815 calleeKey="add" calleeName="x.v.add" @5165
+    ElemSet v1810, v1811, v1816
+    v1818 = GetModuleVariable variable=g3
+    v1819 = CheckInitialized v1818 name="out"
+    v1820 = Integer integer=201
+    v1821 = PropGet v8 key="v" @5186
+    v1822 = PropGet v1821 key="add" @5188
+    v1823 = GetModuleVariable variable=g1
+    v1824 = CheckInitialized v1823 name="one"
+    v1825 = Call v1822, v1821, v1824 calleeKey="add" calleeName="x.v.add" @5190
+    ElemSet v1819, v1820, v1825
+    v1827 = GetModuleVariable variable=g3
+    v1828 = CheckInitialized v1827 name="out"
+    v1829 = Integer integer=202
+    v1830 = PropGet v8 key="v" @5211
+    v1831 = PropGet v1830 key="add" @5213
+    v1832 = GetModuleVariable variable=g1
+    v1833 = CheckInitialized v1832 name="one"
+    v1834 = Call v1831, v1830, v1833 calleeKey="add" calleeName="x.v.add" @5215
+    ElemSet v1828, v1829, v1834
+    v1836 = GetModuleVariable variable=g3
+    v1837 = CheckInitialized v1836 name="out"
+    v1838 = Integer integer=203
+    v1839 = PropGet v8 key="v" @5236
+    v1840 = PropGet v1839 key="add" @5238
+    v1841 = GetModuleVariable variable=g1
+    v1842 = CheckInitialized v1841 name="one"
+    v1843 = Call v1840, v1839, v1842 calleeKey="add" calleeName="x.v.add" @5240
+    ElemSet v1837, v1838, v1843
+    v1845 = GetModuleVariable variable=g3
+    v1846 = CheckInitialized v1845 name="out"
+    v1847 = Integer integer=204
+    v1848 = PropGet v8 key="v" @5261
+    v1849 = PropGet v1848 key="add" @5263
+    v1850 = GetModuleVariable variable=g1
+    v1851 = CheckInitialized v1850 name="one"
+    v1852 = Call v1849, v1848, v1851 calleeKey="add" calleeName="x.v.add" @5265
+    ElemSet v1846, v1847, v1852
+    v1854 = GetModuleVariable variable=g3
+    v1855 = CheckInitialized v1854 name="out"
+    v1856 = Integer integer=205
+    v1857 = PropGet v8 key="v" @5286
+    v1858 = PropGet v1857 key="add" @5288
+    v1859 = GetModuleVariable variable=g1
+    v1860 = CheckInitialized v1859 name="one"
+    v1861 = Call v1858, v1857, v1860 calleeKey="add" calleeName="x.v.add" @5290
+    ElemSet v1855, v1856, v1861
+    v1863 = GetModuleVariable variable=g3
+    v1864 = CheckInitialized v1863 name="out"
+    v1865 = Integer integer=206
+    v1866 = PropGet v8 key="v" @5311
+    v1867 = PropGet v1866 key="add" @5313
+    v1868 = GetModuleVariable variable=g1
+    v1869 = CheckInitialized v1868 name="one"
+    v1870 = Call v1867, v1866, v1869 calleeKey="add" calleeName="x.v.add" @5315
+    ElemSet v1864, v1865, v1870
+    v1872 = GetModuleVariable variable=g3
+    v1873 = CheckInitialized v1872 name="out"
+    v1874 = Integer integer=207
+    v1875 = PropGet v8 key="v" @5336
+    v1876 = PropGet v1875 key="add" @5338
+    v1877 = GetModuleVariable variable=g1
+    v1878 = CheckInitialized v1877 name="one"
+    v1879 = Call v1876, v1875, v1878 calleeKey="add" calleeName="x.v.add" @5340
+    ElemSet v1873, v1874, v1879
+    v1881 = GetModuleVariable variable=g3
+    v1882 = CheckInitialized v1881 name="out"
+    v1883 = Integer integer=208
+    v1884 = PropGet v8 key="v" @5361
+    v1885 = PropGet v1884 key="add" @5363
+    v1886 = GetModuleVariable variable=g1
+    v1887 = CheckInitialized v1886 name="one"
+    v1888 = Call v1885, v1884, v1887 calleeKey="add" calleeName="x.v.add" @5365
+    ElemSet v1882, v1883, v1888
+    v1890 = GetModuleVariable variable=g3
+    v1891 = CheckInitialized v1890 name="out"
+    v1892 = Integer integer=209
+    v1893 = PropGet v8 key="v" @5386
+    v1894 = PropGet v1893 key="add" @5388
+    v1895 = GetModuleVariable variable=g1
+    v1896 = CheckInitialized v1895 name="one"
+    v1897 = Call v1894, v1893, v1896 calleeKey="add" calleeName="x.v.add" @5390
+    ElemSet v1891, v1892, v1897
+    v1899 = GetModuleVariable variable=g3
+    v1900 = CheckInitialized v1899 name="out"
+    v1901 = Integer integer=210
+    v1902 = PropGet v8 key="v" @5411
+    v1903 = PropGet v1902 key="add" @5413
+    v1904 = GetModuleVariable variable=g1
+    v1905 = CheckInitialized v1904 name="one"
+    v1906 = Call v1903, v1902, v1905 calleeKey="add" calleeName="x.v.add" @5415
+    ElemSet v1900, v1901, v1906
+    v1908 = GetModuleVariable variable=g3
+    v1909 = CheckInitialized v1908 name="out"
+    v1910 = Integer integer=211
+    v1911 = PropGet v8 key="v" @5436
+    v1912 = PropGet v1911 key="add" @5438
+    v1913 = GetModuleVariable variable=g1
+    v1914 = CheckInitialized v1913 name="one"
+    v1915 = Call v1912, v1911, v1914 calleeKey="add" calleeName="x.v.add" @5440
+    ElemSet v1909, v1910, v1915
+    v1917 = GetModuleVariable variable=g3
+    v1918 = CheckInitialized v1917 name="out"
+    v1919 = Integer integer=212
+    v1920 = PropGet v8 key="v" @5461
+    v1921 = PropGet v1920 key="add" @5463
+    v1922 = GetModuleVariable variable=g1
+    v1923 = CheckInitialized v1922 name="one"
+    v1924 = Call v1921, v1920, v1923 calleeKey="add" calleeName="x.v.add" @5465
+    ElemSet v1918, v1919, v1924
+    v1926 = GetModuleVariable variable=g3
+    v1927 = CheckInitialized v1926 name="out"
+    v1928 = Integer integer=213
+    v1929 = PropGet v8 key="v" @5486
+    v1930 = PropGet v1929 key="add" @5488
+    v1931 = GetModuleVariable variable=g1
+    v1932 = CheckInitialized v1931 name="one"
+    v1933 = Call v1930, v1929, v1932 calleeKey="add" calleeName="x.v.add" @5490
+    ElemSet v1927, v1928, v1933
+    v1935 = GetModuleVariable variable=g3
+    v1936 = CheckInitialized v1935 name="out"
+    v1937 = Integer integer=214
+    v1938 = PropGet v8 key="v" @5511
+    v1939 = PropGet v1938 key="add" @5513
+    v1940 = GetModuleVariable variable=g1
+    v1941 = CheckInitialized v1940 name="one"
+    v1942 = Call v1939, v1938, v1941 calleeKey="add" calleeName="x.v.add" @5515
+    ElemSet v1936, v1937, v1942
+    v1944 = GetModuleVariable variable=g3
+    v1945 = CheckInitialized v1944 name="out"
+    v1946 = Integer integer=215
+    v1947 = PropGet v8 key="v" @5536
+    v1948 = PropGet v1947 key="add" @5538
+    v1949 = GetModuleVariable variable=g1
+    v1950 = CheckInitialized v1949 name="one"
+    v1951 = Call v1948, v1947, v1950 calleeKey="add" calleeName="x.v.add" @5540
+    ElemSet v1945, v1946, v1951
+    v1953 = GetModuleVariable variable=g3
+    v1954 = CheckInitialized v1953 name="out"
+    v1955 = Integer integer=216
+    v1956 = PropGet v8 key="v" @5561
+    v1957 = PropGet v1956 key="add" @5563
+    v1958 = GetModuleVariable variable=g1
+    v1959 = CheckInitialized v1958 name="one"
+    v1960 = Call v1957, v1956, v1959 calleeKey="add" calleeName="x.v.add" @5565
+    ElemSet v1954, v1955, v1960
+    v1962 = GetModuleVariable variable=g3
+    v1963 = CheckInitialized v1962 name="out"
+    v1964 = Integer integer=217
+    v1965 = PropGet v8 key="v" @5586
+    v1966 = PropGet v1965 key="add" @5588
+    v1967 = GetModuleVariable variable=g1
+    v1968 = CheckInitialized v1967 name="one"
+    v1969 = Call v1966, v1965, v1968 calleeKey="add" calleeName="x.v.add" @5590
+    ElemSet v1963, v1964, v1969
+    v1971 = GetModuleVariable variable=g3
+    v1972 = CheckInitialized v1971 name="out"
+    v1973 = Integer integer=218
+    v1974 = PropGet v8 key="v" @5611
+    v1975 = PropGet v1974 key="add" @5613
+    v1976 = GetModuleVariable variable=g1
+    v1977 = CheckInitialized v1976 name="one"
+    v1978 = Call v1975, v1974, v1977 calleeKey="add" calleeName="x.v.add" @5615
+    ElemSet v1972, v1973, v1978
+    v1980 = GetModuleVariable variable=g3
+    v1981 = CheckInitialized v1980 name="out"
+    v1982 = Integer integer=219
+    v1983 = PropGet v8 key="v" @5636
+    v1984 = PropGet v1983 key="add" @5638
+    v1985 = GetModuleVariable variable=g1
+    v1986 = CheckInitialized v1985 name="one"
+    v1987 = Call v1984, v1983, v1986 calleeKey="add" calleeName="x.v.add" @5640
+    ElemSet v1981, v1982, v1987
+    v1989 = GetModuleVariable variable=g3
+    v1990 = CheckInitialized v1989 name="out"
+    v1991 = Integer integer=220
+    v1992 = PropGet v8 key="v" @5661
+    v1993 = PropGet v1992 key="add" @5663
+    v1994 = GetModuleVariable variable=g1
+    v1995 = CheckInitialized v1994 name="one"
+    v1996 = Call v1993, v1992, v1995 calleeKey="add" calleeName="x.v.add" @5665
+    ElemSet v1990, v1991, v1996
+    v1998 = GetModuleVariable variable=g3
+    v1999 = CheckInitialized v1998 name="out"
+    v2000 = Integer integer=221
+    v2001 = PropGet v8 key="v" @5686
+    v2002 = PropGet v2001 key="add" @5688
+    v2003 = GetModuleVariable variable=g1
+    v2004 = CheckInitialized v2003 name="one"
+    v2005 = Call v2002, v2001, v2004 calleeKey="add" calleeName="x.v.add" @5690
+    ElemSet v1999, v2000, v2005
+    v2007 = GetModuleVariable variable=g3
+    v2008 = CheckInitialized v2007 name="out"
+    v2009 = Integer integer=222
+    v2010 = PropGet v8 key="v" @5711
+    v2011 = PropGet v2010 key="add" @5713
+    v2012 = GetModuleVariable variable=g1
+    v2013 = CheckInitialized v2012 name="one"
+    v2014 = Call v2011, v2010, v2013 calleeKey="add" calleeName="x.v.add" @5715
+    ElemSet v2008, v2009, v2014
+    v2016 = GetModuleVariable variable=g3
+    v2017 = CheckInitialized v2016 name="out"
+    v2018 = Integer integer=223
+    v2019 = PropGet v8 key="v" @5736
+    v2020 = PropGet v2019 key="add" @5738
+    v2021 = GetModuleVariable variable=g1
+    v2022 = CheckInitialized v2021 name="one"
+    v2023 = Call v2020, v2019, v2022 calleeKey="add" calleeName="x.v.add" @5740
+    ElemSet v2017, v2018, v2023
+    v2025 = GetModuleVariable variable=g3
+    v2026 = CheckInitialized v2025 name="out"
+    v2027 = Integer integer=224
+    v2028 = PropGet v8 key="v" @5761
+    v2029 = PropGet v2028 key="add" @5763
+    v2030 = GetModuleVariable variable=g1
+    v2031 = CheckInitialized v2030 name="one"
+    v2032 = Call v2029, v2028, v2031 calleeKey="add" calleeName="x.v.add" @5765
+    ElemSet v2026, v2027, v2032
+    v2034 = GetModuleVariable variable=g3
+    v2035 = CheckInitialized v2034 name="out"
+    v2036 = Integer integer=225
+    v2037 = PropGet v8 key="v" @5786
+    v2038 = PropGet v2037 key="add" @5788
+    v2039 = GetModuleVariable variable=g1
+    v2040 = CheckInitialized v2039 name="one"
+    v2041 = Call v2038, v2037, v2040 calleeKey="add" calleeName="x.v.add" @5790
+    ElemSet v2035, v2036, v2041
+    v2043 = GetModuleVariable variable=g3
+    v2044 = CheckInitialized v2043 name="out"
+    v2045 = Integer integer=226
+    v2046 = PropGet v8 key="v" @5811
+    v2047 = PropGet v2046 key="add" @5813
+    v2048 = GetModuleVariable variable=g1
+    v2049 = CheckInitialized v2048 name="one"
+    v2050 = Call v2047, v2046, v2049 calleeKey="add" calleeName="x.v.add" @5815
+    ElemSet v2044, v2045, v2050
+    v2052 = GetModuleVariable variable=g3
+    v2053 = CheckInitialized v2052 name="out"
+    v2054 = Integer integer=227
+    v2055 = PropGet v8 key="v" @5836
+    v2056 = PropGet v2055 key="add" @5838
+    v2057 = GetModuleVariable variable=g1
+    v2058 = CheckInitialized v2057 name="one"
+    v2059 = Call v2056, v2055, v2058 calleeKey="add" calleeName="x.v.add" @5840
+    ElemSet v2053, v2054, v2059
+    v2061 = GetModuleVariable variable=g3
+    v2062 = CheckInitialized v2061 name="out"
+    v2063 = Integer integer=228
+    v2064 = PropGet v8 key="v" @5861
+    v2065 = PropGet v2064 key="add" @5863
+    v2066 = GetModuleVariable variable=g1
+    v2067 = CheckInitialized v2066 name="one"
+    v2068 = Call v2065, v2064, v2067 calleeKey="add" calleeName="x.v.add" @5865
+    ElemSet v2062, v2063, v2068
+    v2070 = GetModuleVariable variable=g3
+    v2071 = CheckInitialized v2070 name="out"
+    v2072 = Integer integer=229
+    v2073 = PropGet v8 key="v" @5886
+    v2074 = PropGet v2073 key="add" @5888
+    v2075 = GetModuleVariable variable=g1
+    v2076 = CheckInitialized v2075 name="one"
+    v2077 = Call v2074, v2073, v2076 calleeKey="add" calleeName="x.v.add" @5890
+    ElemSet v2071, v2072, v2077
+    v2079 = GetModuleVariable variable=g3
+    v2080 = CheckInitialized v2079 name="out"
+    v2081 = Integer integer=230
+    v2082 = PropGet v8 key="v" @5911
+    v2083 = PropGet v2082 key="add" @5913
+    v2084 = GetModuleVariable variable=g1
+    v2085 = CheckInitialized v2084 name="one"
+    v2086 = Call v2083, v2082, v2085 calleeKey="add" calleeName="x.v.add" @5915
+    ElemSet v2080, v2081, v2086
+    v2088 = GetModuleVariable variable=g3
+    v2089 = CheckInitialized v2088 name="out"
+    v2090 = Integer integer=231
+    v2091 = PropGet v8 key="v" @5936
+    v2092 = PropGet v2091 key="add" @5938
+    v2093 = GetModuleVariable variable=g1
+    v2094 = CheckInitialized v2093 name="one"
+    v2095 = Call v2092, v2091, v2094 calleeKey="add" calleeName="x.v.add" @5940
+    ElemSet v2089, v2090, v2095
+    v2097 = GetModuleVariable variable=g3
+    v2098 = CheckInitialized v2097 name="out"
+    v2099 = Integer integer=232
+    v2100 = PropGet v8 key="v" @5961
+    v2101 = PropGet v2100 key="add" @5963
+    v2102 = GetModuleVariable variable=g1
+    v2103 = CheckInitialized v2102 name="one"
+    v2104 = Call v2101, v2100, v2103 calleeKey="add" calleeName="x.v.add" @5965
+    ElemSet v2098, v2099, v2104
+    v2106 = GetModuleVariable variable=g3
+    v2107 = CheckInitialized v2106 name="out"
+    v2108 = Integer integer=233
+    v2109 = PropGet v8 key="v" @5986
+    v2110 = PropGet v2109 key="add" @5988
+    v2111 = GetModuleVariable variable=g1
+    v2112 = CheckInitialized v2111 name="one"
+    v2113 = Call v2110, v2109, v2112 calleeKey="add" calleeName="x.v.add" @5990
+    ElemSet v2107, v2108, v2113
+    v2115 = GetModuleVariable variable=g3
+    v2116 = CheckInitialized v2115 name="out"
+    v2117 = Integer integer=234
+    v2118 = PropGet v8 key="v" @6011
+    v2119 = PropGet v2118 key="add" @6013
+    v2120 = GetModuleVariable variable=g1
+    v2121 = CheckInitialized v2120 name="one"
+    v2122 = Call v2119, v2118, v2121 calleeKey="add" calleeName="x.v.add" @6015
+    ElemSet v2116, v2117, v2122
+    v2124 = GetModuleVariable variable=g3
+    v2125 = CheckInitialized v2124 name="out"
+    v2126 = Integer integer=235
+    v2127 = PropGet v8 key="v" @6036
+    v2128 = PropGet v2127 key="add" @6038
+    v2129 = GetModuleVariable variable=g1
+    v2130 = CheckInitialized v2129 name="one"
+    v2131 = Call v2128, v2127, v2130 calleeKey="add" calleeName="x.v.add" @6040
+    ElemSet v2125, v2126, v2131
+    v2133 = GetModuleVariable variable=g3
+    v2134 = CheckInitialized v2133 name="out"
+    v2135 = Integer integer=236
+    v2136 = PropGet v8 key="v" @6061
+    v2137 = PropGet v2136 key="add" @6063
+    v2138 = GetModuleVariable variable=g1
+    v2139 = CheckInitialized v2138 name="one"
+    v2140 = Call v2137, v2136, v2139 calleeKey="add" calleeName="x.v.add" @6065
+    ElemSet v2134, v2135, v2140
+    v2142 = GetModuleVariable variable=g3
+    v2143 = CheckInitialized v2142 name="out"
+    v2144 = Integer integer=237
+    v2145 = PropGet v8 key="v" @6086
+    v2146 = PropGet v2145 key="add" @6088
+    v2147 = GetModuleVariable variable=g1
+    v2148 = CheckInitialized v2147 name="one"
+    v2149 = Call v2146, v2145, v2148 calleeKey="add" calleeName="x.v.add" @6090
+    ElemSet v2143, v2144, v2149
+    v2151 = GetModuleVariable variable=g3
+    v2152 = CheckInitialized v2151 name="out"
+    v2153 = Integer integer=238
+    v2154 = PropGet v8 key="v" @6111
+    v2155 = PropGet v2154 key="add" @6113
+    v2156 = GetModuleVariable variable=g1
+    v2157 = CheckInitialized v2156 name="one"
+    v2158 = Call v2155, v2154, v2157 calleeKey="add" calleeName="x.v.add" @6115
+    ElemSet v2152, v2153, v2158
+    v2160 = GetModuleVariable variable=g3
+    v2161 = CheckInitialized v2160 name="out"
+    v2162 = Integer integer=239
+    v2163 = PropGet v8 key="v" @6136
+    v2164 = PropGet v2163 key="add" @6138
+    v2165 = GetModuleVariable variable=g1
+    v2166 = CheckInitialized v2165 name="one"
+    v2167 = Call v2164, v2163, v2166 calleeKey="add" calleeName="x.v.add" @6140
+    ElemSet v2161, v2162, v2167
+    v2169 = GetModuleVariable variable=g3
+    v2170 = CheckInitialized v2169 name="out"
+    v2171 = Integer integer=240
+    v2172 = PropGet v8 key="v" @6161
+    v2173 = PropGet v2172 key="add" @6163
+    v2174 = GetModuleVariable variable=g1
+    v2175 = CheckInitialized v2174 name="one"
+    v2176 = Call v2173, v2172, v2175 calleeKey="add" calleeName="x.v.add" @6165
+    ElemSet v2170, v2171, v2176
+    v2178 = GetModuleVariable variable=g3
+    v2179 = CheckInitialized v2178 name="out"
+    v2180 = Integer integer=241
+    v2181 = PropGet v8 key="v" @6186
+    v2182 = PropGet v2181 key="add" @6188
+    v2183 = GetModuleVariable variable=g1
+    v2184 = CheckInitialized v2183 name="one"
+    v2185 = Call v2182, v2181, v2184 calleeKey="add" calleeName="x.v.add" @6190
+    ElemSet v2179, v2180, v2185
+    v2187 = GetModuleVariable variable=g3
+    v2188 = CheckInitialized v2187 name="out"
+    v2189 = Integer integer=242
+    v2190 = PropGet v8 key="v" @6211
+    v2191 = PropGet v2190 key="add" @6213
+    v2192 = GetModuleVariable variable=g1
+    v2193 = CheckInitialized v2192 name="one"
+    v2194 = Call v2191, v2190, v2193 calleeKey="add" calleeName="x.v.add" @6215
+    ElemSet v2188, v2189, v2194
+    v2196 = GetModuleVariable variable=g3
+    v2197 = CheckInitialized v2196 name="out"
+    v2198 = Integer integer=243
+    v2199 = PropGet v8 key="v" @6236
+    v2200 = PropGet v2199 key="add" @6238
+    v2201 = GetModuleVariable variable=g1
+    v2202 = CheckInitialized v2201 name="one"
+    v2203 = Call v2200, v2199, v2202 calleeKey="add" calleeName="x.v.add" @6240
+    ElemSet v2197, v2198, v2203
+    v2205 = GetModuleVariable variable=g3
+    v2206 = CheckInitialized v2205 name="out"
+    v2207 = Integer integer=244
+    v2208 = PropGet v8 key="v" @6261
+    v2209 = PropGet v2208 key="add" @6263
+    v2210 = GetModuleVariable variable=g1
+    v2211 = CheckInitialized v2210 name="one"
+    v2212 = Call v2209, v2208, v2211 calleeKey="add" calleeName="x.v.add" @6265
+    ElemSet v2206, v2207, v2212
+    v2214 = GetModuleVariable variable=g3
+    v2215 = CheckInitialized v2214 name="out"
+    v2216 = Integer integer=245
+    v2217 = PropGet v8 key="v" @6286
+    v2218 = PropGet v2217 key="add" @6288
+    v2219 = GetModuleVariable variable=g1
+    v2220 = CheckInitialized v2219 name="one"
+    v2221 = Call v2218, v2217, v2220 calleeKey="add" calleeName="x.v.add" @6290
+    ElemSet v2215, v2216, v2221
+    v2223 = GetModuleVariable variable=g3
+    v2224 = CheckInitialized v2223 name="out"
+    v2225 = Integer integer=246
+    v2226 = PropGet v8 key="v" @6311
+    v2227 = PropGet v2226 key="add" @6313
+    v2228 = GetModuleVariable variable=g1
+    v2229 = CheckInitialized v2228 name="one"
+    v2230 = Call v2227, v2226, v2229 calleeKey="add" calleeName="x.v.add" @6315
+    ElemSet v2224, v2225, v2230
+    v2232 = GetModuleVariable variable=g3
+    v2233 = CheckInitialized v2232 name="out"
+    v2234 = Integer integer=247
+    v2235 = PropGet v8 key="v" @6336
+    v2236 = PropGet v2235 key="add" @6338
+    v2237 = GetModuleVariable variable=g1
+    v2238 = CheckInitialized v2237 name="one"
+    v2239 = Call v2236, v2235, v2238 calleeKey="add" calleeName="x.v.add" @6340
+    ElemSet v2233, v2234, v2239
+    v2241 = GetModuleVariable variable=g3
+    v2242 = CheckInitialized v2241 name="out"
+    v2243 = Integer integer=248
+    v2244 = PropGet v8 key="v" @6361
+    v2245 = PropGet v2244 key="add" @6363
+    v2246 = GetModuleVariable variable=g1
+    v2247 = CheckInitialized v2246 name="one"
+    v2248 = Call v2245, v2244, v2247 calleeKey="add" calleeName="x.v.add" @6365
+    ElemSet v2242, v2243, v2248
+    v2250 = GetModuleVariable variable=g3
+    v2251 = CheckInitialized v2250 name="out"
+    v2252 = Integer integer=249
+    v2253 = PropGet v8 key="v" @6386
+    v2254 = PropGet v2253 key="add" @6388
+    v2255 = GetModuleVariable variable=g1
+    v2256 = CheckInitialized v2255 name="one"
+    v2257 = Call v2254, v2253, v2256 calleeKey="add" calleeName="x.v.add" @6390
+    ElemSet v2251, v2252, v2257
+    v2259 = GetModuleVariable variable=g3
+    v2260 = CheckInitialized v2259 name="out"
+    v2261 = Integer integer=250
+    v2262 = PropGet v8 key="v" @6411
+    v2263 = PropGet v2262 key="add" @6413
+    v2264 = GetModuleVariable variable=g1
+    v2265 = CheckInitialized v2264 name="one"
+    v2266 = Call v2263, v2262, v2265 calleeKey="add" calleeName="x.v.add" @6415
+    ElemSet v2260, v2261, v2266
+    v2268 = GetModuleVariable variable=g3
+    v2269 = CheckInitialized v2268 name="out"
+    v2270 = Integer integer=251
+    v2271 = PropGet v8 key="v" @6436
+    v2272 = PropGet v2271 key="add" @6438
+    v2273 = GetModuleVariable variable=g1
+    v2274 = CheckInitialized v2273 name="one"
+    v2275 = Call v2272, v2271, v2274 calleeKey="add" calleeName="x.v.add" @6440
+    ElemSet v2269, v2270, v2275
+    v2277 = GetModuleVariable variable=g3
+    v2278 = CheckInitialized v2277 name="out"
+    v2279 = Integer integer=252
+    v2280 = PropGet v8 key="v" @6461
+    v2281 = PropGet v2280 key="add" @6463
+    v2282 = GetModuleVariable variable=g1
+    v2283 = CheckInitialized v2282 name="one"
+    v2284 = Call v2281, v2280, v2283 calleeKey="add" calleeName="x.v.add" @6465
+    ElemSet v2278, v2279, v2284
+    v2286 = GetModuleVariable variable=g3
+    v2287 = CheckInitialized v2286 name="out"
+    v2288 = Integer integer=253
+    v2289 = PropGet v8 key="v" @6486
+    v2290 = PropGet v2289 key="add" @6488
+    v2291 = GetModuleVariable variable=g1
+    v2292 = CheckInitialized v2291 name="one"
+    v2293 = Call v2290, v2289, v2292 calleeKey="add" calleeName="x.v.add" @6490
+    ElemSet v2287, v2288, v2293
+    v2295 = GetModuleVariable variable=g3
+    v2296 = CheckInitialized v2295 name="out"
+    v2297 = Integer integer=254
+    v2298 = PropGet v8 key="v" @6511
+    v2299 = PropGet v2298 key="add" @6513
+    v2300 = GetModuleVariable variable=g1
+    v2301 = CheckInitialized v2300 name="one"
+    v2302 = Call v2299, v2298, v2301 calleeKey="add" calleeName="x.v.add" @6515
+    ElemSet v2296, v2297, v2302
+    v2304 = GetModuleVariable variable=g3
+    v2305 = CheckInitialized v2304 name="out"
+    v2306 = Integer integer=255
+    v2307 = PropGet v8 key="v" @6536
+    v2308 = PropGet v2307 key="add" @6538
+    v2309 = GetModuleVariable variable=g1
+    v2310 = CheckInitialized v2309 name="one"
+    v2311 = Call v2308, v2307, v2310 calleeKey="add" calleeName="x.v.add" @6540
+    ElemSet v2305, v2306, v2311
+    v2313 = GetModuleVariable variable=g3
+    v2314 = CheckInitialized v2313 name="out"
+    v2315 = Integer integer=256
+    v2316 = PropGet v8 key="v" @6561
+    v2317 = PropGet v2316 key="add" @6563
+    v2318 = GetModuleVariable variable=g1
+    v2319 = CheckInitialized v2318 name="one"
+    v2320 = Call v2317, v2316, v2319 calleeKey="add" calleeName="x.v.add" @6565
+    ElemSet v2314, v2315, v2320
+    v2322 = GetModuleVariable variable=g3
+    v2323 = CheckInitialized v2322 name="out"
+    v2324 = Integer integer=257
+    v2325 = PropGet v8 key="v" @6586
+    v2326 = PropGet v2325 key="add" @6588
+    v2327 = GetModuleVariable variable=g1
+    v2328 = CheckInitialized v2327 name="one"
+    v2329 = Call v2326, v2325, v2328 calleeKey="add" calleeName="x.v.add" @6590
+    ElemSet v2323, v2324, v2329
+    v2331 = GetModuleVariable variable=g3
+    v2332 = CheckInitialized v2331 name="out"
+    v2333 = Integer integer=258
+    v2334 = PropGet v8 key="v" @6611
+    v2335 = PropGet v2334 key="add" @6613
+    v2336 = GetModuleVariable variable=g1
+    v2337 = CheckInitialized v2336 name="one"
+    v2338 = Call v2335, v2334, v2337 calleeKey="add" calleeName="x.v.add" @6615
+    ElemSet v2332, v2333, v2338
+    v2340 = GetModuleVariable variable=g3
+    v2341 = CheckInitialized v2340 name="out"
+    v2342 = Integer integer=259
+    v2343 = PropGet v8 key="v" @6636
+    v2344 = PropGet v2343 key="add" @6638
+    v2345 = GetModuleVariable variable=g1
+    v2346 = CheckInitialized v2345 name="one"
+    v2347 = Call v2344, v2343, v2346 calleeKey="add" calleeName="x.v.add" @6640
+    ElemSet v2341, v2342, v2347
+    v2349 = PropGet v0 key="total" @6660
+    v2350 = PropGet v2349 key="add" @6662
+    v2351 = PropGet v8 key="v" @6672
+    v2352 = Call v2350, v2349, v2351 calleeKey="add" calleeName="o.total.add" @6668
+    PropSet v0, v2352 key="total" @6650
+    v2354 = Increment v4
+    v2355 = Convert v2354 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v2355)
+  b3():
+    v2356 = PropGet v0 key="total" @6687
+    Return v2356
+}
+function f2 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=String
+    v1 = GetModuleVariable variable=g0
+    v2 = GetModuleVariable variable=g1
+    v3 = CheckInitialized v2 name="one"
+    v4 = NewObject -, v3 layout=L0 fields=[0]
+    v5 = FinishObject v4
+    v6 = GetModuleVariable variable=g2
+    v7 = CheckInitialized v6 name="rows"
+    v8 = Call v1, -, v5, v7 calleeName="many" @6716
+    v9 = Call v0, -, v8 calleeName="String" @6709
+    v10 = Builtin builtin=String
+    v11 = GetModuleVariable variable=g3
+    v12 = CheckInitialized v11 name="out"
+    v13 = Integer integer=259
+    v14 = ElemGet v12, v13 @6753
+    v15 = Call v10, -, v14 calleeName="String" @6746
+    v16 = Add v9, v15
+    Return v16
+}
+data d0 root=Array{contents=anything} module=m0
+data d1 root=Array{contents=anything} module=m0

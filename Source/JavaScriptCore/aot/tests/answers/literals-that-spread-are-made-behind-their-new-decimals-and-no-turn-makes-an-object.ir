@@ -1,0 +1,8 @@
+# Nothing is collected, and 40000 turns leave the heap as large as it was.
+# PROGRAM-OF: literals-that-spread-are-made-behind-their-new-decimals.ir
+# JSC-OPTIONS: --useDecimal=1
+# RUN: run-in-shell --useDecimal=1 --useGC=0 globalThis.sink = async (...all) => { for (const k of [0, 12, 13]) { for (let round = 0; round < 2; ++round) { const before = heapCapacity(); try { await all[k](); } catch { } if (round) print(k, heapCapacity() - before < 300000); } } }; sink.turns = 40000; sink.every = 15000; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { }; sink.same = o => o; sink.make = (a, b, c, d) => ({ [a]: b, [c]: d });
+# CHECK: 0 true
+# CHECK-NEXT: 12 true
+# CHECK-NEXT: 13 true
+# CHECK-NEXT: exited with 0

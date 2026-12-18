@@ -1,0 +1,443 @@
+# A record has the name too. It is taken for a list all the same, unless it is asked for what lists do not have, or a class in sight has the name.
+# class Bag { some() { return "bag"; } } const stream = { reduce(f, start) { return start; } }, zero = new Decimal("0"), named = (t, x) => t.add(x); const held = list => list.reduce(named, zero); sink(stream, new Bag, held([zero]), list => list.reduce((t, x) => t.add(x), zero), list => list.length ? list.reduce(named, zero) : zero, list => list.reduce((t, x) => sink.other(t, x), zero), list => list.byteLength ? list.reduce((t, x) => t.add(x), zero) : zero, (list, other) => other.reduce((t, x) => sink.other(t, x), list.reduce((t, x) => t.add(x), zero)), (list, other) => other.reduce(named, list.reduce(named, zero)), (list, other) => list.reduce(named, other.reduce(named, zero)), list => list.reduce((t, x) => t.add(sink.list.reduce(named, x)), zero), list => list ? list.reduce(named, zero) : zero, list => list.reduce(named, list[0]), list => list.reduce((t, x) => sink.other(t, x), list[0]), held, list => list.some(x => zero.equals(x)));
+# The library here is a stand-in.
+# LIBRARY: own
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 9
+# RUN(HELD): walk f5 mechanisms=all
+# HELD: frame {{*}}callee=f26 
+# HELD: frame {{*}}callee=f4 
+# RUN(WRITTEN): walk f6 mechanisms=all
+# WRITTEN: frame {{*}}callee=f26 
+# WRITTEN: frame {{*}}callee=f18 
+# RUN(NAMED): walk f7 mechanisms=all
+# NAMED: frame {{*}}callee=f26 
+# NAMED: frame {{*}}callee=f4 
+# RUN(NONE): walk f8 mechanisms=all
+# NONE-NOT: IsPristine
+# NONE: = Call {{*}}calleeKey="reduce"
+# NONE-NOT: IsPristine
+# RUN(NAMES): walk f9 mechanisms=all
+# NAMES-NOT: IsPristine
+# NAMES: = Call {{*}}calleeKey="reduce"
+# NAMES-NOT: IsPristine
+# RUN(ONE): walk f10 mechanisms=all
+# ONE: IsPristine
+# ONE-NOT: IsPristine
+# RUN(BOTH): walk f11 mechanisms=all
+# BOTH: frame {{*}}callee=f26 
+# BOTH: frame {{*}}callee=f4 
+# BOTH: frame {{*}}callee=f26 
+# BOTH: frame {{*}}callee=f4 
+# RUN(SWAPPED): walk f12 mechanisms=all
+# SWAPPED: frame {{*}}callee=f26 
+# SWAPPED: frame {{*}}callee=f4 
+# SWAPPED: frame {{*}}callee=f26 
+# SWAPPED: frame {{*}}callee=f4 
+# RUN(AGAIN): walk f13 mechanisms=all
+# AGAIN-NOT: IsPristine
+# AGAIN: = Call {{*}}calleeKey="reduce"
+# AGAIN-NOT: IsPristine
+# RUN(TESTED): walk f14 mechanisms=all
+# TESTED: frame {{*}}callee=f26 
+# TESTED: frame {{*}}callee=f4 
+# RUN(FIRST): walk f15 mechanisms=all
+# FIRST: frame {{*}}callee=f26 
+# FIRST: frame {{*}}callee=f4 
+# RUN(SHORT): walk f16 mechanisms=all
+# SHORT-NOT: callee=f26 
+# SHORT: = Call {{*}}calleeKey="reduce"
+# SHORT-NOT: calleeKey="reduce"
+# RUN(CLASS): walk f17 mechanisms=all
+# CLASS-NOT: IsPristine
+# CLASS: = Call {{*}}calleeKey="some"
+# CLASS-NOT: IsPristine
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = (...all) => { sink.other = (t, x) => x; const list = sink.list = [new Decimal("0.5"), new Decimal("2")], [stream, bag] = all.splice(0, 3); print(all.pop()(bag)); for (const f of all) print(String(f(list, list)), String(f(stream, stream))); };
+# CHECK: bag
+# CHECK-NEXT: 2.5 0
+# CHECK-NEXT: 2.5 0
+# CHECK-NEXT: 2 0
+# CHECK-NEXT: 0 0
+# CHECK-NEXT: 2 0
+# CHECK-NEXT: 5 0
+# CHECK-NEXT: 5 0
+# CHECK-NEXT: 7.5 0
+# CHECK-NEXT: 2.5 0
+# CHECK-NEXT: 3 undefined
+# CHECK-NEXT: 2 undefined
+# CHECK-NEXT: 2.5 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+module m1 path="/$bun/js/engine/ArrayPrototype.ts" displayPath="/$bun/js/engine/ArrayPrototype.ts" flags=[IsLibrary]
+entry module=m0
+runtimefunction id=ArrayPrototypeReduce function=f26
+runtimefunction id=ArrayPrototypeSome function=f27
+runtimefunction id=ArrayPrototypeReduceOfList function=f28
+runtimefunction id=ArrayPrototypeSomeOfList function=f29
+layout L0 kind=Instance name="Bag" module=m0 constructor=f1 place=6
+layout L1 module=m0 fields=[{key="reduce" declared={type=anything} flags=[IsRequired, IsMethod]}] place=54 ownFieldCount=1
+variable g0 name="zero" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=5
+variable g1 name="named" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=6
+variable g2 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=29
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g2
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="some"
+    v5 = FinishClass v1 layout=L0
+    v6 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v7 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v8 = NewClosure function=f3
+    v9 = NewObject -, v8 layout=L1 fields=[0]
+    v10 = FinishObject v9
+    v11 = Builtin builtin=GlobalThis
+    v12 = PropGet v11 key="Decimal" [isFreeName]
+    v13 = String string="0"
+    v14 = Construct v12, -, v13 calleeName="Decimal" @105 @101
+    PutModuleVariable v14 variable=g0
+    v16 = NewClosure function=f4
+    PutModuleVariable v16 variable=g1
+    v18 = NewClosure function=f5
+    v19 = Builtin builtin=GlobalThis
+    v20 = PropGet v19 key="sink" [isFreeName]
+    v21 = Construct v7 calleeName="Bag" @207
+    v22 = NewArray v14 contents=anything
+    v23 = Call v18, -, v22 calleeName="held" @216
+    v24 = NewClosure function=f6
+    v25 = NewClosure function=f7
+    v26 = NewClosure function=f8
+    v27 = NewClosure function=f9
+    v28 = NewClosure function=f10
+    v29 = NewClosure function=f11
+    v30 = NewClosure function=f12
+    v31 = NewClosure function=f13
+    v32 = NewClosure function=f14
+    v33 = NewClosure function=f15
+    v34 = NewClosure function=f16
+    v35 = NewClosure function=f17
+    v36 = Call v20, -, v10, v21, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v18, v35 calleeName="sink" @194
+    v37 = Undefined
+    Return v37
+}
+function f1 name="Bag" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    v3 = Convert v2 declared={type=L0}
+    Return v3
+}
+function f2 name="some" module=m0 kind=Method flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = String string="bag"
+    Return v0
+}
+function f3 name="reduce" module=m0 kind=Method flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    Return v1
+}
+function f4 name="named" module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @137
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @139
+    ReturnCall v3
+}
+function f5 name="held" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = PropGet v0 key="reduce" @168
+    v2 = GetModuleVariable variable=g1
+    v3 = CheckInitialized v2 name="named"
+    v4 = GetModuleVariable variable=g0
+    v5 = CheckInitialized v4 name="zero"
+    v6 = Call v1, v0, v3, v5 calleeKey="reduce" calleeName="list.reduce" @173
+    ReturnCall v6
+}
+function f6 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @240
+    v2 = NewClosure function=f18
+    v3 = GetModuleVariable variable=g0
+    v4 = CheckInitialized v3 name="zero"
+    v5 = Call v1, v0, v2, v4 calleeKey="reduce" calleeName="list.reduce" @245
+    ReturnCall v5
+}
+function f7 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="length" @289
+    v2 = ToBoolean v1
+    Branch v2 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v3):
+    v4 = PropGet v0 key="reduce" @303
+    v5 = GetModuleVariable variable=g1
+    v6 = CheckInitialized v5 name="named"
+    v7 = GetModuleVariable variable=g0
+    v8 = CheckInitialized v7 name="zero"
+    v9 = Call v4, v0, v6, v8 calleeKey="reduce" calleeName="list.reduce" @308
+    ReturnCall v9
+  b2(v10):
+    v11 = GetModuleVariable variable=g0
+    v12 = CheckInitialized v11 name="zero"
+    Return v12
+}
+function f8 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @346
+    v2 = NewClosure function=f19
+    v3 = GetModuleVariable variable=g0
+    v4 = CheckInitialized v3 name="zero"
+    v5 = Call v1, v0, v2, v4 calleeKey="reduce" calleeName="list.reduce" @351
+    ReturnCall v5
+}
+function f9 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="byteLength" @403
+    v2 = ToBoolean v1
+    Branch v2 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v3):
+    v4 = PropGet v0 key="reduce" @421
+    v5 = NewClosure function=f20
+    v6 = GetModuleVariable variable=g0
+    v7 = CheckInitialized v6 name="zero"
+    v8 = Call v4, v0, v5, v7 calleeKey="reduce" calleeName="list.reduce" @426
+    ReturnCall v8
+  b2(v9):
+    v10 = GetModuleVariable variable=g0
+    v11 = CheckInitialized v10 name="zero"
+    Return v11
+}
+function f10 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v1 key="reduce" @486
+    v3 = NewClosure function=f21
+    v4 = PropGet v0 key="reduce" @527
+    v5 = NewClosure function=f22
+    v6 = GetModuleVariable variable=g0
+    v7 = CheckInitialized v6 name="zero"
+    v8 = Call v4, v0, v5, v7 calleeKey="reduce" calleeName="list.reduce" @532
+    v9 = Call v2, v1, v3, v8 calleeKey="reduce" calleeName="other.reduce" @492
+    ReturnCall v9
+}
+function f11 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v1 key="reduce" @586
+    v3 = GetModuleVariable variable=g1
+    v4 = CheckInitialized v3 name="named"
+    v5 = PropGet v0 key="reduce" @606
+    v6 = GetModuleVariable variable=g1
+    v7 = CheckInitialized v6 name="named"
+    v8 = GetModuleVariable variable=g0
+    v9 = CheckInitialized v8 name="zero"
+    v10 = Call v5, v0, v7, v9 calleeKey="reduce" calleeName="list.reduce" @611
+    v11 = Call v2, v1, v4, v10 calleeKey="reduce" calleeName="other.reduce" @592
+    ReturnCall v11
+}
+function f12 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="reduce" @652
+    v3 = GetModuleVariable variable=g1
+    v4 = CheckInitialized v3 name="named"
+    v5 = PropGet v1 key="reduce" @671
+    v6 = GetModuleVariable variable=g1
+    v7 = CheckInitialized v6 name="named"
+    v8 = GetModuleVariable variable=g0
+    v9 = CheckInitialized v8 name="zero"
+    v10 = Call v5, v1, v7, v9 calleeKey="reduce" calleeName="other.reduce" @677
+    v11 = Call v2, v0, v4, v10 calleeKey="reduce" calleeName="list.reduce" @657
+    ReturnCall v11
+}
+function f13 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @709
+    v2 = NewClosure function=f23
+    v3 = GetModuleVariable variable=g0
+    v4 = CheckInitialized v3 name="zero"
+    v5 = Call v1, v0, v2, v4 calleeKey="reduce" calleeName="list.reduce" @714
+    ReturnCall v5
+}
+function f14 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = ToBoolean v0
+    Branch v1 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v2):
+    v3 = NarrowByTest v0, v2
+    v4 = PropGet v3 key="reduce" @790
+    v5 = GetModuleVariable variable=g1
+    v6 = CheckInitialized v5 name="named"
+    v7 = GetModuleVariable variable=g0
+    v8 = CheckInitialized v7 name="zero"
+    v9 = Call v4, v3, v6, v8 calleeKey="reduce" calleeName="list.reduce" @795
+    ReturnCall v9
+  b2(v10):
+    v11 = GetModuleVariable variable=g0
+    v12 = CheckInitialized v11 name="zero"
+    Return v12
+}
+function f15 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = PropGet v0 key="reduce" @833
+    v2 = GetModuleVariable variable=g1
+    v3 = CheckInitialized v2 name="named"
+    v4 = Integer
+    v5 = ElemGet v0, v4 @852
+    v6 = Call v1, v0, v3, v5 calleeKey="reduce" calleeName="list.reduce" @838
+    ReturnCall v6
+}
+function f16 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = PropGet v0 key="reduce" @872
+    v2 = NewClosure function=f24
+    v3 = Integer
+    v4 = ElemGet v0, v3 @912
+    v5 = Call v1, v0, v2, v4 calleeKey="reduce" calleeName="list.reduce" @877
+    ReturnCall v5
+}
+function f17 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="some" @940
+    v2 = NewClosure function=f25
+    v3 = Call v1, v0, v2 calleeKey="some" calleeName="list.some" @945
+    ReturnCall v3
+}
+function f18 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @262
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @264
+    ReturnCall v3
+}
+function f19 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = PropGet v3 key="other" @368
+    v5 = Call v4, v3, v0, v1 calleeKey="other" calleeName="sink.other" @373
+    ReturnCall v5
+}
+function f20 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @443
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @445
+    ReturnCall v3
+}
+function f21 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = PropGet v3 key="other" @509
+    v5 = Call v4, v3, v0, v1 calleeKey="other" calleeName="sink.other" @514
+    ReturnCall v5
+}
+function f22 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @549
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @551
+    ReturnCall v3
+}
+function f23 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @731
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="sink" [isFreeName]
+    v5 = PropGet v4 key="list" @737
+    v6 = PropGet v5 key="reduce" @742
+    v7 = GetModuleVariable variable=g1
+    v8 = CheckInitialized v7 name="named"
+    v9 = Call v6, v5, v8, v1 calleeKey="reduce" calleeName="sink.list.reduce" @747
+    v10 = Call v2, v0, v9 calleeKey="add" calleeName="t.add" @733
+    ReturnCall v10
+}
+function f24 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = PropGet v3 key="other" @894
+    v5 = Call v4, v3, v0, v1 calleeKey="other" calleeName="sink.other" @899
+    ReturnCall v5
+}
+function f25 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g0
+    v2 = CheckInitialized v1 name="zero"
+    v3 = PropGet v2 key="equals" @955
+    v4 = Call v3, v2, v0 calleeKey="equals" calleeName="zero.equals" @960
+    ReturnCall v4
+}
+function f26 name="reduce" module=m1 kind=Method role=Library flags=[HasThis, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeReduce thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = PropGet v0 key="length"
+    v4 = Integer
+    Jump -> next b1(v2, v4)
+  b1(v5, v6):
+    LoopHint
+    v8 = Less v6, v3
+    Branch v8 -> taken b2(), notTaken b3()
+  b2():
+    v9 = ElemGet v0, v6
+    v10 = Call v1, -, v5, v9
+    v11 = Integer integer=1
+    v12 = Add v6, v11
+    Jump -> next b1(v10, v12)
+  b3():
+    Return v5
+}
+function f27 name="some" module=m1 kind=Method role=Library flags=[HasThis, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeSome thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="length"
+    v3 = Integer
+    Jump -> next b1(v3)
+  b1(v4):
+    LoopHint
+    v6 = Less v4, v2
+    Branch v6 -> taken b2(), notTaken b4(v6)
+  b2():
+    v7 = ElemGet v0, v4
+    v8 = Call v1, -, v7
+    v9 = ToBoolean v8
+    Branch v9 -> taken b4(v9), notTaken b3()
+  b3():
+    v10 = Integer integer=1
+    v11 = Add v4, v10
+    Jump -> next b1(v11)
+  b4(v12):
+    Return v12
+}
+function f28 name="reduce" module=m1 kind=Method role=Library flags=[HasThis, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeReduceOfList thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = PropGet v0 key="length"
+    v4 = Integer
+    Jump -> next b1(v2, v4)
+  b1(v5, v6):
+    LoopHint
+    v8 = Less v6, v3
+    Branch v8 -> taken b2(), notTaken b3()
+  b2():
+    v9 = ElemGet v0, v6
+    v10 = Call v1, -, v5, v9
+    v11 = Integer integer=1
+    v12 = Add v6, v11
+    Jump -> next b1(v10, v12)
+  b3():
+    Return v5
+}
+function f29 name="some" module=m1 kind=Method role=Library flags=[HasThis, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeSomeOfList thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="length"
+    v3 = Integer
+    Jump -> next b1(v3)
+  b1(v4):
+    LoopHint
+    v6 = Less v4, v2
+    Branch v6 -> taken b2(), notTaken b4(v6)
+  b2():
+    v7 = ElemGet v0, v4
+    v8 = Call v1, -, v7
+    v9 = ToBoolean v8
+    Branch v9 -> taken b4(v9), notTaken b3()
+  b3():
+    v10 = Integer integer=1
+    v11 = Add v4, v10
+    Jump -> next b1(v11)
+  b4(v12):
+    Return v12
+}

@@ -1,0 +1,197 @@
+# Such a sum expects that the total keeps its sign and its exponent. No other one does.
+# sink((total, next, more, seen) => { while (more()) { total = total.add(next()).subtract(next()); } return total; }, (total, next, more, seen) => { while (more()) { const x = next(); total = x.add(x.add(total)); } return total; }, (total, next, more, seen) => { while (more()) { const x = next(); total = total.add(x.add(x)); } return total; }, (total, next, more, seen) => { while (more()) { const x = next(); total = x.subtract(total).add(x); } return total; }, (total, next, more, seen) => { while (more()) { const x = next(); total = total.multiply(x).add(x); } return total; }, (total, next, more, seen) => { while (more()) { const x = next(); total = total.add(x).add(x); seen(total); } return total; }, (total, next, more, seen) => { while (more()) { total = total.add(next()).add(next()).add(next()); seen(total); } return total; });
+# JSC-OPTIONS: --useDecimal=1
+# RUN(CHAIN): emit f1
+# CHAIN: = GreaterThan(
+# CHAIN: = GreaterThan(
+# CHAIN-NOT: = GreaterThan(
+# RUN(TURNED): emit f2
+# TURNED: = GreaterThan(
+# TURNED: = GreaterThan(
+# TURNED-NOT: = GreaterThan(
+# RUN(GROUPED): emit f3
+# GROUPED: = GreaterThan(
+# GROUPED-NOT: = GreaterThan(
+# RUN(FROM): emit f4
+# FROM: = GreaterThan(
+# FROM-NOT: = GreaterThan(
+# RUN(PRODUCT): emit f5
+# PRODUCT-NOT: = GreaterThan(
+# RUN(SEEN): emit f6
+# SEEN-NOT: = GreaterThan(
+# RUN(CALLS): emit f7
+# CALLS-NOT: = GreaterThan(
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = (...all) => { const fresh = [], drive = (f, start, texts, turns, each = () => { }) => { const seen = [], ids = new Map, shown = []; let i = 0, k = 0; try { seen.push(f(new Decimal(start), () => { each(i); return new Decimal(texts[i++]); }, () => turns >> k++ & 1, value => { seen.push(value); })); } catch (error) { shown.push(String(error)); } for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); shown.push(ids.get(x) + ":" + String(x)); } print(shown.join(" ") + ";"); }, collect = () => { fullGC(); for (let i = 0; i < 1000; i++) fresh.push(new Decimal(fresh.length)); }; for (const f of all) { drive(f, "0", ["0.25", "-1", "-3.125", "40", "0.875", "0.875", "1", "2", "3"], 7); drive(f, "-0", ["-0", "0", "9223372036854775807", "1e-30", "Infinity", "1"], 3); } };
+# CHECK: 0:-41.875;
+# CHECK-NEXT: 0:9223372036854775807;
+# CHECK-NEXT: 0:-7.75;
+# CHECK-NEXT: 0:0;
+# CHECK-NEXT: 0:-7.75;
+# CHECK-NEXT: 0:0;
+# CHECK-NEXT: 0:-3.75;
+# CHECK-NEXT: 0:0;
+# CHECK-NEXT: 0:0.78125;
+# CHECK-NEXT: 0:0;
+# CHECK-NEXT: 0:0.5 1:-1.5 2:-7.75 2:-7.75;
+# CHECK-NEXT: 0:-0 1:0 1:0;
+# CHECK-NEXT: 0:-3.875 1:37.875 2:43.875 2:43.875;
+# CHECK-NEXT: 0:9223372036854775807 1:Infinity 1:Infinity;
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = NewClosure function=f2
+    v4 = NewClosure function=f3
+    v5 = NewClosure function=f4
+    v6 = NewClosure function=f5
+    v7 = NewClosure function=f6
+    v8 = NewClosure function=f7
+    v9 = Call v1, -, v2, v3, v4, v5, v6, v7, v8 calleeName="sink"
+    v10 = Undefined
+    Return v10
+}
+function f1 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = PropGet v5 key="add"
+    v9 = Call v1 calleeName="next"
+    v10 = Call v8, v5, v9 calleeKey="add" calleeName="x.add"
+    v11 = PropGet v10 key="subtract"
+    v12 = Call v1 calleeName="next"
+    v13 = Call v11, v10, v12 calleeKey="subtract" calleeName="x.subtract"
+    v14 = Convert v13 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v14)
+  b3():
+    Return v5
+}
+function f2 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = Call v1 calleeName="next"
+    v9 = PropGet v8 key="add"
+    v10 = PropGet v8 key="add"
+    v11 = Call v10, v8, v5 calleeKey="add" calleeName="x.add"
+    v12 = Call v9, v8, v11 calleeKey="add" calleeName="x.add"
+    v13 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v13)
+  b3():
+    Return v5
+}
+function f3 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = Call v1 calleeName="next"
+    v9 = PropGet v5 key="add"
+    v10 = PropGet v8 key="add"
+    v11 = Call v10, v8, v8 calleeKey="add" calleeName="x.add"
+    v12 = Call v9, v5, v11 calleeKey="add" calleeName="x.add"
+    v13 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v13)
+  b3():
+    Return v5
+}
+function f4 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = Call v1 calleeName="next"
+    v9 = PropGet v8 key="subtract"
+    v10 = Call v9, v8, v5 calleeKey="subtract" calleeName="x.subtract"
+    v11 = PropGet v10 key="add"
+    v12 = Call v11, v10, v8 calleeKey="add" calleeName="x.add"
+    v13 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v13)
+  b3():
+    Return v5
+}
+function f5 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = Call v1 calleeName="next"
+    v9 = PropGet v5 key="multiply"
+    v10 = Call v9, v5, v8 calleeKey="multiply" calleeName="x.multiply"
+    v11 = PropGet v10 key="add"
+    v12 = Call v11, v10, v8 calleeKey="add" calleeName="x.add"
+    v13 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v13)
+  b3():
+    Return v5
+}
+function f6 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = Call v1 calleeName="next"
+    v9 = PropGet v5 key="add"
+    v10 = Call v9, v5, v8 calleeKey="add" calleeName="x.add"
+    v11 = PropGet v10 key="add"
+    v12 = Call v11, v10, v8 calleeKey="add" calleeName="x.add"
+    v13 = Call v3, -, v12 calleeName="seen"
+    v14 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v14)
+  b3():
+    Return v5
+}
+function f7 module=m0 kind=Arrow length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = Call v2 calleeName="more"
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = PropGet v5 key="add"
+    v9 = Call v1 calleeName="next"
+    v10 = Call v8, v5, v9 calleeKey="add" calleeName="x.add"
+    v11 = PropGet v10 key="add"
+    v12 = Call v1 calleeName="next"
+    v13 = Call v11, v10, v12 calleeKey="add" calleeName="x.add"
+    v14 = PropGet v13 key="add"
+    v15 = Call v1 calleeName="next"
+    v16 = Call v14, v13, v15 calleeKey="add" calleeName="x.add"
+    v17 = Call v3, -, v16 calleeName="seen"
+    v18 = Convert v16 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v18)
+  b3():
+    Return v5
+}

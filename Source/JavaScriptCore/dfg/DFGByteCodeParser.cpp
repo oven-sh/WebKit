@@ -55,6 +55,10 @@
 #include "DFGLiveCatchVariablePreservationPhase.h"
 #include "DFGOperations.h"
 #include "DOMJITGetterSetter.h"
+#include "DecimalConstructor.h"
+#include "DecimalObject.h"
+#include "DecimalOperations.h"
+#include "DecimalPrototype.h"
 #include "DeleteByStatus.h"
 #include "FunctionCodeBlock.h"
 #include "GetByStatus.h"
@@ -206,6 +210,63 @@ private:
     bool m_built { false };
 };
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
+static bool hasDecimalOperations(CodeBlock* baselineCodeBlock)
+{
+    if (CodeBlock* replacement = baselineCodeBlock->replacement(); replacement && replacement->learnsFromExitSitesAlone())
+        return true;
+    bool result = false;
+    ConcurrentJSLocker locker(baselineCodeBlock->m_lock);
+    baselineCodeBlock->forEachLLIntOrBaselineCallLinkInfo([&](DataOnlyCallLinkInfo& callLinkInfo) {
+        for (CallVariant variant : CallLinkStatus::computeFor(locker, baselineCodeBlock, callLinkInfo).variants())
+            result |= variant.nativeExecutable() && decimalOperationOf(variant.nativeExecutable()->function());
+    });
+    return result;
+}
+
+static bool isFunctionWithDecimals(CallVariant variant)
+{
+    FunctionExecutable* executable = variant ? variant.functionExecutable() : nullptr;
+    CodeBlock* codeBlock = executable ? executable->baselineCodeBlockFor(CodeSpecializationKind::CodeForCall) : nullptr;
+    return codeBlock && canInline(inlineFunctionForCapabilityLevel(JITType::FTLJIT, codeBlock, CodeSpecializationKind::CodeForCall, variant.isClosureCall())) && hasDecimalOperations(codeBlock);
+}
+
+static bool hasLoop(CodeBlock* codeBlock)
+{
+    for (const auto& instruction : codeBlock->instructions()) {
+        if (instruction->is<OpLoopHint>())
+            return true;
+    }
+    return false;
+}
+
+static bool takesFunction(CodeBlock* codeBlock)
+{
+    for (unsigned i = 1; i < codeBlock->numberOfArgumentValueProfiles(); ++i) {
+        if (codeBlock->valueProfileForArgument(i).m_prediction & SpecFunction)
+            return true;
+    }
+    return false;
+}
+
+static bool hasCaught(CodeBlock* codeBlock)
+{
+    for (size_t i = 0; i < codeBlock->numberOfExceptionHandlers(); ++i) {
+        if (codeBlock->instructions().at(codeBlock->exceptionHandler(i).target)->as<OpCatch>().metadata(codeBlock).m_buffer)
+            return true;
+    }
+    return false;
+}
+
+// Only the FTL removes the objects, and a loop that DFG code has inlined has no entry into it.
+static bool isBetterCalledFrom(JITType jitType, CodeBlock* callee)
+{
+    return Options::useDecimal() && jitType == JITType::DFGJIT && callee->mayGetFTLCode() && hasLoop(callee) && hasDecimalOperations(callee) && !takesFunction(callee);
+}
+
+#pragma clang attribute pop
+
 // Chooses whether a callee can be inlined at all and determines what it costs to inline it.
 unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind kind, unsigned depth, const Site& parent) const
 {
@@ -231,7 +292,7 @@ unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind
             targetCodeBlock = newest;
     }
 
-    if (!canInline(inlineFunctionForCapabilityLevel(m_jitType, targetCodeBlock, kind, callee.isClosureCall())))
+    if (!canInline(inlineFunctionForCapabilityLevel(m_jitType, targetCodeBlock, kind, callee.isClosureCall())) || isBetterCalledFrom(m_jitType, baselineCodeBlock))
         return UINT_MAX;
 
     if (!isSmallEnoughToInlineCodeInto(m_rootCodeBlock))
@@ -476,6 +537,15 @@ private:
     void handleMinMax(Operand result, NodeType op, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& insertChecks);
     
     void refineStatically(CallLinkStatus&, Node* callTarget);
+    void refineForDecimals(CallLinkStatus&, Node* callTarget);
+    CallVariant likelyCell(Operand);
+    CallVariant likelyCell(Node*);
+    void countTurnInFrameWithCatch()
+    {
+        if (m_isInliningForDecimals && m_inlineStackTop->m_profiledBlock->mayEndExceptions())
+            addToGraph(CountExecution, OpInfo(&m_graph.m_plan.inlineCallFrames()->turnsInFramesWithCatch()));
+    }
+    bool isWorthItsSize(CallVariant callee, CodeSpecializationKind, int registerOffset, int argumentCountIncludingThis);
     // Blocks can either be targetable (i.e. in the m_blockLinkingTargets of one InlineStackEntry) with a well-defined bytecodeBegin,
     // or they can be untargetable, with bytecodeBegin==UINT_MAX, to be managed manually and not by the linkBlock machinery.
     // This is used most notably when doing polyvariant inlining (it requires a fair bit of control-flow with no bytecode analog).
@@ -510,7 +580,7 @@ private:
     Node* getArgumentCount();
     template<typename ChecksFunctor>
     bool handleRecursiveTailCall(Node* callTargetNode, CallVariant, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& emitFunctionCheckIfNeeded);
-    std::tuple<unsigned, InlineAttribute> inliningCost(CallVariant, int argumentCountIncludingThis, InlineCallFrame::Kind); // Return UINT_MAX if it's not an inlining candidate. By convention, intrinsics have a cost of 1.
+    std::tuple<unsigned, InlineAttribute> inliningCost(CallVariant, int argumentCountIncludingThis, InlineCallFrame::Kind, bool ignoresSize = false); // Return UINT_MAX if it's not an inlining candidate. By convention, intrinsics have a cost of 1.
     // Handle inlining. Return true if it succeeded, false if we need to plant a call.
     // The functor loads the arguments into the inlined frame; it is only invoked if we actually inline.
     template<typename EmitLoadArgumentsFunctor>
@@ -533,6 +603,20 @@ private:
     bool handleIntrinsicGetter(Operand result, SpeculatedType prediction, const GetByVariant& intrinsicVariant, Node* thisNode, Node* unwrapped, NOESCAPE const ChecksFunctor& insertChecks);
     template<typename ChecksFunctor>
     bool handleTypedArrayConstructor(Operand result, JSObject*, int registerOffset, int argumentCountIncludingThis, TypedArrayType, NOESCAPE const ChecksFunctor& insertChecks, CodeSpecializationKind);
+    using DecimalWords = std::array<Node*, 2>;
+    DecimalWords decimalConstant(Decimal128);
+    static std::optional<Decimal128> constantOf(DecimalWords);
+    DecimalWords decimalWordsOfTuple(Node*);
+    DecimalWords checkDecimal(Node*);
+    Node* addDecimalNode(NodeType, OpInfo, OpInfo, std::initializer_list<DecimalWords>);
+    // Of the realm of the code, which is that of the callee. Without useDecimal, null until code that was compiled with it asks.
+    Structure* decimalStructure() { return m_inlineStackTop->m_codeBlock->globalObject()->decimalStructureConcurrently(); }
+    Node* newDecimal(DecimalWords);
+    Node* emitDecimalOperation(DecimalOperation, DecimalWords, std::optional<DecimalWords>, SpeculatedType prediction);
+    template<typename ChecksFunctor>
+    Node* handleDecimalMethod(DecimalOperation, int registerOffset, int argumentCountIncludingThis, SpeculatedType, NOESCAPE const ChecksFunctor& insertChecks);
+    template<typename ChecksFunctor>
+    Node* handleDecimalLiteral(int registerOffset, NOESCAPE const ChecksFunctor& insertChecks);
     template<typename ChecksFunctor>
     bool handleConstantFunction(Node* callTargetNode, Operand result, JSObject*, int registerOffset, int argumentCountIncludingThis, CodeSpecializationKind, SpeculatedType, Node* newTarget, NOESCAPE const ChecksFunctor& insertChecks);
     Node* handlePutByOffset(Node* base, unsigned identifier, PropertyOffset, Node* value);
@@ -582,6 +666,7 @@ private:
 
     template<typename Op>
     void parseGetById(const JSInstruction*, unsigned identifierNumber, CacheableIdentifier);
+    CallLinkStatus statusOfNextCall(VirtualRegister callee);
     void simplifyGetByStatus(Node* base, GetByStatus&);
     void handleGetById(
         VirtualRegister destination, SpeculatedType, Node* base, CacheableIdentifier, unsigned identifierNumber, GetByStatus, AccessType, BytecodeIndex osrExitIndex);
@@ -845,6 +930,10 @@ private:
             m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadIndexingType));
         Node* node = addToGraph(SetLocal, OpInfo(variableAccessData), value);
         m_currentBlock->variablesAtTail.operand(operand) = node;
+        if (Options::useDecimal() && operand.isLocal()) {
+            m_likelyCells.grow(m_numLocals);
+            m_likelyCells[operand.toLocal()] = likelyCell(value);
+        }
         return node;
     }
 
@@ -1569,6 +1658,7 @@ private:
     bool needsDynamicLookup(ResolveType, OpcodeID);
 
     void pruneUnreachableNodes();
+    void determineReachabilityForOSREntry();
 
     VM* const m_vm;
     CodeBlock* const m_codeBlock;
@@ -1595,6 +1685,10 @@ private:
     HashMap<InlineCallFrame*, Vector<ArgumentPosition*>> m_inlineCallFrameToArgumentPositions;
 
     InliningPlan m_inliningPlan;
+    Vector<CallVariant> m_likelyCells; // What a local got last in the order of the bytecode, whichever way the branches go.
+    unsigned m_costOfWhatIsWorthItsSize { 0 };
+    bool m_isInliningForDecimals { false };
+    bool m_calleeIsWorthItsSize { false };
 
     // The number of arguments passed to the function.
     const unsigned m_numArguments;
@@ -1728,6 +1822,7 @@ private:
     const JSInstruction* m_currentInstruction;
     const bool m_hasDebuggerEnabled;
     bool m_hasAnyForceOSRExits { false };
+    Vector<std::pair<VariableAccessData*, SpeculatedType>> m_predictionsAtCatches;
 };
 
 BasicBlock* ByteCodeParser::allocateTargetableBlock(BytecodeIndex bytecodeIndex)
@@ -1813,12 +1908,88 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
 
+    if (Options::useDecimal() && callMode != CallMode::Construct)
+        refineForDecimals(callLinkStatus, callTarget);
+
     InlineCallFrame::Kind kind = InlineCallFrame::kindFor(callMode);
     ASSERT(osrExitIndex);
 
     return handleCall(destinationFor(bytecode, m_currentIndex.checkpoint(), JITType::DFGJIT), op, kind, osrExitIndex, callTarget,
         argumentCountIncludingThisFor(bytecode, m_currentIndex.checkpoint()), registerOffset, callLinkStatus, getPrediction(), newTarget);
 }
+
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
+// All callers of reduce() share the profile of the call in it, and its exit sites.
+void ByteCodeParser::refineForDecimals(CallLinkStatus& callLinkStatus, Node* callTarget)
+{
+    if (!callLinkStatus.isSet() || callLinkStatus.size() > 1)
+        return;
+    CallVariant guess = likelyCell(callTarget);
+    CallVariant callee = guess;
+    if (callLinkStatus.size() && guess != callLinkStatus[0]) {
+        if (callTarget->isCellConstant() || (callLinkStatus.isBasedOnStub() && !guess.isClosureCall()))
+            return;
+        callee = callLinkStatus[0].despecifiedClosure();
+    }
+    if (callLinkStatus.couldTakeSlowPath()) {
+        if (isFunctionWithDecimals(callee))
+            callLinkStatus = CallLinkStatus::likely(callee);
+    } else if (guess == callee && guess.isClosureCall() && isFunctionWithDecimals(callee))
+        callLinkStatus.makeClosureCall();
+}
+
+CallVariant ByteCodeParser::likelyCell(Operand operand)
+{
+    return operand.isLocal() && static_cast<unsigned>(operand.toLocal()) < m_likelyCells.size() ? m_likelyCells[operand.toLocal()] : CallVariant();
+}
+
+CallVariant ByteCodeParser::likelyCell(Node* value)
+{
+    switch (value->op()) {
+    case GetLocal:
+        return likelyCell(value->operand());
+    case GetClosureVar: {
+        JSValue variable = m_graph.tryGetConstantClosureVar(JSValue(likelyCell(value->child1().node()).rawCalleeCell()), value->scopeOffset());
+        return CallVariant(variable && variable.isCell() ? variable.asCell() : nullptr);
+    }
+    case NewFunction:
+        return CallVariant(value->castOperand<FunctionExecutable*>());
+    case NewDecimal:
+        return CallVariant(decimalStructure());
+    default:
+        return CallVariant(value->isCellConstant() ? value->asCell() : nullptr);
+    }
+}
+
+// The code of reduce() does not know what it calls. Inlined, the call has a profile for this caller, and the turns of the loop count for it.
+bool ByteCodeParser::isWorthItsSize(CallVariant callee, CodeSpecializationKind kind, int registerOffset, int argumentCountIncludingThis)
+{
+    if (!Options::useDecimal() || !m_profiledBlock->mayGetFTLCode() || kind != CodeSpecializationKind::CodeForCall)
+        return false;
+    if (m_costOfWhatIsWorthItsSize >= Options::globalInliningPlanBudgetForDFG())
+        return false;
+    // Global code gets no FTL code that a catch leads back to.
+    if (!m_graph.m_plan.isFTL() && m_codeBlock->codeType() == GlobalCode && hasCaught(m_profiledBlock))
+        return false;
+
+    FunctionExecutable* executable = callee.functionExecutable();
+    CodeBlock* codeBlock = executable ? executable->baselineCodeBlockFor(kind) : nullptr;
+    if (!codeBlock || codeBlock->bytecodeCost() > 2 * Options::maximumFunctionForCallInlineCandidateBytecodeCostForFTL() || !isSupportedForInlining(codeBlock) || !isLazyStatePreparedForInlining(codeBlock))
+        return false;
+
+    for (int i = 1; i < argumentCountIncludingThis; ++i) {
+        CallVariant argument = likelyCell(m_inlineStackTop->remapOperand(virtualRegisterForArgumentIncludingThis(i, registerOffset)));
+        if (!argument)
+            continue;
+        JSCell* cell = argument.rawCalleeCell();
+        if ((cell->inherits<Structure>() || cell->inherits<DecimalObject>()) ? takesFunction(codeBlock) : isFunctionWithDecimals(argument))
+            return hasLoop(codeBlock);
+    }
+    return false;
+}
+
+#pragma clang attribute pop
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
 {
@@ -2128,7 +2299,7 @@ bool ByteCodeParser::handleRecursiveTailCall(Node* callTargetNode, CallVariant c
     return false;
 }
 
-std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant callee, int argumentCountIncludingThis, InlineCallFrame::Kind kind)
+std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant callee, int argumentCountIncludingThis, InlineCallFrame::Kind kind, bool ignoresSize)
 {
     CallMode callMode = InlineCallFrame::callModeFor(kind);
     CodeSpecializationKind specializationKind = specializationKindFor(callMode);
@@ -2187,11 +2358,16 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
     VERBOSE_LOG("    Might compile function: ", mightCompileFunctionFor(targetCodeBlock, specializationKind), "\n");
     VERBOSE_LOG("    Is supported for inlining: ", isSupportedForInlining(targetCodeBlock), "\n");
     VERBOSE_LOG("    Is inlining candidate: ", targetCodeBlock->ownerExecutable()->isInliningCandidate(), "\n");
-    if (!canInline(capabilityLevel)) {
+    if (!ignoresSize && (!canInline(capabilityLevel) || isBetterCalledFrom(m_graph.m_plan.jitType(), codeBlock))) {
         VERBOSE_LOG("    Failing because the function is not inlineable.\n");
         return { UINT_MAX, InlineAttribute::None };
     }
     
+    if (m_isInliningForDecimals && codeBlock->mayEndExceptions() && m_graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), ExceptionCheck)) {
+        VERBOSE_LOG("    Failing because the caller has exited too often for what was caught in such functions.\n");
+        return { UINT_MAX, InlineAttribute::None };
+    }
+
     if (!isSmallEnoughToInlineCodeInto(m_codeBlock)) {
         VERBOSE_LOG("    Failing because the caller is too large.\n");
         return { UINT_MAX, InlineAttribute::None };
@@ -2212,10 +2388,12 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
     
     unsigned depth = 0;
     unsigned recursion = 0;
+    bool makesObject = specializationKind == CodeSpecializationKind::CodeForConstruct || executable->parseMode() == SourceParseMode::ClassFieldInitializerMode;
+    unsigned maximumDepth = makesObject && m_graph.m_learnsFromExitSitesAlone && m_graph.m_plan.isFTL() ? maximumInliningDepthForHoldersOfDecimals() : Options::maximumInliningDepth();
     
     for (InlineStackEntry* entry = m_inlineStackTop; entry; entry = entry->m_caller) {
         ++depth;
-        if (depth >= Options::maximumInliningDepth()) {
+        if (depth >= maximumDepth) {
             VERBOSE_LOG("    Failing because depth exceeded.\n");
             return { UINT_MAX, InlineAttribute::None };
         }
@@ -2317,6 +2495,8 @@ void ByteCodeParser::inlineCall(Node* callTargetNode, Operand result, CallVarian
     InlineStackEntry inlineStackEntry(this, codeBlock, codeBlock, callee.function(), result,
         inlineCallFrameStart.virtualRegister(), argumentCountIncludingThis, kind, continuationBlock);
     inlineStackEntry.m_planSite = planSite;
+    inlineStackEntry.m_inlineCallFrame->isInlinedForDecimals = m_isInliningForDecimals;
+    inlineStackEntry.m_inlineCallFrame->isLoopAroundCallback = std::exchange(m_calleeIsWorthItsSize, false);
 
     // This is where the actual inlining really happens.
     BytecodeIndex oldIndex = m_currentIndex;
@@ -2519,7 +2699,9 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
     }
 
     Intrinsic intrinsic = callee.intrinsicFor(specializationKind);
-    if (intrinsic != NoIntrinsic) {
+    // Intrinsic has no value left for the functions of Decimal, which their address tells.
+    bool mayBeOfDecimal = decimalStructure() && specializationKind == CodeSpecializationKind::CodeForCall && callee.nativeExecutable();
+    if (intrinsic != NoIntrinsic || mayBeOfDecimal) {
         CallOptimizationResult optimizationResult = handleIntrinsicCall(callTargetNode, result, callee, intrinsic, registerOffset, argumentCountIncludingThis, osrExitIndex, callOp, kind, specializationKind, prediction, insertChecksWithAccounting);
         if (optimizationResult != CallOptimizationResult::DidNothing) {
             endSpecialCase();
@@ -2539,7 +2721,9 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
         }
     }
 
-    auto [myInliningCost, inlineAttribute] = inliningCost(callee, argumentCountIncludingThis, kind);
+    bool ignoresSize = isWorthItsSize(callee, specializationKind, registerOffset, argumentCountIncludingThis);
+    SetForScope isInliningForDecimals(m_isInliningForDecimals, m_isInliningForDecimals || ignoresSize);
+    auto [myInliningCost, inlineAttribute] = inliningCost(callee, argumentCountIncludingThis, kind, ignoresSize);
     if (!inliningBalance)
         return CallOptimizationResult::DidNothing;
 
@@ -2549,13 +2733,18 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
     if (inlineAttribute != InlineAttribute::Always && !planPermitsInlining())
         return CallOptimizationResult::DidNothing;
 
-    if (inlineAttribute != InlineAttribute::Always && myInliningCost > inliningBalance)
-        return CallOptimizationResult::DidNothing;
+    if (inlineAttribute != InlineAttribute::Always && myInliningCost > inliningBalance) {
+        if (!ignoresSize || myInliningCost == UINT_MAX)
+            return CallOptimizationResult::DidNothing;
+        m_costOfWhatIsWorthItsSize += myInliningCost;
+    } else if (m_isInliningForDecimals && m_inliningPlan.isBuilt() && !m_inlineStackTop->m_planSite)
+        m_costOfWhatIsWorthItsSize += myInliningCost;
 
     auto insertCheck = [&] (CodeBlock*) {
         if (needsToCheckCallee)
             emitFunctionChecks(callee, callTargetNode, thisArgument);
     };
+    m_calleeIsWorthItsSize = ignoresSize;
     inlineCall(callTargetNode, result, callee, registerOffset, argumentCountIncludingThis, kind, continuationBlock, insertCheck);
     if (inliningBalance > myInliningCost)
         inliningBalance -= myInliningCost;
@@ -2697,6 +2886,8 @@ bool ByteCodeParser::handleVarargsInlining(Node* callTargetNode, Operand result,
             
             Node* setArgument = addToGraph(numSetArguments >= mandatoryMinimum ? SetArgumentMaybe : SetArgumentDefinitely, OpInfo(variable));
             m_currentBlock->variablesAtTail.setOperand(variable->operand(), setArgument);
+            if (unsigned local = variable->operand().toLocal(); local < m_likelyCells.size())
+                m_likelyCells[local] = CallVariant();
             ++numSetArguments;
         }
     };
@@ -2741,6 +2932,9 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleInlining(
     
     CodeSpecializationKind specializationKind = InlineCallFrame::specializationKindFor(kind);
     unsigned inliningBalance = getInliningBalance(callLinkStatus, specializationKind);
+
+    bool mayCallFunctionWithDecimals = callLinkStatus.isGuess() || (Options::useDecimal() && callLinkStatus.couldTakeSlowPath() && std::ranges::any_of(callLinkStatus.variants(), isFunctionWithDecimals));
+    SetForScope isInliningForDecimals(m_isInliningForDecimals, m_isInliningForDecimals || mayCallFunctionWithDecimals);
 
     // First check if we can avoid creating control flow. Our inliner does some CFG
     // simplification on the fly and this helps reduce compile times, but we can only leverage
@@ -2841,7 +3035,7 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleInlining(
     if (allAreDirectCalls)
         thingToSwitchOn = callTargetNode;
     else if (allAreClosureCalls)
-        thingToSwitchOn = addToGraph(GetExecutable, callTargetNode);
+        thingToSwitchOn = addToGraph(GetExecutable, OpInfo(mayCallFunctionWithDecimals), callTargetNode);
     else {
         // FIXME: We should be able to handle this case, but it's tricky and we don't know of cases
         // where it would be beneficial. It might be best to handle these cases as if all calls were
@@ -4185,6 +4379,23 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             insertChecks();
             setResult(addToGraph(GlobalIsNaN, get(virtualRegisterForArgumentIncludingThis(1, registerOffset))));
 
+            return CallOptimizationResult::Inlined;
+        }
+
+        case NoIntrinsic: {
+            // The functions of Decimal. Not where only the executable is known: code that sees Decimals of two realms would fail the check of
+            // the realm at one call after the other.
+            if (realmToCheck || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
+            auto function = variant.nativeExecutable()->function();
+            Node* result = nullptr;
+            if (function == toTagged(decimalLiteral))
+                result = handleDecimalLiteral(registerOffset, insertChecks);
+            else if (auto operation = decimalOperationOf(function))
+                result = handleDecimalMethod(*operation, registerOffset, argumentCountIncludingThis, prediction, insertChecks);
+            if (!result)
+                return CallOptimizationResult::DidNothing;
+            setResult(result);
             return CallOptimizationResult::Inlined;
         }
 
@@ -6932,6 +7143,191 @@ bool ByteCodeParser::handleTypedArrayConstructor(
     return true;
 }
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
+auto ByteCodeParser::decimalConstant(Decimal128 value) -> DecimalWords
+{
+    auto [low, upper] = value.words();
+    return { addToGraph(DecimalWordConstant, OpInfo(low)), addToGraph(DecimalWordConstant, OpInfo(upper)) };
+}
+
+std::optional<Decimal128> ByteCodeParser::constantOf(DecimalWords words)
+{
+    if (words[0]->op() != DecimalWordConstant || words[1]->op() != DecimalWordConstant)
+        return std::nullopt;
+    return Decimal128::fromWords(words[0]->decimalWord(), words[1]->decimalWord());
+}
+
+auto ByteCodeParser::decimalWordsOfTuple(Node* tuple) -> DecimalWords
+{
+    DecimalWords words;
+    for (unsigned i = 0; i < words.size(); ++i) {
+        words[i] = addToGraph(ExtractFromTuple, OpInfo(i), tuple);
+        words[i]->setResult(NodeResultStorage);
+    }
+    return words;
+}
+
+auto ByteCodeParser::checkDecimal(Node* value) -> DecimalWords
+{
+    m_graph.m_learnsFromExitSitesAlone = true;
+    if (value->op() == NewDecimal)
+        return { value->child1().node(), value->child2().node() };
+    if (auto* object = value->dynamicCastConstant<DecimalObject*>()) {
+        if (auto words = m_graph.watchpoints().tryLoadWordsOfDecimal(object))
+            return decimalConstant(Decimal128::fromWords((*words)[0], (*words)[1]));
+    }
+    addToGraph(CheckJSCast, OpInfo(DecimalObject::info()), value);
+    return { addToGraph(GetDecimalWord, OpInfo(0), value), addToGraph(GetDecimalWord, OpInfo(1), value) };
+}
+
+Node* ByteCodeParser::addDecimalNode(NodeType op, OpInfo info1, OpInfo info2, std::initializer_list<DecimalWords> operands)
+{
+    for (auto& operand : operands) {
+        for (Node* word : operand)
+            addVarArgChild(Edge(word, KnownStorageUse));
+    }
+    return addToGraph(Node::VarArg, op, info1, info2);
+}
+
+Node* ByteCodeParser::newDecimal(DecimalWords words)
+{
+    Structure* structure = decimalStructure();
+    RELEASE_ASSERT(structure && Decimal128::hasLayoutOfGeneratedCode());
+    return addToGraph(NewDecimal, OpInfo(m_graph.registerStructure(structure)), Edge(words[0], KnownStorageUse), Edge(words[1], KnownStorageUse));
+}
+
+Node* ByteCodeParser::emitDecimalOperation(DecimalOperation operation, DecimalWords x, std::optional<DecimalWords> y, SpeculatedType prediction)
+{
+    auto add = [&](NodeType op, OpInfo info2) {
+        return y ? addDecimalNode(op, OpInfo(operation), info2, { x, *y }) : addDecimalNode(op, OpInfo(operation), info2, { x });
+    };
+    if (operation <= DecimalOperation::Mantissa) {
+        if (auto left = constantOf(x), right = constantOf(y.value_or(x)); left && right)
+            return newDecimal(decimalConstant(evaluate(operation, *left, *right)));
+        return newDecimal(decimalWordsOfTuple(add(DecimalArith, OpInfo())));
+    }
+    ASSERT(operation > DecimalOperation::Scale10);
+    if (operation <= DecimalOperation::IsFinite)
+        return add(DecimalTest, OpInfo());
+    if (operation <= DecimalOperation::Exponent)
+        return add(DecimalToNumber, OpInfo(prediction));
+    ASSERT(operation <= DecimalOperation::ToExponential);
+    return addToGraph(DecimalToString, OpInfo(operation), Edge(x[0], KnownStorageUse), Edge(x[1], KnownStorageUse));
+}
+
+// Null, and nothing is emitted, for arguments that the function deals with.
+template<typename ChecksFunctor>
+Node* ByteCodeParser::handleDecimalMethod(DecimalOperation operation, int registerOffset, int argumentCountIncludingThis, SpeculatedType prediction, NOESCAPE const ChecksFunctor& insertChecks)
+{
+    auto argument = [&](int indexIncludingThis) -> Node* {
+        return indexIncludingThis < argumentCountIncludingThis ? get(virtualRegisterForArgumentIncludingThis(indexIncludingThis, registerOffset)) : nullptr;
+    };
+    auto isUndefined = [](Node* node) {
+        return !node || (node->hasConstant() && node->asJSValue().isUndefined());
+    };
+
+    switch (operation) {
+    case DecimalOperation::Abs:
+    case DecimalOperation::Negate:
+    case DecimalOperation::Mantissa:
+    case DecimalOperation::IsNaN:
+    case DecimalOperation::IsFinite:
+    case DecimalOperation::Exponent:
+        insertChecks();
+        return emitDecimalOperation(operation, checkDecimal(argument(0)), std::nullopt, prediction);
+
+    case DecimalOperation::ToString:
+    case DecimalOperation::ToExponential:
+        if (!isUndefined(argument(1)))
+            return nullptr;
+        insertChecks();
+        return emitDecimalOperation(operation, checkDecimal(argument(0)), std::nullopt, prediction);
+
+    case DecimalOperation::Round:
+    case DecimalOperation::Scale10: {
+        Node* count = argument(1);
+        if (!count)
+            return nullptr;
+        std::optional mode = Decimal128::RoundingMode::HalfEven;
+        if (Node* name = argument(2); operation == DecimalOperation::Round && !isUndefined(name))
+            mode = Decimal128::roundingModeNamed(name->tryGetString(m_graph));
+        if (!mode)
+            return nullptr;
+        insertChecks();
+        auto x = checkDecimal(argument(0));
+        if (auto value = constantOf(x); value && count->isInt32Constant())
+            return newDecimal(decimalConstant(operation == DecimalOperation::Round ? value->round(count->asInt32(), *mode) : value->scale10(count->asInt32())));
+        return newDecimal(decimalWordsOfTuple(addToGraph(DecimalScale, OpInfo(operation), OpInfo(static_cast<unsigned>(*mode)), Edge(x[0], KnownStorageUse), Edge(x[1], KnownStorageUse), Edge(count))));
+    }
+
+    case DecimalOperation::ToFixed: {
+        Node* options = argument(1);
+        std::array names { m_vm->propertyNames->digits.impl(), m_vm->propertyNames->roundingMode.impl() };
+        std::array offsets { invalidOffset, invalidOffset };
+        Structure* structure = nullptr;
+        if (!isUndefined(options)) {
+            // As in toFixed({ digits: 2 }), where the object is not made then.
+            if (options->op() != NewObject || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadCache))
+                return nullptr;
+            unsigned index = m_currentBlock->size();
+            Node* last;
+            do {
+                last = m_currentBlock->at(--index);
+            } while (last != options && (last->op() != PutStructure || last->child1().node() != options));
+            structure = last == options ? options->structure().get() : last->transition()->next.get();
+            if (structure->isDictionary())
+                return nullptr;
+            for (unsigned i = 0; i < names.size(); ++i) {
+                unsigned attributes;
+                offsets[i] = structure->getConcurrently(names[i], attributes);
+                if (isValidOffset(offsets[i])) {
+                    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
+                        return nullptr;
+                } else if (!m_graph.watchConditions(m_graph.tryEnsureAbsence(structure->realm(), structure, CacheableIdentifier::createFromImmortalIdentifier(names[i]))))
+                    return nullptr;
+            }
+        }
+        insertChecks();
+        auto words = checkDecimal(argument(0));
+        if (structure)
+            addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(structure)), options);
+        auto read = [&](unsigned i) {
+            return isValidOffset(offsets[i]) ? handleGetByOffset(SpecBytecodeTop, options, m_graph.identifiers().ensure(names[i]), offsets[i]) : jsConstant(jsUndefined());
+        };
+        Node* digits = structure ? read(0) : jsConstant(jsNumber(0));
+        Node* roundingMode = read(1);
+        addVarArgChild(Edge(words[0], KnownStorageUse));
+        addVarArgChild(Edge(words[1], KnownStorageUse));
+        addVarArgChild(digits);
+        addVarArgChild(roundingMode);
+        return addToGraph(Node::VarArg, DecimalToFixed, OpInfo(), OpInfo());
+    }
+
+    default: {
+        if (!argument(1))
+            return nullptr;
+        insertChecks();
+        auto x = checkDecimal(argument(0));
+        return emitDecimalOperation(operation, x, checkDecimal(argument(1)), prediction);
+    }
+    }
+}
+
+template<typename ChecksFunctor>
+Node* ByteCodeParser::handleDecimalLiteral(int registerOffset, NOESCAPE const ChecksFunctor& insertChecks)
+{
+    // Null if it is very long.
+    String text = get(virtualRegisterForArgumentIncludingThis(1, registerOffset))->tryGetString(m_graph);
+    if (text.isNull())
+        return nullptr;
+
+    insertChecks();
+    return newDecimal(decimalConstant(Decimal128::parse(text).value_or(Decimal128::nan())));
+}
+
+#pragma clang attribute pop
+
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleConstantFunction(
     Node* callTargetNode, Operand result, JSObject* function, int registerOffset,
@@ -6980,6 +7376,22 @@ bool ByteCodeParser::handleConstantFunction(
         else
             set(result, addToGraph(CallNumberConstructor, OpInfo(0), OpInfo(prediction), get(virtualRegisterForArgumentIncludingThis(1, registerOffset))));
 
+        return true;
+    }
+
+    if (function->classInfo() == DecimalConstructor::info()) {
+        if (kind != CodeSpecializationKind::CodeForConstruct || argumentCountIncludingThis < 2 || get(virtualRegisterForArgumentIncludingThis(0, registerOffset)) != callTargetNode)
+            return false;
+
+        insertChecks();
+        Node* argument = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
+        std::optional<Decimal128> constant;
+        if (argument->isNumberConstant())
+            constant = Decimal128::fromDouble(argument->asNumber());
+        else if (String text = argument->tryGetString(m_graph); !text.isNull())
+            constant = Decimal128::parse(text);
+        m_graph.m_learnsFromExitSitesAlone |= !constant;
+        set(result, newDecimal(constant ? decimalConstant(*constant) : decimalWordsOfTuple(addToGraph(ToDecimal, argument))));
         return true;
     }
 
@@ -8475,6 +8887,24 @@ NODELETE void ByteCodeParser::clearCaches()
     m_constants.shrink(0);
 }
 
+__attribute__((minsize)) CallLinkStatus ByteCodeParser::statusOfNextCall(VirtualRegister callee)
+{
+    CodeBlock* codeBlock = m_inlineStackTop->m_profiledBlock;
+    bool isOverwritten = false;
+    for (auto instruction = codeBlock->instructions().at(nextOpcodeIndex()); !isOverwritten && instruction.offset() < codeBlock->instructionsSize(); instruction = instruction.next()) {
+        if ((instruction->is<OpCall>() && instruction->as<OpCall>().m_callee == callee)
+            || (instruction->is<OpCallIgnoreResult>() && instruction->as<OpCallIgnoreResult>().m_callee == callee)
+            || (instruction->is<OpTailCall>() && instruction->as<OpTailCall>().m_callee == callee))
+            return CallLinkStatus::computeFor(codeBlock, CodeOrigin(instruction.index(), inlineCallFrame()), m_inlineStackTop->m_baselineMap, m_icContextStack);
+        for (Checkpoint checkpoint = instruction->numberOfCheckpoints(); checkpoint--;) {
+            computeDefsForBytecodeIndex(codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister operand) {
+                isOverwritten |= operand == callee;
+            });
+        }
+    }
+    return { };
+}
+
 template<typename Op>
 void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsigned identifierNumber, CacheableIdentifier identifier)
 {
@@ -8491,6 +8921,17 @@ void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsig
         m_inlineStackTop->m_profiledBlock,
         m_inlineStackTop->m_baselineMap, m_icContextStack,
         currentCodeOrigin());
+
+    // GetByStatus::computeFromLLInt() makes nothing of a load from a prototype. The cache shows an early object, the call what came later.
+    if constexpr (Op::opcodeID == op_get_by_id) {
+        if (Structure* structure = getByStatus ? nullptr : decimalStructure()) {
+            auto& cache = bytecode.metadata(m_inlineStackTop->m_profiledBlock).m_modeMetadata;
+            if (cache.mode == GetByIdMode::ProtoLoad && cache.protoLoadMode.structureID == structure->id()) {
+                if (auto call = statusOfNextCall(bytecode.m_dst); call.size() == 1 && !call.couldTakeSlowPath() && call[0].nativeExecutable() && decimalOperationOf(call[0].nativeExecutable()->function()))
+                    getByStatus = GetByStatus::computeFor(m_inlineStackTop->m_codeBlock->globalObject(), structure, identifier, GetByStatus::LookupMode::Normal);
+            }
+        }
+    }
 
     handleGetById(bytecode.m_dst, prediction, base, identifier, identifierNumber, getByStatus, type, nextOpcodeIndex());
 }
@@ -8626,6 +9067,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 addToGraph(Jump, OpInfo(m_inlineStackTop->m_entryBlockForRecursiveTailCall));
                 m_currentBlock = m_inlineStackTop->m_entryBlockForRecursiveTailCall;
             }
+            countTurnInFrameWithCatch();
 
             if (m_inlineStackTop->m_codeBlock->codeType() == EvalCode) {
                 Node* callee = get(VirtualRegister(CallFrameSlot::callee));
@@ -10470,7 +10912,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 NEXT_OPCODE(op_catch);
             }
 
-            if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry) {
+            if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry && !m_graph.m_plan.mayEnterLoopBehindCatch()) {
                 NEXT_OPCODE(op_catch);
             }
 
@@ -10562,7 +11004,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
                 for (unsigned argument = 0; argument < argumentPredictions.size(); ++argument) {
                     VariableAccessData* variable = newVariableAccessData(virtualRegisterForArgumentIncludingThis(argument));
-                    variable->predict(argumentPredictions[argument]);
+                    // An ArgumentPosition would keep it if this is no root after all.
+                    if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+                        m_predictionsAtCatches.append({ variable, argumentPredictions[argument] });
+                    else
+                        variable->predict(argumentPredictions[argument]);
 
                     variable->mergeStructureCheckHoistingFailed(
                         m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, BadCache));
@@ -11271,6 +11717,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 m_currentBlock->isOSRTarget = true;
 
             addToGraph(LoopHint);
+            countTurnInFrameWithCatch();
             NEXT_OPCODE(op_loop_hint);
         }
         
@@ -14711,6 +15158,25 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     return CallOptimizationResult::Inlined;
 }
 
+// OSREntrypointCreationPhase replaces all roots. Until then a catch is one only if nothing else leads to the loop.
+__attribute__((minsize)) void ByteCodeParser::determineReachabilityForOSREntry()
+{
+    auto roots = m_graph.m_roots;
+    m_graph.m_roots.shrink(1);
+    m_graph.m_maxLocalsForCatchOSREntry = std::nullopt;
+    m_graph.determineReachability();
+    for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+        if (block->isReachable && block->isOSRTarget && block->bytecodeBegin == m_graph.m_plan.osrEntryBytecodeIndex()) {
+            m_graph.m_rootToArguments.removeIf([&](auto& entry) { return entry.key != roots[0]; });
+            return;
+        }
+    }
+    m_graph.m_roots = WTF::move(roots);
+    m_graph.resetReachability();
+    for (auto [variable, prediction] : m_predictionsAtCatches)
+        variable->predict(prediction);
+}
+
 void ByteCodeParser::pruneUnreachableNodes()
 {
     bool changed = false;
@@ -14868,7 +15334,10 @@ bool ByteCodeParser::parse()
     parseCodeBlock();
     linkBlocks(inlineStackEntry.m_unlinkedBlocks, inlineStackEntry.m_blockLinkingTargets);
 
-    m_graph.determineReachability();
+    if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+        determineReachabilityForOSREntry();
+    else
+        m_graph.determineReachability();
 
     // We insert catch variable preservation here to show all bytecode
     // uses to the subsequent backward propagation phase.

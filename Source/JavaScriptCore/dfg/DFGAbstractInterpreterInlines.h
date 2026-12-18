@@ -3937,6 +3937,38 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setForNode(node, m_graph.globalObjectFor(node->origin.semantic)->regExpStructure());
         break;
 
+    case NewDecimal:
+        setForNode(node, node->structure());
+        if (node->child3() && m_state.structureClobberState() == StructuresAreClobbered)
+            forNode(node).clobberStructures(m_graph);
+        break;
+
+    case DecimalWordConstant:
+    case GetDecimalWord:
+        clearForNode(node);
+        break;
+
+    case ToDecimal:
+    case DecimalArith:
+    case DecimalScale:
+        m_state.clearForTupleNode(node, 0);
+        m_state.clearForTupleNode(node, 1);
+        clearForNode(node);
+        break;
+
+    case DecimalTest:
+        setNonCellTypeForNode(node, SpecBoolean);
+        break;
+
+    case DecimalToNumber:
+        setNonCellTypeForNode(node, SpecBytecodeNumber);
+        break;
+
+    case DecimalToString:
+    case DecimalToFixed:
+        setTypeForNode(node, SpecString);
+        break;
+
     case NewMap:
         setForNode(node, node->structure());
         break;
@@ -4203,6 +4235,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case PhantomNewArrayWithSpread:
     case PhantomNewArrayBuffer:
     case PhantomNewInternalFieldObject:
+    case PhantomNewDecimal:
     case PhantomNewPromise:
     case PhantomNewRegExp:
     case BottomValue: {
@@ -4214,6 +4247,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
         
     case MaterializeNewObject: {
+        // Where only exits need it, it may have changed.
+        if (node->mayBeObjectAtHand()) {
+            setTypeForNode(node, SpecFinalObject);
+            break;
+        }
         setForNode(node, node->structureSet());
         break;
     }
@@ -5759,6 +5797,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ClearCatchLocals:
+    case ForgetReusedDecimal:
     case CheckTypeInfoFlags:
         break;
 

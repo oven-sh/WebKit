@@ -1153,6 +1153,8 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     counters.count(StatisticID::OverwrittenSlotStoresDropped, swept.overwrittenSlotStoresDropped);
     if (swept.allocationsSunk)
         counters.count(StatisticID::AllocationsSunk, swept.allocationsSunk);
+    if (swept.holdersOfDecimalsMadeBehindLoops)
+        counters.count(StatisticID::HoldersOfDecimalsMadeBehindLoops, swept.holdersOfDecimalsMadeBehindLoops);
     counters.count(StatisticID::ValuesWalked, m_walker->numberOfValuesWalked());
     counters.count(StatisticID::ValuesWalkedAndKept, m_walker->numberOfValuesWalkedAndKept());
     counters.count(StatisticID::LoopVisits, m_walker->loopVisitCount());
@@ -1427,7 +1429,7 @@ static bool isWrittenStraight(const WalkInputs& inputs, CodeUnit unit, const Bod
     if (hasReadsVerifiedAtRunTime(inputs, index))
         return false;
     if (unit.role != CodeRole::Body)
-        return !someLoopGivesSlowVersionSomethingToReckon(index) && !index.opcodes().contains(Opcode::Builtin) && !looksUnderKeyThatHasPreparation(inputs, unit.function, index);
+        return !someLoopGivesSlowVersionSomethingToReckon(index) && !index.opcodes().contains(Opcode::Builtin) && !looksUnderKeyThatHasPreparation(inputs, unit.function, index) && inputs.facts.held().callsOnDecimalsIn(unit.function).empty();
     if (!inputs.program.at(unit.function).isModuleBody())
         return false;
     return !index.hasLoops() && (index.opcodes() | operationsThatTypesMakeNoCheaper) == operationsThatTypesMakeNoCheaper;

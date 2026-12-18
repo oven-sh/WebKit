@@ -208,6 +208,7 @@ public:
     // Designed to be a fast check to rule out if we might need handling, and we need to ensure needHandling on the slow path.
     ALWAYS_INLINE bool maybeNeedHandling() const { return m_trapBits.loadRelaxed(); }
     void* trapBitsAddress() LIFETIME_BOUND { return &m_trapBits; }
+    uintptr_t* addressOfMaskOfReusedDecimals() LIFETIME_BOUND { return &m_maskOfReusedDecimals; }
     static constexpr ptrdiff_t offsetOfTrapsBits() { return OBJECT_OFFSETOF(VMTraps, m_trapBits); }
 
     enum class DeferAction {
@@ -338,6 +339,8 @@ private:
     StackManager m_stack;
     Atomic<BitField> m_trapBits { 0 };
     unsigned m_deferTerminationCount { 0 };
+    // 0 after a handler, which may have kept what it found in the heap, until the FTL enters a function. See DFG::DecimalReusePhase.
+    uintptr_t m_maskOfReusedDecimals { 0 };
     bool m_needToInvalidateCodeBlocks { false };
     bool m_isShuttingDown { false };
     bool m_suspendedTerminationException { false };

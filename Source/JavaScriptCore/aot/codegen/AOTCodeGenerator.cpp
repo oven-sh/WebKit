@@ -20,6 +20,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTControlEmitter.h"
 #include "AOTConversionEmitter.h"
+#include "AOTDecimalEmitter.h"
 #include "AOTEffectsNet.h"
 #include "AOTEffectsOfOperations.h"
 #include "AOTElementAccessEmitter.h"
@@ -148,17 +149,20 @@ GenerationResult CodeGenerator::run()
     findCarriedListStorages();
     findCarriedSubstrings();
     findKeysCheckedTwice();
+    if (m_expectsDecimals) [[unlikely]]
+        findReusedDecimals();
     if (!m_parametersThatMaySum.isEmpty()) [[unlikely]]
         carrySums();
-    m_notesHeadsOfBlocks = m_hasKeysAskedTwice || m_rows || m_kindsTried;
+    m_notesHeadsOfBlocks = m_hasKeysAskedTwice || m_rows || m_kindsTried || m_reusedDecimals;
     m_watchesTerminators = m_checksAllocation || m_checksEffects || m_rows || m_kindsTried;
-    m_watchesCalls = m_understatedEffects || m_rows;
+    m_watchesCalls = m_understatedEffects || m_rows || m_reusedDecimals;
+    m_watchesReads = m_keepsValuesInHeapFrame || m_reusedDecimals;
     m_leavesBoxesToHandlers = false;
     if (code().hasBoxesForHandlers() && !m_keepsValuesInHeapFrame) [[unlikely]]
         findBoxesLeftToHandlers();
     findBoxesOnlyTakenAsNumbers();
 
-    m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation;
+    m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation || m_reusedDecimals;
     definePinnedValues(m_out, m_pinned);
     if (!m_checksEffects && code().opcodesOfValues().contains(Opcode::TakeGeneratorLeftInPlace))
         emitter<OperatorEmitter>().bigIntValues();
@@ -178,7 +182,7 @@ GenerationResult CodeGenerator::run()
         if (!m_loopExits.isEmpty()) [[unlikely]]
             enterScopeOfLoopExit(id);
         const Block& block = code().at(id);
-        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
+        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_reusedDecimals || !carriesReusedDecimals(block)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
             if (std::optional<LoopDistribution> distribution = code().opcodesOfValues().contains(Opcode::PutTypedArrayElement) ? findLoopDistribution(position) : std::nullopt) [[unlikely]] {
                 distributeLoop(*distribution);
                 if (m_hasFailed)
@@ -3541,6 +3545,8 @@ NEVER_INLINE void CodeGenerator::endScheduledLifetimes(const ValueContext& conte
 
 NEVER_INLINE void CodeGenerator::generateWatched(const ValueContext& context)
 {
+    if (m_reusedDecimals && generateEndOfWaitOrForgetDecimals(context))
+        return;
     const OperationContext* user = std::exchange(m_operation, &context);
     const bool userDeclaresAccesses = user && m_out.hasDeclaredAccesses();
     Machine::Origin originOfUser = m_out.origin();
@@ -4265,6 +4271,8 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     m_out.setOrigin(Machine::Origin());
     m_isAheadOfWhatMayThrow = true;
     if (m_notesHeadsOfBlocks) [[unlikely]] {
+        if (m_reusedDecimals)
+            beginBlockWithReusedDecimals(id, block);
         if (m_rows)
             enterBlockWithRows(id);
         if (m_kindsTried)
@@ -4287,6 +4295,10 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
         widenCarriedIntegers(block);
     if (m_carriesSums) [[unlikely]]
         takeIntegersOfCarriedSums(block);
+    auto forgetDecimals = makeScopeExit([&] {
+        if (m_reusedDecimals) [[unlikely]]
+            forgetDecimalsLetGo();
+    });
     const bool remakesValues = m_remakesValuesInRareBlocks && block.frequency == BlockFrequency::Rare;
     const size_t numberOfBigIntsInFrame = remakesValues ? remakeValuesInRareBlock(id) : 0;
     auto forgetValues = makeScopeExit([&] {
@@ -4329,19 +4341,28 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     const OpcodeSet& opcodesOfCode = code().opcodesOfValues();
     const bool looksForElementMoves = opcodesOfCode.intersects(storesOfElements) && opcodesOfCode.intersects(readsOfElements) && mayMoveElements(id);
     std::optional<ElementMoves> moves;
+    // Of the moves or of a run of Decimals. One begins with the read of an element, and the other has none.
+    size_t endOfRun = notFound;
     for (size_t index = 0; index < values.size(); ++index) {
         ValueID value = values[index];
-        if (moves && index == moves->end) [[unlikely]]
-            endElementMoves(moves);
+        if (index == endOfRun) [[unlikely]] {
+            endElementMovesOrDecimalRun(moves);
+            endOfRun = notFound;
+        }
         if (value == m_readLeftToBranch)
             continue;
         const Operation& operation = code().at(value);
-        if (looksForElementMoves && !moves && !testWaitsForBranch && readsOfElements.contains(operation.opcode)) [[unlikely]] {
-            if ((moves = findElementMoves(values, index)))
-                beginElementMoves(id, *moves);
+        if (looksForElementMoves) [[unlikely]] {
+            if (!moves && !testWaitsForBranch && readsOfElements.contains(operation.opcode)) {
+                RELEASE_ASSERT(endOfRun == notFound);
+                if ((moves = findElementMoves(values, index))) {
+                    endOfRun = moves->end;
+                    beginElementMoves(id, *moves);
+                }
+            }
+            if (moves && moves->madeAhead.contains(value))
+                continue;
         }
-        if (moves && moves->madeAhead.contains(value)) [[unlikely]]
-            continue;
         if (value == test) {
             testWaitsForBranch = true;
             continue;
@@ -4361,6 +4382,19 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
             m_out.unreachable();
             return;
         }
+        if (m_expectsDecimals) [[unlikely]] {
+            if (endOfRun == notFound) {
+                endOfRun = beginDecimalRun(id, values, index);
+                if (endOfRun != notFound && std::ranges::contains(values.subspan(index, endOfRun - index), test))
+                    test = { };
+            }
+            if (m_hasFailed)
+                return;
+            if (endOfRun != notFound && !moves && isMadeAheadOfDecimalRun(value))
+                continue;
+            if (m_reusedDecimals)
+                letGoOfDecimalsAheadOf(values, index);
+        }
         generateValue(id, value, operation, isAwaitedAtOnce(operation, values, index), testWaitsForBranch ? std::span<const ValueID>() : values.subspan(index + 1));
         if (m_hasFailed)
             return;
@@ -4377,8 +4411,13 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
         emitter<ThrowEmitter>().crashOnFalseProof(context, std::nullopt, ProofSource::OtherOperation);
         return;
     }
-    if (moves) [[unlikely]]
-        endElementMoves(moves);
+    if (endOfRun != notFound) [[unlikely]]
+        endElementMovesOrDecimalRun(moves);
+    if (m_expectsDecimals) [[unlikely]] {
+        finishWithDecimalsAheadOfTerminator(id, owned ? numberOwned : 0);
+        if (m_hasFailed)
+            return;
+    }
     if (m_interleaving && block.terminator.kind == TerminatorKind::Branch) [[unlikely]]
         beginInterleavedOperation(block.terminator.conditionOperand(), code().at(block.terminator.conditionOperand()));
     if (m_joinsInheritScopes)
@@ -8217,6 +8256,8 @@ void CodeGenerator::passArguments(const Edge& edge, std::span<const ValueID> par
             passed.append(emitter<ConversionEmitter>().unbox(getIn(arguments[index], Representation::JSValue).as<Boxed>(), typeOf(arguments[index]), carriedRepresentationOf(parameter)));
         else if (index < arguments.size() && holdsAnyNaN(arguments[index]) && letsAnyNaNInto(parameter))
             passed.append(getWithAnyNaN(arguments[index]));
+        else if (m_reusedDecimals && index < arguments.size() && isReusedDecimal(arguments[index])) [[unlikely]]
+            passed.append(getReusedDecimalToPass(edge, arguments[index], parameter));
         else if (index < arguments.size())
             passed.append(getIn(arguments[index], carriedRepresentationOf(parameter)));
         else
@@ -8272,8 +8313,12 @@ NEVER_INLINE Operand CodeGenerator::getSlow(ValueID id, const Operation& operati
         return makeConstant(id, operation);
     if (BlockID user = blockBeingGenerated(); user && user != home && home != m_onlyEntryBlock && !isProvenToDominate(home, user))
         verifyThatDefinitionDominates(id, home, user);
-    if (m_keepsValuesInHeapFrame) [[unlikely]]
-        verifyThatKeptValueIsNamedInThisStretch(id);
+    if (m_watchesReads) [[unlikely]] {
+        if (m_keepsValuesInHeapFrame)
+            verifyThatKeptValueIsNamedInThisStretch(id);
+        if (m_reusedDecimals && isReusedDecimal(id))
+            letGoOfDecimal(id);
+    }
     LValue lowered = m_values[id.index()];
     if (!lowered) [[unlikely]]
         return zeroInPlaceOfValueOfFailedCode(representation);

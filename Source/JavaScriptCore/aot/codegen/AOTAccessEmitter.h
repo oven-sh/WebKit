@@ -93,6 +93,8 @@ public:
     Boxed getById(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID = { });
     std::optional<StubKey> findStubForOwnSlot(ValueID receiver, PropertyKeyID);
     Boxed getByIdThroughStub(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID);
+    Boxed getByIdAskingSiteFirst(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID);
+    void goOnUnlessAnswered(Join<Boxed>&, Boxed answerOrEmpty);
     bool isErrorMessageRead(const OperationContext&) const;
     Boxed loadErrorMessage(Boxed receiver, ValueID receiverID, LBasicBlock whenNotKept);
     bool verifiesFastPathAnswers(PropertyKeyID);
@@ -147,6 +149,7 @@ public:
     void storeStructureAfterPrototypeTransition(CellPointer object, Word32 structureID);
     std::optional<CellPointer> tryAllocateCopyOfFields(const ValueContext& allocation, const MentionedAllocation&, ValueID copy, const ScopedLambda<CellPointer()>& allocateEmpty);
     bool tryCallMethodByName(const ValueContext& call);
+    Boxed constantOfGlobalBindingOrEmpty(const ValueContext& read);
     bool readsTruthAtSite(BlockID, ValueID read) const;
     std::optional<unsigned> integerThatLengthIsAskedFor(BlockID, ValueID read, ValueID test);
     bool isPatternLeftToCall(ValueID pattern) const { return m_readLeftToCall && m_readLeftToCall->pattern == pattern; }

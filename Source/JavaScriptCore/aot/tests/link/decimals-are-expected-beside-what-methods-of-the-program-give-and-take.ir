@@ -1,0 +1,128 @@
+# An instance gives another, which the second call meets. An argument that may be either says nothing sure of its receiver.
+# class Vec { constructor(x) { this.x = x; } add(o) { return new Vec(this.x + o.x); } toString() { return "v" + this.x; } } const one = new Decimal("1"); function f(x) { return x.add(x).add(x); } function g(x, y) { return x.multiply(y); } sink(() => [f(one), f(new Vec(1))], x => [g(x, one), g(x, new Vec(1))]);
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f1 v2 may meet decimals
+# HELD-NEXT: call f1 v4 may meet decimals
+# HELD-NEXT: call f2 v3 may meet decimals
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f1 v2 may meet decimals
+# OLDEST-NEXT: call f1 v4 may meet decimals
+# OLDEST-NEXT: call f2 v3 may meet decimals
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f1 v2 may meet decimals
+# SCATTERED-NEXT: call f1 v4 may meet decimals
+# SCATTERED-NEXT: call f2 v3 may meet decimals
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Vec" module=m0 constructor=f3 fields=[{key="x" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=1
+variable g0 name="f" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="g" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
+variable g2 name="Vec" module=m0 declared={type=absent|f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=3
+variable g3 name="one" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=9
+variable g4 name="Vec" module=m0 declared={type=absent|f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=10
+variable g5 module=m0 declared={type=f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=31
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f3
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g5
+    v3 = NewClosure function=f4
+    DefineMethod v1, v3 layout=L0 key="add"
+    v5 = NewClosure function=f5
+    DefineMethod v1, v5 layout=L0 index=1 key="toString"
+    v7 = FinishClass v1 layout=L0
+    v8 = Convert v7 declared={type=f3 flags=[IsFromCompiler]}
+    PutModuleVariable v8 variable=g4
+    v10 = Convert v7 declared={type=f3 flags=[IsFromCompiler]}
+    PutModuleVariable v10 variable=g2
+    v12 = Builtin builtin=GlobalThis
+    v13 = PropGet v12 key="Decimal" [isFreeName]
+    v14 = String string="1"
+    v15 = Construct v13, -, v14 calleeName="Decimal"
+    PutModuleVariable v15 variable=g3
+    v17 = Builtin builtin=GlobalThis
+    v18 = PropGet v17 key="sink" [isFreeName]
+    v19 = NewClosure function=f6
+    v20 = NewClosure function=f7
+    v21 = Call v18, -, v19, v20 calleeName="sink"
+    v22 = Undefined
+    Return v22
+}
+function f1 name="f" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsFromCompiler, IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = PropGet v0 key="add"
+    v2 = Call v1, v0, v0 calleeKey="add" calleeName="x.add"
+    v3 = PropGet v2 key="add"
+    v4 = Call v3, v2, v0 calleeKey="add" calleeName="add"
+    ReturnCall v4
+}
+function f2 name="g" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=undefined|null|L0 flags=[IsFromCompiler, IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|L0):
+    v2 = PropGet v0 key="multiply"
+    v3 = Call v2, v0, v1 calleeKey="multiply" calleeName="x.multiply"
+    ReturnCall v3
+}
+function f3 name="Vec" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    PropSet v4, v1 key="x"
+    v6 = Undefined
+    Return v4
+}
+function f4 name="add" module=m0 kind=Method flags=[HasThis, HasExplicitName] length=1 thisType={type=L0 flags=[IsExpected]} parameters=[{type=undefined|null|L0 flags=[IsFromCompiler, IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: undefined|null|L0):
+    v2 = GetModuleVariable variable=g4
+    v3 = CheckInitialized v2 name="Vec"
+    v4 = PropGet v0 key="x"
+    v5 = PropGet v1 key="x"
+    v6 = Add v4, v5
+    v7 = Construct v3, -, v6 calleeName="Vec"
+    Return v7
+}
+function f5 name="toString" module=m0 kind=Method flags=[HasThis, HasExplicitName] thisType={type=L0 flags=[IsExpected]} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0):
+    v1 = String string="v"
+    v2 = PropGet v0 key="x"
+    v3 = Add v1, v2
+    Return v3
+}
+function f6 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = GetModuleVariable variable=g3
+    v2 = CheckInitialized v1 name="one"
+    v3 = Call v0, -, v2 calleeName="f"
+    v4 = GetModuleVariable variable=g0
+    v5 = GetModuleVariable variable=g2
+    v6 = CheckInitialized v5 name="Vec"
+    v7 = Integer integer=1
+    v8 = Construct v6, -, v7 calleeName="Vec"
+    v9 = Call v4, -, v8 calleeName="f"
+    v10 = NewArray v3, v9 contents=anything
+    Return v10
+}
+function f7 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g1
+    v2 = GetModuleVariable variable=g3
+    v3 = CheckInitialized v2 name="one"
+    v4 = Call v1, -, v0, v3 calleeName="g"
+    v5 = GetModuleVariable variable=g1
+    v6 = GetModuleVariable variable=g2
+    v7 = CheckInitialized v6 name="Vec"
+    v8 = Integer integer=1
+    v9 = Construct v7, -, v8 calleeName="Vec"
+    v10 = Call v5, -, v0, v9 calleeName="g"
+    v11 = NewArray v4, v10 contents=anything
+    Return v11
+}

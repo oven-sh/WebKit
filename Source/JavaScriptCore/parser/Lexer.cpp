@@ -1915,6 +1915,32 @@ ALWAYS_INLINE auto Lexer<T>::parseDecimal() -> std::optional<NumberParseResult>
     return std::nullopt;
 }
 
+// 1.5m. For where an identifier follows a number, which is an error otherwise.
+template <typename T>
+NEVER_INLINE bool Lexer<T>::parseDecimalSuffix(JSToken* tokenRecord)
+{
+    if (m_current != 'm' || !Options::useDecimal() || !Options::useDecimalLiterals())
+        return false;
+
+    std::span<const T> number { sourcePtrFromOffset(tokenRecord->m_startPosition.offset), m_code };
+    // 010m and 08.5m begin like the literals of sloppy mode that have no suffix, and 1nm has one.
+    if ((number.size() > 1 && number[0] == '0' && isASCIIDigit(number[1])) || number.back() == 'n')
+        return false;
+
+    shift();
+    if (isIdentStart(currentCodePoint()))
+        return false;
+
+    m_buffer8.shrink(0);
+    for (T character : number) {
+        if (character != '_')
+            record8(character);
+    }
+    tokenRecord->m_data.ident = makeIdentifier(m_buffer8.span());
+    m_buffer8.shrink(0);
+    return true;
+}
+
 template <typename T>
 ALWAYS_INLINE bool Lexer<T>::parseNumberAfterDecimalPoint()
 {
@@ -2540,6 +2566,8 @@ start:
         }
 
         if (isIdentStart(currentCodePoint())) [[unlikely]] {
+            if (m_current == 'm')
+                goto identifierAfterNumber;
             m_lexErrorMessage = "No identifiers allowed directly after numeric literal"_s;
             token = atEnd() ? UNTERMINATED_NUMERIC_LITERAL_ERRORTOK : INVALID_NUMERIC_LITERAL_ERRORTOK;
             goto returnError;
@@ -2781,6 +2809,11 @@ start:
         }
 
         if (isIdentStart(currentCodePoint())) [[unlikely]] {
+identifierAfterNumber:
+            if (parseDecimalSuffix(tokenRecord)) {
+                token = DECIMALLITERAL;
+                break;
+            }
             m_lexErrorMessage = "No identifiers allowed directly after numeric literal"_s;
             token = atEnd() ? UNTERMINATED_NUMERIC_LITERAL_ERRORTOK : INVALID_NUMERIC_LITERAL_ERRORTOK;
             goto returnError;
