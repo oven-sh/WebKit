@@ -292,8 +292,8 @@ private:
     bool takeCodeFromImage(VM&);
     int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
     int matchInStateBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
-    std::optional<int> interpretBehindLimitOfImageCode(VM&, StringView, unsigned startOffset, int* offsetVector);
-    int interpretWithoutLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
+    std::optional<int> interpretBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    int interpretWithoutLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;
     void crashIfLiteralIsInterpreted() const;
@@ -314,13 +314,18 @@ private:
     };
 
     void byteCodeCompileIfNecessary(VM*, BytecodeIsFor = BytecodeIsFor::Interpreter);
+    // For a search that has stopped with JSRegExpResult::Interrupted. Where the VM terminates, the exception is thrown and there is no match. Else these go on with the search.
+    static bool terminateIfRequested(JSGlobalObject*, VM&);
+    int interpretInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
 #if ENABLE(YARR_JIT)
+    // May return JSRegExpResult::JITCodeFailure. The offsets are null for code that only matches.
+    MatchResult continueInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, MatchResult interrupted);
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
-    int matchBehindMatchLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
-    MatchResult matchBehindMatchLimit(VM&, StringView, unsigned startOffset);
+    int matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    MatchResult matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     // For a match that the JIT has given up because it reads the same characters again and again, once there is bytecode.
-    int matchBehindReadLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
-    MatchResult matchBehindReadLimit(VM&, StringView, unsigned startOffset);
+    int matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    MatchResult matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     int matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     MatchResult matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     void didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work);

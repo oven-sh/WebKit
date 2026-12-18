@@ -40,7 +40,11 @@
 #include <wtf/Vector.h>
 #include <wtf/text/StringView.h>
 
-namespace JSC { namespace Yarr {
+namespace JSC {
+
+class VM;
+
+namespace Yarr {
 
 #define FOR_EACH_FLAT_OP_PUSHING_FRAME(macro) \
     macro(Choice) \
@@ -446,6 +450,16 @@ public:
     mutable unsigned remainingTurns { 0 };
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
+    // Whose traps end a search. Null: nothing does.
+    VM* vm { nullptr };
+    void setVM(VM* newVM)
+    {
+        vm = newVM;
+        if (programThatFindsEndsOfRuns)
+            programThatFindsEndsOfRuns->setVM(newVM);
+        if (programThatStepsBackwardByCharacter)
+            programThatStepsBackwardByCharacter->setVM(newVM);
+    }
 };
 
 // Fast: leaves out every part of the search that it can tell will fail. Where the JIT counts turns it gives up at matchLimit steps, which says nothing about where the JIT gives up. Where the JIT counts none it goes on, as the JIT does.
@@ -484,6 +498,9 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
+// Whether the VM is asked to terminate, or to check a time limit.
+bool shouldStopSearch(VM*);
+
 // See YarrGenerator::planReadLimit().
 constexpr unsigned leastReadsBeforeHandingOver = 65536;
 // False: a search with the pattern does only a limited work at each place. So it ends in a time in proportion to the length of the subject, and needs neither a table of failed searches nor a limit.

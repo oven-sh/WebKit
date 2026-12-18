@@ -1067,9 +1067,7 @@ class YarrGenerator final : public YarrJITInfo {
 
     void allocateParenContext(MacroAssembler::RegisterID result)
     {
-        // A search that does only a limited work at each place ends by itself, however many turns that takes on a long subject.
-        if (interpreterCanSaveSteps())
-            m_hitMatchLimit.append(m_jit.branchSub32(MacroAssembler::Zero, MacroAssembler::TrustedImm32(1), m_regs.remainingMatchCount));
+        (isInterruptible() ? m_interrupted : m_hitMatchLimit).append(m_jit.branchSub32(MacroAssembler::Zero, MacroAssembler::TrustedImm32(1), m_regs.remainingMatchCount));
 
         // Try to allocate from freelist first.
         MacroAssembler::Jump allocateFromStack;
@@ -2966,6 +2964,10 @@ class YarrGenerator final : public YarrJITInfo {
             && term.quantityMaxCount >= leastTurnsThatCount;
     }
 
+    // A search that does only a limited work at each place ends by itself, however many turns that takes on a long subject. So it only stops now and then to let the VM handle its traps, and
+    // goes on at the place where its last attempt began: see RegExp::continueInterruptedSearch(). Where that place is not kept, the interpreter finishes the search.
+    bool isInterruptible() const { return !interpreterCanSaveSteps() && !m_pattern.m_body->m_hasFixedSize; }
+
     bool interpreterCanSaveSteps() const
     {
         if (!m_interpreterCanSaveSteps)
@@ -3261,6 +3263,17 @@ class YarrGenerator final : public YarrJITInfo {
         // What m_abortExecution holds gives up without having read much, and needs no table.
         m_hitMatchLimit.append(m_hitReadLimit);
 #endif
+        if (!m_interrupted.empty()) {
+            m_interrupted.link(&m_jit);
+            getMatchStart(m_regs.returnRegister2);
+#if !defined(YARR_FOR_IMAGE)
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::Interrupted)), m_regs.returnRegister);
+#else
+            moveBodyResult(static_cast<size_t>(JSRegExpResult::Interrupted));
+#endif
+            generateReturn();
+        }
+
         if (m_abortExecution.empty() && m_hitMatchLimit.empty())
             return;
 
@@ -3280,7 +3293,7 @@ class YarrGenerator final : public YarrJITInfo {
 #if !defined(YARR_FOR_IMAGE)
             m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
 #else
-            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
+            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver || !interpreterCanSaveSteps() ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
 #endif
         }
 
@@ -13904,7 +13917,7 @@ public:
             } else
 #endif
 #endif
-            m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
+            m_jit.move(MacroAssembler::TrustedImm32(isInterruptible() ? turnsBetweenInterruptions : matchLimit), m_regs.remainingMatchCount);
 
             // Initialize freelist to null - contexts will be allocated from stack
             // and freed contexts will be added to the freelist for reuse
@@ -14139,6 +14152,7 @@ public:
         RELEASE_ASSERT(!m_failureReason);
         RELEASE_ASSERT(m_abortExecution.empty());
         RELEASE_ASSERT(m_hitMatchLimit.empty());
+        RELEASE_ASSERT(m_interrupted.empty());
 
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
@@ -14536,6 +14550,7 @@ private:
     RegisterAtOffsetList m_calleeSaves;
     MacroAssembler::JumpList m_abortExecution;
     MacroAssembler::JumpList m_hitMatchLimit;
+    MacroAssembler::JumpList m_interrupted;
     struct ReadLimitCheck {
         MacroAssembler::Jump isOutOfReads;
         MacroAssembler::Label goesOn;

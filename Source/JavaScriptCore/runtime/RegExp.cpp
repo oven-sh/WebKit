@@ -457,6 +457,8 @@ static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
 static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yarr::YarrPattern& pattern, const String& source, Yarr::ErrorCode& errorCode)
 {
     auto bytecode = Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock, source, matchesAsCompiledProgram(*vm));
+    if (bytecode)
+        bytecode->setVM(vm);
 #if ENABLE(AOT)
     if (bytecode && bytecode->m_flatProgram && bytecode->m_flatProgram->precedingUnits)
         AOT::countEvent(*vm, AOT::RuntimeCounterID::RegExpsSearchedByPrecedingUnit);
@@ -549,7 +551,7 @@ bool RegExp::takeCodeFromImage(VM& vm)
     return true;
 }
 
-std::optional<int> RegExp::interpretBehindLimitOfImageCode(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
@@ -567,6 +569,8 @@ std::optional<int> RegExp::interpretBehindLimitOfImageCode(VM& vm, StringView s,
         return std::nullopt;
     }
     AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
+    if (*start == Yarr::offsetInterrupted) [[unlikely]]
+        return interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
     return static_cast<int>(*start);
 }
 
@@ -574,11 +578,11 @@ NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* null
 {
     ASSERT(m_state == ImageCodeBehindLimit);
     if (m_regExpJITCode->startsInInterpreter(s.length())) {
-        if (auto start = interpretBehindLimitOfImageCode(vm, s, startOffset, offsetVector))
+        if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector))
             return *start;
         // The code would come to its limit, and then this would ask the table again.
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
-        return interpretWithoutLimit(vm, s, startOffset, offsetVector);
+        return interpretWithoutLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
     }
     {
         Locker locker { cellLock() };
@@ -595,22 +599,22 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
     if (m_state == ImageCodeBehindLimit) [[unlikely]]
         return matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
 
-    auto execute = [&](auto subject) -> int {
+    auto execute = [&](auto subject) -> MatchResult {
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext).start;
+        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
     };
 
     // To narrow a subject costs its length, and the match may be decided after one unit.
     constexpr unsigned maxLengthNarrowed = 1024;
     const bool isTooLongToNarrow = !s.is8Bit() && !m_regExpJITCode->has16BitCode() && s.length() > maxLengthNarrowed;
 
-    int result;
+    MatchResult result;
     if (s.is8Bit())
         result = execute(s.span8());
     else if (m_regExpJITCode->has16BitCode())
         result = execute(s.span16());
     else if (isTooLongToNarrow)
-        result = static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
+        result.start = static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure);
     else {
         RELEASE_ASSERT(imageRecord()->hasCodeFor8BitSubjectsAlone);
         std::span<const char16_t> wide = s.span16();
@@ -623,8 +627,14 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         StringImpl::copyCharacters(narrow.mutableSpan(), wide);
         result = execute(narrow.span());
     }
-    if (result != static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure))
-        return result;
+    if (static_cast<int>(result.start) >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) [[likely]]
+        return static_cast<int>(result.start);
+    // The interpreter finishes the search of a subject that was narrowed.
+    if (static_cast<int>(result.start) == static_cast<int>(Yarr::JSRegExpResult::Interrupted) && (s.is8Bit() || m_regExpJITCode->has16BitCode())) {
+        result = continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, result);
+        if (static_cast<int>(result.start) >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
+            return static_cast<int>(result.start);
+    }
 
     const AOT::ImageRegExp* record = imageRecord();
     // Only useRegExpImageMode has no record. Nothing says there why the code gave up.
@@ -640,7 +650,7 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         return -1;
     }
     if (isLongSearch && !isTooLongToNarrow) {
-        if (auto start = interpretBehindLimitOfImageCode(vm, s, startOffset, offsetVector))
+        if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector))
             return *start;
     }
     if (isLongSearch)
@@ -649,13 +659,19 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpCompiledCodeFailures);
         countInterpretedMatch(vm);
     }
-    return interpretWithoutLimit(vm, s, startOffset, offsetVector);
+    return interpretWithoutLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
 }
 
-int RegExp::interpretWithoutLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+int RegExp::interpretWithoutLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
-    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    unsigned start;
+    {
+        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+        start = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    }
+    if (start == Yarr::offsetInterrupted) [[unlikely]]
+        return interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+    return static_cast<int>(start);
 }
 
 bool RegExp::collectMatchesOfOneSetOrRun(VM& vm, StringView subject, Vector<unsigned, 128>& matches)
@@ -675,7 +691,28 @@ void RegExp::countInterpretedMatch(VM& vm)
 #endif
 
 #if ENABLE(YARR_JIT)
-NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, MatchResult interrupted)
+{
+    do {
+        if (terminateIfRequested(nullOrGlobalObject, vm))
+            return MatchResult::failed();
+        // Every attempt in front of this one has failed.
+        unsigned startOfLastAttempt = static_cast<unsigned>(interrupted.end);
+        if (startOfLastAttempt <= startOffset) {
+            // One attempt takes all that time, and would begin anew each time.
+            return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+        }
+        startOffset = startOfLastAttempt;
+        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+        if (offsetVector)
+            interrupted = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
+        else
+            interrupted = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, &regExpContext);
+    } while (static_cast<int>(interrupted.start) == static_cast<int>(Yarr::JSRegExpResult::Interrupted));
+    return interrupted;
+}
+
+NEVER_INLINE int RegExp::matchBehindMatchLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
     // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
     if (Yarr::remembersFailedSearches(*m_regExpBytecode)) {
@@ -683,15 +720,21 @@ NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned st
         if (m_state == JITCode)
             m_state = ByteCode;
     }
-    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    unsigned start;
+    {
+        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+        start = Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    }
+    if (start == Yarr::offsetInterrupted) [[unlikely]]
+        return interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+    return static_cast<int>(start);
 }
 
-NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset)
+NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
 {
     Vector<int, 32> offsetVector;
     offsetVector.grow(offsetVectorSize());
-    int result = matchBehindMatchLimit(vm, s, startOffset, offsetVector.mutableSpan().data());
+    int result = matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data());
     return result >= 0 ? MatchResult(result, offsetVector[1]) : MatchResult::failed();
 }
 
@@ -737,7 +780,7 @@ NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObj
 {
     ASSERT(m_state == JITCodeBehindLimit);
     if (m_regExpJITCode->startsInInterpreter(s.length()))
-        return matchBehindReadLimit(vm, s, startOffset, ovector.data());
+        return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, ovector.data());
     setIsBehindLimit(false);
     return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset, ovector);
 }
@@ -746,18 +789,20 @@ NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrG
 {
     ASSERT(m_state == JITCodeBehindLimit);
     if (m_regExpJITCode->startsInInterpreter(s.length()))
-        return matchBehindReadLimit(vm, s, startOffset);
+        return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset);
     setIsBehindLimit(false);
     return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset);
 }
 
-NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
     m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
     auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
     didInterpretBehindReadLimit(s.length(), work);
+    if (start == Yarr::offsetInterrupted) [[unlikely]]
+        return interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
     if (start) {
         setIsBehindLimit(true);
         return static_cast<int>(*start);
@@ -774,14 +819,15 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned sta
         MatchResult result = s.is8Bit() ? code->execute(s.span8(), startOffset, offsetVector, &regExpContext) : code->execute(s.span16(), startOffset, offsetVector, &regExpContext);
         int start = static_cast<int>(result.start);
         if (start == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit))
-            return matchBehindMatchLimit(vm, s, startOffset, offsetVector);
+            return matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
         if (start >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
             return start;
     }
-    return static_cast<int>(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)));
+    int result = static_cast<int>(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)));
+    return result == static_cast<int>(Yarr::JSRegExpResult::Interrupted) ? interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector) : result;
 }
 
-NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset)
+NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
 {
     m_regExpJITCode->didMatchBehindReadLimit();
     Vector<int, 32> offsetVector;
@@ -794,6 +840,8 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsi
     uint64_t work { 0 };
     auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work);
     didInterpretBehindReadLimit(s.length(), work);
+    if (start == Yarr::offsetInterrupted) [[unlikely]]
+        return resultFrom(static_cast<unsigned>(interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data())));
     if (start) {
         setIsBehindLimit(true);
         return resultFrom(*start);
@@ -809,11 +857,14 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsi
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::MatchOnly)) {
         MatchResult result = s.is8Bit() ? code->execute(s.span8(), startOffset, &regExpContext) : code->execute(s.span16(), startOffset, &regExpContext);
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
-            return matchBehindMatchLimit(vm, s, startOffset);
+            return matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset);
         if (static_cast<int64_t>(result.start) >= static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))
             return result;
     }
-    return resultFrom(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, offsets));
+    unsigned result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, offsets);
+    if (result == Yarr::offsetInterrupted) [[unlikely]]
+        result = static_cast<unsigned>(interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data()));
+    return resultFrom(result);
 }
 
 bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize charSize, std::optional<StringView> sampleString, Yarr::ExecutionMode mode)
@@ -925,6 +976,36 @@ const WTF::BitSet<256>* RegExp::firstCharacterBitmap(FirstCharacterFilterPositio
 int RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned startOffset, std::span<int> ovector)
 {
     return matchInline(globalObject, globalObject->vm(), s, startOffset, ovector);
+}
+
+bool RegExp::terminateIfRequested(JSGlobalObject* nullOrGlobalObject, VM& vm)
+{
+    if (!nullOrGlobalObject || !vm.entryScope || !Yarr::shouldStopSearch(&vm))
+        return false;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    vm.traps().handleTraps(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck);
+    RETURN_IF_EXCEPTION(scope, true);
+    return false;
+}
+
+NEVER_INLINE int RegExp::interpretInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    int result;
+    do {
+        if (terminateIfRequested(nullOrGlobalObject, vm))
+            return -1;
+        // A termination that is deferred stays requested, and must not stop the search again and again.
+        bool isDeferred = Yarr::shouldStopSearch(&vm);
+        if (isDeferred)
+            m_regExpBytecode->setVM(nullptr);
+        {
+            Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+            result = static_cast<int>(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)));
+        }
+        if (isDeferred)
+            m_regExpBytecode->setVM(&vm);
+    } while (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted));
+    return result;
 }
 
 bool RegExp::matchConcurrently(

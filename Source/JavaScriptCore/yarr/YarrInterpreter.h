@@ -595,6 +595,9 @@ public:
     std::unique_ptr<FlatProgram> m_flatProgram;
     // See canTableSaveSteps().
     bool m_needsNoMatchLimit { false };
+    // See FlatProgram::vm.
+    VM* m_vm { nullptr };
+    void setVM(VM*);
     std::optional<FlatProgramDecline> m_flatProgramDecline;
     RequiredTexts m_requiredTexts;
     // A pattern that has only a flat program gets its bytecode out of its text on the day the flat program runs out of frames.
@@ -616,6 +619,7 @@ private:
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { }, bool countsWhatJITCounts = true);
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// This and the next two return JSRegExpResult::Interrupted, and nothing as an answer, where shouldStopSearch() has ended the search.
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool remembersFailedSearches(const BytecodePattern&);

@@ -196,17 +196,26 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     int result;
 #if ENABLE(YARR_JIT)
     if (m_state == JITCode) {
+        MatchResult resultOfCode;
         {
             ASSERT(m_regExpJITCode);
             Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
 
             if (s.is8Bit())
-                result = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext).start;
+                resultOfCode = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext);
             else
-                result = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext).start;
+                resultOfCode = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
         }
+        result = resultOfCode.start;
 
         if (result < static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) {
+            if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) {
+                if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
+                    return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
+                result = static_cast<int>(continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, resultOfCode).start);
+                if (result >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
+                    return result;
+            }
             const bool hasHitMatchLimit = result == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit);
             // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
             // thread must use the bytecode that already exists, and bails out if there is no
@@ -221,10 +230,15 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
             }
             if (hasHitMatchLimit)
-                result = m_regExpJITCode->countsReads() ? matchBehindReadLimit(vm, s, startOffset, offsetVector) : matchBehindMatchLimit(vm, s, startOffset, offsetVector);
+                result = m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
             else {
                 Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
                 result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+            }
+            if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) {
+                if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
+                    return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
+                result = interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
             }
         }
 
@@ -250,8 +264,15 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
         if (vm.hasCompiledCode()) [[unlikely]]
             countInterpretedMatch(vm);
 #endif
-        Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
-        result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+        {
+            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+            result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+        }
+        if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) [[unlikely]] {
+            if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
+                return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
+            result = interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+        }
     }
 
     ASSERT(result >= -1);
@@ -380,6 +401,14 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         if (static_cast<int64_t>(result.start) >= static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))
             return result;
 
+        if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::Interrupted)) {
+            if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
+                return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+            result = continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, nullptr, result);
+            if (static_cast<int64_t>(result.start) >= static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))
+                return result;
+        }
+
         // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
         // thread must use the bytecode that already exists, and bails out if there is no
         // bytecode, or a flat program, which only the mutator runs.
@@ -393,7 +422,7 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
                 return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         }
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
-            return m_regExpJITCode->countsReads() ? matchBehindReadLimit(vm, s, startOffset) : matchBehindMatchLimit(vm, s, startOffset);
+            return m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset);
     }
 #endif
 
@@ -417,8 +446,15 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         if (vm.hasCompiledCode()) [[unlikely]]
             countInterpretedMatch(vm);
 #endif
-        Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
-        result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+        {
+            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+            result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+        }
+        if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) [[unlikely]] {
+            if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
+                return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+            result = interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+        }
     }
 #if REGEXP_FUNC_TEST_DATA_GEN
     RegExpFunctionalTestCollector::get()->outputOneTest(this, s, startOffset, offsetVector, result);

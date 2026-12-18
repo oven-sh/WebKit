@@ -1389,7 +1389,7 @@ struct Machine {
         , framesOfRegisters(program.framesOfRegisters)
         , enclosure(enclosure)
         , matchStart(start)
-        , remainingSteps(goesOnBehindLimit(program, enclosure.steps) ? noLimit : enclosure.steps)
+        , remainingSteps(goesOnBehindLimit(program, enclosure.steps) ? stepsBetweenInterruptions : enclosure.steps)
         , memo(memo)
         , memoTableParts(memoTableParts)
     {
@@ -1404,9 +1404,6 @@ struct Machine {
     // The check only limits how much memory the table takes, so it does not have to be exact.
     static constexpr uint64_t stepsBetweenPositionChecks = 1024;
 
-    // More steps than any match lives to take, so that the machine has nothing to ask at each step.
-    static constexpr uint64_t noLimit = std::numeric_limits<uint64_t>::max();
-
     // The JIT gives up where its turns run out, and nowhere else. So a program that counts them goes on, and so does one of a pattern that has none: what stands behind it would make the whole search again, and more slowly.
     static bool goesOnBehindLimit(const FlatProgram& program, unsigned steps)
     {
@@ -1414,18 +1411,28 @@ struct Machine {
     }
 
     // Called when the steps have run out.
-    ALWAYS_INLINE bool canContinueInPartialTable()
+    ALWAYS_INLINE bool canContinue()
     {
         if constexpr (!remembers)
-            return false;
+            return canContinueWithoutLimit();
         if (!memo || memoTableParts->lastTablePosition == MemoTableParts::noLastTablePosition)
-            return false;
+            return canContinueWithoutLimit();
         if (memoTableParts->hasPassedLastTablePosition || std::max(position, matchStart) > memoTableParts->lastTablePosition) {
             memoTableParts->hasPassedLastTablePosition = true;
             memoTableParts->startOfLastAttempt = matchStart;
             return false;
         }
+        if (program.vm && shouldStopSearch(program.vm)) [[unlikely]]
+            return false;
         grantSteps(stepsBetweenPositionChecks);
+        return true;
+    }
+
+    NEVER_INLINE bool canContinueWithoutLimit()
+    {
+        if (!goesOnBehindLimit(program, enclosure.steps) || shouldStopSearch(program.vm))
+            return false;
+        grantSteps(stepsBetweenInterruptions);
         return true;
     }
 
@@ -2800,7 +2807,7 @@ struct Machine {
 
     ALWAYS_INLINE Step runLoopBack()
     {
-        if (!--remainingSteps && !canContinueInPartialTable()) [[unlikely]]
+        if (!--remainingSteps && !canContinue()) [[unlikely]]
             return Step::HitLimit;
         return jumpTo(op->target);
     }
@@ -3214,7 +3221,7 @@ struct Machine {
                     op = ops + program.laterAttemptsBeginAt;
                 return Step::Jumped;
             }
-            if (!--remainingSteps && !canContinueInPartialTable()) [[unlikely]]
+            if (!--remainingSteps && !canContinue()) [[unlikely]]
                 return Step::HitLimit;
             Step step = resumeTopFrame();
             if (step != Step::Failed)

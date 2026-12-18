@@ -60,6 +60,9 @@ static constexpr unsigned offsetNoMatch = std::numeric_limits<unsigned>::max();
 // The below limit restricts the number of "recursive" match calls in order to
 // avoid spending exponential time on complex regular expressions.
 static constexpr unsigned matchLimit = 100000000;
+// A search that needs no limit looks after so many turns, or steps of the interpreter, whether the VM wants to terminate it. That is some hundredth of a second.
+static constexpr unsigned turnsBetweenInterruptions = 1 << 24;
+static constexpr unsigned stepsBetweenInterruptions = 1 << 22;
 
 enum class MatchFrom { VMThread, CompilerThread };
 
@@ -71,7 +74,12 @@ enum class JSRegExpResult {
     ErrorHitLimit = -3,
     ErrorNoMemory = -4,
     ErrorInternal = -5,
+    // Not an answer: the search has stopped to let the VM handle its traps. See shouldStopSearch() and RegExp::continueInterruptedSearch().
+    Interrupted = -6,
 };
+
+// What the interpreter returns for it.
+static constexpr unsigned offsetInterrupted = static_cast<unsigned>(JSRegExpResult::Interrupted);
 
 enum class CharSize : uint8_t {
     Char8,
