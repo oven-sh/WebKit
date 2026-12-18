@@ -14,7 +14,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(sizeof(Location) == sizeof(uint32_t));
 static_assert(std::bit_cast<uint32_t>(Location::spill(1)) == (static_cast<uint32_t>(Location::Spill) << 28 | 1));
@@ -698,7 +700,9 @@ void resolveParallelMoves(Arena& arena, std::span<PendingMove> moves, ArenaVecto
     resolveSeveralParallelMoves(arena, moves, output);
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

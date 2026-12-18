@@ -190,7 +190,7 @@ static bool saysWhatTestsOfFrontEndWaitFor(const CompileOutput& output)
 
 static bool takeDirectivesOfProgramText(const TestCommand& command, const ProgramFile& file, const String& path, InputsOfCommand& inputs, PrintStream& errors)
 {
-    TestFile test = parseTestFile(makeString(String::fromUTF8(file.bytes.span()), "\n# RUN: "_s, command.name, '\n'), hostArchitecture(), FileSystem::parentPath(path));
+    TestFile test = parseTestFile(makeString(String::fromUTF8(file.bytes.span()), "\n# RUN: "_s, command.name, '\n'), targetArchitecture(), FileSystem::parentPath(path));
     for (const TestFileError& error : test.errors)
         errors.println(path, ":", error.line, ": ", error.message);
     if (!test.errors.isEmpty())

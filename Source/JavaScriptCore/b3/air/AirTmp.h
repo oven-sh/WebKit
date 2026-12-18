@@ -232,22 +232,22 @@ private:
 
     static int encodeGPR(GPRReg gpr)
     {
-        return encodeGP(gpr - MacroAssembler::firstRegister());
+        return encodeGP(gpr);
     }
 
     static int encodeFPR(FPRReg fpr)
     {
-        return encodeFP(fpr - MacroAssembler::firstFPRegister());
+        return encodeFP(fpr);
     }
 
     static int encodeGPTmp(unsigned index)
     {
-        return encodeGPR(MacroAssembler::lastRegister()) + 1 + index;
+        return encodeGP(MachineRegisters::maxNumberOfGPRs - 1) + 1 + index;
     }
 
     static int encodeFPTmp(unsigned index)
     {
-        return encodeFPR(MacroAssembler::lastFPRegister()) - 1 - index;
+        return encodeFP(MachineRegisters::maxNumberOfFPRs - 1) - 1 - index;
     }
 
     static bool isEncodedGP(int value)
@@ -262,12 +262,12 @@ private:
 
     static bool isEncodedGPR(int value)
     {
-        return isEncodedGP(value) && value <= encodeGPR(MacroAssembler::lastRegister());
+        return isEncodedGP(value) && value <= encodeGP(MachineRegisters::maxNumberOfGPRs - 1);
     }
 
     static bool isEncodedFPR(int value)
     {
-        return isEncodedFP(value) && value >= encodeFPR(MacroAssembler::lastFPRegister());
+        return isEncodedFP(value) && value >= encodeFP(MachineRegisters::maxNumberOfFPRs - 1);
     }
 
     static bool isEncodedGPTmp(int value)
@@ -284,27 +284,26 @@ private:
     {
         ASSERT(isEncodedGPR(value));
         return static_cast<GPRReg>(
-            (value - encodeGPR(MacroAssembler::firstRegister())) + MacroAssembler::firstRegister());
+            value - encodeGP(0));
     }
 
     static FPRReg decodeFPR(int value)
     {
         ASSERT(isEncodedFPR(value));
         return static_cast<FPRReg>(
-            (encodeFPR(MacroAssembler::firstFPRegister()) - value) +
-            MacroAssembler::firstFPRegister());
+            encodeFP(0) - value);
     }
 
     static unsigned decodeGPTmp(int value)
     {
         ASSERT(isEncodedGPTmp(value));
-        return value - (encodeGPR(MacroAssembler::lastRegister()) + 1);
+        return value - (encodeGP(MachineRegisters::maxNumberOfGPRs - 1) + 1);
     }
 
     static unsigned decodeFPTmp(int value)
     {
         ASSERT(isEncodedFPTmp(value));
-        return (encodeFPR(MacroAssembler::lastFPRegister()) - 1) - value;
+        return (encodeFP(MachineRegisters::maxNumberOfFPRs - 1) - 1) - value;
     }
 
     // 0: empty Tmp

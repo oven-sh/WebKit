@@ -75,8 +75,8 @@ static bool checkClosureFunctionRange(const FunctionTableInputs& inputs, BuildCo
 static uint64_t unwindableRegisterMask()
 {
     uint64_t mask = 0;
-    for (const RegisterAtOffset& entry : *RegisterSet::vmCalleeSaveRegisterOffsets()) {
-        if (!RegisterSet::stackRegisters().contains(entry.reg(), IgnoreVectors))
+    for (const RegisterAtOffset& entry : *TargetRegisters::vmCalleeSaveRegisterOffsets()) {
+        if (!TargetRegisters::stackRegisters().contains(entry.reg(), IgnoreVectors))
             mask |= 1ULL << entry.reg().index();
     }
     return mask;
@@ -84,7 +84,7 @@ static uint64_t unwindableRegisterMask()
 
 static FrameShape frameShapeOf(const FrameDescription& frame)
 {
-    static_assert(defaultLimitValue(LimitID::MaxFrameSizeInBytes, hostArchitecture()) / stackAlignmentBytes() <= UINT16_MAX);
+    static_assert(defaultLimit(LimitID::MaxFrameSizeInBytes) / stackAlignmentBytes() <= UINT16_MAX);
     RELEASE_ASSERT(!(frame.frameSizeInBytes % stackAlignmentBytes()));
     FrameShape shape { 0, 0, safeCast<uint16_t>(frame.frameSizeInBytes / stackAlignmentBytes()) };
     for (unsigned i = 0; i < frame.calleeSaveRegisters.registerCount(); ++i) {
@@ -122,7 +122,7 @@ std::optional<FrameTable> collectFrames(const LinkedFunctions& functions, BuildC
             context.diagnostics().add(InternalError { .kind = InternalErrorKind::FrameSavesUnknownRegister, .function = functions[position].unit.function, .count = ctz(unknownRegisters) });
             return std::nullopt;
         }
-        ImageFrame frame { ImageFrame::packRegisters(shape.calleeSaveRegisters), shape.calleeSavesStart, shape.frameSizeInUnits };
+        ImageFrame frame { ImageFrame::packRegisters(targetArchitecture(), shape.calleeSaveRegisters), shape.calleeSavesStart, shape.frameSizeInUnits };
         result.frameOf.append(numbers.ensure(frame.bits(), [&] {
             result.frames.append(frame);
             return static_cast<uint32_t>(result.frames.size() - 1);
@@ -274,7 +274,7 @@ static Vector<uint64_t> encodeClosureWords(const FunctionTableInputs& inputs, Bu
         flags.borrowedArguments = entry.borrowedArguments;
         flags.endsItsTailCalls = entry.endsItsTailCalls;
         flags.returnsCapture = entry.returnsCapture;
-        words[function.index() - range.omittedWordCount] = ClosureWord::encode({ codeOffset, entry.numberOfParameters }, numbers.closureNumberOf(function), flags);
+        words[function.index() - range.omittedWordCount] = ClosureWord::encode(targetArchitecture(), { codeOffset, entry.numberOfParameters }, numbers.closureNumberOf(function), flags);
     });
     return words;
 }

@@ -18,7 +18,7 @@ enum class CompiledMethodOfArray : uint8_t { At, Every, Filter, Find, FindIndex,
 constexpr unsigned numberOfCompiledMethodsOfArray = static_cast<unsigned>(CompiledMethodOfArray::Some) + 1;
 static_assert(numberOfCompiledMethodsOfArray == StubWords::numberOfCompiledMethodsOfArray);
 static_assert(descriptorOf(StubFamily::CallCompiledMethodOfArray).numberOfForms == numberOfCompiledMethodsOfArray);
-constexpr unsigned maxArgumentCountOfCompiledMethodOfArray = descriptorOf(StubFamily::CallCompiledMethodOfArray).maxCount;
+constexpr PerCPU<unsigned> maxArgumentCountOfCompiledMethodOfArray { descriptorOf(StubFamily::CallCompiledMethodOfArray).maxCount };
 static_assert(descriptorOf(StubFamily::CallCompiledMethodOfArrayLending).numberOfForms == numberOfCompiledMethodsOfArray && descriptorOf(StubFamily::CallCompiledMethodOfArrayLending).maxCount == maxArgumentCountOfCompiledMethodOfArray);
 constexpr unsigned onlyFirstArgumentIsLent = 1;
 

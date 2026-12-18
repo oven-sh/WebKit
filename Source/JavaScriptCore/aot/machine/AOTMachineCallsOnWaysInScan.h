@@ -10,7 +10,9 @@
 #include "AOTMachineLiveness.h"
 #include <algorithm>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 inline void BackwardScan::noteWaysOnFrom(const Block* block, Position end)
 {
@@ -20,6 +22,8 @@ inline void BackwardScan::noteWaysOnFrom(const Block* block, Position end)
     ends[block->index()] = end;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

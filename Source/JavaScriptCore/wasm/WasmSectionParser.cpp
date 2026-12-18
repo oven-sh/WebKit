@@ -284,7 +284,7 @@ auto SectionParser::parseResizableLimits(uint64_t& initial, std::optional<uint64
 
     isShared = flags & isSharedMask;
     is64bit = flags & is64bitMask;
-    WASM_PARSER_FAIL_IF(isShared && !Options::useWasmFaultSignalHandler(), "shared memory is not enabled"_s);
+    WASM_PARSER_FAIL_IF(isShared && !m_info->allowsSharedMemory(), "shared memory is not enabled"_s);
     WASM_PARSER_FAIL_IF(is64bit && !Options::useWasmMemory64(), "Memory64 is not enabled"_s);
 
     if (is64bit)
@@ -787,7 +787,7 @@ auto SectionParser::parseInitExpr(uint8_t& opcode, bool& isExtendedConstantExpre
 
 #if ENABLE(B3_JIT)
     case ExtSIMD: {
-        WASM_PARSER_FAIL_IF(!Options::useWasmSIMD(), "SIMD must be enabled"_s);
+        WASM_PARSER_FAIL_IF(!m_info->allowsSIMD(), "SIMD must be enabled"_s);
         uint8_t simdOpcode;
         WASM_PARSER_FAIL_IF(!parseUInt8(simdOpcode), "can't get init_expr's simd opcode"_s);
         WASM_PARSER_FAIL_IF(static_cast<ExtSIMDOpType>(simdOpcode) != ExtSIMDOpType::V128Const, "unknown init_expr simd opcode "_s, opcode);

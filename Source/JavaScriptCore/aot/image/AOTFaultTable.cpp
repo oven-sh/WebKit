@@ -543,7 +543,7 @@ std::optional<FaultSite> Image::faultSiteAt(const void* pc) const
 #if CPU(ARM64)
 static uintptr_t& registerOf(PlatformRegisters& registers, GPRReg reg)
 {
-    RELEASE_ASSERT(reg == faultCallerLinkGPR || reg == ARM64Registers::lr || reg == ARM64Registers::fp || reg == ARM64Registers::sp || reg == cellCageBaseGPR || reg == instanceGPR);
+    RELEASE_ASSERT(reg == faultCallerLinkGPR.onThisCPU() || reg == ARM64Registers::lr || reg == ARM64Registers::fp || reg == ARM64Registers::sp || reg == cellCageBaseGPR.onThisCPU() || reg == instanceGPR.onThisCPU());
     unsigned number = static_cast<unsigned>(reg);
 #if OS(DARWIN)
     if (reg == ARM64Registers::sp)
@@ -575,8 +575,8 @@ static uintptr_t linkRegisterAsCalleeSavesIt(PlatformRegisters& registers)
 #elif CPU(X86_64)
 static uintptr_t& registerOf(PlatformRegisters& registers, GPRReg reg)
 {
-    static_assert(MacroAssembler::s_scratchRegister == X86Registers::r11 && registerWrittenAtFaults == X86Registers::r11 && instanceGPR == X86Registers::r13 && cellCageBaseGPR == X86Registers::r14);
-    RELEASE_ASSERT(reg == registerWrittenAtFaults || reg == instanceGPR || reg == cellCageBaseGPR);
+    static_assert(MacroAssembler::s_scratchRegister == X86Registers::r11 && registerWrittenAtFaults.onThisCPU() == X86Registers::r11 && instanceGPR.onThisCPU() == X86Registers::r13 && cellCageBaseGPR.onThisCPU() == X86Registers::r14);
+    RELEASE_ASSERT(reg == registerWrittenAtFaults.onThisCPU() || reg == instanceGPR.onThisCPU() || reg == cellCageBaseGPR.onThisCPU());
 #if OS(DARWIN)
     return reinterpret_cast<uintptr_t&>(reg == X86Registers::r11 ? registers.__r11 : reg == X86Registers::r13 ? registers.__r13 : registers.__r14);
 #elif OS(WINDOWS)
@@ -591,29 +591,29 @@ static uintptr_t& registerOf(PlatformRegisters& registers, GPRReg reg)
 
 static void* findStub(const Image& image, StubKey key)
 {
-    if (!exists(key))
+    if (!existsOn(hostArchitecture(), key))
         return nullptr;
     return const_cast<void*>(image.stubAddress(key));
 }
 
 static bool handleNullCheck(const Fault& fault, PlatformRegisters& registers)
 {
-    if (fault.address >= FaultSite::reach && fault.address - registerOf(registers, cellCageBaseGPR) >= FaultSite::reach)
+    if (fault.address >= FaultSite::reach && fault.address - registerOf(registers, cellCageBaseGPR.onThisCPU()) >= FaultSite::reach)
         return false;
     void* target = findStub(fault.image, throwAtSite(ThrowSiteSource::FaultSite, fault.callerFrame));
     if (!target)
         return false;
 
-    uintptr_t returnAddress = fault.pc + sizeOfNearCall;
-    uint64_t& registerBeforeFault = std::bit_cast<Instance*>(registerOf(registers, instanceGPR))->state->registerBeforeFault;
+    uintptr_t returnAddress = fault.pc + sizeOfNearCall.onThisCPU();
+    uint64_t& registerBeforeFault = std::bit_cast<Instance*>(registerOf(registers, instanceGPR.onThisCPU()))->state->registerBeforeFault;
 #if CPU(ARM64)
-    registerBeforeFault = registerOf(registers, faultCallerLinkGPR);
+    registerBeforeFault = registerOf(registers, faultCallerLinkGPR.onThisCPU());
     if (fault.callerFrame == CallerFrame::Frameless)
-        registerOf(registers, faultCallerLinkGPR) = linkRegisterAsCalleeSavesIt(registers);
+        registerOf(registers, faultCallerLinkGPR.onThisCPU()) = linkRegisterAsCalleeSavesIt(registers);
     registerOf(registers, ARM64Registers::lr) = returnAddress;
 #elif CPU(X86_64)
-    registerBeforeFault = registerOf(registers, registerWrittenAtFaults);
-    registerOf(registers, registerWrittenAtFaults) = returnAddress;
+    registerBeforeFault = registerOf(registers, registerWrittenAtFaults.onThisCPU());
+    registerOf(registers, registerWrittenAtFaults.onThisCPU()) = returnAddress;
 #endif
     MachineContext::setInstructionPointer(registers, target);
     return true;
@@ -623,9 +623,9 @@ static bool handleNullCheck(const Fault& fault, PlatformRegisters& registers)
 static bool handleLoopPoll(const Fault& fault, PlatformRegisters& registers)
 {
     bool isFrameless = fault.callerFrame == CallerFrame::Frameless;
-    uintptr_t instance = registerOf(registers, instanceGPR);
-    uintptr_t address = instance + InstanceLayout::offsetOfLoopPollPage() + (isFrameless ? offsetOfLeafPollInLoopPollPage : 0);
-    bool leavesOwedError = fault.address == address + offsetOfPollLeavingOwedErrorInLoopPollPage;
+    uintptr_t instance = registerOf(registers, instanceGPR.onThisCPU());
+    uintptr_t address = instance + instancePagesOfThisRuntime.offsetOfLoopPollPage() + (isFrameless ? offsetOfLeafPollInLoopPollPage.onThisCPU() : 0);
+    bool leavesOwedError = fault.address == address + offsetOfPollLeavingOwedErrorInLoopPollPage.onThisCPU();
     if (fault.address != address && !leavesOwedError)
         return false;
     void* target = findStub(fault.image, pollAtLoop(fault.callerFrame));
@@ -635,7 +635,7 @@ static bool handleLoopPoll(const Fault& fault, PlatformRegisters& registers)
     if (leavesOwedError)
         std::bit_cast<Instance*>(instance)->runtime.exceptions.pollLeavesOwedError = 1;
 
-    uintptr_t returnAddress = fault.pc + sizeOfLoopPoll;
+    uintptr_t returnAddress = fault.pc + sizeOfLoopPollOfThisRuntime;
 #if CPU(ARM64)
     if (isFrameless) {
         uintptr_t& stackPointer = registerOf(registers, ARM64Registers::sp);

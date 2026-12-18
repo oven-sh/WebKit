@@ -50,7 +50,7 @@ namespace JSC { namespace AOT {
 
 static constexpr StubKey familyKey { StubFamily::GetById };
 
-static_assert(!StubKey().hasFamily() && !exists(StubKey()) && !StubKey().bits());
+static_assert(!StubKey().hasFamily() && !existsOn(hostArchitecture(), StubKey()) && !StubKey().bits());
 static_assert(familyKey.hasFamily() && familyKey.family() == StubFamily::GetById);
 static_assert(!familyKey.form() && !familyKey.count());
 static_assert(familyKey.callerFrame() == CallerFrame::HasFrame);
@@ -59,35 +59,35 @@ static_assert(!familyKey.operandRegister() && !familyKey.immediate());
 static_assert(familyKey.withForm(5).form() == 5);
 static_assert(familyKey.withCount(7).count() == 7);
 static_assert(familyKey.withCallerFrame(CallerFrame::StubFrame).callerFrame() == CallerFrame::StubFrame);
-static_assert(familyKey.withOperandRegister(GPRInfo::regT1).operandRegister() == GPRInfo::regT1);
+static_assert(familyKey.withOperandRegister(JSC::GPRInfo::regT1).operandRegister() == JSC::GPRInfo::regT1);
 static_assert(familyKey.withImmediate(UINT32_MAX).immediate() == UINT32_MAX);
 static_assert(familyKey.withFamily(StubFamily::PutById).family() == StubFamily::PutById);
 
 static_assert(familyKey.withImmediate(0) != familyKey && familyKey.withImmediate(0).immediate() == 0u);
 static_assert(familyKey.withImmediate(UINT32_MAX).withoutImmediate() == familyKey);
 
-static constexpr StubKey keyWithEveryAxis = familyKey.withForm(5).withCount(7).withCallerFrame(CallerFrame::Frameless).withOperandRegister(GPRInfo::regT1).withImmediate(UINT32_MAX);
+static constexpr StubKey keyWithEveryAxis = familyKey.withForm(5).withCount(7).withCallerFrame(CallerFrame::Frameless).withOperandRegister(JSC::GPRInfo::regT1).withImmediate(UINT32_MAX);
 
 static_assert(keyWithEveryAxis.family() == StubFamily::GetById && keyWithEveryAxis.form() == 5 && keyWithEveryAxis.count() == 7);
 static_assert(keyWithEveryAxis.callerFrame() == CallerFrame::Frameless);
-static_assert(keyWithEveryAxis.operandRegister() == GPRInfo::regT1 && keyWithEveryAxis.immediate() == UINT32_MAX);
+static_assert(keyWithEveryAxis.operandRegister() == JSC::GPRInfo::regT1 && keyWithEveryAxis.immediate() == UINT32_MAX);
 static_assert(StubKey::fromBits(keyWithEveryAxis.bits()) == keyWithEveryAxis);
 
 static_assert(bodyOf(StubKey(StubFamily::ValueEqualsLiteral)) == StubKey(StubFamily::StringEqualsLiteral));
 static_assert(bodyOf(StubKey(StubFamily::EnterSlimClosure)) == StubKey(StubFamily::EnterClosure));
-static_assert(exists(callValue(numberOfArgumentGPRs)) && !exists(StubKey(StubFamily::CallValue).withCount(numberOfArgumentGPRs + 1)));
-static_assert(!exists(StubKey(StubFamily::ArrayLiteralWithDouble)));
-static_assert(exists(StubKey(StubFamily::PollAtLoop)));
-static_assert(exists(pollAtLoop(CallerFrame::Frameless)) && exists(throwAtSite(ThrowSiteSource::FaultSite, CallerFrame::Frameless)));
-static_assert(!exists(StubKey(StubFamily::StringsAreEqual).withCallerFrame(CallerFrame::Frameless)) && !exists(familyKey.withCallerFrame(CallerFrame::Frameless)));
-static_assert(exists(familyKey.withCallerFrame(CallerFrame::StubFrame)) && !exists(StubKey(StubFamily::StringsAreEqual).withCallerFrame(CallerFrame::StubFrame)));
-static_assert(!exists(StubKey(StubFamily::ToBoolean).withImmediate(1)));
+static_assert(existsOn(hostArchitecture(), callValue(numberOfArgumentGPRs.onThisCPU())) && !existsOn(hostArchitecture(), StubKey(StubFamily::CallValue).withCount(numberOfArgumentGPRs.onThisCPU() + 1)));
+static_assert(!existsOn(hostArchitecture(), StubKey(StubFamily::ArrayLiteralWithDouble)));
+static_assert(existsOn(hostArchitecture(), StubKey(StubFamily::PollAtLoop)));
+static_assert(existsOn(hostArchitecture(), pollAtLoop(CallerFrame::Frameless)) && existsOn(hostArchitecture(), throwAtSite(ThrowSiteSource::FaultSite, CallerFrame::Frameless)));
+static_assert(!existsOn(hostArchitecture(), StubKey(StubFamily::StringsAreEqual).withCallerFrame(CallerFrame::Frameless)) && !existsOn(hostArchitecture(), familyKey.withCallerFrame(CallerFrame::Frameless)));
+static_assert(existsOn(hostArchitecture(), familyKey.withCallerFrame(CallerFrame::StubFrame)) && !existsOn(hostArchitecture(), StubKey(StubFamily::StringsAreEqual).withCallerFrame(CallerFrame::StubFrame)));
+static_assert(!existsOn(hostArchitecture(), StubKey(StubFamily::ToBoolean).withImmediate(1)));
 
-static_assert(!ClosureWord::canEncode({ 0, 0 }, 0) && ClosureWord::canEncode({ ClosureWord::offsetUnit, 0 }, 0));
-static_assert(ClosureWord::canEncode({ ClosureWord::maxSizeOfCode - ClosureWord::offsetUnit, 0 }, 0) && !ClosureWord::canEncode({ ClosureWord::maxSizeOfCode, 0 }, 0));
-static_assert(ClosureWord::canEncode({ ClosureWord::offsetUnit, 0 }, ClosureWord::firstReservedFunction - 1) && !ClosureWord::canEncode({ ClosureWord::offsetUnit, 0 }, ClosureWord::firstReservedFunction));
-static_assert(ClosureWord::canEncode({ ClosureWord::offsetUnit, ClosureWord::maxNumberOfParameters }, 0) && !ClosureWord::canEncode({ ClosureWord::offsetUnit, ClosureWord::maxNumberOfParameters + 1 }, 0));
-static_assert(ClosureWord::canEncode({ 2, 0 }, 0) == !isARM64());
+static_assert(!ClosureWord::canEncode(hostArchitecture(), { 0, 0 }, 0) && ClosureWord::canEncode(hostArchitecture(), { ClosureWord::offsetUnit.onThisCPU(), 0 }, 0));
+static_assert(ClosureWord::canEncode(hostArchitecture(), { ClosureWord::maxSizeOfCode.onThisCPU() - ClosureWord::offsetUnit.onThisCPU(), 0 }, 0) && !ClosureWord::canEncode(hostArchitecture(), { ClosureWord::maxSizeOfCode.onThisCPU(), 0 }, 0));
+static_assert(ClosureWord::canEncode(hostArchitecture(), { ClosureWord::offsetUnit.onThisCPU(), 0 }, ClosureWord::firstReservedFunction - 1) && !ClosureWord::canEncode(hostArchitecture(), { ClosureWord::offsetUnit.onThisCPU(), 0 }, ClosureWord::firstReservedFunction));
+static_assert(ClosureWord::canEncode(hostArchitecture(), { ClosureWord::offsetUnit.onThisCPU(), ClosureWord::maxNumberOfParameters }, 0) && !ClosureWord::canEncode(hostArchitecture(), { ClosureWord::offsetUnit.onThisCPU(), ClosureWord::maxNumberOfParameters + 1 }, 0));
+static_assert(ClosureWord::canEncode(hostArchitecture(), { 2, 0 }, 0) == !ThisCPU::isARM64());
 
 static constexpr unsigned maxClosureExecutable = (1u << (ClosureRequest::isSlimBit - ClosureRequest::executableShift)) - 1;
 static constexpr uint32_t maxClosureAllocation = (1u << (ClosureRequest::countShift - ClosureRequest::allocationShift)) - 1;
@@ -105,7 +105,7 @@ static_assert(hasSingleReturnSite(StubFrameKind::SavedFrameAdapter) && hasSingle
 static_assert(!hasSingleReturnSite(StubFrameKind::Plain) && !hasSingleReturnSite(StubFrameKind::HostCall));
 static_assert(!hasSingleReturnSite(StubFrameKind::GeneratorBody) && !hasSingleReturnSite(StubFrameKind::FirstOfTwoReads) && !hasSingleReturnSite(StubFrameKind::MethodRead));
 static_assert(!hasSingleReturnSite(StubFrameKind::BelowSpilledArguments) && !hasSingleReturnSite(StubFrameKind::AtStubEntry) && !hasSingleReturnSite(StubFrameKind::InHostCallFrame) && !hasSingleReturnSite(StubFrameKind::PlainFunctionConstruct) && !hasSingleReturnSite(StubFrameKind::PlainFunctionConstructMakesThis) && !hasSingleReturnSite(StubFrameKind::ConstructAdapterMakesThis) && !hasSingleReturnSite(StubFrameKind::ReturnsAfterOperation));
-static_assert(bytesAboveReturnAddressOf(StubFrameKind::EngineCallee) == sizeOfSpilledArgumentRegisters && bytesAboveReturnAddressOf(StubFrameKind::BelowSpilledArguments) == sizeOfSpilledArgumentRegisters && bytesAboveReturnAddressOf(StubFrameKind::PlainFunctionConstruct) == sizeOfSpilledArgumentRegisters && bytesAboveReturnAddressOf(StubFrameKind::PlainFunctionConstructMakesThis) == sizeOfSpilledArgumentRegisters);
+static_assert(bytesAboveReturnAddressOf(StubFrameKind::EngineCallee) == sizeOfSpilledArgumentRegisters.onThisCPU() && bytesAboveReturnAddressOf(StubFrameKind::BelowSpilledArguments) == sizeOfSpilledArgumentRegisters.onThisCPU() && bytesAboveReturnAddressOf(StubFrameKind::PlainFunctionConstruct) == sizeOfSpilledArgumentRegisters.onThisCPU() && bytesAboveReturnAddressOf(StubFrameKind::PlainFunctionConstructMakesThis) == sizeOfSpilledArgumentRegisters.onThisCPU());
 static_assert(!bytesAboveReturnAddressOf(StubFrameKind::Plain) && !bytesAboveReturnAddressOf(StubFrameKind::Adapter) && !bytesAboveReturnAddressOf(StubFrameKind::ConstructAdapterMakesThis) && !bytesAboveReturnAddressOf(StubFrameKind::AtStubEntry));
 
 static std::optional<StubKey> keyIfExists(StubKey key)
@@ -209,13 +209,13 @@ static void testPackedWords()
 {
     constexpr uint64_t offsetInCode = 64;
     constexpr uintptr_t code = 4096;
-    uint64_t closureWord = ClosureWord::encode({ offsetInCode, 3 }, 7, { });
+    uint64_t closureWord = ClosureWord::encode(hostArchitecture(), { offsetInCode, 3 }, 7, { });
     AOT_TEST_CHECK(ClosureWord::closureNumberOf(closureWord) == 7);
     AOT_TEST_CHECK(ClosureWord::addressOf(closureWord, code) == code + offsetInCode);
     AOT_TEST_CHECK(ClosureWord::numberOfParametersOf(closureWord) == 3);
     AOT_TEST_CHECK(ClosureWord::isCallable(closureWord) && !ClosureWord::takesNewTarget(closureWord));
 
-    uint64_t classWord = ClosureWord::encode({ offsetInCode, ClosureWord::maxNumberOfParameters }, ClosureWord::firstReservedFunction - 1, { .isNotCallable = true, .takesNewTarget = true });
+    uint64_t classWord = ClosureWord::encode(hostArchitecture(), { offsetInCode, ClosureWord::maxNumberOfParameters }, ClosureWord::firstReservedFunction - 1, { .isNotCallable = true, .takesNewTarget = true });
     AOT_TEST_CHECK(ClosureWord::closureNumberOf(classWord) == ClosureWord::firstReservedFunction - 1);
     AOT_TEST_CHECK(ClosureWord::addressOf(classWord, code) == code + offsetInCode);
     AOT_TEST_CHECK(ClosureWord::numberOfParametersOf(classWord) == ClosureWord::maxNumberOfParameters);
@@ -433,7 +433,7 @@ static constexpr uint32_t nameOfFirstStubCall = 5;
 static constexpr uint32_t nameOfSecondStubCall = 6;
 
 template<typename Emit>
-static Vector<uint8_t> assemble(const Emit& emit, const AssemblerPolicy& policy = AssemblerPolicy::forImage(StubOptions { }.targetFeatures))
+static Vector<uint8_t> assemble(const Emit& emit, const AssemblerPolicy& policy = AssemblerPolicy::forImage(StubOptions { }.targetFeatures, layoutOfThisRuntime))
 {
     ImageAssembler jit;
     RelocationRecorder relocations(jit, policy);
@@ -447,7 +447,7 @@ template<typename Emit>
 static AssembledCalls assembleCalls(const StubCatalog& catalog, const Emit& emit)
 {
     ImageAssembler jit;
-    RelocationRecorder relocations(jit, AssemblerPolicy::forImage(catalog.options().targetFeatures));
+    RelocationRecorder relocations(jit, AssemblerPolicy::forImage(catalog.options().targetFeatures, layoutOfThisRuntime));
     StubCalls calls(catalog, relocations);
     WTF::Vector<CCallHelpers::Label> labels;
     emit(jit, calls, [&] { labels.append(jit.label()); });
@@ -710,7 +710,7 @@ static void runInMappingOfThisProcess(std::span<const uint8_t> code)
     AOT_TEST_CHECK(memory != MAP_FAILED);
     memcpySpan(unsafeMakeSpan(static_cast<uint8_t*>(memory), code.size()), code);
     AOT_TEST_CHECK(!mprotect(memory, code.size(), PROT_READ | PROT_EXEC));
-    MacroAssembler::cacheFlush(memory, code.size());
+    JSC::MacroAssembler::cacheFlush(memory, code.size());
     std::bit_cast<void (SYSV_ABI *)()>(tagCodePtr<CFunctionPtrTag>(memory))();
 }
 
@@ -755,10 +755,10 @@ static void testTrapsEndListenerForBreakpoints()
     AOT_TEST_CHECK(signalBehind(emitPadding) == (isX86_64() ? SIGSEGV : SIGILL));
 
     AOT_TEST_CHECK(!AssemblerPolicy::forJIT().trapsWithIllegalInstruction);
-    AssemblerPolicy policy = AssemblerPolicy::forImage(StubOptions { }.targetFeatures);
+    AssemblerPolicy policy = AssemblerPolicy::forImage(StubOptions { }.targetFeatures, layoutOfThisRuntime);
     policy.trapsWithIllegalInstruction = false;
     Vector<uint8_t> breakpoint = assemble([](CCallHelpers& jit) { jit.breakpoint(); }, policy);
-    AOT_TEST_CHECK(breakpoint.size() == codeOffsetUnit && MacroAssembler::isBreakpoint(breakpoint.mutableSpan().data()));
+    AOT_TEST_CHECK(breakpoint.size() == codeOffsetUnit && JSC::MacroAssembler::isBreakpoint(breakpoint.mutableSpan().data()));
 }
 
 static void testAlignmentOfStubsIsPadding()
@@ -766,9 +766,9 @@ static void testAlignmentOfStubsIsPadding()
     StubCatalog catalog(StubOptions { });
     StubAssembler jit(catalog.options(), catalog);
     jit.ret();
-    const size_t sizeOfReturn = jit.m_assembler.codeSize();
+    const size_t sizeOfReturn = jit.codeSize();
     jit.align();
-    AOT_TEST_CHECK(isX86_64() ? jit.m_assembler.codeSize() == sizeOfReturn : !(jit.m_assembler.codeSize() % 16));
+    AOT_TEST_CHECK(isX86_64() ? jit.codeSize() == sizeOfReturn : !(jit.codeSize() % 16));
     emitPadding(jit);
     jit.ret();
     ImageLinkBuffer buffer(jit, LinkBuffer::Profile::Thunk);
@@ -777,7 +777,7 @@ static void testAlignmentOfStubsIsPadding()
     std::span<uint8_t> bytes = buffer.bytes();
     AOT_TEST_CHECK(bytes.size() > 2 * sizeOfReturn);
     for (size_t offset = 0; offset < bytes.size(); offset += codeOffsetUnit)
-        AOT_TEST_CHECK(!MacroAssembler::isBreakpoint(bytes.subspan(offset).data()));
+        AOT_TEST_CHECK(!JSC::MacroAssembler::isBreakpoint(bytes.subspan(offset).data()));
 }
 
 #endif // OS(UNIX)
@@ -862,8 +862,8 @@ static constexpr std::array constantsAtSites { ConstantAtSite::String, ConstantA
 
 static void testConstantsAtSitesLoseNoRegister()
 {
-    RegisterSet scratch = RegisterSet::macroClobberedGPRs();
-    scratch.merge(RegisterSet::macroClobberedFPRs());
+    RegisterSet scratch = TargetRegisters::macroClobberedGPRs();
+    scratch.merge(TargetRegisters::macroClobberedFPRs());
     for (const StubOptions& options : stubOptionVariants()) {
         StubCatalog catalog(options);
         for (ConstantAtSite constant : constantsAtSites) {
@@ -884,7 +884,7 @@ static void testConstantsAtSitesLoseNoRegister()
     }
 }
 
-using RegistersAtSite = std::array<uint64_t, allocatableGPRs.size()>;
+using RegistersAtSite = std::array<uint64_t, allocatableGPRs.onThisCPU().size()>;
 
 static constexpr uint64_t valueKeptAtSiteIn(size_t index) { return 0x0a0b0c0d00000000ull + index; }
 static constexpr uint32_t numberOfConstantAtSite = 5;
@@ -892,7 +892,7 @@ static constexpr uint32_t numberOfConstantAtSite = 5;
 static RegistersAtSite callStubAtSite(StubRunner& runner, StubKey key)
 {
     Vector<GPRReg> savedRegisters;
-    RegisterSet::vmCalleeSaveRegisters().forEach([&](Reg reg) {
+    TargetRegisters::vmCalleeSaveRegisters().forEach([&](Reg reg) {
         if (reg.isGPR())
             savedRegisters.append(reg.gpr());
     });
@@ -903,7 +903,7 @@ static RegistersAtSite callStubAtSite(StubRunner& runner, StubKey key)
     const size_t firstSlotOfRegisters = slotOfAnswer + 1;
     constexpr int32_t offsetOfStub = static_cast<int32_t>(OBJECT_OFFSETOF(StubEnvironment, stub)) - static_cast<int32_t>(OBJECT_OFFSETOF(StubEnvironment, instance));
 
-    CCallHelpers jit;
+    JSC::CCallHelpers jit;
     jit.emitFunctionPrologue();
     jit.subPtr(CCallHelpers::TrustedImm32(WTF::roundUpToMultipleOf<stackAlignmentBytes()>((firstSlotOfRegisters + allocatableGPRs.size()) * sizeof(CPURegister))), CCallHelpers::stackPointerRegister);
     for (size_t index = 0; index < savedRegisters.size(); ++index)
@@ -919,7 +919,7 @@ static RegistersAtSite callStubAtSite(StubRunner& runner, StubKey key)
 
     jit.call(CCallHelpers::Address(instanceGPR, offsetOfStub), JITThunkPtrTag);
 #if CPU(X86_64)
-    jit.m_assembler.buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCall));
+    jit.m_assembler.buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCallOnX86_64));
 #endif
     jit.m_assembler.buffer().putInt(numberOfConstantAtSite);
 
@@ -935,7 +935,7 @@ static RegistersAtSite callStubAtSite(StubRunner& runner, StubKey key)
     jit.emitFunctionEpilogue();
     jit.ret();
 
-    LinkBuffer linkBuffer(jit, nullptr);
+    JSC::LinkBuffer linkBuffer(jit, nullptr);
     MacroAssemblerCodeRef<JSEntryPtrTag> site = FINALIZE_CODE(linkBuffer, JSEntryPtrTag, nullptr, "AOT site of a stub");
     void* addressOfSite = untagCFunctionPtr<JSEntryPtrTag>(site.code().taggedPtr());
 

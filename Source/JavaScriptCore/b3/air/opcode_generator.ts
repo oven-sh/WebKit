@@ -360,6 +360,7 @@ function writeH(name: string, writeBody: () => void): void {
 
 // The undefs have to follow every #include: <windows.h> defines macros named
 // after some opcodes, so anything that pulls it in later would put them back.
+// TargetCPUBegin.h and TargetCPUEnd.h come later, so they include nothing.
 const windowsMacros = ["RotateLeft32", "RotateLeft64", "RotateRight32", "RotateRight64", "StoreFence", "LoadFence", "MemoryFence"];
 const pushMacros = [...windowsMacros.map(name => `#pragma push_macro("${name}")`), ...windowsMacros.map(name => `#undef ${name}`)].join(
   "\n",
@@ -462,36 +463,39 @@ function matchInstOverloadForm(speed: Speed, customCall: string, callback: (opco
 }
 
 const runTimeArchs = new Map([
-  ["ARM64_LSE", { compileTimeArch: "ARM64", query: "supportsLSE" }],
-  ["ARM64_SHA3", { compileTimeArch: "ARM64", query: "supportsSHA3" }],
-  ["X86_64_AVX", { compileTimeArch: "X86_64", query: "supportsAVX" }],
+  ["ARM64_LSE", { compileTimeArch: "ARM64", feature: "LSE" }],
+  ["ARM64_SHA3", { compileTimeArch: "ARM64", feature: "SHA3" }],
+  ["X86_64_AVX", { compileTimeArch: "X86_64", feature: "AVX" }],
 ]);
+const archsOfTarget = new Set(["X86_64", "ARM64"]);
 
 // A form of a run-time arch is valid when the CPU the code is generated for has the feature,
 // so a generated function that tests such a form needs a CPUFeatureSet named features in scope.
 function writeRunTimeArchQueries(): void {
-  for (const [arch, { compileTimeArch, query }] of runTimeArchs) {
+  for (const [arch, { compileTimeArch, feature }] of runTimeArchs) {
     puts(`\
-inline bool is${arch}(CPUFeatureSet features)
+template<typename Target = B3Target>
+ALWAYS_INLINE bool is${arch}(CPUFeatureSet features)
 {
-#if CPU(${compileTimeArch})
-return MacroAssembler::${query}(features);
-#else
-UNUSED_PARAM(features);
-return false;
-#endif
+return Target::is${compileTimeArch}() && features.contains(CPUFeature::${feature});
 }`);
   }
 }
 
-function beginArchs(archs: Archs): void {
+// A generated function has a type named Target in scope. Where it is a template parameter, the preprocessor does not know the CPU.
+function beginArchs(archs: Archs, chosenBy: "preprocessor" | "template" = "preprocessor"): void {
   if (!archs) return;
   if (!archs.length) {
     puts("#if 0");
     return;
   }
-  puts(`#if ${archs.map(arch => `CPU(${runTimeArchs.get(arch)?.compileTimeArch ?? arch})`).join(" || ")}`);
-  puts(`if (${archs.map(arch => (runTimeArchs.has(arch) ? `is${arch}(features)` : `is${arch}()`)).join(" || ")}) {`);
+  const query = (arch: string) => {
+    if (runTimeArchs.has(arch)) return `is${arch}<Target>(features)`;
+    return chosenBy === "template" && archsOfTarget.has(arch) ? `Target::is${arch}()` : `is${arch}()`;
+  };
+  if (chosenBy === "template") puts("#if 1");
+  else puts(`#if ${archs.map(arch => `CPU(${runTimeArchs.get(arch)?.compileTimeArch ?? arch})`).join(" || ")}`);
+  puts(`if (${archs.map(query).join(" || ")}) {`);
 }
 
 function endArchs(archs: Archs): void {
@@ -504,14 +508,28 @@ function writeReturnTrue(form: Form): void {
   endArchs(form.archs);
 }
 
+function beginQueryOfEitherCPU(name: string, type: string, parameter: string): void {
+  puts(`\
+#if JSC_COMPILES_FOR_THIS_CPU
+bool Inst::${name}(${type} ${parameter})
+{
+if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+return phases->${name}(*this, ${parameter});
+#else
+bool Inst::${name}OnOtherCPU(${type} ${parameter})
+{
+#endif
+using Target [[maybe_unused]] = B3Target;`);
+}
+
 function opcodesWithAttribute<Name extends keyof Attributes>(attribute: Name, value: Attributes[Name]): Opcode[] {
   return opcodes.filter(opcode => opcode.attributes[attribute] === value);
 }
 
-function writeTrueCases(cases: Opcode[]): void {
+function writeTrueCases(cases: Opcode[], result = "true"): void {
   if (!cases.length) return;
   for (const { name } of cases) puts(`case Opcode::${name}:`);
-  puts("return true;");
+  puts(`return ${result};`);
 }
 
 function writeOpcodePredicate(name: string, writeCases: () => void): void {
@@ -530,8 +548,8 @@ const formTableWidth = ((maxNumOperands + 1) * maxNumOperands) / 2;
 function writeStaticIsValidForm(): void {
   const columnGetter = (columnIndex: number) => `opgenHiddenPtrIdentity(kinds)[${columnIndex}]`;
   puts(`\
-template<typename... Arguments>
-ALWAYS_INLINE bool isValidForm(CPUFeatureSet features, Opcode opcode, Arguments... arguments)
+template<typename Target, typename... Arguments>
+ALWAYS_INLINE bool isValidFormOn(CPUFeatureSet features, Opcode opcode, Arguments... arguments)
 {
 UNUSED_PARAM(features);
 Arg::Kind kinds[sizeof...(Arguments)] = { arguments... };
@@ -552,7 +570,10 @@ switch (opcode) {`);
           for (let index = 0; index < signature.length; index++) {
             if (signature[index]!.role === "UA") puts(`if (${columnGetter(index)} == Arg::Stack)\n    return false;`);
           }
-          if (!form.kinds.some(kind => kind.custom)) writeReturnTrue(form);
+          if (form.kinds.some(kind => kind.custom)) return;
+          beginArchs(form.archs, "template");
+          puts("OPGEN_RETURN(true);");
+          endArchs(form.archs);
         });
         puts("break;");
       }
@@ -562,6 +583,12 @@ switch (opcode) {`);
   }
   puts(endSwitch);
   puts("return false; \n}");
+  puts(`\
+template<typename... Arguments>
+ALWAYS_INLINE bool isValidForm(CPUFeatureSet features, Opcode opcode, Arguments... arguments)
+{
+return isValidFormOn<B3Target>(features, opcode, arguments...);
+}`);
 }
 
 function zeroExtendsWord({ role, bank, width }: Arg): boolean {
@@ -652,9 +679,7 @@ ALWAYS_INLINE const uint8_t* Inst::fixedForms(unsigned& firstArgWithForm)
   writeOpcodePredicate("usesFlags", () => writeTrueCases(opcodesWithAttribute("usesFlags", true)));
   writeOpcodePredicate("preservesFlags", () => {
     writeTrueCases(opcodesWithAttribute("preservesFlags", "everywhere"));
-    puts("#if CPU(ARM64)");
-    writeTrueCases(opcodesWithAttribute("preservesFlags", "arm64"));
-    puts("#endif");
+    writeTrueCases(opcodesWithAttribute("preservesFlags", "arm64"), "isARM64()");
   });
   writeOpcodePredicate("accessesMemoryFirst", () => writeTrueCases(opcodesWithAttribute("accessesMemoryFirst", true)));
   writeOpcodePredicate("mayFault", () => writeTrueCases(opcodesWithAttribute("mayFault", true)));
@@ -704,27 +729,27 @@ function writeArgValidation(kind: Kind, arg: Arg, value: string): void {
     case "BitImm64":
     case "FPImm32":
     case "FPImm64":
-      writeReturnFalseIf(`!Arg::isValid${kind.name}Form(${value}.value())`);
+      writeReturnFalseIf(`!Arg::isValid${kind.name}Form<Target>(${value}.value())`);
       break;
     case "FPImm128":
-      writeReturnFalseIf(`!Arg::isValidFPImm128Form(${value}.asV128())`);
+      writeReturnFalseIf(`!Arg::isValidFPImm128Form<Target>(${value}.asV128())`);
       break;
     case "SimpleAddr":
       writeReturnFalseIf(`!${value}.ptr().isGP()`);
       break;
     case "Addr":
       if (arg.role === "UA") writeReturnFalseIf(`${value}.isStack() && ${value}.stackSlot()->isSpill()`);
-      writeReturnFalseIf(`!Arg::isValidAddrForm(this->kind.opcode, ${value}.offset())`);
+      writeReturnFalseIf(`!Arg::isValidAddrForm<Target>(this->kind.opcode, ${value}.offset())`);
       break;
     case "ExtendedOffsetAddr":
       if (arg.role === "UA") writeReturnFalseIf(`${value}.isStack() && ${value}.stackSlot()->isSpill()`);
       break;
     case "Index":
-      writeReturnFalseIf(`!Arg::isValidIndexForm(${value}.scale(), ${value}.offset(), ${widthCode(arg)})`);
+      writeReturnFalseIf(`!Arg::isValidIndexForm<Target>(${value}.scale(), ${value}.offset(), ${widthCode(arg)})`);
       break;
     case "PreIndex":
     case "PostIndex":
-      writeReturnFalseIf(`!Arg::isValidIncrementIndexForm(${value}.offset())`);
+      writeReturnFalseIf(`!Arg::isValidIncrementIndexForm<Target>(${value}.offset())`);
       break;
     case "BigImm":
     case "RelCond":
@@ -740,11 +765,8 @@ function writeArgValidation(kind: Kind, arg: Arg, value: string): void {
 }
 
 function writeIsValidForm(): void {
-  puts(`\
-bool Inst::isValidForm(CPUFeatureSet features)
-{
-UNUSED_PARAM(features);
-auto args = this->args();`);
+  beginQueryOfEitherCPU("isValidForm", "CPUFeatureSet", "features");
+  puts("UNUSED_PARAM(features);\nauto args = this->args();");
   matchInstOverloadForm("safe", "isValidForm(*this)", (opcode, overload, form) => {
     beginArchs(form.archs);
     form.kinds.forEach((kind, index) => writeArgValidation(kind, overload.signature[index]!, `args[${index}]`));
@@ -791,11 +813,8 @@ function writeAdmitsStackAt({ overloads }: Opcode, argIndex: number): void {
 }
 
 function writeAdmitsStack(): void {
-  puts(`\
-bool Inst::admitsStack(unsigned argIndex)
-{
-auto args = this->args();
-switch (kind.opcode) {`);
+  beginQueryOfEitherCPU("admitsStack", "unsigned", "argIndex");
+  puts("auto args = this->args();\nswitch (kind.opcode) {");
   for (const opcode of opcodes) {
     puts(`case Opcode::${opcode.name}:`);
     const numArgs = maxNumArgs(opcode);
@@ -871,6 +890,7 @@ function writeGenerate(): void {
   puts(`\
 CCallHelpers::Jump Inst::generate(CCallHelpers& jit, GenerationContext& context)
 {
+using Target [[maybe_unused]] = B3Target;
 auto args = this->args();
 UNUSED_PARAM(jit);
 UNUSED_PARAM(context);
@@ -902,6 +922,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "CCallHelpers.h"
 #include "wtf/PrintStream.h"
 ${pushMacros}
+#if JSC_COMPILES_FOR_THIS_CPU
 namespace WTF {
 void printInternal(PrintStream& out, JSC::B3::Air::Opcode opcode)
 {
@@ -912,7 +933,9 @@ void printInternal(PrintStream& out, JSC::B3::Air::Opcode opcode)
     RELEASE_ASSERT_NOT_REACHED();
 }
 } // namespace WTF
-namespace JSC { namespace B3 { namespace Air {`);
+#endif
+namespace JSC { namespace B3 { namespace Air {
+#if JSC_COMPILES_FOR_THIS_CPU`);
 
   writeFormTable();
 
@@ -925,8 +948,12 @@ RELEASE_ASSERT_NOT_REACHED();
 }
 }`);
 
+  puts("#endif // JSC_COMPILES_FOR_THIS_CPU");
+  puts('#include "TargetCPUBegin.h"');
   writeIsValidForm();
   writeAdmitsStack();
+  puts('#include "TargetCPUEnd.h"');
+  puts("#if JSC_COMPILES_FOR_THIS_CPU");
 
   puts("bool Inst::admitsExtendedOffsetAddr(unsigned argIndex)\n{\nswitch (kind.opcode) {");
   for (const { name } of customOpcodes)
@@ -940,9 +967,12 @@ RELEASE_ASSERT_NOT_REACHED();
   writeInstPredicate("hasNonArgNonControlEffects", opcodesWithAttribute("effects", true), "kind.effects");
   writeInstPredicate("hasNonArgEffects", terminalOrWithEffects, "kind.effects");
 
+  puts("#endif // JSC_COMPILES_FOR_THIS_CPU");
+  puts('#include "TargetCPUBegin.h"');
   writeGenerate();
 
   puts(`\
+#include "TargetCPUEnd.h"
 } } } // namespace JSC::B3::Air
 ${popMacros}
 

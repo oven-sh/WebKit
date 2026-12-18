@@ -39,9 +39,7 @@ void loadExtraPropertiesByStructure(StubAssembler&, GPRReg object, GPRReg struct
 void locateExtraProperty(StubAssembler&, const CachedSlot&, const ExtraPropertyRegisters&, JumpList& miss);
 void readExtraPropertyAndReturn(StubAssembler&, const CachedSlot&, const ExtraPropertyRegisters&, GPRReg result, JumpList& miss);
 void loadExtraPropertyByFrontCell(StubAssembler&, GPRReg cell, GPRReg object, GPRReg storage, GPRReg wordIndex, GPRReg result, JumpList& hasNone);
-#if CPU(X86_64)
 void loadExtraPropertyByFrontCell(StubAssembler&, const BaseIndex& cell, bool isOutOfLine, GPRReg object, GPRReg word, GPRReg result, JumpList& hasNone);
-#endif
 void storeExtraProperty(StubAssembler&, const CachedSlot&, const ExtraPropertyRegisters&, GPRReg value, const StoreFinish&, JumpList& miss);
 void addExtraProperty(StubAssembler&, const CachedSlot&, const ExtraPropertyRegisters&, GPRReg value, ExtraPropertyAdditionExits&);
 void addExtraPropertyInNewStorage(StubAssembler&, const CachedSlot&, const ExtraPropertyGrowthRegisters&, GPRReg value, JumpList& cannot);

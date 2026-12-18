@@ -252,16 +252,16 @@ void StraightEmitter::storeVariable(VariableID variable, GPRReg boxed)
     }
     relocations().storeInstanceWord({ SymbolSpace::InstanceWord, mentions().add(NumberSpace::Variable, variable) }, InstanceWordWidth::Word64, boxed, instanceGPR);
     const CodeSymbol card { SymbolSpace::InstanceWord, mentions().add(NumberSpace::CardOfVariable, variable) };
-#if CPU(X86_64)
-    relocations().withInstanceWordAsOperand(card, instanceGPR, [&](CCallHelpers::Address address) {
-        m_jit->store8(CCallHelpers::TrustedImm32(RememberedSlotSet::writtenCard), address);
-        return true;
-    });
-#else
-    GPRReg mark = m_jit->scratchRegister();
-    m_jit->move(CCallHelpers::TrustedImm32(RememberedSlotSet::writtenCard), mark);
-    relocations().storeInstanceWord(card, InstanceWordWidth::Byte, mark, instanceGPR);
-#endif
+    if (isX86_64()) {
+        relocations().withInstanceWordAsOperand(card, instanceGPR, [&](CCallHelpers::Address address) {
+            m_jit->store8(CCallHelpers::TrustedImm32(RememberedSlotSet::writtenCard), address);
+            return true;
+        });
+    } else {
+        GPRReg mark = m_jit->scratchRegister();
+        m_jit->move(CCallHelpers::TrustedImm32(RememberedSlotSet::writtenCard), mark);
+        relocations().storeInstanceWord(card, InstanceWordWidth::Byte, mark, instanceGPR);
+    }
 }
 
 void StraightEmitter::barrierAfterStore(GPRReg owner)

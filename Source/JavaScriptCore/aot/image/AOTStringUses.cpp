@@ -35,7 +35,7 @@
 namespace JSC { namespace AOT {
 
 static_assert(!RowDisplacementTable::rowMarkerColumn);
-static_assert(defaultLimitValue(LimitID::LookupTableNames, hostArchitecture()) == RowDisplacementTable::maxColumn);
+static_assert(defaultLimit(LimitID::LookupTableNames) == RowDisplacementTable::maxColumn);
 static_assert(RowDisplacementTable::maxColumn <= FieldTableEntry::maxName);
 static_assert(StringID(0u) < StringID(), "a symbol without a description sorts last");
 

@@ -6,9 +6,11 @@
 #include "config.h"
 #include "AOTMachineEncoder.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static bool isPlainStoreOfX86Constant(const Encoder& encoder, const Operation* store)
 {
@@ -66,6 +68,8 @@ bool Encoder::tryEncodePairOfStores(const Step& first, const Step& second)
     return true;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

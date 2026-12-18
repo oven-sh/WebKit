@@ -34,7 +34,7 @@ static constexpr size_t maxRunSize = 1 * MB;
 static constexpr uint16_t secondEntry = 1;
 
 #if CPU(ARM64)
-static constexpr uint64_t reachOfNearCall = MacroAssembler::relocationReach(RelocationKind::Call);
+static constexpr uint64_t reachOfNearCall = JSC::MacroAssembler::relocationReach(RelocationKind::Call);
 static constexpr size_t sizeOfLongFiller = reachOfNearCall / 8 * 5;
 static constexpr uint32_t numberOfFarBodies = 5;
 static constexpr uint32_t firstLongFarBody = 3;
@@ -356,7 +356,7 @@ static void testOneCopy()
         AOT_TEST_CHECK(layout.sharedCodeCopyByBody[position] == layout.sharedCodeCopies[0]);
     }
     checkCodeIsDisjoint(steps);
-    AOT_TEST_CHECK(layout.executableSize == WTF::roundUpToMultipleOf<imagePageSize>(layout.functionsEnd));
+    AOT_TEST_CHECK(layout.executableSize == WTF::roundUpToMultipleOf<imagePageSizeOfThisRuntime>(layout.functionsEnd));
     AOT_TEST_CHECK(layout.constantsOffset == layout.executableSize);
     AOT_TEST_CHECK(layout.codeSize == layout.constantsOffset);
 }
@@ -459,7 +459,7 @@ static void testRegExpAndWebAssembly()
     AOT_TEST_CHECK(layout.regExpCodeOffset >= layout.webAssemblyCodeOffset + 50);
     AOT_TEST_CHECK(!(layout.regExpCodeOffset % RegExpSection::alignment));
     AOT_TEST_CHECK(layout.executableSize == layout.regExpCodeOffset + RegExpSection::alignment);
-    AOT_TEST_CHECK(!(layout.executableSize % imagePageSize) && layout.executableSize - layout.webAssemblyCodeOffset - 50 - RegExpSection::alignment < imagePageSize);
+    AOT_TEST_CHECK(!(layout.executableSize % imagePageSizeOfThisRuntime) && layout.executableSize - layout.webAssemblyCodeOffset - 50 - RegExpSection::alignment < imagePageSizeOfThisRuntime);
     AOT_TEST_CHECK(layout.constantsOffset == WTF::roundUpToMultipleOf<imageConstantsAlignment>(layout.executableSize + 100));
     AOT_TEST_CHECK(layout.codeSize == layout.constantsOffset);
 }
@@ -477,7 +477,7 @@ static void testConstantsInLastExecutablePage()
         }
         Steps steps(framedBodies(numberOfBodies));
         steps.findJumps();
-        steps.constants.bytes.fill(1, constantsFit ? 24 : 2 * imagePageSize);
+        steps.constants.bytes.fill(1, constantsFit ? 24 : 2 * imagePageSizeOfThisRuntime);
         steps.layOut();
         const CodeLayout& layout = steps.layout;
         size_t sizeOfConstants = WTF::roundUpToMultipleOf<imageConstantsAlignment>(steps.constants.bytes.size());

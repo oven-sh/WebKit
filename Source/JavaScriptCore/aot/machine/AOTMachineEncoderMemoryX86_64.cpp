@@ -7,11 +7,13 @@
 #include "AOTMachineEncoder.h"
 #include "AOTInliningAcrossFiles.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
 #include "AllowMacroScratchRegisterUsage.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static bool loadOrStoreMayFault(const Encoder& encoder, const Operation* access)
 {
@@ -401,7 +403,7 @@ static MacroAssembler::Jump storeX86SumOfWholeWords(CCallHelpers& jit, const Mem
 template<typename Functor>
 static void addX86LatePathOfBranchInMemory(Encoder& encoder, const Functor& functor)
 {
-    encoder.addLatePath(encoder.m_arena.create<LatePathOf<Functor>>(functor));
+    encoder.addLatePathThatRuns(functor);
 }
 
 static void encodeX86StoreInMemory(Encoder& encoder, const Step& step)
@@ -448,7 +450,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::encodeLoad(const Step& step)
         return;
     }
 
-    MacroAssembler::Label instruction = m_jit.label();
+    MacroAssembler::Label instruction = labelInLine(m_jit);
     emitX86Load(*this, load, form, destination);
     if (loadOrStoreMayFault(*this, load))
         recordTrappingAccess(load, form, instruction);
@@ -479,7 +481,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::encodeStore(const Step& step)
         return;
     }
 
-    MacroAssembler::Label instruction = m_jit.label();
+    MacroAssembler::Label instruction = labelInLine(m_jit);
     emitX86Store(*this, store, value, form);
     if (loadOrStoreMayFault(*this, store))
         recordTrappingAccess(store, form, instruction);
@@ -576,6 +578,8 @@ void Encoder::encodeBranchInMemory(Block* block, const Step& step)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

@@ -49,6 +49,8 @@ inline constexpr MacroAssembler::TrustedImm32 surrogateTagMask = MacroAssembler:
 inline constexpr MacroAssembler::TrustedImm32 surrogatePairTags = MacroAssembler::TrustedImm32(0xdc00d800);
 inline constexpr MacroAssembler::TrustedImm32 surrogateTagShiftedRight11 = MacroAssembler::TrustedImm32(0xd800 >> 11);
 
+#include "TargetCPUBegin.h"
+
 template<typename AddressType>
 inline void emitVerifySubjectRead(CCallHelpers& jit, AddressType address, unsigned bytes, GPRReg inputReg, GPRReg lengthReg, unsigned unitShift, unsigned site)
 {
@@ -87,16 +89,18 @@ static_assert(areCanonicallyEquivalentCharArgReg == GPRInfo::returnValueGPR);
 #endif
 #endif
 
+#if CPU(X86_64)
+static constexpr GPRReg classTableRegister = MacroAssembler::s_scratchRegister;
+#elif CPU(ARM64)
+static constexpr GPRReg classTableRegister = MacroAssembler::dataTempRegister;
+#endif
+
+#include "TargetCPUEnd.h"
+
 enum class SurrogatePairAdvance : uint8_t { ByCaller, ClaimsSecondUnit, ClaimsSecondUnitBeforeCallerAdvances };
 enum class InputCheck : uint8_t { DoneByCaller, FailsIfIndexIsAboveLength, FailsIfIndexIsLength };
 enum class ClassWords : uint8_t { Low, High, Both };
 enum class PositionUnits : uint8_t { One, IgnoreCase, Two };
-
-#if CPU(X86_64)
-inline constexpr GPRReg classTableRegister = MacroAssembler::s_scratchRegister;
-#elif CPU(ARM64)
-inline constexpr GPRReg classTableRegister = MacroAssembler::dataTempRegister;
-#endif
 
 struct SharedRoutine {
     enum class Kind : uint8_t {
@@ -189,11 +193,15 @@ struct SharedRoutine {
 
 void add(Hasher&, const SharedRoutine&);
 bool canGenerateSharedRoutine(const SharedRoutine&);
-void generateSharedRoutine(CCallHelpers&, const SharedRoutine&, CodeAddressing&);
+bool canGenerateSharedRoutineOfOtherCPU(const SharedRoutine&);
+void generateSharedRoutine(CCallHelpersOfThisCPU&, const SharedRoutine&, CodeAddressing&);
+void generateSharedRoutine(CCallHelpersOfOtherCPU&, const SharedRoutine&, CodeAddressing&);
 inline constexpr unsigned unitsInVectorOfTwoUnitsSearch = 16;
 inline constexpr unsigned prefixSearchVectorLength = 16;
 inline constexpr unsigned longPrefixLength = 8;
 inline constexpr unsigned shortPrefixLength = 4;
+#include "TargetCPUBegin.h"
+
 MacroAssembler::Jump emitTestOfVectorForTwoUnits(CCallHelpers&, CharSize, bool unitsDiffer, int32_t unitsInFrontOfIndex);
 void emitAdvanceToUnitFoundInVector(CCallHelpers&);
 
@@ -201,6 +209,8 @@ void emitAdvanceToUnitFoundInVector(CCallHelpers&);
 void emitReadSurrogatePair(CCallHelpers&, MacroAssembler::RegisterID resultReg, MacroAssembler::JumpList& slowCases);
 void tryReadUnicodeCharSlowImpl(CCallHelpers&);
 #endif
+
+#include "TargetCPUEnd.h"
 
 } } // namespace JSC::Yarr
 

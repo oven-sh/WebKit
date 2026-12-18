@@ -166,7 +166,7 @@ BitVector findGroupsLaidForGoodForFields(const SlotPlanParts& parts, const Group
 }
 
 CellSizesForFields::CellSizesForFields(const BuildContext& build)
-    : m_sizes(MarkedSpace::sizeClassesFor(build.options().sizeClassProgression))
+    : m_sizes(MarkedSpace::sizeClassesFor(build.options().sizeClassProgression, targetLayout()))
 {
 }
 

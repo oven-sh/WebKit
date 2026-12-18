@@ -7,12 +7,13 @@
 
 #if ENABLE(AOT)
 
+#include "AOTTarget.h"
 #include "AOTWire.h"
 #include "JSExportMacros.h"
 
 namespace JSC { namespace AOT {
 
-JS_EXPORT_PRIVATE Wire::CompileOptions makeDefaultCompileOptions();
+JS_EXPORT_PRIVATE Wire::CompileOptions makeDefaultCompileOptions(const TargetRuntime& = targetRuntimeOrThisRuntime());
 
 } } // namespace JSC::AOT
 

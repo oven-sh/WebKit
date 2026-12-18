@@ -35,6 +35,8 @@
 #include <wtf/ScopedLambda.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 void MacroAssembler::jitAssert(NOESCAPE const ScopedLambda<Jump(void)>& functor)
@@ -46,6 +48,7 @@ void MacroAssembler::jitAssert(NOESCAPE const ScopedLambda<Jump(void)>& functor)
     }
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 static void SYSV_ABI stdFunctionCallback(Probe::Context& context)
 {
     auto func = context.arg<const Function<void(Probe::Context&)>*>();
@@ -56,9 +59,13 @@ void MacroAssembler::probeDebug(Function<void(Probe::Context&)> func)
 {
     probe(tagCFunction<JITProbePtrTag>(stdFunctionCallback), new Function<void(Probe::Context&)>(WTF::move(func)));
 }
+#endif
 
 } // namespace JSC
 
+#include "TargetCPUEnd.h"
+
+#if JSC_COMPILES_FOR_THIS_CPU
 namespace WTF {
 
 using namespace JSC;
@@ -170,6 +177,7 @@ void printInternal(PrintStream& out, MacroAssembler::DoubleCondition cond)
 }
 
 } // namespace WTF
+#endif
 
 #endif // ENABLE(ASSEMBLER)
 

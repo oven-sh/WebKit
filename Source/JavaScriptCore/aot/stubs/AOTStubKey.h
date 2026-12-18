@@ -7,8 +7,8 @@
 
 #if ENABLE(AOT)
 
+#include "AOTTargetAssembler.h"
 #include "GPRInfo.h"
-#include "MacroAssembler.h"
 #include "Reg.h"
 #include <compare>
 #include <optional>

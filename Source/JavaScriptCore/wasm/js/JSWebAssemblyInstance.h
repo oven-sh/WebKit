@@ -389,10 +389,10 @@ public:
         return roundUpToMultipleOf<alignof(Allocator)>(offsetOfBaselineData(info, info.internalFunctionCount())) + sizeof(Allocator) * index;
     }
 
-    static ptrdiff_t offsetOfFunctionWrapper(const Wasm::ModuleInformation& info, unsigned index)
+    static ptrdiff_t offsetOfFunctionWrapper(const Wasm::ModuleInformation& info, unsigned index, unsigned numberOfSizeClasses = MarkedSpace::numSizeClasses)
     {
         ptrdiff_t base = info.hasGCObjectTypes()
-            ? offsetOfAllocatorForGCObject(info, MarkedSpace::numSizeClasses)
+            ? offsetOfAllocatorForGCObject(info, numberOfSizeClasses)
             : offsetOfBaselineData(info, info.internalFunctionCount());
         return roundUpToMultipleOf<alignof(WriteBarrier<Unknown>)>(base) + sizeof(WriteBarrier<Unknown>) * index;
     }

@@ -37,7 +37,7 @@ static_assert(sizeof(String) == sizeof(void*));
 inline constexpr unsigned maxSavedOperandsOfMatch = 3;
 inline constexpr unsigned offsetOfSavedOperandsOfMatch = roundUpToMultipleOf<sizeof(void*)>(sizeof(Yarr::MatchingContextHolder));
 inline constexpr unsigned sizeOfMatchFrame = roundUpToMultipleOf<stackAlignmentBytes()>(offsetOfSavedOperandsOfMatch + maxSavedOperandsOfMatch * sizeof(void*));
-inline constexpr unsigned bytesPushedInMatchFrame = sizeOfMatchFrame + (isX86_64() ? 1 : 2) * sizeof(CPURegister);
+inline constexpr PerCPU<unsigned> bytesPushedInMatchFrame { sizeOfMatchFrame + prologueStackPointerDelta() };
 
 inline constexpr int64_t noMatch = static_cast<int64_t>(notFound);
 
@@ -101,7 +101,7 @@ inline void popMatchFrame(StubAssembler& jit, GPRReg answer, std::span<const GPR
 
 inline void storeMatchingContext(StubAssembler& jit, GPRReg scratch)
 {
-    constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
+    const GPRReg sp = CCallHelpers::stackPointerRegister;
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(stackMirror) + StackManager::Mirror::offsetOfSoftStackLimit()), scratch);
     jit.storePtr(scratch, Address(sp, Yarr::MatchingContextHolder::offsetOfStackLimit()));
     jit.store64(TrustedImm32(0), Address(sp, Yarr::MatchingContextHolder::offsetOfFreeList()));
@@ -110,7 +110,7 @@ inline void storeMatchingContext(StubAssembler& jit, GPRReg scratch)
 inline void loadMatchOutput(StubAssembler& jit, GPRReg output)
 {
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), output);
-    jit.loadPtr(Address(output, VM::offsetOfAOTState() + VMState::offsetOfRegExpMatchOutput()), output);
+    jit.loadPtr(Address(output, targetLayout().offsetOfAOTStateInVM + VMState::offsetOfRegExpMatchOutput()), output);
 }
 
 inline void callMatchingCodeInFrame(StubAssembler& jit, std::span<const GPRReg> savedOperands, GPRReg subjectLength, std::optional<GPRReg> start, GPRReg answer, const auto& loadOutput, const auto& call)

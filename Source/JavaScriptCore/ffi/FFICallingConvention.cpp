@@ -74,20 +74,15 @@ static_assert(floatArgumentRegisters(NativeCC::AAPCS64).size() == floatArgumentR
 
 std::array<GPRReg, 2> scratchGPRsForInvoke(NativeCC cc)
 {
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
-    switch (cc) {
-    case NativeCC::SysV64:
-    case NativeCC::Win64:
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
+    if (cc == NativeCC::SysV64 || cc == NativeCC::Win64)
         return { X86Registers::ebx, X86Registers::r10 };
-    case NativeCC::AAPCS64:
-        break;
-    }
-#elif ENABLE(ASSEMBLER) && CPU(ARM64)
+#endif
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
     if (cc == NativeCC::AAPCS64)
         return { ARM64Registers::x19, ARM64Registers::x9 };
-#else
-    UNUSED_PARAM(cc);
 #endif
+    UNUSED_PARAM(cc);
     RELEASE_ASSERT_NOT_REACHED();
     return { InvalidGPRReg, InvalidGPRReg };
 }

@@ -14,8 +14,6 @@
 
 namespace JSC {
 
-class LinkBuffer;
-
 namespace AOT { namespace Typed {
 
 enum class StackLimit : uint8_t { TrapAwareSoft, Soft };

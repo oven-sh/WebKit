@@ -33,7 +33,7 @@ using CountByBank = std::array<unsigned, numBanks>;
 // The registers that a function may write without a frame to save them in.
 CountByBank countRegistersUsableWithoutFrame(Code& code)
 {
-    RegisterSet calleeSaves = RegisterSet::calleeSaveRegisters();
+    RegisterSet calleeSaves = B3Target::calleeSaveRegisters();
     calleeSaves.exclude(code.unsavedCalleeSaves());
     calleeSaves.merge(code.policy().registers.savedByCallee);
     CountByBank result { };
@@ -271,7 +271,7 @@ private:
     bool savesMoreThanItCosts(const CountByBank& numberOfRegistersWithoutFrame)
     {
         constexpr double instructionsToEnterAndLeaveFrame = 5;
-        constexpr double instructionsToSaveAndRestoreRegister = isARM64() ? 1 : 2;
+        const double instructionsToSaveAndRestoreRegister = isARM64() ? 1 : 2;
         double frequencyOfEntering = 0;
         double moves = 0;
         CountByBank liveIntoRegion { };

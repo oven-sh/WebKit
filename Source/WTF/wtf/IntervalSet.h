@@ -173,9 +173,10 @@ public:
         return *this;
     }
 
-    ~IntervalSet()
+    ALWAYS_INLINE ~IntervalSet()
     {
-        freeAllNodes();
+        if (m_root)
+            freeAllNodes();
         ASSERT(!assertOnlyNumNodes);
     }
 

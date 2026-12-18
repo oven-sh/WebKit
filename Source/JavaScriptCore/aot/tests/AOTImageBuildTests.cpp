@@ -266,11 +266,11 @@ static void testUnknownSavedRegister()
     AOT_TEST_CHECK(build.count(InternalErrorKind::FrameSavesUnknownRegister) == 1);
     const InternalError& error = errorOfKind(build.context().diagnostics(), InternalErrorKind::FrameSavesUnknownRegister);
     AOT_TEST_CHECK(error.function == FunctionID(1u));
-    static_assert(Reg(GPRInfo::regT1).index(), "0 is also the count of an error that sets none");
+    static_assert(Reg(JSC::GPRInfo::regT1).index(), "0 is also the count of an error that sets none");
     AOT_TEST_CHECK(error.count == Reg(GPRInfo::regT1).index());
 
     CompiledCode known = plainBody(1);
-    Reg first = *RegisterSet::vmCalleeSaveRegisters().begin();
+    Reg first = *TargetRegisters::vmCalleeSaveRegisters().begin();
     known.frame.calleeSaveRegisters = RegisterAtOffsetList(RegisterSet { first });
     TestBuild accepted(2);
     AOT_TEST_CHECK(accepted.build(bodies(WTF::move(known))).image);

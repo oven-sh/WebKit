@@ -31,6 +31,8 @@
 
 #include "GPRInfo.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC::BaselineJITRegisters {
 
 namespace Call {
@@ -41,11 +43,15 @@ namespace Call {
 
 } // namespace JSC::BaselineJITRegisters
 
+#include "TargetCPUEnd.h"
+
 #endif // ENABLE(CODE_GENERATION)
 
 #if ENABLE(JIT)
 
 #include "JITOperations.h"
+
+#include "TargetCPUBegin.h"
 
 namespace JSC::BaselineJITRegisters {
 
@@ -376,5 +382,7 @@ namespace PrivateBrand {
 }
 
 } // namespace JSC::BaselineJITRegisters
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(JIT)

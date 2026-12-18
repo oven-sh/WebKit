@@ -35,8 +35,11 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace Yarr {
 
+#if JSC_COMPILES_FOR_THIS_CPU
 SharedRoutine::Kind SharedRoutine::kind() const
 {
     return WTF::switchOn(payload,
@@ -83,6 +86,7 @@ void add(Hasher& hasher, const SharedRoutine& routine)
             add(hasher, payload.mode);
         });
 }
+#endif
 
 bool canGenerateSharedRoutine(const SharedRoutine& routine)
 {
@@ -185,6 +189,8 @@ static void generateSlowCodePointRead(CCallHelpers& jit)
 }
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS) && (CPU(X86_64) || CPU(ARM64))
+namespace {
+
 struct ClassTableMatcherGenerator {
     static constexpr MacroAssembler::RegisterID character = YarrJITDefaultRegisters::regT0;
     static constexpr MacroAssembler::RegisterID unitAddress = YarrJITDefaultRegisters::regUnicodeInputAndTrail;
@@ -356,6 +362,8 @@ struct ClassTableMatcherGenerator {
     const InputCheck inputCheck;
     YarrJITDefaultRegisters regs { };
 };
+
+} // anonymous namespace
 #endif
 
 static void generateMatchCodePointAgainstClassTable(CCallHelpers& jit, const SharedRoutine::MatchCodePointAgainstClassTable& payload)
@@ -397,6 +405,8 @@ static void generateClearCaptures(CCallHelpers& jit)
 }
 
 #if CPU(X86_64) || CPU(ARM64)
+namespace {
+
 struct FirstOfClassSearchGenerator {
     static constexpr int32_t charactersInVector = 16;
     static constexpr MacroAssembler::RegisterID character = YarrJITDefaultRegisters::regT0;
@@ -652,9 +662,13 @@ struct FirstOfClassSearchGenerator {
     MacroAssembler::BaseIndex subject { regs.input, regs.index, isWide ? MacroAssembler::TimesTwo : MacroAssembler::TimesOne };
     MacroAssembler::JumpList isMember { };
 };
+
+} // anonymous namespace
 #endif
 
 #if CPU(X86_64) || CPU(ARM64)
+namespace {
+
 struct FirstOfTwoUnitsSearchGenerator {
     static constexpr int32_t unitsInStep = 16;
     static constexpr MacroAssembler::RegisterID unit = YarrJITDefaultRegisters::regT0;
@@ -924,6 +938,8 @@ struct FirstOfTwoUnitsSearchGenerator {
     YarrJITDefaultRegisters regs { };
     MacroAssembler::BaseIndex subject { regs.input, regs.index, isWide ? MacroAssembler::TimesTwo : MacroAssembler::TimesOne, -(unitsInFrontOfIndex << unitShift) };
 };
+
+} // anonymous namespace
 static_assert(FirstOfTwoUnitsSearchGenerator::unitsInStep == unitsInVectorOfTwoUnitsSearch);
 #endif
 
@@ -953,6 +969,8 @@ void emitAdvanceToUnitFoundInVector(CCallHelpers& jit)
 }
 
 #if CPU(X86_64) || CPU(ARM64)
+namespace {
+
 struct FirstPairOfUnitsSearchGenerator {
     static constexpr int32_t unitsInStep = 16;
     static constexpr MacroAssembler::RegisterID found = YarrJITDefaultRegisters::regT0;
@@ -1104,10 +1122,14 @@ struct FirstPairOfUnitsSearchGenerator {
     const unsigned unitShift { isWide ? 1u : 0u };
     YarrJITDefaultRegisters regs { };
 };
+
+} // anonymous namespace
 #endif
 
 #if CPU(X86_64) || CPU(ARM64)
 // Finds the ends of prefixes. Bit k of a character's byte is set if the character may be at position k of a prefix. The bit stays set if the characters before it are at the positions before k. That is checked for one, then two, then four characters, with carries from the previous vector.
+namespace {
+
 struct EitherPrefixSearchGenerator {
     static constexpr int32_t unitsInStep = prefixSearchVectorLength;
     static constexpr unsigned maxSteps = 3;
@@ -1265,6 +1287,8 @@ struct EitherPrefixSearchGenerator {
     const SharedRoutine::FindEitherPrefix& payload;
     YarrJITDefaultRegisters regs { };
 };
+
+} // anonymous namespace
 #endif
 
 static void generateFindEitherPrefix(CCallHelpers& jit, const SharedRoutine::FindEitherPrefix& payload)
@@ -1373,6 +1397,8 @@ void generateSharedRoutine(CCallHelpers& jit, const SharedRoutine& routine, Code
 }
 
 } } // namespace JSC::Yarr
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

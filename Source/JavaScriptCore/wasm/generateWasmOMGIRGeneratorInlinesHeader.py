@@ -210,11 +210,15 @@ contents = wasm.header + """
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace Wasm {
 
 """ + "".join(definitions) + """
 
 } } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY)
 

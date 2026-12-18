@@ -56,7 +56,7 @@ public:
     Diagnostics& diagnostics() { return m_diagnostics; }
     Statistics& statistics() { return m_statistics; }
 
-    uint64_t limit(LimitID limit) const { return defaultLimitValue(limit, hostArchitecture()); }
+    uint64_t limit(LimitID limit) const { return defaultLimit(limit); }
     bool exceeds(LimitID, uint64_t amount, const Subject& = { });
     void reportLimitExceeded(LimitID, uint64_t needed, const Subject& = { });
 

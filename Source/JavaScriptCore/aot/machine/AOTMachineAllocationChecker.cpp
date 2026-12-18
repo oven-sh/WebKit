@@ -215,7 +215,7 @@ AllocationChecker::AllocationChecker(Procedure& proc)
     , m_allocatable(m_file.allocatableIn(Bank::GP) | m_file.allocatableIn(Bank::FP))
 {
     m_scratchGPRs = maskOf(Reg(scratchGPR));
-    if constexpr (secondScratchGPR != InvalidGPRReg)
+    if (secondScratchGPR != InvalidGPRReg)
         m_scratchGPRs |= maskOf(Reg(secondScratchGPR));
     m_scratch = m_scratchGPRs | maskOf(Reg(scratchFPR));
 
@@ -592,7 +592,7 @@ void AllocationChecker::killRegisters(RegisterMask mask)
 
 void AllocationChecker::killSecondScratchGPR()
 {
-    if constexpr (secondScratchGPR != InvalidGPRReg)
+    if (secondScratchGPR != InvalidGPRReg)
         killRegisters(maskOf(Reg(secondScratchGPR)));
 }
 
@@ -613,7 +613,7 @@ bool AllocationChecker::forgetWhatSuspensionLoses(const PatchOperation* suspensi
     const BitSpan& liveSpills = m_allocation.liveSpillsAt(static_cast<uint32_t>(listed - suspensions.begin()));
 
     RegisterMask kept = 0;
-    if constexpr (SavedFrame::preservedRegister != InvalidGPRReg) {
+    if (SavedFrame::preservedRegister != InvalidGPRReg) {
         Reg preserved(SavedFrame::preservedRegister);
         if (!m_values[m_state[preserved.index()] & ~isPointerOfReference].isFrameAddress)
             kept = maskOf(preserved);
@@ -1021,7 +1021,7 @@ bool AllocationChecker::executePatch(const Step& step, const PatchOperation* pat
     RegisterMask deadBehind = late | scratch | results;
     if (patch->isSuspension()) {
         RegisterMask kept = m_pinned;
-        if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
+        if (SavedFrame::preservedRegister != InvalidGPRReg)
             kept |= maskOf(Reg(SavedFrame::preservedRegister));
         deadBehind |= ~kept;
     }

@@ -39,6 +39,24 @@ ALWAYS_INLINE constexpr bool isDarwin()
 #endif
 }
 
+ALWAYS_INLINE constexpr bool isLinuxOrFreeBSD()
+{
+#if OS(LINUX) || OS(FREEBSD)
+    return true;
+#else
+    return false;
+#endif
+}
+
+ALWAYS_INLINE constexpr bool isWindows()
+{
+#if OS(WINDOWS)
+    return true;
+#else
+    return false;
+#endif
+}
+
 ALWAYS_INLINE constexpr bool isIOS()
 {
 #if PLATFORM(IOS_FAMILY)

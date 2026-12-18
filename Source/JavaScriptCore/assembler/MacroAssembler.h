@@ -38,11 +38,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #define TARGET_MACROASSEMBLER MacroAssemblerARM64E
 #include "MacroAssemblerARM64E.h"
 
-#elif CPU(ARM64)
+#elif TARGET_CPU(ARM64)
 #define TARGET_MACROASSEMBLER MacroAssemblerARM64
 #include "MacroAssemblerARM64.h"
 
-#elif CPU(X86_64)
+#elif TARGET_CPU(X86_64)
 #define TARGET_MACROASSEMBLER MacroAssemblerX86_64
 #include "MacroAssemblerX86_64.h"
 
@@ -79,6 +79,9 @@ typedef Vector<PrintRecord> PrintRecordList;
 
 } // namespace Printer
 
+#include "TargetCPUBegin.h"
+
+using Assembler = TARGET_ASSEMBLER;
 using MacroAssemblerBase = TARGET_MACROASSEMBLER;
 
 class MacroAssembler : public MacroAssemblerBase {
@@ -96,6 +99,9 @@ public:
         return static_cast<FPRegisterID>(reg + 1);
     }
     
+    static constexpr unsigned indexOfFirstFPRegister = MachineRegisters::maxNumberOfGPRs;
+    static_assert(numberOfRegisters() <= indexOfFirstFPRegister && numberOfFPRegisters() <= MachineRegisters::maxNumberOfFPRs);
+
     static constexpr unsigned registerIndex(RegisterID reg)
     {
         return reg - firstRegister();
@@ -108,12 +114,12 @@ public:
     
     static constexpr unsigned registerIndex(FPRegisterID reg)
     {
-        return fpRegisterIndex(reg) + numberOfRegisters();
+        return fpRegisterIndex(reg) + indexOfFirstFPRegister;
     }
     
     static constexpr unsigned totalNumberOfRegisters()
     {
-        return numberOfRegisters() + numberOfFPRegisters();
+        return indexOfFirstFPRegister + numberOfFPRegisters();
     }
 
     DEFINE_PTR_FUNC(moveConditionallyTest)
@@ -167,120 +173,6 @@ public:
     static bool isPtrAlignedAddressOffset(ptrdiff_t value)
     {
         return value == static_cast<int32_t>(value);
-    }
-
-    // Utilities used by the DFG JIT.
-    using AbstractMacroAssemblerBase::invert;
-    using MacroAssemblerBase::invert;
-    
-    static DoubleCondition invert(DoubleCondition cond)
-    {
-        switch (cond) {
-        case DoubleEqualAndOrdered:
-            return DoubleNotEqualOrUnordered;
-        case DoubleNotEqualAndOrdered:
-            return DoubleEqualOrUnordered;
-        case DoubleGreaterThanAndOrdered:
-            return DoubleLessThanOrEqualOrUnordered;
-        case DoubleGreaterThanOrEqualAndOrdered:
-            return DoubleLessThanOrUnordered;
-        case DoubleLessThanAndOrdered:
-            return DoubleGreaterThanOrEqualOrUnordered;
-        case DoubleLessThanOrEqualAndOrdered:
-            return DoubleGreaterThanOrUnordered;
-        case DoubleEqualOrUnordered:
-            return DoubleNotEqualAndOrdered;
-        case DoubleNotEqualOrUnordered:
-            return DoubleEqualAndOrdered;
-        case DoubleGreaterThanOrUnordered:
-            return DoubleLessThanOrEqualAndOrdered;
-        case DoubleGreaterThanOrEqualOrUnordered:
-            return DoubleLessThanAndOrdered;
-        case DoubleLessThanOrUnordered:
-            return DoubleGreaterThanOrEqualAndOrdered;
-        case DoubleLessThanOrEqualOrUnordered:
-            return DoubleGreaterThanAndOrdered;
-        }
-        RELEASE_ASSERT_NOT_REACHED();
-        return DoubleEqualAndOrdered; // make compiler happy
-    }
-    
-    static bool isInvertible(ResultCondition cond)
-    {
-        switch (cond) {
-        case Zero:
-        case NonZero:
-        case Signed:
-        case PositiveOrZero:
-            return true;
-        default:
-            return false;
-        }
-    }
-    
-    static ResultCondition invert(ResultCondition cond)
-    {
-        switch (cond) {
-        case Zero:
-            return NonZero;
-        case NonZero:
-            return Zero;
-        case Signed:
-            return PositiveOrZero;
-        case PositiveOrZero:
-            return Signed;
-        default:
-            RELEASE_ASSERT_NOT_REACHED();
-            return Zero; // Make compiler happy for release builds.
-        }
-    }
-
-    static RelationalCondition flip(RelationalCondition cond)
-    {
-        switch (cond) {
-        case Equal:
-        case NotEqual:
-            return cond;
-        case Above:
-            return Below;
-        case AboveOrEqual:
-            return BelowOrEqual;
-        case Below:
-            return Above;
-        case BelowOrEqual:
-            return AboveOrEqual;
-        case GreaterThan:
-            return LessThan;
-        case GreaterThanOrEqual:
-            return LessThanOrEqual;
-        case LessThan:
-            return GreaterThan;
-        case LessThanOrEqual:
-            return GreaterThanOrEqual;
-        }
-
-        RELEASE_ASSERT_NOT_REACHED();
-        return Equal;
-    }
-
-    static bool isSigned(RelationalCondition cond)
-    {
-        return MacroAssemblerHelpers::isSigned<MacroAssembler>(cond);
-    }
-
-    static bool isUnsigned(RelationalCondition cond)
-    {
-        return MacroAssemblerHelpers::isUnsigned<MacroAssembler>(cond);
-    }
-
-    static bool isSigned(ResultCondition cond)
-    {
-        return MacroAssemblerHelpers::isSigned<MacroAssembler>(cond);
-    }
-
-    static bool isUnsigned(ResultCondition cond)
-    {
-        return MacroAssemblerHelpers::isUnsigned<MacroAssembler>(cond);
     }
 
     // Platform agnostic convenience functions,
@@ -485,35 +377,6 @@ public:
     void jump(Label target)
     {
         jump().linkTo(target, this);
-    }
-
-    // Commute a relational condition, returns a new condition that will produce
-    // the same results given the same inputs but with their positions exchanged.
-    static RelationalCondition commute(RelationalCondition condition)
-    {
-        switch (condition) {
-        case Above:
-            return Below;
-        case AboveOrEqual:
-            return BelowOrEqual;
-        case Below:
-            return Above;
-        case BelowOrEqual:
-            return AboveOrEqual;
-        case GreaterThan:
-            return LessThan;
-        case GreaterThanOrEqual:
-            return LessThanOrEqual;
-        case LessThan:
-            return GreaterThan;
-        case LessThanOrEqual:
-            return GreaterThanOrEqual;
-        default:
-            break;
-        }
-
-        ASSERT(condition == Equal || condition == NotEqual);
-        return condition;
     }
 
     void oops()
@@ -2486,10 +2349,16 @@ public:
     //
     // Note: this version of probe() should be implemented by the target specific
     // MacroAssembler.
+#if JSC_COMPILES_FOR_THIS_CPU
     void probe(Probe::Function, void* arg);
 
     // This leaks memory. Must not be used for production.
     JS_EXPORT_PRIVATE void probeDebug(Function<void(Probe::Context&)>);
+#else
+    // What they call is in this process.
+    void probe(Probe::Function, void*) { RELEASE_ASSERT_NOT_REACHED(); }
+    void probeDebug(const auto&) { RELEASE_ASSERT_NOT_REACHED(); }
+#endif
 
     // Let's you print from your JIT generated code.
     // See comments in MacroAssemblerPrinter.h for examples of how to use this.
@@ -2527,6 +2396,10 @@ public:
         jump().linkThunk(label, this);
     }
 };
+
+#include "TargetCPUEnd.h"
+
+#define JSC_HAS_DEFINED_MACRO_ASSEMBLER 1
 
 } // namespace JSC
 

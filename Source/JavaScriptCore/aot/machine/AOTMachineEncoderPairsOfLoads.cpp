@@ -10,7 +10,9 @@
 
 #include "AOTMachineEncoder.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 #if CPU(ARM64)
 
@@ -86,6 +88,8 @@ bool tryEncodePairOfLoads(Encoder&, const Step&, const Step&)
 
 #endif
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

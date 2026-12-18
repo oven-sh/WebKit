@@ -118,7 +118,7 @@ template<typename Target>
 static bool pollsWithoutFrame(const CallingConventions& conventions, CodeUnit unit, const Target& target)
 {
     using TargetKind = decltype(Target::kind);
-    if (!hasFaultingLoopPolls || spilledBytesOf(conventions, unit))
+    if (!targetHasFaultingLoopPolls() || spilledBytesOf(conventions, unit))
         return false;
     if (target.kind == TargetKind::Address)
         return false;
@@ -198,7 +198,7 @@ Machine::PatchOperation* CallEmitter::leaveAfterFrameTeardown(std::span<const Ma
         patchpoint->append(stackWords[i].value, Machine::ValueRep::ColdAny);
         stackIndices[i] = stackWords[i].index;
     }
-    patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+    patchpoint->clobber(TargetRegisters::macroClobberedGPRs());
     patchpoint->effects.terminal = true;
     patchpoint->setRunsWithoutFrame(stackIndices.empty());
     patchpoint->setGenerator([numberInRegisters = static_cast<unsigned>(inRegisters.size()), stackIndices = std::span<const uint32_t>(stackIndices), leave](CCallHelpers& jit, const Machine::PatchParameters& params) {
@@ -254,7 +254,7 @@ void CallEmitter::callFromArgumentListFrame(const CallTarget& target, const Plac
             patchpoint->append(argument, Machine::ValueRep::stackArgument(safeCast<Machine::ValueRep::OffsetType>(stackIndex * sizeOfStackWord)));
     }
     m_proc.requestCallArgAreaSizeInBytes(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(placed.stackWordsToReserve * sizeOfStackWord));
-    patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+    patchpoint->clobber(TargetRegisters::macroClobberedGPRs());
     patchpoint->clobber(registersClobberedByCompiledCalls());
     patchpoint->effects.terminal = true;
     patchpoint->setNeedsFrameRecord(true);
@@ -444,18 +444,18 @@ static RegistersSavedInAsyncFrame registersSavedIn(const Machine::Frame& frame)
     };
     for (size_t index = 0; index < numberOfSaves; ++index)
         RELEASE_ASSERT(isInItsSlot(index));
-#if CPU(X86_64)
-    switch (numberOfSaves) {
-    case 0:
-        return RegistersSavedInAsyncFrame::None;
-    case 1:
-        RELEASE_ASSERT(saves.at(0).reg() == Reg(X86Registers::ebx) || saves.at(0).reg() == Reg(X86Registers::r15));
-        return saves.at(0).reg() == Reg(X86Registers::ebx) ? RegistersSavedInAsyncFrame::RBX : RegistersSavedInAsyncFrame::R15;
-    case 2:
-        RELEASE_ASSERT(saves.at(0).reg() == Reg(X86Registers::ebx) && saves.at(1).reg() == Reg(X86Registers::r15));
-        return RegistersSavedInAsyncFrame::Both;
+    if (isX86_64()) {
+        switch (numberOfSaves) {
+        case 0:
+            return RegistersSavedInAsyncFrame::None;
+        case 1:
+            RELEASE_ASSERT(saves.at(0).reg() == Reg(X86Registers::ebx) || saves.at(0).reg() == Reg(X86Registers::r15));
+            return saves.at(0).reg() == Reg(X86Registers::ebx) ? RegistersSavedInAsyncFrame::RBX : RegistersSavedInAsyncFrame::R15;
+        case 2:
+            RELEASE_ASSERT(saves.at(0).reg() == Reg(X86Registers::ebx) && saves.at(1).reg() == Reg(X86Registers::r15));
+            return RegistersSavedInAsyncFrame::Both;
+        }
     }
-#endif
     RELEASE_ASSERT_NOT_REACHED();
 }
 
@@ -518,7 +518,7 @@ void CallEmitter::returnAsyncResult(Boxed promise, Boxed result)
     patchpoint->append(promise.value(), Machine::ValueRep::reg(signature.operands[0]));
     if (returned != AsyncResult::Undefined)
         patchpoint->append(result.value(), Machine::ValueRep::reg(signature.operands[1]));
-    patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+    patchpoint->clobber(TargetRegisters::macroClobberedGPRs());
     patchpoint->effects.terminal = true;
     patchpoint->setNeedsFrameRecord(true);
     if (signature.filledOutOfResultInFront)

@@ -35,23 +35,21 @@ namespace JSC { namespace AOT {
 
 static void copyChunkAtOffset(StubAssembler& jit, GPRReg source, GPRReg target, GPRReg offset, GPRReg firstScratch, GPRReg secondScratch)
 {
-#if CPU(X86_64)
-    constexpr FPRReg chunk = CCallHelpers::fpTempRegister;
-    UNUSED_PARAM(firstScratch);
-    UNUSED_PARAM(secondScratch);
-    if (jit.supportsAVX()) {
-        jit.m_assembler.vmovups_mr(0, source, offset, CCallHelpers::TimesOne, chunk);
-        jit.m_assembler.vmovups_rm(chunk, 0, target, offset, CCallHelpers::TimesOne);
+    if (isX86_64()) {
+        const FPRReg chunk = CCallHelpers::fpTempRegister;
+        if (jit.supportsAVX()) {
+            jit.x86Assembler().vmovups_mr(0, source, offset, CCallHelpers::TimesOne, chunk);
+            jit.x86Assembler().vmovups_rm(chunk, 0, target, offset, CCallHelpers::TimesOne);
+        } else {
+            jit.x86Assembler().movups_mr(0, source, offset, CCallHelpers::TimesOne, chunk);
+            jit.x86Assembler().movups_rm(chunk, 0, target, offset, CCallHelpers::TimesOne);
+        }
     } else {
-        jit.m_assembler.movups_mr(0, source, offset, CCallHelpers::TimesOne, chunk);
-        jit.m_assembler.movups_rm(chunk, 0, target, offset, CCallHelpers::TimesOne);
+        jit.load64(BaseIndex(source, offset, CCallHelpers::TimesOne), firstScratch);
+        jit.load64(BaseIndex(source, offset, CCallHelpers::TimesOne, sizeof(uint64_t)), secondScratch);
+        jit.store64(firstScratch, BaseIndex(target, offset, CCallHelpers::TimesOne));
+        jit.store64(secondScratch, BaseIndex(target, offset, CCallHelpers::TimesOne, sizeof(uint64_t)));
     }
-#else
-    jit.load64(BaseIndex(source, offset, CCallHelpers::TimesOne), firstScratch);
-    jit.load64(BaseIndex(source, offset, CCallHelpers::TimesOne, sizeof(uint64_t)), secondScratch);
-    jit.store64(firstScratch, BaseIndex(target, offset, CCallHelpers::TimesOne));
-    jit.store64(secondScratch, BaseIndex(target, offset, CCallHelpers::TimesOne, sizeof(uint64_t)));
-#endif
 }
 
 StubSignature signatureOfCopyObjectFrontEnd(StubKey)
@@ -91,7 +89,7 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
     static_assert(JSCell::cellStateOffset() == wordSize - 1 && !JSCell::structureIDOffset() && std::endian::native == std::endian::little);
 
     auto allocateAndCopy = [&](bool isRecord, const Invocable<void()> auto& finish) {
-        callsOperationWithoutExclusions.append(jit.branch32(CCallHelpers::Above, size, TrustedImm32(MarkedSpace::largeCutoff)));
+        callsOperationWithoutExclusions.append(jit.branch32(CCallHelpers::Above, size, TrustedImm32(targetLayout().largeCutoff)));
         jit.add32(TrustedImm32(chunkSize - 1), size);
         jit.urshift32(size, TrustedImm32(4), word);
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
@@ -122,9 +120,9 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
         const GPRReg storage = count;
         const GPRReg scratch = structure;
         JumpList& cannot = callsOperationWithoutExclusions;
-        constexpr int32_t maxCapacityCopied = static_cast<int32_t>(std::bit_floor(MarkedSpace::largeCutoff / sizeof(EncodedJSValue)));
+        constexpr auto maxCapacityCopied = [](size_t largeCutoff) { return static_cast<int32_t>(std::bit_floor(largeCutoff / sizeof(EncodedJSValue))); };
         static_assert(outOfLineGrowthFactor == 2 && MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(Allocator) == sizeof(void*) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
-        static_assert(Structure::greatestMaxOffsetOutsideRareData >= firstOutOfLineOffset + maxCapacityCopied && !(initialOutOfLineCapacity % 2));
+        static_assert(Structure::greatestMaxOffsetOutsideRareData >= firstOutOfLineOffset + maxCapacityCopied(MarkedSpace::largeCutoff) && !(initialOutOfLineCapacity % 2));
         jit.loadPtr(Address(object, JSObject::butterflyOffset()), storage);
         jit.load16(Address(named, Structure::maxOffsetOffset()), size);
         jit.move(TrustedImm32(0), kept);
@@ -132,7 +130,7 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
         cannot.append(jit.branchTestPtr(CCallHelpers::NonZero, storage));
         Jump hasNoStorage = jit.jump();
         Label hasDoubledMoreThanTwice = jit.label();
-        cannot.append(jit.branch32(CCallHelpers::AboveOrEqual, size, TrustedImm32(firstOutOfLineOffset + maxCapacityCopied)));
+        cannot.append(jit.branch32(CCallHelpers::AboveOrEqual, size, TrustedImm32(firstOutOfLineOffset + maxCapacityCopied(targetLayout().largeCutoff))));
         cannot.append(jit.branchTestPtr(CCallHelpers::Zero, storage));
         jit.sub32(TrustedImm32(firstOutOfLineOffset), size);
         jit.lshift32(TrustedImm32(3), size);
@@ -468,24 +466,24 @@ static void walkRun(StubAssembler& jit, const MoveWalk& walk, MappedCopy::RunOfS
     const BaseIndex slotOfTarget(walk.target, walk.scratch, CCallHelpers::TimesOne);
     auto branchIfRefused32 = [&] {
         jit.move(walk.bits, walk.scratch);
-#if CPU(X86_64)
-        jit.sub32(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.scratch);
-        isRefused.append(jit.branch32(CCallHelpers::Above, inMove(OBJECT_OFFSETOF(MappedCopy::Move, numberOfBitsRefusedByStub)), walk.scratch));
-#else
-        jit.load32(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.operandOfMove);
-        jit.sub32(walk.operandOfMove, walk.scratch);
-        jit.load32(inMove(OBJECT_OFFSETOF(MappedCopy::Move, numberOfBitsRefusedByStub)), walk.operandOfMove);
-        isRefused.append(jit.branch32(CCallHelpers::Below, walk.scratch, walk.operandOfMove));
-#endif
+        if (isX86_64()) {
+            jit.sub32(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.scratch);
+            isRefused.append(jit.branch32(CCallHelpers::Above, inMove(OBJECT_OFFSETOF(MappedCopy::Move, numberOfBitsRefusedByStub)), walk.scratch));
+        } else {
+            jit.load32(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.operandOfMove);
+            jit.sub32(walk.operandOfMove, walk.scratch);
+            jit.load32(inMove(OBJECT_OFFSETOF(MappedCopy::Move, numberOfBitsRefusedByStub)), walk.operandOfMove);
+            isRefused.append(jit.branch32(CCallHelpers::Below, walk.scratch, walk.operandOfMove));
+        }
     };
     auto branchIfRefused64 = [&] {
         jit.move(walk.bits, walk.scratch);
-#if CPU(X86_64)
-        jit.sub64(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.scratch);
-#else
-        jit.load64(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.operandOfMove);
-        jit.sub64(walk.operandOfMove, walk.scratch);
-#endif
+        if (isX86_64())
+            jit.sub64(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.scratch);
+        else {
+            jit.load64(inMove(OBJECT_OFFSETOF(MappedCopy::Move, firstBitsRefusedByStub)), walk.operandOfMove);
+            jit.sub64(walk.operandOfMove, walk.scratch);
+        }
         isRefused.append(jit.branch64(CCallHelpers::Above, inMove(OBJECT_OFFSETOF(MappedCopy::Move, numberOfBitsRefusedByStub)), walk.scratch));
     };
 
@@ -594,11 +592,7 @@ static void copyByFieldMap(StubAssembler& jit, GPRReg target, GPRReg source, GPR
         .offset = excludedKeys,
         .bits = structure,
         .scratch = word,
-#if CPU(X86_64)
-        .operandOfMove = InvalidGPRReg,
-#else
-        .operandOfMove = jit.reuseScratch(StubRegister::T10),
-#endif
+        .operandOfMove = isX86_64() ? InvalidGPRReg : jit.reuseScratch(StubRegister::T10),
     };
     JumpList isRefused;
     walkRun(jit, walk, MappedCopy::RunOfStub::HalfWords, isRefused);
@@ -824,14 +818,14 @@ PreludeExit emitCopyDataPropertiesPrelude(StubAssembler& jit)
     if ((family != StubFamily::CallOperation && !preservesRegisters) || jit.signature().result != StubResult::None)
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg target = operationArgumentGPR(1);
+    constexpr PerCPUGPR target { operationArgumentGPR(1) };
     constexpr GPRReg source = operationArgumentGPR(2);
-    constexpr GPRReg excludedRun = operationArgumentGPR(3);
-    constexpr GPRReg count = operationArgumentGPR(4);
-    constexpr GPRReg excludedKeys = operationArgumentGPR(5);
+    constexpr PerCPUGPR excludedRun { operationArgumentGPR(3) };
+    constexpr PerCPUGPR count { operationArgumentGPR(4) };
+    constexpr PerCPUGPR excludedKeys { operationArgumentGPR(5) };
     constexpr GPRReg word = gprOf(StubRegister::R0);
-    constexpr GPRReg orderWord = gprOf(StubRegister::T9);
-    constexpr GPRReg structure = gprOf(StubRegister::T12);
+    constexpr PerCPUGPR orderWord { gprOf(StubRegister::T9) };
+    constexpr PerCPUGPR structure { gprOf(StubRegister::T12) };
     static_assert(noOverlap(target, source, excludedRun, count, excludedKeys, word, orderWord, structure, instanceGPR));
     const ChunkCopy copy { target, source, excludedRun, count, structure, word, orderWord };
     auto allocateScratches = [&] {
@@ -848,7 +842,7 @@ PreludeExit emitCopyDataPropertiesPrelude(StubAssembler& jit)
         jit.load32(Address(target, JSCell::structureIDOffset()), immediate);
         Jump structuresDiffer = jit.branch32(CCallHelpers::NotEqual, immediate, Address(source, JSCell::structureIDOffset()));
         Vector<GPRReg, 4> saved;
-        for (GPRReg written : { word, orderWord, structure }) {
+        for (GPRReg written : std::initializer_list<GPRReg> { word, orderWord, structure }) {
             if (written != immediate)
                 saved.append(written);
         }
@@ -888,7 +882,7 @@ PreludeExit emitCopyDataPropertiesPrelude(StubAssembler& jit)
         jit.load32(Address(immediate, OBJECT_OFFSETOF(MappedCopy, structureOfSource)), immediate);
         keepsNoCopyOfSource.append(jit.branch32(CCallHelpers::NotEqual, immediate, Address(source, JSCell::structureIDOffset())));
         Vector<GPRReg, 6> savedForMoves;
-        for (GPRReg written : { word, orderWord, structure, count, excludedKeys, isARM64() ? gprOf(StubRegister::T10) : InvalidGPRReg }) {
+        for (GPRReg written : std::initializer_list<GPRReg> { word, orderWord, structure, count, excludedKeys, isARM64() ? gprOf(StubRegister::T10) : InvalidGPRReg }) {
             if (written != immediate && written != InvalidGPRReg)
                 savedForMoves.append(written);
         }
@@ -922,7 +916,7 @@ PreludeExit emitCopyDataPropertiesPrelude(StubAssembler& jit)
         keepsNoCopyOfSource.link(&jit);
         branchUnlessSourceOfSameLayoutHasUnnumberedKeyOrder(jit, target, source, immediate, callsOperation);
         Vector<GPRReg, 5> savedForStructure;
-        for (GPRReg written : { word, orderWord, structure, excludedRun, count }) {
+        for (GPRReg written : std::initializer_list<GPRReg> { word, orderWord, structure, excludedRun, count }) {
             if (written != immediate)
                 savedForStructure.append(written);
         }

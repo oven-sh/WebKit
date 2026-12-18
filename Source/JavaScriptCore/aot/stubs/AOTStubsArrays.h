@@ -57,15 +57,9 @@ constexpr ArrayElementKind arrayElementKindOf(IndexingType indexingType)
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
-#if CPU(X86_64)
-inline constexpr StubRegister arrayPushKindRegister = StubRegister::A0;
-inline constexpr StubRegister arrayAllocationScratchRegister = StubRegister::A0;
-inline constexpr StubRegister arrayStorageRegister = StubRegister::A5;
-#elif CPU(ARM64)
-inline constexpr StubRegister arrayPushKindRegister = StubRegister::T11;
-inline constexpr StubRegister arrayAllocationScratchRegister = StubRegister::T11;
-inline constexpr StubRegister arrayStorageRegister = StubRegister::T12;
-#endif
+inline constexpr PerCPU<StubRegister> arrayPushKindRegister { StubRegister::A0, StubRegister::T11 };
+inline constexpr PerCPU<StubRegister> arrayAllocationScratchRegister { StubRegister::A0, StubRegister::T11 };
+inline constexpr PerCPU<StubRegister> arrayStorageRegister { StubRegister::A5, StubRegister::T12 };
 
 inline constexpr int64_t arraySliceToEnd = 1ll << 32;
 
@@ -110,7 +104,7 @@ struct ListWhoseLengthIsStoredWithoutRunTime {
     static constexpr IndexingType firstKind = ArrayWithUndecided;
     static constexpr IndexingType lastKind = ArrayWithContiguous;
     static constexpr uint32_t bitsThatItsStructureMayNotHave = Structure::s_anyImmutablePropertiesBits;
-    static constexpr uint32_t mostElementsOfVector = (MarkedSpace::largeCutoff - sizeof(IndexingHeader)) / sizeof(EncodedJSValue);
+    static uint32_t mostElementsOfVector() { return (targetLayout().largeCutoff - sizeof(IndexingHeader)) / sizeof(EncodedJSValue); }
 };
 constexpr StubKey setArrayLength(bool isInSloppyCode) { return StubKey(StubFamily::SetArrayLength).withForm(isInSloppyCode); }
 constexpr StubKey arrayGetAtIndex(ArrayRead read = ArrayRead::OfListAsMade) { return StubKey(StubFamily::ArrayGetAtIndex).withForm(static_cast<uint8_t>(read)); }

@@ -12,6 +12,7 @@
 #include "AOTEndOfThread.h"
 #include "AOTPhaseTimes.h"
 #include "AOTSystemResources.h"
+#include "AOTTarget.h"
 #include <atomic>
 #include <limits>
 #include <optional>
@@ -99,6 +100,7 @@ private:
         m_work = &work;
         m_hasWorkToTake = &hasWorkToTake;
         m_whatHelpersInherit = t_whatHelpersInherit;
+        m_target = &targetRuntimeOrThisRuntime();
         m_state.store(static_cast<uint64_t>(maxHelpers) << shiftOfMaxHelpers);
         requestHelper(maxHelpers);
         work(LoopParticipant::Caller);
@@ -150,6 +152,7 @@ private:
         }
         {
             SetForScope whatHelpersInherit(t_whatHelpersInherit, m_whatHelpersInherit);
+            TargetScope target(*m_target);
             (*m_work)(LoopParticipant::Helper);
         }
         close();
@@ -226,6 +229,7 @@ private:
     const Work* m_work { nullptr };
     const ScopedLambda<bool()>* m_hasWorkToTake { nullptr };
     void* m_whatHelpersInherit { nullptr };
+    const TargetRuntime* m_target { nullptr };
 
     std::atomic<bool> m_isRunningLoop { false };
     alignas(128) Atomic<uint32_t> m_numberOfHelpers { 0 };
@@ -284,6 +288,7 @@ private:
         , m_lane(lane)
         , m_stepOfCaller(currentWorkOfThread().step.load(std::memory_order_relaxed))
         , m_whatHelpersInherit(t_whatHelpersInherit)
+        , m_target(targetRuntimeOrThisRuntime())
         , m_numberOfLanesLeft(count - 1)
     {
     }
@@ -318,6 +323,7 @@ private:
                 SetForScope currentLoops(t_currentLoops, nullptr);
                 SetForScope workerNumber(t_workerNumber, 0u);
                 SetForScope whatHelpersInherit(t_whatHelpersInherit, m_whatHelpersInherit);
+                TargetScope target(m_target);
                 std::optional<CurrentWorkScope> workOfCaller;
                 if (m_stepOfCaller)
                     workOfCaller.emplace(ASCIILiteral::fromLiteralUnsafe(m_stepOfCaller));
@@ -341,6 +347,7 @@ private:
     const Lane& m_lane;
     const char* const m_stepOfCaller;
     void* const m_whatHelpersInherit;
+    const TargetRuntime& m_target;
     Atomic<unsigned> m_nextLane { 1 };
     Atomic<uint32_t> m_numberOfLanesLeft;
 };
@@ -371,11 +378,13 @@ void runOnBuildThread(NOESCAPE const ScopedLambda<void()>& functor)
     const char* stepOfCaller = caller.step.load(std::memory_order_relaxed);
     const ParallelLoops* loopsOfCaller = t_currentLoops ? t_currentLoops : t_loopsOfLane;
     void* inheritedFromCaller = t_whatHelpersInherit;
+    const TargetRuntime& targetOfCaller = targetRuntimeOrThisRuntime();
     startBuildThread("AOT build"_s, [&] {
         if (InstructionCounts::hasBegun()) [[unlikely]]
             InstructionCounts::countOnCurrentThread();
         SetForScope laneOfThread(t_loopsOfLane, loopsOfCaller);
         SetForScope whatHelpersInherit(t_whatHelpersInherit, inheritedFromCaller);
+        TargetScope target(targetOfCaller);
         std::optional<CurrentWorkScope> workOfCaller;
         if (stepOfCaller && programOfCaller && functionPlusOneOfCaller)
             workOfCaller.emplace(*programOfCaller, FunctionID(functionPlusOneOfCaller - 1), ASCIILiteral::fromLiteralUnsafe(stepOfCaller));

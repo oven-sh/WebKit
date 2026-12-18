@@ -225,9 +225,8 @@ Integer StringBuiltinEmitter::countArgument(const InlineCall& call, unsigned ind
     if (typeOf(argument).isInteger())
         return integerOperand(argument);
     Number count = numberOperand(argument);
-#if !CPU(ARM64)
-    count = select(equal(count, count), count, 0);
-#endif
+    if (isX86_64())
+        count = select(equal(count, count), count, 0);
     return emitter<ConversionEmitter>().toInteger(count);
 }
 

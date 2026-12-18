@@ -324,7 +324,7 @@ static bool buildForwardedCall(Walker& walker, const BodyValue& call, const Draf
     if (constructs)
         originOfForwarded.isTailCall = false;
     std::optional<uint32_t> lengthInSight = list ? lengthOfFreshList(walker, list) : std::nullopt;
-    bool fitsCallOfBuiltin = lengthInSight && *lengthInSight <= defaultLimitValue(LimitID::MaxBuiltinCallArguments, hostArchitecture());
+    bool fitsCallOfBuiltin = lengthInSight && *lengthInSight <= defaultLimit(LimitID::MaxBuiltinCallArguments);
     if (std::optional<Vector<Reference, 8>> known = fitsCallOfBuiltin ? elementsOfFreshList(walker, list) : std::nullopt) {
         walker.checkWhatIsInSightOfList(list, originOfForwarded);
         elements = WTF::move(known);

@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Assertions.h>
 
 /* This file serves as the platform independent redirection header for
@@ -47,8 +48,14 @@
  *   dependent files (for example assembler X86Assembler.h).
  */
 
-#if CPU(X86_64)
+#if TARGET_CPU(X86_64)
 #include "X86_64Registers.h"
-#elif CPU(ARM64)
+#define RegisterNames X86Registers
+#define FOR_EACH_GP_REGISTER FOR_EACH_X86_64_GP_REGISTER
+#define FOR_EACH_FP_REGISTER FOR_EACH_X86_64_FP_REGISTER
+#elif TARGET_CPU(ARM64)
 #include "ARM64Registers.h"
+#define RegisterNames ARM64Registers
+#define FOR_EACH_GP_REGISTER FOR_EACH_ARM64_GP_REGISTER
+#define FOR_EACH_FP_REGISTER FOR_EACH_ARM64_FP_REGISTER
 #endif

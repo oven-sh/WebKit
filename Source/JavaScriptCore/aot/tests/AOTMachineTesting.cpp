@@ -122,14 +122,14 @@ static constexpr std::array<FPRReg, 8> fprsKeptByTestWrapper {
     ARM64Registers::q8, ARM64Registers::q9, ARM64Registers::q10, ARM64Registers::q11,
     ARM64Registers::q12, ARM64Registers::q13, ARM64Registers::q14, ARM64Registers::q15,
 };
-static_assert(std::ranges::contains(gprsKeptByTestWrapper, GPRInfo::numberTagRegister) && std::ranges::contains(gprsKeptByTestWrapper, GPRInfo::notCellMaskRegister));
+static_assert(std::ranges::contains(gprsKeptByTestWrapper, GPRInfo::numberTagRegister.onThisCPU()) && std::ranges::contains(gprsKeptByTestWrapper, GPRInfo::notCellMaskRegister.onThisCPU()));
 #elif CPU(X86_64)
 static constexpr std::array<GPRReg, 5> gprsKeptByTestWrapper { X86Registers::ebx, X86Registers::r12, X86Registers::r13, X86Registers::r14, X86Registers::r15 };
 static constexpr std::array<FPRReg, 0> fprsKeptByTestWrapper { };
 #endif
-static_assert(std::ranges::contains(gprsKeptByTestWrapper, instanceGPR) && std::ranges::contains(gprsKeptByTestWrapper, cellCageBaseGPR));
-static_assert(!std::ranges::contains(gprsKeptByTestWrapper, scratchGPR));
-static_assert(std::ranges::all_of(unsavedCalleeSaveGPRs, [](GPRReg reg) {
+static_assert(std::ranges::contains(gprsKeptByTestWrapper, instanceGPR.onThisCPU()) && std::ranges::contains(gprsKeptByTestWrapper, cellCageBaseGPR.onThisCPU()));
+static_assert(!std::ranges::contains(gprsKeptByTestWrapper, scratchGPR.onThisCPU()));
+static_assert(std::ranges::all_of(unsavedCalleeSaveGPRs.onThisCPU(), [](GPRReg reg) {
     return std::ranges::contains(gprsKeptByTestWrapper, reg);
 }));
 
@@ -143,7 +143,7 @@ static MacroAssemblerCodeRef<JSEntryPtrTag> compileTestWrapper(uint8_t* entry, v
     constexpr size_t numberOfSlots = gprsKeptByTestWrapper.size() + fprsKeptByTestWrapper.size();
     constexpr size_t bytesOfSlots = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(numberOfSlots * sizeof(CPURegister));
 
-    CCallHelpers jit;
+    JSC::CCallHelpers jit;
     jit.emitFunctionPrologue();
     jit.subPtr(CCallHelpers::TrustedImm32(static_cast<int32_t>(bytesOfSlots)), CCallHelpers::stackPointerRegister);
     size_t slot = 0;
@@ -168,7 +168,7 @@ static MacroAssemblerCodeRef<JSEntryPtrTag> compileTestWrapper(uint8_t* entry, v
     jit.emitFunctionEpilogue();
     jit.ret();
 
-    LinkBuffer linkBuffer(jit, nullptr);
+    JSC::LinkBuffer linkBuffer(jit, nullptr);
     return FINALIZE_CODE(linkBuffer, JSEntryPtrTag, nullptr, "AOT machine test wrapper");
 }
 
@@ -302,7 +302,7 @@ bool TestProcedure::compile(void* instance, std::optional<uint32_t> branchReach)
     storage.didGenerate = true;
 
     ImageAssembler jit;
-    AssemblerPolicy policy = AssemblerPolicy::forImage(features);
+    AssemblerPolicy policy = AssemblerPolicy::forImage(features, layoutOfThisRuntime);
     if (branchReach)
         policy.branchReach = *branchReach;
     RelocationRecorder recorder(jit, policy);
@@ -330,7 +330,7 @@ bool TestProcedure::compile(void* instance, std::optional<uint32_t> branchReach)
     storage.code = ExecutableAllocator::singleton().allocate(image.size() + alignmentOfTestProcedureCode, JITCompilationMustSucceed);
     uint8_t* start = roundUpToMultipleOf<alignmentOfTestProcedureCode>(storage.code->start().untaggedPtr<uint8_t*>());
     performJITMemcpy<jitMemcpyRepatch>(start, image.span().data(), image.size());
-    MacroAssembler::cacheFlush(start, image.size());
+    JSC::MacroAssembler::cacheFlush(start, image.size());
 
     storage.wrapper = compileTestWrapper(start + entries[0].offset, instance);
     storage.linkedCode = WTF::move(image);

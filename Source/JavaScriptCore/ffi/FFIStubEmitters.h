@@ -15,10 +15,12 @@
 
 namespace JSC { namespace FFI {
 
-using ContextAddressEmitter = ScopedLambda<void(CCallHelpers&, GPRReg destination)>;
+using ContextAddressEmitter = ScopedLambda<void(GPRReg destination)>;
 
-JS_EXPORT_PRIVATE void emitInvokeStub(CCallHelpers&);
-JS_EXPORT_PRIVATE Vector<CCallHelpers::Label> emitCallbackEntries(CCallHelpers&, unsigned numberOfEntries, const ContextAddressEmitter&);
+JS_EXPORT_PRIVATE void emitInvokeStub(CCallHelpersOfThisCPU&);
+JS_EXPORT_PRIVATE void emitInvokeStub(CCallHelpersOfOtherCPU&);
+JS_EXPORT_PRIVATE Vector<CCallHelpers::Label> emitCallbackEntries(CCallHelpersOfThisCPU&, unsigned numberOfEntries, const ContextAddressEmitter&);
+JS_EXPORT_PRIVATE Vector<CCallHelpers::Label> emitCallbackEntries(CCallHelpersOfOtherCPU&, unsigned numberOfEntries, const ContextAddressEmitter&);
 
 } } // namespace JSC::FFI
 

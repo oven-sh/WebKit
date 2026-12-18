@@ -51,7 +51,7 @@ const uint8_t* loadRegExpSection(const RegExpSection& section)
 
     auto* start = std::bit_cast<uint8_t*>(roundUpToMultipleOf<RegExpSection::alignment>(handle->startAsInteger()));
     performJITMemcpy<jitMemcpyRepatch>(start, bytes.data(), bytes.size());
-    MacroAssembler::cacheFlush(start, bytes.size());
+    JSC::MacroAssembler::cacheFlush(start, bytes.size());
     UNUSED_VARIABLE(handle.leakRef());
     return start;
 }
@@ -92,7 +92,9 @@ static std::expected<RegExpEntrypoints, Yarr::JITFailureReason> compileThroughIm
     if (!hasStackForRegExpCompiler())
         return makeUnexpected(Yarr::JITFailureReason::ParenthesisNestedTooDeep);
 
-    AssemblerPolicy policy = AssemblerPolicy::forImage(CPUFeatureSet::buildTarget());
+    // A build that folds a call runs regular expressions on its own threads.
+    TargetScope target(thisRuntimeAsTarget);
+    AssemblerPolicy policy = AssemblerPolicy::forImage(CPUFeatureSet::buildTarget(), layoutOfThisRuntime);
     RegExpSummary summary = summarizeRegExp(pattern, flags);
     std::array<CompiledRegExp, 1> compiled { compileRegExp({ pattern, flags, summary, policy, nullptr }) };
     if (auto reason = failureReasonFor(compiled[0]))

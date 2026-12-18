@@ -40,9 +40,9 @@ class IPIntPlan final : public EntryPlan {
     using Base = EntryPlan;
 
 public:
-    // No: the function bodies are kept and validated even if an image of this process holds the module's code.
-    enum class UsesCodeInImage : bool { No, Yes };
-    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&, UsesCodeInImage = UsesCodeInImage::Yes);
+    // Yes: the function bodies are kept and validated even if an image of this process holds the module's code. The module must not be instantiated.
+    enum class IsForImage : bool { No, Yes };
+    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&, IsForImage = IsForImage::No);
     // The bytes are read only until the constructor returns.
     IPIntPlan(VM&, std::span<const uint8_t>, CompilerMode, CompletionTask&&);
     IPIntPlan(VM&, Ref<ModuleInformation>, Ref<IPIntCallees>, CompletionTask&&);
@@ -68,6 +68,9 @@ public:
     // wasmSmallPartialCompileLimit bytes.
     bool hasWorkForSeveralThreads() const { return hasWork() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
 
+    // BBQ takes the size of its frames from the callees of the plan. With the convention of another processor they must not run.
+    void setConventionOfCallees(const WasmCallingConvention& convention) { m_conventionOfCallees = &convention; }
+
     bool didReceiveFunctionData(FunctionCodeIndex, const FunctionData&) final;
 
     void compileFunction(FunctionCodeIndex functionIndex) final;
@@ -77,13 +80,14 @@ public:
     void didFailInStreaming(String&&);
 
 private:
-    void parseSource(VM&, std::span<const uint8_t>, UsesCodeInImage = UsesCodeInImage::Yes);
+    void parseSource(VM&, std::span<const uint8_t>, IsForImage = IsForImage::No);
     bool prepareImpl() final;
     void didCompleteCompilation() WTF_REQUIRES_LOCK(m_lock) final;
 
     Vector<std::unique_ptr<FunctionIPIntMetadataGenerator>> m_wasmInternalFunctions;
     RefPtr<IPIntCallees> m_ipintCallees;
     const ModuleInImage* m_moduleInImage { nullptr };
+    const WasmCallingConvention* m_conventionOfCallees { &wasmCallingConvention() };
     bool m_calleesAlreadyRegistered { false };
 };
 

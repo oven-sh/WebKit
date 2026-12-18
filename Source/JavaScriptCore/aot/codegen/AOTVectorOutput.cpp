@@ -14,7 +14,6 @@ namespace JSC { namespace AOT { namespace Typed {
 
 static constexpr SIMDInfo numberLanes { SIMDLane::f64x2, SIMDSignMode::None };
 
-#if CPU(X86_64)
 static constexpr uint8_t lastByteOfCVTPS2PD = 0x5a;
 static constexpr uint8_t lastByteOfCVTPD2PS = 0x5a;
 static constexpr uint8_t lastByteOfPMOVZXBD = 0x31;
@@ -27,7 +26,6 @@ static constexpr uint8_t lastByteOfSQRTPD = 0x51;
 static constexpr uint8_t lastByteOfPMULLD = 0x40;
 static constexpr uint8_t lastByteOfPCMPGTD = 0x66;
 static constexpr uint8_t swapHalves = 0x4e;
-#endif
 
 template<typename Functor>
 LValue VectorOutput::unary(LType type, LValue operand, const Functor& emit)
@@ -68,11 +66,10 @@ LValue VectorOutput::insert(LValue first, LValue second)
         }
         if (destination != first)
             jit.moveVector(first, destination);
-#if CPU(X86_64)
-        jit.m_assembler.vectorOp_rr(true, false, lastByteOfUNPCKLPD, second, destination);
-#else
-        jit.vectorReplaceLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), second, destination);
-#endif
+        if (isX86_64())
+            jit.x86Assembler().vectorOp_rr(true, false, lastByteOfUNPCKLPD, second, destination);
+        else
+            jit.vectorReplaceLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), second, destination);
     });
     return result;
 }
@@ -87,11 +84,10 @@ LValue VectorOutput::lane(LValue numbers, unsigned index)
             jit.moveVector(source, destination);
             return;
         }
-#if CPU(X86_64)
-        jit.m_assembler.pshufd_i8rr(swapHalves, source, destination);
-#else
-        jit.vectorExtractLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), source, destination);
-#endif
+        if (isX86_64())
+            jit.x86Assembler().pshufd_i8rr(swapHalves, source, destination);
+        else
+            jit.vectorExtractLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), source, destination);
     });
 }
 
@@ -132,11 +128,10 @@ LValue VectorOutput::compute(Arithmetic operation, LValue left, LValue right)
 LValue VectorOutput::squareRoots(LValue numbers)
 {
     return unary(Machine::Vector128, numbers, [](CCallHelpers& jit, const Machine::PatchParameters& params) {
-#if CPU(X86_64)
-        jit.m_assembler.vectorOp_rr(true, false, lastByteOfSQRTPD, params[1].fpr(), params[0].fpr());
-#else
-        jit.vectorSqrt(numberLanes, params[1].fpr(), params[0].fpr());
-#endif
+        if (isX86_64())
+            jit.x86Assembler().vectorOp_rr(true, false, lastByteOfSQRTPD, params[1].fpr(), params[0].fpr());
+        else
+            jit.vectorSqrt(numberLanes, params[1].fpr(), params[0].fpr());
     });
 }
 
@@ -145,12 +140,12 @@ LValue VectorOutput::spreadBytes(LValue word)
     return unary(Machine::Vector128, word, [](CCallHelpers& jit, const Machine::PatchParameters& params) {
         FPRReg destination = params[0].fpr();
         jit.move32ToFloat(params[1].gpr(), destination);
-#if CPU(X86_64)
-        jit.m_assembler.vectorOp_rr(true, true, lastByteOfPMOVZXBD, destination, destination);
-#else
-        jit.vectorExtendLow({ SIMDLane::i16x8, SIMDSignMode::Unsigned }, destination, destination);
-        jit.vectorExtendLow({ SIMDLane::i32x4, SIMDSignMode::Unsigned }, destination, destination);
-#endif
+        if (isX86_64())
+            jit.x86Assembler().vectorOp_rr(true, true, lastByteOfPMOVZXBD, destination, destination);
+        else {
+            jit.vectorExtendLow({ SIMDLane::i16x8, SIMDSignMode::Unsigned }, destination, destination);
+            jit.vectorExtendLow({ SIMDLane::i32x4, SIMDSignMode::Unsigned }, destination, destination);
+        }
     });
 }
 
@@ -160,19 +155,19 @@ LValue VectorOutput::toNumbers(LValue words, unsigned half)
     return unary(Machine::Vector128, words, [half](CCallHelpers& jit, const Machine::PatchParameters& params) {
         FPRReg destination = params[0].fpr();
         FPRReg source = params[1].fpr();
-#if CPU(X86_64)
-        if (half) {
-            jit.m_assembler.pshufd_i8rr(swapHalves, source, destination);
-            source = destination;
+        if (isX86_64()) {
+            if (half) {
+                jit.x86Assembler().pshufd_i8rr(swapHalves, source, destination);
+                source = destination;
+            }
+            jit.x86Assembler().cvtdq2pd_rr(source, destination);
+        } else {
+            if (half)
+                jit.vectorExtendHigh({ SIMDLane::i64x2, SIMDSignMode::Signed }, source, destination);
+            else
+                jit.vectorExtendLow({ SIMDLane::i64x2, SIMDSignMode::Signed }, source, destination);
+            jit.arm64Assembler().vectorScvtf(destination, destination, SIMDLane::f64x2);
         }
-        jit.m_assembler.cvtdq2pd_rr(source, destination);
-#else
-        if (half)
-            jit.vectorExtendHigh({ SIMDLane::i64x2, SIMDSignMode::Signed }, source, destination);
-        else
-            jit.vectorExtendLow({ SIMDLane::i64x2, SIMDSignMode::Signed }, source, destination);
-        jit.m_assembler.vectorScvtf(destination, destination, SIMDLane::f64x2);
-#endif
     });
 }
 
@@ -191,39 +186,37 @@ LValue VectorOutput::widenToWords(LValue integers, TypedArrayType type)
             jit.move32ToFloat(params[1].gpr(), destination);
         bool isByte = elementSize(type) == 1;
         bool isSigned = type == TypeInt8 || type == TypeInt16;
-#if CPU(X86_64)
-        uint8_t lastByte = isByte ? (isSigned ? lastByteOfPMOVSXBD : lastByteOfPMOVZXBD) : isSigned ? lastByteOfPMOVSXWD : lastByteOfPMOVZXWD;
-        jit.m_assembler.vectorOp_rr(true, true, lastByte, source, destination);
-#else
-        SIMDSignMode sign = isSigned ? SIMDSignMode::Signed : SIMDSignMode::Unsigned;
-        if (isByte) {
-            jit.vectorExtendLow({ SIMDLane::i16x8, sign }, source, destination);
-            source = destination;
+        if (isX86_64()) {
+            uint8_t lastByte = isByte ? (isSigned ? lastByteOfPMOVSXBD : lastByteOfPMOVZXBD) : isSigned ? lastByteOfPMOVSXWD : lastByteOfPMOVZXWD;
+            jit.x86Assembler().vectorOp_rr(true, true, lastByte, source, destination);
+        } else {
+            SIMDSignMode sign = isSigned ? SIMDSignMode::Signed : SIMDSignMode::Unsigned;
+            if (isByte) {
+                jit.vectorExtendLow({ SIMDLane::i16x8, sign }, source, destination);
+                source = destination;
+            }
+            jit.vectorExtendLow({ SIMDLane::i32x4, sign }, source, destination);
         }
-        jit.vectorExtendLow({ SIMDLane::i32x4, sign }, source, destination);
-#endif
     });
 }
 
 LValue VectorOutput::singlesToNumbers(LValue singles)
 {
     return unary(Machine::Vector128, singles, [](CCallHelpers& jit, const Machine::PatchParameters& params) {
-#if CPU(X86_64)
-        jit.m_assembler.vectorOp_rr(false, false, lastByteOfCVTPS2PD, params[1].fpr(), params[0].fpr());
-#else
-        jit.vectorPromote({ SIMDLane::f32x4, SIMDSignMode::None }, params[1].fpr(), params[0].fpr());
-#endif
+        if (isX86_64())
+            jit.x86Assembler().vectorOp_rr(false, false, lastByteOfCVTPS2PD, params[1].fpr(), params[0].fpr());
+        else
+            jit.vectorPromote({ SIMDLane::f32x4, SIMDSignMode::None }, params[1].fpr(), params[0].fpr());
     });
 }
 
 LValue VectorOutput::numbersToSingles(LValue numbers)
 {
     return unary(Machine::Double, numbers, [](CCallHelpers& jit, const Machine::PatchParameters& params) {
-#if CPU(X86_64)
-        jit.m_assembler.vectorOp_rr(true, false, lastByteOfCVTPD2PS, params[1].fpr(), params[0].fpr());
-#else
-        jit.vectorDemote({ SIMDLane::f64x2, SIMDSignMode::None }, params[1].fpr(), params[0].fpr());
-#endif
+        if (isX86_64())
+            jit.x86Assembler().vectorOp_rr(true, false, lastByteOfCVTPD2PS, params[1].fpr(), params[0].fpr());
+        else
+            jit.vectorDemote({ SIMDLane::f64x2, SIMDSignMode::None }, params[1].fpr(), params[0].fpr());
     });
 }
 
@@ -252,17 +245,16 @@ LValue VectorOutput::splatInteger(LValue word, unsigned lanes)
     result->setRunsWithoutFrame(true);
     result->setGenerator([lane = laneOfIntegers(lanes)](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-#if CPU(X86_64)
-        FPRReg destination = params[0].fpr();
-        jit.move32ToFloat(params[1].gpr(), destination);
-        if (lane == SIMDLane::i8x16)
-            jit.m_assembler.punpcklbw_rr(destination, destination);
-        if (lane != SIMDLane::i32x4)
-            jit.m_assembler.punpcklwd_rr(destination, destination);
-        jit.m_assembler.pshufd_i8rr(0, destination, destination);
-#else
-        jit.vectorSplat(lane, params[1].gpr(), params[0].fpr());
-#endif
+        if (isX86_64()) {
+            FPRReg destination = params[0].fpr();
+            jit.move32ToFloat(params[1].gpr(), destination);
+            if (lane == SIMDLane::i8x16)
+                jit.x86Assembler().punpcklbw_rr(destination, destination);
+            if (lane != SIMDLane::i32x4)
+                jit.x86Assembler().punpcklwd_rr(destination, destination);
+            jit.x86Assembler().pshufd_i8rr(0, destination, destination);
+        } else
+            jit.vectorSplat(lane, params[1].gpr(), params[0].fpr());
     });
     return result;
 }
@@ -279,11 +271,10 @@ LValue VectorOutput::joinWords(LValue firstPair, LValue secondPair)
         FPRReg destination = params[0].fpr();
         jit.move64ToDouble(params[1].gpr(), destination);
         jit.move64ToDouble(params[2].gpr(), MacroAssembler::fpTempRegister);
-#if CPU(X86_64)
-        jit.m_assembler.vectorOp_rr(true, false, lastByteOfUNPCKLPD, MacroAssembler::fpTempRegister, destination);
-#else
-        jit.vectorReplaceLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), MacroAssembler::fpTempRegister, destination);
-#endif
+        if (isX86_64())
+            jit.x86Assembler().vectorOp_rr(true, false, lastByteOfUNPCKLPD, MacroAssembler::fpTempRegister, destination);
+        else
+            jit.vectorReplaceLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), MacroAssembler::fpTempRegister, destination);
     });
     return result;
 }
@@ -300,16 +291,15 @@ static void emitIntegers(CCallHelpers& jit, Opcode opcode, SIMDLane lane, FPRReg
         jit.vectorSub(integers, left, right, destination);
         return;
     case Opcode::Mul:
-#if CPU(X86_64)
-        RELEASE_ASSERT(lane == SIMDLane::i32x4);
-        if (destination == right)
-            std::swap(left, right);
-        if (destination != left)
-            jit.moveVector(left, destination);
-        jit.m_assembler.vectorOp_rr(true, true, lastByteOfPMULLD, right, destination);
-#else
-        jit.vectorMul(integers, left, right, destination);
-#endif
+        if (isX86_64()) {
+            RELEASE_ASSERT(lane == SIMDLane::i32x4);
+            if (destination == right)
+                std::swap(left, right);
+            if (destination != left)
+                jit.moveVector(left, destination);
+            jit.x86Assembler().vectorOp_rr(true, true, lastByteOfPMULLD, right, destination);
+        } else
+            jit.vectorMul(integers, left, right, destination);
         return;
     case Opcode::BitAnd:
         jit.vectorAnd(bits, left, right, destination);
@@ -343,17 +333,16 @@ LValue VectorOutput::computeIntegers(Opcode opcode, unsigned lanes, LValue left,
 LValue VectorOutput::shiftWords([[maybe_unused]] bool isLeft, LValue words, [[maybe_unused]] unsigned amount)
 {
     return unary(Machine::Vector128, words, [=]([[maybe_unused]] CCallHelpers& jit, [[maybe_unused]] const Machine::PatchParameters& params) {
-#if CPU(X86_64)
-        FPRReg destination = params[0].fpr();
-        if (params[1].fpr() != destination)
-            jit.moveVector(params[1].fpr(), destination);
-        if (isLeft)
-            jit.m_assembler.pslld_i8r(amount, destination);
-        else
-            jit.m_assembler.psrld_i8r(amount, destination);
-#else
-        RELEASE_ASSERT_NOT_REACHED();
-#endif
+        if (isX86_64()) {
+            FPRReg destination = params[0].fpr();
+            if (params[1].fpr() != destination)
+                jit.moveVector(params[1].fpr(), destination);
+            if (isLeft)
+                jit.x86Assembler().pslld_i8r(amount, destination);
+            else
+                jit.x86Assembler().psrld_i8r(amount, destination);
+        } else
+            RELEASE_ASSERT_NOT_REACHED();
     });
 }
 
@@ -369,17 +358,17 @@ LValue VectorOutput::compareWords(LValue left, LValue right)
         FPRReg destination = params[0].fpr();
         FPRReg left = params[1].fpr();
         FPRReg right = params[2].fpr();
-#if CPU(X86_64)
+        if (isARM64()) {
+            jit.compareIntegerVector(CCallHelpers::GreaterThan, { SIMDLane::i32x4, SIMDSignMode::Signed }, left, right, destination);
+            return;
+        }
         if (destination == right && destination != left) {
             jit.moveVector(right, MacroAssembler::fpTempRegister);
             right = MacroAssembler::fpTempRegister;
         }
         if (destination != left)
             jit.moveVector(left, destination);
-        jit.m_assembler.vectorOp_rr(true, false, lastByteOfPCMPGTD, right, destination);
-#else
-        jit.compareIntegerVector(CCallHelpers::GreaterThan, { SIMDLane::i32x4, SIMDSignMode::Signed }, left, right, destination);
-#endif
+        jit.x86Assembler().vectorOp_rr(true, false, lastByteOfPCMPGTD, right, destination);
     });
     return result;
 }
@@ -396,20 +385,20 @@ LValue VectorOutput::reduceWords(Opcode opcode, LValue words)
         FPRReg sum = params.fpScratch(0);
         FPRReg other = MacroAssembler::fpTempRegister;
         FPRReg words = params[1].fpr();
-#if CPU(X86_64)
-        static constexpr uint8_t swapNeighbors = 0xb1;
-        jit.m_assembler.pshufd_i8rr(swapHalves, words, sum);
-        emitIntegers(jit, opcode, SIMDLane::i32x4, sum, words, sum);
-        jit.m_assembler.pshufd_i8rr(swapNeighbors, sum, other);
-        emitIntegers(jit, opcode, SIMDLane::i32x4, sum, other, sum);
-        jit.moveFloatTo32(sum, params[0].gpr());
-#else
-        jit.vectorExtractLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), words, sum);
-        emitIntegers(jit, opcode, SIMDLane::i32x4, sum, words, sum);
-        jit.vectorExtractLane(SIMDLane::f32x4, CCallHelpers::TrustedImm32(1), sum, other);
-        emitIntegers(jit, opcode, SIMDLane::i32x4, sum, other, sum);
-        jit.moveFloatTo32(sum, params[0].gpr());
-#endif
+        if (isX86_64()) {
+            static constexpr uint8_t swapNeighbors = 0xb1;
+            jit.x86Assembler().pshufd_i8rr(swapHalves, words, sum);
+            emitIntegers(jit, opcode, SIMDLane::i32x4, sum, words, sum);
+            jit.x86Assembler().pshufd_i8rr(swapNeighbors, sum, other);
+            emitIntegers(jit, opcode, SIMDLane::i32x4, sum, other, sum);
+            jit.moveFloatTo32(sum, params[0].gpr());
+        } else {
+            jit.vectorExtractLane(SIMDLane::f64x2, CCallHelpers::TrustedImm32(1), words, sum);
+            emitIntegers(jit, opcode, SIMDLane::i32x4, sum, words, sum);
+            jit.vectorExtractLane(SIMDLane::f32x4, CCallHelpers::TrustedImm32(1), sum, other);
+            emitIntegers(jit, opcode, SIMDLane::i32x4, sum, other, sum);
+            jit.moveFloatTo32(sum, params[0].gpr());
+        }
     });
     return result;
 }
@@ -419,15 +408,14 @@ LValue VectorOutput::sumsOfPairs(LValue words)
     return unary(Machine::Vector128, words, [](CCallHelpers& jit, const Machine::PatchParameters& params) {
         FPRReg destination = params[0].fpr();
         FPRReg words = params[1].fpr();
-#if CPU(X86_64)
-        FPRReg other = MacroAssembler::fpTempRegister;
-        jit.m_assembler.pshufd_i8rr(swapHalves, words, other);
-        jit.m_assembler.vectorOp_rr(true, true, lastByteOfPMOVSXDQ, other, other);
-        jit.m_assembler.vectorOp_rr(true, true, lastByteOfPMOVSXDQ, words, destination);
-        emitIntegers(jit, Opcode::Add, SIMDLane::i64x2, destination, other, destination);
-#else
-        jit.m_assembler.vectorSaddlp(destination, words, SIMDLane::i32x4);
-#endif
+        if (isX86_64()) {
+            FPRReg other = MacroAssembler::fpTempRegister;
+            jit.x86Assembler().pshufd_i8rr(swapHalves, words, other);
+            jit.x86Assembler().vectorOp_rr(true, true, lastByteOfPMOVSXDQ, other, other);
+            jit.x86Assembler().vectorOp_rr(true, true, lastByteOfPMOVSXDQ, words, destination);
+            emitIntegers(jit, Opcode::Add, SIMDLane::i64x2, destination, other, destination);
+        } else
+            jit.arm64Assembler().vectorSaddlp(destination, words, SIMDLane::i32x4);
     });
 }
 

@@ -213,7 +213,7 @@ static ALWAYS_INLINE void resolveLastingPieces(std::span<JSString* const> pieces
 
 JSString* tryAppendToGrowingText(Instance& instance, JSString* text, std::span<JSString* const> pieces)
 {
-    ASSERT(text->isRope() && text->length() >= minLengthOfGrowingText);
+    ASSERT(text->isRope() && text->length() >= minLengthOfGrowingTextOfThisRuntime);
     resolveLastingPieces(pieces);
     VM& vm = *instance.vm;
     uint32_t length = text->length();
@@ -362,7 +362,7 @@ bool tryResolveInGrowingBuffer(Instance& instance, JSRopeString* rope)
     }
     uint32_t length = rope->length();
     uint32_t lengthOfText = text->length();
-    if (text->is8Bit() != is8Bit || lengthOfText < minLengthOfGrowingText || (length - lengthOfText) > lengthOfText / minLengthPerAddition)
+    if (text->is8Bit() != is8Bit || lengthOfText < minLengthOfGrowingTextOfThisRuntime || (length - lengthOfText) > lengthOfText / minLengthPerAddition)
         return false;
     std::span<JSString* const> pieces = std::span { added }.subspan(firstAdded);
     return is8Bit ? tryResolveInGrowingBuffer<Latin1Character>(instance, rope, *text, pieces) : tryResolveInGrowingBuffer<char16_t>(instance, rope, *text, pieces);

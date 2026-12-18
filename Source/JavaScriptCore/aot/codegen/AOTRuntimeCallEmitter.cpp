@@ -206,8 +206,7 @@ void CallGenerator::emitBranchOnFlags(CCallHelpers& jit, const Machine::PatchPar
 
 static Machine::RegisterMask registersToSaveForCCall(Machine::RegisterMask liveRegisters)
 {
-    static const Machine::RegisterMask callerSavedRegisters = Machine::maskOf(RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()));
-    return liveRegisters & callerSavedRegisters;
+    return liveRegisters & Machine::maskOf(TargetRegisters::registersToSaveForCCall(TargetRegisters::allScalarRegisters()));
 }
 
 static Machine::RegisterMask registersToKeepAcrossCCall(const Machine::PatchParameters& params)
@@ -220,8 +219,7 @@ static Machine::RegisterMask registersToKeepAcrossCCall(const Machine::PatchPara
 
 static bool holdsFPR(Machine::RegisterMask registers)
 {
-    static const Machine::RegisterMask allFPRs = Machine::maskOf(RegisterSet::allFPRs());
-    return registers & allFPRs;
+    return registers >> MachineRegisters::maxNumberOfGPRs;
 }
 
 static std::optional<StubKey> readThatTestsResult(StubKey key)
@@ -326,14 +324,14 @@ static RegisterSet lateClobbersOf(const StubCatalog& catalog, StubKey key, bool 
     RegisterSet late = receiverIsInAnyRegister ? catalog.clobberedByRegisterVariantsOf(key) : catalog.summaryOf(key).clobbered;
     if (signature.immediate)
         late.add(*signature.immediate, IgnoreVectors);
-    late.merge(RegisterSet::macroClobberedGPRs());
+    late.merge(TargetRegisters::macroClobberedGPRs());
     late.merge(additionalClobbers);
     return late;
 }
 
 static RegisterSet earlyClobbersOf(StubKey key, const StubSignature& signature, bool receiverIsInAnyRegister, const RegisterSet& late)
 {
-    RegisterSet early = RegisterSet::macroClobberedGPRs();
+    RegisterSet early = TargetRegisters::macroClobberedGPRs();
     if (signature.immediate) {
         std::optional<StubKey> variant = receiverIsInAnyRegister ? tryWithOperandRegister(key, *signature.immediate) : std::nullopt;
         if (!variant || signatureOf(*variant).immediate == signature.immediate)
@@ -471,15 +469,15 @@ static void fillStubCallShape(StubCallShape& shape, const StubCatalog& catalog, 
     shape.receiverIsInAnyRegister = !neverReturns && !namesSiteOrOperand && boundKey == key && acceptsAnyReceiverRegister(key, signature, numberOfOperands);
     shape.resultIsInAnyRegister = returns && !namesSiteOrOperand && boundKey == key && returnsInAnyRegister(key, signature, numberOfOperands);
     shape.operandRegisters = Machine::maskOf(RegisterSet::fromIterable(operandRegistersOf(choice)));
-    shape.receiversWithVariant = shape.receiverIsInAnyRegister && exists(key.withOperandRegister(operandRegistersOf(choice).front())) ? shape.operandRegisters : 0;
+    shape.receiversWithVariant = shape.receiverIsInAnyRegister && exists(key.withOperandRegister(operandRegistersOf(choice)[0])) ? shape.operandRegisters : 0;
     shape.numberOfOperandRegisters = static_cast<uint8_t>(operandRegistersOf(choice).size());
     shape.resultRegisters = { };
     if (shape.resultIsInAnyRegister) {
         RegisterSet lost = catalog.clobberedBesideResultByRegisterVariantsOf(key);
-        lost.merge(RegisterSet::macroClobberedGPRs());
+        lost.merge(TargetRegisters::macroClobberedGPRs());
         shape.resultRegisters = RegisterSet::fromIterable(operandRegistersOf(choice));
         shape.resultRegisters.add(signature.firstResult, IgnoreVectors);
-        RegisterSet early = RegisterSet::macroClobberedGPRs();
+        RegisterSet early = TargetRegisters::macroClobberedGPRs();
         if (signature.immediate && *signature.immediate != signature.firstResult.gpr())
             early.add(*signature.immediate, IgnoreVectors);
         shape.lateClobbered = Machine::maskOf(lost);
@@ -1264,7 +1262,7 @@ RuntimeCallEmitter::DeedsInFrontOfQuietCall RuntimeCallEmitter::countDeedOf(cons
     count->effects = Machine::Effects::none();
     count->effects.writesLocalState = true;
     count->setRunsWithoutFrame(true);
-    count->clobber(RegisterSet::macroClobberedGPRs());
+    count->clobber(TargetRegisters::macroClobberedGPRs());
     int32_t step = (context.opcode() == Opcode::PutSlot || context.opcode() == Opcode::PutOwnDoubleIndex || context.opcode() == Opcode::PutOwnInt32Index || context.opcode() == Opcode::RestoreArrayStore || context.opcode() == Opcode::RestoreElementWord || context.opcode() == Opcode::PutPropertyOfHeir || context.opcode() == Opcode::PutGlobalBinding || context.opcode() == Opcode::PutKeyedProperty) && context->undoesIterationStore() ? -1 : 1;
     count->setGenerator([all, loud, step, runsOtherCode = traits.mayRunOtherCode() && !isProvenToRunNoOtherCode(context)](CCallHelpers& jit, const Machine::PatchParameters&) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -1283,7 +1281,7 @@ void RuntimeCallEmitter::takeBackCountOfExtension()
     count->effects = Machine::Effects::none();
     count->effects.writesLocalState = true;
     count->setRunsWithoutFrame(true);
-    count->clobber(RegisterSet::macroClobberedGPRs());
+    count->clobber(TargetRegisters::macroClobberedGPRs());
     count->setGenerator([all = AOT_INSTANCE_OFFSET(effectsNet.operationsThatDidSomething)](CCallHelpers& jit, const Machine::PatchParameters&) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.add64(CCallHelpers::TrustedImm32(-1), CCallHelpers::Address(instanceGPR, all));
@@ -1333,7 +1331,7 @@ void RuntimeCallEmitter::restoreDeedsInHandler()
     store->effects = Machine::Effects::none();
     store->effects.writesLocalState = true;
     store->setRunsWithoutFrame(true);
-    store->clobber(RegisterSet::macroClobberedGPRs());
+    store->clobber(TargetRegisters::macroClobberedGPRs());
     store->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         CCallHelpers::Jump isNotSaved = jit.branch64(CCallHelpers::Equal, params[0].gpr(), CCallHelpers::TrustedImm32(noDeedsSaved));
@@ -1477,7 +1475,7 @@ LValue RuntimeCallEmitter::readWordForEffectsNet(ptrdiff_t offsetInInstance, std
     read->effects = Machine::Effects::none();
     read->effects.writesLocalState = true;
     read->setRunsWithoutFrame(true);
-    read->clobber(RegisterSet::macroClobberedGPRs());
+    read->clobber(TargetRegisters::macroClobberedGPRs());
     read->setGenerator([offsetInInstance, offsetBehindPointer](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.load64(CCallHelpers::Address(instanceGPR, offsetInInstance), params[0].gpr());
@@ -1598,7 +1596,7 @@ void RuntimeCallEmitter::noteCallHeldToThrowNothing(uint64_t call, uint32_t rows
     note->effects = Machine::Effects::none();
     note->effects.writesLocalState = true;
     note->setRunsWithoutFrame(true);
-    note->clobber(RegisterSet::macroClobberedGPRs());
+    note->clobber(TargetRegisters::macroClobberedGPRs());
     note->setGenerator([call, rows](CCallHelpers& jit, const Machine::PatchParameters&) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         if (call)
@@ -1613,7 +1611,7 @@ void RuntimeCallEmitter::noteOperationHeldToRunNoOtherCode(uint64_t operation, u
     note->effects = Machine::Effects::none();
     note->effects.writesLocalState = true;
     note->setRunsWithoutFrame(true);
-    note->clobber(RegisterSet::macroClobberedGPRs());
+    note->clobber(TargetRegisters::macroClobberedGPRs());
     note->numGPScratchRegisters = 1;
     note->setGenerator([operation, rows](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -1634,7 +1632,7 @@ void RuntimeCallEmitter::markRowsExercised(uint32_t rows, std::span<const PartOf
     mark->effects = Machine::Effects::none();
     mark->effects.writesLocalState = true;
     mark->setRunsWithoutFrame(true);
-    mark->clobber(RegisterSet::macroClobberedGPRs());
+    mark->clobber(TargetRegisters::macroClobberedGPRs());
     std::array<unsigned, 8> bytes { };
     unsigned numberOfBytes = 0;
     for (PartOfEffects part : parts) {
@@ -1781,7 +1779,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void RuntimeCallEmitter::finishCallPatchpoint(con
 void RuntimeCallEmitter::findRegistersClobberedByCalls() const
 {
     RegisterSet clobbered = registersClobberedByCompiledCalls();
-    clobbered.merge(RegisterSet::macroClobberedGPRs());
+    clobbered.merge(TargetRegisters::macroClobberedGPRs());
     m_registersClobberedByCalls = clobbered;
 }
 

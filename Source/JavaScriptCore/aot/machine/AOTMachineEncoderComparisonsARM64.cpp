@@ -6,11 +6,13 @@
 #include "config.h"
 #include "AOTMachineEncoder.h"
 
-#if ENABLE(AOT) && CPU(ARM64)
+#if ENABLE(AOT) && TARGET_CPU(ARM64)
 
 #include "AllowMacroScratchRegisterUsage.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(static_cast<int>(MacroAssembler::Zero) == static_cast<int>(MacroAssembler::Equal));
 static_assert(static_cast<int>(MacroAssembler::NonZero) == static_cast<int>(MacroAssembler::NotEqual));
@@ -150,7 +152,7 @@ static ARM64Assembler::Condition setFlagsForConstantComparison(CCallHelpers& jit
             compareWithUInt12<64>(jit, left, comparison.constant);
         if (comparison.kind == ConstantComparison::Overflow)
             return comparison.holdsOnOverflow ? ARM64Assembler::ConditionVS : ARM64Assembler::ConditionVC;
-        return static_cast<ARM64Assembler::Condition>(*conditionsOfComparison(comparison.relation).ofIntegers);
+        return MacroAssembler::ARM64Condition(*conditionsOfComparison(comparison.relation).ofIntegers);
     }
 
     bool isSigned = comparison.relation == LessThan || comparison.relation == GreaterEqual;
@@ -222,18 +224,18 @@ static MacroAssembler::Jump branchOnComparedNumbers(CCallHelpers& jit, MacroAsse
     return numbers.areFloats ? jit.branchFloat(condition, numbers.left, numbers.right) : jit.branchDouble(condition, numbers.left, numbers.right);
 }
 
-static MacroAssembler::RelationalCondition setFlagsForTestOfIntegers(CCallHelpers& jit, const Test& test)
+static ARM64Assembler::Condition setFlagsForTestOfIntegers(CCallHelpers& jit, const Test& test)
 {
     std::optional<ConstantComparison> comparison = constantComparisonOfTest(test);
     if (comparison && (comparison->kind != ConstantComparison::Immediate || comparison->relation != test.relation))
-        return static_cast<MacroAssembler::RelationalCondition>(setFlagsForConstantComparison(jit, test, *comparison));
+        return setFlagsForConstantComparison(jit, test, *comparison);
 
-    MacroAssembler::RelationalCondition condition = relationalConditionOfTest(test);
+    ARM64Assembler::Condition condition = MacroAssembler::ARM64Condition(relationalConditionOfTest(test));
     if (test.extensionOfRight != IndexExtension::None) {
         compareWithExtendedWord(jit, test);
         return condition;
     }
-    bool asksForEquality = condition == MacroAssembler::Equal || condition == MacroAssembler::NotEqual;
+    bool asksForEquality = condition == ARM64Assembler::ConditionEQ || condition == ARM64Assembler::ConditionNE;
     bool testsBits = test.kind == Test::TestBits;
     bool is32 = test.width == Width32;
     RELEASE_ASSERT(!testsBits || asksForEquality);
@@ -293,8 +295,8 @@ static void materializeComparedNumbers(CCallHelpers& jit, const Test& test, GPRR
 static void selectIntegerOnTest(CCallHelpers& jit, const Test& test, GPRReg whenItHolds, GPRReg otherwise, GPRReg destination)
 {
     if (test.kind != Test::CompareNumbers) {
-        MacroAssembler::RelationalCondition condition = setFlagsForTestOfIntegers(jit, test);
-        jit.moveConditionallyOnFlags64(condition, whenItHolds, otherwise, destination);
+        ARM64Assembler::Condition condition = setFlagsForTestOfIntegers(jit, test);
+        jit.m_assembler.csel<64>(destination, whenItHolds, otherwise, condition);
         return;
     }
 
@@ -313,8 +315,8 @@ static void selectIntegerOnTest(CCallHelpers& jit, const Test& test, GPRReg when
 static void selectNumberOnTest(CCallHelpers& jit, const Test& test, FPRReg whenItHolds, FPRReg otherwise, FPRReg destination)
 {
     if (test.kind != Test::CompareNumbers) {
-        MacroAssembler::RelationalCondition condition = setFlagsForTestOfIntegers(jit, test);
-        jit.m_assembler.fcsel<64>(destination, whenItHolds, otherwise, static_cast<MacroAssembler::Condition>(condition));
+        ARM64Assembler::Condition condition = setFlagsForTestOfIntegers(jit, test);
+        jit.m_assembler.fcsel<64>(destination, whenItHolds, otherwise, condition);
         return;
     }
 
@@ -367,7 +369,7 @@ MacroAssembler::JumpList Encoder::branchOn(const Test& test, bool whenItHolds)
         MacroAssembler::RelationalCondition condition = relationalConditionOfTest(test);
         if (test.extensionOfRight != IndexExtension::None) {
             compareWithExtendedWord(m_jit, test);
-            jumps.append(jumpOnFlags(m_jit, static_cast<ARM64Assembler::Condition>(whenItHolds ? condition : MacroAssembler::invert(condition))));
+            jumps.append(jumpOnFlags(m_jit, MacroAssembler::ARM64Condition(whenItHolds ? condition : MacroAssembler::invert(condition))));
             return jumps;
         }
         jumps.append(branchOnComparedIntegers(m_jit, whenItHolds ? condition : MacroAssembler::invert(condition), test));
@@ -402,8 +404,8 @@ void Encoder::encodeComparison(const Step& step)
         materializeComparedNumbers(m_jit, test, destination);
         return;
     }
-    MacroAssembler::RelationalCondition condition = setFlagsForTestOfIntegers(m_jit, test);
-    m_jit.setOnFlags(condition, destination);
+    ARM64Assembler::Condition condition = setFlagsForTestOfIntegers(m_jit, test);
+    m_jit.m_assembler.cset<32>(destination, condition);
 }
 
 void Encoder::encodeSelect(const Step& step)
@@ -426,15 +428,15 @@ void Encoder::encodeSelect(const Step& step)
         GPRReg destination = gprOfComparisonOperand(step.destination);
         GPRReg rare = gprOfComparisonOperand(holdsRarely ? whenNotZero : whenZero);
         if (test.kind != Test::CompareNumbers && holdsRarely != isEndOfExactIntegers(select->child(2)) && rare != destination && placeOf(m_block).loop != noLoop) {
-            MacroAssembler::RelationalCondition condition = setFlagsForTestOfIntegers(m_jit, test);
-            MacroAssembler::Jump isRare = m_jit.branchOnFlags(holdsRarely ? condition : MacroAssembler::invert(condition));
+            ARM64Assembler::Condition condition = setFlagsForTestOfIntegers(m_jit, test);
+            MacroAssembler::Jump isRare = jumpOnFlags(m_jit, holdsRarely ? condition : ARM64Assembler::invert(condition));
             m_jit.move(gprOfComparisonOperand(holdsRarely ? whenZero : whenNotZero), destination);
             auto moveRareArm = [rare, destination, isRare, done = m_jit.label()](CCallHelpers& jit) {
                 isRare.link(&jit);
                 jit.move(rare, destination);
                 jit.jump().linkTo(done, &jit);
             };
-            addLatePath(m_arena.create<LatePathOf<decltype(moveRareArm)>>(moveRareArm));
+            addLatePathThatRuns(moveRareArm);
             return;
         }
         [[fallthrough]];
@@ -454,6 +456,8 @@ void Encoder::encodeSelect(const Step& step)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(ARM64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(ARM64)

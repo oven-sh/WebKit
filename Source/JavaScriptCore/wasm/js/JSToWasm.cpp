@@ -42,6 +42,8 @@
 #include "WasmToJS.h"
 #include "WebAssemblyFunctionBase.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC::Wasm {
 
 static void marshallJSResult(CCallHelpers& jit, const RTT& signature, const CallInformation& wasmFrameConvention, const RegisterAtOffsetList& savedResultRegisters, CCallHelpers::JumpList& exceptionChecks, int32_t stackResultReadOffset = 0)
@@ -210,6 +212,7 @@ static void marshallJSResult(CCallHelpers& jit, const RTT& signature, const Call
     }
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
 {
     static LazyNeverDestroyed<MacroAssemblerCodeRef<JITThunkPtrTag>> codeRef;
@@ -302,7 +305,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
 #endif
 
         // Pop argument space values
-        jit.addPtr(CCallHelpers::TrustedImmPtr(Wasm::JSToWasmCallee::RegisterStackSpaceAligned), CCallHelpers::stackPointerRegister);
+        jit.addPtr(CCallHelpers::TrustedImmPtr(Wasm::JSToWasmCallee::registerStackSpaceAlignedFor<GPRInfo, FPRInfo>), CCallHelpers::stackPointerRegister);
 
 #if ASSERT_ENABLED
         for (int32_t i = 0; i < 30; ++i)
@@ -329,7 +332,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
         // Don't restore SP to original position — stack results are above calleeSP.
         // After a tail call the callee's frame may differ, so derive from actual SP.
         // Just allocate register spill space below the callee's actual SP.
-        jit.subPtr(CCallHelpers::TrustedImmPtr(JSToWasmCallee::RegisterStackSpaceAligned),
+        jit.subPtr(CCallHelpers::TrustedImmPtr(JSToWasmCallee::registerStackSpaceAlignedFor<GPRInfo, FPRInfo>),
             CCallHelpers::stackPointerRegister);
 
         // Save return registers
@@ -421,6 +424,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> wasmFunctionThunkGenerator(VM&)
 {
     return createJSToWasmJITShared();
 }
+#endif
 
 NODELETE static size_t trampolineReservedStackSize()
 {
@@ -446,6 +450,7 @@ static RegisterAtOffsetList usedCalleeSaveRegisters(const Wasm::RTT& signature)
     return RegisterAtOffsetList { calleeSaves, RegisterAtOffsetList::OffsetBaseType::FramePointerBased };
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
 {
     ASSERT(kind() == RTTKind::Function);
@@ -503,6 +508,7 @@ bool RTT::mayHaveICEntrypointInImage() const
     }
     return true;
 }
+#endif
 
 RegisterAtOffsetList RTT::icEntrypointSavedRegisters() const
 {
@@ -768,5 +774,7 @@ bool RTT::emitJSToWasmICEntrypoint(CCallHelpers& jit, const RegisterAtOffsetList
 }
 
 } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

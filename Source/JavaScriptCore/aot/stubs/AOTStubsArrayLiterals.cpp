@@ -47,19 +47,18 @@ Jump branchIfHavingABadTime(StubAssembler& jit)
 
 static Jump branchIfEitherIsNaN(CCallHelpers& jit, FPRReg first, FPRReg second)
 {
-#if CPU(ARM64)
-    jit.m_assembler.fcmp<64>(first, second);
-    jit.m_assembler.b_cond(ARM64Assembler::ConditionVS);
-    AssemblerLabel branch = jit.m_assembler.labelIgnoringWatchpoints();
-    jit.m_assembler.nop();
-    return Jump(branch, ARM64Assembler::JumpCondition, ARM64Assembler::ConditionVS);
-#else
+    if (isARM64()) {
+        jit.arm64Assembler().fcmp<64>(first, second);
+        jit.arm64Assembler().b_cond(ARM64Assembler::ConditionVS);
+        AssemblerLabel branch = jit.arm64Assembler().labelIgnoringWatchpoints();
+        jit.arm64Assembler().nop();
+        return Jump(branch, ARM64Assembler::JumpCondition, ARM64Assembler::ConditionVS);
+    }
     if (jit.supportsAVX())
-        jit.m_assembler.vucomisd_rr(second, first);
+        jit.x86Assembler().vucomisd_rr(second, first);
     else
-        jit.m_assembler.ucomisd_rr(second, first);
-    return Jump(jit.m_assembler.jCC(X86Assembler::ConditionP));
-#endif
+        jit.x86Assembler().ucomisd_rr(second, first);
+    return Jump(jit.x86Assembler().jCC(X86Assembler::ConditionP));
 }
 
 struct ArrayLiteralShape {
@@ -74,16 +73,16 @@ struct ArrayLiteralShape {
 static void emitStoreBoxedInt32(StubAssembler& jit, unsigned count, GPRReg base, size_t offset, GPRReg scratch)
 {
     auto at = [&](unsigned i) { return static_cast<int32_t>(offset + i * sizeof(EncodedJSValue)); };
-#if CPU(ARM64)
-    jit.move(TrustedImm32(static_cast<int32_t>(JSValue::NumberTag >> 32)), scratch);
-    for (unsigned i = 0; i < count; ++i)
-        jit.storePair32(jit.operand(i), scratch, base, TrustedImm32(at(i)));
-#else
-    for (unsigned i = 0; i < count; ++i) {
-        boxInt32(jit, jit.operand(i), scratch);
-        jit.store64(scratch, Address(base, at(i)));
+    if (isARM64()) {
+        jit.move(TrustedImm32(static_cast<int32_t>(JSValue::NumberTag >> 32)), scratch);
+        for (unsigned i = 0; i < count; ++i)
+            jit.storePair32(jit.operand(i), scratch, base, TrustedImm32(at(i)));
+    } else {
+        for (unsigned i = 0; i < count; ++i) {
+            boxInt32(jit, jit.operand(i), scratch);
+            jit.store64(scratch, Address(base, at(i)));
+        }
     }
-#endif
 }
 
 static void emitArrayLiteral(StubAssembler& jit, ArrayLiteralShape shape)

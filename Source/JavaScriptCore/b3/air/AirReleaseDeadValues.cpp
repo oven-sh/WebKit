@@ -90,17 +90,17 @@ private:
     void numberPlaces()
     {
         // The value is followed through every register. Only one that a callee may store is worth clearing.
-        m_registers = RegisterSet::allGPRs();
+        m_registers = B3Target::allGPRs();
         m_registers.exclude(RegisterSet(m_code.pinnedRegisters()));
-        m_registers.remove(MacroAssembler::framePointerRegister);
-        m_registers.remove(MacroAssembler::stackPointerRegister);
+        m_registers.remove(B3Target::callFrameRegister());
+        m_registers.remove(B3Target::stackPointerRegister());
         m_firstSlot = Reg::maxIndex() + 1;
         m_firstCallArg = m_firstSlot + m_coloring.numberOfWords();
         m_slotOfWord.fill(nullptr, m_coloring.numberOfWords());
         m_numberOfPlaces = m_firstCallArg + m_code.callArgAreaSizeInBytes() / sizeof(uint64_t);
         m_neverCleared.ensureSize(m_numberOfPlaces);
         m_registers.forEach([&](Reg reg) {
-            if (!RegisterSet::calleeSaveRegisters().contains(reg, IgnoreVectors))
+            if (!B3Target::calleeSaveRegisters().contains(reg, IgnoreVectors))
                 m_neverCleared.quickSet(reg.index());
         });
         for (StackSlot* slot : m_code.stackSlots()) {

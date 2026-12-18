@@ -208,32 +208,17 @@ inline std::optional<unsigned> Inst::shouldTryAliasingDef(CPUFeatureSet features
 
 inline bool isAddZeroExtend64Valid(const Inst& inst)
 {
-#if CPU(ARM64)
-    return inst.args()[1] != Tmp(ARM64Registers::sp);
-#else
-    UNUSED_PARAM(inst);
-    return true;
-#endif
+    return !isARM64() || inst.args()[1] != Tmp(ARM64Registers::sp);
 }
 
 inline bool isAddSignExtend64Valid(const Inst& inst)
 {
-#if CPU(ARM64)
-    return inst.args()[1] != Tmp(ARM64Registers::sp);
-#else
-    UNUSED_PARAM(inst);
-    return true;
-#endif
+    return !isARM64() || inst.args()[1] != Tmp(ARM64Registers::sp);
 }
 
 inline bool isShiftValid(const Inst& inst)
 {
-#if CPU(X86_64)
-    return inst.args()[0] == Tmp(X86Registers::ecx);
-#else
-    UNUSED_PARAM(inst);
-    return true;
-#endif
+    return !isX86_64() || inst.args()[0] == Tmp(X86Registers::ecx);
 }
 
 inline bool isLshift32Valid(const Inst& inst)
@@ -288,13 +273,8 @@ inline bool isRotateLeft64Valid(const Inst& inst)
 
 inline bool isX86DivHelperValid(const Inst& inst)
 {
-#if CPU(X86_64)
-    return inst.args()[0] == Tmp(X86Registers::eax)
+    return isX86_64() && inst.args()[0] == Tmp(X86Registers::eax)
         && inst.args()[1] == Tmp(X86Registers::edx);
-#else
-    UNUSED_PARAM(inst);
-    return false;
-#endif
 }
 
 inline bool isX86ConvertToDoubleWord32Valid(const Inst& inst)
@@ -329,13 +309,8 @@ inline bool isX86UDiv64Valid(const Inst& inst)
 
 inline bool isX86MulHighHelperValid(const Inst& inst)
 {
-#if CPU(X86_64)
-    return inst.args()[1] == Tmp(X86Registers::eax)
+    return isX86_64() && inst.args()[1] == Tmp(X86Registers::eax)
         && inst.args()[2] == Tmp(X86Registers::edx);
-#else
-    UNUSED_PARAM(inst);
-    return false;
-#endif
 }
 
 inline bool isX86MulHigh32Valid(const Inst& inst)
@@ -360,7 +335,8 @@ inline bool isX86UMulHigh64Valid(const Inst& inst)
 
 inline bool isAtomicStrongCASValid(const Inst& inst)
 {
-#if CPU(X86_64)
+    if (!isX86_64())
+        return false;
     switch (inst.args().size()) {
     case 3:
         return inst.args()[0] == Tmp(X86Registers::eax);
@@ -369,20 +345,11 @@ inline bool isAtomicStrongCASValid(const Inst& inst)
     default:
         return false;
     }
-#else // CPU(X86_64)
-    UNUSED_PARAM(inst);
-    return false;
-#endif // CPU(X86_64)
 }
 
 inline bool isBranchAtomicStrongCASValid(const Inst& inst)
 {
-#if CPU(X86_64)
-    return inst.args()[1] == Tmp(X86Registers::eax);
-#else // CPU(X86_64)
-    UNUSED_PARAM(inst);
-    return false;
-#endif // CPU(X86_64)
+    return isX86_64() && inst.args()[1] == Tmp(X86Registers::eax);
 }
 
 inline bool isAtomicStrongCAS8Valid(const Inst& inst)
@@ -427,8 +394,8 @@ inline bool isBranchAtomicStrongCAS64Valid(const Inst& inst)
 
 inline bool isVectorSwizzle2Valid(const Inst& inst)
 {
-#if CPU(ARM64)
-    return ARM64Assembler::isConsecutiveVectorRegisterPair(inst.args()[0].fpr(), inst.args()[1].fpr());
+#if JSC_KNOWS_ARM64
+    return isARM64() && ARM64Assembler::isConsecutiveVectorRegisterPair(inst.args()[0].fpr(), inst.args()[1].fpr());
 #else
     UNUSED_PARAM(inst);
     return false;

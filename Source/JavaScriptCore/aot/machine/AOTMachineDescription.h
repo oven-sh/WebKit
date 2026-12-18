@@ -21,23 +21,23 @@ inline void describeConstants(const Procedure& procedure, decltype(RareListsOfBo
         describeListedConstants(procedure, constants);
 }
 
-void describeListedJumpTables(const Procedure&, const LinkBuffer&, decltype(RareListsOfBody::jumpTables)&);
-inline void describeJumpTables(const Procedure& procedure, const LinkBuffer& linkBuffer, decltype(RareListsOfBody::jumpTables)& jumpTables)
+void describeListedJumpTables(const Procedure&, LinkBuffer&, decltype(RareListsOfBody::jumpTables)&);
+inline void describeJumpTables(const Procedure& procedure, LinkBuffer& linkBuffer, decltype(RareListsOfBody::jumpTables)& jumpTables)
 {
     RELEASE_ASSERT(jumpTables.isEmpty());
     if (!procedure.jumpTables().empty())
         describeListedJumpTables(procedure, linkBuffer, jumpTables);
 }
 
-inline uint32_t describedOffsetOf(const LinkBuffer& linkBuffer, MacroAssembler::Label label)
+inline uint32_t describedOffsetOf(LinkBuffer& linkBuffer, MacroAssembler::Label label)
 {
     RELEASE_ASSERT(label.isSet());
-    uint32_t offset = const_cast<LinkBuffer&>(linkBuffer).offsetOf(label);
+    uint32_t offset = linkBuffer.offsetOf(label);
     RELEASE_ASSERT(offset <= linkBuffer.size(), offset, linkBuffer.size());
     return offset;
 }
 
-inline void describeEntries(const Procedure& procedure, const LinkBuffer& linkBuffer, Vector<CodeEntry, 1>& entries)
+inline void describeEntries(const Procedure& procedure, LinkBuffer& linkBuffer, Vector<CodeEntry, 1>& entries)
 {
     std::span<const Entrypoint> entrypoints = procedure.entrypoints();
     if (entries.size() + entrypoints.size() > entries.capacity())
@@ -46,7 +46,7 @@ inline void describeEntries(const Procedure& procedure, const LinkBuffer& linkBu
         entries.append(CodeEntry { describedOffsetOf(linkBuffer, entrypoint.label), entrypoint.id });
 }
 
-void describeFrame(const Procedure&, const LinkBuffer&, FrameDescription&);
+void describeFrame(const Procedure&, LinkBuffer&, FrameDescription&);
 
 struct LinkedTrappingAccess {
     uint32_t codeOffset;
@@ -54,8 +54,8 @@ struct LinkedTrappingAccess {
     GPRReg reference;
     bool referenceIsNarrow;
 };
-void describeListedTrappingAccesses(const Procedure&, const LinkBuffer&, Vector<LinkedTrappingAccess>&);
-inline void describeTrappingAccesses(const Procedure& procedure, const LinkBuffer& linkBuffer, Vector<LinkedTrappingAccess>& accesses)
+void describeListedTrappingAccesses(const Procedure&, LinkBuffer&, Vector<LinkedTrappingAccess>&);
+inline void describeTrappingAccesses(const Procedure& procedure, LinkBuffer& linkBuffer, Vector<LinkedTrappingAccess>& accesses)
 {
     if (!procedure.trappingAccesses().empty())
         describeListedTrappingAccesses(procedure, linkBuffer, accesses);
@@ -76,15 +76,15 @@ struct LinkedRangeOfOrigin {
     Origin origin;
     uint32_t operation { UINT32_MAX };
 };
-void describeRangesOfOrigins(const Procedure&, const LinkBuffer&, Vector<LinkedRangeOfOrigin>&);
-void describeRangesOfOperations(const Procedure&, const LinkBuffer&, Vector<LinkedRangeOfOrigin>&);
+void describeRangesOfOrigins(const Procedure&, LinkBuffer&, Vector<LinkedRangeOfOrigin>&);
+void describeRangesOfOperations(const Procedure&, LinkBuffer&, Vector<LinkedRangeOfOrigin>&);
 
 struct LinkedRangeOfRareCode {
     uint32_t begin;
     uint32_t end;
 };
-void describeRareCode(const Procedure&, const LinkBuffer&, Vector<LinkedRangeOfRareCode>&);
-uint64_t describePlacesInLine(const Procedure&, const LinkBuffer&, uint64_t placesOfPrimaryEntry);
+void describeRareCode(const Procedure&, LinkBuffer&, Vector<LinkedRangeOfRareCode>&);
+uint64_t describePlacesInLine(const Procedure&, LinkBuffer&, uint64_t placesOfPrimaryEntry);
 
 } } } // namespace JSC::AOT::Machine
 
