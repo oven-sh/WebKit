@@ -243,9 +243,22 @@ bool LoadsWithoutCells::tryLoadRequests(ModuleID module, ModuleRecord* record, M
     load.appendVisited(module);
     m_graphs[graph]->visited.set(module.index());
     SetForScope stepsUnderWay(m_stepsUnderWay, m_stepsUnderWay + 1);
+    // The loader runs a CommonJS file once it has come to it. Here the files run first, and one of them has queued a job. That must not wait
+    // for jobs that only load compiled modules, so their steps run now. What waits for a file takes a job per level, as in the loader.
+    Vector<QueuedStep, 16> steps;
+    size_t place = 0;
     auto scope = DECLARE_THROW_SCOPE(*m_modules.m_instance.vm);
-    walk(number, module);
-    RETURN_IF_EXCEPTION(scope, true);
+    {
+        SetForScope stepsToRunNow(m_stepsToRunNow, module == m_modules.m_rootAwaitingLoader ? &steps : nullptr);
+        walk(number, module);
+        while (!scope.exception() && place < steps.size())
+            runStep(QueuedStep { steps[place++] });
+    }
+    if (scope.exception()) [[unlikely]] {
+        if (place < steps.size())
+            queueSteps(steps.subspan(place));
+        return true;
+    }
     if (load.isOver)
         return true;
     load.mayQueueEnd = true;
@@ -401,12 +414,36 @@ void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleRecord& record,
         promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, payload);
 }
 
+// Whether a module that the loader is asked for doesn't keep the graph waiting: a CommonJS file that ended before the one that queued a job, or
+// a module without code. Built-in modules, data files and files that only make exports that the build knows have none. A mock's factory is code.
+bool LoadsWithoutCells::isReadyForLoader(ModuleID target)
+{
+    Modules& modules = m_modules;
+    if (!modules.isCommonJSModuleOrFacade(target))
+        return (modules.data(target).kind == ModuleKind::Data || modules.isBuiltinModuleOfLoader(target)) && !modules.isMocked(target);
+    ModuleID file = modules.fileOf(target);
+    if (file == modules.m_fileInFrontOfLoader)
+        return false;
+    if (modules.status(target) == ModuleStatus::Evaluated)
+        return true;
+    return !modules.data(target).needsEvaluation() && !modules.data(file).needsEvaluation() && !modules.isMocked(file);
+}
+
 void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleID importer, ModuleID target)
 {
+    VM& vm = *m_modules.m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
     ModuleRecord* record = recordOf(importer);
     Identifier key = m_modules.keyOfRequest(target);
     record->didRequestCompiledModule(key, target);
+    // From source, only the last CommonJS file that has run keeps the graph waiting. The loader's steps for the other modules run now, too.
+    std::optional<VM::SynchronousModuleQueueScope> stepsOfLoader;
+    if (m_stepsToRunNow && isReadyForLoader(target))
+        stepsOfLoader.emplace(vm);
     requestFromLoader(number, *record, { key, nullptr, ModulePhase::Evaluation });
+    RETURN_IF_EXCEPTION(scope, void());
+    if (stepsOfLoader)
+        RELEASE_AND_RETURN(scope, JSModuleLoader::drainSynchronousModuleQueue(m_modules.m_instance.globalObject));
 }
 
 void LoadsWithoutCells::continueLoad(uint32_t number, ModuleID target)
@@ -497,6 +534,10 @@ void LoadsWithoutCells::queue(LoadedModule& loaded, Step step)
 
 void LoadsWithoutCells::queueSteps(std::span<const QueuedStep> steps)
 {
+    if (m_stepsToRunNow) {
+        m_stepsToRunNow->append(steps);
+        return;
+    }
     VM& vm = *m_modules.m_instance.vm;
     JSGlobalObject* realm = m_modules.m_instance.globalObject;
     auto* synchronousQueue = vm.synchronousModuleQueue();

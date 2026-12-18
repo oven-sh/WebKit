@@ -2332,6 +2332,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
         if (didQueueJobs)
             holdJobsBehind(numberOfJobs, imported, jobs);
         m_rootAwaitingLoader = root;
+        m_fileInFrontOfLoader = fileOf(imported);
         noteFilesLeftToLoader(didRunFile);
         return didRunFile;
     }

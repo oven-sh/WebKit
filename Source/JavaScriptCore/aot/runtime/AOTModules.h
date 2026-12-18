@@ -4396,6 +4396,8 @@ private:
     bool hasKey(ModuleID file, const Identifier& key);
     std::optional<ModuleID> fileWithDeferredLoads(const Identifier& key);
     std::optional<ModuleID> m_rootAwaitingLoader;
+    // The CommonJS file that queued a job, so that the loader goes on with m_rootAwaitingLoader. The files that ran before it have ended.
+    std::optional<ModuleID> m_fileInFrontOfLoader;
     RefPtr<MicrotaskQueue> m_deferredJobs;
     VM::SynchronousModuleQueue* m_deferredLoaderSteps { nullptr };
     bool m_isStartingRuntimeModule { false };

@@ -1065,18 +1065,17 @@ runs: later.js
 )js"_s);
 }
 
-static constexpr ASCIILiteral outputOfTextsInTurns = R"(runs: asks.cjs
-runs: late.js
+static void testTextsInTurns()
+{
+    // What the file import()s runs behind the whole graph, as in Node.js.
+    checkShellOutput(textsInTurns, { }, R"(runs: asks.cjs
 runs: third.js
 runs: second.js
 runs: first.js
 runs: root.js
 the graph: is loaded
-)"_s;
-
-static void testTextsInTurns()
-{
-    checkShellOutput(textsInTurns, { }, outputOfTextsInTurns, R"js(.then(async () => {
+runs: late.js
+)"_s, R"js(.then(async () => {
     await registered();
     report("the graph", "is loaded");
 }).catch(error => print("the script threw " + error));
@@ -1085,7 +1084,15 @@ static void testTextsInTurns()
 
 static void testTextsInTurnsWhileOtherJobsWait()
 {
-    checkShellOutput(textsInTurns, { }, outputOfTextsInTurns, R"js(.then(async () => {
+    // While other jobs wait, the graph is loaded in steps of the loader, and each level of it is asked for behind late.js.
+    checkShellOutput(textsInTurns, { }, R"(runs: asks.cjs
+runs: late.js
+runs: third.js
+runs: second.js
+runs: first.js
+runs: root.js
+the graph: is loaded
+)"_s, R"js(.then(async () => {
     (async () => {
         for (let jobs = 0; jobs < 40; ++jobs)
             await null;
