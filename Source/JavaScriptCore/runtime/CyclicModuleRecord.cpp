@@ -897,6 +897,11 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             cyclic->setEvaluationError(vm, exception->value());
             // 9.a.ii. Set m.[[Status]] to EVALUATED. Last, for the threads that read it without the lock.
             cyclic->setStatus(Status::Evaluated);
+#if USE(BUN_JSC_ADDITIONS)
+            // An import() from a module that require() loaded may wait for m too.
+            if (JSPromise* waiting = cyclic == module ? nullptr : cyclic->topLevelCapability(); waiting && !vm.isTerminationException(exception)) [[unlikely]]
+                waiting->reject(vm, exception->value());
+#endif
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(cyclic) : nullptr)
                 compiled->didChangeStatus();
@@ -1083,7 +1088,7 @@ static void resetModulesOfRefusedRequires(JSGlobalObject* globalObject, CyclicMo
         addParents(waiting[i]->asyncParentModules().span(), waiting[i]);
 
     auto wasRequireRefused = [&](CyclicModuleRecord* parent) {
-        if (parent->status() != CyclicModuleRecord::Status::EvaluatingAsync)
+        if (parent->status() != CyclicModuleRecord::Status::EvaluatingAsync || parent->wasEvaluatedByImport())
             return false;
 #if ENABLE(AOT)
         if (vm.hasCompiledCode() && !AOT::compiledModule(vm, parent))
