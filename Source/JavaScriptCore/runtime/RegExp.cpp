@@ -39,7 +39,6 @@
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
-#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
 #include "AOTRegExpInProcessLoader.h"
@@ -696,14 +695,32 @@ void RegExp::countInterpretedMatch(VM& vm)
 #endif
 
 #if ENABLE(YARR_JIT)
-NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+void RegExp::didHitMatchLimit()
 {
     // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
-    if (Yarr::remembersFailedSearches(*m_regExpBytecode)) {
+    if (m_state == JITCode && Yarr::remembersFailedSearches(*m_regExpBytecode)) {
         Locker locker { cellLock() };
-        if (m_state == JITCode)
-            m_state = ByteCode;
+        m_state = ByteCode;
     }
+}
+
+// Changes the cell ahead of a BlockedVMThread, which then finds nothing to change on its way into the interpreter. False if there is an error to throw.
+NEVER_INLINE bool RegExp::prepareToMatchAgain(VM& vm, Yarr::JSRegExpResult failureOfJIT)
+{
+    bool hasHitMatchLimit = failureOfJIT == Yarr::JSRegExpResult::ErrorHitLimit;
+    if (m_regExpBytecode && !hasHitMatchLimit)
+        return true;
+    BlockingScope::interrupt([&] {
+        byteCodeCompileIfNecessary(&vm);
+        if (hasHitMatchLimit)
+            didHitMatchLimit();
+    });
+    return m_state != ParseError;
+}
+
+NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    didHitMatchLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
 }
@@ -836,33 +853,17 @@ static bool searchMayTakeLong(VM& vm, StringView s, unsigned startOffset)
     return searchesInRegion++ < maxSearchesPerRegion;
 }
 
-// False if there is no match: as in matchBehindMatchLimit(), only a table of failed searches finds one behind the limit.
-bool RegExp::prepareToMatchAgain(VM& vm, Yarr::JSRegExpResult failureOfJIT)
-{
-    byteCodeCompileIfNecessary(&vm);
-    if (failureOfJIT != Yarr::JSRegExpResult::ErrorHitLimit || m_state == ParseError)
-        return true;
-    if (!Yarr::remembersFailedSearches(*m_regExpBytecode))
-        return false;
-    Locker locker { cellLock() };
-    m_state = ByteCode;
-    return true;
-}
-
 NEVER_INLINE int RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
 {
     noteUse<Yarr::MatchFrom::VMThread>(vm);
     compileIfNecessary(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
-    while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
+    if ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
         int position;
         BlockingScope::run(WhileBlocked::Collect, [&] {
-            SetForScope forSamplingProfiler(vm.m_executingRegExp, this);
             position = matchInline<Yarr::MatchFrom::BlockedVMThread>(nullptr, vm, s, startOffset, ovector);
         });
         if (position >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
             return position;
-        if (!prepareToMatchAgain(vm, static_cast<Yarr::JSRegExpResult>(position)))
-            return -1;
     }
     return matchInline(globalObject, vm, s, startOffset, ovector);
 }
@@ -982,16 +983,13 @@ NEVER_INLINE MatchResult RegExp::matchWhileOthersCollect(JSGlobalObject* globalO
 {
     noteUse<Yarr::MatchFrom::VMThread>(vm);
     compileIfNecessaryMatchOnly(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
-    while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
+    if ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
         MatchResult result;
         BlockingScope::run(WhileBlocked::Collect, [&] {
-            SetForScope forSamplingProfiler(vm.m_executingRegExp, this);
             result = matchInline<Yarr::MatchFrom::BlockedVMThread>(nullptr, vm, s, startOffset);
         });
         if (static_cast<int64_t>(result.start) >= static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))
             return result;
-        if (!prepareToMatchAgain(vm, static_cast<Yarr::JSRegExpResult>(result.start)))
-            return MatchResult::failed();
     }
     return matchInline(globalObject, vm, s, startOffset);
 }

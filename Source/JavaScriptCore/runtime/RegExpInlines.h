@@ -169,6 +169,8 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     compileIfNecessary(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
 
     auto throwError = [&] {
+        if (matchFrom == Yarr::MatchFrom::BlockedVMThread)
+            return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
         if (matchFrom == Yarr::MatchFrom::CompilerThread)
             return -1;
         if (nullOrGlobalObject) {
@@ -225,8 +227,8 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
             }
             if constexpr (matchFrom == Yarr::MatchFrom::BlockedVMThread) {
-                if (hasHitMatchLimit || !m_regExpBytecode)
-                    return result;
+                if (!prepareToMatchAgain(vm, static_cast<Yarr::JSRegExpResult>(result)))
+                    return throwError();
             }
             if (hasHitMatchLimit)
                 result = matchBehindMatchLimit(vm, s, startOffset, offsetVector);
@@ -343,6 +345,8 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
     compileIfNecessaryMatchOnly(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
 
     auto throwError = [&] {
+        if (matchFrom == Yarr::MatchFrom::BlockedVMThread)
+            return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         if (matchFrom == Yarr::MatchFrom::CompilerThread)
             return MatchResult::failed();
         if (nullOrGlobalObject) {
@@ -399,8 +403,8 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
                 return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         }
         if constexpr (matchFrom == Yarr::MatchFrom::BlockedVMThread) {
-            if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit) || !m_regExpBytecode)
-                return result;
+            if (!prepareToMatchAgain(vm, static_cast<Yarr::JSRegExpResult>(result.start)))
+                return throwError();
         }
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
             return matchBehindMatchLimit(vm, s, startOffset);
