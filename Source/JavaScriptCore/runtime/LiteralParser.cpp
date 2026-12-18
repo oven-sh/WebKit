@@ -2510,30 +2510,35 @@ const JSONRanges::Entry* JSONRanges::findMemberSlow(const Entry& object, Uniqued
     return found == indexOfKeys->end() ? nullptr : &members[found->value];
 }
 
+NEVER_INLINE bool JSONRanges::tryMakeRoomForClosedMembers(size_t count)
+{
+    constexpr size_t largestSharedCapacity = 64 * KB;
+    Vector<Entry> nextMembers;
+    if (!nextMembers.tryReserveInitialCapacity(std::max<size_t>({ 16, count, std::min(m_closedMembers.capacity() * 2, largestSharedCapacity) }))) [[unlikely]]
+        return false;
+    if (!m_closedMembers.isEmpty())
+        m_fullVectorsOfClosedMembers.append(WTF::move(m_closedMembers));
+    m_closedMembers = WTF::move(nextMembers);
+    return true;
+}
+
 bool JSONRanges::tryClose(const OpenEntry& open, unsigned end, Entry& closed)
 {
     JSObject* object = asObject(m_values.at(open.value));
     std::span members = m_pendingMembers.mutableSpan().subspan(open.firstPendingMember);
     bool isArray = isJSArray(object);
-    size_t previousCapacity = m_closedMembers.isEmpty() ? 0 : m_closedMembers.last().capacity();
-    size_t room = m_closedMembers.isEmpty() ? 0 : previousCapacity - m_closedMembers.last().size();
-    if (members.size() > room) {
-        constexpr size_t largestSharedCapacity = 64 * KB;
-        Vector<Entry> nextMembers;
-        if (!nextMembers.tryReserveInitialCapacity(std::max<size_t>({ 16, members.size(), std::min(previousCapacity * 2, largestSharedCapacity) }))) [[unlikely]]
-            return false;
-        m_closedMembers.append(WTF::move(nextMembers));
-    }
+    if (members.size() > m_closedMembers.capacity() - m_closedMembers.size() && !tryMakeRoomForClosedMembers(members.size())) [[unlikely]]
+        return false;
     closed = Entry {
         .value = open.value,
         .range = { open.begin, end },
         .numberOfMembers = static_cast<unsigned>(members.size()),
         .kind = isArray ? Entry::Kind::Array : Entry::Kind::Object,
         .mayRepeatKeys = !isArray && object->structure()->inlineSize() + object->structure()->outOfLineSize() != members.size(),
-        .members = members.empty() ? nullptr : m_closedMembers.last().span().data() + m_closedMembers.last().size(),
+        .members = m_closedMembers.span().data() + m_closedMembers.size(),
     };
     for (Entry& member : members)
-        m_closedMembers.last().unsafeAppendWithoutCapacityCheck(WTF::move(member));
+        m_closedMembers.unsafeAppendWithoutCapacityCheck(WTF::move(member));
     m_pendingMembers.shrink(open.firstPendingMember);
     return true;
 }

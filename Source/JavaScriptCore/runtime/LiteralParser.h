@@ -130,9 +130,11 @@ private:
     using IndexOfKeys = HashMap<RefPtr<UniquedStringImpl>, unsigned, IdentifierRepHash>;
 
     const Entry* findMemberSlow(const Entry& object, UniquedStringImpl* key) const;
+    [[nodiscard]] bool tryMakeRoomForClosedMembers(size_t count);
 
     Entry m_root { };
-    Vector<Vector<Entry>, 4> m_closedMembers;
+    Vector<Entry> m_closedMembers; // Never grows, since entries point into it.
+    Vector<Vector<Entry>> m_fullVectorsOfClosedMembers;
     Vector<Entry> m_pendingMembers;
     MarkedArgumentBuffer m_values;
     mutable HashMap<const Entry*, std::unique_ptr<IndexOfKeys>> m_indexesOfKeys;
