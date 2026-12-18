@@ -900,6 +900,7 @@ void Modules::listImporters(RootOfLink root, AbstractModuleRecord::LinkPreparati
             RETURN_IF_EXCEPTION(scope, void());
         }
     }
+    countEvent(*m_instance.vm, RuntimeCounterID::ImportersListedForLinks, preparation.modules.size());
 #if ASSERT_ENABLED
     m_numberOfLinksWhenListed = m_numberOfLinks;
 #endif
