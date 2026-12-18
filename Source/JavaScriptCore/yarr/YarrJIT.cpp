@@ -11725,6 +11725,9 @@ class YarrGenerator final : public YarrJITInfo {
         storeToFrame(m_regs.regT0, countSlot);
         m_jit.sub32(MacroAssembler::Imm32(op.m_unitsFromSkipToIndex), m_regs.index);
         callRoutineOfSearch(*op.m_skipInLazyRun);
+        // The routine takes the vector registers in which the search for the next start has its constants.
+        for (const auto& [constant, destination] : m_constantsOfStartSearch)
+            m_jit.move128ToVector(constant, destination);
         m_jit.add32(MacroAssembler::Imm32(op.m_unitsFromSkipToIndex), m_regs.index);
         MacroAssembler::Jump isInSubject = m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.length);
         m_jit.move(m_regs.length, m_regs.index);
@@ -12517,10 +12520,6 @@ class YarrGenerator final : public YarrJITInfo {
         // But doing this check explicitly for safety.
         if (mayCall())
             return std::nullopt;
-#if defined(YARR_FOR_IMAGE)
-        if (m_skipsInLazyRuns)
-            return std::nullopt;
-#endif
 
         // Only use SIMD if we have valid SIMD registers
         if (m_regs.vectorTemp0 == InvalidFPRReg)
@@ -12598,6 +12597,14 @@ class YarrGenerator final : public YarrJITInfo {
         // Indices: 0, 4, 8, 12, 16, 20, 24, 28 = 0x1c1814100c080400 (little-endian)
         constexpr uint64_t tblMask = 0x1c1814100c080400ULL;
         m_jit.move64ToDouble(MacroAssembler::TrustedImm64(tblMask), m_regs.vectorTemp4);
+#endif
+#if defined(YARR_FOR_IMAGE)
+        m_constantsOfStartSearch = { { maskedChars1Vector, m_regs.vectorTemp0 }, { mask1Vector, m_regs.vectorTemp1 }, { maskedChars2Vector, m_regs.vectorTemp2 }, { mask2Vector, m_regs.vectorTemp3 } };
+#if CPU(ARM64)
+        v128_t tblMaskVector { };
+        tblMaskVector.u64x2[0] = tblMask;
+        m_constantsOfStartSearch.append({ tblMaskVector, m_regs.vectorTemp4 });
+#endif
 #endif
 
         // ==================== SIMD LOOP ====================
@@ -12786,10 +12793,6 @@ class YarrGenerator final : public YarrJITInfo {
             return false;
         if (mayCall()) // calls clobber the vector registers
             return false;
-#if defined(YARR_FOR_IMAGE)
-        if (m_skipsInLazyRuns)
-            return false;
-#endif
         if (m_regs.vectorTemp0 == InvalidFPRReg || m_regs.vectorInput0 == InvalidFPRReg)
             return false;
 #if CPU(X86_64)
@@ -12895,6 +12898,7 @@ class YarrGenerator final : public YarrJITInfo {
                 v128_t repeated;
                 repeated.u64x2[0] = repeated.u64x2[1] = 0x01010101'01010101ULL * character;
                 m_jit.move128ToVector(repeated, destination);
+                m_constantsOfStartSearch.append({ repeated, destination });
             };
             moveRepeated(charactersFastPath.at(0), m_regs.vectorTemp0);
             if (charactersFastPath.size() > 1)
@@ -12921,6 +12925,7 @@ class YarrGenerator final : public YarrJITInfo {
         hiNibbleLookup.u64x2[1] = 0x80402010'08040201ULL;
         m_jit.move128ToVector(hiNibbleLookup, highNibbleLookupFPR);
 #if defined(YARR_FOR_IMAGE)
+            m_constantsOfStartSearch = { { fromBitmap(bitmap), nibbleTableFPR }, { lowNibbleMask, lowNibbleMaskFPR }, { hiNibbleLookup, highNibbleLookupFPR } };
         }
 #endif
 
@@ -13875,6 +13880,7 @@ public:
     bool didUseFrame() const { return m_didUseFrame; }
     unsigned classTableLimitHits() const { return m_classTableLimitHits; }
     bool handsLongSearchesOver() const { return m_handsLongSearchesOver; }
+    bool searchesForStartWithVectors() const { return !m_constantsOfStartSearch.isEmpty(); }
 #endif
 
     const char* variant() final
@@ -14178,6 +14184,8 @@ private:
     static constexpr int32_t turnsBeforeHandingOver = 65537;
     static constexpr int32_t greatestLengthWithFewerTurnsThanMatchLimit = (matchLimit - turnsBeforeHandingOver) / 9;
     bool m_handsLongSearchesOver { false };
+    // What the vector loop that looks for the start of a match keeps in registers.
+    Vector<std::pair<v128_t, FPRReg>, 5> m_constantsOfStartSearch;
     MacroAssembler::Jump m_subjectIsLong;
     MacroAssembler::Label m_hasTurnsOfSubject;
     Vector<std::unique_ptr<CachedClassTable>> m_classTables;
@@ -14539,6 +14547,11 @@ bool GeneratedCode::hasElidedFrame() const
 bool GeneratedCode::handsLongSearchesOver() const
 {
     return m_attempt->generator->handsLongSearchesOver();
+}
+
+bool GeneratedCode::searchesForStartWithVectors() const
+{
+    return m_attempt->generator->searchesForStartWithVectors();
 }
 
 unsigned GeneratedCode::classTableLimitHits() const

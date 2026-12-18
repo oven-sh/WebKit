@@ -364,6 +364,7 @@ static RegExpCodeOrFailureReason generateRegExpCode(const RegExpCompilerInputs& 
         (*code)->hasElidedFrame = generated->hasElidedFrame();
         (*code)->isBitParallel = !!bitParallel;
         (*code)->handsLongSearchesOver = generated->handsLongSearchesOver();
+        (*code)->searchesForStartWithVectors = generated->searchesForStartWithVectors();
         (*code)->analysisLimitHits = pattern.m_firstFollowSets.limitHits() + generated->classTableLimitHits();
     }
     return code;
