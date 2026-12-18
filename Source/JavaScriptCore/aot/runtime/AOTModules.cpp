@@ -11216,7 +11216,7 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
     if (m_moduleInstance && status() == Status::Evaluated && !evaluationError()) [[unlikely]]
         return index;
     if (takeRunsInItsTurn()) [[unlikely]] {
-        modules().evaluateFilesOfLevel(m_module, true);
+        modules().evaluateFilesInTheirTurn(m_module);
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, invalidIndex);
     }
     EvaluationContext context { stack, index, referrerAsyncOrder < 0 ? std::nullopt : std::optional(referrerAsyncOrder), dynamicImportPromise };

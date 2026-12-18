@@ -3433,8 +3433,14 @@ void Modules::runFileThatWaitsForItsTurn(ModuleID module)
         return;
     for (ModuleID held : { module, m_table.moduleBehindFacade(module).value_or(module) }) {
         if (ModuleRecord* record = recordIfExists(held); record && record->takeRunsInItsTurn()) [[unlikely]]
-            return evaluateFilesOfLevel(held, true);
+            return evaluateFilesInTheirTurn(held);
     }
+}
+
+void Modules::evaluateFilesInTheirTurn(ModuleID moduleOnWay)
+{
+    SetForScope runsFileInItsTurn(m_runsFileInItsTurn, true);
+    evaluateFilesOfLevel(moduleOnWay, true);
 }
 
 std::optional<ModuleID> Modules::facadeYetToBeEvaluated(ModuleID file) const
@@ -3482,6 +3488,7 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
     }
     {
         EagerLoad eagerLoad { module, module, m_innermostEagerLoad };
+        eagerLoad.runsFileInItsTurn = std::exchange(m_runsFileInItsTurn, false);
         SetForScope innermostEagerLoad(m_innermostEagerLoad, &eagerLoad);
         m_loadsInFlight.didRunFile();
         bool shouldBypassPendingMock = false;
@@ -4993,8 +5000,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     }
     RETURN_IF_EXCEPTION(scope, void());
     // The load may only wait for the CommonJS module whose require() this is. Where all code is compiled, such a require() is refused, as in plain Bun.
+    // But a CommonJS file that has waited for its turn runs later than there, and the load of the module can have begun in the meantime.
     bool involvesCodeFromDisk = requiredFrom == RequiredFrom::Disk || moduleData.reachesUncompiledCode();
-    if (runsStepsOfLoader && involvesCodeFromDisk && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
+    bool isRequiredByFileInItsTurn = m_innermostEagerLoad && m_innermostEagerLoad->runsFileInItsTurn;
+    if (runsStepsOfLoader && (involvesCodeFromDisk || isRequiredByFileInItsTurn) && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
         evaluateRootIfAllModulesAreThere(module, TopLevelAwait::IsNotAllowed);
         RETURN_IF_EXCEPTION(scope, void());
     }

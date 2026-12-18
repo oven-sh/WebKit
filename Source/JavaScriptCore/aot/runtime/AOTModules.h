@@ -2039,6 +2039,8 @@ public:
     void evaluateLoadedCommonJSFile(ModuleID);
     void generateNativeModuleForLoader(ModuleID);
     void evaluateFilesOfLevel(ModuleID moduleOnWay, bool runsWhenLoaded);
+    void evaluateFilesInTheirTurn(ModuleID moduleOnWay);
+    bool m_runsFileInItsTurn { false };
     bool isCommonJSModuleOrFacade(ModuleID module) const
     {
         const ModuleData& moduleData = data(module);
@@ -3013,6 +3015,7 @@ private:
         ModuleRecord* record { nullptr };
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
+        bool runsFileInItsTurn { false };
         std::optional<ModuleID> transferredModule { };
         std::optional<ModuleID> runningRequestOfRoot { };
         mutable size_t numberOfEndedRequests { 0 };
