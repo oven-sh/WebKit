@@ -1,0 +1,232 @@
+# A guess that fails inside the `try` undoes what the iteration has stored and goes on at the head of the loop in the generic version.
+# That runs under the handler of the loop's head. Under the handler of the `try` it would pass values that aren't defined there.
+# -- source: main.mjs
+# let sent = 0;
+# const send = JSON.parse("true") ? value => { sent++; } : null;
+# function average(price) {
+#   let best = 0.5;
+#   let last = { price: 1 };
+#   for (let i = 0; i < 3; i++) {
+#     try {
+#       send(0);
+#       if (sent & 2) {
+#         best = price - 0.5;
+#         send(price);
+#       }
+#       send(last);
+#     } catch {}
+#     last = { price };
+#   }
+#   return best;
+# }
+# function finished(price) {
+#   let best = 0.5;
+#   let count = 0;
+#   let last = { price: 1 };
+#   for (let i = 0; i < 3; i++) {
+#     try {
+#       send(0);
+#       if (sent & 2) {
+#         best = price - 0.5;
+#         send(price);
+#       }
+#       send(last);
+#     } finally {
+#       count++;
+#     }
+#     last = { price };
+#   }
+#   return best + count;
+# }
+# print(average(1), average(2), finished(1), finished(2));
+# -- end of source
+# RUN: compile mechanisms=all
+# CHECK: image not empty
+# RUN(SHELL): run-in-shell mechanisms=all
+# SHELL: 0.5 1.5 3.5 4.5
+
+module m0 path="main.mjs" displayPath="main.mjs" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=134 fields=[{key="price" declared={type=anything} flags=[IsRequired]}] place=134 ownFieldCount=1
+data d0 root=Object{layout=L0 members=[{key="price" value=Number{value=1}}]} module=m0
+data d1 root=Object{layout=L0 members=[{key="price" value=Number{value=1}}]} module=m0
+variable g0 name="sent" module=m0 declared={type=i32|absent flags=[IsExpected]} place=3
+variable g1 name="send" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=4
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f2 @0
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]} @0
+    v4 = Integer @11
+    v5 = Convert v4 declared={type=i32 flags=[IsExpected]} @11
+    PutModuleVariable v5 variable=g0 @4
+    v7 = Builtin builtin=JSON @27
+    v8 = PropGet v7 key="parse" @27
+    v9 = Convert v8 declared={type=builtin(JSONParse) flags=[IsExpected]} @27
+    v10 = String string="true" @38
+    v11 = Call v9, v7, v10 calleeKey="parse" calleeName="JSON.parse" @32
+    v12 = ToBoolean v11 @27
+    Branch v12 -> taken b1(| 0), notTaken b2(| 0) @27
+  b1(v13):
+    v14 = NewClosure function=f3 @48
+    Jump -> next b3(v14) @48
+  b2(v15):
+    v16 = Null @71
+    Jump -> next b3(v16) @71
+  b3(v17):
+    PutModuleVariable v17 variable=g1 @20
+    v19 = Integer integer=1 @724
+    v20 = Call v1, -, v19 calleeName="average" @716
+    v21 = Integer integer=2 @736
+    v22 = Call v1, -, v21 calleeName="average" @728
+    v23 = Integer integer=1 @749
+    v24 = Call v3, -, v23 calleeName="finished" @740
+    v25 = Integer integer=2 @762
+    v26 = Call v3, -, v25 calleeName="finished" @753
+    v27 = Builtin builtin=GlobalThis @704
+    v28 = PropGet v27 key="print" [isFreeName] @704
+    v29 = Call v28, -, v20, v22, v24, v26 calleeName="print" @704
+    v30 = Undefined @704
+    Return v30 @704
+}
+function f1 name="average" module=m0 position=77 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Double number=0.5 @116
+    v2 = Convert v1 declared={type=number flags=[IsExpected]} @116
+    v3 = Data data=d0 @134
+    v4 = Convert v3 declared={type=undefined|null|L0 flags=[IsExpected]} @134
+    v5 = Integer @163
+    v6 = Convert v5 declared={type=number flags=[IsExpected]} @163
+    Jump -> next b1(v2, v4, v6) @159
+  b1(v7, v8, v9):
+    LoopHint @159
+    v11 = Integer integer=3 @170
+    v12 = Less v9, v11 @166
+    Branch v12 -> taken b2(), notTaken b10() @166
+  b2():
+    Jump -> next b3() @184
+  b3() handler=b8(v7):
+    v13 = GetModuleVariable variable=g1 @196
+    v14 = CheckInitialized v13 name="send" @196
+    v15 = Integer @201
+    v16 = Call v14, -, v15 calleeName="send" @196
+    v17 = GetModuleVariable variable=g0 @215
+    v18 = CheckInitialized v17 name="sent" @215
+    v19 = Integer integer=2 @222
+    v20 = BitAnd v18, v19 @215
+    v21 = ToBoolean v20 @215
+    Branch v21 -> taken b4(| 0), notTaken b6(| 0) @215
+  b4(v22) handler=b8(v7):
+    v23 = Double number=0.5 @250
+    v24 = Sub v0, v23 @242
+    v25 = Convert v24 declared={type=number flags=[IsExpected]} @235
+    Jump -> next b5() @235
+  b5() handler=b8(v25):
+    v26 = GetModuleVariable variable=g1 @263
+    v27 = CheckInitialized v26 name="send" @263
+    v28 = Call v27, -, v0 calleeName="send" @263
+    Jump -> next b7(v25) @263
+  b6(v29) handler=b8(v7):
+    Jump -> next b7(v7) @215
+  b7(v30) handler=b8(v30):
+    v31 = GetModuleVariable variable=g1 @290
+    v32 = CheckInitialized v31 name="send" @290
+    v33 = Call v32, -, v8 calleeName="send" @290
+    Jump -> next b9(v30) @290
+  b8(v34) role=CatchHandler:
+    v35 = CatchValue @314
+    Jump -> next b9(v34) @314
+  b9(v36):
+    v37 = NewObject -, v0 layout=L0 fields=[0] @328
+    v38 = FinishObject v37 @328
+    v39 = Convert v38 declared={type=undefined|null|L0 flags=[IsExpected]} @321
+    v40 = Increment v9 @173
+    v41 = Convert v40 declared={type=number flags=[IsExpected]} @173
+    Jump -> next b1(v36, v39, v41) @173
+  b10():
+    Return v7 @352
+}
+function f2 name="finished" module=m0 position=360 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Double number=0.5 @400
+    v2 = Convert v1 declared={type=number flags=[IsExpected]} @400
+    v3 = Integer @419
+    v4 = Convert v3 declared={type=number flags=[IsExpected]} @419
+    v5 = Data data=d1 @435
+    v6 = Convert v5 declared={type=undefined|null|L0 flags=[IsExpected]} @435
+    v7 = Integer @464
+    v8 = Convert v7 declared={type=number flags=[IsExpected]} @464
+    Jump -> next b1(v2, v4, v6, v8) @460
+  b1(v9, v10, v11, v12):
+    LoopHint @460
+    v14 = Integer integer=3 @471
+    v15 = Less v12, v14 @467
+    Branch v15 -> taken b2(), notTaken b13() @467
+  b2():
+    Jump -> next b3() @485
+  b3() handler=b9(v9):
+    v16 = GetModuleVariable variable=g1 @497
+    v17 = CheckInitialized v16 name="send" @497
+    v18 = Integer @502
+    v19 = Call v17, -, v18 calleeName="send" @497
+    v20 = GetModuleVariable variable=g0 @516
+    v21 = CheckInitialized v20 name="sent" @516
+    v22 = Integer integer=2 @523
+    v23 = BitAnd v21, v22 @516
+    v24 = ToBoolean v23 @516
+    Branch v24 -> taken b4(| 0), notTaken b6(| 0) @516
+  b4(v25) handler=b9(v9):
+    v26 = Double number=0.5 @551
+    v27 = Sub v0, v26 @543
+    v28 = Convert v27 declared={type=number flags=[IsExpected]} @536
+    Jump -> next b5() @536
+  b5() handler=b9(v28):
+    v29 = GetModuleVariable variable=g1 @564
+    v30 = CheckInitialized v29 name="send" @564
+    v31 = Call v30, -, v0 calleeName="send" @564
+    Jump -> next b7(v28) @564
+  b6(v32) handler=b9(v9):
+    Jump -> next b7(v9) @516
+  b7(v33) handler=b9(v33):
+    v34 = GetModuleVariable variable=g1 @591
+    v35 = CheckInitialized v34 name="send" @591
+    v36 = Call v35, -, v11 calleeName="send" @591
+    Jump -> next b8() @591
+  b8():
+    v37 = Integer @591
+    v38 = Undefined @591
+    Jump -> next b10(v37, v38, v33) @591
+  b9(v39) role=CleanupHandler:
+    v40 = CatchValue @591
+    v41 = Integer integer=1 @591
+    Jump -> next b10(v41, v40, v39) @591
+  b10(v42, v43, v44):
+    v45 = Increment v10 @625
+    v46 = Convert v45 declared={type=number flags=[IsExpected]} @625
+    Switch v42 cases=[0] -> case b11(), otherwise b12() @625
+  b11():
+    v47 = NewObject -, v0 layout=L0 fields=[0] @651
+    v48 = FinishObject v47 @651
+    v49 = Convert v48 declared={type=undefined|null|L0 flags=[IsExpected]} @644
+    v50 = Increment v12 @474
+    v51 = Convert v50 declared={type=number flags=[IsExpected]} @474
+    Jump -> next b1(v44, v46, v49, v51) @474
+  b12():
+    Throw v43 @625
+  b13():
+    v52 = Add v9, v10 @675
+    Return v52 @675
+}
+function f3 module=m0 position=48 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g0 @59
+    v2 = CheckInitialized v1 name="sent" @59
+    v3 = Increment v2 @59
+    v4 = Convert v3 declared={type=i32 flags=[IsExpected]} @59
+    v5 = GetModuleVariable variable=g0 @59
+    v6 = CheckInitialized v5 name="sent" @59
+    PutModuleVariable v4 variable=g0 @59
+    v8 = Undefined @59
+    Return v8 @59
+}

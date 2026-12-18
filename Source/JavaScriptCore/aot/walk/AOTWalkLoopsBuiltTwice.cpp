@@ -3463,6 +3463,29 @@ void Walker::restartIteration()
         fail("a loop iteration that cannot be undone restarts in the generic version"_s, InternalErrorKind::IterationCannotBeUndone);
         return;
     }
+    size_t frameOfLoop = m_versionedLoops.last().frameIndex;
+    Vector<bool, 8> framesWithHandlers;
+    auto restoreHandlers = makeScopeExit([&] {
+        m_headOfRestartedLoop = { };
+        for (size_t place = 0; place < framesWithHandlers.size(); ++place) {
+            Frame& frame = m_frames[frameOfLoop + place];
+            frame.hasHandler = framesWithHandlers[place];
+            frame.numberOfFramesUpToHandlerBelow = place ? Frame::notAskedYet : frame.numberOfFramesUpToHandlerBelow;
+        }
+    });
+    if (!m_handlerMadeOverCopies && !m_numberOfFramesOverHandlersOfCode) {
+        Frame& frame = m_frames[frameOfLoop];
+        BodyBlock head = frame.index->block(m_versionedLoops.last().inputHead);
+        BodyBlock current = frame.index->block(frame.block);
+        for (size_t index = frameOfLoop; index < m_frames.size(); ++index) {
+            framesWithHandlers.append(std::exchange(m_frames[index].hasHandler, false));
+            if (index > frameOfLoop)
+                m_frames[index].numberOfFramesUpToHandlerBelow = Frame::notAskedYet;
+        }
+        frame.hasHandler = head.hasHandler() && (framesWithHandlers[0] || !current.hasHandler() || current.handler().block() != head.handler().block());
+        m_headOfRestartedLoop = head.id();
+        m_frameOfRestartedLoop = frameOfLoop;
+    }
     SetForScope outsideFusedChain(m_frameOfFusedChain, 0u);
     if (m_state.restartMark() & WalkState::undoableStoresBit) {
         for (size_t place = 0; place < m_versionedLoops.last().moduleVariablesAtHeader.size(); ++place) {
