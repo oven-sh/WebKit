@@ -46,7 +46,8 @@ function matchesLeft(regExp)
 {
     return $vm.regExpMatchesBehindReadLimit(regExp);
 }
-const countsReads = matchesLeft(/a/) !== undefined;
+// Where requests for executable memory fail at random, a regular expression may have no code, and the interpreter makes the match from the start.
+const countsReads = matchesLeft(/a/) !== undefined && !jscOptions().useExecutableAllocationFuzz;
 
 // A long run that is no match.
 for (const [regExp, unit, rest, index] of [
