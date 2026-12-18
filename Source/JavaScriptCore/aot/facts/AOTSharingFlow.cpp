@@ -440,9 +440,6 @@ Object Flow::allocateInstance(Step step, BuiltinClassID id, uint32_t tag)
         add(willStoreIn(object, Key::element()), ordinaryStringObject);
     if (data.isView || data.is(BuiltinClasses::DataView))
         add(willStoreIn(object, Slot::Buffer), allocateInstance(step, BuiltinClasses::ArrayBuffer));
-    // The engine can reject any promise, as when it is resolved with itself.
-    if (data.is(BuiltinClasses::Promise))
-        flow(errorOfEngine(step), willStoreIn(object, Slot::Reason));
     if (data.isError) {
         add(m_errors, object);
         add(willStoreIn(object, Key::anyText()), numberObject);
@@ -2117,13 +2114,9 @@ Node Flow::thenablesIn(Step step, Node value, Node others)
         access({ step, candidates, key, AccessKind::Read, true, { }, { } });
         lookUp(step, candidates, key, Depth::Chain, { }, [=, this](Object found, Object object) {
             const ObjectData& data = at(found);
-            if (data.isPrimitive() || data.kind == ObjectKind::Plain || data.kind == ObjectKind::Instance)
+            if (data.isPrimitive() || data.kind == ObjectKind::Plain || data.kind == ObjectKind::Instance || data.builtin == Builtins::PromisePrototypeThen)
                 return;
-            if (data.builtin == Builtins::PromisePrototypeThen) {
-                // It throws for anything else. That rejection is left to unknown code.
-                if (at(object).is(BuiltinClasses::Promise))
-                    return;
-            } else if (data.entry && at(object).entry && confinementOf(data.entry) == Confinement::Stays)
+            if (data.entry && at(object).entry && confinementOf(data.entry) == Confinement::Stays)
                 return;
             Object world = worldOf(step, found);
             add(sinkOf(step, world), object);
@@ -2163,6 +2156,8 @@ void Flow::resolve(Step step, Node promise, Node value)
     Node others = newNode(step);
     Node promises = thenablesIn(step, value, others);
     store(step, promise, Slot::Value, others);
+    // It can fail with any object: that may be the promise itself, be restricted to another thread, or be refused by its `then`.
+    whenFilled(select(step, value, [](auto& data) { return !data.isPrimitive(); }), [=, this] { reject(step, promise, errorOfEngine(step)); });
     whenFilled(promises, [=, this] {
         Step job = jobOf(step);
         react(step, promises, job);
