@@ -73,6 +73,7 @@ public:
     std::atomic<bool> isWatched { true };
     std::atomic<bool> isLate { false };
     std::atomic<bool> hasWarned { false };
+    std::atomic<bool> hasFailedTests { false };
     // An exit, a test or a test file has given up on its thread.
     std::atomic<bool> isOverdue { false };
     // A Thread has judged it, but only the root can report it. That can have blocked while it was put off.
@@ -229,6 +230,22 @@ COLD ThreadTurns TurnsOfThread::open()
     return turns;
 }
 
+COLD void TurnsOfThread::keepThoseOfSenders()
+{
+    for (auto& turn : m_current) {
+        if (turn.ptr() != m_own && turn->isOpen()) {
+            turn->hasOutlastedWait.store(false);
+            m_earlier.append({ turn.copyRef(), MonotonicTime::now() + longestFatalDeferral() });
+        }
+    }
+}
+
+COLD void DeferredErrors::keepTurnsOfSenders(VM& vm)
+{
+    if (ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm))
+        deliveries->turns.keepThoseOfSenders();
+}
+
 static bool mayHandlerCome(VM& vm)
 {
     ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm);
@@ -329,7 +346,12 @@ COLD bool DeferredErrors::mayEarlierErrorCome(VM& vm)
     if (!self)
         return false;
     ThreadScheduler& scheduler = vm.group()->scheduler();
-    return self->hasOpenTurn() || isAnyStillToJudge(vm) || scheduler.hasUnreportedFailure() || scheduler.client().hasErrorsForTestRunner() || ThreadScheduler::hasDueDeliveries(vm);
+    auto isAnyOnItsWay = [&] {
+        Locker locker { self->m_lock };
+        self->prunePassedOn();
+        return !self->m_passedOn.isEmpty();
+    };
+    return self->hasOpenTurn() || isAnyOnItsWay() || isAnyStillToJudge(vm) || scheduler.hasUnreportedFailure() || scheduler.client().hasErrorsForTestRunner() || ThreadScheduler::hasDueDeliveries(vm);
 }
 
 // On the root. That of a Thread which has not got to it in time stays for the end of the file, or a later test's retry could absorb it.
@@ -763,13 +785,19 @@ COLD void DeferredErrors::look()
     Locker locker { m_lock };
     pruneThoseOnTheirWay();
     Vector<String> texts;
+    bool isAnyToWarnOf = false;
     m_onTheirWay.removeIf([&](auto& entry) {
-        bool isLate = entry.value.second <= now;
-        if (isLate && m_numberOfWarningsLeft-- > 0)
-            texts.append(WTF::move(entry.value.first));
-        return isLate;
+        auto& [text, time] = entry.value;
+        if (time > now) {
+            isAnyToWarnOf |= !time.isInfinity();
+            return false;
+        }
+        if (m_numberOfWarningsLeft-- > 0)
+            texts.append(text.isolatedCopy());
+        time = MonotonicTime::infinity();
+        return !m_group.scheduler().client().runsTests();
     });
-    if (isAny() || !m_onTheirWay.isEmpty())
+    if (isAny() || isAnyToWarnOf)
         m_timeToLook.store(MonotonicTime::now() + periodOfLooks);
     locker.unlockEarly();
     for (auto& text : texts)
@@ -848,9 +876,18 @@ COLD bool DeferredErrors::judgeAllNow(VM& vm, bool runsReactions)
     return mayLeadToMore;
 }
 
+// A handler can still be on its way, so a test run neither prints it nor fails for it unless it has been printed.
+COLD bool DeferredErrors::willCutOff(ThreadDeferral& deferral)
+{
+    if (m_group.scheduler().client().runsTests())
+        return deferral.hasWarned.load() && isUnreported(deferral) && !deferral.hasFailedTests.exchange(true);
+    warn(deferral, true);
+    return false;
+}
+
 COLD bool DeferredErrors::warnOfAll(VM& vm, bool haveThreadsEnded)
 {
-    bool isAnyFatal = false;
+    bool failsTests = false;
     if (DeferredErrors* self = of(vm)) {
         self->m_leftovers.store(Leftovers::None);
         self->m_timeOfLastWarning.store({ });
@@ -859,31 +896,28 @@ COLD bool DeferredErrors::warnOfAll(VM& vm, bool haveThreadsEnded)
             self->m_onTheirWay.clear();
         }
         for (auto& deferral : self->all()) {
-            isAnyFatal |= deferral->isFatal && self->isUnreported(deferral);
-            self->warn(deferral, true);
+            failsTests |= self->willCutOff(deferral);
             if (!haveThreadsEnded)
                 continue;
             self->remove(deferral);
             deferral->wake();
         }
     }
-    return isAnyFatal;
+    return failsTests;
 }
 
 COLD bool DeferredErrors::warnOfThoseOfOtherGroups(VM& vm)
 {
-    bool isAnyFatal = false;
+    bool failsTests = false;
     Locker locker { s_lockOfAllGroups };
     for (DeferredErrors* other : ofAllGroups()) {
         if (&other->m_group == vm.group())
             continue;
         other->m_timeOfLastWarning.store({ });
-        for (auto& error : other->errors()) {
-            isAnyFatal |= error->isFatal && other->isUnreported(error);
-            other->warn(error, true);
-        }
+        for (auto& error : other->errors())
+            failsTests |= other->willCutOff(error);
     }
-    return isAnyFatal;
+    return failsTests;
 }
 
 COLD void DeferredErrors::describeFailures(VM& vm)
@@ -915,9 +949,19 @@ COLD String DeferredErrors::takeOverdue(VM& vm, bool isExit)
         self->addTextsOfFailures(vm);
     bool runsTests = vm.group()->scheduler().client().runsTests();
     Vector<String> texts;
+    {
+        Locker locker { self->m_lock };
+        self->pruneThoseOnTheirWay();
+        self->m_onTheirWay.removeIf([&](auto& entry) {
+            if (entry.value.second.isInfinity())
+                texts.append(WTF::move(entry.value.first));
+            return entry.value.second.isInfinity();
+        });
+    }
     for (auto& error : self->errors()) {
-        bool failsTests = runsTests && !error->hasOwner && (isExit || !error->isLeftToRoot.load());
-        if (!(error->isFatal || failsTests) || !(error->isOverdue.load() || (isExit && error->isLate.load())))
+        bool isInTestOutput = runsTests && error->hasWarned.load();
+        bool failsTests = runsTests && (!error->hasOwner || isInTestOutput) && (isExit || !error->isLeftToRoot.load());
+        if (!(error->isFatal || failsTests) || !(error->isOverdue.load() || isInTestOutput || (isExit && error->isLate.load())))
             continue;
         // One that another thread has begun to report could come too late.
         if (error->hasBegun.exchange(true) && !error->isLeftToRoot.load() && error->threadID == vm.groupMember()->threadID)
@@ -941,7 +985,7 @@ COLD void DeferredErrors::willDestroyVMs()
     for (auto& deferral : left)
         deferral->takeWaiter();
     for (auto& deferral : left) {
-        warn(deferral, true);
+        willCutOff(deferral);
         remove(deferral);
     }
     Locker locker { s_lockOfAllGroups };

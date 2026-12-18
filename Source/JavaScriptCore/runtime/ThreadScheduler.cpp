@@ -591,8 +591,9 @@ COLD void ThreadScheduler::watchUnfinishedFailure(JSThread* thread)
     m_pool->wakeMonitorIfAsleep();
 }
 
-void ThreadScheduler::watchJoinOfRoot()
+void ThreadScheduler::watchJoinOfRoot(bool onlyIfAllAreDormant)
 {
+    m_warnsOfJoinOnlyIfAllAreDormant = onlyIfAllAreDormant;
     m_numberOfLooksAtJoinOfDormantThread = 0;
     {
         Locker locker { m_lock };
@@ -646,7 +647,16 @@ COLD String ThreadScheduler::describeError(JSGlobalObject* realm, JSValue value,
     CellLocker locker { error };
     JSValue stack = error ? error->getDirect(vm, vm.propertyNames->stack) : JSValue();
     bool hasStack = stack && stack.isString();
-    String text = hasStack ? stack.toWTFString(realm) : error ? error->sanitizedToString(realm) : errorDescriptionForValue(realm, value);
+    // Thousands can be kept, and the monitor must not fill a pipe with them.
+    constexpr unsigned longest = 2000;
+    // sanitizedToString() crashes if they are too long together.
+    auto nameAndMessage = [&] {
+        String name = error->sanitizedNameString(realm).left(longest);
+        scope.clearException();
+        String message = error->sanitizedMessageString(realm).left(longest);
+        return makeString(name, name.isEmpty() || message.isEmpty() ? ""_s : ": "_s, message);
+    };
+    String text = hasStack ? stack.toWTFString(realm) : error ? nameAndMessage() : errorDescriptionForValue(realm, value);
     scope.clearException();
     String frames;
 #if USE(BUN_JSC_ADDITIONS)
@@ -657,8 +667,6 @@ COLD String ThreadScheduler::describeError(JSGlobalObject* realm, JSValue value,
         frames = vm.onComputeErrorInfo()(vm, copy, position.line, position.column, sourceURL);
     }
 #endif
-    // Thousands can be kept, and the monitor must not fill a pipe with them.
-    constexpr unsigned longest = 2000;
     return makeString(StringView(text).left(longest), StringView(frames).left(longest - std::min(longest, text.length())));
 }
 
@@ -688,7 +696,7 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     // It may await the failed one, and any timer or server keeps that from being found as a deadlock.
     m_numberOfLooksAtJoinOfDormantThread = m_pool->findDormantThreadWithBlockedJoiner() ? m_numberOfLooksAtJoinOfDormantThread + 1 : 0;
     bool isJoinOverdue = m_numberOfLooksAtJoinOfDormantThread * periodOfLooksAtFailures >= 5_s;
-    if (isJoinOverdue && m_pool->areAllDormant() && m_watchesJoinOfRoot.exchange(false))
+    if (isJoinOverdue && (!m_warnsOfJoinOnlyIfAllAreDormant || m_pool->areAllDormant()) && m_watchesJoinOfRoot.exchange(false))
         dataLogLn("warn: join() is waiting for a Thread that only awaits, and holds up its own thread's callbacks and unhandled errors. Use asyncJoin() instead of join()");
     // A root that can go on may be what they wait for.
     bool isOverdue = isJoinOverdue || m_numberOfQuietLooks * periodOfLooksAtFailures >= (rootWaitsWithoutEnd ? 500_ms : 5_s);
@@ -756,6 +764,16 @@ COLD bool ThreadScheduler::hasUnreportedFailure()
 COLD void ThreadScheduler::reportAllFailures(VM& vm)
 {
     ThreadScheduler& self = vm.group()->scheduler();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    auto isAnyWithStarter = [&] {
+        Locker locker { self.m_lock };
+        return self.forgetHandledFailures() && std::ranges::any_of(self.m_watchedFailures, [](auto& failure) { return failure.starter && !failure.hasWarned; });
+    };
+    for (MonotonicTime end = MonotonicTime::now() + DeferredErrors::longestWait(true); isAnyWithStarter() && MonotonicTime::now() < end;) {
+        ThreadWaiter::createSync(vm)->sleep(MonotonicTime::now() + 1_ms);
+        if (scope.exception())
+            return;
+    }
     // More can keep coming.
     for (unsigned count = 0; count < 16; ++count) {
         if (self.checkFailedThread(vm, false))
