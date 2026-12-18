@@ -67,6 +67,7 @@ public:
 
     bool mayBringHandler();
     ThreadTurns open();
+    void keepThoseOfSenders();
     void didTakeDeliveries();
     bool hasTakenDeliveriesSince(uint64_t wake) const { return m_wakesAtLastTake >= wake; }
 
@@ -121,7 +122,7 @@ public:
     // If it runs reactions it keeps to the deadlines, and otherwise it only waits for a moment.
     // True if there was a turn or an error to wait for, which can have led to more.
     JS_EXPORT_PRIVATE static bool judgeAllNow(VM&, bool runsReactions);
-    // True if a fatal one is unreported.
+    // True if a test run has to fail.
     JS_EXPORT_PRIVATE static bool warnOfThoseOfOtherGroups(VM&);
     JS_EXPORT_PRIVATE static bool warnOfAll(VM&, bool haveThreadsEnded);
     // While Threads that a file has left are busy, tests only wait for the root's errors. The others are reported later, by the end of the last file.
@@ -130,6 +131,8 @@ public:
     // On a Thread. Warns of the error if the root does not get to it. The function returns whether it is the first in the queue.
     JS_EXPORT_PRIVATE static void leaveToTestRunner(JSGlobalObject*, JSValue error, const ScopedLambda<bool()>& addToQueue);
     JS_EXPORT_PRIVATE static bool isAnyStillToJudge(VM&);
+    // For a test whose wait comes after its hooks, in a later turn.
+    JS_EXPORT_PRIVATE static void keepTurnsOfSenders(VM&);
     // For the start of a test.
     JS_EXPORT_PRIVATE static bool mayEarlierErrorCome(VM&);
     // For an exit or the end of a test file, which have to fail. The texts of the errors that have been waited for in vain, or null.
@@ -169,6 +172,7 @@ private:
     bool hasOpenTurn();
     bool isJudging(VM&);
     void watch(ThreadDeferral&);
+    bool willCutOff(ThreadDeferral&);
     void watchOnItsWay(JSPromise*);
     void pruneThoseOnTheirWay();
     void planLookAndUnlock(Locker<Lock>&);
@@ -184,7 +188,7 @@ private:
     // The turns that an error had on the thread that it has left, and when they stop counting. An odd key stands for an ended starter, which can be dead.
     HashMap<uintptr_t, std::pair<ThreadTurns, MonotonicTime>> m_passedOn;
     unsigned m_sizeToPruneAt { 0 };
-    // A few of those rejections until they arrive, with their texts and when to warn of them.
+    // A few of those rejections until they arrive, with their texts and when to warn of them. After that it is infinity, for takeOverdue().
     HashMap<JSCell*, std::pair<String, MonotonicTime>> m_onTheirWay;
     // Only while tests run. The turns that have sent something since judgeAllNow() last ran reactions, or have outlasted that.
     HashSet<Ref<ThreadTurn>> m_recentTurns;

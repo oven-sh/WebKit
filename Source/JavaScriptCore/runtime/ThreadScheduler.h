@@ -214,8 +214,8 @@ public:
         virtual bool runsTests() { return false; }
         // On any thread. Whether Threads have reported errors that the root has yet to take.
         virtual bool hasErrorsForTestRunner() { return false; }
-        // Whether this thread has microtasks to run or rejections to report.
-        virtual bool hasJobsForCheckpoint(JSGlobalObject*) { return false; }
+        // Whether a join by the root would hold up an error. If indeterminate, it is only warned of when no Thread has work.
+        virtual TriState mayJoinHoldUpError(JSGlobalObject*) { return TriState::False; }
         // The pending work that the function adds is the realm's, not that of a part of the program which can be disposed of.
         virtual void callForWholeRealm(JSGlobalObject*, const ScopedLambda<void()>& function) { function(); }
 
@@ -394,9 +394,9 @@ public:
     void warnOfFailuresBehindDeadlock(VM&);
     bool hasUnreportedFailure();
     // Unref'd work keeps a join that waits for the root's own jobs from being found as a deadlock.
-    void watchJoinOfRoot();
+    void watchJoinOfRoot(bool onlyIfAllAreDormant);
     void stopWatchingJoinOfRoot() { m_watchesJoinOfRoot.store(false); }
-    // On the root, before the Threads are terminated. Their starters get no more time to join them.
+    // On the root, before the Threads are terminated. Their starters get as long to join them as other threads get to handle an error.
     JS_EXPORT_PRIVATE static void reportAllFailures(VM&);
 
     void didLeaveGarbage();
@@ -457,6 +457,7 @@ private:
     // Zero while none is watched.
     std::atomic<MonotonicTime> m_timeToLookAtFailures { };
     std::atomic<bool> m_watchesJoinOfRoot { false };
+    bool m_warnsOfJoinOnlyIfAllAreDormant { false };
     std::atomic<bool> m_isAskedToLookAtFailures { false };
     std::atomic<bool> m_hasTaskToLookAtFailures { false };
     // Only for the root VM's thread. The looks in a row between which no Thread has run.
