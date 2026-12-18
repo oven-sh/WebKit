@@ -3884,8 +3884,8 @@ void Modules::evaluateWithOwnStack(ModuleID root)
     }
     for (AbstractModuleRecord* member : stack) {
         auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(member);
-        cyclic->setStatus(CyclicModuleRecord::Status::Evaluated);
         cyclic->setEvaluationError(vm, exception->value());
+        cyclic->setStatus(CyclicModuleRecord::Status::Evaluated);
         if (JSPromise* waiting = cyclic == record ? nullptr : cyclic->topLevelCapability(); waiting && !vm.isTerminationException(exception)) [[unlikely]]
             waiting->reject(vm, exception->value());
         if (auto* compiled = dynamicDowncast<ModuleRecord>(member)) {
