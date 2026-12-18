@@ -523,7 +523,8 @@ COLD MonotonicTime ThreadCarrierPool::askRootToLookForDeadlock(MonotonicTime now
 {
     assertIsHeld(m_lock);
     bool isRootBlocked = (m_root.m_inbox.load() & ThreadCarrier::isIdleBit) && m_root.mayBeToldOfDeadlock();
-    if (isTerminating() || (!isRootBlocked && m_timesDormancyEnded.load() == m_timesDormancyBegan.load()))
+    bool hasStuckError = !!m_scheduler.deferredErrors().findThreadWithStuckError();
+    if (isTerminating() || (!isRootBlocked && !hasStuckError && m_timesDormancyEnded.load() == m_timesDormancyBegan.load()))
         return MonotonicTime::infinity();
     Seconds age = m_sightingOfSameThreads.age(2 * numberOfSwitchesOfThreads() + isRootBlocked, now);
     if (!age) {
@@ -534,7 +535,7 @@ COLD MonotonicTime ThreadCarrierPool::askRootToLookForDeadlock(MonotonicTime now
         return now + (m_ageToLookForDeadlock - age);
 
     if (isRootBlocked) {
-        bool isOverReactions = m_scheduler.deliveriesOfRoot().areDue();
+        bool isOverReactions = hasStuckError || m_scheduler.deliveriesOfRoot().areDue();
         forEachRegistrant([&](JSThread*, ThreadMailbox& mailbox) {
             isOverReactions = isOverReactions || mailbox.deliveries().areDue() || mailbox.isDormant();
         });
@@ -542,7 +543,7 @@ COLD MonotonicTime ThreadCarrierPool::askRootToLookForDeadlock(MonotonicTime now
             return MonotonicTime::infinity();
         m_isRootAskedToLookForDeadlock.store(true);
         m_root.request(ThreadCarrier::Interrupt);
-    } else if (!findDormantThreadWithBlockedJoiner())
+    } else if (!hasStuckError && !findDormantThreadWithBlockedJoiner())
         return MonotonicTime::infinity();
     else if (!m_hasTaskToLookForDeadlock.exchange(true))
         m_scheduler.client().postTask(m_group.rootVM(), reportIfIdleRootIsInDeadlock);
@@ -585,11 +586,12 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
         vm.heap.collectNow(Sync, CollectionScope::Full);
         return pool.m_wasStuckAtLastLook.store(isStuck());
     }
-    uint64_t id = pool.findDormantThreadWithBlockedJoiner();
+    uint64_t joined = pool.findDormantThreadWithBlockedJoiner();
+    uint64_t id = joined ?: scheduler.deferredErrors().findThreadWithStuckError().value_or(0);
     if (!id || std::exchange(pool.m_threadOfReportedDeadlock, id) == id)
         return;
     scheduler.warnOfFailuresBehindDeadlock(vm);
-    scheduler.client().reportDeadlock(vm, makeString(startOfDeadlockMessage, "asyncJoin() instead of join() to wait for Thread "_s, id));
+    scheduler.client().reportDeadlock(vm, makeString(startOfDeadlockMessage, joined ? "asyncJoin() instead of join() to wait for Thread "_s : "an asynchronous wait to let the error above be reported by Thread "_s, id));
 }
 
 } // namespace JSC

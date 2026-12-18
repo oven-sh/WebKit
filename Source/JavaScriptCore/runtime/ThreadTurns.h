@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "Options.h"
 #include <JavaScriptCore/JSExportMacros.h>
 #include <wtf/Deque.h>
 #include <wtf/Function.h>
@@ -40,6 +41,7 @@ public:
     // Not under the lock of a mailbox.
     void endPart();
     void holdUp(ThreadDeferral&);
+    void dropWokenDeferrals();
 
     // A wait of the test runner has timed out on it. A thread that polls has one turn for life.
     std::atomic<bool> hasOutlastedWait { false };
@@ -56,11 +58,12 @@ class TurnsOfThread {
 public:
     ThreadTurn& ensureOwn(DeferredErrors&);
     void adoptPart(Ref<ThreadTurn>&& turn) { m_current.append(WTF::move(turn)); }
+    bool isCurrent(ThreadTurn& turn) const { return m_current.containsIf([&](auto& each) { return each.ptr() == &turn; }); }
     bool hasParts() const { return m_numberEnded < m_current.size(); }
     void endParts();
     void end();
 
-    bool mayBringHandler(bool areDeliveriesDue);
+    bool mayBringHandler();
     ThreadTurns open();
     void didTakeDeliveries();
     bool hasTakenDeliveriesSince(uint64_t wake) const { return m_wakesAtLastTake >= wake; }
@@ -81,7 +84,6 @@ private:
     unsigned m_sizeToPruneAt { 0 };
     // Its own, with the time at which they stop counting.
     Vector<std::pair<Ref<ThreadTurn>, MonotonicTime>> m_earlier;
-    MonotonicTime m_timeToForgetEarlier;
     MonotonicTime m_timeToStopReusing;
     uint64_t m_wakesAtLastTake { 0 };
 };
@@ -92,6 +94,9 @@ class DeferredErrors {
 public:
     explicit DeferredErrors(VMGroup&);
     ~DeferredErrors();
+
+    // For other threads.
+    static Seconds longestWait(bool isHeardOrInTest) { return Seconds::fromMilliseconds(Options::jsThreadErrorDeadline()) * (isHeardOrInTest ? 1 : 10); }
 
     // After the rejections of the current thread's turn have been reported or deferred.
     JS_EXPORT_PRIVATE static void endTurn(VM&);
@@ -104,22 +109,28 @@ public:
     JS_EXPORT_PRIVATE static bool shouldDefer(VM&, JSCell* error);
     // Whether the current turn is the root's, and has run reactions that another thread sent.
     JS_EXPORT_PRIVATE static bool isInReaction(VM&);
-    // The cells are the errors and the realm, or else their owners, which report them in their own way. The function is called on this thread, and can be destroyed on any.
-    JS_EXPORT_PRIVATE static void defer(JSGlobalObject*, Vector<JSCell*>&&, Function<void()>&& judge);
+    // The function is called on this thread, and can be destroyed on any. The other cells are kept for it, and the caller keeps them until this returns.
+    // An owner reports the errors in its own way.
+    JS_EXPORT_PRIVATE static void defer(JSGlobalObject*, Vector<JSCell*>&& errors, Function<void()>&& judge, const Vector<JSCell*>& otherCells = { }, bool hasOwner = false);
     // For the end of a test. False if there is nothing to wait for.
     JS_EXPORT_PRIVATE static bool tryCallWhenJudged(JSGlobalObject*, Function<void()>&&);
     // For an exit, or wherever else a later task is too late. The first blocks and runs script, and the second only prints.
     // If it runs reactions it keeps to the deadlines, and otherwise it only waits for a moment.
     // True if there was a turn or an error to wait for, which can have led to more.
     JS_EXPORT_PRIVATE static bool judgeAllNow(VM&, bool runsReactions);
-    JS_EXPORT_PRIVATE static void warnOfAll(VM&);
-    // The texts of errors that their thread has not got to in time, and now never will. The caller reports that instead. Null if there are none.
-    JS_EXPORT_PRIVATE static String takeOverdue(VM&, bool onlyFatal);
+    JS_EXPORT_PRIVATE static void warnOfAll(VM&, bool haveThreadsEnded);
+    // While Threads that a file has left are busy, tests only wait for the root's errors. The others are reported later, by the end of the last file.
+    JS_EXPORT_PRIVATE static void willEndLastTestFile(VM&);
+    JS_EXPORT_PRIVATE static void didEndTestFile(VM&, bool wasSlow, bool wasLast);
+    // For an exit or the end of a test file, which have to fail. The texts of the errors that have been waited for in vain, or null.
+    JS_EXPORT_PRIVATE static String takeOverdue(VM&, bool isExit);
 
     // For the monitor, which keeps the deadlines. It looks without its lock.
     bool isAny() const { return m_numberWatched.load(); }
     MonotonicTime timeToLook() const { return m_timeToLook.load(); }
     void look();
+    // Its id. Only a turn of that thread or of the root can still report the error.
+    std::optional<uint64_t> findThreadWithStuckError();
 
     // On the root, also while it waits. Makes the texts that starters may not make.
     static void describeFailures(VM&);
@@ -133,15 +144,19 @@ private:
     void prunePassedOn();
     void start(JSGlobalObject*, ThreadDeferral&, const ThreadTurns&, Vector<JSCell*>&&);
     void run(VM&, ThreadDeferral&);
-    // Prints its errors if its thread has not got to them. It may still do so.
-    void stopWatching(ThreadDeferral&, bool printsAnyway = false);
+    void stopWatching(ThreadDeferral&);
+    void warn(ThreadDeferral&, bool isLastChance);
+    Vector<String> texts(ThreadDeferral&);
     void addTextsOfFailures(VM&);
     void remove(ThreadDeferral&);
     bool hasUnhandled(ThreadDeferral&);
-    // Returns the time until its next step, if it has one.
-    Seconds escalate(ThreadDeferral&);
+    bool isUnreported(ThreadDeferral&);
+    bool isInQueueOfRoot(ThreadDeferral&);
+    void lookAt(ThreadDeferral&, Seconds age);
     Vector<Ref<ThreadDeferral>> all();
     Vector<Ref<ThreadDeferral>> errors();
+    Vector<Ref<ThreadDeferral>> errorsThatTestsWaitFor();
+    bool hasLeftovers() const { return m_leftovers.load() != Leftovers::None; }
 
     VMGroup& m_group;
     Lock m_lock;
@@ -150,12 +165,16 @@ private:
     std::atomic<unsigned> m_numberWatched { 0 };
     std::atomic<MonotonicTime> m_timeToLook { MonotonicTime::infinity() };
     ListHashSet<Ref<ThreadDeferral>> m_all;
-    // The turns that an error had on the thread that it has left, and its deadline. An odd key stands for an ended starter, which can be dead.
+    // The turns that an error had on the thread that it has left, and when they stop counting. An odd key stands for an ended starter, which can be dead.
     HashMap<uintptr_t, std::pair<ThreadTurns, MonotonicTime>> m_passedOn;
     unsigned m_sizeToPruneAt { 0 };
-    // Only while tests run. The turns that have sent something since judgeAllNow() last ran reactions.
+    // Only while tests run. The turns that have sent something since judgeAllNow() last ran reactions, or have outlasted that.
     HashSet<Ref<ThreadTurn>> m_recentTurns;
     unsigned m_numberOfTurnsToPruneAt { 0 };
+    // A runner that cannot tell takes each file for the last.
+    enum class Leftovers : uint8_t { None, OfEarlierFile, OfLastFile };
+    std::atomic<Leftovers> m_leftovers { Leftovers::None };
+    std::atomic<MonotonicTime> m_timeOfLastWarning;
 };
 
 } // namespace JSC

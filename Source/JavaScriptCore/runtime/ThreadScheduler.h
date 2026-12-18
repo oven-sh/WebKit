@@ -210,10 +210,8 @@ public:
         // See DeferredErrors. Whether a report now would end the process, or whatever else the group is.
         virtual bool wouldErrorBeFatal(JSGlobalObject*, bool /* isRejection */) { return false; }
         virtual bool runsTests() { return false; }
-        // These two are called by the monitor. Has the root raise what takeOverdue() returns.
-        virtual void postFatalErrors(VM&) { }
-        // The root has not got to that. No other thread may run script for it, which can be compiled for the root alone. False if the group is ending already.
-        virtual bool tryExitForFatalErrors(const String&) { return false; }
+        // On any thread. Whether Threads have reported errors that the root has yet to take.
+        virtual bool hasErrorsForTestRunner() { return false; }
 
         // The client's own copy, which is kept up to date when the stack changes.
         virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }
@@ -349,7 +347,9 @@ public:
     bool checkUncaughtFailure(VM&);
     // From any thread. Such a one counts until the root has finished reporting it.
     bool hasUncaughtFailure() const { return m_numberOfUncaughtFailures.load(); }
-    bool isFailureLeftToRoot(JSCell*);
+    // The root takes them in order.
+    uint64_t numberOfUncaughtFailuresAdded() const { return m_numberOfUncaughtFailuresAdded.load(); }
+    uint64_t numberOfUncaughtFailuresTaken() const { return m_numberOfUncaughtFailuresTaken.load(); }
     // For Client::reportUncaughtException(): the thread that has failed.
     JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
@@ -434,6 +434,8 @@ private:
     Lock m_lock;
     Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);
     std::atomic<unsigned> m_numberOfUncaughtFailures { 0 };
+    std::atomic<uint64_t> m_numberOfUncaughtFailuresAdded { 0 };
+    std::atomic<uint64_t> m_numberOfUncaughtFailuresTaken { 0 };
     JSThread* m_reportedThread { nullptr }; // Only for the root VM's thread.
 
     // Those that no event loop has come to, as far as there is room.

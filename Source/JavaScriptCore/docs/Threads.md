@@ -422,8 +422,8 @@ newest reaction. Where the registrant changes, the list has a marker. A thread t
   if a dormant Thread is being joined and the embedder has no work.
 - **Errors.** A turn that sends deliveries has a `ThreadTurn`, which is open until it and the turns that take them have ended or begun to wait. Waits for a `Lock`, for a helper and short sleeps do not count.
   `DeferredErrors` puts off judging a rejection or a failure until the turns that it belongs to have closed: those whose deliveries its turn took, its thread's own recent ones, and those of a thread that passed it on.
-  Nothing blocks. The monitor wakes the judge after `jsThreadErrorDeadline`, and if that does not respond, a text that was made in advance stands in for the error.
-  A fatal one is raised by the root, or else the monitor ends the group without running script. Any other is printed as a warning. An embedder calls `endTurn()` behind its rejections.
+  Nothing blocks, and an error is only ever judged on its own thread, after the reactions that are due there. The monitor ends the wait for other threads after `jsThreadErrorDeadline`, or ten times that for a fatal error.
+  A text is made in advance, for a warning and for an exit or the end of a test file that comes first. A blocked thread's error also makes the root look for a deadlock. An embedder calls `endTurn()` behind its rejections.
 
 An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
 queued before that, so with threads the loop awaits a promise instead. It then goes on in the async context of its own `await`, which a driver

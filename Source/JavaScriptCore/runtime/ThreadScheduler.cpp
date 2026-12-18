@@ -540,7 +540,7 @@ void ThreadScheduler::waitWithLocksSetAside(VM& vm, const ScopedLambda<void()>& 
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     auto& fiber = static_cast<ThreadFiber&>(ThreadParker::current(vm));
-    SetForScope staysInTurn { fiber.staysInTurn, duration < 1_s };
+    SetForScope staysInTurn { fiber.staysInTurn, duration < DeferredErrors::longestWait(vm.group()->scheduler().client().runsTests()) };
     fiber.park(vm, MonotonicTime::now() + duration);
 }
 
@@ -742,6 +742,7 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
         Locker locker { m_lock };
         m_failures.append({ thread, isUncaught });
         m_numberOfUncaughtFailures += isUncaught;
+        m_numberOfUncaughtFailuresAdded += isUncaught;
         replaceWatchedFailure(thread, { { thread, isUncaught }, nullptr });
     }
     m_pool->wakeWaitersForAllThreads();
@@ -785,12 +786,6 @@ bool ThreadScheduler::checkFailedThread(VM& vm, bool mayDefer)
     return true;
 }
 
-COLD bool ThreadScheduler::isFailureLeftToRoot(JSCell* thread)
-{
-    Locker locker { m_lock };
-    return m_failures.findIf([&](auto& failure) { return failure.thread == thread; }) != m_failures.end();
-}
-
 COLD bool ThreadScheduler::checkUncaughtFailure(VM& vm)
 {
     Locker locker { m_lock };
@@ -807,6 +802,7 @@ COLD bool ThreadScheduler::checkUncaughtFailure(VM& vm)
 
 void ThreadScheduler::judgeFailureOnRoot(VM& vm, Failure failure)
 {
+    m_numberOfUncaughtFailuresTaken += failure.isUncaught;
     auto uncount = makeScopeExit([&] { m_numberOfUncaughtFailures -= failure.isUncaught; });
     if (vm.hasPendingTermination() || vm.executionForbidden())
         return;
