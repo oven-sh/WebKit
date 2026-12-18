@@ -7326,7 +7326,7 @@ JSPromise* Modules::askLoaderForImport(ModuleID module, std::optional<int64_t> r
     {
         SetForScope stackPointerOfImport(m_instance.vm->aotState().stackPointerOfImport, currentStackPointer());
         ModuleRecord* made = recordIfExists(module);
-        bool isBeingMadeInline = made && loader()->isMakingModuleInline(made->moduleKey());
+        bool isBeingMadeInline = made && loader()->isMakingModuleInline(*m_instance.vm, made->moduleKey());
         record = isCommonJSModuleOrFacade(module) ? recordOfCommonJSFile(module, isBeingMadeInline ? LoadOfFile::IsAskedFor : LoadOfFile::IsRootOfImport) : exposeRecord(module, RecordHolder::Loader);
     }
     JSPromise* loaded = scope.exception() ? nullptr : loader()->requestImportModuleForKey(m_instance.globalObject, record->moduleKey(), Identifier(), nullptr, nullptr, ModulePhase::Evaluation, referrerAsyncOrder.value_or(-1), record, resultPromise);

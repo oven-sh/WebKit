@@ -1660,6 +1660,13 @@ public:
 #if ENABLE(AOT)
     // While the innermost queue is this one, reactions go to the normal microtask queue. It stays in the chain so that the collector still visits it.
     SynchronousModuleQueue* m_suspendedSynchronousModuleQueue { nullptr };
+    // See JSModuleLoader::isMakingModuleInline(). Not in the loader, which other threads use while the module's script runs.
+    struct ModuleBeingMadeInline {
+        const JSCell* loader;
+        UniquedStringImpl* key;
+        const ModuleBeingMadeInline* outer;
+    };
+    const ModuleBeingMadeInline* m_moduleBeingMadeInline { nullptr };
 #endif
     // The queue that reactions are diverted to.
     SynchronousModuleQueue* synchronousModuleQueue() const

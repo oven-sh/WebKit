@@ -1060,7 +1060,8 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                     RETURN_IF_EXCEPTION(scope, nullptr);
                     if (!hasFailed) {
 #if ENABLE(AOT)
-                        SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
+                        const VM::ModuleBeingMadeInline beingMade { this, resolved.impl(), vm.m_moduleBeingMadeInline };
+                        SetForScope moduleBeingMadeInline(vm.m_moduleBeingMadeInline, &beingMade);
 #endif
                         JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result());
                         RETURN_IF_EXCEPTION(scope, nullptr);

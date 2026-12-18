@@ -1697,7 +1697,7 @@ void Modules::copyExportsOfFinishedFile(ModuleID facade)
         return;
     if (LoadedModule* loaded = loadedIfExists(*file); loaded && loaded->didCompleteExportsForImport)
         return;
-    if (loader()->isMakingModuleInline(moduleKey(facade)) || loader()->isMakingModuleInline(moduleKey(*file)))
+    if (loader()->isMakingModuleInline(*m_instance.vm, moduleKey(facade)) || loader()->isMakingModuleInline(*m_instance.vm, moduleKey(*file)))
         return;
     JSValue value = exportsSeenByLoader(*file);
     RETURN_IF_EXCEPTION(scope, void());

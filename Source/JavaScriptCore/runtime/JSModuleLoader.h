@@ -281,7 +281,15 @@ public:
     }
     JS_EXPORT_PRIVATE JSPromise* loadModuleSync(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&);
 #if ENABLE(AOT)
-    bool isMakingModuleInline(const Identifier& key) const { return m_moduleBeingMadeInline && m_moduleBeingMadeInline == key.impl(); }
+    // Of the modules that the current thread is making in this loader, only the innermost counts.
+    bool isMakingModuleInline(VM& vm, const Identifier& key) const
+    {
+        for (auto* each = vm.m_moduleBeingMadeInline; each; each = each->outer) {
+            if (each->loader == this)
+                return each->key == key.impl();
+        }
+        return false;
+    }
     bool hasResolutionFailure(const ResolutionMapKey& key) const { return m_resolutionFailures.contains(key); }
     void setRealmWithLoadsWithoutCells(JSGlobalObject* realm) { m_realmWithLoadsWithoutCells = realm; }
     JS_EXPORT_PRIVATE ModuleRegistryEntry* addEntryIfLoadedWithoutCells(const Identifier& key);
@@ -384,7 +392,6 @@ private:
     bool m_hasAliasedLoadedModules { false };
     bool m_hasUncompiledImporterOfCompiledModule { false };
     JSGlobalObject* m_realmWithLoadsWithoutCells { nullptr };
-    UniquedStringImpl* m_moduleBeingMadeInline { nullptr };
 #endif
 
     WriteBarrier<JSScope> m_moduleScope;

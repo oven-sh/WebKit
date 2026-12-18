@@ -3674,7 +3674,7 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
         return makeRecordWithoutExports(module);
     noteLoadOfFile(module);
     RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, void());
-    if (statusAtStart == ModuleStatus::Failed && loader()->isMakingModuleInline(moduleKey(module)) && !loaderKeepsErrorsOfFetchedFiles(vm)) {
+    if (statusAtStart == ModuleStatus::Failed && loader()->isMakingModuleInline(vm, moduleKey(module)) && !loaderKeepsErrorsOfFetchedFiles(vm)) {
         if (ModuleRecord* record = recordIfExists(module); record && record->threwInUnsettledMakeStep() && !ofThread().innermostEagerLoad)
             dropErrorOfFileReachedBySecondLoad(fileOf(module));
         return;
