@@ -1695,6 +1695,14 @@ struct Machine {
         return rowOffset ? memo[memoIndex(row + rowOffset, at)] : 0;
     }
 
+    // For a lazy run at a place where what follows cannot begin. A run may come to no other place, so it asks now and then: else it would be read again from each of its places.
+    ALWAYS_INLINE uint32_t findFailedRunSuffixWhilePassing(const FlatOp* from, unsigned row, unsigned taken)
+    {
+        if ((taken - from->target + 1) % minTrackedRunLength || !turnsAroundHaveTakenSomething(from->memoRow))
+            return 0;
+        return findFailedRunSuffix(from, row, position);
+    }
+
     // Without its mark a run would be read again from each of its places, so the search gives up at the next step.
     ALWAYS_INLINE void giveUpBehindLastTablePosition()
     {
@@ -2277,7 +2285,8 @@ struct Machine {
                     }
                     if (!takeTurnsOfFailedSearch(entry))
                         return Step::HitLimit;
-                }
+                } else if (uint32_t rest = findFailedRunSuffixWhilePassing(from, row, frame.limit))
+                    return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                 if (!extendLazyRun(from, frame.limit, length - from->needed))
                     return passPlacesSince(begin) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                 ++frame.limit;
@@ -2307,7 +2316,8 @@ struct Machine {
                     }
                     if (!takeTurnsOfFailedSearch(entry))
                         return Step::HitLimit;
-                }
+                } else if (uint32_t rest = findFailedRunSuffixWhilePassing(from, row, frame.limit))
+                    return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                 if (frame.limit == from->argument || position >= length - from->needed || !contains(characterSets[from->set], input[position]))
                     return passPlacesSince(begin) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                 ++frame.limit;
