@@ -97,14 +97,9 @@ MacroAssembler::Jump ImageCodeAddressing::branchTestTableByte(MacroAssembler::Re
     return m_jit.branchTest8(condition, MacroAssembler::BaseIndex(scratch, character, MacroAssembler::TimesOne), MacroAssembler::TrustedImm32(1 << bit));
 }
 
-MacroAssembler::Jump ImageCodeAddressing::branchTestBuiltInClassTable(MacroAssembler::ResultCondition condition, GPRReg character, Yarr::CharacterClass::Table table)
+MacroAssembler::Jump ImageCodeAddressing::branchTestBuiltInClassTable(MacroAssembler::ResultCondition condition, GPRReg character, uint8_t tableBit)
 {
-    std::optional<uint8_t> bitPlane = Yarr::builtInClassBitPlane(table);
-    if (!bitPlane) {
-        fail(Yarr::JITFailureReason::UnlistedSharedTable);
-        return m_jit.jump();
-    }
-    return branchTestTableByte(condition, character, Yarr::SharedTableID::BuiltInClassBitPlanes, reachOfRegExpTables, *bitPlane);
+    return branchTestTableByte(condition, character, Yarr::SharedTableID::BuiltInClassBitPlanes, reachOfRegExpTables, tableBit);
 }
 
 MacroAssembler::Jump ImageCodeAddressing::branchTestLatin1Table(MacroAssembler::ResultCondition condition, GPRReg character, const Yarr::CharacterClass::ByteTable& table)

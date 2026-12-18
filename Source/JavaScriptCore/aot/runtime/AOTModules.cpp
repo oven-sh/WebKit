@@ -46,6 +46,7 @@
 #include "ExceptionHelpers.h"
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
+#include "AOTClosure.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "JSMicrotask.h"
@@ -768,6 +769,7 @@ void Modules::delegateToHostUnlessEvaluated(ModuleID module, DelegatedBy delegat
 void Modules::delegateToHost(ModuleID file)
 {
     m_evictedFiles.set(file.index());
+    releaseModuleFormOf(file);
     didChangeLinkState();
     m_filesAskedAbout.clear(file.index());
     m_filesWhoseGraphHasBegun.clear(file.index());
@@ -1076,6 +1078,9 @@ bool Modules::delegatesToHost(ModuleID module)
 
 void Modules::setStatus(ModuleID module, ModuleStatus status)
 {
+    // The next require() runs the file itself. It is not answered with the module.
+    if (status == ModuleStatus::Unlinked && !m_filesWhoseModuleFormIsDone.isEmpty()) [[unlikely]]
+        releaseModuleFormOf(module);
     if (ModuleRecord* record = recordIfExists(module)) {
         record->setStatus(recordStatusFor(status));
         didChangeStatusInRecord(module);
@@ -4376,6 +4381,12 @@ JSObject* Modules::capturedExports(ModuleID module)
     return loaded.capturedExports;
 }
 
+JSObject* Modules::deferredExportsSource(ModuleID module) const
+{
+    const LoadedModule* loaded = loadedIfExists(module);
+    return loaded ? loaded->deferredExportsSource.get() : nullptr;
+}
+
 bool Modules::isDeferredExportOfBuiltinModule(ModuleID module, const Identifier& name) const
 {
     const LoadedModule* loaded = loadedIfExists(module);
@@ -4400,7 +4411,7 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
     RETURN_IF_EXCEPTION(scope, { });
     if (value != JSValue(captured))
         return value;
-    value = loaded.deferredExportsSource->get(realm, name);
+    value = readFromDeferredExportsSource(module, loaded.deferredExportsSource.get(), name);
     RETURN_IF_EXCEPTION(scope, { });
     JSValue filledMeanwhile = storedValue(realm, captured, name);
     if (filledMeanwhile != JSValue(captured))
@@ -4429,7 +4440,28 @@ JSValue Modules::readDeferredExport(ModuleID module, const Identifier& name)
     JSObject* source = loaded ? loaded->deferredExportsSource.get() : nullptr;
     if (!source)
         return { };
-    RELEASE_AND_RETURN(scope, source->get(m_instance.globalObject, name));
+    RELEASE_AND_RETURN(scope, readFromDeferredExportsSource(module, source, name));
+}
+
+// As in SyntheticModuleRecord::materializeLazyExport(): a getter that comes back to its export is called once more. After that there
+// is no value, and compiled code reads the variable of an export without a check, so nothing is linked to it.
+JSValue Modules::readFromDeferredExportsSource(ModuleID module, JSObject* source, const Identifier& name)
+{
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (std::ranges::count(m_deferredExportsBeingRead, std::pair { module, name.impl() }) > 1) [[unlikely]] {
+        throwException(realm, scope, createTDZError(realm, StringView(name.string())));
+        return { };
+    }
+    if (m_callsGettersOfBuiltinModulesAlone && !isReadByBuiltinCodeAlone(realm, source, name)) [[unlikely]] {
+        throwException(realm, scope, createTDZError(realm, StringView(name.string())));
+        return { };
+    }
+    m_deferredExportsBeingRead.append({ module, name.impl() });
+    JSValue value = source->get(realm, name);
+    m_deferredExportsBeingRead.removeLast();
+    RETURN_IF_EXCEPTION(scope, { });
+    return value;
 }
 
 bool Modules::hasCapturedExport(ModuleID module, const Identifier& name)
@@ -4561,12 +4593,16 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     }
 
     bool ranCode = false;
-    if (status(module) == ModuleStatus::Unlinked) {
+    // A module that isn't compiled gets the namespace while it is linked itself. The link under way then links this module too, or
+    // has begun to, and a link of its own would leave it LINKED where that one fails.
+    if (status(module) == ModuleStatus::Unlinked && !m_isLinking) {
         link(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
         ranCode = true;
     }
     if ((moduleData.capturesExports() || moduleData.kind == ModuleKind::CommonJs) && !didCaptureExports(module)) {
+        // This can run a file, and what that asks for has nothing to do with the link under way.
+        SetForScope isLinking(m_isLinking, false);
         captureExports(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
         ranCode = true;
@@ -7973,6 +8009,42 @@ bool Modules::answersRequireOfFile(ModuleID form)
     return wasRequired(form) || (hasEntry && hasNotBegun(*file) && status(form) == ModuleStatus::Evaluated);
 }
 
+void Modules::didRunCommonJSFile(ModuleID file)
+{
+    if (!m_moduleFormsOfFiles) {
+        m_moduleFormsOfFiles.emplace();
+        for (unsigned index = 0; index < m_table.size(); ++index) {
+            ModuleID form(index);
+            if (!data(form).hasTypeInPath()) [[likely]]
+                continue;
+            String path = m_table.fullPath(form);
+            size_t mark = path.reverseFind('?');
+            StringView pathOfFile = mark == notFound ? StringView() : StringView(path).left(mark);
+            if (!pathOfFile.endsWith(".cjs"_s) && !pathOfFile.endsWith(".cts"_s))
+                continue;
+            std::optional<ModuleID> fileOfForm = m_table.findByPath(pathOfFile);
+            if (fileOfForm && moduleFormOf(*fileOfForm) == form)
+                m_moduleFormsOfFiles->add(*fileOfForm, form);
+        }
+    }
+    auto found = m_moduleFormsOfFiles->find(file);
+    if (found == m_moduleFormsOfFiles->end()) [[likely]]
+        return;
+    ModuleStatus statusOfForm = status(found->value);
+    if (statusOfForm != ModuleStatus::Unlinked && statusOfForm != ModuleStatus::Linked)
+        return;
+    setStatus(found->value, ModuleStatus::Evaluated);
+    m_filesWhoseModuleFormIsDone.add(file);
+}
+
+void Modules::releaseModuleFormOf(ModuleID file)
+{
+    if (!m_filesWhoseModuleFormIsDone.remove(file)) [[likely]]
+        return;
+    if (ModuleID form = m_moduleFormsOfFiles->get(file); status(form) == ModuleStatus::Evaluated)
+        setStatus(form, ModuleStatus::Unlinked);
+}
+
 static bool wasRequiredInPlaceOfCode(const Modules& modules, ModuleID form)
 {
     std::optional<ModuleID> file = fileOfForm(modules, form);
@@ -10999,6 +11071,7 @@ ModuleRecord::ModuleRecord(Instance& instance, Structure* structure, JSModuleLoa
     , m_instance(instance)
     , m_module(module)
 {
+    setMayReexportLazyExports();
 }
 
 ModuleRecord* ModuleRecord::create(Instance& instance, Structure* structure, JSModuleLoader* loader, const Identifier& moduleKey, ModuleID module)
@@ -11073,6 +11146,11 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
     }
     recordTerminationAfterEvaluation(globalObject->vm(), exception);
     return invalidIndex;
+}
+
+void ModuleRecord::finishLinkingWithCycle(Status status)
+{
+    modules().finishLinkingWithCycle(m_module, static_cast<ModuleStatus>(status));
 }
 
 void ModuleRecord::didChangeStatus()
@@ -11396,6 +11474,48 @@ void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
         modules->failMainModuleThatWaited();
 }
 
+Vector<CyclicModuleRecord*> Modules::allRecords() const
+{
+    Vector<CyclicModuleRecord*> records;
+    records.reserveInitialCapacity(m_records.size());
+    for (ModuleRecord* record : m_records.values())
+        records.append(record);
+    return records;
+}
+
+Vector<CyclicModuleRecord*> ModuleRecord::recordsOfProgram(JSGlobalObject* globalObject)
+{
+    Modules* modules = globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr;
+    return modules ? modules->allRecords() : Vector<CyclicModuleRecord*>();
+}
+
+LinkScope::LinkScope(JSGlobalObject* globalObject)
+    : m_modules(globalObject->vm().hasCompiledCode() ? modulesOf(globalObject) : nullptr)
+{
+    if (!m_modules)
+        return;
+    auto around = std::exchange(m_modules->m_modulesLinkingWithCycle, { });
+    m_count = around.count;
+    m_lowestIndex = around.lowestIndex;
+    m_wasLinking = std::exchange(m_modules->m_isLinking, true);
+    m_wasListed = std::exchange(m_modules->m_isLinkListed, std::exchange(m_modules->m_isNextLinkListed, false));
+#if ASSERT_ENABLED
+    unsigned number = ++m_modules->m_numberOfLinks;
+    if (m_modules->m_isLinkListed && m_modules->m_numberOfLinksWhenListed + 1 == number)
+        m_modules->m_numberOfListedLink = number;
+#endif
+}
+
+LinkScope::~LinkScope()
+{
+    if (!m_modules)
+        return;
+    ASSERT(!m_modules->m_modulesLinkingWithCycle.count);
+    m_modules->m_modulesLinkingWithCycle = { m_count, m_lowestIndex };
+    m_modules->m_isLinking = m_wasLinking;
+    m_modules->m_isLinkListed = m_wasListed;
+}
+
 void ModuleRecord::didFailLink(JSGlobalObject* globalObject)
 {
     if (Modules* modules = modulesOf(globalObject))
@@ -11540,9 +11660,89 @@ bool ModuleRecord::tryDeferFetchFulfillment(JSPromise* fetched, AbstractModuleRe
     return compiled && modules().tryDeferFetchFulfillment(fetched, compiled, m_module);
 }
 
-void ModuleRecord::generateDeferredSyntheticModules(JSGlobalObject*, VisitedModuleRecords& visited)
+void ModuleRecord::generateDeferredSyntheticModules(JSGlobalObject*, LinkPreparation& preparation)
 {
-    modules().captureSyntheticExports(m_module, visited);
+    modules().captureSyntheticExports(m_module, preparation);
+}
+
+void ModuleRecord::readDeferredExportsOfImports(const LinkPreparation& preparation)
+{
+    modules().readDeferredExportsOfImports(m_module, preparation);
+}
+
+bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    Modules* modules = modulesOf(globalObject);
+    if (!modules || !dynamicDowncast<CyclicModuleRecord>(root))
+        return false;
+    auto* compiled = dynamicDowncast<ModuleRecord>(root);
+    return !compiled || modules->data(compiled->module()).reachesUncompiledCode();
+}
+
+void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(root);
+    modulesOf(globalObject)->listImporters({ compiled ? std::optional(compiled->module()) : std::nullopt, root }, preparation);
+}
+
+void ModuleRecord::readDeferredExportsOfImporter(JSGlobalObject* globalObject, uint32_t module)
+{
+    modulesOf(globalObject)->readDeferredExportsOfImporter(ModuleID(module));
+}
+
+void ModuleRecord::willLinkListedModules(JSGlobalObject* globalObject)
+{
+    modulesOf(globalObject)->willLinkListedModules();
+}
+
+#if ASSERT_ENABLED
+bool ModuleRecord::isLinkListed(JSGlobalObject* globalObject)
+{
+    Modules* modules = modulesOf(globalObject);
+    return modules && modules->isLinkListed();
+}
+#endif
+
+// Whether listImporters() has listed all that the link under way comes to.
+bool Modules::isLinkListed() const
+{
+#if ASSERT_ENABLED
+    return m_isLinkListed && m_numberOfListedLink == m_numberOfLinks;
+#else
+    return m_isLinkListed;
+#endif
+}
+
+bool isReadByBuiltinCodeAlone(JSGlobalObject* globalObject, JSObject* source, PropertyName name)
+{
+    if (!source || source->type() == ProxyObjectType)
+        return false;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    PropertySlot slot(source, PropertySlot::InternalMethodType::GetOwnProperty);
+    bool isOwnMember = source->methodTable()->getOwnPropertySlot(source, globalObject, name, slot);
+    if (scope.exception()) [[unlikely]] {
+        scope.clearExceptionExceptTermination();
+        return false;
+    }
+    if (!isOwnMember || !slot.isAccessor())
+        return isOwnMember && (slot.isValue() || slot.isCustom());
+    auto* getter = dynamicDowncast<JSFunction>(slot.getterSetter()->getter());
+    if (!getter)
+        return false;
+    if (auto* closure = dynamicDowncast<Closure>(getter))
+        return closure->isOfBuiltinModule();
+    return getter->isBuiltinFunction();
+}
+
+bool ModuleRecord::isDeferredExportReadByProgram(JSGlobalObject* globalObject, const Resolution& resolution)
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(resolution.moduleRecord);
+    if (!compiled || resolution.compiledExportIndex || compiled->isReplacedByMock())
+        return false;
+    Modules& modules = compiled->modules();
+    ModuleID module = modules.moduleWithNamesOf(compiled->m_module);
+    return modules.isDeferredExportOfBuiltinModule(module, resolution.localName) && !isReadByBuiltinCodeAlone(globalObject, modules.deferredExportsSource(module), resolution.localName);
 }
 
 unsigned ModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, ModuleLinkingStack& stack, unsigned index, RefPtr<ScriptFetcher> scriptFetcher)
@@ -12116,6 +12316,28 @@ JSValue ModuleRecord::readDeferredExport(const Identifier& name)
 {
     auto scope = DECLARE_THROW_SCOPE(vm());
     RELEASE_AND_RETURN(scope, modules().readDeferredExport(modules().moduleWithNamesOf(m_module), name));
+}
+
+bool ModuleRecord::isReadingDeferredExport(const Resolution& resolution)
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(resolution.moduleRecord);
+    if (!compiled || !compiled->modules().isReadingSomeDeferredExport() || compiled->isReplacedByMock()) [[likely]]
+        return false;
+    ModuleID module = compiled->modules().moduleWithNamesOf(compiled->m_module);
+    // A getter that came back to its export was called once more and may have given the value.
+    return compiled->modules().isReadingDeferredExport(module, resolution.localName.impl()) && !compiled->modules().capturedValueIfInitialized(module, resolution.localName, { });
+}
+
+auto ModuleRecord::stateOfDeferredExport(AbstractModuleRecord* exporter, const Identifier& name) -> LazyExportState
+{
+    auto* compiled = dynamicDowncast<ModuleRecord>(exporter);
+    if (!compiled || compiled->isReplacedByMock())
+        return LazyExportState::HasValue;
+    Modules& modules = compiled->modules();
+    ModuleID module = modules.moduleWithNamesOf(compiled->m_module);
+    if (!modules.isDeferredExportOfBuiltinModule(module, name))
+        return LazyExportState::HasValue;
+    return modules.isReadingDeferredExport(module, name.impl()) ? LazyExportState::IsBeingRead : LazyExportState::HasNoValue;
 }
 
 void ModuleRecord::readDeferredExportForBinding(JSGlobalObject* globalObject, const Resolution& resolution)
