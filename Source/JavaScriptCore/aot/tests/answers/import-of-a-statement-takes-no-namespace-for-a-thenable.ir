@@ -1,5 +1,5 @@
 # main.js: print(typeof (await import.statement("./thenable.js")).then); print(await import("./thenable.js")); print(typeof (await import.statement("./thenable.js")).then);
-# And the two forms again, by a name that the loader resolves.
+# And the two forms again by name. It is the key of the module: on Windows the shell resolves no relative name against a path without a drive.
 # thenable.js: export const then = resolve => resolve("import() has called then");
 # RUN(NONE): run-in-shell mechanisms=none globalThis.callsBack = resolve => resolve("import() has called then");
 # NONE: function
@@ -36,7 +36,7 @@ function f0 name="main" module=m0 kind=Module flags=[IsAsync] results=[{type=any
     v12 = PropGet v11 key="then"
     v13 = TypeOf v12
     v14 = Call v5, -, v13
-    v15 = String string="./thenable.js"
+    v15 = String string="/thenable.js"
     v16 = ImportDynamic v15 referrer=m0 [allNamesAreKnown]
     v17 = Await v16
     v18 = Call v5, -, v17
