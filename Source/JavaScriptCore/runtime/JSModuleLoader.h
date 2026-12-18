@@ -89,6 +89,26 @@ public:
     JS_EXPORT_PRIVATE static JSModuleLoader* create(JSGlobalObject*, VM&, JSScope* moduleScope);
 
     JSScope* moduleScope() const { return m_moduleScope.get(); }
+#if USE(BUN_JSC_ADDITIONS)
+    // Whether an import of any module can end at a lazy export, or only one of the module that has it.
+    bool hasReexportedLazyExports() const { return m_hasReexportedLazyExports; }
+    void setHasReexportedLazyExports() { m_hasReexportedLazyExports = true; }
+    // Whether a lazy export that a module imports still has no value.
+    bool someModuleLacksLazyExport() { return !m_missingLazyExports.isEmpty() && findMissingLazyExport(); }
+    void didLinkWithoutLazyExport(AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name);
+    AbstractModuleRecord::LinkPreparation* innermostLinkPreparation() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return innermostLinkPreparationOfThread();
+        return m_innermostLinkPreparation;
+    }
+    void setInnermostLinkPreparation(AbstractModuleRecord::LinkPreparation* preparation)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return setInnermostLinkPreparationOfThread(preparation);
+        m_innermostLinkPreparation = preparation;
+    }
+#endif
 
 #if USE(BUN_JSC_ADDITIONS)
     // The async context (JSGlobalObject::m_asyncContextData field 0) the top-level code of
@@ -339,6 +359,19 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     UniquedStringImpl* m_rootBeingReloaded { nullptr };
     unsigned m_modulesBeingMade { 0 };
+    bool m_hasReexportedLazyExports { false };
+    struct MissingLazyExport {
+        Weak<AbstractModuleRecord> exporter;
+        Identifier name;
+        Vector<Weak<AbstractModuleRecord>, 1> importers;
+    };
+    bool findMissingLazyExport();
+    Vector<MissingLazyExport> m_missingLazyExports; // some may have their value by now
+    AbstractModuleRecord::LinkPreparation* m_innermostLinkPreparation { nullptr };
+    // A preparation runs JavaScript, so those of different threads overlap and end in any order.
+    JSC_THREADS_CALL AbstractModuleRecord::LinkPreparation* innermostLinkPreparationOfThread() const;
+    JSC_THREADS_CALL void setInnermostLinkPreparationOfThread(AbstractModuleRecord::LinkPreparation*);
+    Vector<std::pair<const void*, AbstractModuleRecord::LinkPreparation*>> m_innermostLinkPreparationsOfThreads;
 #endif
 #if ENABLE(AOT)
     bool m_hasAliasedLoadedModules { false };

@@ -2048,4 +2048,33 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
     return promise->status() == JSPromise::Status::Fulfilled ? record : nullptr;
 }
 
+const void* keyOfCurrentThread(VM& vm)
+{
+    if (vm.isThreadVM() && vm.groupMember()->thread)
+        return vm.groupMember()->thread;
+    return &vm;
+}
+
+#if USE(BUN_JSC_ADDITIONS)
+AbstractModuleRecord::LinkPreparation* JSModuleLoader::innermostLinkPreparationOfThread() const
+{
+    ModuleLocker moduleLocker;
+    const void* thread = keyOfCurrentThread(vm());
+    for (auto& [owner, preparation] : m_innermostLinkPreparationsOfThreads) {
+        if (owner == thread)
+            return preparation;
+    }
+    return nullptr;
+}
+
+void JSModuleLoader::setInnermostLinkPreparationOfThread(AbstractModuleRecord::LinkPreparation* preparation)
+{
+    ModuleLocker moduleLocker;
+    const void* thread = keyOfCurrentThread(vm());
+    m_innermostLinkPreparationsOfThreads.removeFirstMatching([&](auto& entry) { return entry.first == thread; });
+    if (preparation)
+        m_innermostLinkPreparationsOfThreads.append({ thread, preparation });
+}
+#endif
+
 } // namespace JSC

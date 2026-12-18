@@ -296,6 +296,9 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
         }
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    ASSERT(hasLazyExportsOfImports(globalObject));
+#endif
     JSValue resultOrAwaitedValue = vm.interpreter.executeModuleProgram(this, executable, globalObject, moduleEnvironment(), sentValue, resumeMode);
     if (scope.exception()) [[unlikely]] {
         didFinishWithExecutable(vm);
