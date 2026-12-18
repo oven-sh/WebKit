@@ -1231,6 +1231,12 @@ struct Enclosure {
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, WideNeighbors> neighbors { };
 };
 
+// Every character of [begin, end) is in the set. Empty: nothing known.
+struct KnownRun {
+    unsigned begin { 0 };
+    unsigned end { 0 };
+};
+
 struct MemoTableParts {
     CaptureKeyedMemoTable& captureKeyedTable;
     bool tracksRunSuffixes;
@@ -1238,6 +1244,8 @@ struct MemoTableParts {
     uint64_t placesLeftToPass;
     // Whether a failed search of a capture-keyed row that has read no back reference is entered by its position alone.
     bool entersCaptureKeyedRowsByPosition;
+    // For each character set the run that was read last. A search that comes to it again, or that ends in front of it, does not read it again.
+    Vector<KnownRun> knownRuns;
     // The searches whose frames lie below this depth have read a back reference, or have left out a search that may have.
     uint32_t depthOfReferenceReads { 0 };
 };
@@ -1830,55 +1838,51 @@ struct Machine {
     // A search that comes into the same long run again does not walk it again.
     ALWAYS_INLINE void consumeMembersUpTo(unsigned end)
     {
-        if constexpr (isFull) {
-            constexpr unsigned leastLengthToKnow = 32;
-            const CharacterSetBits& set = characterSets[op->set];
-            bool knowsRuns = remembers && memo;
-            unsigned begin = position;
-            // An attempt may begin inside a surrogate pair.
-            bool isInKnownRun = knowsRuns && op->set == knownRunSet && begin - knownRunBegin <= knownRunEnd - knownRunBegin && !isInsidePair(begin);
-            if (isInKnownRun) {
-                position = std::min(knownRunEnd, end);
-                position -= isInsidePair(position);
-            }
-            // The loop stands here once and is no function of its own: one that is called takes the machine's address. See FrameStorage.
+        const CharacterSetBits& set = characterSets[op->set];
+        // The loops stand here and are no functions of their own: one that is called takes the machine's address. See FrameStorage.
+        if constexpr (!remembers) {
+            while (position < end && contains(set, input[position]))
+                ++position;
+            return;
+        }
+        if (isFull && !memo) {
             while (position < end) {
                 unsigned width = widthOfMember(set, position, end);
                 if (!width)
                     break;
                 position += width;
             }
-            if (!knowsRuns)
-                return;
-            if (isInKnownRun)
-                knownRunEnd = std::max(knownRunEnd, position);
-            else if (position - begin >= leastLengthToKnow) {
-                knownRunSet = op->set;
-                knownRunBegin = begin;
-                knownRunEnd = position;
-            }
-        } else {
-            constexpr unsigned leastLengthToKnow = 32;
-            const CharacterSetBits& set = characterSets[op->set];
-            if constexpr (!remembers) {
-                while (position < end && contains(set, input[position]))
-                    ++position;
-                return;
-            }
-            unsigned begin = position;
-            bool isInKnownRun = op->set == knownRunSet && begin - knownRunBegin <= knownRunEnd - knownRunBegin;
-            if (isInKnownRun)
-                position = std::min(knownRunEnd, end);
-            while (position < end && contains(set, input[position]))
-                ++position;
-            if (isInKnownRun)
-                knownRunEnd = std::max(knownRunEnd, position);
-            else if (position - begin >= leastLengthToKnow) {
-                knownRunSet = op->set;
-                knownRunBegin = begin;
-                knownRunEnd = position;
-            }
+            return;
         }
+        constexpr unsigned leastLengthToKnow = 32;
+        KnownRun& known = memoTableParts->knownRuns[op->set];
+        const unsigned begin = position;
+        for (;;) {
+            // An attempt may begin inside a surrogate pair.
+            if (position >= known.begin && position < known.end && !(isFull && isInsidePair(position))) {
+                position = std::min(known.end, end);
+                if constexpr (isFull)
+                    position -= isInsidePair(position);
+            }
+            unsigned stop = position < known.begin ? std::min(known.begin, end) : end;
+            unsigned width = 1;
+            while (position < stop && (width = widthOfRunMember(set, end)))
+                position += width;
+            if (!width || position >= end)
+                break;
+        }
+        if (begin <= known.end && position >= known.begin) {
+            known.begin = std::min(known.begin, begin);
+            known.end = std::max(known.end, position);
+        } else if (position - begin >= leastLengthToKnow)
+            known = { begin, position };
+    }
+
+    ALWAYS_INLINE unsigned widthOfRunMember(const CharacterSetBits& set, unsigned end)
+    {
+        if constexpr (isFull)
+            return widthOfMember(set, position, end);
+        return contains(set, input[position]);
     }
 
     ALWAYS_INLINE std::optional<unsigned> consumeGreedyRun()
@@ -2968,10 +2972,6 @@ struct Machine {
     uint64_t remainingSteps;
     uint32_t* const memo;
     MemoTableParts* const memoTableParts;
-    // Every character of [knownRunBegin, knownRunEnd) is in the set of this index.
-    unsigned knownRunSet { std::numeric_limits<unsigned>::max() };
-    unsigned knownRunBegin { 0 };
-    unsigned knownRunEnd { 0 };
 
     const FlatOp* op { nullptr };
     unsigned position { 0 };
@@ -3040,7 +3040,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     }
     zeroSpan(memo.mutableSpan());
     Enclosure<CharType> enclosure { { start }, length, steps };
-    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition };
+    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun>(program.characterSets.size()) };
     if constexpr (isFull)
         return runFullMachine(program, input, enclosure, output, memo.mutableSpan().data(), &memoTableParts);
     JSRegExpResult result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.mutableSpan().data(), &memoTableParts).run();

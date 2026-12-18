@@ -70,7 +70,9 @@ public:
     // It is evaluating because of a require() that was refused, and nobody else has asked for it.
     bool wasRequireRefused() const { return m_wasRequireRefused; }
     void setWasRequireRefused(bool wasRequireRefused) { m_wasRequireRefused = wasRequireRefused; }
+    // An import() has asked for it, or for a module of the cycle that it is the root of.
     bool wasEvaluatedByImport() const { return m_wasEvaluatedByImport; }
+    void setWasEvaluatedByImport() { m_wasEvaluatedByImport = true; }
     unsigned numberOfEvaluateCalls() const { return m_numberOfEvaluateCalls; }
     JSPromise* evaluate(JSGlobalObject*, int64_t referrerAsyncOrder = -1, JSPromise* dynamicImportPromise = nullptr);
 #else
