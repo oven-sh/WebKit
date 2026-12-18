@@ -132,6 +132,13 @@ static constexpr uint32_t x86TargetTrapReach = static_cast<uint32_t>(FaultSite::
 
 RegisterFile registerFileFor(const ProcedureTraits& traits)
 {
+    if (t_followsCConvention) {
+        return {
+            .allocatable = { x86TargetAllocatableGPRs | x86TargetPinnedRegisters, x86TargetAllocatableFPRs },
+            .calleeSaved = x86TargetCalleeSavedGPRs | x86TargetPinnedRegisters | x86TargetMaskOf(X86Registers::r12),
+            .calleeSavedClobberedAtSuspensions = 0,
+        };
+    }
     if (traits.savesRegistersOfCallers) {
         RegisterMask allocatableGPRs = x86TargetAllocatableGPRs & ~x86TargetCalleeSavedGPRs;
         return {
@@ -149,7 +156,7 @@ RegisterFile registerFileFor(const ProcedureTraits& traits)
 
 std::optional<PinnedConstant> findPinnedConstant(uint64_t bits)
 {
-    if (bits < x86TargetSmallestInstanceConstant || !(x86TargetConstantFilter & x86TargetFilterBit(bits)))
+    if (bits < x86TargetSmallestInstanceConstant || !(x86TargetConstantFilter & x86TargetFilterBit(bits)) || t_followsCConvention)
         return std::nullopt;
     for (const X86TargetInstanceConstant& constant : x86TargetInstanceConstants) {
         if (constant.bits == bits)

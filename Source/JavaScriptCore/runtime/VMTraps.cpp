@@ -26,6 +26,7 @@
 #include "config.h"
 #include "VMTraps.h"
 
+#include "AOTStaticCode.h"
 #include "CallFrameInlines.h"
 #include "CodeBlock.h"
 #include "CodeBlockSet.h"
@@ -420,6 +421,21 @@ CONCURRENT_SAFE void VMTraps::notifySyncWaiterOfTermination()
     vm().syncWaiter()->notifyOfTerminationRequest();
 }
 
+#if ENABLE(AOT)
+static std::atomic<VM*> vmOfStaticCode;
+static uintptr_t* staticStackLimit;
+static uintptr_t usualStaticStackLimit;
+
+void AOT::setStaticStackLimit(VM& vm, uintptr_t& limit)
+{
+    if (vmOfStaticCode)
+        return;
+    staticStackLimit = &limit;
+    usualStaticStackLimit = limit;
+    vmOfStaticCode = &vm;
+}
+#endif
+
 CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
 {
     Locker locker { *m_trapSignalingLock };
@@ -429,6 +445,10 @@ CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
     // Compiled code polls only the stop request and does not look at the trap bits. Native code that clears any pending exception may clear a TerminationException
     // whose trap bit was already consumed. So the polls stay armed for as long as termination is requested, and throw it again.
     shouldStop |= vm().hasCompiledCode() && vm().hasTerminationRequest();
+    if (vmOfStaticCode == &vm()) {
+        bool terminates = needHandling(NeedTermination) || (vm().hasCompiledCode() && vm().hasTerminationRequest());
+        WTF::atomicStore(staticStackLimit, terminates ? std::numeric_limits<uintptr_t>::max() : usualStaticStackLimit);
+    }
 #endif
 
     if (shouldStop == m_threadStopRequested)

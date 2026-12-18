@@ -82,7 +82,9 @@ void IntlSegmenter::initializeSegmenter(JSGlobalObject* globalObject, JSValue lo
         return { };
     };
 
-    const auto& availableLocales = intlSegmenterAvailableLocales();
+    // Listing them takes milliseconds, and the default locale is not looked up.
+    const LocaleSet none;
+    const auto& availableLocales = requestedLocales.isEmpty() ? none : intlSegmenterAvailableLocales();
     auto resolved = resolveLocale(globalObject, availableLocales, requestedLocales, localeMatcher, localeOptions, { }, localeData);
 
     m_locale = resolved.locale;

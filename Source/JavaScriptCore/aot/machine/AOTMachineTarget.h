@@ -12,6 +12,9 @@
 
 namespace JSC { namespace AOT { namespace Machine {
 
+// While a thread compiles for the static tier, no register is pinned, and a callee saves what one in C does.
+extern constinit thread_local bool t_followsCConvention;
+
 struct RegisterFile {
     RegisterMask allocatableIn(Bank bank) const { return allocatable[static_cast<unsigned>(bank)]; }
     RegisterMask calleeSavedIn(Bank bank) const { return allocatable[static_cast<unsigned>(bank)] & calleeSaved; }
