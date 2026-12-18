@@ -576,7 +576,11 @@ NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* null
     if (m_regExpJITCode->startsInInterpreter(s.length())) {
         if (auto start = interpretBehindLimitOfImageCode(vm, s, startOffset, offsetVector))
             return *start;
-    } else {
+        // The code would come to its limit, and then this would ask the table again.
+        AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
+        return interpretWithoutLimit(vm, s, startOffset, offsetVector);
+    }
+    {
         Locker locker { cellLock() };
         m_state = ImageCode;
     }
@@ -645,6 +649,11 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpCompiledCodeFailures);
         countInterpretedMatch(vm);
     }
+    return interpretWithoutLimit(vm, s, startOffset, offsetVector);
+}
+
+int RegExp::interpretWithoutLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
 }

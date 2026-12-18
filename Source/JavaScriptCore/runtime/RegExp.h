@@ -293,6 +293,7 @@ private:
     int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
     int matchInStateBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     std::optional<int> interpretBehindLimitOfImageCode(VM&, StringView, unsigned startOffset, int* offsetVector);
+    int interpretWithoutLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;
     void crashIfLiteralIsInterpreted() const;
