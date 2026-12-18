@@ -1992,11 +1992,14 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+#if ENABLE(AOT)
+    auto* compiled = AOT::compiledModule(vm, this);
+#endif
 #if USE(BUN_JSC_ADDITIONS)
     {
         LinkPreparation preparation(moduleLoader());
 #if ENABLE(AOT)
-        preparation.listsImportersOfWholeGraph = vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
+        preparation.listsImportersOfWholeGraph = compiled ? compiled->linksWithOtherModules() : vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
 #endif
         generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
@@ -2023,7 +2026,7 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     }
 #endif
 #if ENABLE(AOT)
-    if (auto* compiled = AOT::compiledModule(vm, this)) {
+    if (compiled) {
         compiled->adoptStatusIfNeeded();
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
@@ -2506,11 +2509,20 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             done = requiredModule == module;
             // 16.b.viii. Set requiredModule.[[CycleRoot]] to module.
             requiredModule->setCycleRoot(vm, module);
+#if USE(BUN_JSC_ADDITIONS)
+            if (!done)
+                requiredModule->passTopLevelCapabilityTo(vm, module);
+#endif
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(requiredModule) : nullptr)
                 compiled->didChangeStatus();
 #endif
         } while (!done);
+#if USE(BUN_JSC_ADDITIONS)
+        // Only the module that Evaluate() was called on has its promise settled there.
+        if (JSPromise* capability = module->status() == Status::Evaluated ? module->topLevelCapability() : nullptr) [[unlikely]]
+            capability->fulfill(vm, jsUndefined());
+#endif
     }
     // 17. Return index.
     RELEASE_AND_RETURN(scope, index);
@@ -2900,6 +2912,24 @@ void AbstractModuleRecord::setTopLevelCapability(VM& vm, JSPromise* promise)
 {
     m_topLevelCapability.set(vm, this, promise);
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+// A module that require() loaded may have imported this one while it was evaluating. Like a later import(), that one waits for the whole cycle.
+void AbstractModuleRecord::passTopLevelCapabilityTo(VM& vm, AbstractModuleRecord* cycleRoot)
+{
+    ASSERT(cycleRoot != this);
+    JSPromise* capability = topLevelCapability();
+    if (!capability) [[likely]]
+        return;
+    clearTopLevelCapability();
+    if (uncheckedDowncast<CyclicModuleRecord>(this)->wasEvaluatedByImport())
+        uncheckedDowncast<CyclicModuleRecord>(cycleRoot)->setWasEvaluatedByImport();
+    if (JSPromise* capabilityOfRoot = cycleRoot->topLevelCapability())
+        capability->pipeFrom(vm, capabilityOfRoot);
+    else
+        cycleRoot->setTopLevelCapability(vm, capability);
+}
+#endif
 
 void AbstractModuleRecord::setHasTLA(bool has)
 {
