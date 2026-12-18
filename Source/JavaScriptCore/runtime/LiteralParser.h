@@ -86,14 +86,14 @@ struct JSONPData {
 class JSONRanges {
 public:
     struct Entry {
-        enum class Kind : uint8_t { Primitive, Array, Object };
+        enum class Kind : unsigned { Primitive, Array, Object };
 
         unsigned value { 0 }; // Where record() put it.
         WTF::Range<unsigned> range;
-        unsigned firstMember { 0 };
-        unsigned numberOfMembers { 0 };
-        Kind kind { Kind::Primitive };
-        bool mayRepeatKeys { false };
+        unsigned numberOfMembers : 29 { 0 };
+        Kind kind : 2 { Kind::Primitive };
+        unsigned mayRepeatKeys : 1 { false };
+        const Entry* members { nullptr };
         RefPtr<UniquedStringImpl> key;
     };
 
@@ -114,7 +114,7 @@ public:
     }
 
     JSValue valueOf(const Entry& entry) const { return m_values.at(entry.value); }
-    std::span<const Entry> membersOf(const Entry& entry) const LIFETIME_BOUND { return m_members.span().subspan(entry.firstMember, entry.numberOfMembers); }
+    std::span<const Entry> membersOf(const Entry& entry) const LIFETIME_BOUND { return unsafeMakeSpan(entry.members, entry.numberOfMembers); }
     const Entry* findMember(const Entry& object, unsigned expectedIndex, UniquedStringImpl* key) const LIFETIME_BOUND;
 
     OpenEntry open(JSValue arrayOrObject, unsigned begin) { return { record(arrayOrObject), begin, static_cast<unsigned>(m_pendingMembers.size()) }; }
@@ -132,7 +132,7 @@ private:
     const Entry* findMemberSlow(const Entry& object, UniquedStringImpl* key) const;
 
     Entry m_root { };
-    Vector<Entry> m_members;
+    Vector<Vector<Entry>, 4> m_closedMembers;
     Vector<Entry> m_pendingMembers;
     MarkedArgumentBuffer m_values;
     mutable HashMap<const Entry*, std::unique_ptr<IndexOfKeys>> m_indexesOfKeys;
