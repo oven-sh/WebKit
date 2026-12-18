@@ -1902,6 +1902,11 @@ public:
     void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
     void readDeferredExportsOfImporter(ModuleID);
     void willLinkListedModules() { ofThread().isNextLinkListed = true; }
+    enum class StepOfLink : bool { CaptureExports, RunFileInItsTurn };
+    // With threads. Throws to unwind the link if other threads must not see it during the step.
+    void leaveLinkIfNeededFor(StepOfLink, ModuleID);
+    // After a link has thrown. True if that was the reason, the step is done, and the caller has to link again.
+    bool takeStepOutsideLink();
     bool isLinkListed() const;
     friend class LinkScope;
 
@@ -4423,6 +4428,7 @@ public:
         ModulesLinkingWithCycle modulesLinkingWithCycle;
         bool isLinking { false };
         bool isLinkListed { false };
+        std::optional<std::pair<StepOfLink, ModuleID>> stepOutsideLink;
         bool isNextLinkListed { false };
         bool callsGettersOfBuiltinModulesAlone { false };
 #if ASSERT_ENABLED

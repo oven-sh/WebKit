@@ -187,6 +187,7 @@ public:
     static Vector<CyclicModuleRecord*> recordsOfProgram(JSGlobalObject*);
     static void didFailModulesInJob(JSGlobalObject*);
     static void didFailLink(JSGlobalObject*);
+    static bool takeStepOutsideLink(JSGlobalObject*);
     void setExtraLoadSteps(uint32_t steps) { m_extraLoadSteps = steps; }
     bool takeExtraLoadStep() { return m_extraLoadSteps && m_extraLoadSteps--; }
     bool tryDeferForEarlierImports(JSCell* payload, bool isDeferred);

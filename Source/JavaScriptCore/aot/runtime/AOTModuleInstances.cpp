@@ -811,6 +811,8 @@ void Modules::noteFailedEvaluation(ModuleID root, ModuleID failed)
 
 void Modules::noteFailedLoaderLink()
 {
+    if (threadsEnabled() && ofThread().stepOutsideLink) [[unlikely]]
+        return;
     for (ModuleID module : std::exchange(m_instancesLinkedByLoader, { })) {
         if (isLinkedAndUnevaluated(module))
             m_linkedByFailedLoads.set(module.index());
