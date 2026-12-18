@@ -31,6 +31,7 @@
 #include "JSCInlines.h"
 #include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
+#include "ModuleRegistryEntry.h"
 #include "ObjectConstructor.h"
 #include "PropertyNameArray.h"
 #include "SyntheticModuleRecord.h"
@@ -879,6 +880,79 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
     readDeferredExportsOfImports(*walk);
     RETURN_IF_EXCEPTION(scope, void());
     keepLinkWalk(WTF::move(walk));
+}
+
+// Whether a link of this root finds every module that it comes to. Then they are marked as loaded, as endModuleLoading() does it.
+bool Modules::finishLoadIfAllModulesAreThere(AbstractModuleRecord* root)
+{
+    if (m_mocks)
+        return false;
+    Vector<AbstractModuleRecord*, 16> records { root };
+    Vector<ModuleID, 16> modules;
+    HashSet<AbstractModuleRecord*> seenRecords;
+    BitVector seenModules(m_table.size());
+    Vector<CyclicModuleRecord*, 16> newRecords;
+    auto appendIfNew = [&](CyclicModuleRecord* record) {
+        if (record->status() == CyclicModuleRecord::Status::New)
+            newRecords.append(record);
+    };
+    while (!records.isEmpty() || !modules.isEmpty()) {
+        if (!records.isEmpty()) {
+            AbstractModuleRecord* record = records.takeLast();
+            if (!seenRecords.add(record).isNewEntry)
+                continue;
+            if (auto* compiled = dynamicDowncast<ModuleRecord>(record)) {
+                modules.append(compiled->module());
+                continue;
+            }
+            auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
+            if (!cyclic || (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked))
+                continue;
+            for (const AbstractModuleRecord::ModuleRequest& request : cyclic->requestedModules()) {
+                if (request.m_phase == ModulePhase::Source)
+                    continue;
+                if (AbstractModuleRecord* requested = cyclic->prelinkedRequestedModule(request)) {
+                    records.append(requested);
+                    continue;
+                }
+                auto requested = cyclic->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
+                if (requested == cyclic->loadedModules().end())
+                    return false;
+                records.append(requested->value.m_module.get());
+            }
+            appendIfNew(cyclic);
+            continue;
+        }
+        ModuleID module = modules.takeLast();
+        if (seenModules.quickSet(module.index()))
+            continue;
+        const ModuleData& moduleData = data(module);
+        if (moduleData.isUncompiledCode()) {
+            LoadedModule* loaded = loadedIfExists(module);
+            if (!loaded || m_modulesWithRecordOfReleasedImporter.get(module.index()))
+                return false;
+            AbstractModuleRecord* record = loaded->uncompiledRecord.get();
+            if (!record && !loaded->resolvedKey.isNull()) {
+                ModuleRegistryEntry* entry = registryEntry(loaded->resolvedKey, fetchParametersOf(module).get());
+                record = entry ? entry->record() : nullptr;
+            }
+            if (!record)
+                return false;
+            records.append(record);
+            continue;
+        }
+        if (!moduleData.linkFollowsRequests() || status(module) != ModuleStatus::Unlinked)
+            continue;
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            if (!request.isRequire)
+                modules.append(request.targetModule());
+        }
+        if (ModuleRecord* record = recordIfExists(module))
+            appendIfNew(record);
+    }
+    for (CyclicModuleRecord* record : newRecords)
+        record->setStatus(CyclicModuleRecord::Status::Unlinked);
+    return true;
 }
 
 // Lists the modules of a link that import names, compiled and not, dependencies first. The modules of such a graph are captured by

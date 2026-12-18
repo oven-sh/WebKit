@@ -1893,6 +1893,7 @@ public:
         AbstractModuleRecord* record { nullptr };
     };
     void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
+    bool finishLoadIfAllModulesAreThere(AbstractModuleRecord* root);
     void readDeferredExportsOfImporter(ModuleID);
     void willLinkListedModules() { m_isNextLinkListed = true; }
     bool isLinkListed() const;

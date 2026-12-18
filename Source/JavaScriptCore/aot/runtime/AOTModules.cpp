@@ -11692,6 +11692,11 @@ bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractM
     return modulesOf(globalObject) && dynamicDowncast<CyclicModuleRecord>(root);
 }
 
+bool ModuleRecord::finishLoadIfAllModulesAreThere(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    return modulesOf(globalObject)->finishLoadIfAllModulesAreThere(root);
+}
+
 void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)
 {
     auto* compiled = dynamicDowncast<ModuleRecord>(root);

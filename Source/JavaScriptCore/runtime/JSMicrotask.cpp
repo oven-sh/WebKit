@@ -1720,9 +1720,10 @@ static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& v
         auto* record = downcast<AbstractModuleRecord>(argument1);
 #if ENABLE(AOT)
         // The load of a compiled module may settle ahead of modules below it that another load has come to, see
-        // ModuleGraphLoadingState::setRootState(). This load comes to them too.
+        // ModuleGraphLoadingState::setRootState(). This load comes to them too. It doesn't wait where all of them are there: what it still waits
+        // for may be a CommonJS module that is running and that has called for this load.
         auto* state = vm.hasCompiledCode() && context->payload() ? dynamicDowncast<ModuleGraphLoadingState>(context->payload()) : nullptr;
-        if (state && state->promise()->status() != JSPromise::Status::Fulfilled && AOT::ModuleRecord::linksWithOtherModules(globalObject, record)) [[unlikely]] {
+        if (state && state->promise()->status() != JSPromise::Status::Fulfilled && AOT::ModuleRecord::linksWithOtherModules(globalObject, record) && !AOT::ModuleRecord::finishLoadIfAllModulesAreThere(globalObject, record)) [[unlikely]] {
             JSPromise* loadPromise = JSPromise::create(vm, globalObject->promiseStructure());
             loadPromise->markAsHandled();
             state->promise()->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, loadPromise, record);

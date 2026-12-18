@@ -103,6 +103,7 @@ public:
     void readDeferredExportsOfImports(const LinkPreparation&);
     static bool linksWithOtherModules(JSGlobalObject*, AbstractModuleRecord* root);
     bool linksWithOtherModules() const;
+    static bool finishLoadIfAllModulesAreThere(JSGlobalObject*, AbstractModuleRecord* root);
     static void listImporters(JSGlobalObject*, AbstractModuleRecord* root, LinkPreparation&);
     static void readDeferredExportsOfImporter(JSGlobalObject*, uint32_t module);
     static void willLinkListedModules(JSGlobalObject*);
