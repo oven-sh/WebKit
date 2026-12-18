@@ -7,16 +7,20 @@
 #include "ThreadCarrier.h"
 
 #include "AOTAsyncResumption.h"
+#include "AOTBuiltinCells.h"
 #include "AOTCompiledCall.h"
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
+#include "AOTMembersLeftOut.h"
 #include "AOTModules.h"
 #include "AOTPropertyCaches.h"
 #include "AOTRemovableFeature.h"
+#include "AOTRuntimeHooks.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
 #include "ErrorSettings.h"
+#include "FrameTracers.h"
 #include "FunctionPrototype.h"
 #include "InternalFieldTuple.h"
 #include "JSCInlines.h"
@@ -746,7 +750,7 @@ ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
     VM& vm = *m_vm;
     if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
         || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims
-        || vm.traps().isDeferringTermination() || currentThreadDefersCollections()) [[unlikely]]
+        || vm.traps().isDeferringTermination() || currentThreadDefersCollections() || !vm.m_didPopListeners.isEmpty()) [[unlikely]]
         return true;
 #if ENABLE(AOT)
     if (auto& instances = vm.aotState().instances; !instances.isEmpty())
@@ -922,6 +926,15 @@ static void setLoadsOfCompiledModulesAside(std::span<AOT::Instance* const> insta
 }
 #endif
 
+static size_t softReservedZoneAtRest([[maybe_unused]] VM& vm)
+{
+#if ENABLE(AOT)
+    if (vm.aotState().image)
+        return Options::softReservedZoneSize() + AOT::BuiltinCells::stackKeptFromProgram;
+#endif
+    return Options::softReservedZoneSize();
+}
+
 NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& function)
 {
     VM& vm = *m_vm;
@@ -991,7 +1004,16 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         intptr_t lockCount = std::exchange(vm.apiLock().m_lockCount, 1);
         setRegExpStaticsAside(&fiber);
         words.take(fieldsOfVM());
+        // A VMInquiry can wait, as for the thread that is formatting an error's stack.
+        SetForScope disallowVMEntryCount { vm.disallowVMEntryCount, 0u };
+        SetForScope trapsDeferred { vm.traps().m_trapsDeferred, false };
+        auto idleListeners = std::exchange(vm.m_didPopListeners, { });
 #if ENABLE(AOT)
+        SetForScope frameWithFoundHandler { compiled.frameWithFoundHandler, nullptr };
+        SetForScope foundHandler { compiled.foundHandler, HandlerType { } };
+        SetForScope callThatCollected { compiled.returnAddressOfCallThatCollected, nullptr };
+        SetForScope deferredWatchpoints { AOT::RuntimeHooks::watchpointsOfRealmBeingCreated(), nullptr };
+        words.take(AOT::fieldsOfMemberReification());
         words.take(fieldsOfCompiledCode());
         size_t numberOfInstances = compiled.instances.size();
         for (AOT::Instance* instance : compiled.instances) {
@@ -1014,9 +1036,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             vm.setHasOwnLastIndices(false);
 
         size_t reservedZone = vm.softReservedZoneSize();
-        bool handlesError = reservedZone != Options::softReservedZoneSize();
+        bool handlesError = reservedZone != softReservedZoneAtRest(vm);
         if (handlesError)
-            vm.updateSoftReservedZoneSize(Options::softReservedZoneSize());
+            vm.updateSoftReservedZoneSize(softReservedZoneAtRest(vm));
 
         // They stay in force, since its frames may have references that no scan finds.
         unsigned deferrals = vm.heap.deferralDepth() - m_deferralsSetAside;
@@ -1053,7 +1075,12 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             words.discard();
         }
         words.putBack(fieldsOfCompiledCode());
+        words.putBack(AOT::fieldsOfMemberReification());
 #endif
+        if (!idleListeners.isEmpty()) {
+            vm.m_didPopListeners.appendVector(WTF::move(idleListeners));
+            vm.requestEntryScopeService(VM::EntryScopeService::PopListeners);
+        }
         words.putBack(fieldsOfVM());
         takeBackRegExpStatics(fiber);
         vm.apiLock().m_lockCount = lockCount;
@@ -1079,6 +1106,86 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     fiber.wordsSetAside.shrink(sizeOfWords);
 }
 
+// Whatever a scope sets in the VM belongs here, whether it is set aside or no switch is expected in that scope.
+inline void ThreadCarrier::assertIsAtRest() const
+{
+#if ASSERT_ENABLED
+    VM& vm = *m_vm;
+    // Threads that are terminated do not clean up.
+    if (m_member->isTerminated.load())
+        return;
+    ASSERT(!vm.exceptionForInspection());
+    ASSERT(!vm.topJSPIContext);
+    ASSERT(!vm.stringRecursionCheckFirstObject);
+    ASSERT(!vm.m_drainMicrotaskDelayScopeCount);
+    ASSERT(!vm.m_synchronousModuleQueue);
+    ASSERT(!vm.allowLazyMaterializationOfImmutablePropertiesCount);
+    ASSERT(!vm.disallowVMEntryCount);
+    ASSERT(!vm.m_executingRegExp);
+    ASSERT(!vm.m_activeHeapAnalyzer);
+    ASSERT(!vm.m_allowRedeclaringSymbols);
+    ASSERT(!vm.currentlyDestructingCallbackObject);
+    ASSERT(!vm.hasOwnLastIndices());
+    ASSERT(!vm.traps().m_trapsDeferred);
+    ASSERT(!vm.traps().m_deferTerminationCount);
+    ASSERT(!vm.traps().m_suspendedTerminationException);
+    ASSERT(!vm.m_defaultMicrotaskQueue->m_isPerformingMicrotaskCheckpoint);
+    ASSERT(!vm.heap.objectSpace().isIterating());
+    ASSERT(vm.heap.mutatorState() == MutatorState::Running);
+    ASSERT(vm.m_deletePropertyMode == VM::DeletePropertyMode::Default);
+    ASSERT(vm.m_defaultMicrotaskQueue->isEmpty());
+    ASSERT(vm.m_didPopListeners.isEmpty());
+    ASSERT(vm.m_aboutToBeNotifiedRejectedPromises.isEmpty());
+    ASSERT(vm.apiLock().m_lockCount == 1);
+    ASSERT(vm.softReservedZoneSize() == softReservedZoneAtRest(vm));
+    ASSERT(!currentThreadDefersCollections());
+    ASSERT(!m_isPreempting);
+    ASSERT(!modules.numberOfClaims);
+    ASSERT(!m_member->awaitedLazyProperty);
+    ASSERT(!VMGroup::innermostLazyInitialization());
+    ASSERT(!m_pool.m_group.currentThreadHasStoppedOthers());
+    ASSERT(!ThreadLocks::holdsAny());
+    ASSERT(!AssertNoGC::isInEffectOnCurrentThread());
+#if ENABLE(AOT)
+    AOT::VMState& compiled = vm.aotState();
+    ASSERT(!compiled.newTargetOfSuperCall);
+    ASSERT(!compiled.classPrototypeBeingDefined);
+    ASSERT(!compiled.unobservedClassHolder);
+    ASSERT(!compiled.modulesWithEagerLoads);
+    ASSERT(!compiled.classCalledWithoutNew);
+    ASSERT(!compiled.stackPointerOfImport);
+    ASSERT(!compiled.importFrameInLoader);
+    ASSERT(!compiled.requesterRejectsUncompiledCode);
+    ASSERT(!compiled.isResolvingImportCall);
+    ASSERT(!compiled.isResolvingImportCallWithoutAttributes);
+    ASSERT(!compiled.requireRunsMocks);
+    ASSERT(!compiled.exceptionCatcherStackPointer);
+    ASSERT(!compiled.literalBeingDefined);
+    ASSERT(!compiled.spreadTarget);
+    ASSERT(!compiled.isAboutToReplaceMember);
+    ASSERT(!vm.m_suspendedSynchronousModuleQueue);
+    ASSERT(!AOT::innermostDroppedResumeWatch());
+    ASSERT(!AOT::RuntimeHooks::watchpointsOfRealmBeingCreated());
+    ASSERT(AOT::fieldsOfMemberReification() == std::tuple(false, false));
+    for (AOT::Instance* instance : compiled.instances) {
+        ASSERT(!instance->coroutines.stepInProgress);
+        ASSERT(!instance->coroutines.resumableFrame);
+        ASSERT(!instance->coroutines.waiterToResume);
+        ASSERT(!instance->coroutines.enteredFrame);
+        ASSERT(!instance->coroutines.enteredAsyncGenerator);
+        ASSERT(!instance->coroutines.promiseOfEnteredHandler);
+        ASSERT(!instance->json.sourceOwnerStackPointer);
+        ASSERT(!instance->modules.moduleThatRunTimeStartsPlusOne);
+        ASSERT(!instance->modules.runsImportedFilesAlone);
+        ASSERT(instance->modules.evaluatingMark == static_cast<uint32_t>(AOT::StoredModuleStatus::Evaluating));
+        AOT::PropertyCaches* caches = instance->state ? instance->state->propertyCaches.getIfCreated() : nullptr;
+        ASSERT(!caches || caches->fieldsOfRunningLookups() == std::tuple(false, nullptr, nullptr));
+    }
+#endif
+    m_client->assertIsAtRest(vm);
+#endif
+}
+
 // In the function the VM is as it is between two Threads. The locals keep the cells alive.
 template<typename Function>
 ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Function& function)
@@ -1102,8 +1209,12 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         context->putInternalField(vm, 0, jsUndefined());
         context->putInternalField(vm, 1, jsUndefined());
 
+        assertIsAtRest();
         function();
+        assertIsAtRest();
 
+        // For a VMEntryObserver. That of another Thread may have cleared it.
+        vm.didEnterVM = true;
         context->putInternalField(vm, 0, asyncContext);
         context->putInternalField(vm, 1, stateOfLibrary);
         setCurrentThread(thread);
@@ -1111,7 +1222,7 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         vm.aotState().instanceOfRecentRun.entryFrame = nullptr;
 #endif
     };
-    if (hostHasState || hasRareState() || hasRegExpStatics() || hasNativeFrames()) [[unlikely]] {
+    if (hostHasState || hasRareState() || hasRegExpStatics() || hasNativeFrames() || m_current->numberOfWaitsInsideTasks) [[unlikely]] {
         auto copy = swapCommonState;
         setRareStateAside(copy);
     } else
@@ -1887,6 +1998,7 @@ ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait
     wait.stateOfLibrary = context->getInternalField(1);
     context->putInternalField(vm, 0, jsUndefined());
     context->putInternalField(vm, 1, jsUndefined());
+    assertIsAtRest();
     fiber.wait = &wait;
     if (next != &fiber) [[likely]] {
         if (!next->stack)
@@ -1907,6 +2019,7 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
 {
     VM& vm = *m_vm;
     if (std::exchange(fiber.wait, nullptr)) {
+        assertIsAtRest();
         setCurrentThread(wait.thread);
         vm.topCallFrame = wait.topCallFrame;
         vm.topEntryFrame = wait.topEntryFrame;
@@ -2172,6 +2285,10 @@ void ThreadCarrier::yieldInNativeCode()
     if (!m_current)
         return;
     PinScope pin { *m_vm };
+    // A lazy property can be asked for while one is pending.
+    std::optional<SuspendExceptionScope> suspendException;
+    if (m_vm->exceptionForInspection() && !m_vm->hasPendingTerminationException())
+        suspendException.emplace(*m_vm);
     yield();
 }
 

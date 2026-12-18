@@ -61,6 +61,8 @@ enum class DeferredWatchpointKind : bool { Structure, PropertyChange };
 void willWatchBuiltins(JSGlobalObject*);
 void didWatchBuiltins(JSGlobalObject*);
 bool defersWatchpoints(JSGlobalObject*);
+struct DeferredWatchpoints;
+DeferredWatchpoints*& watchpointsOfRealmBeingCreated();
 bool deferWatchpoint(JSGlobalObject*, const ObjectPropertyCondition&, InlineWatchpointSet&, DeferredWatchpointKind);
 void installDeferredWatchpoints(JSGlobalObject*);
 [[noreturn]] void crashOnHavingABadTime();

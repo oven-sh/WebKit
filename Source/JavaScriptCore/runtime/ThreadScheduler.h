@@ -248,6 +248,8 @@ public:
         // Calls the function, in which other Threads use the VM. Such calls need not return in order. The frames may be moved
         // meanwhile, and the values that are given to `keep` stay alive.
         virtual void setThreadAside(VM&, const ScopedLambda<void(JSValue)>& /* keep */, const ScopedLambda<void()>& function) { function(); }
+        // With assertions, on both sides of every switch, also of those that do without setThreadAside().
+        virtual void assertIsAtRest(VM&) { }
         JS_EXPORT_PRIVATE virtual void didTerminateThread(VM&);
         // On any thread, for the VM of another. runEventLoop() has to notice even if it is waiting for events.
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);

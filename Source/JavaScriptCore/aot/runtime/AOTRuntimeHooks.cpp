@@ -169,8 +169,6 @@ void crashOnHavingABadTime()
     CRASH();
 }
 
-namespace {
-
 struct DeferredWatchpoints {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(DeferredWatchpoints);
 
@@ -186,9 +184,12 @@ struct DeferredWatchpoints {
     Vector<Watchpoint, 128> watchpoints;
 };
 
-} // anonymous namespace
-
 static thread_local DeferredWatchpoints* deferredWatchpointsOfThread { nullptr };
+
+DeferredWatchpoints*& watchpointsOfRealmBeingCreated()
+{
+    return deferredWatchpointsOfThread;
+}
 
 void willWatchBuiltins(JSGlobalObject* realm)
 {
