@@ -167,11 +167,41 @@ bool Modules::wasActualKeyFetched(ModuleID file) const
     return m_originalsFetchedByTestFiles.get(file.index()) || (host().wasFetchedByTestFile && host().wasFetchedByTestFile(m_instance.globalObject, makeString(m_table.fullPath(file), "?actual"_s)));
 }
 
+// The running file keeps what it has imported. If one of those would go no importer does, or the next import would get a second instance.
+void Modules::willBeMockedBehindImportsOf(ModuleID mocked, std::optional<ModuleID> runningFile)
+{
+    m_mockedFilesWithKeptImporters.clear(fileOf(mocked).index());
+    if (!runningFile)
+        return;
+    listImportersAndRequirers();
+    BitVector seen(m_table.size());
+    Vector<ModuleID, 32> work { fileOf(mocked) };
+    while (!work.isEmpty()) {
+        ModuleID file = work.takeLast();
+        auto visit = [&](uint32_t index) {
+            if (index >= m_table.size() || m_loadedInPreload.get(index))
+                return;
+            ModuleID importer = fileOf(ModuleID(index));
+            if (!(file == fileOf(mocked) && wasFileLoadedByTest(importer)) && !seen.quickSet(importer.index()))
+                work.append(importer);
+        };
+        std::ranges::for_each(m_importersByStatement[moduleWithExportsOf(file).index()], visit);
+        if (const ModuleIndexSet* requirers = requirersOfEntry(file))
+            std::ranges::for_each(*requirers, visit);
+        if (std::optional<ModuleID> parent = entryParentToRelease(file))
+            visit(parent->index());
+    }
+    if (seen.quickGet(runningFile->index()))
+        m_mockedFilesWithKeptImporters.set(fileOf(mocked).index());
+}
+
 bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::optional<ModuleID> patched)
 {
     if (m_momentsOfLoads.isEmpty())
         return false;
     bool keepsImportersOfTestFile = which == ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule;
+    if (keepsImportersOfTestFile && m_mockedFilesWithKeptImporters.get(fileOf(mocked).index())) [[unlikely]]
+        return false;
     bool hasSettledFactory = data(fileOf(mocked)).kind == ModuleKind::CommonJs && m_moduleWithSettledFactory == fileOf(mocked);
     if (keepsImportersOfTestFile && !activeMock(fileOf(mocked)) && (hasSettledFactory ? wasLoadedByTestFile(mocked) : wasFileLoadedByTest(fileOf(mocked))))
         return false;

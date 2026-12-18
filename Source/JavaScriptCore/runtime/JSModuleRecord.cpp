@@ -584,6 +584,10 @@ bool JSModuleRecord::resolvesImportsLike(JSGlobalObject* globalObject, ModulePro
 // A CodeBlock also caches whether its source could be tainted.
 static bool hasSameObservableSource(const SourceCode& a, const SourceCode& b)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    if (a.provider()->moduleMayCallImportStatement() != b.provider()->moduleMayCallImportStatement())
+        return false;
+#endif
     SourceProvider* providerA = a.provider();
     SourceProvider* providerB = b.provider();
     return providerA->sourceOrigin() == providerB->sourceOrigin()

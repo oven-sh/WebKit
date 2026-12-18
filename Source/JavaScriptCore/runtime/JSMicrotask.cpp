@@ -2285,7 +2285,11 @@ IGNORE_WARNINGS_END
 // Bun: asyncContext is the job's argument2, the async context that was active where the job was queued.
 static NEVER_INLINE void promiseResolveThenableJobFastGeneric(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSPromise* promiseToResolve, JSValue asyncContext)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    if (!promiseSpeciesWatchpointIsValid(vm, promise) && !promiseToResolve->isOfImportStatement()) [[unlikely]]
+#else
     if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
+#endif
         return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
 
 #if USE(BUN_JSC_ADDITIONS)

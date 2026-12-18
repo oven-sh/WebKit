@@ -417,6 +417,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             return;
         if (context.importPromise && AbstractModuleRecord::importPromiseGatesAsyncDependency(context.importPromise, required))
             return;
+        if (vm.synchronousModuleQueue() && loader()->awaitsImportStatement(required))
+            return;
         ModuleRecord* record = recordOfImporter();
         record->setPendingAsyncDependencies(*record->pendingAsyncDependencies() + 1);
         required->appendAsyncParentModule(vm, record);
@@ -4864,7 +4866,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         }
         RELEASE_AND_RETURN(scope, captureExportsOfFilesBeingEvaluated(module));
     case ModuleStatus::EvaluatingAsync:
-        if (!isMocked(module) || !m_originalsEvaluatedUnderMock.get(module.index()))
+        if ((!isMocked(module) || !m_originalsEvaluatedUnderMock.get(module.index())) && !loader()->awaitsImportStatement(recordIfExists(module)))
             throwAsyncModuleError();
         return;
     case ModuleStatus::Unlinked:

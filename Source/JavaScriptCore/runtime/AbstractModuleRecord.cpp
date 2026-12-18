@@ -2138,6 +2138,7 @@ static void checkSafeToRecurse(JSGlobalObject* globalObject, ThrowScope& scope)
 #if USE(BUN_JSC_ADDITIONS)
 bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency)
 {
+    Vector<JSPromise*, 4> evaluations;
     auto resumesDependency = [&](AbstractModuleRecord* module) -> bool {
         HashSet<AbstractModuleRecord*> seen;
         Vector<AbstractModuleRecord*, 8> work;
@@ -2148,6 +2149,8 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
                 return true;
             if (!seen.add(current).isNewEntry)
                 continue;
+            if (JSPromise* evaluation = current->topLevelCapability())
+                evaluations.append(evaluation);
             for (auto& parent : current->asyncParentModules())
                 work.append(parent.get());
         }
@@ -2279,6 +2282,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         if (seen.size() > maxPromises)
             return false;
         promise->forEachPendingReaction(visitReaction);
+        work.appendVector(std::exchange(evaluations, { }));
     }
     return found;
 }
@@ -2428,7 +2432,8 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #if USE(BUN_JSC_ADDITIONS)
                 // referrerAsyncOrder covers an import() whose promise reaches the suspended referrer only through native code (an HTTP round trip, a captured resolver), where the walk cannot follow.
                 bool deadlocks = cyclic->asyncEvaluationOrder().order() == referrerAsyncOrder
-                    || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic));
+                    || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic))
+                    || (vm.synchronousModuleQueue() && cyclic->moduleLoader()->awaitsImportStatement(cyclic));
                 if (!deadlocks) {
 #endif
                 // 12.b.v.1. Set module.[[PendingAsyncDependencies]] to module.[[PendingAsyncDependencies]] + 1.

@@ -116,6 +116,9 @@ public:
     {
         return m_hash == other.m_hash
             && length() == other.length()
+#if USE(BUN_JSC_ADDITIONS)
+            && m_sourceCode.provider().moduleMayCallImportStatement() == other.m_sourceCode.provider().moduleMayCallImportStatement()
+#endif
             && m_flags == other.m_flags
             && m_functionConstructorParametersEndPosition == other.m_functionConstructorParametersEndPosition
             && m_name == other.m_name

@@ -1889,6 +1889,25 @@ bool Modules::importsStatically(ModuleID importer, ModuleID imported) const
     return staticImportClosure(importer, MockTraversal::Continue).quickGet(imported.index());
 }
 
+bool Modules::importsStaticallyOutsidePackages(ModuleID importer, ModuleID imported) const
+{
+    BitVector seen(m_table.size());
+    Vector<ModuleID, 32> work { importer };
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        for (const ModuleRequestData& request : m_table.imports(module)) {
+            ModuleID target = moduleLoadedBy(request);
+            if (request.isHoisted || isLinkedToReleasedInstance(module, target) || seen.quickSet(target.index()))
+                continue;
+            if (fileOf(target) == fileOf(imported))
+                return true;
+            if (!isExternalizedPackage(target))
+                work.append(target);
+        }
+    }
+    return false;
+}
+
 static bool importsItselfByStatementsInTestRunFactories(const ModuleTable& table, ModuleID module)
 {
     BitVector seen(table.size());
@@ -3442,6 +3461,18 @@ bool importsStatically(JSGlobalObject* realm, ModuleID importer, ModuleID import
 {
     Modules* modules = modulesOf(realm);
     return modules && modules->importsStatically(importer, imported);
+}
+
+bool importsStaticallyOutsidePackages(JSGlobalObject* realm, ModuleID importer, ModuleID imported)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->importsStaticallyOutsidePackages(importer, imported);
+}
+
+void willBeMockedBehindImportsOf(JSGlobalObject* realm, ModuleID mocked, std::optional<ModuleID> runningFile)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->willBeMockedBehindImportsOf(mocked, runningFile);
 }
 
 bool wasRunByPreloadHook(JSGlobalObject* realm, ModuleID file)

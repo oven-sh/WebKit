@@ -5719,6 +5719,12 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
                 phase = ModulePhase::Source;
                 next();
                 expressionEnd = lastTokenEndPosition();
+#if USE(BUN_JSC_ADDITIONS)
+            } else if (m_source->provider()->moduleMayCallImportStatement() && m_scriptMode == JSParserScriptMode::Module && match(IDENT) && equal(m_token.m_data.ident, "statement"_s)) {
+                phase = ModulePhase::Statement;
+                next();
+                expressionEnd = lastTokenEndPosition();
+#endif
             } else {
                 if (Options::useSourcePhaseImports())
                     failIfTrue(match(IDENT), Options::useImportDefer() ? "\"import.\" can only be followed with meta, defer or source" : "\"import.\" can only be followed with meta or source");

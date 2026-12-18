@@ -35,6 +35,7 @@ static void queueStepOfImportInImportTurns(JSPromise* importPromise, ModuleID mo
 static void settleAsLoaderDoesInImportTurns(JSGlobalObject* realm, JSPromise* promiseOfProgram, JSPromise* loaded)
 {
     VM& vm = realm->vm();
+    promiseOfProgram->willBeSettledBy(loaded);
     if (loaded->status() == JSPromise::Status::Fulfilled)
         promiseOfProgram->fulfill(vm, loaded->result());
     else
