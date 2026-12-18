@@ -11709,7 +11709,7 @@ bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractM
 
 bool ModuleRecord::finishLoadIfAllModulesAreThere(JSGlobalObject* globalObject, AbstractModuleRecord* root)
 {
-    return modulesOf(globalObject)->finishLoadIfAllModulesAreThere(root);
+    return modulesOf(globalObject)->finishLoadIfAllModulesAreThere({ std::nullopt, root });
 }
 
 void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)

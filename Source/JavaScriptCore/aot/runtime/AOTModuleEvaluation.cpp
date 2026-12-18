@@ -5026,6 +5026,9 @@ void Modules::evaluateEagerLoadRoot(ModuleID root)
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     if (!hasNotBegun(root))
         return;
+    // Otherwise the load that the root belongs to evaluates it.
+    if (status(root) == ModuleStatus::Unlinked && data(root).reachesUncompiledCode() && !finishLoadIfAllModulesAreThere({ root }))
+        return;
     JSPromise* evaluation = evaluate(root, std::nullopt, nullptr);
     RETURN_IF_EXCEPTION(scope, void());
     evaluation->markAsHandled();

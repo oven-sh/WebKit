@@ -883,9 +883,9 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
 }
 
 // Whether a link of this root finds every module that it comes to. Then they are marked as loaded, as endModuleLoading() does it.
-bool Modules::finishLoadIfAllModulesAreThere(AbstractModuleRecord* root)
+bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root)
 {
-    Vector<AbstractModuleRecord*, 16> records { root };
+    Vector<AbstractModuleRecord*, 16> records;
     HashSet<AbstractModuleRecord*> seenRecords;
     BitVector seenModules(m_table.size());
     Vector<CyclicModuleRecord*, 16> newRecords;
@@ -934,6 +934,10 @@ bool Modules::finishLoadIfAllModulesAreThere(AbstractModuleRecord* root)
         }
         return true;
     };
+    if (root.record)
+        records.append(root.record);
+    else if (!appendModulesBelow(*root.module))
+        return false;
     while (!records.isEmpty()) {
         AbstractModuleRecord* record = records.takeLast();
         if (!seenRecords.add(record).isNewEntry)
