@@ -2447,6 +2447,10 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #endif
         RETURN_IF_EXCEPTION(scope, invalid);
         index = result;
+#if ENABLE(AOT)
+        if (auto* compiled = threadsEnabled() ? AOT::compiledModule(vm, requiredModule) : nullptr) [[unlikely]]
+            requiredModule = compiled->recordThatRan();
+#endif
         // 12.b. If requiredModule is a Cyclic Module Record, then
         if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(requiredModule)) {
 #if USE(BUN_JSC_ADDITIONS)

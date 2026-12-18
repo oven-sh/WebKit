@@ -192,6 +192,8 @@ public:
     bool takeExtraLoadStep() { return m_extraLoadSteps && m_extraLoadSteps--; }
     bool tryDeferForEarlierImports(JSCell* payload, bool isDeferred);
     void adoptStatusIfNeeded();
+    // With threads, an evicted record has the one that was evaluated in its place as its cycle root.
+    ModuleRecord* recordThatRan();
     bool isEvaluatingCommonJSModule();
     bool keepsToModule() const { return m_keepsToModule; }
     bool takesNamesFromModuleItself();
