@@ -173,6 +173,16 @@ std::unique_ptr<InternalFunction> BBQPlan::compileFunction(FunctionCodeIndex fun
     return WTF::move(*parseAndCompileResult);
 }
 
+// The module outlives the VM that asked for this compile when another VM runs it too. That VM asks again only from
+// NotCompiled.
+void BBQPlan::didCancelWithoutCode()
+{
+    auto& tierUpCounter = m_profiledCallee->tierUpCounter();
+    Locker locker { tierUpCounter.m_lock };
+    if (tierUpCounter.compilationStatus(mode()) == IPIntTierUpCounter::CompilationStatus::Compiling)
+        tierUpCounter.setCompilationStatus(mode(), IPIntTierUpCounter::CompilationStatus::NotCompiled);
+}
+
 void BBQPlan::fail(String&& errorMessage, CompilationError error)
 {
     {

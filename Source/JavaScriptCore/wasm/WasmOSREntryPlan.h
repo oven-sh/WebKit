@@ -46,6 +46,7 @@ public:
     bool hasWork() const final { return !m_completed; }
     void work() final;
     bool multiThreaded() const final { return false; }
+    void didCancelWithoutCode() final;
 
     // Note: CompletionTask should not hold a reference to the Plan otherwise there will be a reference cycle.
     OSREntryPlan(VM&, Ref<Module>&&, Ref<BBQCallee>&&, FunctionCodeIndex functionIndex, uint32_t loopIndex, MemoryMode, CompletionTask&&);

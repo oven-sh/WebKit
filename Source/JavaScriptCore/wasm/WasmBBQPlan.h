@@ -62,6 +62,7 @@ public:
     bool hasWork() const final { return !m_completed; }
     void work() final;
     bool multiThreaded() const final { return false; }
+    void didCancelWithoutCode() final;
 
     static FunctionAllowlist& ensureGlobalBBQAllowlist();
 

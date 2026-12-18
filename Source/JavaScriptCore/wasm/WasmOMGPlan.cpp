@@ -120,6 +120,19 @@ void OMGPlan::dumpDisassembly(const Callee& callee, CompilationContext& context,
     }
 }
 
+// See BBQPlan::didCancelWithoutCode().
+void OMGPlan::didCancelWithoutCode()
+{
+    Locker locker { m_calleeGroup->m_lock };
+    RefPtr bbqCallee = m_calleeGroup->bbqCallee(locker, m_functionIndex);
+    if (!bbqCallee)
+        return;
+    auto& tierUpCounter = bbqCallee->tierUpCounter();
+    Locker tierUpLocker { tierUpCounter.getLock() };
+    if (tierUpCounter.compilationStatusForOMG(mode()) == TierUpCount::CompilationStatus::StartCompilation)
+        tierUpCounter.setCompilationStatusForOMG(mode(), TierUpCount::CompilationStatus::NotCompiled);
+}
+
 void OMGPlan::work()
 {
     ASSERT(m_calleeGroup->runnable());

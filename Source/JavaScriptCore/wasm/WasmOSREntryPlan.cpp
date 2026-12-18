@@ -92,6 +92,15 @@ void OSREntryPlan::dumpDisassembly(CompilationContext& context, LinkBuffer& link
     }
 }
 
+// See BBQPlan::didCancelWithoutCode().
+void OSREntryPlan::didCancelWithoutCode()
+{
+    auto& tierUpCounter = m_callee->tierUpCounter();
+    Locker locker { tierUpCounter.getLock() };
+    if (tierUpCounter.compilationStatusForOMGForOSREntry(mode()) == TierUpCount::CompilationStatus::StartCompilation)
+        tierUpCounter.setCompilationStatusForOMGForOSREntry(mode(), TierUpCount::CompilationStatus::NotCompiled);
+}
+
 void OSREntryPlan::work()
 {
     ASSERT(m_calleeGroup->runnable());

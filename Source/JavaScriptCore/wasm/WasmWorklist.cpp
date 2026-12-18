@@ -213,27 +213,36 @@ void Worklist::removeCompletedPlan(Plan& plan)
 
 void Worklist::stopAllPlansForContext(VM& vm)
 {
-    Locker locker { m_lock };
-    Vector<QueueElement> elements;
-    while (!m_queue.isEmpty()) {
-        QueueElement element = m_queue.dequeue();
-        bool didCancel = element.plan->tryRemoveContextAndCancelIfLast(vm);
-        if (!didCancel)
-            elements.append(WTF::move(element));
-    }
-
-    for (auto& element : elements)
-        m_queue.enqueue(WTF::move(element));
-
-    for (auto& slot : m_slots) {
-        RefPtr plan = slot.element.plan;
-        if (plan && plan->tryRemoveContextAndCancelIfLast(vm)) {
-            while (slot.element.plan == plan)
-                slot.synchronize.wait(m_lock);
+    Vector<Ref<Plan>> cancelledInQueue;
+    {
+        Locker locker { m_lock };
+        Vector<QueueElement> elements;
+        while (!m_queue.isEmpty()) {
+            QueueElement element = m_queue.dequeue();
+            bool didCancel = element.plan->tryRemoveContextAndCancelIfLast(vm);
+            if (!didCancel)
+                elements.append(WTF::move(element));
+            else
+                cancelledInQueue.append(element.plan.releaseNonNull());
         }
+
+        for (auto& element : elements)
+            m_queue.enqueue(WTF::move(element));
+
+        for (auto& slot : m_slots) {
+            RefPtr plan = slot.element.plan;
+            if (plan && plan->tryRemoveContextAndCancelIfLast(vm)) {
+                while (slot.element.plan == plan)
+                    slot.synchronize.wait(m_lock);
+            }
+        }
+
+        publishDemand(locker);
     }
 
-    publishDemand(locker);
+    // The plans take locks of their own, so they are told without the lock of the worklist.
+    for (auto& plan : cancelledInQueue)
+        plan->didCancelWithoutCode();
 }
 
 Worklist::Worklist()
