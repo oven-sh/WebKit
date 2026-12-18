@@ -289,7 +289,10 @@ void Modules::noteRequestUnderMocks(ModuleID target, ModuleID referrer)
 {
     ModuleID file = fileOf(target);
     ModuleID asker = fileOf(referrer);
-    if (asker == file || isStartedByHost(asker) || data(asker).isOfLibrary() || m_releasedRunsFromBeforeMocks.contains(asker))
+    if (asker == file || isStartedByHost(asker) || data(asker).isOfLibrary())
+        return;
+    // The body of its replacement asks. Later, a function of the run that comes back can ask too.
+    if (ModuleStatus current = status(asker); m_releasedRunsFromBeforeMocks.contains(asker) && (current == ModuleStatus::Evaluating || current == ModuleStatus::EvaluatingAsync))
         return;
     bool isReplaced = activeMock(file) || isMockPending(file);
     // What required the file before the mock goes on with the same exports, which the mock has patched.
@@ -297,7 +300,8 @@ void Modules::noteRequestUnderMocks(ModuleID target, ModuleID referrer)
         if (const ModuleIndexSet* requirers = requirersOfEntry(file); requirers && requirers->contains(requirerIndex(referrer)))
             return;
     }
-    bool isMock = (isReplaced || isPatchedByMock(file)) && !isMockLoadedInPreload(file);
+    // A mock of a preload goes on in the next test file.
+    bool isMock = (isReplaced || isPatchedByMock(file)) && m_filesMockedByTestFile.get(file.index());
     if (!isMock && m_modulesFromBeforeMocks.get(file.index()))
         return;
     bool& isOfMock = m_requestsUnderMocks.add(std::pair(asker, file), false).iterator->value;
