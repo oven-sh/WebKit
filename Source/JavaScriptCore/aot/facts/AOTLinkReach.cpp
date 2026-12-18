@@ -234,6 +234,7 @@ private:
     void findModulesWhoseValueStaysInSight();
     BitVector findModulesLinkedBeforeProgramRuns() const;
     void findVariablesTakenAsBorn();
+    bool exportsOfLibraryMayBeCopiedAgain() const;
     bool letGoVariablesTakenAsBorn();
     void escapeValueOf(ModuleID);
     bool hostReadsNamesAloneOff(ModuleID) const;
@@ -1567,6 +1568,22 @@ void StateOfLinkReach::findVariablesTakenAsBorn()
     }
 }
 
+// See Modules::syncBuiltinExports().
+bool StateOfLinkReach::exportsOfLibraryMayBeCopiedAgain() const
+{
+    const BuiltinTable& builtins = m_program.builtins();
+    BuiltinName name = builtins.nameOf(byteCast<uint8_t>("syncBuiltinESMExports"_span));
+    if (!name)
+        return false;
+    for (uint32_t index = 0; index < builtins.moduleCount(); ++index) {
+        BuiltinID holder = builtins.namespaceOf(RuntimeModuleID(index));
+        BuiltinID function = holder ? builtins.findOwnMember(builtins.canonicalID(holder), name) : BuiltinID();
+        if (function && (m_builtinsInReach.isInReach(builtins.canonicalID(function)) || m_builtinsInReach.isOutOfSight(builtins.canonicalID(holder))))
+            return true;
+    }
+    return false;
+}
+
 bool StateOfLinkReach::letGoVariablesTakenAsBorn()
 {
     BitVector variables = std::exchange(m_variablesTakenAsBorn, { });
@@ -2474,8 +2491,8 @@ bool StateOfLinkReach::enterLibraryInReach()
     bool somebodyCanBeHandedSomething = m_nativeCodeMayHoldObjects || m_flow.rowPassesWhatNobodyFollows() || m_builtinsInReach.unseenCodeCanRun();
     bool promisesHaveChanged = somebodyCanBeHandedSomething && anyListenerMayReceivePromises() && m_flow.letPromisesBeHandedOut();
     bool threadsHaveEscaped = m_program.usesThreads && m_flow.letThreadsBeHandedOut(threadsMayFindThemselves());
-    // Such code may be the first to run in another realm.
-    bool importsHaveChanged = m_builtinsInReach.unseenCodeCanRun() && letGoVariablesTakenAsBorn();
+    // Unseen code may be the first to run in another realm.
+    bool importsHaveChanged = (m_builtinsInReach.unseenCodeCanRun() || exportsOfLibraryMayBeCopiedAgain()) && letGoVariablesTakenAsBorn();
     bool hasEntered = importsHaveChanged || holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || threadsHaveEscaped || entriesHaveComeToBeAskedForMore;
     finish();
     return hasEntered || somethingHasLeft || m_flow.hasBuiltinsLostAtJoinsToLetGo();

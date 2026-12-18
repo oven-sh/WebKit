@@ -2739,7 +2739,7 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
 void RuntimeHooks::transferEagerLoadsToLoader(VM& vm)
 {
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    Modules* modules = vm.aotState().modulesWithEagerLoads;
+    LockedModules modules = vm.aotState().modulesWithEagerLoads;
     // A built-in module may be the first to read process.nextTick. The loader could ask for that module before it is done. Ticks that the file
     // around it queues are seen when the file returns.
     if (modules->isEvaluatingBuiltinModule())
