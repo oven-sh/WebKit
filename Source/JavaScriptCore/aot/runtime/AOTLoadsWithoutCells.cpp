@@ -448,8 +448,10 @@ void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleID importer, Mo
         stepsOfLoader.emplace(vm);
     requestFromLoader(number, *record, { key, nullptr, ModulePhase::Evaluation });
     RETURN_IF_EXCEPTION(scope, void());
-    if (stepsOfLoader)
-        RELEASE_AND_RETURN(scope, JSModuleLoader::drainSynchronousModuleQueue(m_modules.m_instance.globalObject));
+    if (stepsOfLoader) {
+        JSModuleLoader::drainSynchronousModuleQueue(m_modules.m_instance.globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
 }
 
 void LoadsWithoutCells::continueLoad(uint32_t number, ModuleID target)

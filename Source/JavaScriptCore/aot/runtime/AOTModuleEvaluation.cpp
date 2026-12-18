@@ -2632,6 +2632,10 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
 
 void RuntimeHooks::transferEagerLoadsToLoader(VM& vm)
 {
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return;
+    // A require() that throws closes its queue, which can lead here before the file that calls it catches the error. The loader would take that error for one of the graph.
+    SuspendExceptionScope errorStillThrown(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     Modules* modules = vm.aotState().modulesWithEagerLoads;
     // A built-in module may be the first to read process.nextTick. The loader could ask for that module before it is done. Ticks that the file
@@ -5030,8 +5034,11 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         evaluateImportedCommonJSModules(module, queue ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
         RETURN_IF_EXCEPTION(scope, void());
         needsLoader |= m_rootAwaitingLoader == module;
-        if (!needsLoader && status(module) != statusAtStart)
-            RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason, requiredFrom));
+        if (!needsLoader && status(module) != statusAtStart) {
+            evaluateSynchronously(module, reason, requiredFrom);
+            RETURN_IF_EXCEPTION(scope, void());
+            return;
+        }
     }
 
     JSPromise* promise = nullptr;
@@ -5066,8 +5073,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             RETURN_IF_EXCEPTION(scope, void());
             if (exception) [[unlikely]]
                 throwException(realm, scope, exception);
-            else if (hasEagerLoadCycle) [[unlikely]]
-                RELEASE_AND_RETURN(scope, evaluateRootIfAllModulesAreThere(m_innermostEagerLoad->root));
+            else if (hasEagerLoadCycle) [[unlikely]] {
+                evaluateRootIfAllModulesAreThere(m_innermostEagerLoad->root);
+                RETURN_IF_EXCEPTION(scope, void());
+            }
             return;
         }
         promise = evaluate(module, std::nullopt, nullptr);
