@@ -203,11 +203,14 @@ public:
         ASSERT(!members.wideRangeCount && !members.invertsWideRanges);
         const unsigned firstBlock = (position >> m_blockShift) + 1;
         unsigned block = firstBlock;
+        uint64_t readCount = 0;
         for (;; ++block) {
             unsigned beginOfBlock = block << m_blockShift;
             unsigned limit = std::min(beginOfBlock, length);
+            unsigned begin = position;
             while (position < limit && input[position] <= 0xff && contains(members, { }, static_cast<Latin1Character>(input[position])))
                 ++position;
+            readCount += position - begin;
             if (position < beginOfBlock)
                 break;
             if (unsigned end = knownEnd(set, block)) {
@@ -217,6 +220,8 @@ public:
         }
         if (block != firstBlock)
             keep(set, firstBlock, block - 1, position);
+        if constexpr (requires { input.didRead(readCount); })
+            input.didRead(readCount);
         return position;
     }
 
@@ -937,6 +942,8 @@ static NEVER_INLINE bool recordFailedGreedyRunSuffix(const FlatProgram& program,
         if (!isMember)
             break;
     }
+    if constexpr (requires { input.didRead(highest - lowest); })
+        input.didRead(highest - lowest);
     if (highest >= lastTablePosition) [[unlikely]]
         return false;
     recordFailedRunSuffix(program, run, registers, failedSearches, failedSuffixes, lowest, highest);
@@ -1332,7 +1339,8 @@ private:
 template<typename CharType, bool isFull> static JSRegExpResult matchBehindLimit(const FlatProgram&, const CharType* input, const Enclosure<CharType>&, unsigned* output);
 template<typename CharType, bool isFull> static JSRegExpResult matchByPolicy(const FlatProgram&, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy);
 
-// The subject of a search that counts what it reads: see FlatProgram::workBehindReadLimit. Such a machine has no other way to the characters. Whoever is handed all of them says how many it reads.
+// The subject of a search that says how much work it was: see FlatProgram::workBehindReadLimit. Single reads are not counted, since each belongs to a step or to an attempt, and counting it would
+// make every step dearer. Whoever reads a run of characters in one step says afterwards how many they were.
 template<typename CharType>
 class CountedSubject {
 public:
@@ -1341,11 +1349,7 @@ public:
     {
     }
 
-    ALWAYS_INLINE CharType operator[](unsigned at) const
-    {
-        ++m_readCount;
-        return m_characters[at];
-    }
+    ALWAYS_INLINE CharType operator[](unsigned at) const { return m_characters[at]; }
 
     ALWAYS_INLINE const CharType* charactersForReading(uint64_t count) const
     {
@@ -1394,6 +1398,7 @@ struct Machine {
             if (memo && memoTableParts->lastTablePosition != MemoTableParts::noLastTablePosition) [[unlikely]]
                 remainingSteps = stepsBetweenPositionChecks;
         }
+        stepsGranted = remainingSteps;
     }
 
     // The check only limits how much memory the table takes, so it does not have to be exact.
@@ -1420,8 +1425,22 @@ struct Machine {
             memoTableParts->startOfLastAttempt = matchStart;
             return false;
         }
-        remainingSteps = stepsBetweenPositionChecks;
+        grantSteps(stepsBetweenPositionChecks);
         return true;
+    }
+
+    // All that were granted before have been taken.
+    ALWAYS_INLINE void grantSteps(uint64_t steps)
+    {
+        remainingSteps = steps;
+        stepsGranted += steps;
+    }
+
+    // For steps that are given up, or counted as reads.
+    ALWAYS_INLINE void dropSteps(uint64_t steps)
+    {
+        remainingSteps -= steps;
+        stepsGranted -= steps;
     }
 
     ALWAYS_INLINE const CharType* charactersForReading(uint64_t count) const
@@ -1444,10 +1463,23 @@ struct Machine {
 
     ALWAYS_INLINE JSRegExpResult run()
     {
+        const unsigned begin = firstPlaceToTry();
         JSRegExpResult result = runWithoutReport();
-        if constexpr (countsReads)
-            program.workBehindReadLimit += input.readCount() + enclosure.stepsReadBackward + std::exchange(enclosure.unitsReadBesideSteps, 0);
+        if constexpr (countsReads) {
+            // Most steps read a character to see what can follow, and one to take it.
+            constexpr unsigned readsForEachStep = 2;
+            uint64_t placesPassed = std::min(matchStart, length) - std::min(begin, length);
+            program.workBehindReadLimit += readsForEachStep * (stepsGranted - remainingSteps) + placesPassed + input.readCount() + enclosure.stepsReadBackward + std::exchange(enclosure.unitsReadBesideSteps, 0);
+        }
         return result;
+    }
+
+    // The size is in code units: a pattern in unicode mode has one only where every step takes a known number of them. The bytecode interpreter and the JIT begin at the same place.
+    ALWAYS_INLINE unsigned firstPlaceToTry() const
+    {
+        if (program.endAnchoredFixedSize && length >= *program.endAnchoredFixedSize)
+            return std::max(matchStart, length - *program.endAnchoredFixedSize);
+        return matchStart;
     }
 
     ALWAYS_INLINE JSRegExpResult runWithoutReport()
@@ -1474,9 +1506,7 @@ struct Machine {
             output[slot + 1] = offsetNoMatch;
         }
 
-        // The size is in code units: a pattern in unicode mode has one only where every step takes a known number of them. The bytecode interpreter and the JIT begin at the same place.
-        if (program.endAnchoredFixedSize && length >= *program.endAnchoredFixedSize)
-            matchStart = std::max(matchStart, length - *program.endAnchoredFixedSize);
+        matchStart = firstPlaceToTry();
 
         if (!beginAttempt())
             return JSRegExpResult::NoMatch;
@@ -1519,7 +1549,7 @@ struct Machine {
     ALWAYS_INLINE void countBackwardSteps()
     {
         if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0)) {
-            remainingSteps -= std::min<uint64_t>(remainingSteps - 1, steps);
+            dropSteps(std::min<uint64_t>(remainingSteps - 1, steps));
             didRead(steps);
         }
     }
@@ -1718,7 +1748,7 @@ struct Machine {
     ALWAYS_INLINE void giveUpBehindLastTablePosition()
     {
         memoTableParts->hasPassedLastTablePosition = true;
-        remainingSteps = 1;
+        dropSteps(remainingSteps - 1);
     }
 
     ALWAYS_INLINE void recordFailedRunSuffix(const FlatOp* from, unsigned row, unsigned lowest, unsigned highest)
@@ -1920,9 +1950,7 @@ struct Machine {
     {
         if (program.startScan == FlatStartScan::None)
             return true;
-        unsigned begin = matchStart;
-        matchStart = findStartOfMatch(program, charactersForReading(1), length, matchStart, enclosure.startSearch);
-        didRead(std::min(matchStart, length) - std::min(begin, length));
+        matchStart = findStartOfMatch(program, charactersForReading(0), length, matchStart, enclosure.startSearch); // run() counts the places that it passes.
         return matchStart <= length;
     }
 
@@ -1989,9 +2017,12 @@ struct Machine {
             return Step::Failed;
         const char16_t* expected = program.wideText.span().data() + op->argument;
         for (unsigned i = 0; i < count; ++i) {
-            if (input[position + i] != expected[i])
+            if (input[position + i] != expected[i]) {
+                didRead(i);
                 return Step::Failed;
+            }
         }
+        didRead(count);
         position += count;
         return Step::Next;
     }
@@ -2006,17 +2037,23 @@ struct Machine {
             unsigned at = position;
             for (unsigned i = 0; i < count; ++i) {
                 unsigned width = at < length ? widthOfMember(set, at, length) : 0;
-                if (!width)
+                if (!width) {
+                    didRead(at - position);
                     return false;
+                }
                 at += width;
             }
+            didRead(at - position);
             position = at;
             return true;
         } else {
             for (unsigned i = 0; i < count; ++i) {
-                if (!contains(set, input[position + i]))
+                if (!contains(set, input[position + i])) {
+                    didRead(i);
                     return false;
+                }
             }
+            didRead(count);
             position += count;
             return true;
         }
@@ -2034,6 +2071,7 @@ struct Machine {
                 ++position;
             return;
         }
+        const unsigned begin = position;
         if (isFull && !memoTableParts) {
             while (position < end) {
                 unsigned width = widthOfMember(set, position, end);
@@ -2041,11 +2079,11 @@ struct Machine {
                     break;
                 position += width;
             }
+            didRead(position - begin);
             return;
         }
         constexpr unsigned leastLengthToKnow = 32;
         KnownRun& known = memoTableParts->knownRuns[op->set];
-        const unsigned begin = position;
         for (;;) {
             // An attempt may begin inside a surrogate pair.
             if (position >= known.begin && position < known.end && !(isFull && isInsidePair(position))) {
@@ -2055,8 +2093,10 @@ struct Machine {
             }
             unsigned stop = position < known.begin ? std::min(known.begin, end) : end;
             unsigned width = 1;
+            const unsigned beginOfReading = position;
             while (position < stop && (width = widthOfRunMember(set, end)))
                 position += width;
+            didRead(position - beginOfReading);
             if (!width || position >= end)
                 break;
         }
@@ -2119,6 +2159,7 @@ struct Machine {
                     break;
                 position += width;
             }
+            didRead(position - behindLeast);
         }
         return behindLeast;
     }
@@ -2167,6 +2208,7 @@ struct Machine {
     ALWAYS_INLINE bool passPlacesSince(unsigned begin)
     {
         unsigned count = begin > position ? begin - position : position - begin;
+        didRead(count);
         if (count > memoTableParts->placesLeftToPass) [[unlikely]]
             return false;
         memoTableParts->placesLeftToPass -= count;
@@ -2283,8 +2325,10 @@ struct Machine {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
-                    if (uint32_t rest = findFailedRunSuffix(from, row, position))
+                    if (uint32_t rest = findFailedRunSuffix(from, row, position)) {
+                        didRead(position - begin);
                         return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
+                    }
                     uint32_t entry = findFailedSearch(row, position);
                     if (!entry) {
                         frame.extra = beginSearch(from, row, position, &frame);
@@ -2296,8 +2340,10 @@ struct Machine {
                     }
                     if (!takeTurnsOfFailedSearch(entry))
                         return Step::HitLimit;
-                } else if (uint32_t rest = findFailedRunSuffixWhilePassing(from, row, frame.limit))
+                } else if (uint32_t rest = findFailedRunSuffixWhilePassing(from, row, frame.limit)) {
+                    didRead(position - begin);
                     return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
+                }
                 if (!extendLazyRun(from, frame.limit, length - from->needed))
                     return passPlacesSince(begin) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                 ++frame.limit;
@@ -2317,8 +2363,10 @@ struct Machine {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
-                    if (uint32_t rest = findFailedRunSuffix(from, row, position))
+                    if (uint32_t rest = findFailedRunSuffix(from, row, position)) {
+                        didRead(position - begin);
                         return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
+                    }
                     uint32_t& entry = memoEntry(row, position);
                     if (!entry) {
                         entry = !isInsideLookahead(from);
@@ -2327,8 +2375,10 @@ struct Machine {
                     }
                     if (!takeTurnsOfFailedSearch(entry))
                         return Step::HitLimit;
-                } else if (uint32_t rest = findFailedRunSuffixWhilePassing(from, row, frame.limit))
+                } else if (uint32_t rest = findFailedRunSuffixWhilePassing(from, row, frame.limit)) {
+                    didRead(position - begin);
                     return takeTurnsOfFailedSearch(rest) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
+                }
                 if (frame.limit == from->argument || position >= length - from->needed || !contains(characterSets[from->set], input[position]))
                     return passPlacesSince(begin) ? failMemoizedLazyRun(from, row) : Step::HitLimit;
                 ++frame.limit;
@@ -2377,8 +2427,10 @@ struct Machine {
         if (isMemoized(op)) [[unlikely]]
             return beginMemoizedGreedyRun<true>(*least);
         const FirstSetBits& following = firstSets[op->firstSet];
+        const unsigned end = position;
         while (position > *least && !(position == length ? following.atEnd : contains(following, input[position])))
             --position;
+        didRead(end - position);
         if (position > *least)
             push(position, *least, 0);
         return Step::Next;
@@ -2430,16 +2482,23 @@ struct Machine {
                 if (op->argument - op->target < limit - position)
                     limit = position + (op->argument - op->target);
                 while (position < length && !contains(following, input[position])) {
-                    if (position >= limit || !contains(set, input[position]))
+                    if (position >= limit || !contains(set, input[position])) {
+                        didRead(position - begin);
                         return Step::Failed;
+                    }
                     ++position;
                 }
+                didRead(position - begin);
                 taken += position - begin;
             } else {
+                const unsigned begin = position;
                 for (; position < length && !contains(following, input[position]); ++taken) {
-                    if (!extendLazyRun(op, taken, length - op->needed))
+                    if (!extendLazyRun(op, taken, length - op->needed)) {
+                        didRead(position - begin);
                         return Step::Failed;
+                    }
                 }
+                didRead(position - begin);
             }
             push(position, taken, length - op->needed);
             return Step::Next;
@@ -2462,10 +2521,13 @@ struct Machine {
             if (op->argument - op->target < limit - position)
                 limit = position + (op->argument - op->target);
             while (position < length && !contains(following, input[position])) {
-                if (position >= limit || !contains(set, input[position]))
+                if (position >= limit || !contains(set, input[position])) {
+                    didRead(position - begin);
                     return Step::Failed;
+                }
                 ++position;
             }
+            didRead(position - begin);
             push(position, op->target + (position - begin), length - op->needed);
             return Step::Next;
         }
@@ -2649,6 +2711,7 @@ struct Machine {
                 // The step is in characters: see FlatProgram::decodesSurrogatePairs.
                 for (unsigned i = 1; i <= op->argument; ++i)
                     enclosure.hasMetSurrogate |= U16_IS_SURROGATE(input[position - i]);
+                didRead(op->argument);
             }
             position -= op->argument;
             return Step::Next;
@@ -2815,10 +2878,13 @@ struct Machine {
             for (unsigned i = 0; i < count; ++i) {
                 char32_t expected = characterAt(begin + i);
                 char32_t actual = characterAt(position + i);
-                if (expected == noCharacter || actual == noCharacter || (ignoresCase ? !areEqualIgnoringCase(expected, actual, op->target) : expected != actual))
+                if (expected == noCharacter || actual == noCharacter || (ignoresCase ? !areEqualIgnoringCase(expected, actual, op->target) : expected != actual)) {
+                    didRead(i);
                     return Step::Failed;
+                }
                 i += U16_LENGTH(expected) - 1;
             }
+            didRead(count);
             position += count;
             return Step::Next;
         } else {
@@ -2830,9 +2896,12 @@ struct Machine {
             if (length - position < count)
                 return Step::Failed;
             for (unsigned i = 0; i < count; ++i) {
-                if (ignoresCase ? !areEqualIgnoringCase(input[begin + i], input[position + i], op->target) : input[begin + i] != input[position + i])
+                if (ignoresCase ? !areEqualIgnoringCase(input[begin + i], input[position + i], op->target) : input[begin + i] != input[position + i]) {
+                    didRead(i);
                     return Step::Failed;
+                }
             }
+            didRead(count);
             position += count;
             return Step::Next;
         }
@@ -2932,6 +3001,7 @@ struct Machine {
         position = frame->position - 1;
         while (position > frame->limit && !contains(firstSets[from->firstSet], input[position]))
             --position;
+        didRead(frame->position - position);
         frame->position = position;
         if (position == frame->limit)
             --top;
@@ -2949,11 +3019,13 @@ struct Machine {
             position = frame->position;
             do {
                 if (!extendLazyRun(from, frame->limit, frame->extra)) {
+                    didRead(position - frame->position);
                     --top;
                     return Step::Failed;
                 }
                 ++frame->limit;
             } while (position < length && !contains(firstSets[from->firstSet], input[position]));
+            didRead(position - frame->position);
             frame->position = position;
             op = from;
             return Step::Next;
@@ -2965,12 +3037,14 @@ struct Machine {
             position = frame->position;
             do {
                 if (frame->limit == from->argument || position >= frame->extra || !contains(characterSets[from->set], input[position])) {
+                    didRead(position - frame->position);
                     --top;
                     return Step::Failed;
                 }
                 ++frame->limit;
                 ++position;
             } while (position < length && !contains(firstSets[from->firstSet], input[position]));
+            didRead(position - frame->position);
             frame->position = position;
             op = from;
             return Step::Next;
@@ -3163,6 +3237,7 @@ struct Machine {
     Enclosure<CharType>& enclosure;
     unsigned matchStart;
     uint64_t remainingSteps;
+    uint64_t stepsGranted; // Until now, with those that remain.
     uint32_t* const memo;
     MemoTableParts* const memoTableParts;
 

@@ -444,7 +444,7 @@ public:
     static constexpr uint32_t enclosureDotMatchesAll = 8;
     // FlatProgramForm::CountsTurns: whoever starts a match sets this to matchLimit, and keeps every other thread from starting one.
     mutable unsigned remainingTurns { 0 };
-    // The operations of the last searches and the characters that they have read. Machines that keep a table count them, and interpretBehindReadLimit() asks.
+    // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
 };
 
