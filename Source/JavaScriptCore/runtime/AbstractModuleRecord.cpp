@@ -2492,11 +2492,26 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             done = requiredModule == module;
             // 16.b.viii. Set requiredModule.[[CycleRoot]] to module.
             requiredModule->setCycleRoot(vm, module);
+#if USE(BUN_JSC_ADDITIONS)
+            // A module that require() loaded may have imported requiredModule while that was evaluating. Like a later import(), that one waits for the whole cycle.
+            if (JSPromise* capability = done ? nullptr : requiredModule->topLevelCapability()) [[unlikely]] {
+                requiredModule->clearTopLevelCapability();
+                if (JSPromise* capabilityOfRoot = module->topLevelCapability())
+                    capability->pipeFrom(vm, capabilityOfRoot);
+                else
+                    module->setTopLevelCapability(vm, capability);
+            }
+#endif
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(requiredModule) : nullptr)
                 compiled->didChangeStatus();
 #endif
         } while (!done);
+#if USE(BUN_JSC_ADDITIONS)
+        // Only the module that Evaluate() was called on has its promise settled there.
+        if (JSPromise* capability = module->status() == Status::Evaluated ? module->topLevelCapability() : nullptr) [[unlikely]]
+            capability->fulfill(vm, jsUndefined());
+#endif
     }
     // 17. Return index.
     RELEASE_AND_RETURN(scope, index);

@@ -865,6 +865,11 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             cyclic->setStatus(Status::Evaluated);
             // 9.a.iii. Set m.[[EvaluationError]] to result.
             cyclic->setEvaluationError(vm, exception->value());
+#if USE(BUN_JSC_ADDITIONS)
+            // An import() from a module that require() loaded may wait for m too.
+            if (JSPromise* waiting = cyclic == module ? nullptr : cyclic->topLevelCapability()) [[unlikely]]
+                waiting->reject(vm, exception->value());
+#endif
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(cyclic) : nullptr)
                 compiled->didChangeStatus();
