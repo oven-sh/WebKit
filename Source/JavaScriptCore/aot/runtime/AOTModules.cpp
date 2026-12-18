@@ -1225,17 +1225,22 @@ bool Modules::isEvaluatingAsynchronouslyWithItsCycle(const ModuleRecord& record)
     return record.status() == CyclicModuleRecord::Status::EvaluatingAsync || (root && root->status() == CyclicModuleRecord::Status::EvaluatingAsync);
 }
 
+// didLoadGraph() does this too, but a file that was still running then is left to this, and so is a root that the loader never links.
+void Modules::resumeDeferredLoadsAfterLoad()
+{
+    if (!hasDeferredLoads() || m_innermostEagerLoad || m_instance.vm->synchronousModuleQueue()) [[likely]]
+        return;
+    if (m_rootAwaitingLoader && status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
+        return;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
+    resumeDeferredLoadsOfFinishedFiles();
+    scope.clearExceptionExceptTermination();
+}
+
 void Modules::forgetRootThatRanBeforeItsLoadEnded()
 {
     if (!m_rootAwaitingLoader || status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
         return;
-    // didLoadGraph() would also resume the import() calls that wait for a file of this root.
-    if (hasDeferredLoads() && !m_instance.vm->synchronousModuleQueue()) {
-        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
-        resumeDeferredLoadsOfFinishedFiles();
-        if (!scope.clearExceptionExceptTermination()) [[unlikely]]
-            return;
-    }
     if (hasDeferredLoads() || m_loadsInFlight.hasPendingPromise())
         return;
     m_rootAwaitingLoader = std::nullopt;
@@ -1246,6 +1251,9 @@ void Modules::retireRecordsOfSettledLoads()
     m_levelsOfLoads.removeIf([&](auto& entry) {
         return hasGraphRun(*entry.value);
     });
+    resumeDeferredLoadsAfterLoad();
+    if (m_instance.vm->hasPendingTerminationException()) [[unlikely]]
+        return;
     forgetRootThatRanBeforeItsLoadEnded();
     if (isGraphRunning() || isLoaderVisitingModule() || m_moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
         return;

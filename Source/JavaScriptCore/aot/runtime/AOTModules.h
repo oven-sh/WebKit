@@ -2301,6 +2301,7 @@ public:
 
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
+    void resumeDeferredLoadsAfterLoad();
     // The loader never links a root that has been evaluated by then, so didLoadGraph() isn't called for it.
     void forgetRootThatRanBeforeItsLoadEnded();
     void retireRecordsOfSettledLoads();
