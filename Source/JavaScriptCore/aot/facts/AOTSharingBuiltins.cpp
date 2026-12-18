@@ -222,7 +222,9 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness fre
     }
     bool isView = builtins.isSameOrSubclassOf(id, BuiltinClasses::TypedArray);
     bool holdsNoObjects = isView || builtinClass.slots.empty() || std::ranges::contains(std::initializer_list<BuiltinClassID> { BuiltinClasses::ArrayBuffer, BuiltinClasses::SharedArrayBuffer, BuiltinClasses::DataView, BuiltinClasses::Date }, id);
-    if (!holdsNoObjects || !builtinClass.namesDefinedOnNewInstances.empty() || !builtinClass.prototype || builtinClass.hasClosureInstances || id == BuiltinClasses::Object || builtins.isSameOrSubclassOf(id, BuiltinClasses::Error))
+    for (BuiltinClassID current = id; current; current = builtins.at(current).parent)
+        holdsNoObjects &= builtins.at(current).namesDefinedOnNewInstances.empty();
+    if (!holdsNoObjects || !builtinClass.prototype || builtinClass.hasClosureInstances || id == BuiltinClasses::Object || builtins.isSameOrSubclassOf(id, BuiltinClasses::Error))
         return makeUnknown();
     Node result = flow.join(step, { flow.newInstance(step, id) });
     if (!part.isOfClassItself && builtins.hasClassBelow(id)) {

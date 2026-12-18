@@ -872,8 +872,9 @@ Node BodyFollower::followOperation(const BodyValue& value)
         flow.initialize(step, arguments, Key::element(), flow.join(step, { useAll(value.variadicOperands()), flow.load(step, use(value.restOperand()), Key::element()) }));
         flow.initialize(step, arguments, flow.keyOf(BuiltinNames::length), flow.m_number);
         flow.initialize(step, arguments, flow.keyOf(BuiltinNames::iteratorSymbol), flow.nodeOf(flow.objectOf(Builtins::ArrayPrototypeValues)));
-        if (value.opcode() == Opcode::CreateMappedArguments)
-            flow.initialize(step, arguments, flow.keyOf(BuiltinNames::callee), use(value.calleeOperand()));
+        // The accessor that throws has no row. Like this one it runs no code of the program's, and its descriptor hands out a function that all threads have.
+        Node callee = value.opcode() == Opcode::CreateMappedArguments ? use(value.calleeOperand()) : flow.nodeOf(flow.objectOf(Builtins::FunctionPrototypeCaller, ObjectKind::BuiltinAccessor));
+        flow.initialize(step, arguments, flow.keyOf(BuiltinNames::callee), callee);
         return arguments;
     }
     case Opcode::GetMappedArgument:
