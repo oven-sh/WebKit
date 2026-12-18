@@ -1229,6 +1229,13 @@ void Modules::forgetRootThatRanBeforeItsLoadEnded()
 {
     if (!m_rootAwaitingLoader || status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
         return;
+    // didLoadGraph() would also resume the import() calls that wait for a file of this root.
+    if (hasDeferredLoads() && !m_instance.vm->synchronousModuleQueue()) {
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
+        resumeDeferredLoadsOfFinishedFiles();
+        if (!scope.clearExceptionExceptTermination()) [[unlikely]]
+            return;
+    }
     if (hasDeferredLoads() || m_loadsInFlight.hasPendingPromise())
         return;
     m_rootAwaitingLoader = std::nullopt;
