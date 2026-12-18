@@ -1231,12 +1231,6 @@ struct Enclosure {
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, WideNeighbors> neighbors { };
 };
 
-// Every character of [begin, end) is in the set. Empty: nothing known.
-struct KnownRun {
-    unsigned begin { 0 };
-    unsigned end { 0 };
-};
-
 struct MemoTableParts {
     CaptureKeyedMemoTable& captureKeyedTable;
     bool tracksRunSuffixes;
@@ -1244,10 +1238,6 @@ struct MemoTableParts {
     uint64_t placesLeftToPass;
     // Whether a failed search of a capture-keyed row that has read no back reference is entered by its position alone.
     bool entersCaptureKeyedRowsByPosition;
-    // Characters that may still be read without a step. With the table a search takes few steps, but each may read a run or a captured text up to the end of the subject.
-    uint64_t charactersLeftToRead;
-    // For each character set the run that was read last.
-    Vector<KnownRun> knownRuns;
     // The searches whose frames lie below this depth have read a back reference, or have left out a search that may have.
     uint32_t depthOfReferenceReads { 0 };
 };
@@ -1344,9 +1334,6 @@ struct Machine {
                     return matchBehindLimit<CharType, false>(program, input, enclosure, output);
                 if (isFull && !memo)
                     return matchBehindLimit<CharType, true>(program, input, enclosure, output);
-                // To make the search again without the table would take longer still.
-                if (program.countsTurns && !memoTableParts->charactersLeftToRead)
-                    program.remainingTurns = 0;
                 return JSRegExpResult::ErrorHitLimit;
             case Step::NeedsFrames:
                 if (!growFrames(frameStorage))
@@ -1363,10 +1350,8 @@ struct Machine {
     // Whoever goes back next takes one step.
     ALWAYS_INLINE void countBackwardSteps()
     {
-        if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0)) {
+        if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0))
             remainingSteps -= std::min<uint64_t>(remainingSteps - 1, steps);
-            countCharactersRead(steps);
-        }
     }
 
     ALWAYS_INLINE bool leaveMainLoop()
@@ -1845,69 +1830,54 @@ struct Machine {
     // A search that comes into the same long run again does not walk it again.
     ALWAYS_INLINE void consumeMembersUpTo(unsigned end)
     {
-        const CharacterSetBits& set = characterSets[op->set];
-        // The loops stand here and are no functions of their own: one that is called takes the machine's address. See FrameStorage.
-        if constexpr (!remembers) {
-            while (position < end && contains(set, input[position]))
-                ++position;
-            return;
-        }
-        if (isFull && !memo) {
+        if constexpr (isFull) {
+            constexpr unsigned leastLengthToKnow = 32;
+            const CharacterSetBits& set = characterSets[op->set];
+            bool knowsRuns = remembers && memo;
+            unsigned begin = position;
+            // An attempt may begin inside a surrogate pair.
+            bool isInKnownRun = knowsRuns && op->set == knownRunSet && begin - knownRunBegin <= knownRunEnd - knownRunBegin && !isInsidePair(begin);
+            if (isInKnownRun) {
+                position = std::min(knownRunEnd, end);
+                position -= isInsidePair(position);
+            }
+            // The loop stands here once and is no function of its own: one that is called takes the machine's address. See FrameStorage.
             while (position < end) {
                 unsigned width = widthOfMember(set, position, end);
                 if (!width)
                     break;
                 position += width;
             }
-            return;
-        }
-        constexpr unsigned leastLengthToKnow = 32;
-        KnownRun& known = memoTableParts->knownRuns[op->set];
-        const unsigned begin = position;
-        unsigned unitsKnown = 0;
-        for (;;) {
-            // An attempt may begin inside a surrogate pair.
-            if (position >= known.begin && position < known.end && !(isFull && isInsidePair(position))) {
-                unsigned from = position;
-                position = std::min(known.end, end);
-                if constexpr (isFull)
-                    position -= isInsidePair(position);
-                unitsKnown += position - from;
-            }
-            unsigned stop = position < known.begin ? std::min(known.begin, end) : end;
-            unsigned width = 1;
-            while (position < stop && (width = widthOfRunMember(set, end)))
-                position += width;
-            if (!width || position >= end)
-                break;
-        }
-        if (begin <= known.end && position >= known.begin) {
-            known.begin = std::min(known.begin, begin);
-            known.end = std::max(known.end, position);
-        } else if (position - begin >= leastLengthToKnow)
-            known = { begin, position };
-        countCharactersRead(position - begin - unitsKnown);
-    }
-
-    ALWAYS_INLINE unsigned widthOfRunMember(const CharacterSetBits& set, unsigned end)
-    {
-        if constexpr (isFull)
-            return widthOfMember(set, position, end);
-        return contains(set, input[position]);
-    }
-
-    // Where none are left, whoever goes back next has no step left.
-    ALWAYS_INLINE void countCharactersRead(unsigned count)
-    {
-        if constexpr (remembers) {
-            if (isFull && !memo)
+            if (!knowsRuns)
                 return;
-            if (count > memoTableParts->charactersLeftToRead) [[unlikely]] {
-                memoTableParts->charactersLeftToRead = 0;
-                remainingSteps = 1;
+            if (isInKnownRun)
+                knownRunEnd = std::max(knownRunEnd, position);
+            else if (position - begin >= leastLengthToKnow) {
+                knownRunSet = op->set;
+                knownRunBegin = begin;
+                knownRunEnd = position;
+            }
+        } else {
+            constexpr unsigned leastLengthToKnow = 32;
+            const CharacterSetBits& set = characterSets[op->set];
+            if constexpr (!remembers) {
+                while (position < end && contains(set, input[position]))
+                    ++position;
                 return;
             }
-            memoTableParts->charactersLeftToRead -= count;
+            unsigned begin = position;
+            bool isInKnownRun = op->set == knownRunSet && begin - knownRunBegin <= knownRunEnd - knownRunBegin;
+            if (isInKnownRun)
+                position = std::min(knownRunEnd, end);
+            while (position < end && contains(set, input[position]))
+                ++position;
+            if (isInKnownRun)
+                knownRunEnd = std::max(knownRunEnd, position);
+            else if (position - begin >= leastLengthToKnow) {
+                knownRunSet = op->set;
+                knownRunBegin = begin;
+                knownRunEnd = position;
+            }
         }
     }
 
@@ -2212,10 +2182,8 @@ struct Machine {
         if (isMemoized(op)) [[unlikely]]
             return beginMemoizedGreedyRun<true>(*least);
         const FirstSetBits& following = firstSets[op->firstSet];
-        unsigned greatest = position;
         while (position > *least && !(position == length ? following.atEnd : contains(following, input[position])))
             --position;
-        countCharactersRead(greatest - position);
         if (position > *least)
             push(position, *least, 0);
         return Step::Next;
@@ -2267,17 +2235,13 @@ struct Machine {
                 if (op->argument - op->target < limit - position)
                     limit = position + (op->argument - op->target);
                 while (position < length && !contains(following, input[position])) {
-                    if (position >= limit || !contains(set, input[position])) {
-                        countCharactersRead(position - begin);
+                    if (position >= limit || !contains(set, input[position]))
                         return Step::Failed;
-                    }
                     ++position;
                 }
-                countCharactersRead(position - begin);
                 taken += position - begin;
             } else {
                 for (; position < length && !contains(following, input[position]); ++taken) {
-                    countCharactersRead(1);
                     if (!extendLazyRun(op, taken, length - op->needed))
                         return Step::Failed;
                 }
@@ -2303,13 +2267,10 @@ struct Machine {
             if (op->argument - op->target < limit - position)
                 limit = position + (op->argument - op->target);
             while (position < length && !contains(following, input[position])) {
-                if (position >= limit || !contains(set, input[position])) {
-                    countCharactersRead(position - begin);
+                if (position >= limit || !contains(set, input[position]))
                     return Step::Failed;
-                }
                 ++position;
             }
-            countCharactersRead(position - begin);
             push(position, op->target + (position - begin), length - op->needed);
             return Step::Next;
         }
@@ -2659,13 +2620,10 @@ struct Machine {
             for (unsigned i = 0; i < count; ++i) {
                 char32_t expected = characterAt(begin + i);
                 char32_t actual = characterAt(position + i);
-                if (expected == noCharacter || actual == noCharacter || (ignoresCase ? !areEqualIgnoringCase(expected, actual, op->target) : expected != actual)) {
-                    countCharactersRead(i);
+                if (expected == noCharacter || actual == noCharacter || (ignoresCase ? !areEqualIgnoringCase(expected, actual, op->target) : expected != actual))
                     return Step::Failed;
-                }
                 i += U16_LENGTH(expected) - 1;
             }
-            countCharactersRead(count);
             position += count;
             return Step::Next;
         } else {
@@ -2677,12 +2635,9 @@ struct Machine {
             if (length - position < count)
                 return Step::Failed;
             for (unsigned i = 0; i < count; ++i) {
-                if (ignoresCase ? !areEqualIgnoringCase(input[begin + i], input[position + i], op->target) : input[begin + i] != input[position + i]) {
-                    countCharactersRead(i);
+                if (ignoresCase ? !areEqualIgnoringCase(input[begin + i], input[position + i], op->target) : input[begin + i] != input[position + i])
                     return Step::Failed;
-                }
             }
-            countCharactersRead(count);
             position += count;
             return Step::Next;
         }
@@ -2782,7 +2737,6 @@ struct Machine {
         position = frame->position - 1;
         while (position > frame->limit && !contains(firstSets[from->firstSet], input[position]))
             --position;
-        countCharactersRead(frame->position - position);
         frame->position = position;
         if (position == frame->limit)
             --top;
@@ -2805,7 +2759,6 @@ struct Machine {
                 }
                 ++frame->limit;
             } while (position < length && !contains(firstSets[from->firstSet], input[position]));
-            countCharactersRead(position - frame->position);
             frame->position = position;
             op = from;
             return Step::Next;
@@ -2823,7 +2776,6 @@ struct Machine {
                 ++frame->limit;
                 ++position;
             } while (position < length && !contains(firstSets[from->firstSet], input[position]));
-            countCharactersRead(position - frame->position);
             frame->position = position;
             op = from;
             return Step::Next;
@@ -3016,6 +2968,10 @@ struct Machine {
     uint64_t remainingSteps;
     uint32_t* const memo;
     MemoTableParts* const memoTableParts;
+    // Every character of [knownRunBegin, knownRunEnd) is in the set of this index.
+    unsigned knownRunSet { std::numeric_limits<unsigned>::max() };
+    unsigned knownRunBegin { 0 };
+    unsigned knownRunEnd { 0 };
 
     const FlatOp* op { nullptr };
     unsigned position { 0 };
@@ -3084,11 +3040,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     }
     zeroSpan(memo.mutableSpan());
     Enclosure<CharType> enclosure { { start }, length, steps };
-    // A step of the machine takes at least as long as reading eight characters, so they take no longer than the steps. The table has room for eight million entries: a search that it keeps in linear
-    // time reads a small part of that. Where the JIT counts no turns it does not give up, and neither does this.
-    constexpr uint64_t charactersPerStep = 8;
-    uint64_t charactersLeftToRead = program.countsTurns || program.jitCountsTurns ? charactersPerStep * matchLimit : std::numeric_limits<uint64_t>::max();
-    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, charactersLeftToRead, Vector<KnownRun>(program.characterSets.size()) };
+    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition };
     if constexpr (isFull)
         return runFullMachine(program, input, enclosure, output, memo.mutableSpan().data(), &memoTableParts);
     JSRegExpResult result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.mutableSpan().data(), &memoTableParts).run();
