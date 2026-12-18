@@ -180,10 +180,10 @@ struct FinalTypeDispatcher</* isFinal */ true> {
         static_assert(!std::same_as<JSObject*, To*>, "This ensures our overloads work");
         static_assert(std::derived_from<To, JSCell> && std::derived_from<std::remove_pointer_t<From>, JSCell>, "JS casting expects that the types you are casting to/from are subclasses of JSCell");
         static_assert(std::is_final_v<To>, "To is a final type");
-        bool canCast = from->JSCell::classInfo() == To::info();
-        // Do not use inherits<To>() since inherits<T> depends on this function.
-        ASSERT(canCast == from->JSCell::inheritsSlow(To::info()));
-        return canCast;
+        const ClassInfo* classInfo = from->JSCell::classInfo();
+        // Do not use inherits<To>() since inherits<T> depends on this function. The call comes first, as in inheritsJSTypeImpl().
+        ASSERT(from->JSCell::inheritsSlow(To::info()) == (classInfo == To::info()));
+        return classInfo == To::info();
     }
 };
 
@@ -191,10 +191,10 @@ template<typename To, typename From>
 inline bool inheritsJSTypeImpl(From* from, JSTypeRange range)
 {
     static_assert(std::derived_from<To, JSCell> && std::derived_from<std::remove_pointer_t<From>, JSCell>, "JS casting expects that the types you are casting to/from are subclasses of JSCell");
-    bool canCast = range.contains(from->type());
     // Do not use inherits<To>() since inherits<T> depends on this function.
-    ASSERT(canCast == from->JSCell::inheritsSlow(To::info()));
-    return canCast;
+    // The call comes first. A bool kept across it can replace a pointer's low byte in a saved register, which then keeps a neighboring cell alive.
+    ASSERT(from->JSCell::inheritsSlow(To::info()) == range.contains(from->type()));
+    return range.contains(from->type());
 }
 
 // C++ has bad syntax so we need to use this struct because C++ doesn't have a
