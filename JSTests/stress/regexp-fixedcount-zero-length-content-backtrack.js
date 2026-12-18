@@ -3,8 +3,9 @@
 
 // Pattern from slow.js that was hanging:
 // (?:[^(?!)]||){23}z - FixedCount with 3 alternatives, 2 empty
-if (/(?:[^(?!)]||){23}z/.test("/(?:[^(?!)]||){23}z/"))
-    throw new Error("Should not match");
+// Bun: upstream runs out of steps and expects no match. Twenty-three empty turns and the z match.
+if (!/(?:[^(?!)]||){23}z/.test("/(?:[^(?!)]||){23}z/"))
+    throw new Error("Should match: 23 empty iterations, then 'z'");
 
 // FixedCount with empty alternatives - should allow zero-length iterations
 if (!/(?:a||){5}z/.test("aaaz"))
