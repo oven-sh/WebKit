@@ -29,6 +29,7 @@
 #include <wtf/DataLog.h>
 #include <wtf/FastMalloc.h>
 #include <wtf/PageBlock.h>
+#include <wtf/ParkingLot.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -225,6 +226,10 @@ void AutomaticThread::start(const AbstractLocker&)
             
             RefPtr<AutomaticThread> thread = preserveThisForThread;
             thread->threadDidStart();
+
+            // ParkingLot allocates its record of a thread when it is first asked for. Ask now, since the first wait may come when there is no
+            // memory left.
+            ParkingLot::currentThreadID();
             
             if (ASSERT_ENABLED) {
                 Locker locker { *m_lock };
