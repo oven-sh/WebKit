@@ -1990,11 +1990,14 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+#if ENABLE(AOT)
+    auto* compiled = AOT::compiledModule(vm, this);
+#endif
 #if USE(BUN_JSC_ADDITIONS)
     {
         LinkPreparation preparation(moduleLoader());
 #if ENABLE(AOT)
-        preparation.listsImportersOfWholeGraph = vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
+        preparation.listsImportersOfWholeGraph = compiled ? compiled->linksWithOtherModules() : vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
 #endif
         generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
@@ -2021,7 +2024,7 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     }
 #endif
 #if ENABLE(AOT)
-    if (auto* compiled = AOT::compiledModule(vm, this)) {
+    if (compiled) {
         compiled->adoptStatusIfNeeded();
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
@@ -2138,8 +2141,6 @@ static void checkSafeToRecurse(JSGlobalObject* globalObject, ThrowScope& scope)
 #if USE(BUN_JSC_ADDITIONS)
 bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency)
 {
-    JSModuleLoader* loader = dependency->moduleLoader();
-    Vector<JSPromise*, 4> evaluations;
     auto resumesDependency = [&](AbstractModuleRecord* module) -> bool {
         HashSet<AbstractModuleRecord*> seen;
         Vector<AbstractModuleRecord*, 8> work;
@@ -2150,8 +2151,6 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
                 return true;
             if (!seen.add(current).isNewEntry)
                 continue;
-            if (JSPromise* evaluation = loader->hasImportsOfStatements() ? current->topLevelCapability() : nullptr) [[unlikely]]
-                evaluations.append(evaluation);
             for (auto& parent : current->asyncParentModules())
                 work.append(parent.get());
         }
@@ -2273,26 +2272,6 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         return !found;
     };
 
-    // What awaits `import.statement()` is what the statement would have made an async parent. What awaits import() is not.
-    HashSet<JSPromise*> seenSteps;
-    auto followToStatements = [&] {
-        while (!evaluations.isEmpty()) {
-            JSPromise* step = evaluations.takeLast();
-            if (!seenSteps.add(step).isNewEntry)
-                continue;
-            if (loader->isImportOfStatement(step))
-                work.append(step);
-            else if (step->status() == JSPromise::Status::Pending) {
-                step->forEachPendingReaction([&](InternalMicrotask task, JSValue cell, JSValue) {
-                    JSPromise* next = JSPromise::promiseForReactionCell(cellOf(cell));
-                    if (next && (isModuleLoaderInternalMicrotask(task) || next->isOfImportStatement()))
-                        evaluations.append(next);
-                    return true;
-                });
-            }
-        }
-    };
-
     constexpr size_t maxPromises = 4096;
     while (!work.isEmpty() && !found) {
         JSPromise* promise = work.takeLast();
@@ -2303,7 +2282,6 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         if (seen.size() > maxPromises)
             return false;
         promise->forEachPendingReaction(visitReaction);
-        followToStatements();
     }
     return found;
 }
@@ -2453,8 +2431,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #if USE(BUN_JSC_ADDITIONS)
                 // referrerAsyncOrder covers an import() whose promise reaches the suspended referrer only through native code (an HTTP round trip, a captured resolver), where the walk cannot follow.
                 bool deadlocks = cyclic->asyncEvaluationOrder().order() == referrerAsyncOrder
-                    || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic))
-                    || (vm.synchronousModuleQueue() && cyclic->moduleLoader()->awaitsImportStatement(cyclic));
+                    || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic));
                 if (!deadlocks) {
 #endif
                 // 12.b.v.1. Set module.[[PendingAsyncDependencies]] to module.[[PendingAsyncDependencies]] + 1.
@@ -2515,11 +2492,20 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             done = requiredModule == module;
             // 16.b.viii. Set requiredModule.[[CycleRoot]] to module.
             requiredModule->setCycleRoot(vm, module);
+#if USE(BUN_JSC_ADDITIONS)
+            if (!done)
+                requiredModule->passTopLevelCapabilityTo(vm, module);
+#endif
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(requiredModule) : nullptr)
                 compiled->didChangeStatus();
 #endif
         } while (!done);
+#if USE(BUN_JSC_ADDITIONS)
+        // Only the module that Evaluate() was called on has its promise settled there.
+        if (JSPromise* capability = module->status() == Status::Evaluated ? module->topLevelCapability() : nullptr) [[unlikely]]
+            capability->fulfill(vm, jsUndefined());
+#endif
     }
     // 17. Return index.
     RELEASE_AND_RETURN(scope, index);
@@ -2909,6 +2895,24 @@ void AbstractModuleRecord::setTopLevelCapability(VM& vm, JSPromise* promise)
 {
     m_topLevelCapability.set(vm, this, promise);
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+// A module that require() loaded may have imported this one while it was evaluating. Like a later import(), that one waits for the whole cycle.
+void AbstractModuleRecord::passTopLevelCapabilityTo(VM& vm, AbstractModuleRecord* cycleRoot)
+{
+    ASSERT(cycleRoot != this);
+    JSPromise* capability = topLevelCapability();
+    if (!capability) [[likely]]
+        return;
+    clearTopLevelCapability();
+    if (uncheckedDowncast<CyclicModuleRecord>(this)->wasEvaluatedByImport())
+        uncheckedDowncast<CyclicModuleRecord>(cycleRoot)->setWasEvaluatedByImport();
+    if (JSPromise* capabilityOfRoot = cycleRoot->topLevelCapability())
+        capability->pipeFrom(vm, capabilityOfRoot);
+    else
+        cycleRoot->setTopLevelCapability(vm, capability);
+}
+#endif
 
 void AbstractModuleRecord::setHasTLA(bool has)
 {

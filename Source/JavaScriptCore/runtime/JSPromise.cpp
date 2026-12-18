@@ -1021,14 +1021,6 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
     if (isDefinitelyNonThenable(resolutionObject, globalObject))
         return fulfillPromise(vm, resolution);
 
-#if USE(BUN_JSC_ADDITIONS)
-    if (isOfImportStatement()) [[unlikely]] {
-        if (auto* promise = dynamicDowncast<JSPromise>(resolutionObject))
-            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, promise, this, jsUndefined());
-        return fulfillPromise(vm, resolution);
-    }
-#endif
-
     JSValue then;
     JSValue error;
     {
@@ -1351,10 +1343,6 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
         auto* promise = uncheckedDowncast<JSPromise>(resolution);
         if (promise->realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, promise)) [[likely]]
             return promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context BUN_ASYNC_CONTEXT);
-#if USE(BUN_JSC_ADDITIONS)
-        if (promise->isOfImportStatement())
-            return promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context, asyncContext);
-#endif
 
         JSValue constructor;
         JSValue error;

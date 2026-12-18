@@ -1718,6 +1718,19 @@ static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& v
     auto status = static_cast<JSPromise::Status>(payload);
     if (status == JSPromise::Status::Fulfilled) {
         auto* record = downcast<AbstractModuleRecord>(argument1);
+#if ENABLE(AOT)
+        // The load of a compiled module may settle ahead of modules below it that another load has come to, see
+        // ModuleGraphLoadingState::setRootState(). This load comes to them too. It doesn't wait where all of them are there: what it still waits
+        // for may be a CommonJS module that is running and that has called for this load.
+        auto* state = vm.hasCompiledCode() && context->payload() ? dynamicDowncast<ModuleGraphLoadingState>(context->payload()) : nullptr;
+        if (state && state->promise()->status() != JSPromise::Status::Fulfilled && AOT::ModuleRecord::linksWithOtherModules(globalObject, record) && !AOT::ModuleRecord::finishLoadIfAllModulesAreThere(globalObject, record)) [[unlikely]] {
+            JSPromise* loadPromise = JSPromise::create(vm, globalObject->promiseStructure());
+            loadPromise->markAsHandled();
+            state->promise()->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, loadPromise, record);
+            loadPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadLinkEvaluateSettled, resultPromise, context);
+            return;
+        }
+#endif
         if (context->evaluate()) {
             record->link(globalObject, context->scriptFetcher());
             JSModuleLoader::attachErrorInfo(globalObject, scope, record, record->moduleKey(), record->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);
@@ -2285,11 +2298,7 @@ IGNORE_WARNINGS_END
 // Bun: asyncContext is the job's argument2, the async context that was active where the job was queued.
 static NEVER_INLINE void promiseResolveThenableJobFastGeneric(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSPromise* promiseToResolve, JSValue asyncContext)
 {
-#if USE(BUN_JSC_ADDITIONS)
-    if (!promiseSpeciesWatchpointIsValid(vm, promise) && !promiseToResolve->isOfImportStatement()) [[unlikely]]
-#else
     if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
-#endif
         return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
 
 #if USE(BUN_JSC_ADDITIONS)

@@ -7,7 +7,6 @@
 
 #if ENABLE(AOT)
 
-#include "JSCJSValue.h"
 #include <stdint.h>
 #include <type_traits>
 
@@ -27,9 +26,6 @@ struct ModuleWords {
     uint32_t runsImportedFilesAlone;
     uint32_t moduleThatRunTimeStartsPlusOne;
 };
-
-// What tells the operations ImportModule and ImportDynamic that the call stands for an import statement.
-inline JSValue optionsOfImportStatement() { return JSValue(); }
 
 static_assert(std::is_trivially_default_constructible_v<ModuleWords>);
 static_assert(!static_cast<uint8_t>(StoredModuleStatus::Unlinked), "the status table starts as zero-filled pages");

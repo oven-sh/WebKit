@@ -3444,12 +3444,6 @@ bool importsStatically(JSGlobalObject* realm, ModuleID importer, ModuleID import
     return modules && modules->importsStatically(importer, imported);
 }
 
-void setKeepsImportersUnderMock(JSGlobalObject* realm, ModuleID mocked, bool keeps)
-{
-    if (Modules* modules = modulesOf(realm))
-        modules->setKeepsImportersUnderMock(mocked, keeps);
-}
-
 bool wasRunByPreloadHook(JSGlobalObject* realm, ModuleID file)
 {
     Modules* modules = modulesOf(realm);

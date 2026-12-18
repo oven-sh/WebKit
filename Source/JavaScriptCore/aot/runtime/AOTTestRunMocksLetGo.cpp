@@ -172,8 +172,6 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     if (m_momentsOfLoads.isEmpty())
         return false;
     bool keepsImportersOfTestFile = which == ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule;
-    if (keepsImportersOfTestFile && m_mockedFilesWithKeptImporters.get(fileOf(mocked).index())) [[unlikely]]
-        return false;
     bool hasSettledFactory = data(fileOf(mocked)).kind == ModuleKind::CommonJs && m_moduleWithSettledFactory == fileOf(mocked);
     if (keepsImportersOfTestFile && !activeMock(fileOf(mocked)) && (hasSettledFactory ? wasLoadedByTestFile(mocked) : wasFileLoadedByTest(fileOf(mocked))))
         return false;

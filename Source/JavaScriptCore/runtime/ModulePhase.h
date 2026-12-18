@@ -31,14 +31,6 @@ namespace JSC {
 
 // https://tc39.es/proposal-source-phase-imports/#sec-modulerequest-record
 // https://tc39.es/proposal-defer-import-eval/#sec-modulerequest-record
-enum class ModulePhase : uint8_t {
-    Evaluation,
-    Defer,
-    Source,
-#if USE(BUN_JSC_ADDITIONS)
-    // `import.statement()`, from the parser to globalFuncImportModule(), which asks the loader for Evaluation.
-    Statement,
-#endif
-};
+enum class ModulePhase : uint8_t { Evaluation, Defer, Source };
 
 } // namespace JSC

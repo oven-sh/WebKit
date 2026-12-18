@@ -136,7 +136,7 @@ void ModuleEmitter::generateModuleNamespace(const ValueContext& value)
 
 void ModuleEmitter::generateImportModule(const ValueContext& value)
 {
-    Boxed options = value->isOfStatement() ? boxedConstant(optionsOfImportStatement()) : inOptional<Boxed>(value->optionsOperand()).value_or(undefined());
+    Boxed options = inOptional<Boxed>(value->optionsOperand()).value_or(undefined());
     define(value, unboxCell(callOperation<Boxed>(value, RuntimeOperation::ImportModule, { moduleIndex(value->module()), options, moduleIndex(value->referrer()) })));
 }
 
@@ -264,7 +264,7 @@ void ModuleEmitter::generateThrowModuleFailure(const ValueContext& value)
 void ModuleEmitter::generateImportDynamic(const ValueContext& value)
 {
     Boxed specifier = in<Boxed>(value->specifierOperand());
-    Boxed options = value->isOfStatement() ? boxedConstant(optionsOfImportStatement()) : inOptional<Boxed>(value->optionsOperand()).value_or(undefined());
+    Boxed options = inOptional<Boxed>(value->optionsOperand()).value_or(undefined());
     define(value, unboxCell(callOperation<Boxed>(value, RuntimeOperation::ImportDynamic, { specifier, options, moduleIndex(value->referrer()) })));
 }
 

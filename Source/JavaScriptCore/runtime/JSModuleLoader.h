@@ -120,11 +120,6 @@ public:
     JS_EXPORT_PRIVATE JSPromise* requestImportModuleForKey(JSGlobalObject*, const Identifier& resolvedKey, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, ModulePhase = ModulePhase::Evaluation, int64_t referrerAsyncOrder = -1, AbstractModuleRecord* providedRecord = nullptr, JSPromise* resultPromise = nullptr);
 #if USE(BUN_JSC_ADDITIONS)
     JS_EXPORT_PRIVATE int64_t asyncEvaluationOrderForKey(const Identifier& key);
-    void didCallImportStatement(JSPromise*);
-    bool hasImportsOfStatements() const { return !m_importsOfStatements.isEmpty(); }
-    bool isImportOfStatement(JSPromise*) const;
-    // To a synchronous load such a module is what it would be with the statement: in the middle of its evaluation.
-    JS_EXPORT_PRIVATE bool awaitsImportStatement(CyclicModuleRecord*) const;
 #endif
 
     // Platform dependent hooked APIs.
@@ -368,7 +363,6 @@ private:
     WriteBarrier<JSScope> m_moduleScope;
 #if USE(BUN_JSC_ADDITIONS)
     WriteBarrier<Unknown> m_asyncContext;
-    Vector<Weak<JSPromise>, 1> m_importsOfStatements;
 #endif
     ModuleMap<WriteBarrier<ModuleRegistryEntry>> m_moduleMap;
 

@@ -172,9 +172,6 @@ public:
     // For a SyntheticSourceProvider, use createWithLazyExports(): the object the generator returns becomes liveExportsSource().
     bool moduleHasLiveExports() const { return m_moduleHasLiveExports; }
     void setModuleHasLiveExports() { m_moduleHasLiveExports = true; }
-    // The host has written the text, and `await import.statement()` in place of an import statement that has to run later. Set before the first parse.
-    bool moduleMayCallImportStatement() const { return m_moduleMayCallImportStatement; }
-    void setModuleMayCallImportStatement() { m_moduleMayCallImportStatement = true; }
     // The host can make a module source object for the module of this source. See AbstractModuleRecord::hasHostModuleSource().
     bool moduleHasHostSource() const { return m_moduleHasHostSource; }
     void setModuleHasHostSource() { m_moduleHasHostSource = true; }
@@ -325,7 +322,6 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     SourceProvenance m_provenance { SourceProvenance::GeneratedAtRuntime };
     bool m_moduleHasLiveExports { false };
-    bool m_moduleMayCallImportStatement { false };
     bool m_moduleHasHostSource { false };
 #endif
 

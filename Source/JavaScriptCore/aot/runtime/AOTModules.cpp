@@ -1225,11 +1225,36 @@ bool Modules::isEvaluatingAsynchronouslyWithItsCycle(const ModuleRecord& record)
     return record.status() == CyclicModuleRecord::Status::EvaluatingAsync || (root && root->status() == CyclicModuleRecord::Status::EvaluatingAsync);
 }
 
+// didLoadGraph() does this too, but a file that was still running then is left to this, and so is a root that the loader never links.
+void Modules::resumeDeferredLoadsAfterLoad()
+{
+    if (!hasDeferredLoads() || m_innermostEagerLoad || m_instance.vm->synchronousModuleQueue()) [[likely]]
+        return;
+    if (m_rootAwaitingLoader && status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
+        return;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
+    resumeDeferredLoadsOfFinishedFiles();
+    scope.clearExceptionExceptTermination();
+}
+
+void Modules::forgetRootThatRanBeforeItsLoadEnded()
+{
+    if (!m_rootAwaitingLoader || status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
+        return;
+    if (hasDeferredLoads() || m_loadsInFlight.hasPendingPromise())
+        return;
+    m_rootAwaitingLoader = std::nullopt;
+}
+
 void Modules::retireRecordsOfSettledLoads()
 {
     m_levelsOfLoads.removeIf([&](auto& entry) {
         return hasGraphRun(*entry.value);
     });
+    resumeDeferredLoadsAfterLoad();
+    if (m_instance.vm->hasPendingTerminationException()) [[unlikely]]
+        return;
+    forgetRootThatRanBeforeItsLoadEnded();
     if (isGraphRunning() || isLoaderVisitingModule() || m_moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
         return;
     if (!m_firstModuleRequestedByHost || status(*m_firstModuleRequestedByHost) < ModuleStatus::Evaluating)
@@ -4315,9 +4340,7 @@ bool Modules::tryReplaceBoundExport(ModuleID module, UniquedStringImpl* name, JS
 
 bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name, JSValue value, CapturedTable table)
 {
-    VM& vm = *m_instance.vm;
-    JSGlobalObject* realm = m_instance.globalObject;
-    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     auto isNamed = [&](const SyntheticExportData& syntheticExport) {
         return identifier(syntheticExport.name).impl() == name;
     };
@@ -4328,7 +4351,14 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
         return false;
     if (!isListed && data(module).hasExportTable() && !m_table.moduleBehindFacade(module))
         RELEASE_AND_RETURN(scope, tryReplaceExportAddedByMock(module, name, value));
+    RELEASE_AND_RETURN(scope, replaceCapturedExport(module, name, value, isListed ? &*found : nullptr, table));
+}
 
+bool Modules::replaceCapturedExport(ModuleID module, UniquedStringImpl* name, JSValue value, const SyntheticExportData* listed, CapturedTable table)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
     Identifier key = Identifier::fromUid(vm, name);
     JSObject* capturedBesideMock = capturedExportsBesideMock(module);
     JSObject* capturedByOriginal = table == CapturedTable::OfOriginal ? capturedBesideMock : nullptr;
@@ -4364,9 +4394,48 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
     }
     // A later test file's mock of a module with stores shown is for every importer.
     bool isForEveryImporter = m_libraryModulesWithStoresShown.get(module.index()) && m_momentOfModuleReset <= vm.aotState().momentOfTestFile;
-    if (isListed && found->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
-        ProgramStatics::writeVariable(m_instance, found->variable, value);
+    if (listed && listed->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
+        ProgramStatics::writeVariable(m_instance, listed->variable, value);
     return true;
+}
+
+// The type that is proven of the variable holds what the program stores under the name, and a call of a function that nobody knows may write every variable.
+void Modules::syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (uint32_t index = 0; index < m_table.size(); ++index) {
+        ModuleID module(index);
+        if (data(module).exportRule != SyntheticExportRule::RuntimeModule || !didCaptureExports(module) || m_libraryModulesWithMock.get(index) || !modulePath(module).startsWith("node:"_s))
+            continue;
+        JSObject* captured = capturedExports(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        JSValue defaultExport = storedValue(realm, captured, vm.propertyNames->defaultKeyword);
+        JSObject* exports = defaultExport ? defaultExport.getObject() : nullptr;
+        if (!exports || exports == captured)
+            continue;
+
+        PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+        JSObject::getOwnPropertyNames(captured, realm, names, DontEnumPropertiesMode::Include);
+        RETURN_IF_EXCEPTION(scope, void());
+        for (const Identifier& name : names) {
+            JSValue current = name == vm.propertyNames->defaultKeyword ? JSValue() : storedValue(realm, captured, name);
+            // The first read of a deferred export finds what is there by then.
+            if (!current || current == JSValue(captured))
+                continue;
+            JSValue value = findChangedValue(exports, name, current);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (!value)
+                continue;
+            std::span<const SyntheticExportData> syntheticExports = m_table.syntheticExports(module);
+            auto listed = std::ranges::find_if(syntheticExports, [&](const SyntheticExportData& syntheticExport) {
+                return identifier(syntheticExport.name) == name;
+            });
+            replaceCapturedExport(module, name.impl(), value, listed == syntheticExports.end() ? nullptr : &*listed, CapturedTable::Current);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
 }
 
 JSObject* Modules::capturedExports(ModuleID module)
@@ -4457,6 +4526,7 @@ JSValue Modules::readFromDeferredExportsSource(ModuleID module, JSObject* source
         throwException(realm, scope, createTDZError(realm, StringView(name.string())));
         return { };
     }
+    SetForScope requireDepthWhenReadingExports(m_requireDepthWhenReadingExports, m_modulesBeingRequired.size());
     m_deferredExportsBeingRead.append({ module, name.impl() });
     JSValue value = source->get(realm, name);
     m_deferredExportsBeingRead.removeLast();
@@ -5064,24 +5134,15 @@ std::optional<int64_t> Modules::asyncEvaluationOrder(ModuleID module) const
 static void settleAsLoaderDoes(JSGlobalObject* realm, JSPromise* promiseOfProgram, JSPromise* loaded)
 {
     VM& vm = realm->vm();
-    promiseOfProgram->willBeSettledBy(loaded);
     if (loaded->status() == JSPromise::Status::Fulfilled)
         promiseOfProgram->fulfill(vm, loaded->result());
     else
         promiseOfProgram->resolve(realm, vm, loaded);
 }
 
-JSPromise* Modules::createPromiseOfImport()
-{
-    JSPromise* promise = JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure());
-    if (m_isImportOfStatement) [[unlikely]]
-        promise->markAsOfImportStatement();
-    return promise;
-}
-
 static JSPromise* createPromiseOfProgram(JSGlobalObject* realm, JSPromise* loaded)
 {
-    JSPromise* promise = modulesOf(realm)->createPromiseOfImport();
+    JSPromise* promise = JSPromise::create(realm->vm(), realm->promiseStructure());
     settleAsLoaderDoes(realm, promise, loaded);
     return promise;
 }
@@ -5161,10 +5222,9 @@ void Modules::resumeDelayedImport(JSArray* deferredCall)
     m_isDelayedImportFromDependency = deferredCall->getIndexQuickly(5).asBoolean();
     m_delayedImportTargets.removeFirst(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()));
     JSValue referrer = deferredCall->getIndexQuickly(2);
-    auto* promise = uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(3));
-    JSPromise* loaded = importFor(promise->isOfImportStatement(), [&] { return import(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()), referrer.isUndefined() ? ModuleID() : ModuleID(referrer.asUInt32())); });
+    JSPromise* loaded = import(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()), referrer.isUndefined() ? ModuleID() : ModuleID(referrer.asUInt32()));
     RETURN_IF_EXCEPTION(scope, void());
-    promise->pipeFrom(vm, loaded);
+    uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(3))->pipeFrom(vm, loaded);
 }
 
 std::optional<JSPromise*> Modules::importOriginalUnderPatch(ModuleID module, ModuleID referrer, const RefPtr<ScriptFetchParameters>& fetchParameters)
@@ -5292,8 +5352,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         ModuleID file = fileOf(started);
         if (isFromOwnFactory || importsOriginalDespiteMock(started, referrer, OriginalRequester::ImportCall)) [[unlikely]] {
             VM& vm = *m_instance.vm;
-            JSPromise* ofModuleItself = createPromiseOfImport();
-            ofModuleItself->willBeSettledBy(promise);
+            JSPromise* ofModuleItself = JSPromise::create(vm, realm->promiseStructure());
             JSFunction* goOn = JSFunction::create(vm, realm, 2, String(), continueImportWithModuleItself, ImplementationVisibility::Private);
             if (vm.m_synchronousModuleQueue && promise->status() != JSPromise::Status::Rejected) [[unlikely]] {
                 JSValue context = jsNumber(started.index());
@@ -6262,7 +6321,7 @@ void Modules::startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID mod
     m_modulesOfQueuedImports.clear(module.index());
     bool wasHeldBeforeWalk = holdsLinksOfLoadThatMayFail(module);
     bool wasHandled = importPromise->isHandled();
-    JSPromise* loaded = importFor(importPromise->isOfImportStatement(), [&] { return startImport(module, referrerAsyncOrder, ImportCaller::Host, ImportSourceState::Arrived, loaderPromise); });
+    JSPromise* loaded = startImport(module, referrerAsyncOrder, ImportCaller::Host, ImportSourceState::Arrived, loaderPromise);
     if (!wasHandled && loaderPromise == importPromise)
         importPromise->setFlags(importPromise->flags() & ~JSPromise::isHandledFlag);
     bool walkFiledLinks = !wasHeldBeforeWalk && holdsLinksOfLoadThatMayFail(module);
@@ -6345,7 +6404,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     auto promiseForCaller = [&] {
-        return promiseOfCaller ? promiseOfCaller : createPromiseOfImport();
+        return promiseOfCaller ? promiseOfCaller : JSPromise::create(*m_instance.vm, realm->promiseStructure());
     };
     bool hadWaited = !!importWaitState;
     bool hasAwaitedSource = std::exchange(m_isResumingImportAwaitingSource, false);
@@ -6468,7 +6527,6 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         auto* isAwaitingOriginalBody = host().isAwaitingOriginalBody;
         bool isHeldForBody = hadWaited ? wasHeldForBody : isAwaitingOriginalBody && isAwaitingOriginalBody(realm, module);
         call.append(jsBoolean(isHeldForBody));
-        call.append(promise);
         JSArray* deferredCall = constructArray(realm, static_cast<JSC::ArrayAllocationProfile*>(nullptr), call);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         JSValue reject = isHeldForBody ? JSValue(JSFunction::create(vm, realm, 2, String(), rejectImportAfterBody, ImplementationVisibility::Private)) : jsUndefined();
@@ -6877,7 +6935,6 @@ void Modules::settleInLine(JSArray* line, JSPromise* promise, JSPromise* loaded,
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
     DeferTerminationForAWhile deferTermination(vm);
-    promise->willBeSettledBy(loaded);
     MarkedArgumentBuffer parts;
     parts.append(promise);
     parts.append(loaded);
@@ -6897,7 +6954,6 @@ void Modules::settleRefetchingImport(JSPromise* promise, JSPromise* loaded, Modu
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    promise->willBeSettledBy(loaded);
     MarkedArgumentBuffer parts;
     parts.append(promise);
     parts.append(loaded);
@@ -7016,7 +7072,6 @@ void Modules::finishImportOfEvaluatedModule(JSPromise* importPromise, ModuleID m
     }
     JSPromise* loaded = JSPromise::create(vm, m_instance.globalObject->promiseStructure());
     loaded->markAsHandled();
-    importPromise->willBeSettledBy(loaded);
     scope.release();
     if (error) [[unlikely]]
         loaded->reject(vm, error);
@@ -7066,7 +7121,6 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
             return;
         }
         scope.release();
-        importPromise->willBeSettledBy(loaded);
         importPromise->resolve(m_instance.globalObject, vm, loaded);
         return;
     }
@@ -7224,7 +7278,6 @@ JSPromise* Modules::importUncompiled(const Identifier& key, ModuleID referrer, R
             call.append(jsString(vm, key.string()));
             call.append(jsNumber(referrer.index()));
             call.append(importWaitState);
-            call.append(promise);
             JSArray* deferredCall = constructArray(realm, static_cast<JSC::ArrayAllocationProfile*>(nullptr), call);
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
             factories->performPromiseThenWithContext(vm, realm, goOn, jsUndefined(), promise, deferredCall);
@@ -7561,7 +7614,7 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             return;
         }
         if (!isWalked) {
-            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load);
+            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load, record);
             RETURN_IF_EXCEPTION(scope, void());
             if (!record->requestedModules().isEmpty())
                 return;
@@ -7927,19 +7980,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsNamespaceOfModule, size_t, (JSCe
     return moduleNamespace && moduleNamespace->hasNamespaceLayoutOf(ModuleID(module));
 }
 
-template<typename Function> static JSPromise* importForCompiledCode(Instance& instance, JSValue options, const Function& start)
-{
-    bool isStatement = options == optionsOfImportStatement();
-    JSPromise* promise = modulesOf(instance).importFor(isStatement, [&] { return start(isStatement ? jsUndefined() : options); });
-    if (isStatement && promise) [[unlikely]]
-        instance.globalObject->moduleLoader()->didCallImportStatement(promise);
-    return promise;
-}
-
 JSC_DEFINE_JIT_OPERATION(operationAOTImportModule, EncodedJSValue, (Instance* instance, uint32_t module, EncodedJSValue options, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTImportModule);
-    OPERATION_RETURN(scope, JSValue::encode(importForCompiledCode(*instance, JSValue::decode(options), [&](JSValue written) { return modulesOf(*instance).import(ModuleID(module), ModuleID(referrer), written); })));
+    OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).import(ModuleID(module), ModuleID(referrer), JSValue::decode(options))));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
@@ -8217,7 +8261,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTResumeLoadAfterThrow, size_t, (Instance* in
 JSC_DEFINE_JIT_OPERATION(operationAOTImportDynamic, EncodedJSValue, (Instance* instance, EncodedJSValue specifier, EncodedJSValue options, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTImportDynamic);
-    OPERATION_RETURN(scope, JSValue::encode(importForCompiledCode(*instance, JSValue::decode(options), [&](JSValue written) { return modulesOf(*instance).importDynamic(JSValue::decode(specifier), written, ModuleID(referrer)); })));
+    OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).importDynamic(JSValue::decode(specifier), JSValue::decode(options), ModuleID(referrer))));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireDynamic, EncodedJSValue, (Instance* instance, EncodedJSValue specifier, uint32_t referrer))
@@ -9635,6 +9679,13 @@ bool requireRunsMocks(VM& vm)
     return vm.aotState().requireRunsMocks;
 }
 
+void resumeInterruptedLoads(JSGlobalObject* realm)
+{
+    Modules* modules = modulesOf(realm);
+    if (modules && !modules->isEvaluatingBuiltinModule())
+        modules->transferGraphsToLoader();
+}
+
 String requirerPath(JSGlobalObject* realm, ModuleID required)
 {
     Modules* modules = modulesOf(realm);
@@ -9875,9 +9926,7 @@ JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFram
     std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
     auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
     SetForScope wasHeldForBody(modulesOf(realm)->m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
-    return JSValue::encode(modulesOf(realm)->importFor(uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(7))->isOfImportStatement(), [&] {
-        return modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4));
-    }));
+    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(rejectImportAfterBody, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -9895,9 +9944,7 @@ JSC_DEFINE_HOST_FUNCTION(importByKeyBehindFactories, (JSGlobalObject* realm, Cal
     JSArray* deferredCall = asArray(callFrame->argument(1));
     ModuleID referrer(deferredCall->getIndexQuickly(1).asUInt32());
     Identifier key = Identifier::fromString(realm->vm(), asString(deferredCall->getIndexQuickly(0))->tryGetValue());
-    return JSValue::encode(modulesOf(realm)->importFor(uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(3))->isOfImportStatement(), [&] {
-        return modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->getIndexQuickly(2));
-    }));
+    return JSValue::encode(modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->getIndexQuickly(2)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(didFetchFactoryChainImport, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -9929,7 +9976,7 @@ JSPromise* importModule(JSGlobalObject* realm, ModuleID module, std::optional<in
     if (JSValue error = modules->mockLoadError(module)) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSPromise::rejectedPromise(realm, error));
     modules->clearCachedMockError(module);
-    RELEASE_AND_RETURN(scope, modules->importFor(false, [&] { return modules->startImport(module, referrerAsyncOrder, Modules::ImportCaller::Host); }));
+    RELEASE_AND_RETURN(scope, modules->startImport(module, referrerAsyncOrder, Modules::ImportCaller::Host));
 }
 
 void evaluateModuleSynchronously(JSGlobalObject* realm, ModuleID module)
@@ -10115,6 +10162,12 @@ bool tryReplaceExport(JSCell* moduleNamespace, UniquedStringImpl* name, JSValue 
     Environment* instance = object->bindModuleInstance();
     RETURN_IF_EXCEPTION(scope, false);
     RELEASE_AND_RETURN(scope, modulesOf(object->realm())->tryReplaceExport(object, name, value, instance));
+}
+
+void syncBuiltinExports(JSGlobalObject* realm, const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->syncBuiltinExports(findChangedValue);
 }
 
 JSObject* mockBehindExport(JSCell* moduleNamespace, const Identifier& name)
@@ -11482,6 +11535,11 @@ bool ModuleRecord::takeMainPromiseSplit()
     return hasWalkedRequests() && modules().takeMainPromiseSplit(m_module);
 }
 
+bool ModuleRecord::takeSplitMainPromise()
+{
+    return modules().takeSplitMainPromise(m_module);
+}
+
 JSPromise* ModuleRecord::evaluateMainModule(JSPromise* evaluation)
 {
     return modules().evaluateMainModule(m_module, evaluation);
@@ -11700,13 +11758,21 @@ void ModuleRecord::readDeferredExportsOfImports(const LinkPreparation& preparati
     modules().readDeferredExportsOfImports(m_module, preparation);
 }
 
+bool ModuleRecord::linksWithOtherModules() const
+{
+    return modules().data(m_module).reachesUncompiledCode();
+}
+
 bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractModuleRecord* root)
 {
-    Modules* modules = modulesOf(globalObject);
-    if (!modules || !dynamicDowncast<CyclicModuleRecord>(root))
-        return false;
-    auto* compiled = dynamicDowncast<ModuleRecord>(root);
-    return !compiled || modules->data(compiled->module()).reachesUncompiledCode();
+    if (auto* compiled = dynamicDowncast<ModuleRecord>(root))
+        return compiled->linksWithOtherModules();
+    return modulesOf(globalObject) && dynamicDowncast<CyclicModuleRecord>(root);
+}
+
+bool ModuleRecord::finishLoadIfAllModulesAreThere(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    return modulesOf(globalObject)->finishLoadIfAllModulesAreThere({ std::nullopt, root });
 }
 
 void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)
