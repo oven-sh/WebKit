@@ -32,9 +32,16 @@
 #include <wtf/DataLog.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/MathExtras.h>
+#include <wtf/MemoryFootprint.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/ParallelHelperPool.h>
 #include <wtf/text/MakeString.h>
+
+#if OS(LINUX)
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -659,6 +666,38 @@ static constexpr void (*withConcurrentMarking)() = runInProcessWithCompiledCodeO
 template<void (*body)()>
 static constexpr void (*withCompiledCodeOptionsCollectingContinuously)() = runInProcessWithCompiledCodeOptions<body, CollectorPause::AsInProgramCollectingContinuously>;
 
+#if OS(LINUX)
+
+static void testForkedProcessReadsItsOwnFootprint()
+{
+    constexpr size_t size = 64 * MB;
+    constexpr unsigned timeoutInSeconds = 60;
+
+    AOT_TEST_CHECK(memoryFootprint());
+    fflush(nullptr);
+    pid_t child = fork();
+    AOT_TEST_CHECK(child >= 0);
+    if (!child) {
+        alarm(timeoutInSeconds);
+        size_t before = memoryFootprint();
+        void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (memory == MAP_FAILED)
+            _exit(2);
+        memset(memory, 1, size);
+        _exit(memoryFootprint() >= before + size / 2 ? 0 : 1);
+    }
+
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    AOT_TEST_CHECK(waited == child);
+    AOT_TEST_CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+#endif // OS(LINUX)
+
 std::span<const NativeTest> collectorTests()
 {
     static constexpr NativeTest tests[] = {
@@ -683,6 +722,9 @@ std::span<const NativeTest> collectorTests()
         { "collector/empty-eden/off-without-compiled-code"_s, testNoCollectionIsSkippedWithoutCompiledCode },
         { "collector/structures/full-collection-drops-transition-chain"_s, withCompiledCodeOptions<checkFullCollectionDropsTransitionChain> },
         { "collector/structures/chain-stays-without-compiled-code"_s, testTransitionChainStaysWithoutCompiledCode },
+#if OS(LINUX)
+        { "collector/footprint/forked-process-reads-its-own"_s, testForkedProcessReadsItsOwnFootprint },
+#endif
 #if ASSERT_ENABLED
         { "collector/stack/misaligned-header-is-skipped"_s, withCompiledCodeOptions<checkMisalignedHeaderIsSkipped> },
 #endif

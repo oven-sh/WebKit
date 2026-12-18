@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <mutex>
 #include <optional>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wtf/ASCIICType.h>
@@ -51,6 +52,11 @@ public:
         static std::once_flag onceFlag;
         std::call_once(onceFlag, [] {
             statm.open();
+            // The file stays that of the process that opened it, so a child of fork() would read the footprint of
+            // its parent.
+            pthread_atfork(nullptr, nullptr, [] {
+                statm.m_descriptor = -1;
+            });
         });
         return statm;
     }
