@@ -58,6 +58,7 @@ export default b.declarations(
     "RegExpFromString",
     "ShadowRealm",
     "ElementsToLocaleString",
+    "SelfCheckOperations",
     "ProxyOperations",
     "JSONParseOperations",
     "StringBuilderOperations",

@@ -137,6 +137,8 @@ struct ModuleHost {
     bool (*isESModuleInNode)(JSGlobalObject*, const String& path);
     void (*didEvictImporter)(JSGlobalObject*, const String& path);
     bool (*mayFactoryRequestModules)(JSGlobalObject*);
+    // Where CountExecution counts: a word for every counter of the module, for as long as the VM lives. Asked once in a realm.
+    std::span<uint64_t> (*coverageCounts)(JSGlobalObject*, ModuleID, const ScopedLambda<String()>& description);
 };
 
 const ModuleHost& moduleHostOf(JSGlobalObject*);

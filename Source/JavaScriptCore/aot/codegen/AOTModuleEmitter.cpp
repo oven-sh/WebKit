@@ -243,6 +243,33 @@ void ModuleEmitter::generateHasNameInMock(const ValueContext& value)
     defineTest(value, callOperation<Condition>(value, RuntimeOperation::HasNameInMock, { in<Boxed>(value->wordOperand()), identifierNumber(value->key()), word32(value->outsideCycles()) }));
 }
 
+void ModuleEmitter::generateCountExecution(const ValueContext& value)
+{
+    ModuleID module = value->module();
+    const Machine::AbstractHeap& heap = m_heaps.entire(AbstractHeap::ExternalState);
+    auto countIn = [&](Pointer counts) {
+        TypedPointer count = m_out.address(heap, counts.value(), value->counter() * sizeof(uint64_t));
+        m_out.store64(add(Integer(m_out.load64(count)), integer(1)).value(), count);
+        return counts;
+    };
+    Machine::PureFunction function = pureFunction(PureOperation::CoverageCounts, module.index());
+    if (LValue known = m_out.findPurePatch(function, Machine::Int64, { })) {
+        countIn(Pointer(known));
+        return;
+    }
+    TypedPointer word = instanceWord(heap, m_mentions.add(NumberSpace::CoverageCounts, module));
+    Pointer kept(m_out.load64(word));
+    Pointer counts = either<Pointer>(Condition(m_out.notZero64(kept.value())), [&] {
+        return countIn(kept);
+    }, [&] {
+        Word32 description = numberOf(m_mentions.add(NumberSpace::String, value->description()));
+        Pointer found = callWithoutSite<Pointer>(RuntimeOperation::CountExecution, { moduleIndex(module), description, word32(static_cast<int32_t>(value->counter())) }, { .isOnRarePath = true });
+        m_out.store64(found.value(), word);
+        return found;
+    });
+    m_out.recordInPlaceOfPurePatch(function, counts.value());
+}
+
 void ModuleEmitter::generateResolveModule(const ValueContext& value)
 {
     Word32 specifier = numberOf(m_mentions.add(NumberSpace::String, value->specifier()));

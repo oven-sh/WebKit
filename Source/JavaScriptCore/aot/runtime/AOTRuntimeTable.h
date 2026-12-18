@@ -146,6 +146,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
 }
 
 #define FOR_EACH_AOT_OPERATION_IN_FAMILY(v) \
+    v(SelfCheckOperations, CountExecution) \
     v(ProxyOperations, FinishAccessThroughProxy) \
     v(ProxyOperations, FinishHasThroughProxy) \
     v(ProxyOperations, FinishSetThroughProxy) \
@@ -512,7 +513,7 @@ constexpr std::optional<RemovableFeature> featureOf(Entry entry)
 
 constexpr bool isOperationFamily(RemovableFeature feature)
 {
-    return feature >= RemovableFeature::ProxyOperations && feature <= RemovableFeature::DirectEvalOperations;
+    return feature >= RemovableFeature::SelfCheckOperations && feature <= RemovableFeature::DirectEvalOperations;
 }
 
 JS_EXPORT_PRIVATE ASCIILiteral nameOf(Entry);

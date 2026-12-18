@@ -8086,6 +8086,18 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireIfImported, EncodedJSValue, (Instanc
     OPERATION_RETURN(scope, JSValue::encode(modules.require(ModuleID(module), ModuleID(referrer))));
 }
 
+static NEVER_INLINE void findCoverageCounts(Instance& instance, uint32_t module, StringID description)
+{
+    auto& byModule = instance.state->coverageCountsByModule;
+    while (byModule.size() <= module)
+        byModule.append(std::span<uint64_t> { });
+    const ModuleHost& host = moduleHostOf(instance.globalObject);
+    RELEASE_ASSERT(host.coverageCounts);
+    byModule[module] = host.coverageCounts(instance.globalObject, ModuleID(module), scopedLambda<String()>([&] {
+        return ProgramStrings::text(*instance.program, description);
+    }));
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreLoaderFunctionsStored, size_t, (Instance* instance))
 {
     return modulesOf(*instance).areLoaderFunctionsStored();
@@ -8117,6 +8129,18 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNamespaceSeenBy, EncodedJSValue, (Instance*
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTWasLoadedSynchronously, size_t, (Instance* instance, uint32_t module))
 {
     return modulesOf(*instance).wasLoadedSynchronously(ModuleID(module));
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCountExecution, uint8_t*, (Instance* instance, uint32_t module, uint32_t description, uint32_t counter))
+{
+    const auto& byModule = instance->state->coverageCountsByModule;
+    if (module >= byModule.size() || byModule[module].empty()) [[unlikely]]
+        findCoverageCounts(*instance, module, StringID(description));
+    std::span<uint64_t> counts = byModule[module];
+    RELEASE_ASSERT(counter < counts.size());
+    // No other thread writes it. The one that reports can be reading it.
+    WTF::atomicStore<MemoryOrder::Relaxed>(&counts[counter], counts[counter] + 1);
+    return asWritableBytes(counts).data();
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTResolveModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t, uint32_t specifier, uint32_t isURL))
