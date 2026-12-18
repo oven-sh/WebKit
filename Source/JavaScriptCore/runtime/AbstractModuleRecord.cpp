@@ -2025,6 +2025,14 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+#if ENABLE(AOT)
+    if (auto* compiled = threadsEnabled() ? AOT::compiledModule(vm, this) : nullptr) [[unlikely]] {
+        if (auto* current = compiled->replacement(); current && current->status() <= CyclicModuleRecord::Status::Unlinked) {
+            current->AbstractModuleRecord::link(globalObject, scriptFetcher);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+#endif
 #if USE(BUN_JSC_ADDITIONS)
     {
         LinkPreparation preparation(moduleLoader());
@@ -2143,6 +2151,8 @@ JSPromise* AbstractModuleRecord::evaluate(JSGlobalObject* globalObject)
         // An importer of a CommonJS module that is still evaluating gets whatever the module has exported so far.
         if (compiled->isEvaluatingCommonJSModule())
             return wrap(jsUndefined());
+        if (auto* current = threadsEnabled() ? compiled->replacement() : nullptr; current && current->status() >= CyclicModuleRecord::Status::Linked) [[unlikely]]
+            return current->AbstractModuleRecord::evaluate(globalObject, referrerAsyncOrder, dynamicImportPromise);
     }
 #endif
     if (auto* cyclicRecord = dynamicDowncast<CyclicModuleRecord>(this))

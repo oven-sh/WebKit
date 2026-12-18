@@ -11618,6 +11618,18 @@ ModuleRecord* ModuleRecord::recordThatRan()
     return root && root->m_module == m_module ? root : this;
 }
 
+ModuleRecord* ModuleRecord::replacement()
+{
+    if (ModuleRecord* ran = recordThatRan(); ran != this)
+        return ran;
+    if (status() > Status::Linked || keepsToModule() || hasLiveExports() || !vm().group()->hasThreads())
+        return nullptr;
+    const ModuleData& data = modules().data(m_module);
+    if (!data.isESModuleOfProgram() || data.isFacade() || modules().ensureRecordWithoutStatus(m_module) == this)
+        return nullptr;
+    return modules().ensureRecord(m_module);
+}
+
 unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, ModuleEvaluationStack& stack, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -11662,7 +11674,8 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
             ModuleRecord* current = modules().ensureRecord(m_module);
             if (current->status() == Status::Evaluated && !current->cycleRoot())
                 current->setCycleRoot(globalObject->vm(), current);
-            if (current != this && current->status() >= Status::Evaluating) {
+            // An importer waits for the current record. Evaluate() takes its root's status as the outcome.
+            if (current != this && current->status() >= Status::Evaluating && (index || !Modules::isEvaluatingAsynchronouslyWithItsCycle(*current))) {
                 setStatus(Status::Evaluated);
                 setCycleRoot(globalObject->vm(), current);
             }
@@ -12045,6 +12058,8 @@ LinkScope::LinkScope(JSGlobalObject* globalObject)
     m_lowestIndex = around.lowestIndex;
     m_wasLinking = std::exchange(m_modules->ofThread().isLinking, true);
     m_wasListed = std::exchange(m_modules->ofThread().isLinkListed, std::exchange(m_modules->ofThread().isNextLinkListed, false));
+    if (threadsEnabled()) [[unlikely]]
+        m_outerEntryFrame = std::exchange(m_modules->ofThread().entryFrameOfLink, globalObject->vm().topEntryFrame);
 #if ASSERT_ENABLED
     unsigned number = ++m_modules->m_numberOfLinks;
     if (m_modules->ofThread().isLinkListed && m_modules->ofThread().numberOfLinksWhenListed + 1 == number)
@@ -12060,6 +12075,8 @@ LinkScope::~LinkScope()
     m_modules->ofThread().modulesLinkingWithCycle = { m_count, m_lowestIndex };
     m_modules->ofThread().isLinking = m_wasLinking;
     m_modules->ofThread().isLinkListed = m_wasListed;
+    if (threadsEnabled()) [[unlikely]]
+        m_modules->ofThread().entryFrameOfLink = m_outerEntryFrame;
 }
 
 bool ModuleRecord::takeStepOutsideLink(JSGlobalObject* globalObject)

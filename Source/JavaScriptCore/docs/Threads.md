@@ -456,6 +456,7 @@ the unfinished module instead. While another thread has that claim too, a link t
 It does not wait first, and the main thread's loader keeps the error. The check misses a record behind a compiled one of the same cycle, which is `Linked` earlier.
 Other threads must not see a compiled module that is `Linking`. So a link that has one, and needs to run a compiled CommonJS file or to capture its exports, unwinds, does that, and
 begins again (`Modules::leaveLinkIfNeededFor()`). Once there are threads and uncompiled code has imported a compiled module, it does the same for any such file that has not finished.
+It does not unwind through JavaScript that it has called, nor while it has set a mock aside to run the original (`Modules::stayInLink()`). Other threads can then see modules that are `Linking`.
 
 Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
 state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.

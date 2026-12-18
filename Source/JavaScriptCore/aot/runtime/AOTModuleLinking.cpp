@@ -245,10 +245,7 @@ void Modules::checkRequiredNames(std::span<const ModuleID> modules, ModulesAsked
         for (const RequiredNameData& requiredName : m_table.requiredNames(module)) {
             ModuleID exporter = requiredName.exporterModule();
             if (m_mocks && (isCommonJSModuleOrFacade(exporter) || (data(exporter).isESModuleOfProgram() && data(exporter).hasDynamicStarExport())) && !m_originalsEvaluatedWhenMocked.get(fileOf(exporter).index()) && (activeMock(exporter) ? !seesMockOf(exporter, module) : isMocked(fileOf(exporter)) && importsOriginalDespiteMock(exporter, module))) [[unlikely]] {
-                // What follows sets the mock aside for a while, so leaveLinkIfNeededFor() must not unwind it.
-                std::optional<SetForScope<bool>> isLinkListed;
-                if (threadsEnabled())
-                    isLinkListed.emplace(ofThread().isLinkListed, false);
+                auto staysInLink = stayInLink();
                 if (ModuleID file = fileOf(exporter); activeMock(file) && !hasIntactOriginal(file) && moduleWithExportsOf(file) != file) {
                     runFileBesideMock(file);
                     RETURN_IF_EXCEPTION(scope, void());
@@ -862,6 +859,9 @@ void Modules::leaveLinkIfNeededFor(StepOfLink step, ModuleID module)
     if (!ofThread().isLinkListed || !loader()->hasUncompiledImporterOfCompiledModule() || !isCommonJSModuleOrFacade(module) || data(module).isOfLibrary())
         return;
     if (!ofThread().modulesLinkingWithCycle.count && (!vm.group()->hasThreads() || status(fileOf(module)) == ModuleStatus::Evaluated))
+        return;
+    // The error must not pass through JavaScript that the link has called.
+    if (vm.topEntryFrame != ofThread().entryFrameOfLink)
         return;
     ofThread().stepOutsideLink = { step, module };
     throwTypeError(m_instance.globalObject, scope, makeString("Cannot load '"_s, moduleKey(fileOf(module)).string(), "' while its importer is being linked"_s));
@@ -1504,12 +1504,11 @@ void Modules::captureExports(ModuleID module)
 
     if (loaded.capturedExports || loaded.capturedFields)
         return;
-    std::optional<SetForScope<bool>> isLinkListed;
     if (threadsEnabled()) [[unlikely]] {
         leaveLinkIfNeededFor(StepOfLink::CaptureExports, module);
         RETURN_IF_EXCEPTION(scope, void());
-        isLinkListed.emplace(ofThread().isLinkListed, false);
     }
+    auto staysInLink = stayInLink();
     checkSafeToRecurseWhileLinking(realm, scope);
     RETURN_IF_EXCEPTION(scope, void());
     if (m_table.anyModuleHasInstances() && data(module).isOfLibrary()) [[unlikely]]

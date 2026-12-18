@@ -548,6 +548,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         unsigned index = required->innerModuleEvaluation(realm, context.stack, context.index, context.referrerAsyncOrder.value_or(-1), context.importPromise);
         RETURN_IF_EXCEPTION(scope, void());
         context.index = index;
+        if (auto* compiled = threadsEnabled() ? dynamicDowncast<ModuleRecord>(required) : nullptr) [[unlikely]]
+            cyclic = compiled->recordThatRan();
         didEvaluateRequiredModule(cyclic);
     };
 
@@ -3603,7 +3605,7 @@ void Modules::runFileThatWaitsForItsTurn(ModuleID module)
             auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
             leaveLinkIfNeededFor(StepOfLink::RunFileInItsTurn, held);
             RETURN_IF_EXCEPTION(scope, void());
-            SetForScope isLinkListed(ofThread().isLinkListed, false);
+            auto staysInLink = stayInLink();
             RELEASE_AND_RETURN(scope, evaluateFilesOfLevel(held, true));
         }
     }
