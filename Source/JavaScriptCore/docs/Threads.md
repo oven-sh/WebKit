@@ -61,6 +61,8 @@ Outside of this section and the one above, "thread" means a carrier.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  The heap knows a `MarkedArgumentBuffer` by its address, so those in copied frames leave its list, and their values are scanned with the fiber (`setBuffersAside()`).
+  Whatever changes what is scanned with a fiber that is not running has to call `willNeedScan()`.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
   With `BUSE(HARDENED_MALLOC)` stacks and carriers have to fit in `MimallocDomains::room()`, which is a sixteenth of the limit or more below what the system allows.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
