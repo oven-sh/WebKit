@@ -446,7 +446,11 @@ One thread evaluates a whole cycle of static imports, because its members share 
 `import defer` is part of such a cycle where it evaluates a module with a top-level await (`waitForThreadInCycle()`). Other cycles that it closes can be spread over
 threads. If their waits for claims then form a cycle, a thread that uses the deferred namespace stops waiting and throws, as it would alone (`DeferredUseScope`).
 
-All calls of `CyclicModuleRecord::link()` share one claim, and can run getters and compiled CommonJS files. If such code waits for a module whose thread is waiting to link,
+The getters of lazy exports run ahead of the link (`LinkPreparation`) and under no claim of their own. Each thread that needs a missing value calls the getter, and the first value
+that is stored stays. The preparations and reads under way are kept for each thread (`keyOfCurrentThread()`, `Modules::OfThread`), so only a thread's own calls count as recursion.
+
+All calls of `CyclicModuleRecord::link()` share one claim, and with compiled code they can run CommonJS files, and the built-in getters of a module that the preparation has not listed.
+If such code waits for a module whose thread is waiting to link,
 that thread links without waiting, whichever of the two came first (`GivesWay`). If it would meet a record that is half linked, it goes on waiting, and that code gets
 the unfinished module instead. While another thread has that claim too, a link that comes to a half-linked record which is not on its own stack throws a `TypeError`.
 It does not wait first, and the main thread's loader keeps the error. The check misses a record behind a compiled one of the same cycle, which is `Linked` earlier.
@@ -457,6 +461,8 @@ state too (`AwaitedImports`), and then its `import()` is rejected, unless the mo
 The loader's chains of promises advance with the event loop of the root VM, which may be in `join()`. So other threads fetch and
 parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
 called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
+`executeImportersWithThreads()` leaves out `resetModulesOfRefusedRequires()`: another thread's `import()` may wait for such a module, and would never settle. So a module whose
+`require()` was refused runs as soon as the caller has ended, and not where it is loaded again.
 
 The host is asked for a module source under the `ModuleLocker`. If it lets go of that, another thread may ask too, and the first answer is kept.
 The instance of a WebAssembly module record belongs to the thread that evaluates the record, whichever has made it or imported its source.

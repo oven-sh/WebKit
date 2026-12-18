@@ -113,8 +113,16 @@ private:
 
 #if USE(BUN_JSC_ADDITIONS)
     WriteBarrier<JSObject> m_lazyExportsSource;
-    std::pair<UniquedStringImpl*, const void*> readByCurrentThread(PropertyName) const;
-    Vector<std::pair<UniquedStringImpl*, const void*>, 1> m_lazyExportsBeingRead WTF_GUARDED_BY_LOCK(m_lazyExportsBeingReadLock);
+    using Read = std::pair<UniquedStringImpl*, const void* /* keyOfCurrentThread() */>;
+    JSC_THREADS_CALL size_t numberOfReadsOfThread(PropertyName) const;
+    JSC_THREADS_CALL void beginReadOfThread(PropertyName);
+    JSC_THREADS_CALL void endReadOfThread(PropertyName);
+    Vector<Read, 1>& readsWithoutThreads() const WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        ASSERT(!threadsEnabled());
+        return m_lazyExportsBeingRead;
+    }
+    mutable Vector<Read, 1> m_lazyExportsBeingRead WTF_GUARDED_BY_LOCK(m_lazyExportsBeingReadLock);
     mutable Lock m_lazyExportsBeingReadLock;
     RefPtr<SyntheticSourceProvider> m_deferredGenerator;
     WriteBarrier<Unknown> m_deferredGeneratorError;
