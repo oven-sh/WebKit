@@ -42,6 +42,7 @@ private:
     bool m_previousForRead;
 };
 bool isReifyingForPresenceCheck();
+std::tuple<bool&, bool&> fieldsOfMemberReification();
 void explainOmittedMemberError(JSGlobalObject*, JSObject* error, JSValue base);
 void clearOmittedCodeError(VM&);
 bool hasOmittedMemberNotes(const VM*);

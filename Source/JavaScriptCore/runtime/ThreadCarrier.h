@@ -495,6 +495,7 @@ private:
     unsigned numberOfEntriesIntoVM() const;
     bool hasNativeFrames() const;
     bool hasRareState() const;
+    void assertIsAtRest() const;
     bool hasRegExpStatics() const;
     bool lookAtHost();
     template<typename Function> void setThreadAside(bool hostHasState, const Function&);

@@ -307,6 +307,9 @@ void Modules::setStateOfThreadAside(const ScopedLambda<void()>& function)
     forgetRequiresOfUnfinishedModules();
     EnsureStillAliveScope keepsRequirer { ofThread().hostRequestRequirerObject };
     auto other = makeUnique<OfThread>();
+    SetForScope evaluatingMark { instance().modules.evaluatingMark, other->evaluationMark };
+    SetForScope runsFilesAlone { instance().modules.runsImportedFilesAlone, 0u };
+    SetForScope moduleToStart { instance().modules.moduleThatRunTimeStartsPlusOne, 0u };
     auto swap = [&] {
         Locker locker { m_state.caches->lock() };
         std::swap(other, m_ofOtherThreads[m_instance.vm->groupMember()->index() - 1]);

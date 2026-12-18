@@ -69,7 +69,8 @@ Outside of this section and the one above, "thread" means a carrier.
   **That wait has no end**, not even by termination, which needs the stack too. If the Threads that have the stacks are waiting for this one, they deadlock.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
-  embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
+  embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`,
+  and to `assertIsAtRest()`, which checks both sides of every switch in a build with assertions.
 - **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`. Between two turns it has no frames.
 - **Event loops.** A Thread that changes `Client::state()`, by a timer or by I/O, claims an event loop, which the client puts in the VM whenever that Thread runs.
   The loop parks in `waitForEvents()`, and one native thread watches the descriptors of all. Up to `jsThreadCarriers` Threads that are alone on their carrier

@@ -245,6 +245,11 @@ MemberReificationScope::~MemberReificationScope()
     reifiesMemberForRead = m_previousForRead;
 }
 
+std::tuple<bool&, bool&> fieldsOfMemberReification()
+{
+    return { reifiesMemberForPresenceCheck, reifiesMemberForRead };
+}
+
 bool isReifyingForPresenceCheck()
 {
     return reifiesMemberForPresenceCheck;
