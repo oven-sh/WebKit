@@ -22,6 +22,8 @@ namespace JSC {
 class DeferredErrors;
 class JSCell;
 class JSGlobalObject;
+class JSPromise;
+class JSValue;
 class ThreadDeferral;
 class VM;
 class VMGroup;
@@ -70,6 +72,7 @@ public:
 
     // Until end(). The parts do not tell, because a wait ends them and a waiting thread gets none.
     bool isRootInReaction { false };
+    bool hasEndedParts { false };
 
 private:
     void beginOwn();
@@ -118,10 +121,17 @@ public:
     // If it runs reactions it keeps to the deadlines, and otherwise it only waits for a moment.
     // True if there was a turn or an error to wait for, which can have led to more.
     JS_EXPORT_PRIVATE static bool judgeAllNow(VM&, bool runsReactions);
-    JS_EXPORT_PRIVATE static void warnOfAll(VM&, bool haveThreadsEnded);
+    // True if a fatal one is unreported.
+    JS_EXPORT_PRIVATE static bool warnOfThoseOfOtherGroups(VM&);
+    JS_EXPORT_PRIVATE static bool warnOfAll(VM&, bool haveThreadsEnded);
     // While Threads that a file has left are busy, tests only wait for the root's errors. The others are reported later, by the end of the last file.
     JS_EXPORT_PRIVATE static void willEndLastTestFile(VM&);
     JS_EXPORT_PRIVATE static void didEndTestFile(VM&, bool wasSlow, bool wasLast);
+    // On a Thread. Warns of the error if the root does not get to it. The function returns whether it is the first in the queue.
+    JS_EXPORT_PRIVATE static void leaveToTestRunner(JSGlobalObject*, JSValue error, const ScopedLambda<bool()>& addToQueue);
+    JS_EXPORT_PRIVATE static bool isAnyStillToJudge(VM&);
+    // For the start of a test.
+    JS_EXPORT_PRIVATE static bool mayEarlierErrorCome(VM&);
     // For an exit or the end of a test file, which have to fail. The texts of the errors that have been waited for in vain, or null.
     JS_EXPORT_PRIVATE static String takeOverdue(VM&, bool isExit);
 
@@ -156,6 +166,12 @@ private:
     Vector<Ref<ThreadDeferral>> all();
     Vector<Ref<ThreadDeferral>> errors();
     Vector<Ref<ThreadDeferral>> errorsThatTestsWaitFor();
+    bool hasOpenTurn();
+    bool isJudging(VM&);
+    void watch(ThreadDeferral&);
+    void watchOnItsWay(JSPromise*);
+    void pruneThoseOnTheirWay();
+    void planLookAndUnlock(Locker<Lock>&);
     bool hasLeftovers() const { return m_leftovers.load() != Leftovers::None; }
 
     VMGroup& m_group;
@@ -168,12 +184,16 @@ private:
     // The turns that an error had on the thread that it has left, and when they stop counting. An odd key stands for an ended starter, which can be dead.
     HashMap<uintptr_t, std::pair<ThreadTurns, MonotonicTime>> m_passedOn;
     unsigned m_sizeToPruneAt { 0 };
+    // A few of those rejections until they arrive, with their texts and when to warn of them.
+    HashMap<JSCell*, std::pair<String, MonotonicTime>> m_onTheirWay;
     // Only while tests run. The turns that have sent something since judgeAllNow() last ran reactions, or have outlasted that.
     HashSet<Ref<ThreadTurn>> m_recentTurns;
     unsigned m_numberOfTurnsToPruneAt { 0 };
     // A runner that cannot tell takes each file for the last.
     enum class Leftovers : uint8_t { None, OfEarlierFile, OfLastFile };
     std::atomic<Leftovers> m_leftovers { Leftovers::None };
+    // Only for the root.
+    bool m_isEndingLastFile { false };
     std::atomic<MonotonicTime> m_timeOfLastWarning;
 };
 

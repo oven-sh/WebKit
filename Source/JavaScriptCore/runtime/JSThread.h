@@ -179,6 +179,7 @@ public:
 
 private:
     friend class ThreadCarrier;
+    friend class ThreadScheduler;
     friend class UnstartedThreads;
 
     inline JSThread(VM&, Structure*, uint64_t id);

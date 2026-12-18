@@ -10,6 +10,7 @@
 #include "JSPromise.h"
 #include "ThreadCarrierInlines.h"
 #include "TopExceptionScope.h"
+#include <wtf/NeverDestroyed.h>
 #include <wtf/DataLog.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
@@ -85,6 +86,7 @@ public:
     bool isOnThread { false };
     bool isFailure { false };
     bool isFatal { false };
+    bool mayBeFatal { false };
     bool hasOwner { false };
     // Only for the root, once it is in the list.
     bool lacksText { false };
@@ -167,6 +169,7 @@ void TurnsOfThread::didTakeDeliveries()
 
 void TurnsOfThread::endParts()
 {
+    hasEndedParts = true;
     while (hasParts())
         m_current[m_numberEnded++]->endPart();
     while (!m_redundant.isEmpty())
@@ -191,11 +194,12 @@ void TurnsOfThread::pruneEarlier(MonotonicTime now)
 void TurnsOfThread::end()
 {
     isRootInReaction = false;
-    if (m_current.isEmpty())
-        return;
-    endParts();
-    m_current.shrink(0);
-    m_numberEnded = 0;
+    if (!m_current.isEmpty()) {
+        endParts();
+        m_current.shrink(0);
+        m_numberEnded = 0;
+    }
+    hasEndedParts = false;
 }
 
 bool TurnsOfThread::mayBringHandler()
@@ -238,12 +242,26 @@ static ThreadTurns openTurns(VM& vm)
     return deliveries ? deliveries->turns.open() : ThreadTurns { };
 }
 
+static Lock s_lockOfAllGroups;
+
+static Vector<DeferredErrors*>& ofAllGroups() WTF_REQUIRES_LOCK(s_lockOfAllGroups)
+{
+    static NeverDestroyed<Vector<DeferredErrors*>> all;
+    return all;
+}
+
 DeferredErrors::DeferredErrors(VMGroup& group)
     : m_group(group)
 {
+    Locker locker { s_lockOfAllGroups };
+    ofAllGroups().append(this);
 }
 
-DeferredErrors::~DeferredErrors() = default;
+DeferredErrors::~DeferredErrors()
+{
+    Locker locker { s_lockOfAllGroups };
+    ofAllGroups().removeFirst(this);
+}
 
 DeferredErrors* DeferredErrors::of(VM& vm)
 {
@@ -271,7 +289,10 @@ void DeferredErrors::turnWillSend(ThreadTurn& turn)
 COLD void DeferredErrors::willEndLastTestFile(VM& vm)
 {
     DeferredErrors* self = of(vm);
-    if (!self || self->m_leftovers.load() == Leftovers::OfLastFile)
+    if (!self)
+        return;
+    self->m_isEndingLastFile = true;
+    if (self->m_leftovers.load() == Leftovers::OfLastFile)
         return;
     self->m_leftovers.store(Leftovers::None);
     Locker locker { self->m_lock };
@@ -284,9 +305,31 @@ COLD void DeferredErrors::didEndTestFile(VM& vm, bool wasSlow, bool wasLast)
     DeferredErrors* self = of(vm);
     if (!self)
         return;
-    Locker locker { self->m_lock };
-    bool areBusy = wasSlow || self->isAny() || std::ranges::any_of(self->m_recentTurns, [](auto& turn) { return turn->isOpen(); });
+    self->m_isEndingLastFile = false;
+    bool areBusy = wasSlow || self->hasOpenTurn() || std::ranges::any_of(self->all(), [](auto& each) { return each->isWatched.load() && !each->isLeftToRoot.load(); });
     self->m_leftovers.store(!areBusy ? Leftovers::None : wasLast ? Leftovers::OfLastFile : Leftovers::OfEarlierFile);
+}
+
+COLD bool DeferredErrors::hasOpenTurn()
+{
+    Locker locker { m_lock };
+    return std::ranges::any_of(m_recentTurns, [](auto& turn) { return turn->isOpen(); });
+}
+
+COLD bool DeferredErrors::isAnyStillToJudge(VM& vm)
+{
+    DeferredErrors* self = of(vm);
+    return self && std::ranges::any_of(self->errors(), [&](auto& error) { return !error->isOverdue.load() && self->hasUnhandled(error); });
+}
+
+// In the order in which an error gets to the root.
+COLD bool DeferredErrors::mayEarlierErrorCome(VM& vm)
+{
+    DeferredErrors* self = of(vm);
+    if (!self)
+        return false;
+    ThreadScheduler& scheduler = vm.group()->scheduler();
+    return self->hasOpenTurn() || isAnyStillToJudge(vm) || scheduler.hasUnreportedFailure() || scheduler.client().hasErrorsForTestRunner() || ThreadScheduler::hasDueDeliveries(vm);
 }
 
 // On the root. That of a Thread which has not got to it in time stays for the end of the file, or a later test's retry could absorb it.
@@ -298,7 +341,7 @@ COLD Vector<Ref<ThreadDeferral>> DeferredErrors::errorsThatTestsWaitFor()
             return false;
         if (error->isLate.load())
             error->isOverdue.store(true);
-        return hasLeftovers();
+        return hasLeftovers() && !m_isEndingLastFile;
     });
     return found;
 }
@@ -322,6 +365,30 @@ COLD void DeferredErrors::willLeaveToOtherThread(VM& vm, JSCell* error)
 {
     if (mayHandlerCome(vm))
         of(vm)->addPassedOn(keyOfError(error), openTurns(vm));
+    else if (auto* deliveries = ThreadDeliveries::ofCurrentThread(vm); !deliveries || !deliveries->turns.hasEndedParts)
+        return;
+    if (auto* promise = dynamicDowncast<JSPromise>(error))
+        of(vm)->watchOnItsWay(promise);
+}
+
+// The turn that has rejected it can have woken its maker, which has then blocked for good.
+COLD void DeferredErrors::watchOnItsWay(JSPromise* promise)
+{
+    {
+        Locker locker { m_lock };
+        pruneThoseOnTheirWay();
+        if (m_onTheirWay.size() >= 4 || m_numberOfWarningsLeft.load() <= 0 || promise->status() != JSPromise::Status::Rejected)
+            return;
+    }
+    String text = ThreadScheduler::describeError(promise->realm(), promise->result(), { }).isolatedCopy();
+    Locker locker { m_lock };
+    m_onTheirWay.add(promise, std::pair { WTF::move(text), MonotonicTime::now() + longestFatalDeferral() / 2 });
+    planLookAndUnlock(locker);
+}
+
+COLD void DeferredErrors::pruneThoseOnTheirWay()
+{
+    m_onTheirWay.removeIf([](auto& entry) { return !isUnhandled(entry.key); });
 }
 
 COLD void DeferredErrors::starterWillEnd(VM& vm, JSCell* starter)
@@ -363,7 +430,13 @@ COLD void DeferredErrors::prunePassedOn()
 COLD bool DeferredErrors::shouldDefer(VM& vm, JSCell* error)
 {
     DeferredErrors* self = of(vm);
-    if (!self || (vm.isThreadVM() && !vm.groupMember()->thread))
+    if (!self)
+        return false;
+    if (error->type() == JSPromiseType) {
+        Locker locker { self->m_lock };
+        self->m_onTheirWay.remove(error);
+    }
+    if (vm.isThreadVM() && !vm.groupMember()->thread)
         return false;
     if (mayHandlerCome(vm) || isInReaction(vm))
         return true;
@@ -391,8 +464,10 @@ COLD void DeferredErrors::defer(JSGlobalObject* realm, Vector<JSCell*>&& cells, 
     deferral->isOnThread = vm.isThreadVM();
     deferral->lacksText = deferral->isOnThread && deferral->isFailure;
     deferral->hasOwner = hasOwner;
-    deferral->isFatal = !deferral->hasOwner && vm.group()->scheduler().client().wouldErrorBeFatal(realm, !deferral->isFailure);
-    deferral->patience = longestWait(!deferral->isFatal || vm.group()->scheduler().client().runsTests());
+    TriState isFatal = hasOwner ? TriState::False : vm.group()->scheduler().client().wouldErrorBeFatal(realm, !deferral->isFailure);
+    deferral->isFatal = isFatal == TriState::True;
+    deferral->mayBeFatal = isFatal != TriState::False;
+    deferral->patience = longestWait(!deferral->mayBeFatal || vm.group()->scheduler().client().runsTests());
     // Compiled code may take the error for this thread's own, so no other may read it. Only the root may read a failure.
     for (JSCell* cell : cells) {
         bool hasFrames = deferral->warnings.size() < 4;
@@ -427,18 +502,26 @@ COLD bool DeferredErrors::tryCallWhenJudged(JSGlobalObject* realm, Function<void
     TurnsOfThread& own = ThreadDeliveries::ofCurrentThread(vm)->turns;
     ThreadTurns turns = own.open();
     turns.removeAllMatching([&](auto& turn) { return self->hasLeftovers() || (turn->hasOutlastedWait.load() && !own.isCurrent(turn)); });
-    // For the rejections of the running turn.
-    turns.append(adoptRef(*new ThreadTurn));
-    own.adoptPart(turns.last().copyRef());
-    callAfter(turns, longestDeferral(), [self, turns, callAfter, function = WTF::move(function)] mutable {
-        for (auto& turn : turns)
-            turn->hasOutlastedWait.store(turn->isOpen());
+    // Its rejections are only found at its end.
+    auto runningTurn = [&own] {
+        Ref turn = adoptRef(*new ThreadTurn);
+        own.adoptPart(turn.copyRef());
+        return turn;
+    };
+    auto callAfterErrors = [self, callAfter, function = WTF::move(function)] mutable {
         auto errors = self->errorsThatTestsWaitFor();
         callAfter(errors.map([](auto& error) { return Ref { *error->judgement }; }), longestJudgement(), [errors, function = WTF::move(function)] {
             for (auto& error : errors)
                 error->isOverdue.store(true);
             function();
         });
+    };
+    turns.append(runningTurn());
+    callAfter(turns, longestDeferral(), [turns, runningTurn, callAfter, callAfterErrors = WTF::move(callAfterErrors)] mutable {
+        for (auto& turn : turns)
+            turn->hasOutlastedWait.store(turn->isOpen());
+        // This one can have run their answers.
+        callAfter({ runningTurn() }, longestDeferral(), WTF::move(callAfterErrors));
     });
     return true;
 }
@@ -465,19 +548,57 @@ COLD void DeferredErrors::start(JSGlobalObject* realm, ThreadDeferral& deferral,
             runDueReactions(vm);
         run(vm, deferral);
     };
-    deferral.waiter.store(&ThreadWaiter::createAsync(vm, JSPromise::create(vm, realm->promiseStructure()), WTF::move(cells), WTF::move(continuation)).leakRef());
+    m_group.scheduler().client().callForWholeRealm(realm, [&] {
+        deferral.waiter.store(&ThreadWaiter::createAsync(vm, JSPromise::create(vm, realm->promiseStructure()), WTF::move(cells), WTF::move(continuation)).leakRef());
+    });
+    watch(deferral);
+    for (auto& turn : turns)
+        turn->holdUp(deferral);
+    deferral.countDown();
+}
+
+COLD void DeferredErrors::watch(ThreadDeferral& deferral)
+{
     Locker locker { m_lock };
     m_all.add(deferral);
     ++m_numberWatched;
+    planLookAndUnlock(locker);
+}
+
+COLD void DeferredErrors::planLookAndUnlock(Locker<Lock>& locker) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
     bool isNext = m_timeToLook.load().isInfinity();
     if (isNext)
         m_timeToLook.store(MonotonicTime::now() + periodOfLooks);
     locker.unlockEarly();
     if (isNext)
-        vm.group()->scheduler().pool().wakeMonitorIfAsleep();
-    for (auto& turn : turns)
-        turn->holdUp(deferral);
-    deferral.countDown();
+        m_group.scheduler().pool().wakeMonitorIfAsleep();
+}
+
+COLD bool DeferredErrors::isJudging(VM& vm)
+{
+    Locker locker { m_lock };
+    return std::ranges::any_of(m_all, [&](auto& each) { return each->judgement && each->threadID == vm.groupMember()->threadID && each->hasBegun.load() && !each->isLeftToRoot.load(); });
+}
+
+COLD void DeferredErrors::leaveToTestRunner(JSGlobalObject* realm, JSValue error, const ScopedLambda<bool()>& addToQueue)
+{
+    VM& vm = realm->vm();
+    DeferredErrors& self = *of(vm);
+    auto* exception = dynamicDowncast<Exception>(error);
+    String text = ThreadScheduler::describeError(realm, exception ? exception->value() : error, { }).isolatedCopy();
+    // run() goes on watching one that has been put off.
+    if (!addToQueue() || self.isJudging(vm))
+        return;
+    Ref deferral = adoptRef(*new ThreadDeferral);
+    deferral->judgement = adoptRef(new ThreadTurn);
+    deferral->endJudgement();
+    deferral->threadID = vm.groupMember()->threadID;
+    deferral->isOnThread = true;
+    deferral->hasBegun.store(true);
+    deferral->isLeftToRoot.store(true);
+    deferral->warnings.append({ nullptr, WTF::move(text) });
+    self.watch(deferral);
 }
 
 COLD void DeferredErrors::run(VM& vm, ThreadDeferral& deferral)
@@ -489,8 +610,17 @@ COLD void DeferredErrors::run(VM& vm, ThreadDeferral& deferral)
     // The thread that was to handle it can have been terminated first.
     if (deferral.isOnThread && m_group.scheduler().isTerminatingThreads())
         deferral.function = nullptr;
-    if (!deferral.function || vm.hasPendingTermination() || vm.executionForbidden() || deferral.hasBegun.exchange(true))
+    if (!deferral.function || vm.hasPendingTermination() || vm.executionForbidden())
         return;
+    // Another thread's exit can take it from the list while it runs.
+    MarkedArgumentBuffer keepsAlive;
+    {
+        Locker locker { m_lock };
+        if (!m_all.contains(deferral) || deferral.hasBegun.exchange(true))
+            return;
+        for (JSCell* cell : deferral.cells)
+            keepsAlive.appendWithCrashOnOverflow(cell);
+    }
     bool mayLeaveToRoot = deferral.isOnThread && (deferral.isFailure || runsTests) && hasUnhandled(deferral);
     std::exchange(deferral.function, nullptr)();
     deferral.placeInQueueOfRoot = m_group.scheduler().numberOfUncaughtFailuresAdded();
@@ -548,22 +678,27 @@ COLD Vector<String> DeferredErrors::texts(ThreadDeferral& deferral)
     if (!m_all.contains(deferral))
         return texts;
     for (auto& [error, text] : deferral.warnings) {
-        if (texts.size() < 10 && ((deferral.isFailure && deferral.isLeftToRoot.load()) || isUnhandled(error)))
+        if (texts.size() < 10 && (!error || (deferral.isFailure && deferral.isLeftToRoot.load()) || isUnhandled(error)))
             texts.append(text.isolatedCopy());
     }
     return texts;
 }
 
+static COLD void printWarning(const String& text)
+{
+    dataLogLn("warn: An error is unhandled so far, and its report waits for a thread that is blocked, busy or stopping:\n", text);
+}
+
 COLD void DeferredErrors::warn(ThreadDeferral& deferral, bool isLastChance)
 {
     MonotonicTime now = MonotonicTime::now();
-    bool ignoresLimit = isLastChance && deferral.isFatal && now - m_timeOfLastWarning.load() >= 1_s;
+    bool ignoresLimit = isLastChance && deferral.mayBeFatal && now - m_timeOfLastWarning.load() >= 1_s;
     if ((m_numberOfWarningsLeft.load() <= 0 && !ignoresLimit) || !isUnreported(deferral) || deferral.hasWarned.exchange(true))
         return;
     m_timeOfLastWarning.store(now);
     for (auto& text : texts(deferral)) {
         if (std::exchange(ignoresLimit, false) || (m_numberOfWarningsLeft.load() > 0 && m_numberOfWarningsLeft--))
-            dataLogLn("warn: An error is unhandled so far, and its report waits for a thread that is blocked, busy or stopping:\n", text);
+            printWarning(text);
     }
 }
 
@@ -597,8 +732,8 @@ COLD void DeferredErrors::lookAt(ThreadDeferral& deferral, Seconds age)
     if (isLeftToRoot && !isInQueueOfRoot(deferral))
         return remove(deferral);
     // That takes the lock, which the threads of a flood of errors need too.
-    bool isHandled = deferral.judgement && deferral.waiter.load() && (deferral.isFatal || m_numberWatched.load() < 1000) && !hasUnhandled(deferral);
-    if (isHandled || age >= (deferral.isFatal && m_numberWatched.load() > mostLongDeferrals ? longestDeferral() : deferral.patience))
+    bool isHandled = deferral.judgement && deferral.waiter.load() && (deferral.mayBeFatal || m_numberWatched.load() < 1000) && !hasUnhandled(deferral);
+    if (isHandled || age >= (deferral.mayBeFatal && m_numberWatched.load() > mostLongDeferrals ? longestDeferral() : deferral.patience))
         deferral.wake();
     if (age < longestDeferral() + timeToRespond)
         return;
@@ -626,8 +761,19 @@ COLD void DeferredErrors::look()
         lookAt(deferral, now - deferral->start);
     }
     Locker locker { m_lock };
-    if (isAny())
+    pruneThoseOnTheirWay();
+    Vector<String> texts;
+    m_onTheirWay.removeIf([&](auto& entry) {
+        bool isLate = entry.value.second <= now;
+        if (isLate && m_numberOfWarningsLeft-- > 0)
+            texts.append(WTF::move(entry.value.first));
+        return isLate;
+    });
+    if (isAny() || !m_onTheirWay.isEmpty())
         m_timeToLook.store(MonotonicTime::now() + periodOfLooks);
+    locker.unlockEarly();
+    for (auto& text : texts)
+        printWarning(text);
 }
 
 COLD bool DeferredErrors::judgeAllNow(VM& vm, bool runsReactions)
@@ -638,7 +784,7 @@ COLD bool DeferredErrors::judgeAllNow(VM& vm, bool runsReactions)
     auto errors = self->errors();
     auto isOwn = [&](auto& error) { return error->threadID == vm.groupMember()->threadID; };
     // A listener that exits is not called again.
-    if ((errors.isEmpty() && !runsReactions) || std::ranges::any_of(errors, [&](auto& error) { return isOwn(error) && error->hasBegun.load() && !error->isLeftToRoot.load(); }))
+    if ((errors.isEmpty() && !runsReactions) || self->isJudging(vm))
         return false;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     ThreadCarrier::PinScope pin { vm };
@@ -702,12 +848,18 @@ COLD bool DeferredErrors::judgeAllNow(VM& vm, bool runsReactions)
     return mayLeadToMore;
 }
 
-COLD void DeferredErrors::warnOfAll(VM& vm, bool haveThreadsEnded)
+COLD bool DeferredErrors::warnOfAll(VM& vm, bool haveThreadsEnded)
 {
+    bool isAnyFatal = false;
     if (DeferredErrors* self = of(vm)) {
         self->m_leftovers.store(Leftovers::None);
         self->m_timeOfLastWarning.store({ });
+        if (haveThreadsEnded) {
+            Locker locker { self->m_lock };
+            self->m_onTheirWay.clear();
+        }
         for (auto& deferral : self->all()) {
+            isAnyFatal |= deferral->isFatal && self->isUnreported(deferral);
             self->warn(deferral, true);
             if (!haveThreadsEnded)
                 continue;
@@ -715,6 +867,23 @@ COLD void DeferredErrors::warnOfAll(VM& vm, bool haveThreadsEnded)
             deferral->wake();
         }
     }
+    return isAnyFatal;
+}
+
+COLD bool DeferredErrors::warnOfThoseOfOtherGroups(VM& vm)
+{
+    bool isAnyFatal = false;
+    Locker locker { s_lockOfAllGroups };
+    for (DeferredErrors* other : ofAllGroups()) {
+        if (&other->m_group == vm.group())
+            continue;
+        other->m_timeOfLastWarning.store({ });
+        for (auto& error : other->errors()) {
+            isAnyFatal |= error->isFatal && other->isUnreported(error);
+            other->warn(error, true);
+        }
+    }
+    return isAnyFatal;
 }
 
 COLD void DeferredErrors::describeFailures(VM& vm)
@@ -766,6 +935,7 @@ COLD void DeferredErrors::willDestroyVMs()
     {
         Locker locker { m_lock };
         m_passedOn.clear();
+        m_onTheirWay.clear();
     }
     auto left = all();
     for (auto& deferral : left)
@@ -774,6 +944,8 @@ COLD void DeferredErrors::willDestroyVMs()
         warn(deferral, true);
         remove(deferral);
     }
+    Locker locker { s_lockOfAllGroups };
+    ofAllGroups().removeFirst(this);
 }
 
 void DeferredErrors::forEachCell(const ScopedLambda<void(JSCell*)>& function)
@@ -783,6 +955,9 @@ void DeferredErrors::forEachCell(const ScopedLambda<void(JSCell*)>& function)
         for (JSCell* cell : deferral->cells)
             function(cell);
     }
+    pruneThoseOnTheirWay();
+    for (JSCell* promise : m_onTheirWay.keys())
+        function(promise);
     if (!m_passedOn.isEmpty())
         prunePassedOn();
     for (uintptr_t key : m_passedOn.keys()) {
