@@ -5107,6 +5107,12 @@ void runCompiledModuleImportStep(JSValue importPromise, JSValue module, JSValue 
         });
 }
 
+void runCompiledCommonJSModules(JSGlobalObject* realm, JSValue root, JSValue firstPlace)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->evaluateRemainingCommonJSModules(ModuleID(static_cast<uint32_t>(root.asInt32())), firstPlace.asInt32());
+}
+
 void runCompiledModuleImportSettled(JSGlobalObject*, JSValue importPromise, JSValue resolution, JSValue module, JSPromise::Status status)
 {
     auto* promise = uncheckedDowncast<JSPromise>(importPromise);
@@ -7614,8 +7620,11 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             return;
         }
         if (!isWalked) {
-            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load, record);
+            bool didLeaveFilesToLoader = false;
+            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load, record, PendingFactoryModules::Evaluate, &didLeaveFilesToLoader);
             RETURN_IF_EXCEPTION(scope, void());
+            if (didLeaveFilesToLoader)
+                queueRemainingCommonJSModules(module);
             if (!record->requestedModules().isEmpty())
                 return;
             isWalked = m_rootAwaitingLoader == module;

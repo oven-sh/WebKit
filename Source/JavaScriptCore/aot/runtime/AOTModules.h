@@ -1943,7 +1943,9 @@ public:
     JSValue callBodyOfModuleEnteredByLoader(ModuleID module) { return callBodyUnderOwnMark(module, false); }
     void evaluateModuleInRecord(ModuleID);
     bool beginModuleInRecord(ModuleID);
-    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, ModuleRecord* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate);
+    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, ModuleRecord* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate, bool* didLeaveFilesToLoader = nullptr);
+    void queueRemainingCommonJSModules(ModuleID root, uint32_t firstPlace = 0);
+    void evaluateRemainingCommonJSModules(ModuleID root, uint32_t firstPlace);
     bool wasRequestedByOuterLoad(ModuleID);
     struct FileOfSynchronousLoad {
         uint32_t place;

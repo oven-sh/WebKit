@@ -2586,6 +2586,11 @@ static void runCompiledModuleLoadStep(JSGlobalObject* globalObject, VM&, Interna
 {
     AOT::runCompiledModuleLoadStep(globalObject, argument0);
 }
+
+static void runCompiledCommonJSModules(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+{
+    AOT::runCompiledCommonJSModules(globalObject, argument0, argument1);
+}
 #endif
 
 static void runAsyncFromSyncIteratorContinue(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
