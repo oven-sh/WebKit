@@ -44,6 +44,10 @@ for (const regExp of [/b/g, /(?=b)/g]) {
     const regExp = /(a*)a*a*[bc]\1/g;
     const subject = "a".repeat(100000);
     const searches = [() => subject.search(regExp), () => subject.replace(regExp, "-"), () => subject.matchAll(regExp).next()];
+    // These go on in the interpreter once the machine code has run out of stack.
+    const deep = /^(?:(x)|yz?)*!|(?!a+$)a/;
+    const deepSubject = "yx".repeat(150000) + subject.repeat(40);
+    searches.push(() => deep.exec(deepSubject), () => deepSubject.search(deep));
     const state = { started: 0 };
     for (const search of searches) {
         new Thread(() => {
