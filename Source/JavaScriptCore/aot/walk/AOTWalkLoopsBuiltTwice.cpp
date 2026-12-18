@@ -19,6 +19,7 @@
 #include "AOTWalkBirths.h"
 #include "AOTWalkBlocksThatEveryTurnPasses.h"
 #include "AOTWalkCountersOfLoops.h"
+#include "AOTWalkGeneratorsInLoops.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkLoopsOverGenerators.h"
@@ -3464,25 +3465,35 @@ void Walker::restartIteration()
         return;
     }
     size_t frameOfLoop = m_versionedLoops.last().frameIndex;
-    Vector<bool, 8> framesWithHandlers;
+    struct HandlerOfFrame {
+        bool hasHandler;
+        uint32_t numberOfFramesUpToHandlerBelow;
+    };
+    Vector<HandlerOfFrame, 8> handlers;
     auto restoreHandlers = makeScopeExit([&] {
         m_headOfRestartedLoop = { };
-        for (size_t place = 0; place < framesWithHandlers.size(); ++place) {
+        for (size_t place = 0; place < handlers.size(); ++place) {
             Frame& frame = m_frames[frameOfLoop + place];
-            frame.hasHandler = framesWithHandlers[place];
-            frame.numberOfFramesUpToHandlerBelow = place ? Frame::notAskedYet : frame.numberOfFramesUpToHandlerBelow;
+            frame.hasHandler = handlers[place].hasHandler;
+            frame.numberOfFramesUpToHandlerBelow = handlers[place].numberOfFramesUpToHandlerBelow;
         }
     });
-    if (!m_handlerMadeOverCopies && !m_numberOfFramesOverHandlersOfCode) {
+    // While the body of a loop over a generator is walked, the frame of the loop lies above the generator's, but its handlers are still
+    // those of the frames below its old place.
+    bool isInGeneratorOfConsumerAbove = m_generatorsWalkedInConsumers.containsIf([&](const GeneratorWalkedInConsumer& walked) {
+        return walked.frameOfTurn != UINT32_MAX && walked.frameOfConsumer <= frameOfLoop && frameOfLoop < walked.frameOfTurn;
+    });
+    if (!m_handlerMadeOverCopies && !m_numberOfFramesOverHandlersOfCode && !isInGeneratorOfConsumerAbove) {
         Frame& frame = m_frames[frameOfLoop];
         BodyBlock head = frame.index->block(m_versionedLoops.last().inputHead);
         BodyBlock current = frame.index->block(frame.block);
         for (size_t index = frameOfLoop; index < m_frames.size(); ++index) {
-            framesWithHandlers.append(std::exchange(m_frames[index].hasHandler, false));
+            Frame& above = m_frames[index];
+            handlers.append({ std::exchange(above.hasHandler, false), above.numberOfFramesUpToHandlerBelow });
             if (index > frameOfLoop)
-                m_frames[index].numberOfFramesUpToHandlerBelow = Frame::notAskedYet;
+                above.numberOfFramesUpToHandlerBelow = Frame::notAskedYet;
         }
-        frame.hasHandler = head.hasHandler() && (framesWithHandlers[0] || !current.hasHandler() || current.handler().block() != head.handler().block());
+        frame.hasHandler = head.hasHandler() && (handlers[0].hasHandler || !current.hasHandler() || current.handler().block() != head.handler().block());
         m_headOfRestartedLoop = head.id();
         m_frameOfRestartedLoop = frameOfLoop;
     }
