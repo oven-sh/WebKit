@@ -177,6 +177,8 @@ public:
     Structure* structure() const { return m_structureID.decode(); }
     void setStructure(VM&, Structure*);
     void setStructureIDDirectly(StructureID id) { m_structureID = id; }
+    // For a change of class: a marking thread that sees the new structure sees the new type.
+    void setStructureIDAndType(StructureID, JSType);
     void clearStructure() { m_structureID = StructureID(); }
 
     TypeInfo::InlineTypeFlags inlineTypeFlags() const

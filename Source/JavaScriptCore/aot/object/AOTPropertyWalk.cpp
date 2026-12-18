@@ -302,7 +302,7 @@ static Object::Integrity objectIntegrity(Integrity level)
 
 bool convertsToOrdinaryObject(const ClassInfo* from, const ClassInfo* to)
 {
-    return (from == ClassPrototype::info() && to == JSFinalObject::info()) || (from == SlimClosure::info() && to == ReifiedSlimClosure::info());
+    return from == SlimClosure::info() && to == ReifiedSlimClosure::info();
 }
 
 Result forEachOwnProperty(VM& vm, JSObject* object, Filter filter, const Visitor& visitor, Elements elements)

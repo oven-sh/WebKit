@@ -1954,6 +1954,7 @@ void ClassPrototype::convertToOrdinaryObject(VM& vm, Structure* ordinary)
     WTF::storeStoreFence();
     if (butterfly())
         nukeStructureAndSetButterfly(vm, structureID(), nullptr);
+    setStructureIDAndType(ordinary->id(), FinalObjectType);
     setStructure(vm, ordinary);
 }
 
