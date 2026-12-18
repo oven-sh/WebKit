@@ -260,6 +260,9 @@ public:
 #endif
     void setTopLevelCapability(VM&, JSPromise*);
     void clearTopLevelCapability() { m_topLevelCapability.clear(); }
+#if USE(BUN_JSC_ADDITIONS)
+    void passTopLevelCapabilityTo(VM&, AbstractModuleRecord* cycleRoot);
+#endif
     void setHasTLA(bool);
 
     static size_t estimatedSize(JSCell*, VM&);

@@ -31,6 +31,7 @@
 #include "JSCInlines.h"
 #include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
+#include "ModuleRegistryEntry.h"
 #include "ObjectConstructor.h"
 #include "PropertyNameArray.h"
 #include "SyntheticModuleRecord.h"
@@ -928,6 +929,103 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
     keepLinkWalk(WTF::move(walk));
 }
 
+// Whether a link of this root finds every module that it comes to. Then they are marked as loaded, as endModuleLoading() does it.
+bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root, TopLevelAwait topLevelAwait)
+{
+    Vector<AbstractModuleRecord*, 16> records;
+    HashSet<AbstractModuleRecord*> seenRecords;
+    BitVector seenModules(m_table.size());
+    Vector<CyclicModuleRecord*, 16> newRecords;
+    auto appendIfNew = [&](CyclicModuleRecord* record) {
+        if (record->status() == CyclicModuleRecord::Status::New)
+            newRecords.append(record);
+    };
+    auto appendModulesBelow = [&](ModuleID rootOfPart) {
+        // Which modules a mock hides depends on the compiled module by which a load comes to them, see appendImporters().
+        MocksInGraph mocks = mocksInGraph(rootOfPart);
+        if (m_mocks) [[unlikely]]
+            seenModules.clearAll();
+        Vector<ModuleID, 16> modules { rootOfPart };
+        while (!modules.isEmpty()) {
+            ModuleID module = modules.takeLast();
+            if (seenModules.quickSet(module.index()))
+                continue;
+            // The factory of its mock has yet to run.
+            if (m_modulesWithPendingMock.get(module.index()) || m_modulesWithPendingMock.get(fileOf(module).index())) [[unlikely]]
+                return false;
+            const ModuleData& moduleData = data(module);
+            if (moduleData.isUncompiledCode()) {
+                if (mocks.hides(module)) [[unlikely]]
+                    continue;
+                LoadedModule* loaded = loadedIfExists(module);
+                if (!loaded || m_modulesWithRecordOfReleasedImporter.get(module.index()))
+                    return false;
+                AbstractModuleRecord* record = loaded->uncompiledRecord.get();
+                if (!record && !loaded->resolvedKey.isNull()) {
+                    ModuleRegistryEntry* entry = registryEntry(loaded->resolvedKey, fetchParametersOf(module).get());
+                    record = entry ? entry->record() : nullptr;
+                }
+                if (!record)
+                    return false;
+                records.append(record);
+                continue;
+            }
+            ModuleStatus moduleStatus = status(module);
+            // A module that is linked already doesn't keep the load waiting, but it may have a top-level await that is yet to run.
+            bool mayAwait = topLevelAwait == TopLevelAwait::IsNotAllowed && moduleStatus <= ModuleStatus::Linked;
+            if ((mayAwait && moduleData.hasTopLevelAwait()) || (topLevelAwait == TopLevelAwait::IsNotAllowed && moduleStatus == ModuleStatus::EvaluatingAsync))
+                return false;
+            if (!moduleData.linkFollowsRequests() || (moduleStatus != ModuleStatus::Unlinked && !mayAwait))
+                continue;
+            for (const ModuleRequestData& request : m_table.requests(module)) {
+                if (!request.isRequire)
+                    modules.append(request.targetModule());
+            }
+            if (ModuleRecord* record = recordIfExists(module))
+                appendIfNew(record);
+        }
+        return true;
+    };
+    if (root.record)
+        records.append(root.record);
+    else if (!appendModulesBelow(*root.module))
+        return false;
+    while (!records.isEmpty()) {
+        AbstractModuleRecord* record = records.takeLast();
+        if (!seenRecords.add(record).isNewEntry)
+            continue;
+        if (auto* compiled = dynamicDowncast<ModuleRecord>(record)) {
+            if (!appendModulesBelow(compiled->module()))
+                return false;
+            continue;
+        }
+        auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
+        if (!cyclic)
+            continue;
+        if (topLevelAwait == TopLevelAwait::IsNotAllowed && (cyclic->hasTLA() || cyclic->status() == CyclicModuleRecord::Status::EvaluatingAsync) && cyclic->status() != CyclicModuleRecord::Status::Evaluated)
+            return false;
+        bool isLinkedAndMayAwait = topLevelAwait == TopLevelAwait::IsNotAllowed && cyclic->status() == CyclicModuleRecord::Status::Linked;
+        if (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked && !isLinkedAndMayAwait)
+            continue;
+        for (const AbstractModuleRecord::ModuleRequest& request : cyclic->requestedModules()) {
+            if (request.m_phase == ModulePhase::Source)
+                continue;
+            if (AbstractModuleRecord* requested = cyclic->prelinkedRequestedModule(request)) {
+                records.append(requested);
+                continue;
+            }
+            auto requested = cyclic->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
+            if (requested == cyclic->loadedModules().end())
+                return false;
+            records.append(requested->value.m_module.get());
+        }
+        appendIfNew(cyclic);
+    }
+    for (CyclicModuleRecord* record : newRecords)
+        record->setStatus(CyclicModuleRecord::Status::Unlinked);
+    return true;
+}
+
 // Lists the modules of a link that import names, compiled and not, dependencies first. The modules of such a graph are captured by
 // several walks, none of which comes to all of it. This goes over all of it once, by the imports of each module.
 void Modules::listImporters(RootOfLink root, AbstractModuleRecord::LinkPreparation& preparation)
@@ -947,6 +1045,7 @@ void Modules::listImporters(RootOfLink root, AbstractModuleRecord::LinkPreparati
             RETURN_IF_EXCEPTION(scope, void());
         }
     }
+    countEvent(*m_instance.vm, RuntimeCounterID::ImportersListedForLinks, preparation.modules.size());
 #if ASSERT_ENABLED
     ofThread().numberOfLinksWhenListed = m_numberOfLinks;
 #endif
@@ -1029,8 +1128,13 @@ void Modules::appendImporters(RootOfLink root, AbstractModuleRecord::LinkPrepara
                 const auto& request = frame.record->requestedModules()[place];
                 if (request.m_phase != ModulePhase::Source)
                     requested = JSModuleLoader::getImportedModule(frame.record, request);
-            } else if (const ModuleRequestData& request = m_table.allRequests()[place]; !request.isRequire)
-                requested = enterModule(request.targetModule());
+            } else {
+                const ModuleRequestData& request = m_table.allRequests()[place];
+                // ModuleEvaluationPlanner::chooseModulesWalkedByCode() keeps a require() as a request only where needsLink is false.
+                ASSERT(!request.isRequire || !m_table.resolvesNames(request.targetModule()));
+                if (!request.isRequire)
+                    requested = enterModule(request.targetModule());
+            }
             RETURN_IF_EXCEPTION(scope, void());
             if (requested)
                 enterRecord(requested);
@@ -1048,6 +1152,7 @@ void Modules::readDeferredExportsOfImporter(ModuleID module)
 {
     if (status(module) != ModuleStatus::Unlinked)
         return;
+    SetForScope callsGettersOfBuiltinModulesAlone(ofThread().callsGettersOfBuiltinModulesAlone, false);
     KeepsAnswers keepsAnswers(*this);
     fillDeferredExports(module);
 }
@@ -1056,6 +1161,7 @@ void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     MocksInGraph mocks = mocksInGraph(walk.root());
+    SetForScope callsGettersOfBuiltinModulesAlone(ofThread().callsGettersOfBuiltinModulesAlone, false);
     KeepsAnswers keepsAnswers(*this);
     for (ModuleID module : walk.importers()) {
         // Asked anew for each: a getter may have loaded and linked it.
@@ -1308,7 +1414,7 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
 
     if (!walk.didReadDeferredExports()) [[unlikely]] {
         // listImporters() has listed these, except where the graph has changed since.
-        SetForScope callsGettersOfBuiltinModulesAlone(ofThread().callsGettersOfBuiltinModulesAlone, ofThread().callsGettersOfBuiltinModulesAlone || ofThread().isLinkListed);
+        SetForScope callsGettersOfBuiltinModulesAlone(ofThread().callsGettersOfBuiltinModulesAlone, ofThread().isLinkListed);
         for (ModuleID module : modulesThatResolveNames) {
             if (!isUnlinked(module))
                 continue;

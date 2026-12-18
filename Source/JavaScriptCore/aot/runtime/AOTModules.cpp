@@ -1449,11 +1449,36 @@ bool Modules::isEvaluatingAsynchronouslyWithItsCycle(const ModuleRecord& record)
     return record.status() == CyclicModuleRecord::Status::EvaluatingAsync || (root && root->status() == CyclicModuleRecord::Status::EvaluatingAsync);
 }
 
+// didLoadGraph() does this too, but a file that was still running then is left to this, and so is a root that the loader never links.
+void Modules::resumeDeferredLoadsAfterLoad()
+{
+    if (!hasDeferredLoads() || ofThread().innermostEagerLoad || m_instance.vm->synchronousModuleQueue()) [[likely]]
+        return;
+    if (m_rootAwaitingLoader && status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
+        return;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
+    resumeDeferredLoadsOfFinishedFiles();
+    scope.clearExceptionExceptTermination();
+}
+
+void Modules::forgetRootThatRanBeforeItsLoadEnded()
+{
+    if (!m_rootAwaitingLoader || status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
+        return;
+    if (hasDeferredLoads() || m_loadsInFlight.hasPendingPromise() || hasOwnLoads())
+        return;
+    m_rootAwaitingLoader = std::nullopt;
+}
+
 void Modules::retireRecordsOfSettledLoads()
 {
     m_levelsOfLoads.removeIf([&](auto& entry) {
         return hasGraphRun(*entry.value);
     });
+    resumeDeferredLoadsAfterLoad();
+    if (m_instance.vm->hasPendingTerminationException()) [[unlikely]]
+        return;
+    forgetRootThatRanBeforeItsLoadEnded();
     if (isGraphRunning() || isLoaderVisitingModule() || ofThread().moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
         return;
     if (!m_firstModuleRequestedByHost || status(*m_firstModuleRequestedByHost) < ModuleStatus::Evaluating)
@@ -4539,9 +4564,7 @@ bool Modules::tryReplaceBoundExport(ModuleID module, UniquedStringImpl* name, JS
 
 bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name, JSValue value, CapturedTable table)
 {
-    VM& vm = *m_instance.vm;
-    JSGlobalObject* realm = m_instance.globalObject;
-    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     auto isNamed = [&](const SyntheticExportData& syntheticExport) {
         return identifier(syntheticExport.name).impl() == name;
     };
@@ -4552,7 +4575,14 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
         return false;
     if (!isListed && data(module).hasExportTable() && !m_table.moduleBehindFacade(module))
         RELEASE_AND_RETURN(scope, tryReplaceExportAddedByMock(module, name, value));
+    RELEASE_AND_RETURN(scope, replaceCapturedExport(module, name, value, isListed ? &*found : nullptr, table));
+}
 
+bool Modules::replaceCapturedExport(ModuleID module, UniquedStringImpl* name, JSValue value, const SyntheticExportData* listed, CapturedTable table)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
     Identifier key = Identifier::fromUid(vm, name);
     JSObject* capturedBesideMock = capturedExportsBesideMock(module);
     JSObject* capturedByOriginal = table == CapturedTable::OfOriginal ? capturedBesideMock : nullptr;
@@ -4588,9 +4618,48 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
     }
     // A later test file's mock of a module with stores shown is for every importer.
     bool isForEveryImporter = m_libraryModulesWithStoresShown.get(module.index()) && m_momentOfModuleReset <= vm.aotState().momentOfTestFile;
-    if (isListed && found->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
-        ProgramStatics::writeVariable(m_instance, found->variable, value);
+    if (listed && listed->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
+        ProgramStatics::writeVariable(m_instance, listed->variable, value);
     return true;
+}
+
+// The type that is proven of the variable holds what the program stores under the name, and a call of a function that nobody knows may write every variable.
+void Modules::syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (uint32_t index = 0; index < m_table.size(); ++index) {
+        ModuleID module(index);
+        if (data(module).exportRule != SyntheticExportRule::RuntimeModule || !didCaptureExports(module) || m_libraryModulesWithMock.get(index) || !modulePath(module).startsWith("node:"_s))
+            continue;
+        JSObject* captured = capturedExports(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        JSValue defaultExport = storedValue(realm, captured, vm.propertyNames->defaultKeyword);
+        JSObject* exports = defaultExport ? defaultExport.getObject() : nullptr;
+        if (!exports || exports == captured)
+            continue;
+
+        PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+        JSObject::getOwnPropertyNames(captured, realm, names, DontEnumPropertiesMode::Include);
+        RETURN_IF_EXCEPTION(scope, void());
+        for (const Identifier& name : names) {
+            JSValue current = name == vm.propertyNames->defaultKeyword ? JSValue() : storedValue(realm, captured, name);
+            // The first read of a deferred export finds what is there by then.
+            if (!current || current == JSValue(captured))
+                continue;
+            JSValue value = findChangedValue(exports, name, current);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (!value)
+                continue;
+            std::span<const SyntheticExportData> syntheticExports = m_table.syntheticExports(module);
+            auto listed = std::ranges::find_if(syntheticExports, [&](const SyntheticExportData& syntheticExport) {
+                return identifier(syntheticExport.name) == name;
+            });
+            replaceCapturedExport(module, name.impl(), value, listed == syntheticExports.end() ? nullptr : &*listed, CapturedTable::Current);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
 }
 
 JSObject* Modules::capturedExports(ModuleID module)
@@ -7855,7 +7924,7 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             return;
         }
         if (!isWalked) {
-            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load);
+            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load, record);
             RETURN_IF_EXCEPTION(scope, void());
             if (!record->requestedModules().isEmpty())
                 return;
@@ -10597,6 +10666,12 @@ bool tryReplaceExport(JSCell* moduleNamespace, UniquedStringImpl* name, JSValue 
     RELEASE_AND_RETURN(scope, modulesOf(object->realm())->tryReplaceExport(object, name, value, instance));
 }
 
+void syncBuiltinExports(JSGlobalObject* realm, const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue)
+{
+    if (auto modules = modulesOf(realm))
+        modules->syncBuiltinExports(findChangedValue);
+}
+
 JSObject* mockBehindExport(JSCell* moduleNamespace, const Identifier& name)
 {
     auto* object = uncheckedDowncast<ModuleNamespace>(moduleNamespace);
@@ -12008,6 +12083,11 @@ bool ModuleRecord::takeMainPromiseSplit()
     return hasWalkedRequests() && modules().takeMainPromiseSplit(m_module);
 }
 
+bool ModuleRecord::takeSplitMainPromise()
+{
+    return modules().takeSplitMainPromise(m_module);
+}
+
 JSPromise* ModuleRecord::evaluateMainModule(JSPromise* evaluation)
 {
     return modules().evaluateMainModule(m_module, evaluation);
@@ -12316,13 +12396,21 @@ void ModuleRecord::readDeferredExportsOfImports(const LinkPreparation& preparati
     modules().readDeferredExportsOfImports(m_module, preparation);
 }
 
+bool ModuleRecord::linksWithOtherModules() const
+{
+    return modules().data(m_module).reachesUncompiledCode();
+}
+
 bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractModuleRecord* root)
 {
-    auto modules = modulesOf(globalObject);
-    if (!modules || !dynamicDowncast<CyclicModuleRecord>(root))
-        return false;
-    auto* compiled = dynamicDowncast<ModuleRecord>(root);
-    return !compiled || modules->data(compiled->module()).reachesUncompiledCode();
+    if (auto* compiled = dynamicDowncast<ModuleRecord>(root))
+        return compiled->linksWithOtherModules();
+    return modulesOf(globalObject) && dynamicDowncast<CyclicModuleRecord>(root);
+}
+
+bool ModuleRecord::finishLoadIfAllModulesAreThere(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    return modulesOf(globalObject)->finishLoadIfAllModulesAreThere({ std::nullopt, root });
 }
 
 void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)

@@ -277,6 +277,8 @@ public:
     ExportReplacement replaceExport(ModuleID, UniquedStringImpl* name, JSValue, BitVector& seenBehindStars, Environment* instance = nullptr, CapturedTable = CapturedTable::Current);
     ExportReplacement replaceExportBehindStars(ModuleID, UniquedStringImpl* name, JSValue, BitVector& seenBehindStars, Environment* instance);
     bool tryReplaceCapturedExport(ModuleID, UniquedStringImpl* name, JSValue, CapturedTable = CapturedTable::Current);
+    bool replaceCapturedExport(ModuleID, UniquedStringImpl* name, JSValue, const SyntheticExportData* listed, CapturedTable);
+    void syncBuiltinExports(const ScopedLambda<JSValue(JSObject* exports, const Identifier& name, JSValue current)>& findChangedValue);
     bool tryReplaceBoundExport(ModuleID, UniquedStringImpl* name, JSValue, CapturedTable = CapturedTable::Current);
     JSObject* capturedExportsBesideMock(ModuleID) const;
     JSObject* mockBehindExport(ModuleID, const Identifier& name, Environment* instance);
@@ -1387,7 +1389,14 @@ public:
     bool takeMainModuleLoadStep(ModuleID module) { return isEntryPointOfRealm(module) && !std::exchange(m_didTakeMainModuleLoadStep, true); }
     void willBeLoadedByImport(ModuleID module) { m_didTakeMainModuleLoadStep |= isEntryPointOfRealm(module); }
     bool isLoadedByLoader(ModuleID module) const { return data(module).isLoadedByLoader(); }
-    bool takeMainPromiseSplit(ModuleID module) { return isEntryPointOfRealm(module) && !m_didTakeMainModuleLoadStep && !std::exchange(m_didSplitMainLoadPromise, true); }
+    bool takeMainPromiseSplit(ModuleID module)
+    {
+        if (!isEntryPointOfRealm(module) || m_didTakeMainModuleLoadStep || std::exchange(m_didSplitMainLoadPromise, true))
+            return false;
+        m_hasSplitPromiseInMainEntry = true;
+        return true;
+    }
+    bool takeSplitMainPromise(ModuleID module) { return isEntryPointOfRealm(module) && std::exchange(m_hasSplitPromiseInMainEntry, false); }
     JSPromise* evaluateMainModule(ModuleID entryPoint, JSPromise* evaluation);
     bool mainModuleWaitsForItsImport() const { return !!m_capabilityOfMainModule; }
     void runMainModuleThatWaited();
@@ -1902,6 +1911,8 @@ public:
         AbstractModuleRecord* record { nullptr };
     };
     void listImporters(RootOfLink, AbstractModuleRecord::LinkPreparation&);
+    enum class TopLevelAwait : bool { IsAllowed, IsNotAllowed };
+    bool finishLoadIfAllModulesAreThere(RootOfLink, TopLevelAwait = TopLevelAwait::IsAllowed);
     void readDeferredExportsOfImporter(ModuleID);
     void willLinkListedModules() { ofThread().isNextLinkListed = true; }
     enum class StepOfLink : bool { CaptureExports, RunFileInItsTurn };
@@ -1920,7 +1931,8 @@ public:
     friend class LinkScope;
 
     JSPromise* evaluate(ModuleID root, std::optional<int64_t> referrerAsyncOrder, JSPromise* importPromise, const ModuleLinkWalk* = nullptr, bool isLinked = false);
-    void evaluateSynchronously(ModuleID, SynchronousEvaluationReason);
+    enum class RequiredFrom : bool { CompiledCode, Disk };
+    void evaluateSynchronously(ModuleID, SynchronousEvaluationReason, RequiredFrom = RequiredFrom::CompiledCode);
     void markRefusedEvaluation(ModuleID, int64_t firstOrder);
     void leaveStepsOfLoaderToJobs();
     void startDetachedLoad(ModuleID required, bool isForOriginal = false);
@@ -1952,7 +1964,7 @@ public:
     JSValue callBodyOfModuleEnteredByLoader(ModuleID module) { return callBodyUnderOwnMark(module, false); }
     void evaluateModuleInRecord(ModuleID);
     bool beginModuleInRecord(ModuleID);
-    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate);
+    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, ModuleRecord* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate);
     bool wasRequestedByOuterLoad(ModuleID);
     struct FileOfSynchronousLoad {
         uint32_t place;
@@ -1966,6 +1978,7 @@ public:
     void resumeDeferredJobs();
     void transferGraphsToLoader();
     bool tryPostponeTransferToEndOfFile();
+    bool isEvaluatingBuiltinModule() const { return ofThread().isEvaluatingBuiltinModule; }
     void didLoadGraph(ModuleID root);
     void didFailToLoadGraph(ModuleID root);
     bool tryDeferForEarlierImports(ModuleRecord&, JSCell* payload, bool isDeferred);
@@ -2096,7 +2109,7 @@ public:
     bool isLinkStepBlocked(const VM::SynchronousModuleTask&, std::optional<ModuleID> finishedModule) const;
     bool tryDeferLinkStep(const VM::SynchronousModuleTask&);
     bool resumeDeferredLinkSteps(std::optional<ModuleID> finishedModule);
-    void evaluateEagerLoadRoot(ModuleID root);
+    void evaluateRootIfAllModulesAreThere(ModuleID root, TopLevelAwait = TopLevelAwait::IsAllowed);
     std::optional<ModuleID> findEvaluatingCommonJSModule(const Identifier& key);
     bool isModuleBeingTransferred(const Identifier& key) { return ofThread().moduleBeingTransferred && hasKey(*ofThread().moduleBeingTransferred, key); }
     bool wasRequestedByEnclosingLoad(const Identifier& key);
@@ -2324,6 +2337,9 @@ public:
 
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
+    void resumeDeferredLoadsAfterLoad();
+    // The loader never links a root that has been evaluated by then, so didLoadGraph() isn't called for it.
+    void forgetRootThatRanBeforeItsLoadEnded();
     void retireRecordsOfSettledLoads();
     void retireRecordsInLaterTask();
     AbstractModuleRecord* uncompiledRecord(ModuleID);
@@ -3017,6 +3033,8 @@ private:
         EagerLoad* outer;
         bool runsBeforeLoaderJobs { false };
         ModuleGraphLoadingState* load { nullptr };
+        // The record of the root that the loader visits. The root's status may be kept outside it while one of its files runs.
+        ModuleRecord* record { nullptr };
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
         bool isTransferPostponed { false };
@@ -3211,6 +3229,7 @@ private:
     BitVector m_dataFilesImportedByUncompiledCode;
     bool m_didTakeMainModuleLoadStep { false };
     bool m_didSplitMainLoadPromise { false };
+    bool m_hasSplitPromiseInMainEntry { false };
     ModuleID m_importOfMainModule;
     Strong<JSPromise> m_evaluationOfImportOfMainModule;
     Strong<JSPromise> m_capabilityOfMainModule;
@@ -4388,6 +4407,7 @@ public:
         bool isResumingFactoryChainImport { false };
         bool isResumingImportAwaitingSource { false };
         bool isStartingRuntimeModule { false };
+        bool isEvaluatingBuiltinModule { false };
         bool isStatementHostRequest { false };
         bool isWalkingRequests { false };
         bool letsGoOfMocksAtLinkFromSource { false };
