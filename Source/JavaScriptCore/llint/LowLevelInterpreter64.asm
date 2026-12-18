@@ -82,7 +82,6 @@ end
 
 # After calling, calling bytecode is claiming input registers are not used.
 macro dispatchAfterRegularCall(size, opcodeStruct, valueProfileName, dstVirtualRegister, dispatch)
-    loadPC()
     if C_LOOP
         # On non C_LOOP builds, CSR restore takes care of this.
         loadp CodeBlock[cfr], PB
@@ -95,7 +94,6 @@ macro dispatchAfterRegularCall(size, opcodeStruct, valueProfileName, dstVirtualR
 end
 
 macro dispatchAfterTailCall(size, opcodeStruct, valueProfileName, dstVirtualRegister, dispatch)
-    loadPC()
     if C_LOOP
         # On non C_LOOP builds, CSR restore takes care of this.
         loadp CodeBlock[cfr], PB
@@ -108,7 +106,6 @@ macro dispatchAfterTailCall(size, opcodeStruct, valueProfileName, dstVirtualRegi
 end
 
 macro dispatchAfterRegularCallIgnoreResult(size, opcodeStruct, valueProfileName, dstVirtualRegister, dispatch)
-    loadPC()
     if C_LOOP
         # On non C_LOOP builds, CSR restore takes care of this.
         loadp CodeBlock[cfr], PB
@@ -190,6 +187,11 @@ macro doVMEntry(makeCall)
         storepairq vm, t3, VMEntryRecord::m_vm[sp]
         loadpairq VM::topCallFrame[vm], t4, t3
         storepairq t4, t3, VMEntryRecord::m_prevTopCallFrame[sp]
+        btpnz t3, .hasNotedOutermost
+        loadpairq ProtoCallFrame::codeBlockValue[protoCallFrame], t4, t3
+        storepairq t4, t3, VM::outermostCodeBlock[vm]
+        btbz VM::hasSamplingProfiler[vm], .hasNotedOutermost
+        emit "dmb ishst" # The sampling profiler reads topEntryFrame first.
     else
         loadp ProtoCallFrame::context[protoCallFrame], t4
         storep vm, VMEntryRecord::m_vm[sp]
@@ -198,8 +200,15 @@ macro doVMEntry(makeCall)
         storep t4, VMEntryRecord::m_prevTopCallFrame[sp]
         loadp VM::topEntryFrame[vm], t4
         storep t4, VMEntryRecord::m_prevTopEntryFrame[sp]
+        btpnz t4, .hasNotedOutermost
+        loadp ProtoCallFrame::codeBlockValue[protoCallFrame], t4
+        storep t4, VM::outermostCodeBlock[vm]
+        loadp ProtoCallFrame::calleeValue[protoCallFrame], t4
+        storep t4, VM::outermostCallee[vm]
     end
 
+.hasNotedOutermost:
+    assert(macro (ok) btpnz VM::outermostCallee[vm], ok end)
     loadi ProtoCallFrame::paddedArgCount[protoCallFrame], t4
     addp CallFrameHeaderSlots, t4, t4
     lshiftp 3, t4
@@ -275,12 +284,13 @@ macro doVMEntry(makeCall)
         if ADDRESS64
             storepairq t4, cfr, VM::topCallFrame[vm]
         else
-            storep t4, VM::topCallFrame[vm]
             storep cfr, VM::topEntryFrame[vm]
+            storep t4, VM::topCallFrame[vm]
         end
     else
-        storep sp, VM::topCallFrame[vm]
+        # In this order the sampling profiler can tell that the frame has not been called yet.
         storep cfr, VM::topEntryFrame[vm]
+        storep sp, VM::topCallFrame[vm]
     end
 
     checkStackPointerAlignment(t5, 0xbad0dc02)
@@ -378,6 +388,7 @@ macro makeHostFunctionCall(entry, protoCallFrame, temp1, temp2)
 end
 
 op(llint_handle_uncaught_exception, macro ()
+    invalidatePC()
     getVMFromCallFrame(t3, t0)
     restoreCalleeSavesFromVMEntryFrameCalleeSavesBuffer(t3, t0)
     storep 0, VM::callFrameForCatch[t3]
@@ -426,8 +437,8 @@ macro restoreStateAfterCCall()
     # buffer. Therefore, PB and PC have different MTE tags that don't cancel
     # when subtracted and we need to check for exceptionSignal here to jump
     # straight to the throw trampoline.
+    move r0, PC # First, for the sampling profiler.
     bpeq r1, -1, _llint_throw_from_slow_path_trampoline
-    move r0, PC
     subp PB, PC
 end
 
@@ -466,6 +477,7 @@ macro callCallSlowPath(slowPath, action)
     move cfr, a0
     move PC, a1
     cCall2(slowPath)
+    loadPC() # For the sampling profiler.
     action(r0, r1)
 end
 
@@ -475,8 +487,8 @@ macro callTrapHandler(throwHandler)
     move cfr, a0
     move PC, a1
     cCall2(_llint_slow_path_handle_traps)
+    loadPC()
     btpnz r0, throwHandler
-    loadi CallSiteIndex[cfr], PC
 end
 
 if JIT
@@ -489,6 +501,7 @@ if JIT
                 move cfr, a0
                 move PC, a1
                 cCall2(_llint_loop_osr)
+                loadPC()
                 btpz r0, .recover
                 move r1, sp
 
@@ -501,7 +514,6 @@ if JIT
                     jmp r0, JSEntryPtrTag
                 end
             .recover:
-                loadPC()
             end)
     end
 else
@@ -641,6 +653,7 @@ macro writeBarrierOnCellWithReload(cell, reloadAfterSlowPath)
     skipIfIsRememberedOrInEden(
         cell,
         macro()
+            storePC() # For the sampling profiler.
             push PB, PC
             move cell, a1 # cell can be a0
             move cfr, a0
@@ -2629,7 +2642,7 @@ macro callHelper(opcodeName, opcodeStruct, dispatchAfterCall, valueProfileName, 
 
     loadp CallLinkInfo::m_callee[t5], t1
     btpz t1, (constexpr CallLinkInfo::polymorphicCalleeMask), .notPolymorphic
-    prepareCall(t2, t3, t4, t1, macro(address)
+    prepareCall(t2, t3, t6, t1, macro(address)
         loadp CallLinkInfo::m_codeBlock[t5], t2
         storep t2, address
     end)
@@ -2638,7 +2651,7 @@ macro callHelper(opcodeName, opcodeStruct, dispatchAfterCall, valueProfileName, 
 
 .notPolymorphic:
     bqneq t0, t1, .opCallSlow
-    prepareCall(t2, t3, t4, t1, macro(address)
+    prepareCall(t2, t3, t6, t1, macro(address)
         loadp CallLinkInfo::m_codeBlock[t5], t2
         storep t2, address
     end)
@@ -2651,7 +2664,7 @@ macro callHelper(opcodeName, opcodeStruct, dispatchAfterCall, valueProfileName, 
 .opCallSlow:
     # t0 is callee
     # t5 is CallLinkInfo*
-    prepareCall(t2, t3, t4, t1, macro(address)
+    prepareCall(t2, t3, t6, t1, macro(address)
         storep 0, address
     end)
     move t5, t2 # CallLinkInfo* in t2
@@ -2729,7 +2742,7 @@ macro doCallVarargs(opcodeName, size, get, opcodeStruct, valueProfileName, dstVi
 
             loadp %opcodeStruct%::Metadata::m_callLinkInfo.m_callee[t5], t1
             btpz t1, (constexpr CallLinkInfo::polymorphicCalleeMask), .notPolymorphic
-            prepareCall(t2, t3, t4, t1, macro(address)
+            prepareCall(t2, t3, t6, t1, macro(address)
                 loadp %opcodeStruct%::Metadata::m_callLinkInfo.m_codeBlock[t5], t2
                 storep t2, address
             end)
@@ -2738,7 +2751,7 @@ macro doCallVarargs(opcodeName, size, get, opcodeStruct, valueProfileName, dstVi
 
         .notPolymorphic:
             bqneq t0, t1, .opCallSlow
-            prepareCall(t2, t3, t4, t1, macro(address)
+            prepareCall(t2, t3, t6, t1, macro(address)
                 loadp %opcodeStruct%::Metadata::m_callLinkInfo.m_codeBlock[t5], t2
                 storep t2, address
             end)
@@ -2751,7 +2764,7 @@ macro doCallVarargs(opcodeName, size, get, opcodeStruct, valueProfileName, dstVi
         .opCallSlow:
             # t0 is callee
             # t2 is CallLinkInfo*
-            prepareCall(t2, t3, t4, t1, macro(address)
+            prepareCall(t2, t3, t6, t1, macro(address)
                 storep 0, address
             end)
             addp %opcodeStruct%::Metadata::m_callLinkInfo, t5, t2 # CallLinkInfo* in t2
@@ -2825,6 +2838,7 @@ commonOp(llint_op_catch, macro () end, macro (size)
     # the interpreter's throw trampoline (see _llint_throw_trampoline).
     # The throwing code must have known that we were throwing to the interpreter,
     # and have set VM::targetInterpreterPCForThrow.
+    invalidatePC()
     getVMFromCallFrame(t3, t0)
     restoreCalleeSavesFromVMEntryFrameCalleeSavesBuffer(t3, t0)
     loadp VM::callFrameForCatch[t3], cfr

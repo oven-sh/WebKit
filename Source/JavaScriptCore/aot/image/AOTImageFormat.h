@@ -38,7 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace AOT {
 
 static constexpr uint64_t imageMagic = 0x3130544f414e5542ULL;
-static constexpr uint32_t imageFormatVersion = 8;
+static constexpr uint32_t imageFormatVersion = 9;
 static constexpr size_t imagePageSize = std::max<size_t>(CeilingOnPageSize, 16 * KB);
 static constexpr size_t imageFunctionAlignment = isX86() ? 2 : sizeof(uint32_t);
 static constexpr size_t imageStubsAlignment = 16;
@@ -144,6 +144,7 @@ struct ModuleOfRuntimeFunctions {
     macro(WebAssemblyDirectory, uint8_t) \
     macro(ProgramTables, uint8_t) \
     macro(StubAddresses, StubAddressInImage) \
+    macro(StubsThatMayJumpToFunction, uint32_t) \
     macro(StubReturnSites, StubReturnSite) \
     macro(MethodTable, uint32_t) \
     macro(SlotHandlers, uint32_t) \
@@ -246,7 +247,7 @@ static_assert(static_cast<unsigned>(ImageSection::ProgramTables) == 22, "Bun's t
 static_assert(offsetof(ImageHeader, address) == 56, "Bun's writers of executables list this member for the loader");
 static_assert(offsetof(ImageHeader, executableSize) == 64, "Bun's writer of ELF executables reads this member by offset");
 static_assert(offsetof(ImageHeader, formatVersion) == 72 && offsetof(ImageHeader, options) == 80, "whoever reads an image without this header finds the members in front of `options` by offset: they stay where they are");
-static_assert(offsetof(ImageHeader, sections) == 112 && numberOfImageSections == 28 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, ffiCodeSize) == 368 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsOffset) == 376 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsSize) == 380 && offsetof(ImageHeader, flags) == 384, "Bun's test/aot/cli/compiled-image.ts reads these members by offset");
+static_assert(offsetof(ImageHeader, sections) == 112 && numberOfImageSections == 29 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, ffiCodeSize) == 376 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsOffset) == 384 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsSize) == 388 && offsetof(ImageHeader, flags) == 392, "Bun's test/aot/cli/compiled-image.ts reads these members by offset");
 
 JS_EXPORT_PRIVATE uint64_t imageStamp(CPUFeatureSet, const std::array<uint8_t, 16>& identity, Wire::ImageForm = imageFormOfThisRuntime());
 
@@ -364,7 +365,7 @@ static_assert(sizeof(ImageInnerEntry) == 8);
 struct StubAddressInImage {
     uint64_t key;
     uint32_t offset;
-    uint32_t usesCallConvention;
+    uint32_t padding { };
 };
 static_assert(sizeof(StubAddressInImage) == 16);
 

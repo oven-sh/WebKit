@@ -11,6 +11,7 @@
 #include "AOTChildProcess.h"
 #include "AOTRuntimeTable.h"
 #include "AOTState.h"
+#include "AOTStubTestSupport.h"
 #include "AOTVector.h"
 #include "ArgList.h"
 #include "BlockDirectoryInlines.h"
@@ -428,6 +429,13 @@ static void testReleasingFreeMemoryPurgesNoOtherRange()
 #endif
 
 #if OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
+// A thread that starts maps memory, and may get the addresses that the test has just released.
+template<void (*test)()>
+static void runWithoutOtherThreads()
+{
+    AOT_TEST_CHECK(runInChild(test, ChildMessages::Kept) == ChildOutcome::Finished);
+}
+
 static bool isMapped(void* page)
 {
     unsigned char state = 0;
@@ -1998,8 +2006,8 @@ std::span<const NativeTest> heapCageTests()
 #endif
         { "heap-cage/reserved-range/random-windows-lie-far-apart"_s, testRandomWindowsLieFarApart },
 #if OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
-        { "heap-cage/pages-of-a-vm/pieces-of-one-mapping-go-together"_s, testPiecesOfOneMappingGoTogether },
-        { "heap-cage/pages-of-a-vm/a-piece-that-goes-early-leaves-its-neighbors"_s, testEarlyReleasedPieceLeavesNeighbors },
+        { "heap-cage/pages-of-a-vm/pieces-of-one-mapping-go-together"_s, runWithoutOtherThreads<testPiecesOfOneMappingGoTogether> },
+        { "heap-cage/pages-of-a-vm/a-piece-that-goes-early-leaves-its-neighbors"_s, runWithoutOtherThreads<testEarlyReleasedPieceLeavesNeighbors> },
 #endif
         { "heap-cage/cage/encode-decode-round-trip"_s, testEncodeDecodeRoundTrip },
         { "heap-cage/cage/base-of-any-cell"_s, testBaseOfAnyCell },

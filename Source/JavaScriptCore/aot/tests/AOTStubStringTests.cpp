@@ -9,6 +9,7 @@
 
 #include "AOTImageText.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AOTStringBuilderStorage.h"
 #include "AOTStubRunner.h"
 #include "AOTStubTestSupport.h"
 #include "AOTStubsArithmetic.h"
@@ -136,8 +137,8 @@ class ComparisonStubs {
 public:
     ComparisonStubs()
     {
-        m_runner.install(Entry::operationAOTStringImplsAreEqual, countedStringImplsAreEqual);
-        m_runner.install(Entry::operationAOTCompareStringImpls, countedCompareStringImpls);
+        m_runner.installLeaf<countedStringImplsAreEqual>(Entry::operationAOTStringImplsAreEqual);
+        m_runner.installLeaf<countedCompareStringImpls>(Entry::operationAOTCompareStringImpls);
     }
 
     StubRunner& runner() { return m_runner; }
@@ -570,6 +571,37 @@ static void testIntegerKeys()
     strings.checkIsFound(-1, IntegerStrings::cachedCell());
 }
 
+static size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES appendWideStringOfLengthOne(void*, StackStringBuilder* builder, uint8_t* cursor, JSCell*)
+{
+    ++numberOfLeafCalls;
+    return builder->isOnStack() ? std::bit_cast<size_t>(cursor + 1) : 0;
+}
+
+static void testWideStringIsAppendedToBuilderByLeaf()
+{
+    StubRunner runner;
+    runner.installLeaf<appendWideStringOfLengthOne>(Entry::operationAOTStackStringBuilderAppendWide);
+    const char16_t units[] = { 0x4e2d };
+    Ref<StringImpl> text = StringImpl::create(std::span<const char16_t>(units));
+    FakeString string = FakeString::flat(text.get());
+    StackStringBuilder builder { };
+    builder.limit = builder.buffer + StackStringBuilder::capacity;
+
+    VM& vm = *runner.instance().vm;
+    vm.topCallFrame = nullptr;
+    StubRun run = runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() });
+    AOT_TEST_CHECK(!run.calledOperation && run.result == 0x2001);
+    AOT_TEST_CHECK(!vm.topCallFrame);
+
+    builder.limit = builder.buffer;
+    numberOfLeafCalls = 0;
+    runner.recordCallsOf(Entry::operationAOTStackStringBuilderAppend);
+    runner.setResultOfRecordedOperation(0x3000);
+    run = runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() });
+    AOT_TEST_CHECK(numberOfLeafCalls == 1 && run.numberOfRecordedCalls == 1 && run.result == 0x3000);
+    AOT_TEST_CHECK(run.recordedArguments[0] == std::bit_cast<uint64_t>(&builder) && run.recordedArguments[1] == 0x2000 && run.recordedArguments[2] == string.address());
+}
+
 std::span<const NativeTest> stubStringTests()
 {
     static constexpr NativeTest tests[] = {
@@ -577,6 +609,7 @@ std::span<const NativeTest> stubStringTests()
         { "stubs/integer-to-string-integers-outside-the-caches"_s, ImageTests::whenExecutable<testIntegersOutsideTheCaches> },
         { "stubs/integer-to-string-integers-beyond-int32"_s, ImageTests::whenExecutable<testIntegersBeyondInt32> },
         { "stubs/integer-to-string-integer-keys"_s, ImageTests::whenExecutable<testIntegerKeys> },
+        { "stubs/string-builder-leaves-a-wide-string-to-a-leaf"_s, ImageTests::whenExecutable<testWideStringIsAppendedToBuilderByLeaf> },
         { "stubs/string-comparison-difference-at-every-position"_s, ImageTests::whenExecutable<testDifferenceAtEveryPosition> },
         { "stubs/string-comparison-difference-in-last-unit-only"_s, ImageTests::whenExecutable<testDifferenceInLastUnitOnly> },
         { "stubs/string-comparison-difference-in-one-unit-only"_s, ImageTests::whenExecutable<testDifferenceInOneUnitOnly> },

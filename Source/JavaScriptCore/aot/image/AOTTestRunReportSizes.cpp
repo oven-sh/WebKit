@@ -96,6 +96,7 @@ static CellOfTablesInSizesReport cellOfSectionInSizesReport(ImageSection section
     case ImageSection::SharedCodeCopies:
     case ImageSection::WebAssemblyDirectory:
     case ImageSection::StubAddresses:
+    case ImageSection::StubsThatMayJumpToFunction:
     case ImageSection::StubReturnSites:
     case ImageSection::MethodTable:
     case ImageSection::SlotHandlers:

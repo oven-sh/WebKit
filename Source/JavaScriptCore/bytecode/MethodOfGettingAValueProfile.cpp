@@ -63,9 +63,13 @@ void MethodOfGettingAValueProfile::emitReportGeneratorLocals(CCallHelpers& jit, 
     VirtualRegister frame = remapOperand(inlineCallFrame, instruction->as<OpRestoreGeneratorLocals>().m_frame).virtualRegister();
     jit.loadPtr(CCallHelpers::addressFor(frame), GPRInfo::argumentGPR2);
     jit.setupArguments<decltype(operationOSRExitReportGeneratorLocals)>(CCallHelpers::TrustedImmPtr(profiledBlock), CCallHelpers::TrustedImmPtr(instruction.ptr()), GPRInfo::argumentGPR2);
-    jit.prepareCallOperation(vm);
+    // For the sampling profiler: the callee has no tracer, and the frame pointer is still that of the inliner.
+    CCallHelpers::TrustedImm32 offsetOfReifiedFrame(VirtualRegister(exitOrigin.stackOffset()).offsetInBytes());
+    jit.addPtr(offsetOfReifiedFrame, GPRInfo::callFrameRegister);
+    jit.storeTopCallFrame(vm);
     jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(operationOSRExitReportGeneratorLocals)), GPRInfo::nonArgGPR0);
     jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    jit.subPtr(offsetOfReifiedFrame, GPRInfo::callFrameRegister);
 }
 
 void MethodOfGettingAValueProfile::emitReportValue(CCallHelpers& jit, CodeBlock* optimizedCodeBlock, GPRReg valueGPR, GPRReg tempGPR, TagRegistersMode mode) const
