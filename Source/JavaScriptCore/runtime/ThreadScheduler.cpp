@@ -527,6 +527,9 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
 void ThreadScheduler::waitWithLocksSetAside(VM& vm, const ScopedLambda<void()>& wait)
 {
     SetForScope staysInTurn { static_cast<ThreadFiber&>(ThreadParker::current(vm)).staysInTurn, true };
+    // The wait can run another task of the Thread. If each could wait here again, they would fill the stack, so a wait inside of that one runs none.
+    uint16_t& numberOfWaits = static_cast<ThreadFiber&>(ThreadParker::current(vm)).numberOfWaitsInsideTasks;
+    SetForScope isWaiting { numberOfWaits, static_cast<uint16_t>(numberOfWaits + 1) };
     unsigned token = ThreadLocks::suspend();
     // A pin keeps the Threads that share this stack from running.
     if (!token)

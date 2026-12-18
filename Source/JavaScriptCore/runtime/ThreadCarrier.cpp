@@ -2613,7 +2613,7 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
     if (isBetweenTurns) {
         if (timeout && m_hasTimerOfVMFired)
             m_timerOfVM = MonotonicTime::infinity();
-        while (mailbox.runTask(vm))
+        while (fiber.numberOfWaitsInsideTasks < 2 && mailbox.runTask(vm))
             timeout = 0_s;
         m_promises.didEndTurn(m_member->thread);
         // It is the client's to take, and another Thread must not find it.
