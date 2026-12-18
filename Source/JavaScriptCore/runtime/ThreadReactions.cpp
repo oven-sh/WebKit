@@ -12,6 +12,7 @@
 #include "JSPromiseReaction.h"
 #include "ThreadCarrierInlines.h"
 #include "TopExceptionScope.h"
+#include "VMEntryScope.h"
 #include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
