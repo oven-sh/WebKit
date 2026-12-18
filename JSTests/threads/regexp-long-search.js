@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--jsThreadCarriers=5")
 load("./resources/harness.js", "caller relative");
 
 // Subjects that only the searching thread refers to survive the collections that the others make meanwhile.
