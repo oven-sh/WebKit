@@ -127,6 +127,10 @@ public:
     void forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>&) const;
     // The promise that a reaction with this cell settles, directly or at the end of a chain of reactions.
     JS_EXPORT_PRIVATE static JSPromise* promiseForReactionCell(JSCell*);
+    // For a stack trace: promiseForReactionCell, and for the cell of an element of Promise.all, allSettled or any the promise
+    // that the combinator returned. Such an element does not always settle that promise, so a caller that needs certainty
+    // uses promiseForReactionCell. Interpreter::getAsyncStackTrace follows a combinator in the same way.
+    JS_EXPORT_PRIVATE static JSPromise* asyncStackTracePromiseForReactionCell(JSCell*);
 #endif
 
     JS_EXPORT_PRIVATE static JSPromise* resolvedPromise(JSGlobalObject*, JSValue);
