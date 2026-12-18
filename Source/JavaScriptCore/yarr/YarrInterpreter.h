@@ -616,6 +616,7 @@ JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, Bum
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// Whether the table keeps every match in linear time. Next to a back reference it may give up, after a longer time than the JIT.
 bool remembersFailedSearches(const BytecodePattern&);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 

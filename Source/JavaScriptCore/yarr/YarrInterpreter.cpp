@@ -3659,7 +3659,7 @@ static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& p
 
 bool remembersFailedSearches(const BytecodePattern& bytecode)
 {
-    return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
+    return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows && !bytecode.m_flatProgram->captureKeyedMemoRows;
 }
 
 NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
