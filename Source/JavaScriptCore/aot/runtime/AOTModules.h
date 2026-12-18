@@ -1931,7 +1931,7 @@ public:
     JSValue callBodyOfModuleEnteredByLoader(ModuleID module) { return callBodyUnderOwnMark(module, false); }
     void evaluateModuleInRecord(ModuleID);
     bool beginModuleInRecord(ModuleID);
-    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate);
+    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, ModuleRecord* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate);
     bool wasRequestedByOuterLoad(ModuleID);
     struct FileOfSynchronousLoad {
         uint32_t place;
@@ -2299,6 +2299,8 @@ public:
 
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
+    // The loader never links a root that has been evaluated by then, so didLoadGraph() isn't called for it.
+    void forgetRootThatRanBeforeItsLoadEnded();
     void retireRecordsOfSettledLoads();
     void retireRecordsInLaterTask();
     AbstractModuleRecord* uncompiledRecord(ModuleID);
@@ -2991,6 +2993,8 @@ private:
         EagerLoad* outer;
         bool runsBeforeLoaderJobs { false };
         ModuleGraphLoadingState* load { nullptr };
+        // The record of the root that the loader visits. The root's status may be kept outside it while one of its files runs.
+        ModuleRecord* record { nullptr };
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
         std::optional<ModuleID> transferredModule { };

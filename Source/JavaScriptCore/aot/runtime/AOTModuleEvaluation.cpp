@@ -2067,7 +2067,7 @@ void Modules::rerunBodyOfFacade(ModuleID facade)
     callBodyUnderOwnMark(facade, evaluatesItself);
 }
 
-bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy jobs, ErrorOfImportedFile error, ModuleGraphLoadingState* load, PendingFactoryModules pendingFactoryModules)
+bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy jobs, ErrorOfImportedFile error, ModuleGraphLoadingState* load, ModuleRecord* record, PendingFactoryModules pendingFactoryModules)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2110,7 +2110,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
     }
 
     bool didRunFile = false;
-    EagerLoad eagerLoad { root, std::nullopt, m_innermostEagerLoad, jobs == EagerLoadJobPolicy::DeferJobs, load };
+    EagerLoad eagerLoad { root, std::nullopt, m_innermostEagerLoad, jobs == EagerLoadJobPolicy::DeferJobs, load, record };
     eagerLoad.runsBeforeLoaderSteps = jobs == EagerLoadJobPolicy::DeferLoaderSteps;
     eagerLoad.loadQueue = vm.synchronousModuleQueue();
     SetForScope innermostEagerLoad(m_innermostEagerLoad, &eagerLoad);
@@ -2384,7 +2384,8 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         DeferTerminationForAWhile deferTermination(vm);
         SetForScope moduleBeingTransferred(m_moduleBeingTransferred, fileOf(*running));
         SetForScope noSynchronousLoad(vm.m_suspendedSynchronousModuleQueue, vm.m_synchronousModuleQueue);
-        ModuleRecord* record = recordIfExists(files.root);
+        ModuleRecord* record = files.record;
+        record->adoptStatusIfNeeded();
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
         loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
@@ -5776,7 +5777,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         SetForScope shouldContinuePastPendingFactories(m_shouldContinuePastPendingFactories, !!loadsOfFactories);
         bool factoryHasNotSettled = runMocksInGraph(target);
         if (factoryHasNotSettled && !scope.exception()) [[unlikely]]
-            evaluateImportedCommonJSModules(target, EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsThrown, nullptr, PendingFactoryModules::Skip);
+            evaluateImportedCommonJSModules(target, EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsThrown, nullptr, nullptr, PendingFactoryModules::Skip);
         if (loadsOfFactories) [[unlikely]] {
             if (!scope.exception())
                 JSModuleLoader::drainSynchronousModuleQueue(m_instance.globalObject);
