@@ -885,10 +885,7 @@ void Modules::readDeferredExportsOfImports(ModuleID root, const AbstractModuleRe
 // Whether a link of this root finds every module that it comes to. Then they are marked as loaded, as endModuleLoading() does it.
 bool Modules::finishLoadIfAllModulesAreThere(AbstractModuleRecord* root)
 {
-    if (m_mocks)
-        return false;
     Vector<AbstractModuleRecord*, 16> records { root };
-    Vector<ModuleID, 16> modules;
     HashSet<AbstractModuleRecord*> seenRecords;
     BitVector seenModules(m_table.size());
     Vector<CyclicModuleRecord*, 16> newRecords;
@@ -896,59 +893,72 @@ bool Modules::finishLoadIfAllModulesAreThere(AbstractModuleRecord* root)
         if (record->status() == CyclicModuleRecord::Status::New)
             newRecords.append(record);
     };
-    while (!records.isEmpty() || !modules.isEmpty()) {
-        if (!records.isEmpty()) {
-            AbstractModuleRecord* record = records.takeLast();
-            if (!seenRecords.add(record).isNewEntry)
+    auto appendModulesBelow = [&](ModuleID rootOfPart) {
+        // Which modules a mock hides depends on the compiled module by which a load comes to them, see appendImporters().
+        MocksInGraph mocks = mocksInGraph(rootOfPart);
+        if (m_mocks) [[unlikely]]
+            seenModules.clearAll();
+        Vector<ModuleID, 16> modules { rootOfPart };
+        while (!modules.isEmpty()) {
+            ModuleID module = modules.takeLast();
+            if (seenModules.quickSet(module.index()))
                 continue;
-            if (auto* compiled = dynamicDowncast<ModuleRecord>(record)) {
-                modules.append(compiled->module());
-                continue;
-            }
-            auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
-            if (!cyclic || (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked))
-                continue;
-            for (const AbstractModuleRecord::ModuleRequest& request : cyclic->requestedModules()) {
-                if (request.m_phase == ModulePhase::Source)
+            // The factory of its mock has yet to run.
+            if (m_modulesWithPendingMock.get(module.index()) || m_modulesWithPendingMock.get(fileOf(module).index())) [[unlikely]]
+                return false;
+            const ModuleData& moduleData = data(module);
+            if (moduleData.isUncompiledCode()) {
+                if (mocks.hides(module)) [[unlikely]]
                     continue;
-                if (AbstractModuleRecord* requested = cyclic->prelinkedRequestedModule(request)) {
-                    records.append(requested);
-                    continue;
-                }
-                auto requested = cyclic->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
-                if (requested == cyclic->loadedModules().end())
+                LoadedModule* loaded = loadedIfExists(module);
+                if (!loaded || m_modulesWithRecordOfReleasedImporter.get(module.index()))
                     return false;
-                records.append(requested->value.m_module.get());
+                AbstractModuleRecord* record = loaded->uncompiledRecord.get();
+                if (!record && !loaded->resolvedKey.isNull()) {
+                    ModuleRegistryEntry* entry = registryEntry(loaded->resolvedKey, fetchParametersOf(module).get());
+                    record = entry ? entry->record() : nullptr;
+                }
+                if (!record)
+                    return false;
+                records.append(record);
+                continue;
             }
-            appendIfNew(cyclic);
-            continue;
-        }
-        ModuleID module = modules.takeLast();
-        if (seenModules.quickSet(module.index()))
-            continue;
-        const ModuleData& moduleData = data(module);
-        if (moduleData.isUncompiledCode()) {
-            LoadedModule* loaded = loadedIfExists(module);
-            if (!loaded || m_modulesWithRecordOfReleasedImporter.get(module.index()))
-                return false;
-            AbstractModuleRecord* record = loaded->uncompiledRecord.get();
-            if (!record && !loaded->resolvedKey.isNull()) {
-                ModuleRegistryEntry* entry = registryEntry(loaded->resolvedKey, fetchParametersOf(module).get());
-                record = entry ? entry->record() : nullptr;
+            if (!moduleData.linkFollowsRequests() || status(module) != ModuleStatus::Unlinked)
+                continue;
+            for (const ModuleRequestData& request : m_table.requests(module)) {
+                if (!request.isRequire)
+                    modules.append(request.targetModule());
             }
-            if (!record)
+            if (ModuleRecord* record = recordIfExists(module))
+                appendIfNew(record);
+        }
+        return true;
+    };
+    while (!records.isEmpty()) {
+        AbstractModuleRecord* record = records.takeLast();
+        if (!seenRecords.add(record).isNewEntry)
+            continue;
+        if (auto* compiled = dynamicDowncast<ModuleRecord>(record)) {
+            if (!appendModulesBelow(compiled->module()))
                 return false;
-            records.append(record);
             continue;
         }
-        if (!moduleData.linkFollowsRequests() || status(module) != ModuleStatus::Unlinked)
+        auto* cyclic = dynamicDowncast<CyclicModuleRecord>(record);
+        if (!cyclic || (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked))
             continue;
-        for (const ModuleRequestData& request : m_table.requests(module)) {
-            if (!request.isRequire)
-                modules.append(request.targetModule());
+        for (const AbstractModuleRecord::ModuleRequest& request : cyclic->requestedModules()) {
+            if (request.m_phase == ModulePhase::Source)
+                continue;
+            if (AbstractModuleRecord* requested = cyclic->prelinkedRequestedModule(request)) {
+                records.append(requested);
+                continue;
+            }
+            auto requested = cyclic->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
+            if (requested == cyclic->loadedModules().end())
+                return false;
+            records.append(requested->value.m_module.get());
         }
-        if (ModuleRecord* record = recordIfExists(module))
-            appendIfNew(record);
+        appendIfNew(cyclic);
     }
     for (CyclicModuleRecord* record : newRecords)
         record->setStatus(CyclicModuleRecord::Status::Unlinked);
