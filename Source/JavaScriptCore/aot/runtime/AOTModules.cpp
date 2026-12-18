@@ -6346,14 +6346,18 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         return promiseForCaller();
     if (m_loadsModulesIndividually) [[unlikely]]
         m_loadRoots.set(module.index());
-    if (m_loadsModulesIndividually) [[unlikely]]
+    if (m_loadsModulesIndividually) [[unlikely]] {
         recordVariantRequest(module);
+        noteRequestByCall(module);
+    }
     if (!m_momentsOfImportersOfMockedForms.isEmpty()) [[unlikely]]
         tellOfKeptImportersOfMockedForms(module);
     if (m_loadsModulesIndividually) [[unlikely]]
         willFetchESModules(module);
     if (m_mocks) [[unlikely]]
         recordEntryRequest(module, m_currentImportCallerModule, LoadKind::Import);
+    if (m_hasTestFileMocked && m_currentImportCallerModule) [[unlikely]]
+        noteRequestUnderMocks(module, m_currentImportCallerModule);
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
         tellIfFactoryImportsAbsentExport(module);
     if (!m_modulesWithRunningFactory.isEmpty() && text == ImportSourceState::MayArriveLater) [[unlikely]]
@@ -9049,6 +9053,9 @@ BitVector Modules::evaluatingModuleDependencies(Vector<ModuleID>& topmost) const
 void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&)>& isKept)
 {
     m_momentOfModuleReset = ++m_instance.vm->aotState().momentOfLoads;
+    m_modulesFromBeforeMocks.clearAll();
+    m_runsHeldByTestFile.clearAll();
+    m_requestsUnderMocks.clear();
     for (size_t index : std::exchange(m_libraryModulesWithStoresShown, BitVector())) {
         if (ModuleID module(index); !isMocked(module) && !activeMock(module))
             hideStoresFromReloadedImporters(module);
@@ -12610,6 +12617,15 @@ void ModuleNamespace::releaseLoad(VM& vm, JSObject* emptyTable)
     m_isReleasedLoad = true;
     m_belongsToInstance = true;
     m_keepsToModule = true;
+    leaveStructureThatCachesKnow(vm);
+    didChangeMock();
+}
+
+void ModuleNamespace::bringBackLoad(VM& vm)
+{
+    m_isReleasedLoad = false;
+    m_belongsToInstance = false;
+    m_keepsToModule = false;
     leaveStructureThatCachesKnow(vm);
     didChangeMock();
 }

@@ -2684,6 +2684,10 @@ void Modules::releaseCommonJSFile(ModuleID file)
 {
     startLoadingModulesIndividually();
     ModuleID facade = moduleWithExportsOf(file);
+    if (m_modulesFromBeforeMocks.clear(file.index())) [[unlikely]] {
+        m_modulesFromBeforeMocks.clear(facade.index());
+        keepCommonJSRunFromBeforeMocks(file);
+    }
     auto isOwedNotice = [&](const BitVector& owed) {
         return owed.get(file.index()) || owed.get(facade.index());
     };
@@ -3162,6 +3166,8 @@ void Modules::releaseLoadedModule(ModuleID module)
             loaded.preloadInstance.set(*this, currentInstance(module));
         m_loadedInPreload.clear(module.index());
     }
+    if (m_modulesFromBeforeMocks.clear(module.index())) [[unlikely]]
+        keepRunFromBeforeMocks(module);
     loaded.requiredValue.set(*this, JSValue());
     loaded.moduleObjectFromRequire.set(*this, nullptr);
     loaded.exportsGivenToObjectMadeByRequire.set(*this, JSValue());
@@ -3465,6 +3471,173 @@ void Modules::restorePreloadInstances()
     }
 }
 
+void Modules::keepRunFromBeforeMocks(ModuleID module)
+{
+    Environment* instance = currentInstance(module);
+    if (!instance || status(module) != ModuleStatus::Evaluated)
+        return;
+    RunFromBeforeMocks run { .momentOfLoad = momentLinked(module), .entryParent = m_entryParents.getOptional(module).value_or(ModuleID()) };
+    if (!m_linkMoments.isEmpty()) {
+        run.linkMoment = m_linkMoments[module.index()];
+        run.linkTestFile = m_linkTestFiles[module.index()];
+    }
+    m_releasedRunsFromBeforeMocks.set(module, WTF::move(run));
+    ensureLoaded(module).runFromBeforeMocks.set(*this, instance);
+}
+
+// Calls the functor with a getter and a setter of each value that releaseCommonJSFile() takes out.
+template<typename Functor>
+void Modules::forEachValueOfCommonJSRun(ModuleID file, const Functor& functor)
+{
+    auto visitVariable = [&](const SlotData& variable) {
+        functor([&] { return ProgramStatics::readVariable(m_instance, variable); }, [&](JSValue value) { ProgramStatics::writeVariable(m_instance, variable, value); });
+    };
+    auto visitReference = [&]<typename T>(Reference<T>& reference) {
+        functor([&] { return JSValue(reference.get()); }, [&](JSValue value) {
+            if constexpr (std::is_same_v<T, JSValue>)
+                reference.set(*this, value);
+            else
+                reference.set(*this, value ? uncheckedDowncast<std::remove_pointer_t<T>>(value.asCell()) : nullptr);
+        });
+    };
+    if (data(file).hasValue())
+        visitVariable(data(file).value);
+    ModuleID facade = moduleWithExportsOf(file);
+    LoadedModule& loaded = ensureLoaded(file);
+#define AOT_VISIT_REFERENCE(type, name) visitReference(loaded.name);
+    FOR_EACH_REFERENCE_OF_LOADED_MODULE(AOT_VISIT_REFERENCE)
+#undef AOT_VISIT_REFERENCE
+    if (facade == file)
+        return;
+    LoadedModule& exporting = ensureLoaded(facade);
+#define AOT_VISIT_REFERENCE(type, name) visitReference(exporting.name);
+    FOR_EACH_REFERENCE_OF_LOADED_MODULE(AOT_VISIT_REFERENCE)
+#undef AOT_VISIT_REFERENCE
+    functor([&] { return JSValue(namespaceIfCreated(facade, ModulePhase::Evaluation)); }, [&](JSValue value) { setNamespace(facade, ModulePhase::Evaluation, value ? asObject(value) : nullptr); });
+    functor([&] { return JSValue(exporting.loadWord.get()); }, [&](JSValue value) { exporting.loadWord.set(*this, value ? asObject(value) : nullptr); });
+    for (const SyntheticExportData& syntheticExport : m_table.syntheticExports(facade)) {
+        if (syntheticExport.hasVariable)
+            visitVariable(syntheticExport.variable);
+    }
+}
+
+void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
+{
+    ModuleID facade = moduleWithExportsOf(file);
+    const LoadedModule& loaded = ensureLoaded(file);
+    const LoadedModule& exporting = ensureLoaded(facade);
+    RunFromBeforeMocks run {
+        .momentOfLoad = momentLinked(facade),
+        .entryParent = m_entryParents.getOptional(file).value_or(ModuleID()),
+        .isImported = status(facade) == ModuleStatus::Evaluated,
+        .hasLinkedImporter = exporting.hasLinkedImporter,
+        .isExportsVariableTakenOffModuleObject = loaded.isExportsVariableTakenOffModuleObject,
+        .isOrderOfStoreAndDeedUnknown = loaded.isOrderOfStoreAndDeedUnknown,
+    };
+    if (auto required = m_filesByRequirer.find(file.index()); required != m_filesByRequirer.end())
+        run.filesRequired = copyToVector(required->value);
+    m_releasedRunsFromBeforeMocks.set(file, WTF::move(run));
+    MarkedArgumentBuffer values;
+    forEachValueOfCommonJSRun(file, [&](const auto& get, const auto&) { values.append(get()); });
+    JSCellButterfly* saved = JSCellButterfly::create(*m_instance.vm, CopyOnWriteArrayWithContiguous, values.size());
+    for (unsigned index = 0; index < values.size(); ++index)
+        saved->setIndex(*m_instance.vm, index, values.at(index));
+    ensureLoaded(file).runFromBeforeMocks.set(*this, saved);
+}
+
+void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, JSCellButterfly* saved)
+{
+    unsigned index = 0;
+    forEachValueOfCommonJSRun(file, [&](const auto&, const auto& set) { set(saved->get(index++)); });
+    ModuleID facade = moduleWithExportsOf(file);
+    LoadedModule& loaded = ensureLoaded(file);
+    loaded.isExportsVariableTakenOffModuleObject = run.isExportsVariableTakenOffModuleObject;
+    loaded.isOrderOfStoreAndDeedUnknown = run.isOrderOfStoreAndDeedUnknown;
+    // The release has laid the value of the variable on the module object.
+    loaded.moduleObjectBoundToExports.set(*this, nullptr);
+    LoadedModule& exporting = ensureLoaded(facade);
+    if (auto* word = static_cast<ModuleNamespace*>(exporting.loadWord.get()))
+        word->bringBackLoad(*m_instance.vm);
+    exporting.hasLinkedImporter = run.hasLinkedImporter;
+    setStatus(file, ModuleStatus::Evaluated);
+    if (facade != file && run.isImported)
+        setStatus(facade, ModuleStatus::Evaluated);
+    m_modulesLoadedBesideGroups.set(facade.index());
+    setMomentOfLoad(facade.index(), run.momentOfLoad);
+    for (uint32_t required : run.filesRequired) {
+        m_requirersByFile.add(required, Requirers()).iterator->value.ofLoad.add(file.index());
+        m_filesByRequirer.add(file.index(), ModuleIndexSet()).iterator->value.add(required);
+    }
+    m_filesThatRanBeforeTestFile.set(file.index());
+    unsettleForLinks(facade);
+}
+
+void Modules::restoreRunFromBeforeMocks(ModuleID module, const RunFromBeforeMocks& run)
+{
+    LoadedModule& loaded = ensureLoaded(module);
+    JSCell* saved = loaded.runFromBeforeMocks;
+    loaded.runFromBeforeMocks.set(*this, nullptr);
+    if (hasInstances(module)) {
+        restoreInstance(module, uncheckedDowncast<Environment>(saved));
+        setStoredStatus(module, StoredModuleStatus::Evaluated);
+        m_modulesLoadedBesideGroups.set(module.index());
+        setMomentOfLoad(module.index(), run.momentOfLoad);
+        if (!m_linkMoments.isEmpty()) {
+            m_linkMoments[module.index()] = run.linkMoment;
+            m_linkTestFiles[module.index()] = run.linkTestFile;
+        }
+    } else
+        restoreCommonJSRun(module, run, uncheckedDowncast<JSCellButterfly>(saved));
+    m_modulesOwedToImportersThatRan.clear(module.index());
+    if (run.entryParent && !m_modulesWithKnownParent.set(module.index()))
+        m_entryParents.set(module, run.entryParent);
+}
+
+// What the running test file has yet to come to by its import statements is linked to the runs that earlier mocks released, so another mock has to reach those.
+void Modules::restoreRunForMock(ModuleID module)
+{
+    if (!m_releasedRunsFromBeforeMocks.contains(module) || status(module) > ModuleStatus::Linked)
+        return;
+    bool isAwaited = false;
+    for (size_t file : m_instance.vm->aotState().filesStartedByHost) {
+        ModuleStatus current = status(ModuleID(file));
+        isAwaited |= (current == ModuleStatus::Evaluating || current == ModuleStatus::EvaluatingAsync) && staticImportClosure(ModuleID(file), MockTraversal::Continue).get(module.index());
+    }
+    if (!isAwaited)
+        return;
+    restoreRunFromBeforeMocks(module, m_releasedRunsFromBeforeMocks.take(module));
+    m_modulesFromBeforeMocks.set(module.index());
+    didChangeLinkState();
+    followImportsAnewAtNextQuestion();
+}
+
+void Modules::restoreRunsFromBeforeMocks()
+{
+    auto hasReplacement = [&](ModuleID module) {
+        return status(module) > ModuleStatus::Linked && (!hasInstances(module) || currentInstance(module));
+    };
+    // All replacements go first, because an import without a link leads to whichever instance is current.
+    for (ModuleID module : copyToVector(m_releasedRunsFromBeforeMocks.keys())) {
+        if (!hasReplacement(module))
+            continue;
+        releaseImportersOf(module, ReleasedImporters::All);
+        tryReleaseModule(module);
+    }
+    m_isEndingMocksOfTestFile = false;
+    m_modulesFromBeforeMocks.clearAll();
+    m_releasedRunsFromBeforeMocks.removeIf([&](auto& entry) {
+        ModuleID module = entry.key;
+        const RunFromBeforeMocks& run = entry.value;
+        // Its replacement is still being evaluated. The end of the next test file tries again.
+        if (hasReplacement(module))
+            return false;
+        restoreRunFromBeforeMocks(module, run);
+        return true;
+    });
+    didChangeLinkState();
+    followImportsAnewAtNextQuestion();
+}
+
 bool Modules::keepsOriginalNames(const ModuleNamespace& word) const
 {
     ModuleID file = m_table.moduleBehindFacade(word.module()).value_or(word.module());
@@ -3749,6 +3922,30 @@ void restorePreloadInstances(JSGlobalObject* realm)
 {
     if (Modules* modules = modulesOf(realm))
         modules->restorePreloadInstances();
+}
+
+void noteModulesFromBeforeMock(JSGlobalObject* realm, std::span<const ModuleID> mocked, std::span<const ModuleID> mocking, std::span<const ModuleID> requested)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->noteModulesFromBeforeMock(mocked, mocking, requested);
+}
+
+void setMockReloadsHeldModules(JSGlobalObject* realm, bool reloads)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->setMockReloadsHeldModules(reloads);
+}
+
+void restoreRunForMock(JSGlobalObject* realm, ModuleID module)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->restoreRunForMock(module);
+}
+
+void restoreRunsFromBeforeMocks(JSGlobalObject* realm)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->restoreRunsFromBeforeMocks();
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTInstanceNamespace, EncodedJSValue, (Instance* instance, JSCell* moduleInstance, uint32_t module, uint32_t phase))
