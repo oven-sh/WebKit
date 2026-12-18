@@ -70,6 +70,7 @@
 #include "SourceCode.h"
 #include "StructureCreateInlines.h"
 #include "SymbolTable.h"
+#include "ThreadScheduler.h"
 #include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -1224,6 +1225,9 @@ JSValue JSInjectedScriptHost::queryHolders(JSGlobalObject* globalObject, CallFra
         return throwTypeError(globalObject, scope, "queryHolders first argument must be an object."_s);
 
     JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     {

@@ -318,6 +318,9 @@ public:
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
     // Unlike Heap::isDeferred(), not for what the VM's other Threads have deferred.
     JS_EXPORT_PRIVATE static bool currentThreadDefersCollections(VM&);
+    // Lets the other Threads of the VM run until none has deferred collections, or throws. A Thread has to call it before it touches
+    // the HeapProfiler, and must not run script between this and the snapshot.
+    JS_EXPORT_PRIVATE static void prepareForHeapSnapshot(JSGlobalObject*);
     // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.
     JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
     // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
