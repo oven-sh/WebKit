@@ -74,7 +74,7 @@ public:
     //   bit 14:     payload cell is the reaction's captured async context, not
     //               the task's cell argument (only when kind == InternalMicrotask,
     //               USE(BUN_JSC_ADDITIONS))
-    //   bit 15:     reserved
+    //   bit 15:     isOfImportStatement (USE(BUN_JSC_ADDITIONS))
 
     enum class Status : uint16_t {
         Pending = 0, // Making this as 0, so that, we can change the status from Pending to others without masking.
@@ -95,6 +95,9 @@ public:
     static constexpr uint16_t inlineReactionKindMask             = 0b0000000000110000;
     static constexpr uint16_t inlineReactionMicrotaskMask        = 0b0011111111000000;
     static constexpr uint16_t inlineReactionAsyncContextFlag     = 0b0100000000000000;
+#if USE(BUN_JSC_ADDITIONS)
+    static constexpr uint16_t isOfImportStatementFlag            = 0b1000000000000000;
+#endif
     static constexpr unsigned inlineReactionKindShift = 4;
     static constexpr unsigned inlineReactionMicrotaskShift = 6;
 
@@ -124,6 +127,15 @@ public:
     bool hasUnhandledRejectionChain() const;
 
 #if USE(BUN_JSC_ADDITIONS)
+    // It takes no module namespace object for a thenable: the promise of `import.statement()`, and those that may hand it the namespace.
+    bool isOfImportStatement() const { return flags() & isOfImportStatementFlag; }
+    void markAsOfImportStatement() { setFlags(flags() | isOfImportStatementFlag); }
+    void passMarkOfImportStatementTo(JSPromise* other) const
+    {
+        if (isOfImportStatement()) [[unlikely]]
+            other->markAsOfImportStatement();
+    }
+
     void forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>&) const;
     // The promise that a reaction with this cell settles, directly or at the end of a chain of reactions.
     JS_EXPORT_PRIVATE static JSPromise* promiseForReactionCell(JSCell*);
