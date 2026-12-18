@@ -549,11 +549,47 @@ bool RegExp::takeCodeFromImage(VM& vm)
     return true;
 }
 
+std::optional<int> RegExp::interpretBehindLimitOfImageCode(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    uint64_t work { 0 };
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
+    if (m_state == ImageCodeBehindLimit)
+        m_regExpJITCode->didInterpret(work);
+    else
+        m_regExpJITCode->didReachReadLimit(s.length());
+    {
+        Locker locker { cellLock() };
+        m_state = start ? ImageCodeBehindLimit : ImageCode;
+    }
+    if (!start) {
+        m_regExpJITCode->clearWorkForInterpreter();
+        return std::nullopt;
+    }
+    AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
+    return static_cast<int>(*start);
+}
+
+NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    ASSERT(m_state == ImageCodeBehindLimit);
+    if (m_regExpJITCode->startsInInterpreter(s.length())) {
+        if (auto start = interpretBehindLimitOfImageCode(vm, s, startOffset, offsetVector))
+            return *start;
+    } else {
+        Locker locker { cellLock() };
+        m_state = ImageCode;
+    }
+    return matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+}
+
 int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
-    ASSERT(m_state == ImageCode);
+    ASSERT(m_state == ImageCode || m_state == ImageCodeBehindLimit);
     if (startOffset > s.length())
         return -1;
+    if (m_state == ImageCodeBehindLimit) [[unlikely]]
+        return matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
 
     auto execute = [&](auto subject) -> int {
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
@@ -587,7 +623,8 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         return result;
 
     const AOT::ImageRegExp* record = imageRecord();
-    bool isLongSearch = isTooLongToNarrow || (record && record->handsLongSearchesOver);
+    // Only useRegExpImageMode has no record. Nothing says there why the code gave up.
+    bool isLongSearch = isTooLongToNarrow || !record || record->handsLongSearchesOver;
     byteCodeCompileIfNecessary(&vm, isLongSearch ? BytecodeIsFor::LongSearch : BytecodeIsFor::Interpreter);
     if (m_state == ParseError) {
         if (nullOrGlobalObject) {
@@ -597,6 +634,10 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         if (!hasHardError(m_constructionErrorCode))
             reset();
         return -1;
+    }
+    if (isLongSearch && !isTooLongToNarrow) {
+        if (auto start = interpretBehindLimitOfImageCode(vm, s, startOffset, offsetVector))
+            return *start;
     }
     if (isLongSearch)
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
@@ -667,12 +708,53 @@ Yarr::YarrCodeBlock* RegExp::codeWithoutReadLimit(VM& vm, StringView s, Yarr::Ex
     return hasCode() ? &code : nullptr;
 }
 
+void RegExp::didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work)
+{
+    if (m_state == JITCodeBehindLimit)
+        m_regExpJITCode->didInterpret(work);
+    else
+        m_regExpJITCode->didReachReadLimit(subjectLength);
+}
+
+void RegExp::setIsBehindLimit(bool isBehindLimit)
+{
+    if (m_state != (isBehindLimit ? JITCode : JITCodeBehindLimit))
+        return;
+    Locker locker { cellLock() };
+    m_state = isBehindLimit ? JITCodeBehindLimit : JITCode;
+}
+
+NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
+{
+    ASSERT(m_state == JITCodeBehindLimit);
+    if (m_regExpJITCode->startsInInterpreter(s.length()))
+        return matchBehindReadLimit(vm, s, startOffset, ovector.data());
+    setIsBehindLimit(false);
+    return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset, ovector);
+}
+
+NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
+{
+    ASSERT(m_state == JITCodeBehindLimit);
+    if (m_regExpJITCode->startsInInterpreter(s.length()))
+        return matchBehindReadLimit(vm, s, startOffset);
+    setIsBehindLimit(false);
+    return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset);
+}
+
 NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
     m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    if (auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)))
+    uint64_t work { 0 };
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
+    didInterpretBehindReadLimit(s.length(), work);
+    if (start) {
+        setIsBehindLimit(true);
         return static_cast<int>(*start);
+    }
+    setIsBehindLimit(false);
+    m_regExpJITCode->clearWorkForInterpreter();
 
     // Without its table the interpreter would only be slower.
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::IncludeSubpatterns)) {
@@ -696,8 +778,15 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsi
         return start == Yarr::offsetNoMatch ? MatchResult::failed() : MatchResult(start, offsetVector[1]);
     };
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    if (auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets))
+    uint64_t work { 0 };
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work);
+    didInterpretBehindReadLimit(s.length(), work);
+    if (start) {
+        setIsBehindLimit(true);
         return resultFrom(*start);
+    }
+    setIsBehindLimit(false);
+    m_regExpJITCode->clearWorkForInterpreter();
 
     // Code that records the subpatterns needs more stack, and may run out of it where this doesn't.
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::MatchOnly)) {
@@ -826,8 +915,10 @@ bool RegExp::matchConcurrently(
 {
     Locker locker { cellLock() };
 
+    if (m_state == JITCodeBehindLimit)
+        return false;
 #if ENABLE(AOT)
-    if (m_state == ImageCode || m_state == ImageAtom)
+    if (isFromImage())
         return false;
 #endif
     if (!hasCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
@@ -932,8 +1023,10 @@ bool RegExp::matchConcurrently(VM& vm, StringView s, unsigned startOffset, Match
 {
     Locker locker { cellLock() };
 
+    if (m_state == JITCodeBehindLimit)
+        return false;
 #if ENABLE(AOT)
-    if (m_state == ImageCode || m_state == ImageAtom)
+    if (isFromImage())
         return false;
 #endif
     if (!hasMatchOnlyCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16))
@@ -1129,6 +1222,7 @@ void RegExp::printTraceData()
     case NotCompiled:
 #if ENABLE(AOT)
     case ImageCode:
+    case ImageCodeBehindLimit:
     case ImageAtom:
 #endif
         break;
@@ -1138,7 +1232,8 @@ void RegExp::printTraceData()
         jit8BitMatchAddr = makeString(fallback);
         jit16BitMatchAddr = makeString(dashes);
         break;
-    case JITCode: {
+    case JITCode:
+    case JITCodeBehindLimit: {
         Yarr::YarrCodeBlock& codeBlock = *m_regExpJITCode.get();
         jit8BitMatchOnlyAddr = formatAddress(codeBlock.get8BitMatchOnlyAddr());
         jit16BitMatchOnlyAddr = formatAddress(codeBlock.get16BitMatchOnlyAddr());

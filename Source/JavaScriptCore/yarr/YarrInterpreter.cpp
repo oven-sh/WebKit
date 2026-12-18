@@ -3662,16 +3662,24 @@ bool remembersFailedSearches(const BytecodePattern& bytecode)
     return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
 }
 
-NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work)
 {
     if (!bytecode->m_flatProgram)
         return std::nullopt;
     const FlatProgram& program = *bytecode->m_flatProgram;
+    // With back references a step may compare text of any length, which nothing limits here.
+    if (program.captureKeyedMemoRows)
+        return std::nullopt;
     // A pattern like /\s+$/ makes no choice, so there is nothing to remember. But this search goes past the starts in a run that has failed, and those too far from a text that every match holds. The JIT tries each.
     if (!program.memoRows && !program.skipsStartsBehindFailedRuns && program.requiredTexts.isEmpty())
         return std::nullopt;
     auto policy = program.memoRows ? FlatMatchPolicy::RemembersWhereTableFits : FlatMatchPolicy::HandsOverEarly;
+    // What stands around a search, in operations. A table adds to it.
+    constexpr uint64_t workAroundSearch = 256;
+    program.workBehindReadLimit = workAroundSearch;
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, policy);
+    // Nothing counts the other searches. Each goes through the subject once.
+    work = policy == FlatMatchPolicy::RemembersWhereTableFits ? program.workBehindReadLimit : workAroundSearch + input.length() - start;
     if (hasGivenUp(result))
         return std::nullopt;
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;

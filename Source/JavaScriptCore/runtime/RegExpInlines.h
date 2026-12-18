@@ -236,12 +236,14 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
             matchCompareWithInterpreter(s, startOffset, offsetVector, result);
         }
 #endif
-    } else
-#endif
+    } else if (isBehindLimitOrHasImageCode()) [[unlikely]] {
 #if ENABLE(AOT)
-    if (m_state == ImageCode) [[unlikely]]
-        result = matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
-    else
+        if (m_state != JITCodeBehindLimit)
+            result = matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+        else
+#endif
+            return matchInStateBehindLimit(nullOrGlobalObject, vm, s, startOffset, ovector);
+    } else
 #endif
     {
 #if ENABLE(AOT)
@@ -400,10 +402,15 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
     Vector<int, 32> nonReturnedOvector;
     nonReturnedOvector.grow(offsetVectorSize());
     offsetVector = nonReturnedOvector.mutableSpan().data();
+#if ENABLE(YARR_JIT)
+    if (isBehindLimitOrHasImageCode()) [[unlikely]] {
 #if ENABLE(AOT)
-    if (m_state == ImageCode) [[unlikely]]
-        result = matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
-    else
+        if (m_state != JITCodeBehindLimit)
+            result = matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+        else
+#endif
+            return matchInStateBehindLimit(nullOrGlobalObject, vm, s, startOffset);
+    } else
 #endif
     {
 #if ENABLE(AOT)

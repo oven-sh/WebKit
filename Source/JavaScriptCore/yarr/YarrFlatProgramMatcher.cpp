@@ -196,8 +196,8 @@ public:
 
     NEVER_INLINE ~UnguardedRunEnds() = default;
 
-    template<typename CharType>
-    NEVER_INLINE unsigned find(const FlatProgram& program, unsigned set, const CharType* input, unsigned length, unsigned position)
+    template<typename Subject>
+    NEVER_INLINE unsigned find(const FlatProgram& program, unsigned set, const Subject& input, unsigned length, unsigned position)
     {
         const CharacterSetBits& members = program.characterSets[set];
         ASSERT(!members.wideRangeCount && !members.invertsWideRanges);
@@ -926,8 +926,8 @@ static NEVER_INLINE void recordFailedRunSuffix(const FlatProgram& program, const
 }
 
 // Marked positions always extend to the end of the stretch. Returns false, and marks nothing, if the stretch goes past lastTablePosition.
-template<typename CharType>
-static NEVER_INLINE bool recordFailedGreedyRunSuffix(const FlatProgram& program, const FlatOp& run, const uint32_t* registers, const uint32_t* failedSearches, uint32_t* failedSuffixes, const CharType* input, unsigned length, unsigned lowest, unsigned lastTablePosition)
+template<typename Subject>
+static NEVER_INLINE bool recordFailedGreedyRunSuffix(const FlatProgram& program, const FlatOp& run, const uint32_t* registers, const uint32_t* failedSearches, uint32_t* failedSuffixes, const Subject& input, unsigned length, unsigned lowest, unsigned lastTablePosition)
 {
     const CharacterSetBits& set = program.characterSets[run.set];
     auto wideRanges = program.wideRanges.span();
@@ -977,8 +977,10 @@ struct Enclosure {
                 if (!isMultiline)
                     return rejectForLineStart();
                 begin = std::max(begin, noNewlineBefore);
+                unsigned firstRead = begin;
                 while (begin < expressionBegin && !isNewline(begin))
                     ++begin;
+                unitsReadBesideSteps += begin - firstRead;
                 if (begin >= expressionBegin) {
                     noNewlineBefore = std::max(noNewlineBefore, expressionBegin);
                     return false;
@@ -996,12 +998,14 @@ struct Enclosure {
                     }
                 }
                 ++begin;
+                unitsReadBesideSteps += expressionBegin - std::max(begin, bound);
             }
             if (beginsLine && !isLineStart(begin))
                 return rejectForLineStart();
             end = expressionEnd;
             while (end != input.size() && !isNewline(end))
                 ++end;
+            unitsReadBesideSteps += end - expressionEnd;
             if ((op.argument & FlatProgram::enclosureEndsLine) && end != input.size() && !isMultiline)
                 return false;
         }
@@ -1049,6 +1053,7 @@ struct Enclosure {
             unsigned begin = position;
             while (position < length && isMember(input[position]))
                 ++position;
+            unitsReadBesideSteps += position - begin;
             if (position - begin < op.needed)
                 return cannotReadBackward;
             leastEndOfGreedyRun = begin + op.needed;
@@ -1079,19 +1084,27 @@ struct Enclosure {
         unsigned endsWithReference = length > distance ? length - distance : 0;
         if (step == FlatStepBackward::LazyRunBeforeReference) {
             last = std::min(last, endsWithReference ? endsWithReference - 1 : 0);
+            unsigned goesOnAt = position;
             while (position < last && isMember(input[position])) {
                 ++position;
-                if (atReference[position] == first && canFollow(input[position]))
+                if (atReference[position] == first && canFollow(input[position])) {
+                    unitsReadBesideSteps += 2 * (position - goesOnAt);
                     return position;
+                }
             }
+            unitsReadBesideSteps += 2 * (position - goesOnAt);
             return cannotReadBackward;
         }
         unsigned least = leastEndOfGreedyRun;
-        for (unsigned end = std::min(greatest + 1, endsWithReference); end > least;) {
+        unsigned firstTried = std::min(greatest + 1, endsWithReference);
+        for (unsigned end = firstTried; end > least;) {
             --end;
-            if (atReference[end] == first && canFollow(input[end]))
+            if (atReference[end] == first && canFollow(input[end])) {
+                unitsReadBesideSteps += firstTried - end;
                 return end;
+            }
         }
+        unitsReadBesideSteps += firstTried > least ? firstTried - least : 0;
         // An open group is empty, and the reference reads nothing, if the run ends where the group began. No end is less.
         bool canLeaveGroupEmpty = groupIsOpen && op.laterFirstSet == 1 && least == begin;
         return canLeaveGroupEmpty ? least : cannotReadBackward;
@@ -1127,6 +1140,7 @@ struct Enclosure {
                 return cannotReadBackward;
             }
             registers[op.argument] = begin;
+            unitsReadBesideSteps += begin - position;
             for (; position <= begin; ++position) {
                 if (canEndAt(position))
                     return position;
@@ -1191,6 +1205,7 @@ struct Enclosure {
             if (position < count)
                 return cannotReadBackward;
             position -= count;
+            unitsReadBesideSteps += count;
             for (unsigned i = 0; i < count; ++i) {
                 if (input[begin + i] != input[position + i] && !(op.needed && areEqualIgnoringCase(input[begin + i], input[position + i], op.target)))
                     return cannotReadBackward;
@@ -1229,6 +1244,8 @@ struct Enclosure {
     unsigned noNewlineBefore { startSearch.startOffset };
     // As many as it takes to read them a character at a time, since the machine last counted them.
     unsigned stepsReadBackward { 0 };
+    // What else it has read. This is work as the steps are, but it does not bring a search nearer to its limit.
+    uint64_t unitsReadBesideSteps { 0 };
     uint64_t unitsOfLongUnguardedRuns { 0 };
     std::unique_ptr<UnguardedRunEnds> unguardedRunEnds { };
     struct Nothing { };
@@ -1250,7 +1267,7 @@ struct MemoTableParts {
     // Whether a failed search of a capture-keyed row that has read no back reference is entered by its position alone.
     bool entersCaptureKeyedRowsByPosition;
     // For each character set the run that was read last. A search that comes to it again, or that ends in front of it, does not read it again.
-    Vector<KnownRun> knownRuns;
+    Vector<KnownRun, 8> knownRuns;
     // Set when a table for the whole subject would take too much memory. A search that goes past this position gives up.
     static constexpr unsigned noLastTablePosition = std::numeric_limits<unsigned>::max();
     unsigned lastTablePosition { noLastTablePosition };
@@ -1259,7 +1276,7 @@ struct MemoTableParts {
     uint32_t depthOfReferenceReads { 0 };
 };
 
-// The table of failed searches. A partial table also has an entry for every position, but its pages are committed only when they are touched.
+// The table of failed searches. A large one is made of pages that are committed only when they are touched: a match that reads little must not pay for the length of the subject.
 class FailedSearchTable {
     WTF_MAKE_NONCOPYABLE(FailedSearchTable);
 public:
@@ -1272,6 +1289,11 @@ public:
 
     bool tryAllocate(uint64_t count)
     {
+#if !OS(WINDOWS)
+        constexpr uint64_t leastEntriesInPages = 64 * KB / sizeof(uint32_t);
+        if (count >= leastEntriesInPages)
+            return tryReserve(count);
+#endif
         if (!m_entries.tryGrow(count))
             return false;
         zeroSpan(m_entries.mutableSpan());
@@ -1289,6 +1311,8 @@ public:
 
     uint32_t* entries() LIFETIME_BOUND { return m_pages ? static_cast<uint32_t*>(m_pages) : m_entries.mutableSpan().data(); }
 
+    bool isMadeOfPages() const { return m_pages; }
+
 private:
     Vector<uint32_t> m_entries;
     void* m_pages { nullptr };
@@ -1298,10 +1322,42 @@ private:
 template<typename CharType, bool isFull> static JSRegExpResult matchBehindLimit(const FlatProgram&, const CharType* input, const Enclosure<CharType>&, unsigned* output);
 template<typename CharType, bool isFull> static JSRegExpResult matchByPolicy(const FlatProgram&, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy);
 
+// The subject of a search that counts what it reads: see FlatProgram::workBehindReadLimit. Such a machine has no other way to the characters. Whoever is handed all of them says how many it reads.
+template<typename CharType>
+class CountedSubject {
+public:
+    explicit CountedSubject(const CharType* characters)
+        : m_characters(characters)
+    {
+    }
+
+    ALWAYS_INLINE CharType operator[](unsigned at) const
+    {
+        ++m_readCount;
+        return m_characters[at];
+    }
+
+    ALWAYS_INLINE const CharType* charactersForReading(uint64_t count) const
+    {
+        m_readCount += count;
+        return m_characters;
+    }
+
+    ALWAYS_INLINE void didRead(uint64_t count) const { m_readCount += count; }
+    uint64_t readCount() const { return m_readCount; }
+
+private:
+    const CharType* const m_characters;
+    mutable uint64_t m_readCount { 0 };
+};
+
 // remembers: keeps the table of failed searches. See FlatMatchPolicy.
 // isFull: can do what few programs need: see FlatProgram::needsFullMachine. It keeps the table where it is given one. The others are kept free of that, since whatever is added to run() costs them registers.
 template<typename CharType, bool remembers, bool isFull = false>
 struct Machine {
+    // Such a machine may finish a search that compiled code has given up. See FlatProgram::workBehindReadLimit.
+    static constexpr bool countsReads = remembers;
+
     using Kind = FlatOp::Kind;
 
     ALWAYS_INLINE Machine(const FlatProgram& program, std::span<const CharType> subject, unsigned start, unsigned* output, Enclosure<CharType>& enclosure, uint32_t* memo = nullptr, MemoTableParts* memoTableParts = nullptr)
@@ -1357,7 +1413,33 @@ struct Machine {
         return true;
     }
 
+    ALWAYS_INLINE const CharType* charactersForReading(uint64_t count) const
+    {
+        if constexpr (countsReads)
+            return input.charactersForReading(count);
+        else {
+            UNUSED_PARAM(count);
+            return input;
+        }
+    }
+
+    ALWAYS_INLINE void didRead(uint64_t count) const
+    {
+        if constexpr (countsReads)
+            input.didRead(count);
+        else
+            UNUSED_PARAM(count);
+    }
+
     ALWAYS_INLINE JSRegExpResult run()
+    {
+        JSRegExpResult result = runWithoutReport();
+        if constexpr (countsReads)
+            program.workBehindReadLimit += input.readCount() + enclosure.stepsReadBackward + std::exchange(enclosure.unitsReadBesideSteps, 0);
+        return result;
+    }
+
+    ALWAYS_INLINE JSRegExpResult runWithoutReport()
     {
         if (matchStart > length)
             return JSRegExpResult::NoMatch;
@@ -1406,9 +1488,9 @@ struct Machine {
                 return JSRegExpResult::NoMatch;
             case Step::HitLimit:
                 if constexpr (!remembers)
-                    return matchBehindLimit<CharType, false>(program, input, enclosure, output);
+                    return matchBehindLimit<CharType, false>(program, charactersForReading(length), enclosure, output);
                 if (isFull && !memo)
-                    return matchBehindLimit<CharType, true>(program, input, enclosure, output);
+                    return matchBehindLimit<CharType, true>(program, charactersForReading(length), enclosure, output);
                 return JSRegExpResult::ErrorHitLimit;
             case Step::NeedsFrames:
                 if (!growFrames(frameStorage))
@@ -1425,8 +1507,10 @@ struct Machine {
     // Whoever goes back next takes one step.
     ALWAYS_INLINE void countBackwardSteps()
     {
-        if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0))
+        if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0)) {
             remainingSteps -= std::min<uint64_t>(remainingSteps - 1, steps);
+            didRead(steps);
+        }
     }
 
     ALWAYS_INLINE bool leaveMainLoop()
@@ -1435,13 +1519,16 @@ struct Machine {
             if (op->registerIndex) {
                 if (static_cast<FlatStepBackward>(op->registerIndex) >= FlatStepBackward::BackReference)
                     noteReferenceRead();
-                enclosure.readBackward(program, *op, input, output, registers(), top[-1]);
+                enclosure.readBackward(program, *op, charactersForReading(1), output, registers(), top[-1]); // Says itself how much it has read.
                 countBackwardSteps();
                 return false;
             }
         }
-        return enclosure.widen(program, *op, input, matchStart, position, output);
+        return enclosure.widen(program, *op, charactersForReading(0), matchStart, position, output); // Says itself how much it has read.
     }
+
+    // For each of the two bounds of a group: see keyOfCapturedText().
+    static constexpr unsigned unitsReadForKey = 4;
 
     // 0: the search from there has not begun. Else one more than the turns that it began before it failed.
     ALWAYS_INLINE uint32_t& memoEntry(unsigned row, unsigned at)
@@ -1476,7 +1563,7 @@ struct Machine {
                     if (CaptureKeyedMemoTable::isSkippedInRest(row, at))
                         return parts.entersCaptureKeyedRowsByPosition ? 0 : isNotAsked;
                 }
-                uint32_t* slot = findCaptureKeyedSlot(program, slots, index, input, output, liveCaptureBounds, false);
+                uint32_t* slot = findCaptureKeyedSlot(program, slots, index, charactersForReading(unitsReadForKey * slots.boundCount), output, liveCaptureBounds, false);
                 if (isInRest) [[unlikely]] {
                     if (slot)
                         slots.endRest();
@@ -1499,7 +1586,7 @@ struct Machine {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
                 // Whoever enters 0 has just found nothing.
                 if (value)
-                    findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, input, output, liveCaptureBounds, true)[1] = value;
+                    findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, charactersForReading(unitsReadForKey * memoTableParts->captureKeyedTable.boundCount), output, liveCaptureBounds, true)[1] = value;
                 return;
             }
         }
@@ -1728,7 +1815,7 @@ struct Machine {
         char32_t unit = input[at];
         if constexpr (isFull && sizeof(CharType) > 1) {
             if (U16_IS_SURROGATE(unit) && program.decodesSurrogatePairs) [[unlikely]]
-                return characterAtSurrogate(input, length, at);
+                return characterAtSurrogate(charactersForReading(1), length, at);
         }
         return unit;
     }
@@ -1814,7 +1901,9 @@ struct Machine {
     {
         if (program.startScan == FlatStartScan::None)
             return true;
-        matchStart = findStartOfMatch(program, input, length, matchStart, enclosure.startSearch);
+        unsigned begin = matchStart;
+        matchStart = findStartOfMatch(program, charactersForReading(1), length, matchStart, enclosure.startSearch);
+        didRead(std::min(matchStart, length) - std::min(begin, length));
         return matchStart <= length;
     }
 
@@ -1864,14 +1953,14 @@ struct Machine {
     {
         unsigned count = op->target;
         unsigned available = length - position;
-        return consumeIf(available >= count && textMatches(input + position, program.text.span().data() + op->argument, count, available), count);
+        return consumeIf(available >= count && textMatches(charactersForReading(count) + position, program.text.span().data() + op->argument, count, available), count);
     }
 
     ALWAYS_INLINE Step runCasedText()
     {
         unsigned count = op->target;
         unsigned available = length - position;
-        return consumeIf(available >= count && casedTextMatches(input + position, program.text.span().data() + op->argument, count, available), count);
+        return consumeIf(available >= count && casedTextMatches(charactersForReading(count) + position, program.text.span().data() + op->argument, count, available), count);
     }
 
     ALWAYS_INLINE Step runWideText()
@@ -2746,7 +2835,7 @@ struct Machine {
             RELEASE_ASSERT_NOT_REACHED();
         else {
             const FlatOp* from = opOf(top[-1]);
-            enclosure.continueBackwardRun(program, *from, input, registers(), top[-1]);
+            enclosure.continueBackwardRun(program, *from, charactersForReading(1), registers(), top[-1]); // As readBackward().
             position = top[-1].position;
             if (position == Enclosure<CharType>::cannotReadBackward) {
                 --top;
@@ -2985,6 +3074,7 @@ struct Machine {
 
     ALWAYS_INLINE Step runOp()
     {
+        didRead(1); // An operation that reads nothing takes time too.
         switch (op->kind) {
 #define FLAT_OP_CASE(name) case Kind::name: return run##name();
         FOR_EACH_FLAT_OP(FLAT_OP_CASE)
@@ -2995,6 +3085,7 @@ struct Machine {
 
     ALWAYS_INLINE Step resumeTopFrame()
     {
+        didRead(1);
         switch (opOf(top[-1])->kind) {
 #define FLAT_OP_CASE(name) case Kind::name: return resume##name();
         FOR_EACH_FLAT_OP_PUSHING_FRAME(FLAT_OP_CASE)
@@ -3043,7 +3134,7 @@ struct Machine {
     const uint16_t* const dispatchClasses;
     const uint32_t* const dispatchEntries;
     const std::span<const CharacterRange> wideRanges;
-    const CharType* const input;
+    const std::conditional_t<countsReads, CountedSubject<CharType>, const CharType*> input;
     const unsigned length;
     unsigned* const output;
     const unsigned slots;
@@ -3130,8 +3221,10 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     uint64_t count = std::max<uint64_t>(entries, 1);
     if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count)))
         return matchWithoutTable();
+    // In operations: a large table asks the system for its pages and gives them back, and each row touches one of its own at least. A small one is cleared.
+    program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
     Enclosure<CharType> enclosure { { start }, length, steps };
-    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun>(program.characterSets.size()), lastTablePosition };
+    MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
     unsigned remainingTurns = program.remainingTurns;
     JSRegExpResult result;
     if constexpr (isFull)

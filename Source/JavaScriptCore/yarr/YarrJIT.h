@@ -325,6 +325,24 @@ public:
     }
     bool mayCountReads() const { return m_mayCountReads; }
 
+    // The limit grows with the length of the subject, so a loop over all matches of one subject would take time that grows with its square if each search reached it.
+    // So behind a search that did, the interpreter makes the next ones of subjects of the same length, until it has done about as much as the code has done in vain. Then the code has another turn.
+    // Whatever the pattern and the subjects are, this takes no more than about twice the time that it takes to begin every search in the code.
+    bool startsInInterpreter(unsigned subjectLength) const { return m_workForInterpreter > 0 && subjectLength == m_lengthOfSubjectBehindLimit; }
+    void didInterpret(uint64_t work) { m_workForInterpreter -= static_cast<int64_t>(work); }
+    void didReachReadLimit(unsigned subjectLength)
+    {
+        // One operation of the interpreter takes about as long as it takes the code to read this many characters where it is fast.
+        constexpr int64_t readsInTimeOfOneOperation = 16;
+        m_lengthOfSubjectBehindLimit = subjectLength;
+        m_workForInterpreter = (leastReadsBeforeHandingOver + readsForEachCharacterBeforeHandingOver * static_cast<int64_t>(subjectLength)) / readsInTimeOfOneOperation;
+    }
+    void clearWorkForInterpreter() { m_workForInterpreter = 0; }
+
+    // See YarrGenerator::planReadLimit().
+    static constexpr int32_t leastReadsBeforeHandingOver = 65536;
+    static constexpr int32_t readsForEachCharacterBeforeHandingOver = 72;
+
     void setFallBackWithFailureReason(JITFailureReason failureReason) { m_failureReason = failureReason; }
     std::optional<JITFailureReason> failureReason() { return m_failureReason; }
 
@@ -527,6 +545,8 @@ private:
     std::optional<JITFailureReason> m_failureReason;
     std::unique_ptr<YarrCodeBlock> m_codeWithoutReadLimit;
     unsigned m_matchesBehindReadLimit { 0 };
+    int64_t m_workForInterpreter { 0 };
+    unsigned m_lengthOfSubjectBehindLimit { 0 };
     bool m_countsReads { false };
     bool m_mayCountReads { true };
 };

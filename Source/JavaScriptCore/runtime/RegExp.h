@@ -206,14 +206,21 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
 #endif
 
-    bool hasCode()
+#if ENABLE(AOT)
+    bool isFromImage() const { return m_state == ImageCode || m_state == ImageCodeBehindLimit || m_state == ImageAtom; }
+#endif
+
+    // True in the states that a match seldom meets.
+    bool isBehindLimitOrHasImageCode() const
     {
 #if ENABLE(AOT)
-        if (m_state == ImageCode || m_state == ImageAtom)
-            return true;
+        return m_state >= JITCodeBehindLimit && m_state <= ImageCodeBehindLimit;
+#else
+        return m_state == JITCodeBehindLimit;
 #endif
-        return m_state == JITCode || m_state == ByteCode;
     }
+
+    bool hasCode() const { return m_state > ParseError && m_state < NotCompiled; }
 
     bool hasCodeFor(Yarr::CharSize);
     bool hasMatchOnlyCodeFor(Yarr::CharSize);
@@ -284,17 +291,22 @@ private:
     void finishCreationFromImage(VM&, const AOT::ImageRegExp&);
     bool takeCodeFromImage(VM&);
     int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
+    int matchInStateBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    std::optional<int> interpretBehindLimitOfImageCode(VM&, StringView, unsigned startOffset, int* offsetVector);
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;
     void crashIfLiteralIsInterpreted() const;
 #endif
 
+    // The states with code stand together, and so do those of isBehindLimitOrHasImageCode().
     enum RegExpState : uint8_t {
         ParseError,
         JITCode,
         ByteCode,
+        JITCodeBehindLimit, // Has the code too, but the interpreter had to finish the last search: see YarrCodeBlock::startsInInterpreter().
 #if ENABLE(AOT)
         ImageCode,
+        ImageCodeBehindLimit, // The same for code from an image. Compiled code only looks for ImageCode, and calls match() here.
         ImageAtom,
 #endif
         NotCompiled
@@ -308,6 +320,10 @@ private:
     // For a match that the JIT has given up because it reads the same characters again and again, once there is bytecode.
     int matchBehindReadLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
     MatchResult matchBehindReadLimit(VM&, StringView, unsigned startOffset);
+    int matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
+    MatchResult matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
+    void didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work);
+    void setIsBehindLimit(bool);
     Yarr::YarrCodeBlock* codeWithoutReadLimit(VM&, StringView, Yarr::ExecutionMode);
 #endif
 

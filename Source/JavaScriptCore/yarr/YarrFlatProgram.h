@@ -430,6 +430,8 @@ public:
     static constexpr uint32_t enclosureDotMatchesAll = 8;
     // FlatProgramForm::CountsTurns: whoever starts a match sets this to matchLimit, and keeps every other thread from starting one.
     mutable unsigned remainingTurns { 0 };
+    // The operations of the last searches and the characters that they have read. Machines that keep a table count them, and interpretBehindReadLimit() asks.
+    mutable uint64_t workBehindReadLimit { 0 };
 };
 
 // Fast: leaves out every part of the search that it can tell will fail. Where the JIT counts turns it gives up at matchLimit steps, which says nothing about where the JIT gives up. Where the JIT counts none it goes on, as the JIT does.
