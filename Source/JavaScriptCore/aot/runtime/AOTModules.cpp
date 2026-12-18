@@ -5502,15 +5502,16 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         ModuleClaim::waitFor(*m_instance.vm, &m_modulesWithRunningFactory);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     }
+    OfThread& own = ofThread();
     evictLoadedModules();
-    SetForScope currentImportCallerModule(ofThread().currentImportCallerModule, referrer);
-    SetForScope currentImportRequestedModule(ofThread().currentImportRequestedModule, module);
+    SetForScope currentImportCallerModule(own.currentImportCallerModule, referrer);
+    SetForScope currentImportRequestedModule(own.currentImportRequestedModule, module);
     uint32_t callSequenceNumber = m_delayedImportSequenceNumber;
     if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules && !m_isResumingDelayedImport) [[unlikely]]
         noteRequestByTestFile(module);
     if (auto* willLoad = m_mocks ? host().willLoad : nullptr; willLoad && referrer && !m_isResumingDelayedImport) [[unlikely]]
         callSequenceNumber = willLoad(realm, fileOf(referrer), fileOf(module), LoadKind::Import);
-    SetForScope currentImportSequenceNumber(ofThread().currentImportSequenceNumber, callSequenceNumber);
+    SetForScope currentImportSequenceNumber(own.currentImportSequenceNumber, callSequenceNumber);
 
     if (m_mocks && referrer && isMocked(fileOf(referrer)) && isMockPending(fileOf(referrer)) && status(module) < ModuleStatus::Evaluating && importsStatically(module, fileOf(referrer))) [[unlikely]]
         noteCompiledOriginal(referrer, OriginalRun::LoadsItsImporter);
@@ -5518,7 +5519,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         noteOriginalsWithLoadedImporter(module, referrer);
     bool wasDelayed = std::exchange(m_isResumingDelayedImport, false);
     bool isCallFromDependency = wasDelayed ? m_isDelayedImportFromDependency : referrer && isMocked(module) && status(fileOf(referrer)) == ModuleStatus::Evaluating && importsStatically(module, fileOf(referrer));
-    SetForScope isCurrentImportFromDependency(ofThread().isCurrentImportFromDependency, isCallFromDependency);
+    SetForScope isCurrentImportFromDependency(own.isCurrentImportFromDependency, isCallFromDependency);
     removeUnusedLingeringMocks(module);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     if (m_momentOfModuleReset > m_instance.vm->aotState().momentOfTestFile) [[unlikely]] {
@@ -5545,7 +5546,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
             return *original;
     }
     bool hasMockToRun = (m_modulesWithPendingMock.get(module.index()) || m_modulesWithPendingMock.get(fileOf(module).index())) && activeMockUse(module) != ActiveMockUse::ByImports && !m_mocksRetriedAfterFailure.get(module.index()) && !m_mocksRetriedAfterFailure.get(fileOf(module).index()) && !m_instance.vm->synchronousModuleQueue();
-    if (!wasDelayed && (hasMockToRun || ofThread().originalBeingEvaluated == module || (isCallFromDependency && m_modulesWithRunningFactory.get(module.index()))) && options.isUndefined()) [[unlikely]] {
+    if (!wasDelayed && (hasMockToRun || own.originalBeingEvaluated == module || (isCallFromDependency && m_modulesWithRunningFactory.get(module.index()))) && options.isUndefined()) [[unlikely]] {
         JSPromise* promise = JSPromise::create(*m_instance.vm, realm->promiseStructure());
         MarkedArgumentBuffer call;
         call.append(jsNumber(3));
@@ -5578,7 +5579,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         markOriginalDue(module);
         isFromOwnFactory = true;
     }
-    SetForScope importThatBodySetAsideCallsNow(ofThread().importThatBodySetAsideCallsNow, referrer && !m_mocksWithIntactOriginal.isEmpty() ? std::optional(std::pair(referrer, module)) : std::nullopt);
+    SetForScope importThatBodySetAsideCallsNow(own.importThatBodySetAsideCallsNow, referrer && !m_mocksWithIntactOriginal.isEmpty() ? std::optional(std::pair(referrer, module)) : std::nullopt);
     if (m_mocks) [[unlikely]]
         noteLoadBegunByFactories(module, LoadKind::Import);
     if (!m_facadesCapturedForMock.isEmpty()) [[unlikely]] {
@@ -5634,12 +5635,12 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     bool isNestedInBlockedImport = wasDelayed && referrer && lastFactoryBlockedImport(module) && importsStatically(module, fileOf(referrer));
     bool runsMocksAfterSource = !isNestedInBlockedImport && shouldRunMocksAfterSource(module);
     bool isBlockedByCaller = runsMocksAfterSource && isBlockedByCallingFactory(module);
-    SetForScope importDeferringMocks(ofThread().importDeferringMocks, runsMocksAfterSource && !isBlockedByCaller ? std::optional(module) : std::nullopt);
-    SetForScope importOfBlockingFactory(ofThread().importOfBlockingFactory, isBlockedByCaller ? std::optional(module) : std::nullopt);
-    if (!ofThread().importDeferringMocks && !shouldLeaveImportPending(module) && !shouldRunMocksAtFetch(module) && !hasPermanentFailureInPackage(module) && !hasPermanentFailureInProject(module)) {
-        SetForScope moduleThatProgramImportsNow(ofThread().moduleThatProgramImportsNow, m_modulesWithRunningFactory.get(module.index()) ? std::nullopt : std::optional(module));
-        SetForScope currentImportTarget(ofThread().currentImportTarget, module);
-        SetForScope currentImportWaitState(ofThread().currentImportWaitState, JSValue());
+    SetForScope importDeferringMocks(own.importDeferringMocks, runsMocksAfterSource && !isBlockedByCaller ? std::optional(module) : std::nullopt);
+    SetForScope importOfBlockingFactory(own.importOfBlockingFactory, isBlockedByCaller ? std::optional(module) : std::nullopt);
+    if (!own.importDeferringMocks && !shouldLeaveImportPending(module) && !shouldRunMocksAtFetch(module) && !hasPermanentFailureInPackage(module) && !hasPermanentFailureInProject(module)) {
+        SetForScope moduleThatProgramImportsNow(own.moduleThatProgramImportsNow, m_modulesWithRunningFactory.get(module.index()) ? std::nullopt : std::optional(module));
+        SetForScope currentImportTarget(own.currentImportTarget, module);
+        SetForScope currentImportWaitState(own.currentImportWaitState, JSValue());
         walkStopped = runMocksInGraph(module);
     }
     if (Exception* exception = scope.exception(); exception && !m_instance.vm->isTerminationException(exception)) [[unlikely]]
@@ -5655,7 +5656,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     }) && host().isInPendingFactoryChain && host().isInPendingFactoryChain(realm, fileOf(referrer), module);
     if (!delegatesToHost && ((isFromOwnFactory && hasFactoryBlockedFetch(module)) || importsBlockingMock)) [[unlikely]]
         RELEASE_AND_RETURN(scope, importModuleItselfWithoutLoader(module));
-    if (!delegatesToHost && !wasDelayed && referrer && !ofThread().hasFactoryChainImportSource && !m_rejectedRequires.isEmpty() && isFactoryChainImport(module, referrer)) [[unlikely]]
+    if (!delegatesToHost && !wasDelayed && referrer && !own.hasFactoryChainImportSource && !m_rejectedRequires.isEmpty() && isFactoryChainImport(module, referrer)) [[unlikely]]
         RELEASE_AND_RETURN(scope, deferFactoryChainImport(module, referrer));
     if (delegatesToHost || isReplacedByHost(module, LoadKind::Import)) [[unlikely]] {
         Identifier key;
@@ -6688,11 +6689,12 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
             RELEASE_AND_RETURN(scope, settleOnCurrentThread(realm, promise));
         }
     }
+    OfThread& own = ofThread();
     bool hadWaited = !!importWaitState;
-    bool hasAwaitedSource = std::exchange(ofThread().isResumingImportAwaitingSource, false);
+    bool hasAwaitedSource = std::exchange(own.isResumingImportAwaitingSource, false);
     if (hadWaited && status(module) >= ModuleStatus::EvaluatingAsync && m_originalsEvaluatedUnderMock.get(module.index()) && !isMocked(module) && host().didRunOriginal) [[unlikely]]
         host().didRunOriginal(realm, m_table.fullPath(module), OriginalRun::RunsAmongLoads);
-    bool wasHeldForBody = std::exchange(ofThread().wasHeldForBody, false);
+    bool wasHeldForBody = std::exchange(own.wasHeldForBody, false);
     bool isNewCallAfterTests = isImportCallAfterTests() && text == ImportSourceState::MayArriveLater && !hadWaited;
     if (isNewCallAfterTests && shouldLeaveImportPending(module)) [[unlikely]]
         return promiseForCaller();
@@ -6705,12 +6707,12 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     if (m_loadsModulesIndividually) [[unlikely]]
         willFetchESModules(module);
     if (m_mocks) [[unlikely]]
-        recordEntryRequest(module, ofThread().currentImportCallerModule, LoadKind::Import);
+        recordEntryRequest(module, own.currentImportCallerModule, LoadKind::Import);
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
         tellIfFactoryImportsAbsentExport(module);
     if (!m_modulesWithRunningFactory.isEmpty() && text == ImportSourceState::MayArriveLater) [[unlikely]]
         tellIfFactoryIsRunning(module, LoadKind::Import);
-    if (text == ImportSourceState::MayArriveLater && (isDeferredByCurrentSweep(module) || ofThread().originalBeingEvaluated == module)) [[unlikely]]
+    if (text == ImportSourceState::MayArriveLater && (isDeferredByCurrentSweep(module) || own.originalBeingEvaluated == module)) [[unlikely]]
         return startImportInLaterTurn(module, referrerAsyncOrder);
     runDataFileAgainForImport(module, caller == ImportCaller::Host ? ImportResolver::Loader : ImportResolver::Build);
     if (scope.exception()) [[unlikely]] {
@@ -6725,8 +6727,8 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
 
     std::optional<SetForScope<ModuleID>> currentImportTarget;
     std::optional<SetForScope<JSValue>> currentImportWaitState;
-    currentImportTarget.emplace(ofThread().currentImportTarget, module);
-    currentImportWaitState.emplace(ofThread().currentImportWaitState, importWaitState);
+    currentImportTarget.emplace(own.currentImportTarget, module);
+    currentImportWaitState.emplace(own.currentImportWaitState, importWaitState);
     EnsureStillAliveScope keepsStateOfWait(importWaitState);
     if (text == ImportSourceState::Arrived && !m_failuresOfFactories.isEmpty()) [[unlikely]] {
         if (JSValue error = takeErrorOfFactoryThatFailedWhileCallWasHeldForItsText(module)) {
@@ -6755,25 +6757,25 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     }
     bool walkStopped = false;
-    if (m_factoryBlockedImportRoots.isEmpty() && !ofThread().innermostFactoryCaller && !m_modulesMockedInsideLoads.isEmpty()) [[unlikely]]
+    if (m_factoryBlockedImportRoots.isEmpty() && !own.innermostFactoryCaller && !m_modulesMockedInsideLoads.isEmpty()) [[unlikely]]
         m_modulesMockedInsideLoads.clearAll();
     {
-        SetForScope moduleThatProgramImportsNow(ofThread().moduleThatProgramImportsNow, runsDeferredMocks ? std::optional(module) : ofThread().moduleThatProgramImportsNow);
+        SetForScope moduleThatProgramImportsNow(own.moduleThatProgramImportsNow, runsDeferredMocks ? std::optional(module) : own.moduleThatProgramImportsNow);
         walkStopped = priorRunMocksResult ? *priorRunMocksResult : runMocksInGraph(module);
     }
     if (!m_modulesMockedInsideLoads.isEmpty() && scope.exception() && leadsToModuleMockedInsideLoad(module)) [[unlikely]]
         clearMockLoadErrors();
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-    if (ofThread().innermostEagerLoad) [[unlikely]] {
+    if (own.innermostEagerLoad) [[unlikely]] {
         transferGraphsToLoader();
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-        if (ofThread().innermostEagerLoad->runsBeforeLoaderSteps) {
-            transferSynchronousLoad(*ofThread().innermostEagerLoad);
+        if (own.innermostEagerLoad->runsBeforeLoaderSteps) {
+            transferSynchronousLoad(*own.innermostEagerLoad);
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         }
     }
     PendingFactoryRequester askedBy = text == ImportSourceState::MayArriveLater || runsDeferredMocks || importWaitState ? PendingFactoryRequester::ImportCall : PendingFactoryRequester::ImportCallAfterSource;
-    JSPromise* factories = text == ImportSourceState::MayArriveLater && ofThread().importDeferringMocks == module ? nullptr : pendingFactoryInGraph(module, askedBy, importWaitState);
+    JSPromise* factories = text == ImportSourceState::MayArriveLater && own.importDeferringMocks == module ? nullptr : pendingFactoryInGraph(module, askedBy, importWaitState);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     while (!factories && walkStopped) [[unlikely]] {
         walkStopped = runMocksInGraph(module);
@@ -6827,7 +6829,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     currentImportWaitState.reset();
     currentImportTarget.reset();
     didLoadDataFile(module, LoadKind::Import);
-    if (text == ImportSourceState::MayArriveLater && ofThread().importOfBlockingFactory == module) [[unlikely]] {
+    if (text == ImportSourceState::MayArriveLater && own.importOfBlockingFactory == module) [[unlikely]] {
         JSPromise* promise = promiseForCaller();
         noteRunWithoutLoader(module);
         queueImportJob(realm, promise, module, referrerAsyncOrder);
@@ -6841,10 +6843,10 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     }
     if (text == ImportSourceState::MayArriveLater && isUnparsableData(module)) [[unlikely]]
         RELEASE_AND_RETURN(scope, rejectImportOfUnparsableData(promiseForCaller(), module));
-    if (text == ImportSourceState::MayArriveLater && (!m_queuedFetches.isEmpty() || hasFileOfGraphBeingLoadedBegun() || data(module).isLoadedByLoader() || ofThread().importDeferringMocks == module) && hasUnreadSource(module)) [[unlikely]] {
+    if (text == ImportSourceState::MayArriveLater && (!m_queuedFetches.isEmpty() || hasFileOfGraphBeingLoadedBegun() || data(module).isLoadedByLoader() || own.importDeferringMocks == module) && hasUnreadSource(module)) [[unlikely]] {
         if (isNewCallAfterTests)
             return promiseForCaller();
-        bool isAwaitingSource = ofThread().importDeferringMocks == module;
+        bool isAwaitingSource = own.importDeferringMocks == module;
         if (isAwaitingSource)
             addImportAwaitingSource(module);
         return startImportInLaterTurn(module, referrerAsyncOrder, isAwaitingSource);
@@ -6912,7 +6914,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
             if (ModuleRegistryEntry* entry = loader()->registryEntry(record->moduleKey()); entry && entry->record() == record)
                 entry->markLoaded();
         }
-        LoadInFlight* earlierLoad = isCalledByProgram && isFile && !ofThread().innermostEagerLoad && m_queuedFetches.isEmpty() ? loadToSettleFirst(module) : nullptr;
+        LoadInFlight* earlierLoad = isCalledByProgram && isFile && !own.innermostEagerLoad && m_queuedFetches.isEmpty() ? loadToSettleFirst(module) : nullptr;
         bool isFetchedByCall = isCalledByProgram && text == ImportSourceState::MayArriveLater && isNotLoaded(module) && isTestRun() && !loader()->registryEntry(moduleKey(module));
         std::optional<ModuleID> refetchedFile = isRefetchedByImport(module) ? std::optional(fileOf(module)) : std::nullopt;
         uint64_t numberOfEarlierLoad = earlierLoad ? earlierLoad->number : 0;
@@ -6957,7 +6959,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     if (data(module).reachesUncompiledCode() && status(module) == ModuleStatus::Unlinked) {
         ModuleRecord* record = registerWithLoader(module);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-        SetForScope rootLoadedByCompiledCode(ofThread().rootLoadedByCompiledCode, std::optional(module));
+        SetForScope rootLoadedByCompiledCode(own.rootLoadedByCompiledCode, std::optional(module));
         JSPromise* promise = loader()->requestImportModuleForKey(realm, record->moduleKey(), Identifier(), nullptr, nullptr, ModulePhase::Evaluation, referrerAsyncOrder.value_or(-1));
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         didStartLoad(promise, module);
@@ -13612,6 +13614,7 @@ void ModuleNamespace::replaceCapturedValue(JSGlobalObject* globalObject, const I
 void ModuleNamespace::replaceDynamicExports(VM& vm, const DynamicExports& dynamicExports)
 {
     m_dynamicExportNames.setMayBeNull(vm, this, dynamicExports.names);
+    m_isKnownToLackThen = false;
     m_capturedValues.setMayBeNull(vm, this, dynamicExports.capturedValues);
     m_liveSources.setMayBeNull(vm, this, dynamicExports.liveSources);
     leaveStructureThatCachesKnow(vm);
@@ -13863,6 +13866,9 @@ bool ModuleNamespace::getOwnPropertySlot(JSObject* object, JSGlobalObject* globa
     auto* thisObject = uncheckedDowncast<ModuleNamespace>(object);
     InternalMethodType method = slot.internalMethodType();
     slot.setIsTaintedByOpaqueObject();
+    // Each promise that is resolved with the namespace asks for it.
+    if (thisObject->m_isKnownToLackThen && name == vm.propertyNames->then && !thisObject->m_mockOfView && !thisObject->modulesWithoutLock().hasAnyActiveMock())
+        return false;
     if (method != InternalMethodType::VMInquiry && !thisObject->isSymbolLikeKey(name.uid())) {
         thisObject->evaluateIfNeeded(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
@@ -13871,6 +13877,9 @@ bool ModuleNamespace::getOwnPropertySlot(JSObject* object, JSGlobalObject* globa
         RELEASE_AND_RETURN(scope, thisObject->getOwnPropertySlotOfMock(globalObject, mock, name, slot));
     std::optional<unsigned> index = thisObject->findWhetherShownOrNot(name.uid());
     if (!index && !thisObject->isDynamicExport(name.uid())) {
+        // One that is hidden can be shown later.
+        if (name == vm.propertyNames->then && !thisObject->m_isDeferred && !threadsEnabled() && !thisObject->modules().table().findExport(thisObject->m_module, name.uid()))
+            thisObject->m_isKnownToLackThen = true;
         if (thisObject->isOrdinaryKey(name))
             RELEASE_AND_RETURN(scope, Base::getOwnPropertySlot(thisObject, globalObject, name, slot));
         if (name != vm.propertyNames->toStringTagSymbol)
