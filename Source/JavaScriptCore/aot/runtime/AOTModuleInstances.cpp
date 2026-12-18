@@ -3690,8 +3690,16 @@ void Modules::restoreRunsFromBeforeMocks()
     for (ModuleID module : copyToVector(m_releasedRunsFromBeforeMocks.keys())) {
         if (!hasReplacement(module))
             continue;
+        // It can be left from an earlier test file. What this one linked to it before its first mock does not stay either.
+        BitVector above = importersAndRequirersAbove(std::span { &module, 1 });
+        above.filter(m_modulesFromBeforeMocks);
+        m_modulesFromBeforeMocks.exclude(above);
         releaseImportersOf(module, ReleasedImporters::All);
         tryReleaseModule(module);
+        for (size_t index : above) {
+            if (status(ModuleID(index)) == ModuleStatus::Evaluated)
+                m_modulesFromBeforeMocks.set(index);
+        }
     }
     Vector<ModuleID> restored;
     m_releasedRunsFromBeforeMocks.removeIf([&](auto& entry) {
@@ -3727,23 +3735,28 @@ void Modules::restoreRunsFromBeforeMocks()
         if (ModuleID module(index); data(module).kind == ModuleKind::CommonJs && status(module) == ModuleStatus::Evaluated && !activeMock(module))
             missing.append(module);
     }
+    BitVector holders = std::exchange(m_modulesToReleaseAfterMocks, { });
     if (!missing.isEmpty()) {
-        BitVector holders = importersAndRequirersAbove(missing.span());
+        BitVector above = importersAndRequirersAbove(missing.span());
         m_requirersOfDeletedFiles.clear();
-        for (size_t index : holders) {
-            if (!m_modulesFromBeforeMocks.clear(index) || !tryReleaseModule(ModuleID(index)))
-                continue;
-            m_modulesReleasedByLoader.clear(index);
-            m_importersOfMockThatEnded.clear(index);
-        }
+        above.filter(m_modulesFromBeforeMocks);
+        m_modulesFromBeforeMocks.exclude(above);
+        holders.merge(above);
         for (ModuleID module : missing) {
             if (ModuleStatus current = status(module); current != ModuleStatus::Evaluating && current != ModuleStatus::EvaluatingAsync)
                 forgetRunFromBeforeMocks(module);
         }
     }
-    for (size_t index : std::exchange(m_modulesToReleaseAfterMocks, { })) {
+    // With what the test file has loaded on top of them since its first mock.
+    for (size_t index : holders) {
         if (status(ModuleID(index)) == ModuleStatus::Evaluated)
-            tryReleaseModule(ModuleID(index));
+            releaseImportersOf(ModuleID(index), ReleasedImporters::All);
+    }
+    for (size_t index : holders) {
+        if (status(ModuleID(index)) != ModuleStatus::Evaluated || !tryReleaseModule(ModuleID(index)))
+            continue;
+        m_modulesReleasedByLoader.clear(index);
+        m_importersOfMockThatEnded.clear(index);
     }
     // What ran under a mock has read the exports that it patched, also from the module that declares them.
     for (size_t module : std::exchange(m_modulesPatchedThroughOthers, { }))

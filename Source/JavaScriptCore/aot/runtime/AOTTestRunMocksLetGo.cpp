@@ -340,6 +340,10 @@ void Modules::willEndMocksOfTestFile(std::span<const ModuleID> mocked, std::span
                 thatRunAgain.append(request.first);
         }
     }
+    // The end of a mock may not reach these, because the release of a file in between has forgotten what that file required.
+    BitVector aboveRequests;
+    if (!thatRunAgain.isEmpty())
+        aboveRequests = importersAndRequirersAbove(thatRunAgain.span());
     for (ModuleID module : mockedByPreload) {
         ModuleID file = fileOf(module);
         if (!m_filesMockedByEndedTestFile.get(file.index()))
@@ -360,15 +364,9 @@ void Modules::willEndMocksOfTestFile(std::span<const ModuleID> mocked, std::span
     if (thatRunAgain.isEmpty())
         return;
     for (size_t index : importersAndRequirersAbove(thatRunAgain.span())) {
-        // No mock may reach what is still loaded: the release of a file in between has forgotten what that file required.
-        if (m_modulesFromBeforeMocks.clear(index))
+        if (m_modulesFromBeforeMocks.clear(index) && aboveRequests.get(index))
             m_modulesToReleaseAfterMocks.set(index);
         forgetRunFromBeforeMocks(ModuleID(index));
-    }
-    // What these ran beside the mock of the preload stays.
-    for (ModuleID module : mockedByPreload) {
-        for (ModuleID each : { fileOf(module), moduleWithExportsOf(module) })
-            m_modulesToReleaseAfterMocks.clear(each.index());
     }
 }
 
