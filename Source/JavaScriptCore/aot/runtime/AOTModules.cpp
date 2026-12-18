@@ -1765,7 +1765,7 @@ auto Modules::replaceExport(ModuleID module, UniquedStringImpl* name, JSValue va
                 bool isPatchedByOtherMock = std::ranges::any_of(m_modulesWithFieldsBeforeMock, [&](uint32_t other) { return ensureLoaded(ModuleID(other)).fieldsBeforeMock.contains(place); });
                 m_modulesWithFieldsBeforeMock.add(m_moduleBeingPatched->index());
                 if (mocked.fieldsBeforeMock.add(place, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get())).isNewEntry && isPatchedByOtherMock)
-                    mocked.fieldsPatchedOverOtherMock.add(place);
+                    mocked.fieldsPatchedOverOtherMock.add(place, ++m_numberOfPatchesOverOtherMocks);
                 if (ModuleID declaring = fileOf(m_table.exportedField(moduleExport).declaringModule()); declaring != fileOf(*m_moduleBeingPatched))
                     m_modulesPatchedThroughOthers.set(declaring.index());
                 m_storedReferences.recordAll();
@@ -8687,6 +8687,7 @@ void didDeleteDisplacedModuleEntry(JSGlobalObject* realm, ModuleID module)
     Modules* modules = modulesOf(realm);
     if (!modules)
         return;
+    modules->willDeleteFileUnderMocks(module);
     modules->didDeleteEntry(module);
     if (modules->activeMock(module) && !modules->hasRemovedMock(module)) {
         modules->didRemoveActiveMockEntry(module);
@@ -8700,14 +8701,19 @@ void didDeleteRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
     Modules* modules = modulesOf(realm);
-    if (modules)
+    if (modules) {
+        modules->willDeleteFileUnderMocks(module);
         modules->didDeleteEntry(module);
+    }
     if (modules && !modules->activeMock(module) && (modules->isMocked(module) || modules->hasPendingMock(module)))
         didDeletePendingMockEntry(realm, module);
     else if (modules && modules->activeMock(module) && !modules->hasRemovedMock(module))
         modules->didRemoveActiveMockEntry(module);
     RETURN_IF_EXCEPTION(scope, void());
-    RELEASE_AND_RETURN(scope, evictModule(realm, module, TakenOutBy::Deletion));
+    scope.release();
+    evictModule(realm, module, TakenOutBy::Deletion);
+    if (modules)
+        modules->didDeleteFileUnderMocks(module);
 }
 
 void didDeletePendingMockEntry(JSGlobalObject* realm, ModuleID module)
@@ -9130,8 +9136,9 @@ void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&
 {
     m_momentOfModuleReset = ++m_instance.vm->aotState().momentOfLoads;
     m_modulesFromBeforeMocks.clearAll();
-    for (auto& entry : std::exchange(m_releasedRunsFromBeforeMocks, { }))
-        ensureLoaded(entry.key).runFromBeforeMocks.set(*this, nullptr);
+    for (ModuleID module : copyToVector(m_releasedRunsFromBeforeMocks.keys()))
+        forgetRunFromBeforeMocks(module);
+    m_requirersOfDeletedFiles.clear();
     m_runsHeldByTestFile.clearAll();
     m_walkOfHeldRuns = { };
     m_requestsUnderMocks.clear();

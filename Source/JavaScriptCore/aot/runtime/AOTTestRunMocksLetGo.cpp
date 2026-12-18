@@ -191,6 +191,16 @@ BitVector Modules::importersAndRequirersAbove(std::span<const ModuleID> modules)
     for (auto& [requirer, run] : m_releasedRunsFromBeforeMocks) {
         for (uint32_t file : run.filesRequired)
             releasedRequirers.add(file, Vector<ModuleID, 2>()).iterator->value.append(requirer);
+        for (uint32_t other : run.requirers) {
+            if (other < m_table.size())
+                releasedRequirers.add(requirer.index(), Vector<ModuleID, 2>()).iterator->value.append(ModuleID(other));
+        }
+    }
+    for (auto& [file, requirers] : m_requirersOfDeletedFiles) {
+        for (uint32_t requirer : requirers) {
+            if (requirer < m_table.size())
+                releasedRequirers.add(file.index(), Vector<ModuleID, 2>()).iterator->value.append(ModuleID(requirer));
+        }
     }
     for (ModuleID module : modules)
         enter(module);
@@ -294,12 +304,35 @@ void Modules::noteRequestUnderMocks(ModuleID target, ModuleID referrer)
     isOfMock |= isMock || m_releasedRunsFromBeforeMocks.contains(file);
 }
 
+void Modules::willDeleteFileUnderMocks(ModuleID module)
+{
+    ModuleID file = fileOf(module);
+    if ((!m_hasTestFileMocked && !m_isEndingMocksOfTestFile) || data(file).kind != ModuleKind::CommonJs || isMockPending(file))
+        return;
+    auto& kept = m_requirersOfDeletedFiles.add(file, Vector<uint32_t>()).iterator->value;
+    if (auto requirers = m_requirersByFile.find(file.index()); requirers != m_requirersByFile.end()) {
+        kept.appendRange(requirers->value.ofLoad.begin(), requirers->value.ofLoad.end());
+        kept.appendRange(requirers->value.ofMock.begin(), requirers->value.ofMock.end());
+    }
+}
+
+// What was released before comes back, whether or not its entry was deleted.
+void Modules::didDeleteFileUnderMocks(ModuleID module)
+{
+    if (!isEvicted(module))
+        m_requirersOfDeletedFiles.remove(fileOf(module));
+}
+
 void Modules::willEndMocksOfTestFile(std::span<const ModuleID> mocked, std::span<const ModuleID> mockedByPreload)
 {
     m_originalsRestoredAfterPass.emplace();
     m_hasTestFileMocked = false;
     m_isEndingMocksOfTestFile = true;
     Vector<ModuleID> thatRunAgain;
+    if (!m_requirersOfDeletedFiles.isEmpty()) {
+        BitVector underMocks = importersAndRequirersAbove(mocked);
+        m_requirersOfDeletedFiles.removeIf([&](auto& deleted) { return !underMocks.get(deleted.key.index()); });
+    }
     if (!m_requestsUnderMocks.isEmpty()) {
         BitVector underMocks = importersAndRequirersAbove(mocked);
         for (auto& [request, isOfMock] : std::exchange(m_requestsUnderMocks, { })) {
@@ -328,7 +361,7 @@ void Modules::willEndMocksOfTestFile(std::span<const ModuleID> mocked, std::span
         return;
     for (size_t index : importersAndRequirersAbove(thatRunAgain.span())) {
         m_modulesFromBeforeMocks.clear(index);
-        m_releasedRunsFromBeforeMocks.remove(ModuleID(index));
+        forgetRunFromBeforeMocks(ModuleID(index));
     }
 }
 

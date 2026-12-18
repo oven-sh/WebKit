@@ -1926,21 +1926,21 @@ void Modules::restoreCapturedExports(ModuleID holder)
     }
 }
 
+// To the next mock in the order of the patches. Those over it hold each other's values.
 bool Modules::handOriginalOn(const std::pair<Environment*, uint32_t>& field, JSValue original)
 {
-    bool isPatched = false;
+    LoadedModule* next = nullptr;
     for (uint32_t module : m_modulesWithFieldsBeforeMock) {
         LoadedModule& other = ensureLoaded(ModuleID(module));
-        auto kept = other.fieldsBeforeMock.find(field);
-        if (kept == other.fieldsBeforeMock.end())
-            continue;
-        kept->value = original ? original : JSValue(other.variablesBeforeMock.get());
-        other.fieldsPatchedOverOtherMock.remove(field);
-        isPatched = true;
+        if (other.fieldsBeforeMock.contains(field) && (!next || other.fieldsPatchedOverOtherMock.get(field) < next->fieldsPatchedOverOtherMock.get(field)))
+            next = &other;
     }
-    if (isPatched)
-        m_storedReferences.recordAll();
-    return isPatched;
+    if (!next)
+        return false;
+    next->fieldsBeforeMock.set(field, original ? original : JSValue(next->variablesBeforeMock.get()));
+    next->fieldsPatchedOverOtherMock.remove(field);
+    m_storedReferences.recordAll();
+    return true;
 }
 
 void Modules::restorePatchedExports(ModuleID file)

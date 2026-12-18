@@ -1543,8 +1543,10 @@ public:
         uint32_t linkMoment { 0 };
         uint32_t linkTestFile { 0 };
         ModuleID entryParent { };
+        Vector<uint32_t> filesRequiredByBody { };
         // Of a CommonJS file.
         Vector<uint32_t> filesRequired { };
+        Vector<uint32_t> requirers { };
         bool isImported { false };
         bool hasLinkedImporter { false };
         bool isExportsVariableTakenOffModuleObject { false };
@@ -1560,6 +1562,10 @@ public:
     void restoreRunFromBeforeMocks(ModuleID, const RunFromBeforeMocks&);
     void restoreRunsFromBeforeMocks();
     void restoreRunForMock(ModuleID);
+    void forgetRunFromBeforeMocks(ModuleID);
+    void willDeleteFileUnderMocks(ModuleID);
+    void didDeleteFileUnderMocks(ModuleID);
+    Vector<uint32_t> filesRequiredByBody(ModuleID) const;
     void noteMockOfTestFile(ModuleID);
     void releaseHeldOriginal(ModuleID);
     void setMockReloadsHeldModules(bool reloads) { m_doesMockReloadHeldModules = reloads; }
@@ -2466,8 +2472,8 @@ private:
         bool hadThrownWhenPatched { false };
         bool wasDisplacedAfterFailure { false };
         HashMap<std::pair<Environment*, uint32_t>, JSValue> fieldsBeforeMock;
-        // Of those, the ones that hold the value of a mock of another module.
-        HashSet<std::pair<Environment*, uint32_t>> fieldsPatchedOverOtherMock;
+        // Of those, the ones that hold the value of a mock of another module, numbered in the order of the patches.
+        HashMap<std::pair<Environment*, uint32_t>, uint32_t> fieldsPatchedOverOtherMock;
         Vector<ModuleID> namespacesReplacedByMock;
         Vector<ModuleID> mocksThatReplaceNamespace;
         bool capturedFieldsAreOfESModule { false };
@@ -4110,6 +4116,7 @@ private:
     // A mock of a module that exports them again has patched exports of these.
     BitVector m_modulesPatchedThroughOthers;
     ModuleIndexSet m_modulesWithFieldsBeforeMock;
+    uint32_t m_numberOfPatchesOverOtherMocks { 0 };
     BitVector m_restoredModules;
     bool m_hasMockEnded { false };
     BitVector m_originalsRestoredAtUnmock;
@@ -4436,6 +4443,8 @@ private:
     BitVector m_fetchedESModules;
     BitVector m_modulesWithUnevictableFailure;
     BitVector m_mocksWhoseEntryProgramDeleted;
+    // Of the CommonJS files that the program has deleted from require.cache since the first mock of the test file: what had required them.
+    HashMap<ModuleID, Vector<uint32_t>> m_requirersOfDeletedFiles;
     BitVector m_keysWithFalsyEntryOfProgram;
     bool isChangedOnDisk(ModuleID file);
     void evictHostCachedSource(ModuleID file);

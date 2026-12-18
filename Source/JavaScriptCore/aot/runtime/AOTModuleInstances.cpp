@@ -2802,6 +2802,8 @@ void Modules::forgetEdgesOfRequirer(uint32_t requirerIndex)
     if (requirerIndex < m_table.size() && m_requirersUnderPendingMocks.clear(requirerIndex) && !m_originalsRestoredAfterPass && m_table.hasFilePath(ModuleID(requirerIndex)) && host().didRunOriginal) [[unlikely]]
         host().didRunOriginal(m_instance.globalObject, m_table.fullPath(ModuleID(requirerIndex)), OriginalRun::RunsAmongLoads);
     for (uint32_t file : m_filesByRequirer.take(requirerIndex)) {
+        if (requirerIndex < m_table.size())
+            m_requiresWhileEvaluating.remove(std::pair(ModuleID(requirerIndex), ModuleID(file)));
         if (auto requirers = m_requirersByFile.find(file); requirers != m_requirersByFile.end()) {
             requirers->value.ofLoad.remove(requirerIndex);
             requirers->value.ofMock.remove(requirerIndex);
@@ -3170,6 +3172,8 @@ void Modules::releaseLoadedModule(ModuleID module)
     }
     if (m_modulesFromBeforeMocks.clear(module.index())) [[unlikely]]
         keepRunFromBeforeMocks(module);
+    for (uint32_t file : filesRequiredByBody(module))
+        m_requiresWhileEvaluating.remove(std::pair(module, ModuleID(file)));
     loaded.requiredValue.set(*this, JSValue());
     loaded.moduleObjectFromRequire.set(*this, nullptr);
     loaded.exportsGivenToObjectMadeByRequire.set(*this, JSValue());
@@ -3473,6 +3477,18 @@ void Modules::restorePreloadInstances()
     }
 }
 
+Vector<uint32_t> Modules::filesRequiredByBody(ModuleID module) const
+{
+    Vector<uint32_t> files;
+    if (auto required = m_filesByRequirer.find(module.index()); required != m_filesByRequirer.end()) {
+        for (uint32_t file : required->value) {
+            if (m_requiresWhileEvaluating.contains(std::pair(module, ModuleID(file))))
+                files.append(file);
+        }
+    }
+    return files;
+}
+
 void Modules::keepRunFromBeforeMocks(ModuleID module)
 {
     Environment* instance = currentInstance(module);
@@ -3481,7 +3497,7 @@ void Modules::keepRunFromBeforeMocks(ModuleID module)
     // The original that a mock has set aside goes for good with that mock.
     if (isUnderActualKey(module) || hasIntactOriginal(module))
         return;
-    RunFromBeforeMocks run { .momentOfLoad = momentLinked(module), .entryParent = m_entryParents.getOptional(module).value_or(ModuleID()) };
+    RunFromBeforeMocks run { .momentOfLoad = momentLinked(module), .entryParent = m_entryParents.getOptional(module).value_or(ModuleID()), .filesRequiredByBody = filesRequiredByBody(module) };
     if (!m_linkMoments.isEmpty()) {
         run.linkMoment = m_linkMoments[module.index()];
         run.linkTestFile = m_linkTestFiles[module.index()];
@@ -3534,6 +3550,7 @@ void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
     RunFromBeforeMocks run {
         .momentOfLoad = momentLinked(facade),
         .entryParent = m_entryParents.getOptional(file).value_or(ModuleID()),
+        .filesRequiredByBody = filesRequiredByBody(file),
         .isImported = status(facade) == ModuleStatus::Evaluated,
         .hasLinkedImporter = exporting.hasLinkedImporter,
         .isExportsVariableTakenOffModuleObject = loaded.isExportsVariableTakenOffModuleObject,
@@ -3544,6 +3561,8 @@ void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
     };
     if (auto required = m_filesByRequirer.find(file.index()); required != m_filesByRequirer.end())
         run.filesRequired = copyToVector(required->value);
+    if (auto requirers = m_requirersByFile.find(file.index()); requirers != m_requirersByFile.end())
+        run.requirers = copyToVector(requirers->value.ofLoad);
     m_releasedRunsFromBeforeMocks.set(file, WTF::move(run));
     MarkedArgumentBuffer values;
     forEachValueOfCommonJSRun(file, [&](const auto& get, const auto&) { values.append(get()); });
@@ -3578,7 +3597,11 @@ void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, J
     if (run.isModuleObjectBoundToExports)
         bindExportsVariableAgain(file);
     LoadedModule& exporting = ensureLoaded(facade);
-    if (auto* word = static_cast<ModuleNamespace*>(exporting.loadWord.get()))
+    // As in releaseExportsOfLoad().
+    auto* word = static_cast<ModuleNamespace*>(exporting.loadWord.get());
+    if (!word)
+        word = dynamicDowncast<ModuleNamespace>(namespaceIfCreated(facade, ModulePhase::Evaluation));
+    if (word && word->isReleasedLoad())
         word->bringBackLoad(*m_instance.vm);
     exporting.hasLinkedImporter = run.hasLinkedImporter;
     exporting.capturedFieldsAreOfESModule = run.capturedFieldsAreOfESModule;
@@ -3589,10 +3612,21 @@ void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, J
     m_modulesLoadedBesideGroups.set(facade.index());
     setMomentOfLoad(facade.index(), run.momentOfLoad);
     for (uint32_t required : run.filesRequired) {
-        m_requirersByFile.add(required, Requirers()).iterator->value.ofLoad.add(file.index());
+        Requirers& requirers = m_requirersByFile.add(required, Requirers()).iterator->value;
+        (activeMock(ModuleID(required)) ? requirers.ofMock : requirers.ofLoad).add(file.index());
         m_filesByRequirer.add(file.index(), ModuleIndexSet()).iterator->value.add(required);
     }
+    // What has required the file and stayed loaded still holds this run. What was released with it adds itself.
+    for (uint32_t requirer : run.requirers) {
+        if (auto required = m_filesByRequirer.find(requirer); required != m_filesByRequirer.end() && required->value.contains(file.index()))
+            m_requirersByFile.add(file.index(), Requirers()).iterator->value.ofLoad.add(requirer);
+    }
     m_filesThatRanBeforeTestFile.set(file.index());
+    // Only the replacement was under the mock that ended.
+    for (ModuleID each : { file, facade }) {
+        m_modulesReleasedByLoader.clear(each.index());
+        m_importersOfMockThatEnded.clear(each.index());
+    }
     unsettleForLinks(facade);
 }
 
@@ -3612,9 +3646,17 @@ void Modules::restoreRunFromBeforeMocks(ModuleID module, const RunFromBeforeMock
         }
     } else
         restoreCommonJSRun(module, run, uncheckedDowncast<JSCellButterfly>(saved));
+    for (uint32_t file : run.filesRequiredByBody)
+        m_requiresWhileEvaluating.add(std::pair(module, ModuleID(file)));
     m_modulesOwedToImportersThatRan.clear(module.index());
     if (run.entryParent && !m_modulesWithKnownParent.set(module.index()))
         m_entryParents.set(module, run.entryParent);
+}
+
+void Modules::forgetRunFromBeforeMocks(ModuleID module)
+{
+    if (m_releasedRunsFromBeforeMocks.remove(module))
+        ensureLoaded(module).runFromBeforeMocks.set(*this, nullptr);
 }
 
 // What the running test file has yet to come to by its import statements is linked to the runs that earlier mocks released, so another mock has to reach those.
@@ -3654,6 +3696,9 @@ void Modules::restoreRunsFromBeforeMocks()
         // Its replacement is still being evaluated. The end of the next test file tries again.
         if (hasReplacement(module))
             return false;
+        // The program has deleted its entry, and the host loads it since.
+        if (isEvicted(module))
+            return false;
         restoreRunFromBeforeMocks(module, run);
         restored.append(module);
         m_modulesFromBeforeMocks.set(module.index());
@@ -3670,6 +3715,21 @@ void Modules::restoreRunsFromBeforeMocks()
         tryReleaseModule(module);
         return true;
     })) { }
+    // The same for what holds a run that does not come back, also if no mock released the holder.
+    if (!m_releasedRunsFromBeforeMocks.isEmpty() || !m_requirersOfDeletedFiles.isEmpty()) {
+        auto missing = copyToVector(m_releasedRunsFromBeforeMocks.keys());
+        missing.appendVector(copyToVector(m_requirersOfDeletedFiles.keys()));
+        BitVector holders = importersAndRequirersAbove(missing.span());
+        m_requirersOfDeletedFiles.clear();
+        for (size_t index : holders) {
+            if (m_modulesFromBeforeMocks.clear(index))
+                tryReleaseModule(ModuleID(index));
+        }
+        for (ModuleID module : missing) {
+            if (ModuleStatus current = status(module); current != ModuleStatus::Evaluating && current != ModuleStatus::EvaluatingAsync)
+                forgetRunFromBeforeMocks(module);
+        }
+    }
     // What ran under a mock has read the exports that it patched, also from the module that declares them.
     for (size_t module : std::exchange(m_modulesPatchedThroughOthers, { }))
         releaseImportersOf(moduleWithExportsOf(ModuleID(module)), ReleasedImporters::All);
