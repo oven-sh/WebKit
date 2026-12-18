@@ -923,13 +923,13 @@ bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root, TopLevelAwait topL
                 records.append(record);
                 continue;
             }
-            if (!moduleData.linkFollowsRequests() || status(module) != ModuleStatus::Unlinked) {
-                if (topLevelAwait == TopLevelAwait::IsNotAllowed && status(module) == ModuleStatus::EvaluatingAsync)
-                    return false;
-                continue;
-            }
-            if (topLevelAwait == TopLevelAwait::IsNotAllowed && moduleData.hasTopLevelAwait())
+            ModuleStatus moduleStatus = status(module);
+            // A module that is linked already doesn't keep the load waiting, but it may have a top-level await that is yet to run.
+            bool mayAwait = topLevelAwait == TopLevelAwait::IsNotAllowed && moduleStatus <= ModuleStatus::Linked;
+            if ((mayAwait && moduleData.hasTopLevelAwait()) || (topLevelAwait == TopLevelAwait::IsNotAllowed && moduleStatus == ModuleStatus::EvaluatingAsync))
                 return false;
+            if (!moduleData.linkFollowsRequests() || (moduleStatus != ModuleStatus::Unlinked && !mayAwait))
+                continue;
             for (const ModuleRequestData& request : m_table.requests(module)) {
                 if (!request.isRequire)
                     modules.append(request.targetModule());
@@ -957,7 +957,8 @@ bool Modules::finishLoadIfAllModulesAreThere(RootOfLink root, TopLevelAwait topL
             continue;
         if (topLevelAwait == TopLevelAwait::IsNotAllowed && (cyclic->hasTLA() || cyclic->status() == CyclicModuleRecord::Status::EvaluatingAsync) && cyclic->status() != CyclicModuleRecord::Status::Evaluated)
             return false;
-        if (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked)
+        bool isLinkedAndMayAwait = topLevelAwait == TopLevelAwait::IsNotAllowed && cyclic->status() == CyclicModuleRecord::Status::Linked;
+        if (cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked && !isLinkedAndMayAwait)
             continue;
         for (const AbstractModuleRecord::ModuleRequest& request : cyclic->requestedModules()) {
             if (request.m_phase == ModulePhase::Source)
