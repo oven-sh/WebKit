@@ -450,6 +450,8 @@ All calls of `CyclicModuleRecord::link()` share one claim, and can run getters a
 that thread links without waiting, whichever of the two came first (`GivesWay`). If it would meet a record that is half linked, it goes on waiting, and that code gets
 the unfinished module instead. While another thread has that claim too, a link that comes to a half-linked record which is not on its own stack throws a `TypeError`.
 It does not wait first, and the main thread's loader keeps the error. The check misses a record behind a compiled one of the same cycle, which is `Linked` earlier.
+Other threads must not see a compiled module that is `Linking`. So a link that has one, and needs to run a compiled CommonJS file or to capture its exports, unwinds, does that, and
+begins again (`Modules::leaveLinkIfNeededFor()`). Once there are threads and uncompiled code has imported a compiled module, it does the same for any such file that has not finished.
 
 Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
 state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.

@@ -3597,8 +3597,15 @@ void Modules::runFileThatWaitsForItsTurn(ModuleID module)
     if (data(m_table.moduleBehindFacade(module).value_or(module)).isImportedAsESModule())
         return;
     for (ModuleID held : { module, m_table.moduleBehindFacade(module).value_or(module) }) {
-        if (ModuleRecord* record = recordIfExists(held); record && record->takeRunsInItsTurn()) [[unlikely]]
-            return evaluateFilesOfLevel(held, true);
+        if (ModuleRecord* record = recordIfExists(held); record && record->takeRunsInItsTurn()) [[unlikely]] {
+            if (!threadsEnabled())
+                return evaluateFilesOfLevel(held, true);
+            auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+            leaveLinkIfNeededFor(StepOfLink::RunFileInItsTurn, held);
+            RETURN_IF_EXCEPTION(scope, void());
+            SetForScope isLinkListed(ofThread().isLinkListed, false);
+            RELEASE_AND_RETURN(scope, evaluateFilesOfLevel(held, true));
+        }
     }
 }
 

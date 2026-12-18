@@ -12046,6 +12046,12 @@ LinkScope::~LinkScope()
     m_modules->ofThread().isLinkListed = m_wasListed;
 }
 
+bool ModuleRecord::takeStepOutsideLink(JSGlobalObject* globalObject)
+{
+    auto modules = modulesOf(globalObject);
+    return modules && modules->takeStepOutsideLink();
+}
+
 void ModuleRecord::didFailLink(JSGlobalObject* globalObject)
 {
     if (auto modules = modulesOf(globalObject))
@@ -12130,6 +12136,8 @@ void ModuleRecord::checkAccessFromUncompiledReferrer(JSGlobalObject* globalObjec
         modules->refuseToShowExportsOf(*found);
         return;
     }
+    if (threadsEnabled() && modules->data(*found).kind != ModuleKind::External && !modules->data(*found).isOfLibrary()) [[unlikely]]
+        globalObject->moduleLoader()->didImportCompiledModuleFromUncompiledCode();
     ModuleRequesterScope requesterScope(globalObject, modules->requesterForRegistryKey(requesterKey.isSymbol() ? emptyString() : requesterKey.string()));
     checkModuleAccess(globalObject, *found, LoadKind::Import);
 }

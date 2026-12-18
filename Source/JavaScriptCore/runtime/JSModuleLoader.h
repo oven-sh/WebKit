@@ -322,7 +322,15 @@ public:
 
     void addResolutionFailure(VM&, const ResolutionMapKey&, JSValue error);
 
+#if ENABLE(AOT)
+    // Only tracked with threads.
+    void didImportCompiledModuleFromUncompiledCode() { m_hasUncompiledImporterOfCompiledModule = true; }
+    bool hasUncompiledImporterOfCompiledModule() const { return m_hasUncompiledImporterOfCompiledModule; }
+#endif
+
 private:
+    bool mustFinishFetch(VM&, AbstractModuleRecord* loaded, ScriptFetchParameters::Type);
+
     JSModuleLoader(VM&, Structure*, JSScope* moduleScope);
     void finishCreation(JSGlobalObject*, VM&);
 
@@ -375,6 +383,7 @@ private:
 #endif
 #if ENABLE(AOT)
     bool m_hasAliasedLoadedModules { false };
+    bool m_hasUncompiledImporterOfCompiledModule { false };
     JSGlobalObject* m_realmWithLoadsWithoutCells { nullptr };
     UniquedStringImpl* m_moduleBeingMadeInline { nullptr };
 #endif
