@@ -10188,6 +10188,13 @@ bool requireRunsMocks(VM& vm)
     return vm.aotState().requireRunsMocks;
 }
 
+void resumeInterruptedLoads(JSGlobalObject* realm)
+{
+    auto modules = modulesOf(realm);
+    if (modules && !modules->isEvaluatingBuiltinModule())
+        modules->transferGraphsToLoader();
+}
+
 String requirerPath(JSGlobalObject* realm, ModuleID required)
 {
     auto modules = modulesOf(realm);
