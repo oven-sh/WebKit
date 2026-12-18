@@ -3109,9 +3109,8 @@ class YarrGenerator final : public YarrJITInfo {
     {
 #if !defined(YARR_FOR_IMAGE)
         generateReadLimitChecks();
-        m_abortExecution.append(m_hitReadLimit);
-        if (m_leavesLongSearches)
-            m_abortExecution.append(std::exchange(m_hitMatchLimit, { }));
+        // What m_abortExecution holds gives up without having read much, and needs no table.
+        m_hitMatchLimit.append(m_hitReadLimit);
 #endif
         if (m_abortExecution.empty() && m_hitMatchLimit.empty())
             return;
@@ -13429,9 +13428,15 @@ public:
                 m_hasTurnsOfSubject = m_jit.label();
             } else
 #else
-            if (m_leavesLongSearches)
+#if CPU(X86_64) || CPU(ARM64)
+            if (m_leavesLongSearches) {
                 m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight, leastReadsBeforeHandingOver + 1), m_regs.remainingMatchCount);
-            else
+                // The count is a word of 32 bits.
+                MacroAssembler::Jump fits = m_jit.branch64(MacroAssembler::BelowOrEqual, m_regs.remainingMatchCount, MacroAssembler::TrustedImm32(matchLimit));
+                m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
+                fits.link(&m_jit);
+            } else
+#endif
 #endif
             m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
 

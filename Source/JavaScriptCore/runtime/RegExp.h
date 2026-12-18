@@ -88,6 +88,10 @@ public:
 
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(RegExp, m_flags); }
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }
+#if ENABLE(YARR_JIT)
+    // For tests: how many matches the JIT's code has left because it had read too much.
+    unsigned matchesBehindReadLimit() const { return m_regExpJITCode ? m_regExpJITCode->matchesBehindReadLimit() : 0; }
+#endif
     static constexpr ptrdiff_t offsetOfState() { return OBJECT_OFFSETOF(RegExp, m_state); }
 #if ENABLE(AOT)
     static constexpr uint8_t stateWithImageCode() { return ImageCode; }

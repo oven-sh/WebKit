@@ -669,6 +669,7 @@ Yarr::YarrCodeBlock* RegExp::codeWithoutReadLimit(VM& vm, StringView s, Yarr::Ex
 
 NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
+    m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     if (auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)))
         return static_cast<int>(*start);
@@ -687,6 +688,7 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned sta
 
 NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset)
 {
+    m_regExpJITCode->didMatchBehindReadLimit();
     Vector<int, 32> offsetVector;
     offsetVector.grow(offsetVectorSize());
     unsigned* offsets = reinterpret_cast<unsigned*>(offsetVector.mutableSpan().data());

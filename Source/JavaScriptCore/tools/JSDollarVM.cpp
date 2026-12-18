@@ -79,6 +79,7 @@
 #include "ProbeContext.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "PropertyRun.h"
+#include "RegExpObject.h"
 #include "Scribble.h"
 #include "ShadowChicken.h"
 #include "Snippet.h"
@@ -2248,6 +2249,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionGetPID);
 static JSC_DECLARE_HOST_FUNCTION(functionVMTaintedState);
 static JSC_DECLARE_HOST_FUNCTION(functionHaveABadTime);
 static JSC_DECLARE_HOST_FUNCTION(functionIsHavingABadTime);
+static JSC_DECLARE_HOST_FUNCTION(functionRegExpMatchesBehindReadLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionMakePropertiesImmutable);
 static JSC_DECLARE_HOST_FUNCTION(functionHasImmutableProperties);
 static JSC_DECLARE_HOST_FUNCTION(functionCallWithStackSize);
@@ -3404,6 +3406,21 @@ JSC_DEFINE_HOST_FUNCTION(functionHaveABadTime, (JSGlobalObject* globalObject, Ca
 
     target->haveABadTime(vm);
     return JSValue::encode(jsBoolean(true));
+}
+
+// Returns how many matches of a regular expression its JIT code has left to the interpreter because it had read too much.
+// Usage: $vm.regExpMatchesBehindReadLimit(regExp)
+JSC_DEFINE_HOST_FUNCTION(functionRegExpMatchesBehindReadLimit, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* object = dynamicDowncast<RegExpObject>(callFrame->argument(0));
+    if (!object)
+        return JSValue::encode(jsUndefined());
+#if ENABLE(YARR_JIT)
+    return JSValue::encode(jsNumber(object->regExp()->matchesBehindReadLimit()));
+#else
+    return JSValue::encode(jsNumber(0));
+#endif
 }
 
 // Checks if the object (or its global if the object is not a global) is having a bad time.
@@ -6407,6 +6424,7 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, alwaysAllow, "haveABadTime"_s, functionHaveABadTime, 1);
     addFunction(vm, alwaysAllow, "isHavingABadTime"_s, functionIsHavingABadTime, 1);
+    addFunction(vm, alwaysAllow, "regExpMatchesBehindReadLimit"_s, functionRegExpMatchesBehindReadLimit, 1);
     addFunction(vm, alwaysAllow, "makePropertiesImmutable"_s, functionMakePropertiesImmutable, 1);
     addFunction(vm, alwaysAllow, "hasImmutableProperties"_s, functionHasImmutableProperties, 1);
 

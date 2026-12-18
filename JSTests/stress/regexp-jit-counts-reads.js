@@ -5,7 +5,7 @@ function shouldBe(actual, expected, what)
         throw new Error(what + ": " + JSON.stringify(actual)?.slice(0, 200) + " instead of " + JSON.stringify(expected)?.slice(0, 200));
 }
 
-const length = 5000;
+const length = 3000;
 const letters = "a".repeat(length);
 const wide = "あ".repeat(length);
 
@@ -41,30 +41,61 @@ for (const [regExp, subject, expected] of searches) {
     shouldBe(subject.replace(global, "") === subject, expected === null, regExp + " replace()");
 }
 
+// How many matches of a regular expression its code has left because it had read too much.
+const countsReads = jscOptions().useJIT && jscOptions().useRegExpJIT && !jscOptions().useRegExpImageMode;
+function matchesLeft(regExp)
+{
+    return $vm.regExpMatchesBehindReadLimit(regExp);
+}
+
 // A long run that is no match.
-const run = 300000;
 for (const [regExp, unit, rest, index] of [
     [/\s+$/, " ", "1 b", null],
-    [/\s+$/, " ", "1 ", run + 1],
-    [/ +$/, " ", "1 ", run + 1],
-    [/[a-z]+$/, "a", "1ab", run + 1],
-    [/(a+)$/, "a", "1a", run + 1],
-    [/\s*,$/, " ", "1,", run + 1],
+    [/\s+$/, " ", "1 ", length + 1],
+    [/ +$/, " ", "1 ", length + 1],
+    [/[a-z]+$/, "a", "1ab", length + 1],
+    [/(a+)$/, "a", "1a", length + 1],
+    [/\s*,$/, " ", "1,", length + 1],
     [/[ \t]+\n/, "\t", "1\n", null],
     [/\w+@/, "a", " @", null],
     [/(\w+)\s*=/, "a", "- =", null],
 ]) {
-    const subject = unit.repeat(run) + rest;
+    const subject = unit.repeat(length) + rest;
+    const before = matchesLeft(regExp);
     shouldBe(exec(regExp, subject)?.[0] ?? null, index, regExp + " on one run");
+    if (countsReads)
+        shouldBe(matchesLeft(regExp) > before, true, regExp + " is left by exec()");
+    const between = matchesLeft(regExp);
     shouldBe(regExp.test(subject), index !== null, regExp + " test() on one run");
+    if (countsReads)
+        shouldBe(matchesLeft(regExp) > between, true, regExp + " is left by test()");
+}
+
+// The code also gives up where a group has matched nothing. It hasn't read much there, and the matches are many.
+for (const regExp of [/(?:\s*){2}=/g, /(a*|b){2}=/g, /(|\s*)+=/g, /(?:[a-z]*|[0-9]+){1,3}=/g]) {
+    const matches = 500;
+    const subject = "key=value;".repeat(matches);
+    shouldBe(subject.replace(regExp, "").includes("="), false, regExp + " replace()");
+    let found = 0;
+    while (regExp.exec(subject))
+        ++found;
+    shouldBe(found, matches, regExp + " exec()");
+    while (regExp.test(subject))
+        --found;
+    shouldBe(found, 0, regExp + " test()");
+    shouldBe(matchesLeft(regExp), 0, regExp + " has not read too much");
 }
 
 // Two groups of one name.
 {
+    const letters = "a".repeat(1000);
     const regExp = /(?:(?!(?:a|b)*d)a)*c(?:(?<n>y)|(?<n>z))?/;
     shouldBe(regExp.test(letters + "cz"), true, regExp + " test()");
     shouldBe(exec(regExp, letters + "cz"), [0, letters + "cz", undefined, "z"], regExp + " exec()");
-    shouldBe(regExp.test(letters), false, regExp + " test() without a match");
+    const before = matchesLeft(regExp);
+    shouldBe(regExp.test("a".repeat(200)), false, regExp + " test() without a match");
+    if (countsReads)
+        shouldBe(matchesLeft(regExp) > before, true, regExp + " is left without a match");
 }
 
 // In optimized code.

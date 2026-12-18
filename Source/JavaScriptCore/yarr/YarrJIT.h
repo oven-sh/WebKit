@@ -305,9 +305,12 @@ public:
         : m_regExp(regExp)
     { }
 
-    // Its code counts the characters that it reads, and gives a match up with JSRegExpResult::JITCodeFailure where it has read too many: see YarrGenerator::planReadLimit().
+    // Its code counts the characters that it reads, and gives a match up with JSRegExpResult::ErrorHitLimit where it has read too many: see YarrGenerator::planReadLimit().
     bool countsReads() const { return m_countsReads; }
     void setCountsReads() { m_countsReads = true; }
+    // For tests.
+    unsigned matchesBehindReadLimit() const { return m_matchesBehindReadLimit; }
+    void didMatchBehindReadLimit() { ++m_matchesBehindReadLimit; }
     // The same pattern without the count, for a match that the interpreter can't make in a time in proportion to the length.
     YarrCodeBlock& ensureCodeWithoutReadLimit()
     {
@@ -325,7 +328,6 @@ public:
     void setFallBackWithFailureReason(JITFailureReason failureReason) { m_failureReason = failureReason; }
     std::optional<JITFailureReason> failureReason() { return m_failureReason; }
 
-    size_t codeSize() const { return m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size() + (m_codeWithoutReadLimit ? m_codeWithoutReadLimit->codeSize() : 0); }
     bool has8BitCode() { return !!m_ref8; }
     static constexpr ptrdiff_t offsetOf8BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref8); }
     static constexpr ptrdiff_t offsetOf16BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref16); }
@@ -479,7 +481,10 @@ public:
 
     size_t size() const
     {
-        return m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size();
+        size_t size = m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size();
+        if (auto* code = m_codeWithoutReadLimit.get())
+            size += code->size();
+        return size;
     }
 
     void clear(const AbstractLocker&)
@@ -521,6 +526,7 @@ private:
 
     std::optional<JITFailureReason> m_failureReason;
     std::unique_ptr<YarrCodeBlock> m_codeWithoutReadLimit;
+    unsigned m_matchesBehindReadLimit { 0 };
     bool m_countsReads { false };
     bool m_mayCountReads { true };
 };
