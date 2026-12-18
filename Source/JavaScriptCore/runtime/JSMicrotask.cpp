@@ -1751,6 +1751,21 @@ static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& v
     if (status == JSPromise::Status::Fulfilled) {
         auto* record = downcast<AbstractModuleRecord>(argument1);
 #if ENABLE(AOT)
+        auto* shared = threadsEnabled() && vm.group()->hasThreads() && context->evaluate() ? AOT::compiledModule(vm, record) : nullptr;
+        if (shared) [[unlikely]]
+            shared->adoptStatusIfNeeded();
+        // Its entry counts as loaded with its part of a larger load, which has failed or is still under way.
+        if (shared && shared->status() == CyclicModuleRecord::Status::New) [[unlikely]] {
+            JSPromise* loaded = context->loader()->loadRequestedModules(globalObject, record, context->scriptFetcher());
+            if (scope.exception()) {
+                resultPromise->rejectWithCaughtException(vm, scope);
+                return;
+            }
+            JSPromise* loadedRecord = JSPromise::create(vm, globalObject->promiseStructure());
+            loaded->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, loadedRecord, record);
+            loadedRecord->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadLinkEvaluateSettled, resultPromise, context);
+            return;
+        }
         // The load of a compiled module may settle ahead of modules below it that another load has come to, see
         // ModuleGraphLoadingState::setRootState(). This load comes to them too. It doesn't wait where all of them are there: what it still waits
         // for may be a CommonJS module that is running and that has called for this load.
@@ -1764,23 +1779,6 @@ static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& v
         }
 #endif
         if (context->evaluate()) {
-#if ENABLE(AOT)
-            auto* shared = threadsEnabled() && vm.group()->hasThreads() ? AOT::compiledModule(vm, record) : nullptr;
-            if (shared) [[unlikely]]
-                shared->adoptStatusIfNeeded();
-            // Its entry counts as loaded with its part of a larger load, which has failed or is still under way.
-            if (shared && shared->status() == CyclicModuleRecord::Status::New) [[unlikely]] {
-                JSPromise* loaded = context->loader()->loadRequestedModules(globalObject, record, context->scriptFetcher());
-                if (scope.exception()) {
-                    resultPromise->rejectWithCaughtException(vm, scope);
-                    return;
-                }
-                JSPromise* loadedRecord = JSPromise::create(vm, globalObject->promiseStructure());
-                loaded->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, loadedRecord, record);
-                loadedRecord->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadLinkEvaluateSettled, resultPromise, context);
-                return;
-            }
-#endif
             record->link(globalObject, context->scriptFetcher());
             JSModuleLoader::attachErrorInfo(globalObject, scope, record, record->moduleKey(), record->moduleType(), JSModuleLoader::ModuleFailure::Kind::Instantiation);
             if (scope.exception()) {

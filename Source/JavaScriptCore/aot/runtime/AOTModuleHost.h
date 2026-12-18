@@ -209,6 +209,7 @@ JS_EXPORT_PRIVATE bool isResolvingImportCall(VM&);
 JS_EXPORT_PRIVATE bool isResolvingImportCallWithoutAttributes(VM&);
 JS_EXPORT_PRIVATE bool requireRunsMocks(VM&);
 // Lets the loader go on with the loads whose CommonJS files are running, as an import() in one of the files does.
+// Once a file has started the first Thread, a load that reaches code from disk is left to the end of that file at the latest.
 JS_EXPORT_PRIVATE void resumeInterruptedLoads(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool isCurrentRequireTarget(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isEvictedDataFile(JSGlobalObject*, ModuleID);

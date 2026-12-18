@@ -1872,13 +1872,20 @@ void Modules::resumeDeferredLoadsWithoutImporter(ModuleID moduleOrFacade)
     resumeDeferredRequests(file);
 }
 
-void Modules::resumeDeferredLoadsOfFinishedFiles()
+void Modules::resumeDeferredLoadsOfFinishedFiles(FilesOfOtherThreads filesOfOtherThreads)
 {
     if (!hasDeferredLoads()) [[likely]]
         return;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     Vector<ModuleID, 2> files;
     auto appendIfFinished = [&](ModuleID file) {
+        // isEvaluatedByLoader() only knows the files of this thread.
+        if (threadsEnabled() && filesOfOtherThreads == FilesOfOtherThreads::Skip) [[unlikely]] {
+            for (ModuleID each : { file, m_table.facadeOf(file).value_or(file) }) {
+                if (ModuleClaim::isOwnedByOtherThread(*m_instance.vm, nameOfClaim(each).impl()) && threadsShareLoader())
+                    return;
+            }
+        }
         if (!isEvaluatedByLoader(file) && !files.contains(file))
             files.append(file);
     };
@@ -5276,7 +5283,9 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     RETURN_IF_EXCEPTION(scope, void());
     // The load may only wait for the CommonJS module whose require() this is. Where all code is compiled, such a require() is refused, as in plain Bun.
     bool involvesCodeFromDisk = requiredFrom == RequiredFrom::Disk || moduleData.reachesUncompiledCode();
-    if (runsStepsOfLoader && involvesCodeFromDisk && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
+    // Not once a Thread has started: the load may wait for another thread, and have files left to run.
+    if (runsStepsOfLoader && involvesCodeFromDisk && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()
+        && !(threadsEnabled() && m_instance.vm->group()->hasThreads())) [[unlikely]] {
         evaluateRootIfAllModulesAreThere(module, TopLevelAwait::IsNotAllowed);
         RETURN_IF_EXCEPTION(scope, void());
     }

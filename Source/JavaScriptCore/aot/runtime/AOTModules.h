@@ -4352,7 +4352,8 @@ private:
     void resumeDeferredRequests(ModuleID file);
     void resumeDeferredImports(ModuleID file, uint8_t jobsUntilLoaded);
     void resumeDeferredLoadsWithoutImporter(ModuleID moduleOrFacade);
-    void resumeDeferredLoadsOfFinishedFiles();
+    enum class FilesOfOtherThreads : bool { Include, Skip };
+    void resumeDeferredLoadsOfFinishedFiles(FilesOfOtherThreads = FilesOfOtherThreads::Include);
     bool hasKey(ModuleID file, const Identifier& key);
     std::optional<ModuleID> fileWithDeferredLoads(const Identifier& key);
     std::optional<ModuleID> m_rootAwaitingLoader;

@@ -1457,7 +1457,7 @@ void Modules::resumeDeferredLoadsAfterLoad()
     if (m_rootAwaitingLoader && status(*m_rootAwaitingLoader) <= ModuleStatus::Linked)
         return;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
-    resumeDeferredLoadsOfFinishedFiles();
+    resumeDeferredLoadsOfFinishedFiles(FilesOfOtherThreads::Skip);
     scope.clearExceptionExceptTermination();
 }
 
@@ -10191,7 +10191,7 @@ bool requireRunsMocks(VM& vm)
 void resumeInterruptedLoads(JSGlobalObject* realm)
 {
     auto modules = modulesOf(realm);
-    if (modules && !modules->isEvaluatingBuiltinModule())
+    if (modules && !modules->isEvaluatingBuiltinModule() && !modules->tryPostponeTransferToEndOfFile())
         modules->transferGraphsToLoader();
 }
 
