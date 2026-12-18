@@ -11670,13 +11670,16 @@ void ModuleRecord::readDeferredExportsOfImports(const LinkPreparation& preparati
     modules().readDeferredExportsOfImports(m_module, preparation);
 }
 
+bool ModuleRecord::linksWithOtherModules() const
+{
+    return modules().data(m_module).reachesUncompiledCode();
+}
+
 bool ModuleRecord::linksWithOtherModules(JSGlobalObject* globalObject, AbstractModuleRecord* root)
 {
-    Modules* modules = modulesOf(globalObject);
-    if (!modules || !dynamicDowncast<CyclicModuleRecord>(root))
-        return false;
-    auto* compiled = dynamicDowncast<ModuleRecord>(root);
-    return !compiled || modules->data(compiled->module()).reachesUncompiledCode();
+    if (auto* compiled = dynamicDowncast<ModuleRecord>(root))
+        return compiled->linksWithOtherModules();
+    return modulesOf(globalObject) && dynamicDowncast<CyclicModuleRecord>(root);
 }
 
 void ModuleRecord::listImporters(JSGlobalObject* globalObject, AbstractModuleRecord* root, LinkPreparation& preparation)

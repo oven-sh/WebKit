@@ -1990,11 +1990,14 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+#if ENABLE(AOT)
+    auto* compiled = AOT::compiledModule(vm, this);
+#endif
 #if USE(BUN_JSC_ADDITIONS)
     {
         LinkPreparation preparation(moduleLoader());
 #if ENABLE(AOT)
-        preparation.listsImportersOfWholeGraph = vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
+        preparation.listsImportersOfWholeGraph = compiled ? compiled->linksWithOtherModules() : vm.hasCompiledCode() && AOT::ModuleRecord::linksWithOtherModules(globalObject, this);
 #endif
         generateDeferredSyntheticModules(globalObject, preparation);
         RETURN_IF_EXCEPTION(scope, void());
@@ -2021,7 +2024,7 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     }
 #endif
 #if ENABLE(AOT)
-    if (auto* compiled = AOT::compiledModule(vm, this)) {
+    if (compiled) {
         compiled->adoptStatusIfNeeded();
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
