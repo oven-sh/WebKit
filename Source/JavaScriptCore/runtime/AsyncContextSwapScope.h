@@ -268,9 +268,6 @@ private:
 // A plain ModuleLoaderAsyncContextScope is not a job and is never on the stack. It can enter the context of its load on
 // top of another value: when its job entered nothing, or inside the nested jobs above. Suspension ignores it, because it
 // reinstates the context that a job saved and not the current value of the slot.
-//
-// m_outerJob is deliberately left uninitialized, so that a scope that enters nothing does not write it. It is written on
-// entry and only read from scopes that entered. (-ftrivial-auto-var-init=zero zeroes it along with the rest of the scope.)
 class ModuleLoaderJobAsyncContextScope : public ModuleLoaderAsyncContextScope {
 public:
     ALWAYS_INLINE ModuleLoaderJobAsyncContextScope(VM& vm, JSGlobalObject* globalObject, JSValue asyncContext)
@@ -317,7 +314,7 @@ protected:
     }
 
 private:
-    ModuleLoaderJobAsyncContextScope* m_outerJob;
+    ModuleLoaderJobAsyncContextScope* m_outerJob { nullptr };
 #endif
 };
 
@@ -368,7 +365,8 @@ private:
     VM& m_vm;
     JSValue m_moduleLoadAsyncContext;
     ModuleEvaluationAsyncContextScope* m_outer;
-    bool m_calledByScript { false };
+    // Not a bool: its padding would keep most of a stale pointer, which the conservative scan finds while the modules run.
+    uintptr_t m_calledByScript { false };
 };
 
 } // namespace JSC
