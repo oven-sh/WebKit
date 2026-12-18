@@ -35,6 +35,7 @@
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
 #include "DOMJITCallDOMGetterSnippet.h"
+#include "DecimalObject.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "RegExpConstructor.h"
@@ -3448,6 +3449,12 @@ private:
             break;
         }
 
+        case CheckNotBothDecimals: {
+            fixupCheckNotBothDecimals(node);
+            node->remove(m_graph);
+            break;
+        }
+
         case CallDOMGetter: {
             DOMJIT::CallDOMGetterSnippet* snippet = node->callDOMGetterData()->snippet;
             fixEdge<CellUse>(node->child1()); // DOM.
@@ -5505,6 +5512,62 @@ private:
             }
         }
         return false;
+    }
+
+    __attribute__((minsize)) void fixupCheckNotBothDecimals(Node* node)
+    {
+        if (node->isDecimalOperatorThatHasNotRun()) {
+            m_graph.m_learnsFromExitSitesAlone = true;
+            m_insertionSet.insertNode(m_indexInBlock, SpecNone, ForceOSRExit, node->origin);
+            return;
+        }
+
+        Node* left = node->child1().node();
+        Node* right = node->child2().node();
+        // Mostly the ordinary operator is about to check the same. With numbers as well as cells on one side it checks nothing.
+        auto isMixed = [](Node* operand) { return (operand->prediction() & SpecFullNumber) && (operand->prediction() & SpecCell); };
+        if (!m_graph.hasExitSite(node->origin.semantic, BadType) && !isMixed(left) && !isMixed(right)) {
+            if (Node::shouldSpeculateInt32(left, right)) {
+                insertCheck<Int32Use>(left);
+                return;
+            }
+            for (Node* operand : { left, right }) {
+                if (operand->shouldSpeculateNumber()) {
+                    insertCheck<NumberUse>(operand);
+                    return;
+                }
+                if (operand->shouldSpeculateString()) {
+                    insertCheck<StringUse>(operand);
+                    return;
+                }
+            }
+        }
+
+        m_graph.m_learnsFromExitSitesAlone = true;
+        for (Node* operand : { left, right }) {
+            if (node->isDecimalOperatorThatMeetsOtherObjects() && operand->shouldSpeculateCell()) {
+                m_insertionSet.insertNode(m_indexInBlock, SpecNone, CheckNotJSCast, node->origin, OpInfo(DecimalObject::info()), Edge(operand, CellUse));
+                return;
+            }
+        }
+
+        auto hasTypeOfDecimal = [&](Node* operand) {
+            return m_insertionSet.insertNode(m_indexInBlock, SpecBoolean, IsCellWithType, node->origin, OpInfo(JSTypeRange { ObjectType, ObjectType }), Edge(operand));
+        };
+        auto checkIs = [&](JSValue constant, Node* value) {
+            m_insertionSet.insertNode(m_indexInBlock, SpecNone, CheckIsConstant, node->origin, OpInfo(m_graph.freeze(constant)), Edge(value));
+        };
+        if (left == right || !node->mayBothBeDecimals()) {
+            // Then the check folds.
+            bool isRightUnboxed = right->op() == GetLocal ? isFullNumberSpeculation(typeFilterFor(right->variableAccessData()->flushFormat())) : (defaultFlags(right->op()) & NodeResultMask) != NodeResultJS;
+            checkIs(jsBoolean(false), hasTypeOfDecimal(isRightUnboxed || (left->prediction() & SpecObjectOther) ? right : left));
+            return;
+        }
+        auto asBit = [&](Node* operand) {
+            return Edge(m_insertionSet.insertNode(m_indexInBlock, SpecInt32Only, BooleanToNumber, node->origin, Edge(hasTypeOfDecimal(operand), BooleanUse)), Int32Use);
+        };
+        Edge leftBit = asBit(left);
+        checkIs(jsNumber(0), m_insertionSet.insertNode(m_indexInBlock, SpecInt32Only, ArithBitAnd, node->origin, leftBit, asBit(right)));
     }
 
     NODELETE void fixupCheckJSCast(Node* node)

@@ -26,6 +26,7 @@
 #include "config.h"
 #include "PreciseJumpTargets.h"
 
+#include "DecimalOperatorPreamble.h"
 #include "JSCJSValueInlines.h"
 #include "PreciseJumpTargetsInlines.h"
 
@@ -44,7 +45,7 @@ static void getJumpTargetsForInstruction(Block* codeBlock, const JSInstructionSt
 }
 
 template<typename Block>
-void computePreciseJumpTargetsInternal(Block* codeBlock, const JSInstructionStream& instructions, Vector<JSInstructionStream::Offset, 32>& out)
+void computePreciseJumpTargetsInternal(Block* codeBlock, const JSInstructionStream& instructions, Vector<JSInstructionStream::Offset, 32>& out, std::span<const DecimalOperatorPreamble> withoutJumps = { })
 {
     ASSERT(out.isEmpty());
 
@@ -55,6 +56,11 @@ void computePreciseJumpTargetsInternal(Block* codeBlock, const JSInstructionStre
     }
 
     for (const auto& instruction : instructions) {
+        if (!withoutJumps.empty() && instruction.offset() >= withoutJumps.front().begin) [[unlikely]] {
+            if (instruction.offset() < withoutJumps.front().end)
+                continue;
+            skip(withoutJumps, 1);
+        }
         getJumpTargetsForInstruction(codeBlock, instruction, out);
     }
     
@@ -77,6 +83,11 @@ void computePreciseJumpTargetsInternal(Block* codeBlock, const JSInstructionStre
 void computePreciseJumpTargets(CodeBlock* codeBlock, Vector<JSInstructionStream::Offset, 32>& out)
 {
     computePreciseJumpTargetsInternal(codeBlock, codeBlock->instructions(), out);
+}
+
+void computePreciseJumpTargets(CodeBlock* codeBlock, std::span<const DecimalOperatorPreamble> withoutJumps, Vector<JSInstructionStream::Offset, 32>& out)
+{
+    computePreciseJumpTargetsInternal(codeBlock, codeBlock->instructions(), out, withoutJumps);
 }
 
 void computePreciseJumpTargets(CodeBlock* codeBlock, const JSInstructionStream& instructions, Vector<JSInstructionStream::Offset, 32>& out)
