@@ -2087,7 +2087,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
         bool loadEndsEarly = comesToCodeThatDoesNotLoad(root);
         RETURN_IF_EXCEPTION(scope, false);
         if (loadEndsEarly) {
-            m_rootAwaitingLoader = root;
+            setRootAwaitingLoader(root);
             return false;
         }
     }
@@ -2183,13 +2183,13 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                     holdJobsBehind(0, *failedFile);
                 }
                 if (!wasImportedDuringEvaluation(m_table.moduleBehindFacade(*failedFile).value_or(*failedFile))) {
-                    m_rootAwaitingLoader = root;
+                    setRootAwaitingLoader(root);
                     return true;
                 }
                 dropErrorOfFile(*failedFile);
             }
             if (m_moduleWithDeferredJobs || hasDeferredLoads()) {
-                m_rootAwaitingLoader = root;
+                setRootAwaitingLoader(root);
                 noteFilesLeftToLoader(true);
                 return true;
             }
@@ -2319,7 +2319,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                         setFailed(imported, exception->value());
                     if (queuedJobCount(jobs) != numberOfJobs)
                         holdJobsBehind(numberOfJobs, imported, jobs);
-                    m_rootAwaitingLoader = root;
+                    setRootAwaitingLoader(root);
                 }
                 return didRunFile;
             }
@@ -2331,8 +2331,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
             continue;
         if (didQueueJobs)
             holdJobsBehind(numberOfJobs, imported, jobs);
-        m_rootAwaitingLoader = root;
-        m_fileInFrontOfLoader = fileOf(imported);
+        setRootAwaitingLoader(root, fileOf(imported));
         noteFilesLeftToLoader(didRunFile);
         return didRunFile;
     }
@@ -2451,7 +2450,7 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
     Ref<MicrotaskQueue> jobsOfFile = MicrotaskQueue::create(vm);
     queue.moveTasksAfter(files.jobCountBeforeModule, jobsOfFile.get());
     m_canJobsOfFileTellWhenTextsCome |= !jobsOfFile->isEmpty() && isTestRun();
-    m_rootAwaitingLoader = files.root;
+    setRootAwaitingLoader(files.root);
     files.transferredModule = running;
     {
         DeferTerminationForAWhile deferTermination(vm);
@@ -2487,7 +2486,7 @@ void Modules::transferSynchronousLoad(EagerLoad& files)
     if (!files.moduleOrFacade || !vm.synchronousModuleQueue() || !vm.synchronousModuleQueue()->tasks.isEmpty())
         return;
     ModuleID running = *files.moduleOrFacade;
-    m_rootAwaitingLoader = files.root;
+    setRootAwaitingLoader(files.root);
     files.transferredModule = running;
     DeferTerminationForAWhile deferTermination(vm);
     SetForScope moduleBeingTransferred(m_moduleBeingTransferred, fileOf(running));
@@ -2679,7 +2678,7 @@ void Modules::didFailToLoadGraph(ModuleID root)
     resumeGraphsDeferredForImports();
     if (m_rootAwaitingLoader != root)
         return;
-    m_rootAwaitingLoader = std::nullopt;
+    setRootAwaitingLoader(std::nullopt);
     resumeDeferredJobs();
     resumeDeferredLoadsOfFinishedFiles();
 }
@@ -2687,7 +2686,7 @@ void Modules::didFailToLoadGraph(ModuleID root)
 void Modules::didLoadGraph(ModuleID root)
 {
     if (m_rootAwaitingLoader == root) [[unlikely]] {
-        m_rootAwaitingLoader = std::nullopt;
+        setRootAwaitingLoader(std::nullopt);
         resumeDeferredLoadsOfFinishedFiles();
     }
     m_loadsInFlight.didLoad(root);
@@ -2698,7 +2697,7 @@ unsigned Modules::numberOfGraphsBeingLoaded()
 {
     m_loadsInFlight.removeSettledIf([&](const LoadInFlight& load) {
         if (m_rootAwaitingLoader == load.root)
-            m_rootAwaitingLoader = std::nullopt;
+            setRootAwaitingLoader(std::nullopt);
         return true;
     });
     bool hostLoadsGraph = m_rootAwaitingLoader && !m_loadsInFlight.hasRoot(*m_rootAwaitingLoader);
@@ -5021,7 +5020,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         if (!queue)
             return;
         if (m_rootAwaitingLoader == module)
-            m_rootAwaitingLoader = std::nullopt;
+            setRootAwaitingLoader(std::nullopt);
         stopHoldingSteps();
         leaveStepsOfLoaderToJobs();
         queue.reset();

@@ -4398,6 +4398,11 @@ private:
     std::optional<ModuleID> m_rootAwaitingLoader;
     // The CommonJS file that queued a job, so that the loader goes on with m_rootAwaitingLoader. The files that ran before it have ended.
     std::optional<ModuleID> m_fileInFrontOfLoader;
+    void setRootAwaitingLoader(std::optional<ModuleID> root, std::optional<ModuleID> fileInFront = std::nullopt)
+    {
+        m_rootAwaitingLoader = root;
+        m_fileInFrontOfLoader = fileInFront;
+    }
     RefPtr<MicrotaskQueue> m_deferredJobs;
     VM::SynchronousModuleQueue* m_deferredLoaderSteps { nullptr };
     bool m_isStartingRuntimeModule { false };

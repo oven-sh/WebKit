@@ -1243,7 +1243,7 @@ void Modules::forgetRootThatRanBeforeItsLoadEnded()
         return;
     if (hasDeferredLoads() || m_loadsInFlight.hasPendingPromise())
         return;
-    m_rootAwaitingLoader = std::nullopt;
+    setRootAwaitingLoader(std::nullopt);
 }
 
 void Modules::retireRecordsOfSettledLoads()
