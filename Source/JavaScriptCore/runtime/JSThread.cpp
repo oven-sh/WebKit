@@ -551,7 +551,12 @@ JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
     bool hadJoiner = m_hasJoiner.exchange(true);
     if (!isFinished()) {
         ModuleClaim::JoinScope joinScope { vm, *this };
+        bool holdsUpJobs = !vm.isThreadVM() && vm.group()->scheduler().client().hasJobsForCheckpoint(globalObject);
+        if (holdsUpJobs)
+            vm.group()->scheduler().watchJoinOfRoot();
         ThreadCarrier::of(vm).join(this);
+        if (holdsUpJobs)
+            vm.group()->scheduler().stopWatchingJoinOfRoot();
         if (scope.exception() && !hadJoiner && !vm.isThreadVM() && !vm.hasPendingTerminationException()) [[unlikely]] {
             // The root has been told of a deadlock, so nobody is going to see a failure.
             Locker locker { m_lock };

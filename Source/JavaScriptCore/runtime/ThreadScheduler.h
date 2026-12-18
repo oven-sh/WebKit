@@ -14,6 +14,7 @@
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/HashMap.h>
 #include <wtf/Threading.h>
+#include <wtf/TriState.h>
 
 namespace JSC {
 
@@ -208,10 +209,15 @@ public:
         virtual void reportDeadlock(VM&, const String&) { }
 
         // See DeferredErrors. Whether a report now would end the process, or whatever else the group is.
-        virtual bool wouldErrorBeFatal(JSGlobalObject*, bool /* isRejection */) { return false; }
+        // One that is indeterminate waits as long as a fatal one, but does not make an exit fail.
+        virtual TriState wouldErrorBeFatal(JSGlobalObject*, bool /* isRejection */) { return TriState::False; }
         virtual bool runsTests() { return false; }
         // On any thread. Whether Threads have reported errors that the root has yet to take.
         virtual bool hasErrorsForTestRunner() { return false; }
+        // Whether this thread has microtasks to run or rejections to report.
+        virtual bool hasJobsForCheckpoint(JSGlobalObject*) { return false; }
+        // The pending work that the function adds is the realm's, not that of a part of the program which can be disposed of.
+        virtual void callForWholeRealm(JSGlobalObject*, const ScopedLambda<void()>& function) { function(); }
 
         // The client's own copy, which is kept up to date when the stack changes.
         virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }
@@ -386,6 +392,12 @@ public:
     // On the root VM's thread. Those without open handles or a blocked joiner end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
     JS_EXPORT_PRIVATE void endDormantThreads();
     void warnOfFailuresBehindDeadlock(VM&);
+    bool hasUnreportedFailure();
+    // Unref'd work keeps a join that waits for the root's own jobs from being found as a deadlock.
+    void watchJoinOfRoot();
+    void stopWatchingJoinOfRoot() { m_watchesJoinOfRoot.store(false); }
+    // On the root, before the Threads are terminated. Their starters get no more time to join them.
+    JS_EXPORT_PRIVATE static void reportAllFailures(VM&);
 
     void didLeaveGarbage();
     void destroyThreads();
@@ -410,6 +422,7 @@ private:
     struct WatchedFailure : Failure {
         // Null once it is up to the root.
         JSThread* starter;
+        bool hasWarned { false };
     };
     bool forgetHandledFailures() WTF_REQUIRES_LOCK(m_lock);
     void replaceWatchedFailure(JSThread*, const WatchedFailure&) WTF_REQUIRES_LOCK(m_lock);
@@ -443,6 +456,7 @@ private:
     std::array<UnfinishedFailure, 16> m_unfinishedFailures WTF_GUARDED_BY_LOCK(m_lock) { };
     // Zero while none is watched.
     std::atomic<MonotonicTime> m_timeToLookAtFailures { };
+    std::atomic<bool> m_watchesJoinOfRoot { false };
     std::atomic<bool> m_isAskedToLookAtFailures { false };
     std::atomic<bool> m_hasTaskToLookAtFailures { false };
     // Only for the root VM's thread. The looks in a row between which no Thread has run.
