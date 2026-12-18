@@ -24,6 +24,7 @@
 #include "StrongInlines.h"
 #include "VMInlines.h"
 #include <algorithm>
+#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -438,6 +439,11 @@ void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleID importer, Mo
     record->didRequestCompiledModule(key, target);
     // From source, only the last CommonJS file that has run keeps the graph waiting. The loader's steps for the other modules run now, too.
     std::optional<VM::SynchronousModuleQueueScope> stepsOfLoader;
+    // If the loader throws, the steps that it has queued run as jobs. A load that waits for one of them would never end otherwise.
+    auto leaveSteps = makeScopeExit([&] {
+        if (stepsOfLoader)
+            m_modules.leaveStepsOfLoaderToJobs();
+    });
     if (m_stepsToRunNow && isReadyForLoader(target))
         stepsOfLoader.emplace(vm);
     requestFromLoader(number, *record, { key, nullptr, ModulePhase::Evaluation });
