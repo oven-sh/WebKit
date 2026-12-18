@@ -484,6 +484,8 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
+// Whether compileFlatProgram() declines the pattern for something that it holds. It takes one walk to say so. A pattern that is only too large is not found.
+bool holdsWhatFlatProgramsDecline(const YarrPattern&);
 // Whether interpretBehindReadLimit() will be able to finish a search for the pattern.
 bool canInterpretBehindReadLimit(const YarrPattern& analyzed);
 // Whether the JIT takes one off matchLimit for each turn that this repeated group begins: it does where it keeps a context for each turn (YarrGenerator::opCompileParenthesesSubpattern()).

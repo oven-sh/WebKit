@@ -3662,13 +3662,16 @@ bool remembersFailedSearches(const BytecodePattern& bytecode)
     return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
 }
 
+bool canFinishSearchBehindReadLimit(const BytecodePattern& bytecode)
+{
+    return bytecode.m_flatProgram && bytecode.m_flatProgram->canFinishSearchBehindReadLimit();
+}
+
 NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work)
 {
-    if (!bytecode->m_flatProgram)
+    if (!canFinishSearchBehindReadLimit(*bytecode))
         return std::nullopt;
     const FlatProgram& program = *bytecode->m_flatProgram;
-    if (!program.canFinishSearchBehindReadLimit())
-        return std::nullopt;
     // The search that goes past the starts in a failed run reads each run once as it is.
     bool knowsLastRuns = program.memoRows || (program.readsEachRunOnce && !program.skipsStartsBehindFailedRuns);
     auto policy = knowsLastRuns ? FlatMatchPolicy::RemembersWhereTableFits : FlatMatchPolicy::HandsOverEarly;

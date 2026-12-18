@@ -55,6 +55,11 @@ public:
     {
     }
 
+    static bool declines(const YarrPattern& pattern)
+    {
+        return pattern.hasDuplicateNamedCaptureGroups() || pattern.containsUnsignedLengthPattern() || declines(*pattern.m_body, pattern.eitherUnicode(), 0);
+    }
+
     std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> build()
     {
         if (m_pattern.eitherUnicode()) {
@@ -264,6 +269,19 @@ private:
             return range.begin <= 0xdfff && range.end >= 0xd800;
         });
         return !hasSurrogate;
+    }
+
+    static bool declines(const PatternDisjunction& disjunction, bool isUnicode, unsigned nestingDepth)
+    {
+        if (nestingDepth >= maxNestingDepth)
+            return true;
+        return std::ranges::any_of(disjunction.m_alternatives, [&](auto& alternative) {
+            return std::ranges::any_of(alternative->m_terms, [&](const PatternTerm& term) {
+                if (term.type == PatternTerm::Type::CharacterClass)
+                    return isUnicode && term.characterClass->hasStrings();
+                return (term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion) && declines(*term.parentheses.disjunction, isUnicode, nestingDepth + 1);
+            });
+        });
     }
 
     enum class Steps : uint8_t { SingleCodeUnits, Surrogates, Strings };
@@ -3201,6 +3219,11 @@ std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgr
             first.stepsPerCharacterBeforeStopping = stepsPerCharacter;
     }
     return program;
+}
+
+bool holdsWhatFlatProgramsDecline(const YarrPattern& pattern)
+{
+    return FlatProgramBuilder::declines(pattern);
 }
 
 bool canInterpretBehindReadLimit(const YarrPattern& analyzed)

@@ -36,6 +36,7 @@
 #include "Yarr.h"
 #include "YarrPattern.h"
 #include <expected>
+#include <limits>
 #include <wtf/Atomics.h>
 #include <wtf/BitSet.h>
 #include <wtf/Function.h>
@@ -338,6 +339,12 @@ public:
         m_workForInterpreter = (leastReadsBeforeHandingOver + readsForEachCharacterBeforeHandingOver * static_cast<int64_t>(subjectLength)) / readsInTimeOfOneOperation;
     }
     void clearWorkForInterpreter() { m_workForInterpreter = 0; }
+    // The interpreter can finish no search for the pattern. So the code without the limit makes those of subjects of this length, and has no reason to hand them back.
+    void leavesSearchesToCodeWithoutReadLimit(unsigned subjectLength)
+    {
+        m_lengthOfSubjectBehindLimit = subjectLength;
+        m_workForInterpreter = std::numeric_limits<int64_t>::max();
+    }
 
     // See YarrGenerator::planReadLimit().
     static constexpr int32_t leastReadsBeforeHandingOver = 65536;

@@ -3108,9 +3108,8 @@ class YarrGenerator final : public YarrJITInfo {
     void planReadLimit()
     {
 #if CPU(X86_64) || CPU(ARM64)
-        if (m_pattern.m_containsBackreferences || (m_codeBlock && !m_codeBlock->mayCountReads()) || !interpreterCanSaveSteps())
+        if (m_pattern.m_containsBackreferences || (m_codeBlock && !m_codeBlock->mayCountReads()))
             return;
-        m_leavesLongSearches = m_containsNestedSubpatterns;
         bool runsOnce = firstLoopRunsOnce();
         unsigned assertions = 0;
         bool counts = false;
@@ -3128,6 +3127,15 @@ class YarrGenerator final : public YarrJITInfo {
             op.m_countsReads = countsWhenRead ? CountsReads::WhenRead : CountsReads::WhenFailed;
             counts = true;
         }
+        if (!counts && !m_containsNestedSubpatterns)
+            return;
+        // The interpreter would give the search back, and it would be made again from the start.
+        if (!interpreterCanSaveSteps() || holdsWhatFlatProgramsDecline(m_pattern)) {
+            for (YarrOp& op : m_ops)
+                op.m_countsReads = CountsReads::Never;
+            return;
+        }
+        m_leavesLongSearches = m_containsNestedSubpatterns;
         if (counts) {
             // The second slot is for regT1. Code that records subpatterns is never inlined.
             unsigned slot = m_pattern.m_body->m_callFrameSize;

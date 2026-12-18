@@ -753,8 +753,12 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned sta
         setIsBehindLimit(true);
         return static_cast<int>(*start);
     }
-    setIsBehindLimit(false);
-    m_regExpJITCode->clearWorkForInterpreter();
+    bool canInterpreterFinish = Yarr::canFinishSearchBehindReadLimit(*m_regExpBytecode);
+    setIsBehindLimit(!canInterpreterFinish);
+    if (canInterpreterFinish)
+        m_regExpJITCode->clearWorkForInterpreter();
+    else
+        m_regExpJITCode->leavesSearchesToCodeWithoutReadLimit(s.length());
 
     // Without its table the interpreter would only be slower.
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::IncludeSubpatterns)) {
@@ -785,8 +789,12 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsi
         setIsBehindLimit(true);
         return resultFrom(*start);
     }
-    setIsBehindLimit(false);
-    m_regExpJITCode->clearWorkForInterpreter();
+    bool canInterpreterFinish = Yarr::canFinishSearchBehindReadLimit(*m_regExpBytecode);
+    setIsBehindLimit(!canInterpreterFinish);
+    if (canInterpreterFinish)
+        m_regExpJITCode->clearWorkForInterpreter();
+    else
+        m_regExpJITCode->leavesSearchesToCodeWithoutReadLimit(s.length());
 
     // Code that records the subpatterns needs more stack, and may run out of it where this doesn't.
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::MatchOnly)) {

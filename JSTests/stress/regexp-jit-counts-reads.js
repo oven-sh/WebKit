@@ -88,16 +88,31 @@ for (const regExp of [/(?:\s*){2}=/g, /(a*|b){2}=/g, /(|\s*)+=/g, /(?:[a-z]*|[0-
         shouldBe(matchesLeft(regExp), 0, regExp + " has not read too much");
 }
 
-// Two groups of one name.
+// The interpreter has no table for these. Code without the count makes the search, for two groups of one name at once, and for a run in front of a fixed number of characters once the count has run out.
 {
     const letters = "a".repeat(1000);
     const regExp = /(?:(?!(?:a|b)*d)a)*c(?:(?<n>y)|(?<n>z))?/;
     shouldBe(regExp.test(letters + "cz"), true, regExp + " test()");
     shouldBe(exec(regExp, letters + "cz"), [0, letters + "cz", undefined, "z"], regExp + " exec()");
-    const before = matchesLeft(regExp);
     shouldBe(regExp.test("a".repeat(200)), false, regExp + " test() without a match");
     if (countsReads)
-        shouldBe(matchesLeft(regExp) > before, true, regExp + " is left without a match");
+        shouldBe(matchesLeft(regExp), 0, regExp + " is not left");
+}
+{
+    const letters = "a".repeat(1000);
+    const end = "bc".repeat(8);
+    const regExp = /(a*)[bc]{16}|[de]/;
+    for (let i = 0; i < 3; ++i) {
+        const before = matchesLeft(regExp);
+        shouldBe(regExp.test(letters), false, regExp + " test() without a match");
+        shouldBe(exec(regExp, letters), null, regExp + " exec() without a match");
+        if (countsReads)
+            shouldBe(matchesLeft(regExp) > before, true, regExp + " is left without a match");
+        shouldBe(exec(regExp, letters + end), [0, letters + end, letters], regExp + " exec()");
+        shouldBe(exec(regExp, letters + "e"), [1000, "e", undefined], regExp + " exec() of the second alternative");
+        shouldBe(regExp.test("b"), false, regExp + " test() of a short subject");
+        shouldBe(exec(regExp, "a" + end), [0, "a" + end, "a"], regExp + " exec() of a short subject");
+    }
 }
 
 // In optimized code.
