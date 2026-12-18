@@ -66,7 +66,7 @@ bool QueuedTask::isRunnable() const
 #define BUN_MICROTASK_ARGUMENT3_OF(arguments)
 #endif
 
-static bool runMicrotask(JSGlobalObject* globalObject, TopExceptionScope& catchScope, VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2 BUN_MICROTASK_ARGUMENT3_PARAMETER, MicrotaskCallCache* microtaskCallCache)
+static ALWAYS_INLINE bool runMicrotask(JSGlobalObject* globalObject, TopExceptionScope& catchScope, VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2 BUN_MICROTASK_ARGUMENT3_PARAMETER, MicrotaskCallCache* microtaskCallCache)
 {
     runInternalMicrotask(globalObject, vm, job, payload, argument0, argument1, argument2 BUN_MICROTASK_ARGUMENT3, microtaskCallCache);
     if (auto* exception = catchScope.exception()) [[unlikely]] {
@@ -297,14 +297,41 @@ ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainImpl(JSGloba
     return { nullptr, true };
 }
 
+// The frames of the loop and of a job have padding that nothing writes, where the callback before the checkpoint may have left a pointer.
+static NEVER_INLINE SUPPRESS_ASAN void zeroStackForDrain()
+{
+    std::array<uint8_t, sizeof(MicrotaskCallCache) + 256> bytes;
+    zeroBytes(bytes);
+    __asm__ volatile("" : : "r"(bytes.data()) : "memory");
+}
+
+// Not inlined into the caller that chooses, where its unused call cache could lie under the copy for threads.
+template<bool useCallOnEachMicrotask>
+NEVER_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainWithoutThreads(JSGlobalObject* currentGlobalObject, VM& vm, TopExceptionScope& catchScope)
+{
+    assumeThreadsEnabledIs<false>();
+    return drainImpl<useCallOnEachMicrotask>(currentGlobalObject, vm, catchScope);
+}
+
+template<bool useCallOnEachMicrotask>
+ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainWithCopyForThreads(JSGlobalObject* currentGlobalObject, VM& vm, TopExceptionScope& catchScope)
+{
+    zeroStackForDrain();
+    if (threadsEnabled()) [[unlikely]] {
+        auto drain = [](MicrotaskQueue* queue, auto... arguments) ALWAYS_INLINE_LAMBDA { return queue->drainImpl<useCallOnEachMicrotask>(arguments...); };
+        return callCopyForThreads<decltype(drain)>(this, currentGlobalObject, std::ref(vm), std::ref(catchScope));
+    }
+    return drainWithoutThreads<useCallOnEachMicrotask>(currentGlobalObject, vm, catchScope);
+}
+
 std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainWithoutUseCallOnEachMicrotask(JSGlobalObject* currentGlobalObject, VM& vm, TopExceptionScope& catchScope)
 {
-    return drainImpl</* useCallOnEachMicrotask */ false>(currentGlobalObject, vm, catchScope);
+    return drainWithCopyForThreads</* useCallOnEachMicrotask */ false>(currentGlobalObject, vm, catchScope);
 }
 
 std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainWithUseCallOnEachMicrotask(JSGlobalObject* currentGlobalObject, VM& vm, TopExceptionScope& catchScope)
 {
-    return drainImpl</* useCallOnEachMicrotask */ true>(currentGlobalObject, vm, catchScope);
+    return drainWithCopyForThreads</* useCallOnEachMicrotask */ true>(currentGlobalObject, vm, catchScope);
 }
 
 } // namespace JSC

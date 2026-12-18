@@ -373,6 +373,10 @@ private:
 
     template<bool useCallOnEachMicrotask>
     std::pair<JSGlobalObject*, bool> drainImpl(JSGlobalObject*, VM&, TopExceptionScope&);
+    template<bool useCallOnEachMicrotask>
+    std::pair<JSGlobalObject*, bool> drainWithoutThreads(JSGlobalObject*, VM&, TopExceptionScope&);
+    template<bool useCallOnEachMicrotask>
+    std::pair<JSGlobalObject*, bool> drainWithCopyForThreads(JSGlobalObject*, VM&, TopExceptionScope&);
 
     MarkedMicrotaskDeque m_queue;
     MarkedMicrotaskDeque m_toKeep;
