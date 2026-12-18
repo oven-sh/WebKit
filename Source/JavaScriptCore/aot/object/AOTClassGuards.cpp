@@ -1510,7 +1510,7 @@ void ClassTable::armMemberGuards(VM& vm, const LayoutData& layout, ClassSide sid
         endClassGuardsOfName(m_state, layout, side, name, GuardsOfNameToEnd::StoresStillPass);
     if (namesThatDiffer.someHasNoNumber)
         endClassGuardsOfName(m_state, layout, side, std::nullopt);
-    if (namesThatDiffer.someSeesAccesses && m_classWhoseModuleEnds != &layout)
+    if (namesThatDiffer.someSeesAccesses && vm.aotState().classWhoseModuleEnds != &layout)
         didLayWhatSeesAccesses(vm, layout, side);
     if (stateOfHolder == StateOfClassHolder::MayStillBeDefined) {
         clearAssignedMembers(layout, side);
@@ -1588,8 +1588,8 @@ void ClassTable::disarmMemberGuards(const LayoutData& classLayout)
 
 bool ClassTable::isBeingDefined(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid) const
 {
-    const Caches::MemberBeingDefined& member = caches().memberBeingDefined;
-    return member.classLayout && member.classLayout->index == layout.index && member.side == side && member.uid == uid;
+    const ClassMemberBeingDefined* member = runningVM(m_state).aotState().memberBeingDefined;
+    return member && member->classLayout.index == layout.index && member->side == side && member->uid == uid;
 }
 
 void ClassTable::willReplaceMember(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid)
@@ -1939,7 +1939,7 @@ void ClassTable::noteReplacedMember(VM& vm, const LayoutData& layout, ClassSide 
         return;
     if (side != ClassSide::Prototype || vm.aotState().instances.size() != 1 || isCompiledObject(holder) || uid->isSymbol() || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || !m_lateMembers.isEmpty())
         return;
-    if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || caches().memberBeingDefined.classLayout || caches().classDefinedFromRecord)
+    if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || vm.aotState().memberBeingDefined || vm.aotState().classDefinedFromRecord)
         return;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     if (!key || hasComputedMemberNames(layout) || (layout.classData().isChangedInSightAlone(side) && !memberMayBeOverwritten(layout, side, *key)))
@@ -1968,7 +1968,7 @@ void ClassTable::holdMemberToProof(VM& vm, const LayoutData& layout, ClassSide s
     if (!layout.classData().isChangedInSightAlone(side) || vm.aotState().nativeTestChangesObjectsUnseen)
         return;
     TablesLocker tablesLocker { m_state };
-    if (caches().classDefinedFromRecord && caches().classDefinedFromRecord->index == layout.index)
+    if (vm.aotState().classDefinedFromRecord && vm.aotState().classDefinedFromRecord->index == layout.index)
         return;
     if (isBeingDefined(layout, side, uid))
         return;
@@ -2063,7 +2063,7 @@ void ClassTable::holdLinkToProof(VM& vm, const LayoutData& layout, ClassSide sid
     if (!layout.classData().isChangedInSightAlone(side) || vm.aotState().nativeTestChangesObjectsUnseen)
         return;
     TablesLocker tablesLocker { m_state };
-    if ((caches().classDefinedFromRecord && caches().classDefinedFromRecord->index == layout.index) || isCompiledObject(holder))
+    if ((vm.aotState().classDefinedFromRecord && vm.aotState().classDefinedFromRecord->index == layout.index) || isCompiledObject(holder))
         return;
     JSGlobalObject* realm = m_state.instance.globalObject;
     JSObject* aboveEveryClass = side == ClassSide::Prototype ? static_cast<JSObject*>(realm->objectPrototype()) : static_cast<JSObject*>(realm->functionPrototype());
@@ -2219,7 +2219,7 @@ void ClassTable::beginGuardsAtEndOfModule(VM& vm, const LayoutData& layout)
         return;
     if (!m_classesAtOrAboveGuardOfWordOnWhatSeesAccesses->get(m_tables.rankOfClass(layout.index)) && guardsOfNameInClassRecord(m_state.tables, layout, ClassSide::Prototype, *m_numberOfWordOnWhatSeesAccesses).empty())
         return;
-    SetForScope classWhoseModuleEnds(m_classWhoseModuleEnds, &layout);
+    SetForScope classWhoseModuleEnds(vm.aotState().classWhoseModuleEnds, &layout);
     classPrototypeOfInstances(vm, layout);
 }
 

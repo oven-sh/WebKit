@@ -48,12 +48,14 @@ class RegExpLiterals;
 class RuntimeCounts;
 class RuntimeTable;
 class VMPropertyCaches;
+struct ClassMemberBeingDefined;
 struct CyclesOfImports;
 struct FormatPatternState;
 struct FunctionTables;
 struct ImportersOfModules;
 struct StatementImporters;
 struct Instance;
+struct LayoutData;
 struct ReexportedNames;
 
 class PlacesSeenByPlans {
@@ -184,6 +186,9 @@ public:
     JSObject* classPrototypeBeingDefined { nullptr };
     const JSCell* literalBeingDefined { nullptr }; // No other thread can have it yet.
     JSObject* unobservedClassHolder { nullptr };
+    const ClassMemberBeingDefined* memberBeingDefined { nullptr };
+    const LayoutData* classDefinedFromRecord { nullptr };
+    const LayoutData* classWhoseModuleEnds { nullptr };
 
     // Only with useJSThreads.
     std::unique_ptr<ChainReliance> chainReliance;

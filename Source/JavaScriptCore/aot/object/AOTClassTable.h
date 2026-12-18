@@ -58,6 +58,12 @@ struct State;
 
 SharedStateLock& tablesLockOf(State&);
 
+struct ClassMemberBeingDefined {
+    const LayoutData& classLayout;
+    ClassSide side;
+    UniquedStringImpl* uid;
+};
+
 class ClassTable {
     WTF_MAKE_NONCOPYABLE(ClassTable);
 public:
@@ -233,35 +239,6 @@ public:
     bool isAssignedMemberName(uint32_t key);
     void holdDefinitionToNameInRecord(const LayoutData&, ClassSide, uint32_t index, UniquedStringImpl*, const JSObject* function) const;
     void didDefineMember(VM&, const LayoutData&, ClassSide, uint32_t index, JSObject* holder, UniquedStringImpl*, JSObject* function);
-    class MemberDefinition {
-        WTF_MAKE_NONCOPYABLE(MemberDefinition);
-    public:
-        MemberDefinition(ClassTable& classes, const LayoutData& classLayout, ClassSide side, UniquedStringImpl* uid)
-            : m_classes(classes)
-        {
-            classes.caches().memberBeingDefined = { &classLayout, side, uid };
-        }
-
-        ~MemberDefinition() { m_classes.caches().memberBeingDefined = { }; }
-
-    private:
-        ClassTable& m_classes;
-    };
-    class DefinitionFromRecord {
-        WTF_MAKE_NONCOPYABLE(DefinitionFromRecord);
-    public:
-        DefinitionFromRecord(ClassTable& classes, const LayoutData& classLayout)
-            : m_classes(classes)
-            , m_outer(std::exchange(classes.caches().classDefinedFromRecord, &classLayout))
-        {
-        }
-
-        ~DefinitionFromRecord() { m_classes.caches().classDefinedFromRecord = m_outer; }
-
-    private:
-        ClassTable& m_classes;
-        const LayoutData* m_outer;
-    };
     bool nobodyHearsOfValueUnder(const LayoutData&, ClassSide, UniquedStringImpl*) const;
     bool someGuardMayName(const LayoutData&, ClassSide, uint32_t key) const;
     bool everyGuardOfStaticNameHasEnded(const LayoutData&, uint32_t key) const;
@@ -623,12 +600,6 @@ public:
         Vector<uint32_t> offsetsOfStructuresOfHeirsInUse;
         std::array<VerdictOnStructureOfHeir, 1u << logNumberOfVerdictsOnStructuresOfHeirs> newestVerdictsOnStructuresOfHeirs { };
         HashSet<uint64_t, HashOfVerdictOnStructureOfHeir> verdictsOnStructuresOfHeirs;
-        struct MemberBeingDefined {
-            const LayoutData* classLayout { nullptr };
-            ClassSide side { ClassSide::Prototype };
-            UniquedStringImpl* uid { nullptr };
-        } memberBeingDefined;
-        const LayoutData* classDefinedFromRecord { nullptr };
         Instance& instance;
     };
     Caches& cachesOf(State&) const;
@@ -656,7 +627,6 @@ private:
     Vector<JSObject*> m_declaredMemberHolders;
     ByIndex m_declaredMemberLocations;
     uint32_t m_numberOfDeclaredMemberLocations { 0 };
-    const LayoutData* m_classWhoseModuleEnds { nullptr };
     std::optional<BitVector> m_classesAtOrAboveGuardOfWordOnWhatSeesAccesses;
     std::optional<uint32_t> m_numberOfWordOnWhatSeesAccesses;
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_constructorFunctionsWithoutClass;

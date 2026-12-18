@@ -1374,7 +1374,7 @@ void ClassDefinition::run(JSValue heritage, JSValue prototypeParent)
         armGuards();
         return;
     }
-    ClassTable::DefinitionFromRecord definition(m_classes, m_classLayout);
+    SetForScope definition(m_vm.aotState().classDefinedFromRecord, &m_classLayout);
     prepareObjects();
     if (createsPrototypeMembers())
         defineMembers(m_prototype, m_classLayout.methods());

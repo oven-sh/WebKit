@@ -952,7 +952,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDefineMethod, void, (Instance* instance, JS
     ClassTable& classes = instance->state->objects->classes;
     bool isUnobserved = classes.isLaterEvaluation(*closure, *classLayout) && classes.hasNoGuardLeft(*classLayout, ClassSide::Prototype) && classes.hasNoGuardLeft(*classLayout, ClassSide::Static) && !parseIndex(key);
     {
-        ClassTable::MemberDefinition definition(classes, *classLayout, side, key.impl());
+        const ClassMemberBeingDefined beingDefined { *classLayout, side, key.impl() };
+        SetForScope memberBeingDefined(vm.aotState().memberBeingDefined, &beingDefined);
         SetForScope prototypeBeingDefined(vm.aotState().classPrototypeBeingDefined, side == ClassSide::Prototype ? holder : nullptr);
         SetForScope unobservedHolder(vm.aotState().unobservedClassHolder, isUnobserved ? holder : nullptr);
         if (!tryDefineClassMemberWithoutTransition(globalObject, *closure, *classLayout, holder, key, member, kind))
