@@ -301,6 +301,10 @@ private:
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
     int matchBehindMatchLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
     MatchResult matchBehindMatchLimit(VM&, StringView, unsigned startOffset);
+    // For a match that the JIT has given up because it reads the same characters again and again, once there is bytecode.
+    int matchBehindReadLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
+    MatchResult matchBehindReadLimit(VM&, StringView, unsigned startOffset);
+    Yarr::YarrCodeBlock* codeWithoutReadLimit(VM&, StringView, Yarr::ExecutionMode);
 #endif
 
     void compile(VM*, Yarr::CharSize, std::optional<StringView> sampleString);

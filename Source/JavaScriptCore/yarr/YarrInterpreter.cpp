@@ -3662,6 +3662,21 @@ bool remembersFailedSearches(const BytecodePattern& bytecode)
     return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
 }
 
+NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+{
+    if (!bytecode->m_flatProgram)
+        return std::nullopt;
+    const FlatProgram& program = *bytecode->m_flatProgram;
+    // A pattern like /\s+$/ makes no choice, so there is nothing to remember. But this search goes past the starts in a run that has failed, and those too far from a text that every match holds. The JIT tries each.
+    if (!program.memoRows && !program.skipsStartsBehindFailedRuns && program.requiredTexts.isEmpty())
+        return std::nullopt;
+    auto policy = program.memoRows ? FlatMatchPolicy::RemembersWhereTableFits : FlatMatchPolicy::HandsOverEarly;
+    JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, policy);
+    if (hasGivenUp(result))
+        return std::nullopt;
+    return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+}
+
 NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpretBehindMatchLimit);

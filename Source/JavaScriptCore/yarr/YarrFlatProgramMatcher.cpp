@@ -3031,7 +3031,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     Vector<uint32_t> memo;
     if (!hasRoom || !memo.tryGrow(std::max<uint64_t>(entries, 1))) {
         // Without a table this would be the search that the JIT has given up.
-        if (policy == FlatMatchPolicy::RemembersBehindMatchLimit)
+        if (policy == FlatMatchPolicy::RemembersBehindMatchLimit || policy == FlatMatchPolicy::RemembersWhereTableFits)
             return JSRegExpResult::ErrorHitLimit;
         // The machine that keeps no table and is not the full one begins every attempt at the first op.
         if (program.laterAttemptsBeginAt)

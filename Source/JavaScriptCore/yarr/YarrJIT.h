@@ -305,10 +305,27 @@ public:
         : m_regExp(regExp)
     { }
 
+    // Its code counts the characters that it reads, and gives a match up with JSRegExpResult::JITCodeFailure where it has read too many: see YarrGenerator::planReadLimit().
+    bool countsReads() const { return m_countsReads; }
+    void setCountsReads() { m_countsReads = true; }
+    // The same pattern without the count, for a match that the interpreter can't make in a time in proportion to the length.
+    YarrCodeBlock& ensureCodeWithoutReadLimit()
+    {
+        if (!m_codeWithoutReadLimit) {
+            auto code = makeUnique<YarrCodeBlock>(m_regExp);
+            code->m_mayCountReads = false;
+            // The collector asks for its size from another thread.
+            WTF::storeStoreFence();
+            m_codeWithoutReadLimit = WTF::move(code);
+        }
+        return *m_codeWithoutReadLimit;
+    }
+    bool mayCountReads() const { return m_mayCountReads; }
+
     void setFallBackWithFailureReason(JITFailureReason failureReason) { m_failureReason = failureReason; }
     std::optional<JITFailureReason> failureReason() { return m_failureReason; }
 
-    size_t codeSize() const { return m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size(); }
+    size_t codeSize() const { return m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size() + (m_codeWithoutReadLimit ? m_codeWithoutReadLimit->codeSize() : 0); }
     bool has8BitCode() { return !!m_ref8; }
     static constexpr ptrdiff_t offsetOf8BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref8); }
     static constexpr ptrdiff_t offsetOf16BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref16); }
@@ -478,6 +495,8 @@ public:
         m_vmEntryMatchOnly16 = { };
 #endif
         m_failureReason = std::nullopt;
+        m_codeWithoutReadLimit = nullptr;
+        m_countsReads = false;
         clearMaps();
         m_characterClassBitTables.clear();
     }
@@ -501,6 +520,9 @@ private:
     RegExp* m_regExp { nullptr };
 
     std::optional<JITFailureReason> m_failureReason;
+    std::unique_ptr<YarrCodeBlock> m_codeWithoutReadLimit;
+    bool m_countsReads { false };
+    bool m_mayCountReads { true };
 };
 
 void jitCompile(YarrPattern&, StringView patternString, CharSize, std::optional<StringView> sampleString, VM*, YarrCodeBlock& jitObject, ExecutionMode);

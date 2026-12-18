@@ -446,7 +446,8 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Steps
 // HandsOverEarly. RemembersFromStart is for the checking mode.
 // Where the search goes on to a back reference it depends on the captures too, and its entry holds them. One that has failed before it read a back reference is entered by its position alone.
 // RemembersBehindMatchLimit: the JIT has given the match up, so this gives up soon where the table does not keep it in linear time.
-enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart, RemembersBehindMatchLimit };
+// RemembersWhereTableFits: the JIT has read the same characters again and again. With the table the time grows with the square of the subject at most, so this gives up only where it has none.
+enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart, RemembersBehindMatchLimit, RemembersWhereTableFits };
 
 enum class FlatProgramDecline : uint8_t {
     ClassWithStrings,

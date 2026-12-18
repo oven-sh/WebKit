@@ -217,11 +217,13 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
                     return throwError();
             }
             if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
-                if (hasHitMatchLimit || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
+                if (hasHitMatchLimit || m_regExpJITCode->countsReads() || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
             }
             if (hasHitMatchLimit)
                 result = matchBehindMatchLimit(vm, s, startOffset, offsetVector);
+            else if (m_regExpJITCode->countsReads())
+                result = matchBehindReadLimit(vm, s, startOffset, offsetVector);
             else {
                 Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
                 result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
@@ -387,11 +389,13 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
                 return throwError();
         }
         if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
-            if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit) || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
+            if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit) || m_regExpJITCode->countsReads() || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
                 return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         }
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
             return matchBehindMatchLimit(vm, s, startOffset);
+        if (m_regExpJITCode->countsReads())
+            return matchBehindReadLimit(vm, s, startOffset);
     }
 #endif
 

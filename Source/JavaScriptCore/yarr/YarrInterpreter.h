@@ -617,6 +617,8 @@ JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigne
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool remembersFailedSearches(const BytecodePattern&);
+// With a table of the searches that have failed from the start. Answers nothing where the pattern or the subject's length has no table, or where it doesn't keep the search short.
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 } // namespace JSC::Yarr

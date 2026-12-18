@@ -645,6 +645,69 @@ NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(VM& vm, StringView s, uns
     return result >= 0 ? MatchResult(result, offsetVector[1]) : MatchResult::failed();
 }
 
+// Null where the JIT makes none.
+Yarr::YarrCodeBlock* RegExp::codeWithoutReadLimit(VM& vm, StringView s, Yarr::ExecutionMode mode)
+{
+    Yarr::YarrCodeBlock& code = m_regExpJITCode->ensureCodeWithoutReadLimit();
+    auto hasCode = [&] {
+        if (mode == Yarr::ExecutionMode::MatchOnly)
+            return s.is8Bit() ? code.has8BitCodeMatchOnly() : code.has16BitCodeMatchOnly();
+        return s.is8Bit() ? code.has8BitCode() : code.has16BitCode();
+    };
+#if ENABLE(JIT)
+    if (!hasCode() && !code.failureReason()) {
+        Locker locker { cellLock() };
+        Yarr::ErrorCode errorCode { Yarr::ErrorCode::NoError };
+        Yarr::YarrPattern pattern(m_patternString, m_flags, errorCode, mode, Yarr::PatternAnalysis::Performed);
+        if (hasError(errorCode))
+            return nullptr;
+        callRemovable<RemovableFeature::JIT, RemovedFeatureStub::Abort, &Yarr::jitCompile>(pattern, StringView(m_patternString), s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s, &vm, code, mode);
+    }
+#endif
+    return hasCode() ? &code : nullptr;
+}
+
+NEVER_INLINE int RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    if (auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)))
+        return static_cast<int>(*start);
+
+    // Without its table the interpreter would only be slower.
+    if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::IncludeSubpatterns)) {
+        MatchResult result = s.is8Bit() ? code->execute(s.span8(), startOffset, offsetVector, &regExpContext) : code->execute(s.span16(), startOffset, offsetVector, &regExpContext);
+        int start = static_cast<int>(result.start);
+        if (start == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit))
+            return matchBehindMatchLimit(vm, s, startOffset, offsetVector);
+        if (start >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
+            return start;
+    }
+    return static_cast<int>(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)));
+}
+
+NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(VM& vm, StringView s, unsigned startOffset)
+{
+    Vector<int, 32> offsetVector;
+    offsetVector.grow(offsetVectorSize());
+    unsigned* offsets = reinterpret_cast<unsigned*>(offsetVector.mutableSpan().data());
+    auto resultFrom = [&](unsigned start) {
+        return start == Yarr::offsetNoMatch ? MatchResult::failed() : MatchResult(start, offsetVector[1]);
+    };
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    if (auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets))
+        return resultFrom(*start);
+
+    // Code that records the subpatterns needs more stack, and may run out of it where this doesn't.
+    if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::MatchOnly)) {
+        MatchResult result = s.is8Bit() ? code->execute(s.span8(), startOffset, &regExpContext) : code->execute(s.span16(), startOffset, &regExpContext);
+        if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
+            return matchBehindMatchLimit(vm, s, startOffset);
+        if (static_cast<int64_t>(result.start) >= static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))
+            return result;
+    }
+    return resultFrom(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, offsets));
+}
+
 bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize charSize, std::optional<StringView> sampleString, Yarr::ExecutionMode mode)
 {
 #if ENABLE(JIT)
