@@ -64,6 +64,7 @@ static ALWAYS_INLINE bool mentionKeyHasNoThreadLocalIDs(NumberSpace space, std::
     case NumberSpace::DataStorage:
     case NumberSpace::DataElements:
     case NumberSpace::EnvironmentHandedBack:
+    case NumberSpace::CoverageCounts:
     case NumberSpace::ClassRank:
     case NumberSpace::HeirLookedAt:
     case NumberSpace::ClosureFunction:
@@ -733,6 +734,7 @@ void forEachUnitBehindSlowCase(const Mention& mention, std::span<const uint32_t>
     case NumberSpace::ArrayProfile:
     case NumberSpace::ReadGroupCache:
     case NumberSpace::EnvironmentHandedBack:
+    case NumberSpace::CoverageCounts:
     case NumberSpace::ClassGuard:
     case NumberSpace::HeirLookedAt:
     case NumberSpace::PropertyRun:

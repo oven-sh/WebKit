@@ -46,6 +46,7 @@
 #include "CodeBlockInlines.h"
 #include "CodeBlockSet.h"
 #include "ControlFlowProfiler.h"
+#include "CoverageCounters.h"
 #include "DFGCapabilities.h"
 #include "DFGCommon.h"
 #include "DFGJITCode.h"
@@ -614,6 +615,16 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
         LINK(OpCatch)
         LINK(OpProfileControlFlow)
+
+        case op_count_coverage: {
+            INITIALIZE_METADATA(OpCountCoverage)
+            auto* counters = ownerExecutable->source().provider()->coverageCounters();
+            RELEASE_ASSERT(counters && bytecode.m_counter < counters->counts.size());
+            metadata.m_count = &counters->counts[bytecode.m_counter];
+            // Or code that counts would tier up later and be inlined less.
+            bytecodeCost -= op_count_coverage_length + 1;
+            break;
+        }
 
         LINK(OpCall, callLinkInfo)
         LINK(OpTailCall, callLinkInfo)
@@ -4210,7 +4221,7 @@ void CodeBlock::insertBasicBlockBoundariesForControlFlowProfiler()
     });
 
     for (size_t i = 0; i < offsetsLength; i++) {
-        auto bytecode = bytecodeAt(i);
+        auto& metadata = bytecodeAt(i).metadata(this);
         auto [basicBlockStartOffset, basicBlockEndOffset] = basicBlocks[i];
 
         BasicBlockLocation* basicBlockLocation = vm().controlFlowProfiler()->getBasicBlockLocation(ownerExecutable()->sourceID(), basicBlockStartOffset, basicBlockEndOffset);
@@ -4227,9 +4238,8 @@ void CodeBlock::insertBasicBlockBoundariesForControlFlowProfiler()
             inner = std::ranges::upper_bound(inner, ranges.end(), inner->endOffset, { }, &Range::startOffset);
         }
         basicBlockLocation->insertGaps(gaps);
-        basicBlockLocation->setIsInLoopHeader(bytecode.m_isInLoopHeader);
 
-        bytecode.metadata(this).m_basicBlockLocation = basicBlockLocation;
+        metadata.m_basicBlockLocation = basicBlockLocation;
     }
 }
 

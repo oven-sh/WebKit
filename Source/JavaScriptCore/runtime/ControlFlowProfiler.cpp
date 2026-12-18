@@ -66,33 +66,18 @@ void ControlFlowProfiler::dumpData() const
     }
 }
 
-Vector<BasicBlockRange> ControlFlowProfiler::getBasicBlocksForSourceIDWithoutFunctionRange(SourceID sourceID, VM& vm, Gaps gaps) const
+Vector<BasicBlockRange> ControlFlowProfiler::getBasicBlocksForSourceIDWithoutFunctionRange(SourceID sourceID, VM& vm) const
 {
     Vector<BasicBlockRange> result(0);
     auto bucketFindResult = m_sourceIDBuckets.find(sourceID);
     if (bucketFindResult == m_sourceIDBuckets.end())
         return result;
 
-    const BlockLocationCache& cache = bucketFindResult->value;
-    for (const BasicBlockLocation* block : cache.values()) {
-        bool hasExecuted = block->hasExecuted();
-        size_t executionCount = block->executionCount();
-
-        const Vector<BasicBlockLocation::Gap>& blockRanges = gaps == Gaps::With ? Vector { BasicBlockLocation::Gap { block->startOffset(), block->endOffset() } } : block->getExecutedRanges();
-        result.reserveCapacity(result.size() + blockRanges.size());
-        for (BasicBlockLocation::Gap gap : blockRanges) {
-            BasicBlockRange range;
-            range.m_hasExecuted = hasExecuted;
-            range.m_isInLoopHeader = block->isInLoopHeader();
-            range.m_executionCount = executionCount;
-            range.m_startOffset = gap.first;
-            range.m_endOffset = gap.second;
-            result.append(range);
-        }
-    }
+    for (const BasicBlockLocation* block : bucketFindResult->value.values())
+        result.append({ block->startOffset(), block->endOffset(), block->hasExecuted(), block->executionCount() });
 
     // The body of a generator or of an async function and a static block are a part of what the source has as a function
-    // or a class, and run as functions of their own: a gap in the basic blocks around them, with none of their own until they run.
+    // or a class, and run as functions of their own, with no basic blocks until they run.
     for (auto [hasExecuted, start, end, parseMode] : vm.functionHasExecutedCache()->getFunctionRanges(sourceID)) {
         if (hasExecuted || (!isGeneratorOrAsyncFunctionBodyParseMode(parseMode) && parseMode != SourceParseMode::ClassStaticBlockMode))
             continue;

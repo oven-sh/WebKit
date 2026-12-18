@@ -1,0 +1,33 @@
+# The address of the counts of a module lies in a word of the instance. Whoever finds it empty asks the run time. A call can count too, so a count is read anew behind it.
+# RUN: emit f1 mechanisms=all
+# CHECK: Int64 @[[kept]] = Load(@[[word]], offset = 0, ExternalState
+# CHECK: Load(@[[kept]], offset = 8, ExternalState
+# CHECK: Int64 @[[found]] = Patch(
+# CHECK-NEXT: Store(@[[found]], @[[word]], offset = 0, ExternalState
+# CHECK: Int64 @[[counts]] = Phi(
+# CHECK-NEXT: Patch(
+# CHECK-NEXT: Load(@[[counts]], offset = 8, ExternalState
+# CHECK-NOT: Patch(
+# CHECK: Load(@[[counts]], offset = 40000, ExternalState
+# What is copied into a caller does not depend on whether it is counted.
+# RUN(WEIGHT): summary f1
+# WEIGHT: summary f1 operations=1 traits
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2
+    Return v3
+}
+function f1 name="counted" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    CountExecution module=m0 description="main" counter=1
+    v2 = Call v0, -
+    CountExecution module=m0 description="main" counter=1
+    CountExecution module=m0 description="main" counter=5000
+    Return v2
+}

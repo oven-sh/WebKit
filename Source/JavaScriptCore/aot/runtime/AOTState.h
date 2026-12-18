@@ -251,6 +251,7 @@ struct State {
     FieldUnderDeclaredName* fieldsUnderDeclaredNames { nullptr };
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> functionsEnteredThatRunOnce;
     std::array<uint64_t, 8> writesCountedForEffectsNet { };
+    Vector<std::span<uint64_t>> coverageCountsByModule;
     EncodedJSValue receiverOfPendingRead { 0 };
     uint32_t keyOfPendingRead { 0 };
     uint32_t slowPathReadCountAtPendingRead { 0 };

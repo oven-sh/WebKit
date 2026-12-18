@@ -2173,20 +2173,26 @@ void BytecodeGenerator::emitProfileType(RegisterID* registerToProfile, const Var
     emitTypeProfilerExpressionInfo(startDivot, endDivot);
 }
 
+void BytecodeGenerator::emitCountCoverage(CoverageCounters::Places places)
+{
+    for (auto& place : places)
+        OpCountCoverage::emit(this, place.counter());
+}
+
 void BytecodeGenerator::emitProfileControlFlow(int textOffset)
 {
     if (shouldEmitControlFlowProfilerHooks()) {
         RELEASE_ASSERT(textOffset >= 0);
 
-        OpProfileControlFlow::emit(this, textOffset, 0, false);
+        OpProfileControlFlow::emit(this, textOffset, 0);
         m_codeBlock->addOpProfileControlFlowBytecodeOffset(m_lastInstruction.offset());
     }
 }
 
-void BytecodeGenerator::emitProfileControlFlowSlow(int textOffset, int textEndOffset, bool isInLoopHeader)
+void BytecodeGenerator::emitProfileControlFlowSlow(int textOffset, int textEndOffset)
 {
     RELEASE_ASSERT(textOffset >= 0 && textOffset < textEndOffset);
-    OpProfileControlFlow::emit(this, textOffset, textEndOffset, isInLoopHeader);
+    OpProfileControlFlow::emit(this, textOffset, textEndOffset);
     m_codeBlock->addOpProfileControlFlowBytecodeOffset(m_lastInstruction.offset());
 }
 
@@ -2199,7 +2205,7 @@ bool BytecodeGenerator::emitProfileControlFlowAfterSlow(StatementNode* statement
 
     // A function declaration does not run where it is.
     StatementNode* next = statement->next();
-    while (next && next->isFuncDeclNode())
+    while (next && (next->isFuncDeclNode() || !next->hasText()))
         next = next->next();
     if (!next)
         return false;
@@ -3995,6 +4001,7 @@ RegisterID* BytecodeGenerator::emitNewFunction(RegisterID* dst, FunctionMetadata
 
 bool BytecodeGenerator::shouldSetFunctionName(ExpressionNode* node)
 {
+    node = node->withoutCounters();
     if (node->isBaseFuncExprNode()) {
         FunctionMetadataNode* metadata = static_cast<BaseFuncExprNode*>(node)->metadata();
         if (metadata->ecmaName())
