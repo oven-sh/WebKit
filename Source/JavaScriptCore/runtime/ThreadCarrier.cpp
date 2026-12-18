@@ -13,6 +13,7 @@
 #include "AOTInstanceViews.h"
 #include "AOTMembersLeftOut.h"
 #include "AOTModules.h"
+#include "AOTOperationScope.h"
 #include "AOTPropertyCaches.h"
 #include "AOTRemovableFeature.h"
 #include "AOTRuntimeHooks.h"
@@ -1014,6 +1015,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         SetForScope foundHandler { compiled.foundHandler, HandlerType { } };
         SetForScope callThatCollected { compiled.returnAddressOfCallThatCollected, nullptr };
         SetForScope deferredWatchpoints { AOT::RuntimeHooks::watchpointsOfRealmBeingCreated(), nullptr };
+#if ASSERT_ENABLED
+        SetForScope frameOfGuard { AOT::NoCollectionGuard::innermostFrameRecord(), nullptr };
+#endif
         words.take(AOT::fieldsOfMemberReification());
         words.take(fieldsOfCompiledCode());
         size_t numberOfInstances = compiled.instances.size();
@@ -1146,12 +1150,16 @@ inline void ThreadCarrier::assertIsAtRest() const
     ASSERT(!VMGroup::innermostLazyInitialization());
     ASSERT(!m_pool.m_group.currentThreadHasStoppedOthers());
     ASSERT(!ThreadLocks::holdsAny());
-    ASSERT(!AssertNoGC::isInEffectOnCurrentThread());
+    // It stays in force like the deferral, without which a Thread must not wait under it.
+    ASSERT(!AssertNoGC::isInEffectOnCurrentThread() || areCollectionsDeferredByOthers());
 #if ENABLE(AOT)
     AOT::VMState& compiled = vm.aotState();
     ASSERT(!compiled.newTargetOfSuperCall);
     ASSERT(!compiled.classPrototypeBeingDefined);
     ASSERT(!compiled.unobservedClassHolder);
+    ASSERT(!compiled.memberBeingDefined);
+    ASSERT(!compiled.classDefinedFromRecord);
+    ASSERT(!compiled.classWhoseModuleEnds);
     ASSERT(!compiled.modulesWithEagerLoads);
     ASSERT(!compiled.classCalledWithoutNew);
     ASSERT(!compiled.stackPointerOfImport);
@@ -1165,6 +1173,7 @@ inline void ThreadCarrier::assertIsAtRest() const
     ASSERT(!compiled.spreadTarget);
     ASSERT(!compiled.isAboutToReplaceMember);
     ASSERT(!vm.m_suspendedSynchronousModuleQueue);
+    ASSERT(!vm.m_moduleBeingMadeInline);
     ASSERT(!AOT::innermostDroppedResumeWatch());
     ASSERT(!AOT::RuntimeHooks::watchpointsOfRealmBeingCreated());
     ASSERT(AOT::fieldsOfMemberReification() == std::tuple(false, false));

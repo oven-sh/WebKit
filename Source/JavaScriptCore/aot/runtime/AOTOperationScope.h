@@ -52,6 +52,8 @@ public:
 
     ~NoCollectionGuard() { s_frameRecord = m_outerFrameRecord; }
 
+    static CallerFrameAndPC*& innermostFrameRecord() { return s_frameRecord; }
+
     static ALWAYS_INLINE CallerFrameAndPC* frameRecordThatNamesCaller(CallerFrameAndPC* frameRecordOfOperation)
     {
         CallerFrameAndPC* guard = s_frameRecord;
