@@ -92,9 +92,10 @@ static ALWAYS_INLINE void* allocatePromise(VM& vm)
 }
 
 // Inline, it would cost each allocation the saving of three registers.
-static NEVER_INLINE void* allocatePromiseInNextInterval(VM& vm)
+template<typename Create>
+static NEVER_INLINE JSPromise* createPromiseInNextInterval(VM& vm, Structure* structure)
 {
-    return allocatePromise(vm);
+    return Create()(vm, structure);
 }
 
 JSPromise* JSPromise::create(VM& vm, Structure* structure)
@@ -103,10 +104,14 @@ JSPromise* JSPromise::create(VM& vm, Structure* structure)
     // Where this is inlined, the caller's StructureID is decoded before the allocation. See find-structures-decoded-behind-calls.py.
     structure = WTF::opaque(structure);
 #endif
-    bool hasCell = vm.promiseSpace().allocatorFor(0, AllocatorForMode::MustAlreadyHaveAllocator).localAllocator()->hasCellInInterval();
-    JSPromise* promise = new (NotNull, __builtin_expect(hasCell, true) ? allocatePromise(vm) : allocatePromiseInNextInterval(vm)) JSPromise(vm, structure);
-    promise->finishCreation(vm);
-    return promise;
+    auto create = [](VM& vm, Structure* structure) ALWAYS_INLINE_LAMBDA {
+        JSPromise* promise = new (NotNull, allocatePromise(vm)) JSPromise(vm, structure);
+        promise->finishCreation(vm);
+        return promise;
+    };
+    if (!vm.promiseSpace().allocatorFor(0, AllocatorForMode::MustAlreadyHaveAllocator).localAllocator()->hasCellInInterval()) [[unlikely]]
+        return createPromiseInNextInterval<decltype(create)>(vm, structure);
+    return create(vm, structure);
 }
 
 JSPromise* JSPromise::createWithInitialValues(VM& vm, Structure* structure)
@@ -1059,6 +1064,8 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
 }
 #endif
 
+static NEVER_INLINE bool isDefinitelyNonThenableSlow(JSObject*, JSGlobalObject*, Structure*, Structure::DefinitelyNonThenableState);
+
 bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
 {
     if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
@@ -1070,6 +1077,11 @@ bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
         return true;
     if (state == Structure::DefinitelyNonThenableState::MaybeThenable)
         return false;
+    return isDefinitelyNonThenableSlow(object, globalObject, structure, state);
+}
+
+bool isDefinitelyNonThenableSlow([[maybe_unused]] JSObject* object, [[maybe_unused]] JSGlobalObject* globalObject, Structure* structure, Structure::DefinitelyNonThenableState state)
+{
 #if ENABLE(AOT)
     if (globalObject->vm().hasCompiledCode()) [[unlikely]]
         return isDefinitelyNonThenableWithCompiledCode(object, globalObject, structure, state);
@@ -1286,31 +1298,29 @@ ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
     }
 }
 
-void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue resolution)
+// Out of line, so that resolving with any other value saves no registers.
+static NEVER_INLINE void resolvePromiseWithObject(JSPromise* promiseToResolve, JSGlobalObject* globalObject, VM& vm, JSValue resolution)
 {
-    if (resolution == this) [[unlikely]] {
+    if (resolution == promiseToResolve) [[unlikely]] {
         Structure* errorStructure = globalObject->errorStructure(ErrorType::TypeError);
         auto* error = ErrorInstance::create(vm, errorStructure, "Cannot resolve a promise with itself"_s, jsUndefined(), nullptr, TypeNothing, ErrorType::TypeError, false);
-        return rejectPromise(vm, error);
+        return promiseToResolve->rejectPromise(vm, error);
     }
-
-    if (!resolution.isObject())
-        return fulfillPromise(vm, resolution);
 
     auto* resolutionObject = asObject(resolution);
     if (resolutionObject->inherits<JSPromise>()) {
         auto* promise = uncheckedDowncast<JSPromise>(resolutionObject);
         if (promise->isThenFastAndNonObservable()) {
 #if USE(BUN_JSC_ADDITIONS)
-            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, this, AsyncContextSwapScope::current(vm, globalObject));
+            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, promiseToResolve, AsyncContextSwapScope::current(vm, globalObject));
 #else
-            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, this, jsUndefined());
+            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, promiseToResolve, jsUndefined());
 #endif
         }
     }
 
     if (isDefinitelyNonThenable(resolutionObject, globalObject))
-        return fulfillPromise(vm, resolution);
+        return promiseToResolve->fulfillPromise(vm, resolution);
 
     JSValue then;
     JSValue error;
@@ -1324,16 +1334,23 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
         }
     }
     if (error) [[unlikely]]
-        return rejectPromise(vm, error);
+        return promiseToResolve->rejectPromise(vm, error);
 
     if (!then.isCallable()) [[likely]]
-        return fulfillPromise(vm, resolutionObject);
+        return promiseToResolve->fulfillPromise(vm, resolutionObject);
 
 #if USE(BUN_JSC_ADDITIONS)
-    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, this, AsyncContextSwapScope::current(vm, globalObject));
+    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve, AsyncContextSwapScope::current(vm, globalObject));
 #else
-    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, this);
+    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve);
 #endif
+}
+
+NEVER_INLINE void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue resolution)
+{
+    if (!resolution.isObject())
+        return fulfillPromise(vm, resolution);
+    resolvePromiseWithObject(this, globalObject, vm, resolution);
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionResolve, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -1641,6 +1658,9 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
 #define BUN_ASYNC_CONTEXT
 #endif
 
+    if (!resolution.isObject())
+        return fulfillWithInternalMicrotask(vm, globalObject, resolution, task, context BUN_ASYNC_CONTEXT);
+
     if (resolution.inherits<JSPromise>()) {
         auto* promise = uncheckedDowncast<JSPromise>(resolution);
         if (promise->realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, promise)) [[likely]]
@@ -1742,6 +1762,19 @@ void JSPromise::fulfillWithInternalMicrotask(VM& vm, JSGlobalObject* globalObjec
 }
 #endif
 
+static NEVER_INLINE bool inheritsThen(JSPromise* promise, JSGlobalObject* globalObject)
+{
+    if (promise->getPrototypeDirect() != globalObject->promisePrototype() || isRestrictedToThread(promise))
+        return false;
+
+    VM& vm = globalObject->vm();
+    SharedCellLocker threadLocker { promise };
+    if (promise->getDirectOffset(vm, vm.propertyNames->then) != invalidOffset)
+        return false;
+
+    return true;
+}
+
 bool JSPromise::isThenFastAndNonObservable()
 {
     JSGlobalObject* globalObject = this->realm();
@@ -1752,15 +1785,7 @@ bool JSPromise::isThenFastAndNonObservable()
     if (structure == globalObject->promiseStructure())
         return true;
 
-    if (getPrototypeDirect() != globalObject->promisePrototype() || isRestrictedToThread(this))
-        return false;
-
-    VM& vm = globalObject->vm();
-    SharedCellLocker threadLocker { this };
-    if (getDirectOffset(vm, vm.propertyNames->then) != invalidOffset)
-        return false;
-
-    return true;
+    return inheritsThen(this, globalObject);
 }
 
 JSObject* promiseSpeciesConstructor(JSGlobalObject* globalObject, JSObject* thisObject)
