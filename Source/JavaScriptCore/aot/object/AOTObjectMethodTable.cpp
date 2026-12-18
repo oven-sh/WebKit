@@ -1423,17 +1423,10 @@ static void finishSlotOfExtraProperty(Object* object, PropertySlot& slot, bool f
         slot.setCustom(object, slot.attributes(), slot.customGetter(), slot.customSetter());
 }
 
-ALWAYS_INLINE bool Object::getOwnPropertySlotImpl(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+template<bool withThreads>
+static NEVER_INLINE bool getOwnPropertySlotWithoutExtraProperties(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
-    SharedCellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
-    Object* object = uncheckedDowncast<Object>(cell);
-    if (name.isSymbol() || object->hasExtraProperties()) [[unlikely]]
-        return getOwnPropertySlotSlow(cell, globalObject, name, slot);
-    return getOwnPropertySlotWithoutExtraProperties(cell, globalObject, name, slot);
-}
-
-NEVER_INLINE bool Object::getOwnPropertySlotWithoutExtraProperties(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
-{
+    assumeThreadsEnabledIs<withThreads>();
     Object* object = uncheckedDowncast<Object>(cell);
     const FieldData* field = object->fieldNamed(object->state(), name);
     if (!field)
@@ -1444,7 +1437,18 @@ NEVER_INLINE bool Object::getOwnPropertySlotWithoutExtraProperties(JSObject* cel
             return true;
         }
     }
-    return getOwnPropertySlotSlow(cell, globalObject, name, slot);
+    return Object::getOwnPropertySlotSlow(cell, globalObject, name, slot);
+}
+
+ALWAYS_INLINE bool Object::getOwnPropertySlotImpl(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    SharedCellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    Object* object = uncheckedDowncast<Object>(cell);
+    if (name.isSymbol() || object->hasExtraProperties()) [[unlikely]]
+        return getOwnPropertySlotSlow(cell, globalObject, name, slot);
+    if (threadsEnabled())
+        return getOwnPropertySlotWithoutExtraProperties<true>(cell, globalObject, name, slot);
+    return getOwnPropertySlotWithoutExtraProperties<false>(cell, globalObject, name, slot);
 }
 
 NEVER_INLINE bool Object::getOwnPropertySlotSlow(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
