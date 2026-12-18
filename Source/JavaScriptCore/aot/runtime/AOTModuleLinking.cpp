@@ -1001,6 +1001,7 @@ void Modules::readDeferredExportsOfImporter(ModuleID module)
 {
     if (status(module) != ModuleStatus::Unlinked)
         return;
+    SetForScope callsGettersOfBuiltinModulesAlone(m_callsGettersOfBuiltinModulesAlone, false);
     KeepsAnswers keepsAnswers(*this);
     fillDeferredExports(module);
 }
@@ -1009,6 +1010,7 @@ void Modules::readDeferredExportsOfImports(const ModuleLinkWalk& walk)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     MocksInGraph mocks = mocksInGraph(walk.root());
+    SetForScope callsGettersOfBuiltinModulesAlone(m_callsGettersOfBuiltinModulesAlone, false);
     KeepsAnswers keepsAnswers(*this);
     for (ModuleID module : walk.importers()) {
         // Asked anew for each: a getter may have loaded and linked it.
@@ -1261,7 +1263,7 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
 
     if (!walk.didReadDeferredExports()) [[unlikely]] {
         // listImporters() has listed these, except where the graph has changed since.
-        SetForScope callsGettersOfBuiltinModulesAlone(m_callsGettersOfBuiltinModulesAlone, m_callsGettersOfBuiltinModulesAlone || m_isLinkListed);
+        SetForScope callsGettersOfBuiltinModulesAlone(m_callsGettersOfBuiltinModulesAlone, m_isLinkListed);
         for (ModuleID module : modulesThatResolveNames) {
             if (!isUnlinked(module))
                 continue;
