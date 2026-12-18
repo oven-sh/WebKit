@@ -651,6 +651,7 @@ public:
     bool tryGrowListOfArrayBuffersEarly();
     
     bool isDeferred() const { return !!m_deferralDepth; }
+    unsigned deferralDepth() const { return m_deferralDepth; }
 
     CodeBlockSet& codeBlockSet() { return *m_codeBlocks; }
 

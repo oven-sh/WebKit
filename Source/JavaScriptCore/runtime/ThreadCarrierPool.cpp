@@ -886,7 +886,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         return false;
 
     // One that has lost its core on the way into or out of idle() is stopped too, and another carrier would only add to the load.
-    bool isBlocked = carrier.isInBlockingCall() && !carrier.m_isStoppedForIdling;
+    bool isBlocked = carrier.isInBlockingCall() && !carrier.m_isStoppedForIdling && !carrier.waitsWithoutSwitch;
     if (!isBlocked)
         carrier.m_sightingOfBlocked.forget();
     bool isStuck = isBlocked && carrier.m_sightingOfBlocked.age(carrier.m_numberOfSwitches, now) >= 0.5_ms;

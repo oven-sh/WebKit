@@ -69,6 +69,7 @@
 #include "JSString.h"
 #include "LinkBuffer.h"
 #include "MarkedSpaceInlines.h"
+#include "ModuleThreads.h"
 #include "NativeCallee.h"
 #include "ObjectConstructor.h"
 #include "ObjectPropertyCondition.h"
@@ -2219,6 +2220,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
 static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
+static JSC_DECLARE_HOST_FUNCTION(functionWithCollectionsDeferred);
+static JSC_DECLARE_HOST_FUNCTION(functionWithModuleClaim);
 static JSC_DECLARE_HOST_FUNCTION(functionSleepWithArgumentBuffer);
 static JSC_DECLARE_HOST_FUNCTION(functionWaitWithoutStopping);
 static JSC_DECLARE_HOST_FUNCTION(functionLockAroundEngineLock);
@@ -3036,6 +3039,29 @@ JSC_DEFINE_HOST_FUNCTION(functionWithOtherThreadsStopped, (JSGlobalObject* globa
     DollarVMAssertScope assertScope;
     StopOtherThreadsScope stopOtherThreads { globalObject->vm() };
     return JSValue::encode(call(globalObject, callFrame->argument(0), ArgList(), "Expected a function"_s));
+}
+
+// Usage: $vm.withCollectionsDeferred(() => { })
+JSC_DEFINE_HOST_FUNCTION(functionWithCollectionsDeferred, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    DeferGCForAWhile deferGC(globalObject->vm());
+    return JSValue::encode(call(globalObject, callFrame->argument(0), ArgList(), "Expected a function"_s));
+}
+
+// Usage: $vm.withModuleClaim(anyObject, () => { })
+JSC_DEFINE_HOST_FUNCTION(functionWithModuleClaim, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const void* key = callFrame->argument(0).getObject();
+    RELEASE_ASSERT(key);
+    ModuleClaim claim { vm, key };
+    RETURN_IF_EXCEPTION(scope, { });
+    JSValue result = call(globalObject, callFrame->argument(1), ArgList(), "Expected a function"_s);
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(result);
 }
 
 // Sets the first element to one and stays in native code until it is zero, without a BlockingScope.
@@ -6454,6 +6480,8 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
+    addFunction(vm, allowIfNotFuzz, "withCollectionsDeferred"_s, functionWithCollectionsDeferred, 1);
+    addFunction(vm, allowIfNotFuzz, "withModuleClaim"_s, functionWithModuleClaim, 2);
     addFunction(vm, allowIfNotFuzz, "sleepWithArgumentBuffer"_s, functionSleepWithArgumentBuffer, 2);
     addFunction(vm, allowIfNotFuzz, "waitWithoutStopping"_s, functionWaitWithoutStopping, 1);
     addFunction(vm, allowIfNotFuzz, "lockAroundEngineLock"_s, functionLockAroundEngineLock, 4);

@@ -243,6 +243,9 @@ public:
     bool hasOtherThreads() const { return numberOfFibers() > 1; }
     // As far as the state of the VM goes.
     bool mayBeInterruptedHere() const;
+    // By Threads that are set aside. The heap has one count for all.
+    bool areCollectionsDeferredByOthers() const { return m_deferralsSetAside; }
+    bool currentThreadDefersCollections() const { return m_vm->heap.deferralDepth() != m_deferralsSetAside; }
     bool holdsForeignLock() const;
     static constexpr Seconds patienceWithForeignLock = 1_s;
     // For ThreadScheduler::tryRunElsewhere().
@@ -317,6 +320,8 @@ public:
     Published<int> numberOfOpenWaits;
     // Of those, the ones that only another group can end.
     Published<int> numberOfWaitsOnBuffers;
+    // It does not count as blocked: the first Thread of a further carrier is likely to wait for the same.
+    Published<bool> waitsWithoutSwitch;
 
     // See ThreadReactions.
     uint64_t enlistCurrentThread();
@@ -578,6 +583,7 @@ private:
     Published<unsigned> m_fibersOfLastHelper;
     unsigned m_trapsWithoutPreemption { 0 };
     unsigned m_preemptionsPutOff { 0 };
+    unsigned m_deferralsSetAside { 0 };
     bool m_isPreempting { false };
     bool m_isEnding { false };
     Published<bool> m_mayHaveThreads;

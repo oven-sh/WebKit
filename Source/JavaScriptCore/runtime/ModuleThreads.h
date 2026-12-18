@@ -57,6 +57,8 @@ public:
         RefPtr<UniquedStringImpl> name;
         // Then every thread is started in it, for as long as it lasts.
         bool precedesFirstThread { false };
+        // Only compared. A Thread does not move while it has a claim.
+        const VM* vmOfOwner { nullptr };
         // These two are null once the claim has ended.
         const void* owner;
         CyclicModuleRecord* module { nullptr };

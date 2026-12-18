@@ -94,7 +94,25 @@ bool ThreadWaiter::wake(Sleepers* sleepers)
         return state == State::Woken || scheduleContinuation();
     if (state == State::Sleeping)
         m_parker->unpark(VMGroup::currentVM());
+    else if (state == State::KeepingCarrier) [[unlikely]]
+        ParkingLot::unparkAll(&m_state);
     return true;
+}
+
+void ThreadWaiter::waitWithoutSwitch(MonotonicTime deadline)
+{
+    if (State state = State::Awake; MonotonicTime::now() >= deadline || !m_state.compare_exchange_strong(state, State::KeepingCarrier))
+        return;
+    ThreadCarrier& carrier = ThreadCarrier::of(m_vm);
+    auto isWaiting = [&] { return m_state.load() == State::KeepingCarrier; };
+    carrier.waitsWithoutSwitch = true;
+    BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
+        while (isWaiting() && MonotonicTime::now() < deadline)
+            ParkingLot::parkConditionally(&m_state, isWaiting, [] { }, deadline);
+    });
+    carrier.waitsWithoutSwitch = false;
+    State state = State::KeepingCarrier;
+    m_state.compare_exchange_strong(state, State::Awake);
 }
 
 bool ThreadWaiter::tryFallAsleep()
@@ -382,6 +400,11 @@ void ThreadScheduler::ring(ThreadMailbox& mailbox)
 bool ThreadScheduler::hasOtherThreads(VM& vm)
 {
     return ThreadCarrier::of(vm).hasOtherThreads();
+}
+
+bool ThreadScheduler::currentThreadDefersCollections(VM& vm)
+{
+    return ThreadCarrier::of(vm).currentThreadDefersCollections();
 }
 
 bool ThreadScheduler::trySetTimerOfVM(VM& vm, Seconds timeout)

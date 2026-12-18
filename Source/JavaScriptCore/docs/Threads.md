@@ -145,6 +145,9 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or WebAssembly memory that can move.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
   where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
+- A Thread that waits under `DeferGC` keeps collections deferred for whichever runs next, though that one can still be preempted. So a wait for a `ModuleClaim`
+  of another carrier does not switch then, for up to 50 ms. It cannot hold out for good, because the owner may need a Thread of this carrier.
+  Meanwhile the carrier counts as running, which can delay a new Thread. After a switch, a synchronous collection or a heap snapshot by a Thread of the same carrier ignores the deferral.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
