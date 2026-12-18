@@ -5412,7 +5412,9 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
             else if (savesStartIndex && !op.m_skipsStartsBehindFailedRun)
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
-            willCountReadsByIndex(op);
+            bool countsFromSavedStart = isARM64() && savesStartIndex && !op.m_skipsStartsBehindFailedRun && !claimSinceMatchStart(op);
+            if (!countsFromSavedStart)
+                willCountReadsByIndex(op);
             if (isLatin1(ch) || m_charSize != CharSize::Char8) {
                 MacroAssembler::JumpList endsRun;
                 MacroAssembler::Label nextCharacter(&m_jit);
@@ -5423,7 +5425,10 @@ class YarrGenerator final : public YarrJITInfo {
                     m_jit.jump(nextCharacter);
                 endsRun.link(&m_jit);
             }
-            countReads(op, CountsReads::WhenRead, m_regs.index);
+            if (countsFromSavedStart)
+                countReadsFromSavedStart(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex(), countRegister);
+            else
+                countReads(op, CountsReads::WhenRead, m_regs.index);
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex());
             defineReentryLabel(op);
@@ -5514,11 +5519,8 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         }
         if (savesStartIndexInsteadOfCount(op)) {
-            if (!op.m_skipsStartsBehindFailedRun) {
-                countFailedReadsAndRestoreIndex(op, [&] {
-                    restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
-                });
-            }
+            if (!op.m_skipsStartsBehindFailedRun)
+                countFailedRunAndRestoreIndex(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
             m_backtrackingState.fallthrough();
             return;
         }
@@ -6100,6 +6102,29 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(MacroAssembler::Imm32(*claim), m_regs.index);
     }
 
+    // Many runs take nothing, as the one behind the name in /\w+(?=\s*=>)/ does at most places. Then there is nothing to count, and the index is where it was. Clobbers regT0.
+    void countFailedRunAndRestoreIndex(const YarrOp& op, unsigned startSlot)
+    {
+        MacroAssembler::Jump hasTakenNothing;
+        if (op.m_countsReads == CountsReads::WhenFailed && !claimSinceMatchStart(op))
+            hasTakenNothing = m_jit.branch32(MacroAssembler::Equal, m_regs.index, frameAddress().withOffset(startSlot * sizeof(void*)));
+        countFailedReadsAndRestoreIndex(op, [&] {
+            restoreIndexReachedAt(op, startSlot);
+        });
+        if (hasTakenNothing.isSet())
+            hasTakenNothing.link(&m_jit);
+    }
+
+    // For ARM64, where counting by the index takes two loads and two stores. On x86-64 it takes three instructions, and this saves none.
+    void countReadsFromSavedStart(const YarrOp& op, unsigned startSlot, MacroAssembler::RegisterID amount)
+    {
+        if (op.m_countsReads != CountsReads::WhenRead)
+            return;
+        loadFromFrame(startSlot, amount);
+        m_jit.sub32(m_regs.index, amount, amount);
+        countReads(op, CountsReads::WhenRead, amount);
+    }
+
     static constexpr int32_t emptyIterationAccepted = -1;
 
     static bool countsEmptyIterations(const PatternTerm& term)
@@ -6188,7 +6213,9 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
             else if (savesStartIndex && !op.m_skipsStartsBehindFailedRun)
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
-            willCountReadsByIndex(op);
+            bool countsFromSavedStart = isARM64() && savesStartIndex && !op.m_skipsStartsBehindFailedRun && !claimSinceMatchStart(op);
+            if (!countsFromSavedStart)
+                willCountReadsByIndex(op);
             MacroAssembler::JumpList endsRun;
             MacroAssembler::JumpList endsRunAfterOneUnit;
             MacroAssembler::Label nextCharacter(&m_jit);
@@ -6211,7 +6238,10 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
             }
             endsRun.link(&m_jit);
-            countReads(op, CountsReads::WhenRead, m_regs.index);
+            if (countsFromSavedStart)
+                countReadsFromSavedStart(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex(), countRegister);
+            else
+                countReads(op, CountsReads::WhenRead, m_regs.index);
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
             defineReentryLabel(op);
@@ -6362,11 +6392,8 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         }
         if (savesStartIndexInsteadOfCount(op)) {
-            if (!op.m_skipsStartsBehindFailedRun) {
-                countFailedReadsAndRestoreIndex(op, [&] {
-                    restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
-                });
-            }
+            if (!op.m_skipsStartsBehindFailedRun)
+                countFailedRunAndRestoreIndex(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
             m_backtrackingState.fallthrough();
             return;
         }
