@@ -3533,6 +3533,8 @@ void Modules::keepCommonJSRunFromBeforeMocks(ModuleID file)
         .hasLinkedImporter = exporting.hasLinkedImporter,
         .isExportsVariableTakenOffModuleObject = loaded.isExportsVariableTakenOffModuleObject,
         .isOrderOfStoreAndDeedUnknown = loaded.isOrderOfStoreAndDeedUnknown,
+        .capturedFieldsAreOfESModule = exporting.capturedFieldsAreOfESModule,
+        .capturedFieldsAreOfRuntimeModule = exporting.capturedFieldsAreOfRuntimeModule,
     };
     if (auto required = m_filesByRequirer.find(file.index()); required != m_filesByRequirer.end())
         run.filesRequired = copyToVector(required->value);
@@ -3559,6 +3561,8 @@ void Modules::restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks& run, J
     if (auto* word = static_cast<ModuleNamespace*>(exporting.loadWord.get()))
         word->bringBackLoad(*m_instance.vm);
     exporting.hasLinkedImporter = run.hasLinkedImporter;
+    exporting.capturedFieldsAreOfESModule = run.capturedFieldsAreOfESModule;
+    exporting.capturedFieldsAreOfRuntimeModule = run.capturedFieldsAreOfRuntimeModule;
     setStatus(file, ModuleStatus::Evaluated);
     if (facade != file && run.isImported)
         setStatus(facade, ModuleStatus::Evaluated);

@@ -167,6 +167,13 @@ bool Modules::wasActualKeyFetched(ModuleID file) const
     return m_originalsFetchedByTestFiles.get(file.index()) || (host().wasFetchedByTestFile && host().wasFetchedByTestFile(m_instance.globalObject, makeString(m_table.fullPath(file), "?actual"_s)));
 }
 
+void Modules::noteRequestByCall(ModuleID module)
+{
+    // What the factory of a mock asks for may have to run again under later mocks.
+    if (isTestRun() && m_hasBegunTestFile && !host().hasRunningFactory(m_instance.globalObject))
+        m_modulesRequestedByCalls.set(module.index());
+}
+
 // With the modules themselves.
 BitVector Modules::importersAndRequirersAbove(std::span<const ModuleID> modules)
 {
@@ -239,15 +246,28 @@ void Modules::willEndMocksOfTestFile(std::span<const ModuleID> mocked)
     m_originalsRestoredAfterPass.emplace();
     m_hasTestFileMocked = false;
     m_isEndingMocksOfTestFile = true;
-    if (m_requestsUnderMocks.isEmpty())
-        return;
-    BitVector underMocks = importersAndRequirersAbove(mocked);
-    Vector<ModuleID> askers;
-    for (auto& [request, isOfMock] : std::exchange(m_requestsUnderMocks, { })) {
-        if (isOfMock || underMocks.get(request.second.index()))
-            askers.append(request.first);
+    Vector<ModuleID> thatRunAgain;
+    if (!m_requestsUnderMocks.isEmpty()) {
+        BitVector underMocks = importersAndRequirersAbove(mocked);
+        for (auto& [request, isOfMock] : std::exchange(m_requestsUnderMocks, { })) {
+            if (isOfMock || underMocks.get(request.second.index()))
+                thatRunAgain.append(request.first);
+        }
     }
-    for (size_t index : importersAndRequirersAbove(askers.span())) {
+    // What has imported the mock of a preload was linked to the mock that this test file laid over it. What has required it keeps its exports.
+    for (ModuleID file : mocked) {
+        const LoadedModule* loaded = loadedIfExists(file);
+        if (!loaded || !loaded->preloadMock)
+            continue;
+        listImportersAndRequirers();
+        for (ModuleID module : { file, moduleWithExportsOf(file) }) {
+            for (uint32_t importer : m_importersByStatement[module.index()])
+                thatRunAgain.append(ModuleID(importer));
+        }
+    }
+    if (thatRunAgain.isEmpty())
+        return;
+    for (size_t index : importersAndRequirersAbove(thatRunAgain.span())) {
         m_modulesFromBeforeMocks.clear(index);
         m_releasedRunsFromBeforeMocks.remove(ModuleID(index));
     }

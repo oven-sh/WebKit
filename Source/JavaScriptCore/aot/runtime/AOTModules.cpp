@@ -9054,6 +9054,8 @@ void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&
 {
     m_momentOfModuleReset = ++m_instance.vm->aotState().momentOfLoads;
     m_modulesFromBeforeMocks.clearAll();
+    for (auto& entry : std::exchange(m_releasedRunsFromBeforeMocks, { }))
+        ensureLoaded(entry.key).runFromBeforeMocks.set(*this, nullptr);
     m_runsHeldByTestFile.clearAll();
     m_requestsUnderMocks.clear();
     for (size_t index : std::exchange(m_libraryModulesWithStoresShown, BitVector())) {

@@ -1537,6 +1537,8 @@ public:
         bool hasLinkedImporter { false };
         bool isExportsVariableTakenOffModuleObject { false };
         bool isOrderOfStoreAndDeedUnknown { false };
+        bool capturedFieldsAreOfESModule { false };
+        bool capturedFieldsAreOfRuntimeModule { false };
     };
     void restoreCommonJSRun(ModuleID file, const RunFromBeforeMocks&, JSCellButterfly* saved);
     template<typename Functor> void forEachValueOfCommonJSRun(ModuleID file, const Functor&);
@@ -1545,12 +1547,7 @@ public:
     void restoreRunForMock(ModuleID);
     void setMockReloadsHeldModules(bool reloads) { m_doesMockReloadHeldModules = reloads; }
     const BitVector& runsHeldByTestFile();
-    void noteRequestByCall(ModuleID module)
-    {
-        // What the factory of a mock asks for may have to run again under later mocks.
-        if (m_modulesWithRunningFactory.isEmpty())
-            m_modulesRequestedByCalls.set(module.index());
-    }
+    void noteRequestByCall(ModuleID);
     void noteRestoredModule(ModuleID module) { m_restoredModules.set(module.index()); }
     Vector<ModuleID, 16> linkInstances(ModuleID root);
     void unlinkInstances(ModuleID root, std::span<const ModuleID>);
