@@ -41,12 +41,12 @@ for (const [regExp, subject, expected] of searches) {
     shouldBe(subject.replace(global, "") === subject, expected === null, regExp + " replace()");
 }
 
-// How many matches of a regular expression its code has left because it had read too much.
-const countsReads = jscOptions().useJIT && jscOptions().useRegExpJIT && !jscOptions().useRegExpImageMode;
+// How many matches of a regular expression its code has left because it had read too much. Undefined where the code never counts.
 function matchesLeft(regExp)
 {
     return $vm.regExpMatchesBehindReadLimit(regExp);
 }
+const countsReads = matchesLeft(/a/) !== undefined;
 
 // A long run that is no match.
 for (const [regExp, unit, rest, index] of [
@@ -83,7 +83,8 @@ for (const regExp of [/(?:\s*){2}=/g, /(a*|b){2}=/g, /(|\s*)+=/g, /(?:[a-z]*|[0-
     while (regExp.test(subject))
         --found;
     shouldBe(found, 0, regExp + " test()");
-    shouldBe(matchesLeft(regExp), 0, regExp + " has not read too much");
+    if (countsReads)
+        shouldBe(matchesLeft(regExp), 0, regExp + " has not read too much");
 }
 
 // Two groups of one name.

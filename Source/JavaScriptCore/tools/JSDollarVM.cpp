@@ -3408,19 +3408,23 @@ JSC_DEFINE_HOST_FUNCTION(functionHaveABadTime, (JSGlobalObject* globalObject, Ca
     return JSValue::encode(jsBoolean(true));
 }
 
-// Returns how many matches of a regular expression its JIT code has left to the interpreter because it had read too much.
+// Returns how many matches of a regular expression its JIT code has left to the interpreter because it had read too much, or undefined where that code never counts.
 // Usage: $vm.regExpMatchesBehindReadLimit(regExp)
 JSC_DEFINE_HOST_FUNCTION(functionRegExpMatchesBehindReadLimit, (JSGlobalObject*, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     auto* object = dynamicDowncast<RegExpObject>(callFrame->argument(0));
-    if (!object)
-        return JSValue::encode(jsUndefined());
-#if ENABLE(YARR_JIT)
-    return JSValue::encode(jsNumber(object->regExp()->matchesBehindReadLimit()));
-#else
-    return JSValue::encode(jsNumber(0));
+#if ENABLE(YARR_JIT) && (CPU(X86_64) || CPU(ARM64)) // See YarrGenerator::planReadLimit().
+    bool countsReads = Options::useJIT() && Options::useRegExpJIT();
+#if ENABLE(AOT)
+    countsReads = countsReads && !Options::useRegExpImageMode();
 #endif
+    if (object && countsReads)
+        return JSValue::encode(jsNumber(object->regExp()->matchesBehindReadLimit()));
+#else
+    UNUSED_VARIABLE(object);
+#endif
+    return JSValue::encode(jsUndefined());
 }
 
 // Checks if the object (or its global if the object is not a global) is having a bad time.
