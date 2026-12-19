@@ -165,6 +165,60 @@ private:
     Vector<FastBitVector> m_liveAtHeads;
 };
 
+// For each call in a loop, the saved registers that may have been dead since the head of a loop, and have not been cleared.
+// The collector cannot do that once a C function has saved them, since it does not know where.
+inline HashMap<const Machine::Operation*, Machine::RegisterMask> findStaleRegisters(const Machine::Procedure& procedure)
+{
+    const Machine::Allocation& allocation = procedure.allocation();
+    Machine::RegisterMask saved = procedure.frame().calleeSavesMask() & Machine::maskOf(RegisterSet::allGPRs());
+    if (Reg base = allocation.baseOfFarWords())
+        saved &= ~Machine::maskOf(base);
+    if (!saved || procedure.order().loops().empty())
+        return { };
+
+    struct State {
+        Machine::RegisterMask written { 0 };
+        Machine::RegisterMask old { 0 };
+    };
+    Vector<State> atHeads(procedure.numberOfBlocks());
+    HashMap<const Machine::Operation*, Machine::RegisterMask> result;
+    for (bool changed = true; std::exchange(changed, false);) {
+        for (const Machine::Block* block : procedure.order().blocksInOrder()) {
+            const Machine::BlockPlace& place = procedure.order().of(block);
+            auto [written, old] = atHeads[block->index()];
+            if (place.isLoopHead)
+                old = written;
+            auto walk = [&](uint32_t begin, uint32_t end) {
+                for (const Machine::Step& step : allocation.steps().subspan(begin, end - begin)) {
+                    if (step.destination.isRegister()) {
+                        written |= saved & Machine::maskOf(step.destination.reg());
+                        old &= ~Machine::maskOf(step.destination.reg());
+                    }
+                    auto* call = step.kind == Machine::StepKind::Execute ? step.operation->as<Machine::PatchOperation>() : nullptr;
+                    if (!call || !call->needsFrameRecord() || place.loop == Machine::noLoop)
+                        continue;
+                    Machine::RegisterMask stale = old & ~allocation.patchAssignment(step.patchAssignment).usedRegisters;
+                    if (stale)
+                        result.set(call, stale);
+                    written &= ~stale;
+                    old = 0;
+                }
+            };
+            const Machine::BlockSteps& steps = allocation.stepsOf(block);
+            walk(steps.begin, steps.end);
+            walk(steps.beginOfEdgeMoves, steps.endOfEdgeMoves);
+            walk(steps.terminator, steps.terminator + 1);
+            for (const Machine::Edge& edge : block->successors()) {
+                State& next = atHeads[edge.block()->index()];
+                changed |= (written & ~next.written) || (old & ~next.old);
+                next.written |= written;
+                next.old |= old;
+            }
+        }
+    }
+    return result;
+}
+
 } } // namespace JSC::AOT
 
 #endif // ENABLE(AOT)

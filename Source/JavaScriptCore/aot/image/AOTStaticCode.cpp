@@ -77,6 +77,7 @@ public:
         Machine::prepareForGeneration(m_procedure);
         stopAtFailure();
 
+        m_staleRegisters = findStaleRegisters(m_procedure);
         ImageAssembler jit;
         AssemblerPolicy policy = AssemblerPolicy::forImage(CPUFeatureSet::buildTarget());
         RelocationRecorder recorder(jit, policy);
@@ -448,6 +449,7 @@ private:
         }
         auto makeGenerator = [&] {
             return m_procedure.createGenerator([=, this, &line](CCallHelpers& jit, const Machine::PatchParameters& params) {
+                Machine::forEachRegister(m_staleRegisters.get(params.value()), [&](Reg reg) { jit.move(CCallHelpers::TrustedImm32(0), reg.gpr()); });
 #if CPU(ARM64)
                 line.isIndirect ? jit.m_assembler.blr(GPRInfo::nonArgGPR0) : jit.m_assembler.bl();
 #else
@@ -655,6 +657,7 @@ private:
     Vector<std::pair<Machine::Block*, uint32_t>> m_splitEdges;
     Vector<CallSite> m_calls;
     BitVector m_slotsOfLists;
+    HashMap<const Machine::Operation*, Machine::RegisterMask> m_staleRegisters;
     HashMap<uint64_t, Machine::PatchGenerator*> m_generators;
     HashMap<unsigned, Machine::PatchGenerator*> m_marks;
     uint32_t m_current { 0 };
