@@ -29,7 +29,7 @@ const specialValues = [NaN, -Infinity, -1, -0, 0, 1, Infinity];
 const special = () => specialValues[(random() >>> 16) % specialValues.length];
 
 for (const constructor of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]) {
-    for (const length of [0, 1, 2, 3, 4, 5, 15, 16, 17, 64, 65, 1000]) {
+    for (const length of [0, 1, 2, 3, 8, 9, 15, 16, 17, 64, 65, 1000]) {
         for (const generator of [() => random() >> 16, special, index => index, index => -index])
             check(constructor, length, generator);
     }
@@ -38,7 +38,7 @@ for (const constructor of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array,
 check(Float64Array, (1 << 17) + 1, index => !(index % 4096) ? 0 : index & 1 ? random() : special());
 
 for (const constructor of [Float16Array, Float32Array, Float64Array]) {
-    for (const length of [4, 5, (1 << 20) / constructor.BYTES_PER_ELEMENT + 1]) {
+    for (const length of [8, 9, (1 << 20) / constructor.BYTES_PER_ELEMENT + 1]) {
         const array = new constructor(length);
         array.set([1, -1], 2);
         new Uint8Array(array.buffer, constructor.BYTES_PER_ELEMENT, constructor.BYTES_PER_ELEMENT).fill(0xff);
