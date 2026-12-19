@@ -1512,6 +1512,24 @@ struct Machine {
         stepsGranted -= steps;
     }
 
+    // For functions that are not inlined. The address of a member would let that of the machine escape, and then its state stands in memory: see FrameStorage.
+    ALWAYS_INLINE auto copyOfSubject() const
+    {
+        if constexpr (countsReads)
+            return CountedSubject<CharType> { input.charactersForReading(0) };
+        else
+            return input;
+    }
+
+    template<typename Subject>
+    ALWAYS_INLINE void addReadsOfCopy(const Subject& copy) const
+    {
+        if constexpr (countsReads)
+            input.didRead(copy.readCount());
+        else
+            UNUSED_PARAM(copy);
+    }
+
     ALWAYS_INLINE const CharType* charactersForReading(uint64_t count) const
     {
         if constexpr (countsReads)
@@ -1923,7 +1941,10 @@ struct Machine {
         bool mayBeLongEnough = length - from->needed - least >= minTrackedRunLength
             && (input[least + minTrackedRunLength - 1] > 0xff || Yarr::contains(characterSets[from->set], wideRanges, static_cast<Latin1Character>(input[least + minTrackedRunLength - 1])));
         if (unsigned rowOffset = mayBeLongEnough ? runSuffixRowOffset(from) : 0) {
-            if (!recordFailedGreedyRunSuffix(program, *from, registers(), memo + memoIndex(row, 0), memo + memoIndex(row + rowOffset, 0), input, length, least, memoTableParts->lastTablePosition)) [[unlikely]]
+            auto subject = copyOfSubject();
+            bool isRecorded = recordFailedGreedyRunSuffix(program, *from, registers(), memo + memoIndex(row, 0), memo + memoIndex(row + rowOffset, 0), subject, length, least, memoTableParts->lastTablePosition);
+            addReadsOfCopy(subject);
+            if (!isRecorded) [[unlikely]]
                 giveUpBehindLastTablePosition();
         }
         --top;
@@ -2704,7 +2725,9 @@ struct Machine {
     ALWAYS_INLINE Step runUnguardedRun()
     {
         if (enclosure.unguardedRunEnds) [[unlikely]] {
-            position = enclosure.unguardedRunEnds->find(program, op->set, input, length, position);
+            auto subject = copyOfSubject();
+            position = enclosure.unguardedRunEnds->find(program, op->set, subject, length, position);
+            addReadsOfCopy(subject);
             return Step::Next;
         }
         unsigned begin = position;
