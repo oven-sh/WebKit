@@ -3745,7 +3745,34 @@ bool canFinishSearchBehindReadLimit(const BytecodePattern& bytecode)
     return bytecode.m_flatProgram && bytecode.m_flatProgram->canFinishSearchBehindReadLimit();
 }
 
-NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work)
+unsigned nextStartBehindReadLimit(const BytecodePattern& bytecode, StringView input, unsigned start, unsigned startOfLastAttempt)
+{
+    const FlatProgram* program = bytecode.m_flatProgram.get();
+    if (!program || program->triesOnlyOnce || !canBeginFurtherOn(*program))
+        return start;
+    const bool hasMadeFirstAttempt = startOfLastAttempt > start;
+    start = std::max(start, startOfLastAttempt);
+    const RequiredTexts& texts = program->requiredTexts;
+    if (texts.isEmpty())
+        return start;
+    RequiredTextPlaces places { };
+    if (hasMadeFirstAttempt)
+        return input.is8Bit() ? nextStartBehindFailedAttempts(texts, input.span8(), start, places) : nextStartBehindFailedAttempts(texts, input.span16(), start, places);
+    return input.is8Bit() ? nextStartWithRequiredTexts(texts, input.span8(), start, places) : nextStartWithRequiredTexts(texts, input.span16(), start, places);
+}
+
+uint64_t turnsInTimeOfMakingTable(const BytecodePattern& bytecode, unsigned subjectLength)
+{
+    const FlatProgram* program = bytecode.m_flatProgram.get();
+    if (!program || program->triesOnlyOnce || !canBeginFurtherOn(*program))
+        return 0;
+    // A large table is made of pages. Each row touches some of its own, and the system takes a microsecond or two for one.
+    constexpr uint64_t turnsInTimeOfRow = 2048;
+    uint64_t rows = program->memoRows;
+    return rows * subjectLength >= FlatProgram::leastMemoEntriesInPages ? rows * turnsInTimeOfRow : 0;
+}
+
+NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, std::optional<unsigned>* startForCode)
 {
     if (!canFinishSearchBehindReadLimit(*bytecode))
         return std::nullopt;
@@ -3756,7 +3783,11 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     // What stands around a search, in operations. A table adds to it.
     constexpr uint64_t workAroundSearch = 256;
     program.workBehindReadLimit = workAroundSearch;
+    program.mayLeaveSearchToCode = startForCode && policy == FlatMatchPolicy::RemembersWhereTableFits;
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, policy);
+    program.mayLeaveSearchToCode = false;
+    if (auto startOfLastAttempt = std::exchange(program.startForCode, std::nullopt); startOfLastAttempt && hasGivenUp(result))
+        *startForCode = startOfLastAttempt;
     // Nothing counts the other searches. Each goes through the subject once.
     work = policy == FlatMatchPolicy::RemembersWhereTableFits ? program.workBehindReadLimit : workAroundSearch + input.length() - start;
     if (hasGivenUp(result)) {

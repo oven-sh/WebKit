@@ -331,8 +331,11 @@ private:
     int matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     MatchResult matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     // For a match that the JIT has given up because it reads the same characters again and again, once there is bytecode.
-    int matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
-    MatchResult matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
+    // startOfLastAttempt: of the search that has come to the limit, 0 if the code does not know it.
+    int matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt = 0);
+    MatchResult matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, unsigned startOfLastAttempt = 0);
+    std::optional<MatchResult> matchInSlices(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, std::optional<uint64_t> mostTurns = std::nullopt, unsigned placesTriedBefore = 0);
+    std::optional<MatchResult> matchBeforeTableIsMade(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt);
     int matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     MatchResult matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     void didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work);

@@ -3376,7 +3376,13 @@ class YarrGenerator final : public YarrJITInfo {
         if (!m_hitMatchLimit.empty()) {
             m_hitMatchLimit.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
+            // Where the table of the interpreter doesn't help, this code goes on from there: see RegExp::matchInSlices().
+            const bool saysWhereLastAttemptBegan = m_leavesLongSearches && m_executionMode != ExecutionMode::InlineTest && !m_pattern.m_body->m_hasFixedSize;
+            if (saysWhereLastAttemptBegan)
+                getMatchStart(m_regs.returnRegister2);
             m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
+            if (saysWhereLastAttemptBegan)
+                generateReturn();
 #else
             moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver || !interpreterCanSaveSteps() ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
 #endif

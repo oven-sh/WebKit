@@ -196,16 +196,18 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     int result;
 #if ENABLE(YARR_JIT)
     if (m_state == JITCode) {
+        MatchResult resultOfCode;
         {
             ASSERT(m_regExpJITCode);
             Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
             Yarr::MatchingContext regExpContext(vm, matchFrom);
 
             if (s.is8Bit())
-                result = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext).start;
+                resultOfCode = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext);
             else
-                result = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext).start;
+                resultOfCode = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
         }
+        result = static_cast<int>(resultOfCode.start);
 
         if (result < static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) {
             if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) {
@@ -229,7 +231,7 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
             }
             if (hasHitMatchLimit)
-                result = m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+                result = m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector, static_cast<unsigned>(resultOfCode.end)) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
             else {
                 Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
                 result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
@@ -423,7 +425,7 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
                 return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         }
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
-            return m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset);
+            return m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, static_cast<unsigned>(result.end)) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset);
     }
 #endif
 

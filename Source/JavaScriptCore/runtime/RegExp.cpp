@@ -843,13 +843,91 @@ NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrG
     return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset);
 }
 
-NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+// Where the table of the interpreter answers nothing, this code is several times as fast. It goes on from slice to slice, each as long as its read limit, for as long as each gets on. Where one doesn't,
+// the table may help: then this answers nothing, and every attempt in front of startOffset has failed. With mostTurns it does so too where the search can't be expected to end within these.
+// placesTriedBefore: by the search that has come to the limit, 0 if that isn't known.
+NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, std::optional<uint64_t> mostTurns, unsigned placesTriedBefore)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchInSlices);
+    const unsigned leastPlacesOfSlice = s.length() / 1024 + 1;
+    const uint64_t turnsOfSlice = Yarr::YarrCodeBlock::leastReadsBeforeHandingOver + 9 * static_cast<uint64_t>(s.length());
+    uint64_t turnsTaken = turnsOfSlice;
+    uint64_t turnsInVain = placesTriedBefore ? 0 : turnsOfSlice;
+    uint64_t placesTried = placesTriedBefore;
+    auto canEndInTime = [&] {
+        if (!mostTurns)
+            return true;
+        if (turnsTaken > *mostTurns)
+            return false;
+        // Before its pace is known, it needs one slice more.
+        return placesTried ? (turnsTaken - turnsInVain) * (s.length() - startOffset) <= (*mostTurns - turnsTaken) * placesTried : turnsTaken + turnsOfSlice <= *mostTurns;
+    };
+    if (!canEndInTime())
+        return std::nullopt;
+    for (;;) {
+        if (terminateIfRequested(nullOrGlobalObject, vm))
+            return MatchResult::failed();
+        MatchResult result;
+        {
+            Yarr::ExecutingRegExpScope<Yarr::MatchFrom::VMThread> executing(vm, this);
+            Yarr::MatchingContext regExpContext(vm, Yarr::MatchFrom::VMThread);
+            if (offsetVector)
+                result = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
+            else
+                result = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, &regExpContext);
+        }
+        if (static_cast<int>(result.start) >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
+            return result;
+        // 0 if the code does not know it, as where every match has the same size.
+        unsigned startOfLastAttempt = static_cast<unsigned>(result.end);
+        if (static_cast<int>(result.start) != static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit) || startOfLastAttempt <= startOffset)
+            return std::nullopt;
+        unsigned places = startOfLastAttempt - std::exchange(startOffset, startOfLastAttempt);
+        if (places < leastPlacesOfSlice)
+            return std::nullopt;
+        turnsTaken += turnsOfSlice;
+        placesTried += places;
+        if (!canEndInTime())
+            return std::nullopt;
+    }
+}
+
+// The code has just come to its limit. It may be through before the interpreter has made its table.
+NEVER_INLINE std::optional<MatchResult> RegExp::matchBeforeTableIsMade(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt)
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchBeforeTableIsMade);
+    const unsigned firstStart = startOffset;
+    const unsigned nextStart = Yarr::nextStartBehindReadLimit(*m_regExpBytecode, s, startOffset, startOfLastAttempt);
+    // The interpreter sees that at once too, and so the next searches of this subject begin with it.
+    if (nextStart >= s.length())
+        return std::nullopt;
+    startOffset = nextStart;
+    bool isPaceKnown = startOfLastAttempt > firstStart && startOffset >= startOfLastAttempt;
+    return matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector, Yarr::turnsInTimeOfMakingTable(*m_regExpBytecode, s.length()), isPaceKnown ? startOfLastAttempt - firstStart : 0);
+}
+
+NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt)
+{
+    if (m_state == JITCode) {
+        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt))
+            return static_cast<int>(result->start);
+    }
     m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
+    std::optional<unsigned> startForCode;
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, &startForCode);
     didInterpretBehindReadLimit(s.length(), work);
+    if (startForCode) {
+        // Every attempt in front of this one has failed.
+        startOffset = *startForCode;
+        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector)) {
+            setIsBehindLimit(false);
+            m_regExpJITCode->clearWorkForInterpreter();
+            return static_cast<int>(result->start);
+        }
+        start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
+    }
     if (start == Yarr::offsetInterrupted) [[unlikely]]
         return interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
     if (start) {
@@ -876,8 +954,12 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
     return result == static_cast<int>(Yarr::JSRegExpResult::Interrupted) ? interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector) : result;
 }
 
-NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
+NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, unsigned startOfLastAttempt)
 {
+    if (m_state == JITCode) {
+        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, nullptr, startOfLastAttempt))
+            return *result;
+    }
     m_regExpJITCode->didMatchBehindReadLimit();
     Vector<int, 32> offsetVector;
     offsetVector.grow(offsetVectorSize());
@@ -887,8 +969,19 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
     };
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work);
+    std::optional<unsigned> startForCode;
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work, &startForCode);
     didInterpretBehindReadLimit(s.length(), work);
+    if (startForCode) {
+        // Every attempt in front of this one has failed.
+        startOffset = *startForCode;
+        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, nullptr)) {
+            setIsBehindLimit(false);
+            m_regExpJITCode->clearWorkForInterpreter();
+            return *result;
+        }
+        start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work);
+    }
     if (start == Yarr::offsetInterrupted) [[unlikely]]
         return resultFrom(static_cast<unsigned>(interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data())));
     if (start) {
