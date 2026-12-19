@@ -2429,7 +2429,7 @@ public:
         static constexpr size_t retainedAllocatorOverflowBytes = 64 * KB;
         pattern->m_allocator->stopAllocator(retainedAllocatorOverflowBytes);
 
-        ASSERT((result == JSRegExpResult::Match) == (output[0] != offsetNoMatch));
+        ASSERT((result == JSRegExpResult::Match) == (output[0] != offsetNoMatch && output[0] != offsetInterrupted));
 
         return output[0];
     }
