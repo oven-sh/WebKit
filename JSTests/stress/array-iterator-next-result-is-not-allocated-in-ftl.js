@@ -6,11 +6,12 @@
 // entered at the loop (OSR entry), with the for-of inlined into it. $vm.heapTotalBytesAllocated() is what the heap has
 // counted as allocated so far.
 
-const length = 128;
-const outerCount = 20000;
+const length = 64;
+const outerCount = 2 * testLoopCount;
 const steps = outerCount * (length + 1);
 
-// A result object is 32 bytes. The steps before the FTL's code is entered allocate, and they are few.
+// A result object is 32 bytes. The steps before the FTL's code is entered allocate, and some loops allocate an iterator
+// for each for-of. Both together stay under 2 bytes per step.
 const bytesPerStepLimit = 4;
 
 function bytesPerStepOf(run, expected) {
