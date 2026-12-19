@@ -3427,7 +3427,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
             return JSRegExpResult::NoMatch;
         start = *lineStart;
     }
-    constexpr uint64_t maxEntries = 32 * MB / sizeof(uint32_t);
+    constexpr uint64_t maxEntries = FlatProgram::maxMemoEntries;
     uint64_t places = static_cast<uint64_t>(length) + 1;
     uint64_t entries = program.positionKeyedMemoRows * places;
     // Run-suffix rows assume one unit per character. Next to a capture-keyed table they may use at most half of the limit. Alone they may pass it: without them, runs take time that grows with the square of the subject.
@@ -3443,7 +3443,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     unsigned placesInPartialTable = 0;
 #if !OS(WINDOWS)
     // Windows commits no page when it is touched, so a partial table would take as much memory as the whole one.
-    if (program.positionKeyedMemoRows * places > maxEntries && !program.captureKeyedMemoRows) {
+    if (program.needsMemoTableInParts(length)) {
         placesInPartialTable = static_cast<unsigned>(maxEntries / program.positionKeyedMemoRows);
         lastTablePosition = start + placesInPartialTable;
     }

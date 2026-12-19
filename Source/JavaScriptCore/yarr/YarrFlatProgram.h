@@ -216,6 +216,10 @@ public:
         return memoRows || skipsStartsBehindFailedRuns || readsEachRunOnce || !requiredTexts.isEmpty();
     }
 
+    // Rows that are keyed by positions alone have an entry for each place. Where they are too many for a subject, the table holds a part of it at a time.
+    static constexpr uint64_t maxMemoEntries = 32 * MB / sizeof(uint32_t);
+    bool needsMemoTableInParts(unsigned length) const { return !captureKeyedMemoRows && positionKeyedMemoRows * (static_cast<uint64_t>(length) + 1) > maxMemoEntries; }
+
     void setRequiredTextsAskedLate(const RequiredTexts& texts)
     {
         requiredTexts = texts;
