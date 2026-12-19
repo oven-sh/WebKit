@@ -849,6 +849,7 @@ NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrG
 NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, std::optional<uint64_t> mostTurns, unsigned placesTriedBefore)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchInSlices);
+    ASSERT(offsetVector ? (s.is8Bit() ? m_regExpJITCode->has8BitCode() : m_regExpJITCode->has16BitCode()) : (s.is8Bit() ? m_regExpJITCode->has8BitCodeMatchOnly() : m_regExpJITCode->has16BitCodeMatchOnly()));
     const unsigned leastPlacesOfSlice = s.length() / 1024 + 1;
     const uint64_t turnsOfSlice = Yarr::YarrCodeBlock::leastReadsBeforeHandingOver + 9 * static_cast<uint64_t>(s.length());
     uint64_t turnsTaken = turnsOfSlice;
@@ -915,8 +916,10 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
     m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
+    // In the other states the search has begun here, and there may be no code for the size of these characters and for what is asked.
+    const bool mayGoOnWithCode = m_state == JITCode;
     std::optional<unsigned> startForCode;
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, &startForCode);
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, mayGoOnWithCode ? &startForCode : nullptr);
     didInterpretBehindReadLimit(s.length(), work);
     if (startForCode) {
         // Every attempt in front of this one has failed.
@@ -969,8 +972,10 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
     };
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
+    // In the other states the search has begun here, and there may be no code for the size of these characters and for what is asked.
+    const bool mayGoOnWithCode = m_state == JITCode;
     std::optional<unsigned> startForCode;
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work, &startForCode);
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work, mayGoOnWithCode ? &startForCode : nullptr);
     didInterpretBehindReadLimit(s.length(), work);
     if (startForCode) {
         // Every attempt in front of this one has failed.
