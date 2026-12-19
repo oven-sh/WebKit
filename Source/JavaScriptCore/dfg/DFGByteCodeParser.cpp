@@ -4595,6 +4595,37 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             return CallOptimizationResult::Inlined;
         }
 
+        case ValidatedTypedArrayLengthIntrinsic: {
+            if (argumentCountIncludingThis < 2)
+                return CallOptimizationResult::DidNothing;
+
+            // The function throws for what is not a typed array, and for one that is detached or out of bounds. We exit for
+            // those, and for every resizable one, since a length of 0 does not tell an out of bounds one from an empty one.
+            // The exit sites belong to the builtin that calls this, so one caller's exits bring the call back for all of them.
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
+                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIndexingType)
+                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnexpectedResizableArrayBufferView))
+                return CallOptimizationResult::DidNothing;
+
+            bool mayBeLargeTypedArray = !isInt32Speculation(prediction) || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, Overflow);
+#if !USE(LARGE_TYPED_ARRAYS)
+            if (mayBeLargeTypedArray)
+                return CallOptimizationResult::DidNothing;
+#endif
+
+            insertChecks();
+            constexpr bool mayBeResizableOrGrowableSharedTypedArray = false;
+            ArrayMode mode(Array::AnyTypedArray, Array::NonArray, Array::InBounds, Array::AsIs, Array::Read, mayBeLargeTypedArray, mayBeResizableOrGrowableSharedTypedArray);
+            Node* view = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
+            addToGraph(CheckArray, OpInfo(mode.asWord()), view);
+            addToGraph(CheckDetached, view);
+            Node* length = addToGraph(mayBeLargeTypedArray ? GetTypedArrayLengthAsInt52 : GetArrayLength, OpInfo(mode.asWord()), view);
+            // Its check for a resizable typed array has to stay when nothing uses the length.
+            length->mergeFlags(NodeMustGenerate);
+            setResult(length);
+            return CallOptimizationResult::Inlined;
+        }
+
         case ArrayBufferIsViewIntrinsic: {
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
