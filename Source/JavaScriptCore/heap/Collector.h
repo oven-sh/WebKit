@@ -264,6 +264,57 @@ private:
             recallHelpersSlow();
     }
     void recallHelpersSlow() WTF_REQUIRES_LOCK(m_markingMutex);
+
+    // Bun: how a thread that waits in marking is woken. A helper waits on one condition, for cells on the shared mark
+    // stacks, for a bonus task, or for the end of the collection. The thread that conducts waits on another one, for
+    // termination, and in SlotVisitor::drainFromShared(MainDrain) for shared cells too. Each event below wakes the
+    // threads that it gives something to do, and no more of them than it has work for. Upstream has one condition and
+    // notifyAll() at each of these events: every helper then takes m_markingMutex to find out that the event was for
+    // another thread, and a helper that stops with nothing to do wakes all the others.
+    //
+    // Cells are on the shared mark stacks. Every site that puts cells there calls this. It also asks for the helpers
+    // that are not in the collection (recallHelpers(), startHelpers() where the helpers start lazily).
+    void didShareCells(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    // A marker in SlotVisitor::drainFromShared has taken its share and leaves the rest to the others.
+    void didTakeSharedWork(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    void didSetBonusTask(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    // A helper takes the bonus task while it is set, so the next helper can take it too: the task says nothing about
+    // how many threads it has work for, and one that is short ends before a second helper is awake.
+    void didTakeBonusTask(const AbstractLocker& locker) WTF_REQUIRES_LOCK(m_markingMutex) { wakeHelpers(locker, 1); }
+    void didReachTerminationInHelper(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    // What lets a helper leave can be true now (SlotVisitor::drainFromShared): the helpers that wait look again.
+    void helpersCanLeaveNow(const AbstractLocker& locker) WTF_REQUIRES_LOCK(m_markingMutex) { wakeHelpers(locker, std::numeric_limits<unsigned>::max()); }
+    void dismissHelpers(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    void wakeHelpers(const AbstractLocker&, unsigned count) WTF_REQUIRES_LOCK(m_markingMutex);
+    // Wakes as many markers as there are cells and deferred root regions to take, less the markers that are awake in
+    // drainFromShared with nothing yet. selfIsInDrainFromShared: the caller is one of those and has its share.
+    void wakeMarkersForSharedWork(const AbstractLocker&, bool selfIsInDrainFromShared) WTF_REQUIRES_LOCK(m_markingMutex);
+
+    // Returns false if the time ran out with the predicate false. A notifier takes the helpers that it wakes off
+    // m_numberOfParkedHelpers, with the lock that the helper waits with: the count is of the helpers that no event has
+    // woken yet.
+    template<typename Predicate>
+    bool waitAsHelper(const AbstractLocker&, const TimeWithDynamicClockType& timeout, NOESCAPE const Predicate& predicate) WTF_REQUIRES_LOCK(m_markingMutex)
+    {
+        while (!predicate()) {
+            m_markerWaits.numberOfParkedHelpers++;
+            if (!m_markerWaits.helperCondition.waitUntil(m_markingMutex, timeout)) {
+                m_markerWaits.numberOfParkedHelpers--;
+                return predicate();
+            }
+        }
+        return true;
+    }
+    enum class ConductorWait : uint8_t {
+        None,
+        // SlotVisitor::drainFromShared(MainDrain): the conductor marks, and has nothing to mark.
+        ForWorkOrTermination,
+        // SlotVisitor::drainInParallelPassively: the helpers mark.
+        ForTermination,
+    };
+    // One wait, which a notification or the timeout ends: the caller looks at the state again.
+    void waitAsConductor(const AbstractLocker&, MonotonicTime timeout, ConductorWait) WTF_REQUIRES_LOCK(m_markingMutex);
+    void wakeConductor(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
     void endCollectionInEachHeap(GCConductor) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
     void stopThePeriphery(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
@@ -299,7 +350,18 @@ private:
     unsigned m_numberOfActiveParallelMarkers { 0 };
     unsigned m_numberOfWaitingParallelMarkers WTF_GUARDED_BY_LOCK(m_markingMutex) { 0 };
     Lock m_markingMutex;
-    Condition m_markingConditionVariable;
+    // Where the markers wait. Only the functions from didShareCells() to wakeConductor() reach it: SlotVisitor is a
+    // friend of Collector and not of this class, so it cannot notify by hand.
+    class MarkerWaits {
+        friend class Collector;
+        Condition helperCondition;
+        Condition conductorCondition;
+        unsigned numberOfParkedHelpers { 0 };
+        ConductorWait conductorWait { ConductorWait::None };
+    };
+    MarkerWaits m_markerWaits WTF_GUARDED_BY_LOCK(m_markingMutex);
+    // The helpers that the marking events of this collection woke, for logGC.
+    unsigned m_numberOfHelperWakeups WTF_GUARDED_BY_LOCK(m_markingMutex) { 0 };
     Condition m_bonusVisitorTaskConditionVariable;
     bool m_parallelMarkersShouldExit { false };
     // A helper left, and nothing has asked for the helpers since: the demand on the shared pool is 0.

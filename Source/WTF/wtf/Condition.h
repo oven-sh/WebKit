@@ -163,6 +163,25 @@ public:
             });
         return didNotifyThread;
     }
+
+    // Wakes up to count of the threads that wait, the ones that have waited longest first. Returns how many it woke.
+    // For a notifier that knows how much there is to do: notifyAll() makes every waiter take the lock to find out.
+    unsigned notifySome(unsigned count)
+    {
+        if (!count || !m_hasWaiters.load())
+            return 0;
+
+        unsigned notifiedCount = 0;
+        ParkingLot::unparkCount(
+            &m_hasWaiters, count,
+            [&] (ParkingLot::UnparkResult result) -> intptr_t {
+                if (!result.mayHaveMoreThreads)
+                    m_hasWaiters.store(false);
+                notifiedCount = result.unparkedCount;
+                return 0;
+            });
+        return notifiedCount;
+    }
     
     void notifyAll()
     {

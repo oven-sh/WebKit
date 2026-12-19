@@ -686,22 +686,109 @@ bool Collector::waitsForMutatorToPoll() const
     return false;
 }
 
-void Collector::helperWillLeave(const AbstractLocker&)
+void Collector::helperWillLeave(const AbstractLocker& locker)
 {
-    // The helpers leave one behind the other: what lets one leave is the same for all, and the one that found it has
-    // notified the others. The first to leave takes the demand away, so that the pool sends no thread here in place of one
-    // that left.
+    // The helpers leave one behind the other: what lets one leave is the same for all. The first to leave takes the demand
+    // away, so that the pool sends no thread here in place of one that left.
     if (std::exchange(m_helpersHaveLeft, true))
         return;
     // The lock order is m_markingMutex, then the lock of the pool, which is a leaf: as in startHelpers() under
     // SlotVisitor::donateAll().
     HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), 0);
+    // And it tells the others, which no event has woken: the helper that stops with nothing left to mark wakes the
+    // conductor alone (didReachTerminationInHelper). They leave without a wait of their own.
+    helpersCanLeaveNow(locker);
 }
 
 void Collector::recallHelpersSlow()
 {
     m_helpersHaveLeft = false;
     HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), m_parallelSlotVisitors.size());
+}
+
+void Collector::wakeHelpers(const AbstractLocker&, unsigned count)
+{
+    count = std::min(count, m_markerWaits.numberOfParkedHelpers);
+    if (!count)
+        return;
+    // A helper whose wait ran out of time is in the count until it has the lock again, so fewer can be woken than asked for.
+    unsigned woken = m_markerWaits.helperCondition.notifySome(count);
+    m_markerWaits.numberOfParkedHelpers -= woken;
+    m_numberOfHelperWakeups += woken;
+}
+
+void Collector::wakeConductor(const AbstractLocker&)
+{
+    if (m_markerWaits.conductorWait == ConductorWait::None)
+        return;
+    m_markerWaits.conductorWait = ConductorWait::None;
+    m_markerWaits.conductorCondition.notifyAll();
+}
+
+void Collector::waitAsConductor(const AbstractLocker&, MonotonicTime timeout, ConductorWait wait)
+{
+    ASSERT(wait != ConductorWait::None);
+    ASSERT(m_markerWaits.conductorWait == ConductorWait::None);
+    m_markerWaits.conductorWait = wait;
+    // A notifier has set it back to None, with this lock.
+    if (!m_markerWaits.conductorCondition.waitUntil(m_markingMutex, timeout))
+        m_markerWaits.conductorWait = ConductorWait::None;
+}
+
+void Collector::wakeMarkersForSharedWork(const AbstractLocker& locker, bool selfIsInDrainFromShared)
+{
+    size_t work = m_sharedCollectorMarkStack->size() + m_sharedMutatorMarkStack->size() + m_deferredRootRegions.size();
+    if (!work)
+        return;
+    // A marker in drainFromShared that holds no lock and does not wait has been woken, or its wait ran out of time: it
+    // takes its share as soon as it has the lock. A wake-up for the same cells would be one for nothing.
+    bool conductorWaitsForWork = m_markerWaits.conductorWait == ConductorWait::ForWorkOrTermination;
+    unsigned asleepOrSelf = m_markerWaits.numberOfParkedHelpers + (conductorWaitsForWork ? 1 : 0) + (selfIsInDrainFromShared ? 1 : 0);
+    unsigned onTheirWay = m_numberOfWaitingParallelMarkers > asleepOrSelf ? m_numberOfWaitingParallelMarkers - asleepOrSelf : 0;
+    if (work <= onTheirWay)
+        return;
+    work -= onTheirWay;
+    // The conductor first: in a pause it is the thread that the mutator waits for.
+    if (conductorWaitsForWork) {
+        wakeConductor(locker);
+        work--;
+    }
+    wakeHelpers(locker, static_cast<unsigned>(std::min<size_t>(work, std::numeric_limits<unsigned>::max())));
+}
+
+void Collector::didShareCells(const AbstractLocker& locker)
+{
+    if (!hasStartedHelpers())
+        startHelpers();
+    recallHelpers(locker);
+    wakeMarkersForSharedWork(locker, false);
+}
+
+void Collector::didTakeSharedWork(const AbstractLocker& locker)
+{
+    wakeMarkersForSharedWork(locker, true);
+}
+
+void Collector::didSetBonusTask(const AbstractLocker& locker)
+{
+    recallHelpers(locker);
+    // One helper, and each helper that takes the task wakes the next (didTakeBonusTask).
+    wakeHelpers(locker, 1);
+}
+
+void Collector::didReachTerminationInHelper(const AbstractLocker& locker)
+{
+    // Termination is for the conductor. A helper waits for cells, for a bonus task or for the end of the collection, and
+    // this is none of them.
+    wakeConductor(locker);
+}
+
+void Collector::dismissHelpers(const AbstractLocker& locker)
+{
+    m_parallelMarkersShouldExit = true;
+    wakeHelpers(locker, std::numeric_limits<unsigned>::max());
+    // m_numberOfHelperWakeups is of the wake-ups that marking made.
+    m_numberOfHelperWakeups = 0;
 }
 
 bool Collector::runParallelMarkingHelper()
@@ -773,7 +860,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
             Locker locker { m_markingMutex };
             if (!m_deferredRootRegions.isEmpty()) {
                 startHelpers();
-                m_markingConditionVariable.notifyOne();
+                wakeMarkersForSharedWork(locker, false);
             }
         }
     }
@@ -883,16 +970,17 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     assertIsConductorWithWorldStopped(conn);
     m_scheduler->endCollection();
 
+    unsigned numberOfHelperWakeups;
     {
         Locker locker { m_markingMutex };
+        numberOfHelperWakeups = m_numberOfHelperWakeups;
         // Stop dispatching helpers first, so that one which returns below is not handed this client again.
         // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
         if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
             m_helpersHaveLeft = false;
             HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
         }
-        m_parallelMarkersShouldExit = true;
-        m_markingConditionVariable.notifyAll();
+        dismissHelpers(locker);
     }
     WTF::switchOn(m_helperClient,
         [](ParallelHelperClient& client) {
@@ -927,7 +1015,7 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (m_afterGC - m_stopTime).milliseconds();
-        dataLog("p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), "), cycle ", (m_afterGC - m_beforeGC).milliseconds(), "ms END]\n");
+        dataLog("mw=", numberOfHelperWakeups, " p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), "), cycle ", (m_afterGC - m_beforeGC).milliseconds(), "ms END]\n");
     }
 
     {
@@ -1033,8 +1121,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                     // Bun: the helpers that wait with nothing to do waited for this thread. They now wait for a mutator to
                     // poll, and leave (SlotVisitor::drainFromShared).
                     Locker locker { m_markingMutex };
-                    if (m_numberOfWaitingParallelMarkers)
-                        m_markingConditionVariable.notifyAll();
+                    helpersCanLeaveNow(locker);
                     return false;
                 }
             } else {
@@ -1339,8 +1426,7 @@ void Collector::runTaskInParallel(RefPtr<SharedTask<void(SlotVisitor&)>> task)
     {
         Locker locker { m_markingMutex };
         m_bonusVisitorTask = task;
-        recallHelpers(locker);
-        m_markingConditionVariable.notifyAll();
+        didSetBonusTask(locker);
     }
 
     task->run(*m_collectorSlotVisitor);
