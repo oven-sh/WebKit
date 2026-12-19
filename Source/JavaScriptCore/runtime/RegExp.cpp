@@ -28,6 +28,7 @@
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
 #include "SourceCharacters.h"
+#include "TopExceptionScope.h"
 #include "WeakInlines.h"
 #include "YarrCharacterSetBits.h"
 #include "YarrJIT.h"
@@ -1025,7 +1026,8 @@ bool RegExp::terminateIfRequested(JSGlobalObject* nullOrGlobalObject, VM& vm)
 {
     if (!nullOrGlobalObject || !vm.entryScope || !Yarr::shouldStopSearch(&vm))
         return false;
-    auto scope = DECLARE_THROW_SCOPE(vm);
+    // This looks for the exception itself, and may be called again before the caller has looked.
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     vm.traps().handleTraps(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck);
     RETURN_IF_EXCEPTION(scope, true);
     return false;
