@@ -1300,6 +1300,8 @@ struct MemoTableParts {
 };
 
 // The table of failed searches. A large one is made of pages that are committed only when they are touched: a match that reads little must not pay for the length of the subject.
+// Committing a page takes many times as long as clearing one. So one of medium size is cleared where that takes no longer than what the search has done before it asks for the table, or than the last
+// search with a table took.
 class FailedSearchTable {
     WTF_MAKE_NONCOPYABLE(FailedSearchTable);
 public:
@@ -1310,11 +1312,13 @@ public:
             OSAllocator::decommitAndRelease(m_pages, m_sizeOfPages);
     }
 
-    bool tryAllocate(uint64_t count)
+    bool tryAllocate(uint64_t count, uint64_t mostEntriesToClear)
     {
 #if !OS(WINDOWS)
-        if (count >= FlatProgram::leastMemoEntriesInPages)
+        if (count >= std::max(FlatProgram::leastMemoEntriesInPages, mostEntriesToClear))
             return tryReserve(count);
+#else
+        UNUSED_PARAM(mostEntriesToClear);
 #endif
         if (!m_entries.tryGrow(count))
             return false;
@@ -3550,7 +3554,14 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     // The full machine treats a null pointer as no table.
     FailedSearchTable memo;
     uint64_t count = std::max<uint64_t>(entries, 1);
-    if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count)))
+    uint64_t entriesToClear = program.workOfLastSearchWithTable;
+    if (policy != FlatMatchPolicy::RemembersFromStart && !program.searchBeginsWithTable) {
+        // To clear so many entries takes about as long as the search has taken until here.
+        constexpr uint64_t entriesForEachPlace = 1024;
+        entriesToClear = std::max(entriesToClear, entriesForEachPlace * (places - start));
+    }
+    constexpr uint64_t mostEntriesToClear = 16 * MB / sizeof(uint32_t);
+    if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count, std::min(entriesToClear, mostEntriesToClear))))
         return matchWithoutTable();
     bool canMoveTable = usesPartialTable && canSearchFromFurtherOn(program);
     for (;;) {
@@ -3562,6 +3573,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
         if (uint64_t turns = std::exchange(program.turnsOfCodeForEachPlace, 0); turns && !program.triesOnlyOnce && canSearchFromFurtherOn(program))
             memoTableParts.turnsOfCodeForEachPlace = turns;
         unsigned remainingTurns = program.remainingTurns;
+        const uint64_t workBefore = program.workBehindReadLimit;
         JSRegExpResult result;
         if constexpr (isFull)
             result = runFullMachine(program, input, enclosure, output, memo.entries(), &memoTableParts);
@@ -3569,6 +3581,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
             result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.entries(), &memoTableParts).run();
             result = enclosure.resultUnlessGivenUp(program, result);
         }
+        program.workOfLastSearchWithTable = program.workBehindReadLimit - workBefore;
         if (result == JSRegExpResult::ErrorHitLimit && memoTableParts.hasFailedTrial) {
             program.startForCode = memoTableParts.startOfLastAttempt;
             return result;

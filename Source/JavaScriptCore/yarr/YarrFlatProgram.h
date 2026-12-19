@@ -491,6 +491,10 @@ public:
     mutable uint64_t turnsOfCodeForEachPlace { 0 };
     // Where the last attempt of such a search began. Every attempt in front of it has failed.
     mutable std::optional<unsigned> startForCode;
+    // Nothing has been done for the search before it asks for its table. See FailedSearchTable.
+    mutable bool searchBeginsWithTable { false };
+    // About how many operations the last search with a table took, as in workBehindReadLimit. The next one may clear as many entries.
+    mutable uint64_t workOfLastSearchWithTable { 0 };
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
 

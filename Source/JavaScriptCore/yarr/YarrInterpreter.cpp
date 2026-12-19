@@ -39,6 +39,7 @@
 #include <wtf/BumpPointerAllocator.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
 #include <wtf/StackCheck.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -3823,6 +3824,14 @@ std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, Stri
     return interpretBehindReadLimit(bytecode, input, start, output, work, hasUsedUpSteps, 0, startForCode);
 }
 
+std::optional<unsigned> interpretBeginningWithTable(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps)
+{
+    if (!bytecode->m_flatProgram)
+        return interpretBehindReadLimit(bytecode, input, start, output, work, hasUsedUpSteps);
+    SetForScope beginsWithTable(bytecode->m_flatProgram->searchBeginsWithTable, true);
+    return interpretBehindReadLimit(bytecode, input, start, output, work, hasUsedUpSteps);
+}
+
 NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpretBehindMatchLimit);
@@ -3896,7 +3905,7 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     if (hasLeftOutProgram) {
         uint64_t work { 0 };
         bool hasUsedUpSteps { false };
-        if (auto matchStart = interpretBehindReadLimit(bytecode, input, start, output, work, hasUsedUpSteps)) {
+        if (auto matchStart = interpretBeginningWithTable(bytecode, input, start, output, work, hasUsedUpSteps)) {
             if (static_cast<uint64_t>(program.memoRows) * input.length() >= FlatProgram::leastMemoEntriesInPages)
                 work += FlatProgram::workOfReservingPages;
             searchesWithTableFirst.workLeft -= static_cast<int64_t>(work);

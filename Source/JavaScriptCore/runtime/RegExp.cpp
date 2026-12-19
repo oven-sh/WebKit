@@ -569,7 +569,9 @@ std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullO
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
     std::optional<unsigned> startForCode;
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps, pace.turnsForEachPlace(), startForCode);
+    auto start = m_state == ImageCodeBehindLimit
+        ? Yarr::interpretBeginningWithTable(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps)
+        : Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps, pace.turnsForEachPlace(), startForCode);
     if (startForCode) {
         // Every attempt in front of this one has failed.
         startOffset = *startForCode;
@@ -851,7 +853,7 @@ std::optional<int> RegExp::interpretInStateBehindLimit(JSGlobalObject* nullOrGlo
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
     bool hasUsedUpSteps { false };
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps);
+    auto start = Yarr::interpretBeginningWithTable(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps);
     m_regExpJITCode->didInterpret(work);
     if (!start) {
         m_regExpJITCode->clearWorkForInterpreter();

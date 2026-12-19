@@ -642,6 +642,8 @@ uint64_t turnsInTimeOfMakingTable(const BytecodePattern&, unsigned subjectLength
 // hasUsedUpSteps: whether it has answered nothing since the table did not keep the search short.
 std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode);
 std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps);
+// The same for a search that nothing has been done for, because one before it has come to the limit.
+std::optional<unsigned> interpretBeginningWithTable(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps);
 // As interpret(), for a search in which interpretBehindReadLimit() has used up its steps. This does not make the same search with the table again.
 unsigned interpretBehindSearchWithTable(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
