@@ -5,8 +5,11 @@ function shouldBe(actual, expected, what) {
         throw new Error(`${what}: expected ${expected} but got ${actual}`);
 }
 
+// The validation makes each search without a table too, and the four that have no match then take every turn that they may.
+const lengths = jscOptions().validateRegExpFlatProgram ? [200] : [200, 1000, 4000, 8000];
+
 // The first four have no match.
-for (const length of [200, 1000, 4000, 8000]) {
+for (const length of lengths) {
     const letters = "a".repeat(length);
     shouldBe(/^(?:(a*)c?)*\1bd/.test(letters + "bcxbd"), false, `greedy, ${length}`);
     shouldBe(/^(?:(a*)c?)*?\1bd/.test(letters + "bcxbd"), false, `lazy, ${length}`);
