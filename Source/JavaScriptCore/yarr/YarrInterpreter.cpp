@@ -3776,6 +3776,13 @@ uint64_t turnsInTimeOfMakingTable(const BytecodePattern& bytecode, unsigned subj
     return rows * subjectLength >= FlatProgram::leastMemoEntriesInPages ? rows * turnsInTimeOfRow : 0;
 }
 
+// The texts that every match holds may rule out the attempts that have used up the limit. This reads the subject once at most, so it is asked only for a search that has already been given up.
+static unsigned firstStartBehindLimit(const BytecodePattern& bytecode, StringView input, unsigned start)
+{
+    unsigned next = nextStartBehindReadLimit(bytecode, input, start, start);
+    return next < input.length() ? next : start;
+}
+
 NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode)
 {
     hasUsedUpSteps = false;
@@ -3791,6 +3798,10 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     program.turnsOfCodeForEachPlace = policy == FlatMatchPolicy::RemembersWhereTableFits ? turnsOfCodeForEachPlace : 0;
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, policy);
     program.turnsOfCodeForEachPlace = 0;
+    if (result == JSRegExpResult::ErrorHitLimit && !program.startForCode && !program.mayHaveStopped()) {
+        if (unsigned next = firstStartBehindLimit(*bytecode, input, start); next != start)
+            result = matchFlatProgramWithSurrogates(program, input, next, output, policy);
+    }
     if (auto startOfLastAttempt = std::exchange(program.startForCode, std::nullopt); startOfLastAttempt && hasGivenUp(result))
         startForCode = startOfLastAttempt;
     // Nothing counts the other searches. Each goes through the subject once.
@@ -3900,6 +3911,8 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
             return interpretFlatProgram<HasSearchedWithTable::Yes>(bytecode, input, start, output);
         return interpretFlatProgram(bytecode, input, start, output);
     }
+    if (flatResult == JSRegExpResult::ErrorHitLimit)
+        start = firstStartBehindLimit(*bytecode, input, start);
     bool needsFewerFrames = flatResult == JSRegExpResult::ErrorNoMemory;
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.leavesLongSearches) {
         if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
