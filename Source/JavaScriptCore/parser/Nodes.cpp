@@ -321,6 +321,17 @@ bool PropertyListNode::shouldCreateLexicalScopeForClass(PropertyListNode* list)
     return false;
 }
 
+void PropertyListNode::setDeclaringClassNameOfMethods(UniquedStringImpl* className)
+{
+    for (auto list = this; list; list = list->m_next) {
+        const PropertyNode& node = *list->m_node;
+        // The value of a field is not a method of the class, even when it is a function.
+        if (node.isClassField() || node.isStaticClassBlock() || !node.m_assign || !node.m_assign->isBaseFuncExprNode())
+            continue;
+        static_cast<BaseFuncExprNode*>(node.m_assign)->metadata()->setDeclaringClassName(className);
+    }
+}
+
 // ------------------------------ ClassExprNode -----------------------------
 
 // FIXME: calculate this feature once when parsing the property list.

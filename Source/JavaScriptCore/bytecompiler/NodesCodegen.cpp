@@ -5608,6 +5608,7 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         FuncExprNode* funcExpr = static_cast<FuncExprNode*>(expr);
 
         RefPtr<RegisterID> next = generator.newTemporary();
+        funcExpr->metadata()->setDeclaringClassName(declaringClassName());
         unsigned numberOfFrameSlots = generator.emitNewGeneratorBodyFunction(next.get(), funcExpr);
         generator.emitCreateGeneratorObject(numberOfFrameSlots);
 
@@ -5750,6 +5751,7 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         FuncExprNode* funcExpr = static_cast<FuncExprNode*>(expr);
 
         RefPtr<RegisterID> next = generator.newTemporary();
+        funcExpr->metadata()->setDeclaringClassName(declaringClassName());
         unsigned numberOfFrameSlots = generator.emitNewGeneratorBodyFunction(next.get(), funcExpr);
         generator.emitCreateGeneratorObject(numberOfFrameSlots);
 
@@ -6118,6 +6120,8 @@ RefPtr<RegisterID> ClassExprNode::emitBytecode(BytecodeGenerator& generator, Reg
 
     Vector<UnlinkedFunctionExecutable::ClassElementDefinition> staticElementDefinitions;
     if (m_classElements) {
+        if (UniquedStringImpl* className = ecmaName(); className && !className->isEmpty())
+            m_classElements->setDeclaringClassNameOfMethods(className);
         m_classElements->emitDeclarePrivateFieldNames(generator, generator.scopeRegister());
 
         Vector<UnlinkedFunctionExecutable::ClassElementDefinition> instanceElementDefinitions;
