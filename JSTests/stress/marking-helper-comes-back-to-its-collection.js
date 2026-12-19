@@ -1,10 +1,11 @@
-//@ runDefault("--useDollarVM=1", "--helperThreadPoolTargetCapacity=4", "--numberOfGCMarkers=5", "--gcHelpersLeaveDelayMS=0")
+//@ runDefault("--useDollarVM=1", "--helperThreadPoolTargetCapacity=4", "--numberOfGCMarkers=5", "--gcHelpersLeaveDelayMS=0", "--gcHelpersJoinWhenWorkIsShared=0")
 
 // A marking helper that gave its thread back comes back when its collection has work again (Collector::recallHelpers).
 //
-// A collection asks the pool of helper threads for its helpers once. The task of a helper ends when the helper leaves or
-// when the collection ends, and the first helper that leaves takes the demand away. So a collection whose helpers leave and
-// do not come back takes at most as many tasks of the pool as it has helpers. With no delay before the leave, the helpers of
+// With --gcHelpersJoinWhenWorkIsShared=0 a collection asks the pool of helper threads for all of its helpers, once. (By
+// default it asks for as many as it has work for, and helpers that left come back in that number.) The task of a helper
+// ends when the helper leaves or when the collection ends, and the first helper that leaves takes the demand away. So a
+// collection whose helpers leave and do not come back takes at most as many tasks of the pool as it has helpers. With no delay before the leave, the helpers of
 // a synchronous collection leave where its collector thread gives the conn to the thread that waits for the collection,
 // and the next stop of that thread asks for them.
 

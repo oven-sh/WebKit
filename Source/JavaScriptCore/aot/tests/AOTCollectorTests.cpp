@@ -301,26 +301,106 @@ static void checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers()
     ensureStillAliveHere(array);
 }
 
-static void testHelpersStartEagerlyWithoutCompiledCode()
+// The helpers of a process without compiled code are workers of the shared pool of helper threads. When a collection asks
+// the pool for them is a matter of options, so each of these tests runs in a process that has them.
+enum class HelperStart : uint8_t { WhenWorkIsShared, AtTheStart, AtTheStartCollectingContinuously };
+
+template<void (*body)(), HelperStart start>
+static void runInProcessWithoutCompiledCode()
 {
-    if (Options::useAOT())
+    bool everyHelperJoinsAtTheStart = !Options::gcHelpersJoinWhenWorkIsShared() || Options::collectContinuously();
+    bool hasTheOptions;
+    if constexpr (start == HelperStart::WhenWorkIsShared)
+        hasTheOptions = !everyHelperJoinsAtTheStart && Options::minimumGCPauseMS() >= 10000;
+    else if constexpr (start == HelperStart::AtTheStart)
+        hasTheOptions = everyHelperJoinsAtTheStart && !Options::collectContinuously();
+    else
+        hasTheOptions = Options::collectContinuously();
+    if (!Options::useAOT() && Options::numberOfGCMarkers() == 4 && hasTheOptions) {
+        body();
         return;
-    unsigned numberOfHelpers = Options::numberOfGCMarkers() - 1;
-    std::atomic<unsigned> demandWhileMarking { 0 };
-    TestVM test;
-    test.createRealm();
+    }
+
+    ASCIILiteral name;
+    for (const NativeTest& test : collectorTests()) {
+        if (test.run == &runInProcessWithoutCompiledCode<body, start>)
+            name = test.name;
+    }
+    AOT_TEST_CHECK(!name.isNull());
+
+    ChildProcessLauncher launcher(String(programPath()), { });
+    // Every option that is asked for above, so that the process has them whatever its environment sets.
+    Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(name), "--useAOT=false"_s, "--numberOfGCMarkers=4"_s };
+    // A collection that is not over at the end of its first pause asks for a helper, which marks beside the mutator.
+    if constexpr (start == HelperStart::WhenWorkIsShared)
+        arguments.appendList({ "--gcHelpersJoinWhenWorkIsShared=true"_str, "--collectContinuously=false"_str, "--minimumGCPauseMS=10000"_str, "--gcPauseScale=10000"_str });
+    else if constexpr (start == HelperStart::AtTheStart)
+        arguments.appendList({ "--gcHelpersJoinWhenWorkIsShared=false"_str, "--collectContinuously=false"_str });
+    else
+        arguments.append("--collectContinuously=true"_str);
+    ChildProcessResult result = launcher.run(arguments.span());
+    if (!result.exitedWith(0)) {
+        dataLogLn(result.output);
+        dataLogLn("The process without compiled code ", result.description());
+        failNativeTest(__FILE__, __LINE__, name.characters());
+    }
+}
+
+static unsigned helperDemandOfPool()
+{
+    return HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand;
+}
+
+// The greatest demand on the pool that a constraint of the heap sees from now on.
+static void recordGreatestHelperDemand(TestVM& test, std::atomic<unsigned>& greatestDemand)
+{
     test.heap().addMarkingConstraint(makeUnique<SimpleMarkingConstraint>(
         "Hd"_s, "Helper Demand of a Test"_s,
         MarkingConstraintExecutorPair([](AbstractSlotVisitor&) { }, [&](SlotVisitor&) {
             // The greatest: helpers that left the collection in a concurrent phase come back with the next work, which can be behind this.
-            demandWhileMarking = std::max(demandWhileMarking.load(), HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand);
+            greatestDemand = std::max(greatestDemand.load(), helperDemandOfPool());
         }),
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,
         ConstraintParallelism::Sequential));
+}
+
+// With --gcHelpersJoinWhenWorkIsShared=false, and with collectContinuously, every helper is in every collection from its
+// start, as upstream has it: the tests that need several threads in the marking of a small heap depend on it.
+static void checkEveryHelperJoinsAtTheStart()
+{
+    unsigned numberOfHelpers = Options::numberOfGCMarkers() - 1;
+    std::atomic<unsigned> demandWhileMarking { 0 };
+    TestVM test;
+    test.createRealm();
+    recordGreatestHelperDemand(test, demandWhileMarking);
+    test.heap().collectSync(CollectionScope::Full);
+    AOT_TEST_CHECK(demandWhileMarking >= numberOfHelpers);
+}
+
+// By default a collection asks the pool for no helper until a marker has cells to share.
+static void checkHelpersJoinWhenWorkIsShared()
+{
+    std::atomic<unsigned> demandWhileMarking { 0 };
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    recordGreatestHelperDemand(test, demandWhileMarking);
+    test.heap().collectSync(CollectionScope::Full);
+    AOT_TEST_CHECK(!test.heap().collector().hasStartedHelpers());
+    AOT_TEST_CHECK(!demandWhileMarking);
+
+    // The array gives its elements to one mark stack: 390 segments.
+    constexpr unsigned length = 200000;
+    JSArray* array = JSArray::tryCreate(vm, realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), length);
+    AOT_TEST_CHECK(array);
+    for (unsigned index = 0; index < length; ++index)
+        array->putDirectIndex(realm, index, constructEmptyObject(realm));
     test.heap().collectSync(CollectionScope::Full);
     AOT_TEST_CHECK(test.heap().collector().hasStartedHelpers());
-    AOT_TEST_CHECK(demandWhileMarking >= numberOfHelpers);
+    AOT_TEST_CHECK(demandWhileMarking);
+    AOT_TEST_CHECK(!helperDemandOfPool());
+    ensureStillAliveHere(array);
 }
 
 static void checkEdenCollectionWithEmptyEdenSkipsMarking()
@@ -670,7 +750,9 @@ std::span<const NativeTest> collectorTests()
         { "collector/helpers/small-heap-starts-none"_s, withCompiledCodeOptions<checkSmallHeapStartsNoHelper> },
         { "collector/helpers/wide-heap-starts-them"_s, withCompiledCodeOptions<checkWideHeapStartsHelpers> },
         { "collector/helpers/collector-thread-marks-without-them"_s, withConcurrentMarking<checkCollectorThreadMarksWithoutHelpers> },
-        { "collector/helpers/eager-without-compiled-code"_s, testHelpersStartEagerlyWithoutCompiledCode },
+        { "collector/helpers/join-when-work-is-shared-without-compiled-code"_s, runInProcessWithoutCompiledCode<checkHelpersJoinWhenWorkIsShared, HelperStart::WhenWorkIsShared> },
+        { "collector/helpers/every-one-from-the-start-with-the-join-off"_s, runInProcessWithoutCompiledCode<checkEveryHelperJoinsAtTheStart, HelperStart::AtTheStart> },
+        { "collector/helpers/every-one-from-the-start-collecting-continuously"_s, runInProcessWithoutCompiledCode<checkEveryHelperJoinsAtTheStart, HelperStart::AtTheStartCollectingContinuously> },
         { "collector/helpers/collector-thread-marks-beside-a-running-mutator-without-them"_s, withCompiledCodeOptionsCollectingContinuously<checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers> },
         { "collector/roots/full-collection-defers-regions"_s, withCompiledCodeOptions<checkFullCollectionDefersRegionsOfRoots> },
         { "collector/roots/store-after-deferral-is-seen"_s, withCompiledCodeOptions<checkStoreAfterDeferralIsSeen> },
