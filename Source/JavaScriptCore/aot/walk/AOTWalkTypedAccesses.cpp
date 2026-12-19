@@ -2711,6 +2711,15 @@ bool areReceiversFilledAtAllReads(Walker& walker, TypeID receivers, PropertyKeyI
     return field.coverage == CoverageOfTypedAccess::EveryReceiver && field.isFilledAtEveryRead && field.isMovedOutByNoStore;
 }
 
+bool areReceiversFilledForBodyBeingRead(Walker& walker, TypeID receivers, ValueID object, PropertyKeyID key)
+{
+    std::optional<ReceiversOfTypedAccess> found = isLookedUpAsNameForTypedAccess(walker.program(), key) ? findReceiversOfTypedAccess(walker, receivers) : std::nullopt;
+    if (!found)
+        return false;
+    FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *found, key, { }, true);
+    return field.coverage == CoverageOfTypedAccess::EveryReceiver && isFilledForBodyBeingReadInTypedAccess(walker, *found, field, object, key);
+}
+
 bool cellAnswersForOwnProperty(Walker& walker, TypeID typeOfObject, PropertyKeyID key)
 {
     if (!isLookedUpAsNameForTypedAccess(walker.program(), key))
