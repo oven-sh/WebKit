@@ -684,6 +684,10 @@ public:
     JS_EXPORT_PRIVATE const String& resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const;
     JS_EXPORT_PRIVATE const String& resolveRopeWithoutGC() const;
 
+    // Whether a copy of the characters reads at most this many strings: this rope, its fibers, and theirs.
+    // A substring is one string, because its base is flat.
+    bool copyReadsAtMost(unsigned numberOfStrings) const { return copyReadsWithin(numberOfStrings); }
+
     JSString* substringBase() const { return fiber1(); }
 
 #if CPU(ADDRESS64)
@@ -818,6 +822,29 @@ private:
     void initializeSubstringOffset(unsigned offset)
     {
         m_compactFibers.initializeFiber2(std::bit_cast<JSString*>(static_cast<uintptr_t>(offset)));
+    }
+
+    bool copyReadsWithin(unsigned& remainingStrings) const
+    {
+        if (!remainingStrings)
+            return false;
+        --remainingStrings;
+        if (isSubstring())
+            return true;
+        for (unsigned i = 0; i < s_maxInternalRopeLength; ++i) {
+            JSString* fiber = this->fiber(i);
+            if (!fiber)
+                break;
+            if (fiber->isRope()) {
+                if (!static_cast<JSRopeString*>(fiber)->copyReadsWithin(remainingStrings))
+                    return false;
+            } else {
+                if (!remainingStrings)
+                    return false;
+                --remainingStrings;
+            }
+        }
+        return true;
     }
 
     static_assert(s_maxInternalRopeLength >= 2);

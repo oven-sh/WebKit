@@ -1742,6 +1742,8 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
         JSValue namedCapturesValue = result->get(globalObject, vm.propertyNames->groups);
         RETURN_IF_EXCEPTION(scope, { });
 
+        // A string that the replacer returned is appended as the cell it is. Nothing runs between the call and the append.
+        JSString* replacementCell = nullptr;
         String replacement;
 
         // j. If functionalReplace is true, then
@@ -1774,8 +1776,16 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
             RETURN_IF_EXCEPTION(scope, { });
 
             // iv. Let replacementString be ? ToString(replacementValue).
-            replacement = replValue.toWTFString(globalObject);
-            RETURN_IF_EXCEPTION(scope, { });
+            if (replValue.isString()) {
+                replacementCell = asString(replValue);
+                if (replacementCell->isRope()) {
+                    flattenRopeResultIfCostly(globalObject, uncheckedDowncast<JSRopeString>(replacementCell), { });
+                    RETURN_IF_EXCEPTION(scope, { });
+                }
+            } else {
+                replacement = replValue.toWTFString(globalObject);
+                RETURN_IF_EXCEPTION(scope, { });
+            }
         } else {
             // k. Else,
             //    i. If namedCaptures is not undefined, then
@@ -1799,7 +1809,10 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
             // ii. Set accumulatedResult to the string-concatenation of accumulatedResult,
             //     the substring of S from nextSourcePosition to position, and replacementString.
             accumulatedResult.append(StringView(str).substring(nextSourcePosition, position - nextSourcePosition));
-            accumulatedResult.append(replacement);
+            if (replacementCell)
+                accumulatedResult.append(replacementCell);
+            else
+                accumulatedResult.append(replacement);
 
             //    iii. Set nextSourcePosition to position + matchLength.
             nextSourcePosition = position + matchLength;

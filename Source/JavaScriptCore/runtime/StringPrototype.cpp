@@ -390,7 +390,8 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
     unsigned startPosition = 0;
 
     Vector<Range<int32_t>, 16> sourceRanges;
-    Vector<String, 16> replacements;
+    // Made at the first match: a call that matches nothing does not pay for its inline storage.
+    std::optional<ReplacementResults> replacements;
 
     // This is either a loop (if global is set) or a one-way (if not).
     if (global && CachedCall::supports(callData)) {
@@ -414,6 +415,7 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
             if (!cachedCall) {
                 cachedCall = CachedCall::tryEmplace(cachedCallHolder, globalObject, func, callData, argCount);
                 RETURN_IF_EXCEPTION(scope, nullptr);
+                replacements.emplace();
             }
             cachedCall->clearArguments();
             JSObject* groups = hasNamedCaptures ? constructEmptyObject(vm, groupsStructure ? groupsStructure : globalObject->nullPrototypeObjectStructure()) : nullptr;
@@ -477,7 +479,7 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
 
             JSValue jsResult = cachedCall->call();
             RETURN_IF_EXCEPTION(scope, nullptr);
-            replacements.append(jsResult.toWTFString(globalObject));
+            replacements->append(globalObject, jsResult);
             RETURN_IF_EXCEPTION(scope, nullptr);
 
             lastIndex = result.end;
@@ -506,6 +508,8 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
 
             if (!sourceRanges.tryConstructAndAppend(lastIndex, result.start)) [[unlikely]]
                 OUT_OF_MEMORY(globalObject, scope);
+            if (!replacements)
+                replacements.emplace();
 
             MarkedArgumentBuffer args;
             JSObject* groups = hasNamedCaptures ? constructEmptyObject(vm, groupsStructure ? groupsStructure : globalObject->nullPrototypeObjectStructure()) : nullptr;
@@ -567,9 +571,7 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
 
             JSValue replacement = call(globalObject, replaceValue, callData, jsUndefined(), args);
             RETURN_IF_EXCEPTION(scope, nullptr);
-            String replacementString = replacement.toWTFString(globalObject);
-            RETURN_IF_EXCEPTION(scope, nullptr);
-            replacements.append(replacementString);
+            replacements->append(globalObject, replacement);
             RETURN_IF_EXCEPTION(scope, nullptr);
 
             lastIndex = result.end;
@@ -589,14 +591,14 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
         } while (global);
     }
 
-    if (!lastIndex && replacements.isEmpty())
+    if (!replacements)
         return string;
 
     if (static_cast<unsigned>(lastIndex) < sourceLen) {
         if (!sourceRanges.tryConstructAndAppend(lastIndex, sourceLen)) [[unlikely]]
             OUT_OF_MEMORY(globalObject, scope);
     }
-    RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, sourceRanges.span().data(), sourceRanges.size(), replacements.span().data(), replacements.size()));
+    RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, sourceRanges.span().data(), sourceRanges.size(), *replacements));
 }
 
 NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, JSValue searchValue, JSValue replaceValue)

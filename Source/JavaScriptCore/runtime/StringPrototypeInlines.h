@@ -158,10 +158,182 @@ ALWAYS_INLINE JSString* stringSubstring(JSGlobalObject* globalObject, JSString* 
     return jsSubstring(globalObject, string, start, end - start);
 }
 
-ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalObject, JSString* sourceVal, StringView source, const Range<int32_t>* substringRanges, int rangeCount, const String* separators, int separatorCount)
+// A replacer's result that is a rope is written into the answer from the strings below it, and is not made flat first:
+// most such ropes are made for one match and are garbage after it. Each copy of a rope reads all of its strings, so a
+// rope that is likely to be copied again, or that has many strings, is made flat when it is returned, as every result
+// was before:
+// - one that a collection has already seen. It was not made for this match, so the replacer keeps it somewhere and
+//   can return it again (a table of replacements);
+// - one that the replacer returned for one of the two matches before (one replacement, or two in turn);
+// - one with more strings below it than this (a replacer that returns its last result plus the match builds one).
+// A substring is one string to read, and is never made flat.
+static constexpr unsigned maxStringsReadForRopeResult = 16;
+
+// Throws when there is no memory for the characters.
+ALWAYS_INLINE void flattenRopeResultIfCostly(JSGlobalObject* globalObject, JSRopeString* result, std::span<const JSValue> resultsBefore)
+{
+    if (result->isSubstring())
+        return;
+    size_t count = resultsBefore.size();
+    bool isRepeated = (count && resultsBefore[count - 1] == JSValue(result)) || (count > 1 && resultsBefore[count - 2] == JSValue(result));
+    if (isRepeated || result->cellState() != CellState::DefinitelyWhite || !result->copyReadsAtMost(maxStringsReadForRopeResult))
+        result->resolveRope(globalObject);
+}
+
+// The results of the replacer calls of one replace(), in call order, each after its ToString.
+// A string stays the JSString cell that the replacer returned, and the splice below writes its characters into the
+// buffer of the answer. A number has no cell and gets none: its digits are copied here from the String that
+// NumericStrings has of them. Nothing is allocated for a result but what ToString itself allocates for an object.
+class ReplacementResults {
+    WTF_MAKE_NONCOPYABLE(ReplacementResults);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ReplacementResults() = default;
+
+    // Does ToString(result): runs what that runs and throws what that throws. The caller checks for an exception
+    // next, and services the traps there if it did before.
+    ALWAYS_INLINE void append(JSGlobalObject* globalObject, JSValue result)
+    {
+        VM& vm = getVM(globalObject);
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        JSString* string;
+        if (result.isString()) {
+            string = asString(result);
+            // Nothing to keep and nothing to write: the empty string is recorded as no digits.
+            if (string == vm.smallStrings.emptyString()) {
+                m_results.append(jsNumber(0));
+                if (m_results.hasOverflowed()) [[unlikely]]
+                    throwOutOfMemoryError(globalObject, scope);
+                return;
+            }
+        } else if (result.isNumber()) {
+            // The text that JSValue::toWTFString() gives a number.
+            const String& digits = result.isInt32() ? vm.numericStrings.add(result.asInt32()) : vm.numericStrings.add(result.asDouble());
+            ASSERT(digits.is8Bit());
+            if (!m_digits.tryAppend(digits.span8())) [[unlikely]] {
+                throwOutOfMemoryError(globalObject, scope);
+                return;
+            }
+            m_results.append(jsNumber(static_cast<int32_t>(digits.length())));
+            if (m_results.hasOverflowed()) [[unlikely]]
+                throwOutOfMemoryError(globalObject, scope);
+            return;
+        } else {
+            string = result.toString(globalObject);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, void());
+        }
+        if (string->isRope()) {
+            flattenRopeResultIfCostly(globalObject, uncheckedDowncast<JSRopeString>(string), m_results.span());
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, void());
+        }
+        m_results.append(string);
+        if (m_results.hasOverflowed()) [[unlikely]]
+            throwOutOfMemoryError(globalObject, scope);
+    }
+
+    // False when there is no memory for them.
+    [[nodiscard]] bool tryReserveCapacity(size_t count)
+    {
+        m_results.ensureCapacity(count);
+        return !m_results.hasOverflowed();
+    }
+
+    unsigned size() const { return m_results.size(); }
+
+    ALWAYS_INLINE unsigned lengthAt(unsigned index, bool& is8Bit) const
+    {
+        JSValue result = at(index);
+        if (result.isCell()) {
+            JSString* string = asString(result);
+            is8Bit = string->is8Bit();
+            return string->length();
+        }
+        is8Bit = true;
+        return result.asInt32();
+    }
+
+    // The digits of the numbers, in the order of the results. writeTo() moves a copy of this pointer along.
+    const Latin1Character* digits() const { return m_digits.span().data(); }
+
+    // Writes the characters of one result at the start of the destination and returns how many they are. The
+    // results are written in order: the digits of a number are read at digitsLeft, which is moved past them.
+    // The destination has the width that lengthAt() gave for every result, and no code of the user has run since.
+    // A rope can still say that it is 8-bit when one of its fibers has become 16-bit with the same characters
+    // (JSString::swapToAtomString): resolveToBuffer() narrows what it reads.
+    template<typename CharacterType>
+    ALWAYS_INLINE unsigned writeTo(unsigned index, std::span<CharacterType> destination, const Latin1Character*& digitsLeft) const
+    {
+        JSValue result = at(index);
+        StringView text;
+        if (result.isCell()) {
+            JSString* string = asString(result);
+            const StringImpl* impl = string->tryGetValueImpl();
+            if (!impl) {
+                unsigned length = string->length();
+                string->resolveToBuffer(destination.first(length));
+                return length;
+            }
+            text = *impl;
+        } else {
+            WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+            text = unsafeMakeSpan(digitsLeft, static_cast<size_t>(result.asInt32()));
+            digitsLeft += text.length();
+            WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+        }
+        if constexpr (std::is_same_v<CharacterType, Latin1Character>)
+            text.getCharacters8(destination);
+        else
+            text.getCharacters(destination);
+        return text.length();
+    }
+
+    // The only result, as a cell.
+    JSString* onlyResultAsJSString(VM& vm) const
+    {
+        ASSERT(size() == 1);
+        JSValue result = at(0);
+        return result.isCell() ? asString(result) : jsString(vm, String(m_digits.span()));
+    }
+
+private:
+    ALWAYS_INLINE JSValue at(unsigned index) const
+    {
+        ASSERT(index < m_results.size());
+        return m_results.data()[index];
+    }
+
+    // A JSString*, or the number of characters that a result without a cell has in m_digits: the digits of a number,
+    // and none for the empty string.
+    MarkedVector<JSValue, 16, RecordOverflow> m_results;
+    Vector<Latin1Character, 128> m_digits;
+};
+
+template<typename CharacterType>
+ALWAYS_INLINE void writeSubstringsWithSeparators(std::span<CharacterType> buffer, StringView source, const Range<int32_t>* substringRanges, int rangeCount, const ReplacementResults& separators, int separatorCount)
+{
+    int maxCount = std::max(rangeCount, separatorCount);
+    Checked<int, AssertNoOverflow> bufferPos = 0;
+    const Latin1Character* digitsLeft = separators.digits();
+    for (int i = 0; i < maxCount; i++) {
+        if (i < rangeCount) {
+            auto substring = source.substring(substringRanges[i].begin(), substringRanges[i].distance());
+            if constexpr (std::is_same_v<CharacterType, Latin1Character>)
+                substring.getCharacters8(buffer.subspan(bufferPos.value()));
+            else
+                substring.getCharacters(buffer.subspan(bufferPos.value()));
+            bufferPos += substring.length();
+        }
+        if (i < separatorCount)
+            bufferPos += separators.writeTo(i, buffer.subspan(bufferPos.value()), digitsLeft);
+    }
+    ASSERT(static_cast<size_t>(bufferPos.value()) == buffer.size());
+}
+
+ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalObject, JSString* sourceVal, StringView source, const Range<int32_t>* substringRanges, int rangeCount, const ReplacementResults& separators)
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    int separatorCount = separators.size();
 
     if (rangeCount == 1 && separatorCount == 0) {
         int sourceSize = source.length();
@@ -176,30 +348,33 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalO
     }
 
     if (rangeCount == 2 && separatorCount == 1) {
-        // Only profitable when jsString() below would create a rope. For shorter results, jsString()
-        // flattens via tryMakeString anyway, so the substrings and the extra copy are pure overhead
-        // compared to the generic single-allocation path below.
+        // Only profitable when the answer is long enough to be a rope: a shorter one is cheaper to write out
+        // by the single allocation below than to build from three cells.
         CheckedInt32 length = substringRanges[0].distance();
         length += substringRanges[1].distance();
-        length += separators[0].length();
+        bool is8Bit;
+        length += separators.lengthAt(0, is8Bit);
         if (!length.hasOverflowed()) [[likely]] {
             if (shouldMakeRope(length.value(), /* newFiberCount */ 3)) {
-                auto resolved = sourceVal->value(globalObject);
+                JSString* leftPart = jsSubstring(globalObject, vm, sourceVal, substringRanges[0].begin(), substringRanges[0].distance());
                 RETURN_IF_EXCEPTION(scope, nullptr);
-                String leftPart(StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[0].begin(), substringRanges[0].distance()));
-                String rightPart(StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[1].begin(), substringRanges[1].distance()));
-                RELEASE_AND_RETURN(scope, jsString(globalObject, leftPart, separators[0], rightPart));
+                JSString* rightPart = jsSubstring(globalObject, vm, sourceVal, substringRanges[1].begin(), substringRanges[1].distance());
+                RETURN_IF_EXCEPTION(scope, nullptr);
+                RELEASE_AND_RETURN(scope, jsString(globalObject, leftPart, separators.onlyResultAsJSString(vm), rightPart));
             }
         }
     }
 
+    // No code of the user runs from here on, so a width read here is the width that is written.
     CheckedInt32 totalLength = 0;
     bool allSeparators8Bit = true;
     for (int i = 0; i < rangeCount; i++)
         totalLength += substringRanges[i].distance();
     for (int i = 0; i < separatorCount; i++) {
-        totalLength += separators[i].length();
-        if (separators[i].length() && !separators[i].is8Bit())
+        bool is8Bit;
+        unsigned separatorLength = separators.lengthAt(i, is8Bit);
+        totalLength += separatorLength;
+        if (separatorLength && !is8Bit)
             allSeparators8Bit = false;
     }
     if (totalLength.hasOverflowed()) {
@@ -217,22 +392,7 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalO
             throwOutOfMemoryError(globalObject, scope);
             return nullptr;
         }
-
-        int maxCount = std::max(rangeCount, separatorCount);
-        Checked<int, AssertNoOverflow> bufferPos = 0;
-        for (int i = 0; i < maxCount; i++) {
-            if (i < rangeCount) {
-                auto substring = StringView { source }.substring(substringRanges[i].begin(), substringRanges[i].distance());
-                substring.getCharacters8(buffer.subspan(bufferPos.value()));
-                bufferPos += substring.length();
-            }
-            if (i < separatorCount) {
-                StringView separator = separators[i];
-                separator.getCharacters8(buffer.subspan(bufferPos.value()));
-                bufferPos += separator.length();
-            }
-        }
-
+        writeSubstringsWithSeparators(buffer, source, substringRanges, rangeCount, separators, separatorCount);
         RELEASE_AND_RETURN(scope, jsString(vm, impl.releaseNonNull()));
     }
 
@@ -242,22 +402,7 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalO
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-
-    int maxCount = std::max(rangeCount, separatorCount);
-    Checked<int, AssertNoOverflow> bufferPos = 0;
-    for (int i = 0; i < maxCount; i++) {
-        if (i < rangeCount) {
-            auto substring = StringView { source }.substring(substringRanges[i].begin(), substringRanges[i].distance());
-            substring.getCharacters(buffer.subspan(bufferPos.value()));
-            bufferPos += substring.length();
-        }
-        if (i < separatorCount) {
-            StringView separator = separators[i];
-            separator.getCharacters(buffer.subspan(bufferPos.value()));
-            bufferPos += separator.length();
-        }
-    }
-
+    writeSubstringsWithSeparators(buffer, source, substringRanges, rangeCount, separators, separatorCount);
     RELEASE_AND_RETURN(scope, jsString(vm, impl.releaseNonNull()));
 }
 
@@ -552,7 +697,7 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject, 
     size_t endOfLastMatch = 0;
     size_t searchStringLength = searchString.length();
     Vector<Range<int32_t>, 16> sourceRanges;
-    Vector<String, 16> replacements;
+    ReplacementResults replacements;
     do {
         JSValue replacement;
         if (cachedCall) {
@@ -571,7 +716,7 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject, 
             replacement = call(globalObject, replaceValue, callData, jsUndefined(), ArgList { args.data(), args.size() });
             RETURN_IF_EXCEPTION(scope, nullptr);
         }
-        String replaceString = replacement.toWTFString(globalObject);
+        replacements.append(globalObject, replacement);
         RETURN_IF_EXCEPTION(scope, nullptr);
 
         if (!sourceRanges.tryConstructAndAppend(endOfLastMatch, matchStart)) [[unlikely]] {
@@ -580,10 +725,6 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject, 
         }
 
         size_t matchEnd = matchStart + searchStringLength;
-        if (!replacements.tryAppend(WTF::move(replaceString))) [[unlikely]] {
-            throwOutOfMemoryError(globalObject, scope);
-            return nullptr;
-        }
 
         endOfLastMatch = matchEnd;
         if constexpr (mode == StringReplaceMode::Single)
@@ -595,7 +736,7 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject, 
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-    RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, jsString, string, sourceRanges.span().data(), sourceRanges.size(), replacements.span().data(), replacements.size()));
+    RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, jsString, string, sourceRanges.span().data(), sourceRanges.size(), replacements));
 }
 
 enum class DollarCheck : uint8_t { Yes, No };
@@ -1280,11 +1421,15 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArgument
             auto jsString = jsResult.toString(globalObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
 
-            auto string = jsString->value(globalObject);
-            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
+            if (jsString->isRope()) {
+                flattenRopeResultIfCostly(globalObject, uncheckedDowncast<JSRopeString>(jsString), replacements.span().first(index));
+                RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
+            }
 
-            replacementsAre8Bit &= string->is8Bit();
-            totalLength += string->length();
+            // A later call can change this width (JSString::swapToAtomString), to one that holds the same characters.
+            // JSString::resolveToBuffer() below narrows or widens what it reads to the characters of the buffer.
+            replacementsAre8Bit &= jsString->is8Bit();
+            totalLength += jsString->length();
             totalLength += (start - lastIndex);
             slot = jsString;
 
@@ -1316,9 +1461,10 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArgument
             substring.getCharacters8(buffer.subspan(bufferPos));
             bufferPos += substring.length();
 
-            auto replacement = asString(slot)->value(globalObject);
-            StringView { replacement }.getCharacters(buffer.subspan(bufferPos));
-            bufferPos += replacement->length();
+            JSString* replacement = asString(slot);
+            unsigned replacementLength = replacement->length();
+            replacement->resolveToBuffer(buffer.subspan(bufferPos, replacementLength));
+            bufferPos += replacementLength;
 
             ++index;
             lastIndex = end;
@@ -1351,9 +1497,10 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArgument
         substring.getCharacters(buffer.subspan(bufferPos));
         bufferPos += substring.length();
 
-        auto replacement = asString(slot)->value(globalObject);
-        StringView { replacement }.getCharacters(buffer.subspan(bufferPos));
-        bufferPos += replacement->length();
+        JSString* replacement = asString(slot);
+        unsigned replacementLength = replacement->length();
+        replacement->resolveToBuffer(buffer.subspan(bufferPos, replacementLength));
+        bufferPos += replacementLength;
 
         ++index;
         lastIndex = end;
@@ -1392,118 +1539,14 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearch(VM& vm, JSGl
     // regExp->numSubpatterns() + 1 for pattern args, + 2 for match start and string
     unsigned length = result->length();
     unsigned items = length / cachedCount;
-    Vector<String, 16> replacements;
-
+    ReplacementResults replacements;
     if (!replacements.tryReserveCapacity(items)) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-    replacements.grow(items);
 
     CachedCall cachedCall = CachedCall::create(globalObject, replaceFunction, callData, argCount);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    if (argCount == 3) {
-        ASSERT(!regExp->numSubpatterns());
-        ASSERT(cachedCount == 2);
-        uint64_t totalLength = 0;
-        bool replacementsAre8Bit = true;
-        {
-            size_t lastIndex = 0;
-            size_t index = 0;
-            for (auto& slot : replacements) {
-                JSString* matchedString = asString(result->get(index * 2));
-                JSValue startOffset = result->get(index * 2 + 1);
-
-                int32_t start = startOffset.asInt32();
-                int32_t end = start + matchedString->length();
-
-                JSValue jsResult = cachedCall.callWithArguments(globalObject, jsUndefined(), matchedString, startOffset, string);
-                RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
-
-                auto string = jsResult.toWTFString(globalObject);
-                RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
-
-                replacementsAre8Bit &= string.is8Bit();
-                totalLength += string.length();
-                totalLength += (start - lastIndex);
-                slot = WTF::move(string);
-
-                lastIndex = end;
-                ++index;
-            }
-            if (static_cast<unsigned>(lastIndex) < sourceLen)
-                totalLength += (sourceLen - lastIndex);
-        }
-
-        StringView sourceView { source };
-        if (sourceView.is8Bit() && replacementsAre8Bit) {
-            std::span<Latin1Character> buffer;
-            auto impl = StringImpl::tryCreateUninitialized(totalLength, buffer);
-            if (!impl) [[unlikely]] {
-                throwOutOfMemoryError(globalObject, scope);
-                return nullptr;
-            }
-
-            size_t lastIndex = 0;
-            unsigned index = 0;
-            size_t bufferPos = 0;
-            for (auto& replacement : replacements) {
-                int32_t length = asString(result->get(index * 2))->length();
-                int32_t start = result->get(index * 2 + 1).asInt32();
-                int32_t end = start + length;
-
-                auto substring = sourceView.substring(lastIndex, start - lastIndex);
-                substring.getCharacters8(buffer.subspan(bufferPos));
-                bufferPos += substring.length();
-
-                StringView { replacement }.getCharacters8(buffer.subspan(bufferPos));
-                bufferPos += replacement.length();
-
-                ++index;
-                lastIndex = end;
-            }
-            if (static_cast<unsigned>(lastIndex) < sourceLen) {
-                auto substring = sourceView.substring(lastIndex, sourceLen - lastIndex);
-                substring.getCharacters8(buffer.subspan(bufferPos));
-            }
-
-            ASSERT(lastIndex <= sourceLen && (bufferPos + (sourceLen - lastIndex)) == totalLength);
-            RELEASE_AND_RETURN(scope, jsString(vm, impl.releaseNonNull()));
-        }
-
-        std::span<char16_t> buffer;
-        auto impl = StringImpl::tryCreateUninitialized(totalLength, buffer);
-        if (!impl) [[unlikely]] {
-            throwOutOfMemoryError(globalObject, scope);
-            return nullptr;
-        }
-
-        size_t lastIndex = 0;
-        unsigned index = 0;
-        size_t bufferPos = 0;
-        for (auto& replacement : replacements) {
-            int32_t length = asString(result->get(index * 2))->length();
-            int32_t start = result->get(index * 2 + 1).asInt32();
-            int32_t end = start + length;
-
-            auto substring = sourceView.substring(lastIndex, start - lastIndex);
-            substring.getCharacters(buffer.subspan(bufferPos));
-            bufferPos += substring.length();
-
-            StringView { replacement }.getCharacters(buffer.subspan(bufferPos));
-            bufferPos += replacement.length();
-
-            ++index;
-            lastIndex = end;
-        }
-        if (static_cast<unsigned>(lastIndex) < sourceLen) {
-            auto substring = sourceView.substring(lastIndex, sourceLen - lastIndex);
-            substring.getCharacters(buffer.subspan(bufferPos));
-        }
-
-        ASSERT(lastIndex <= sourceLen && (bufferPos + (sourceLen - lastIndex)) == totalLength);
-        RELEASE_AND_RETURN(scope, jsString(vm, impl.releaseNonNull()));
-    }
 
     Vector<Range<int32_t>, 16> sourceRanges;
     if (!sourceRanges.tryReserveCapacity(items + 1)) [[unlikely]] {
@@ -1513,7 +1556,7 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearch(VM& vm, JSGl
 
     size_t lastIndex = 0;
     size_t cursor = 0;
-    for (auto& slot : replacements) {
+    for (unsigned item = 0; item < items; ++item) {
         cachedCall.clearArguments();
         for (unsigned i = 0; i < cachedCount; ++i)
             cachedCall.appendArgument(result->get(cursor + i));
@@ -1533,10 +1576,8 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearch(VM& vm, JSGl
         JSValue jsResult = cachedCall.call();
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
 
-        auto string = jsResult.toWTFString(globalObject);
+        replacements.append(globalObject, jsResult);
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, nullptr);
-
-        slot = WTF::move(string);
 
         lastIndex = end;
         cursor += cachedCount;
@@ -1544,7 +1585,7 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearch(VM& vm, JSGl
 
     if (static_cast<unsigned>(lastIndex) < sourceLen)
         sourceRanges.constructAndAppend(lastIndex, sourceLen);
-    RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, sourceRanges.span().data(), sourceRanges.size(), replacements.span().data(), replacements.size()));
+    RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, sourceRanges.span().data(), sourceRanges.size(), replacements));
 }
 
 static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObject, StringView source, JSString* string, RegExp* regExp)

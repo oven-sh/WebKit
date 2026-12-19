@@ -965,10 +965,11 @@ static JSString* replaceByCompiledCode(JSGlobalObject* globalObject, VM& vm, JSS
     if (firstAnswer) {
         constexpr unsigned maxFlatLength = 256;
         if (length > maxFlatLength || firstAnswer->length() > maxFlatLength) {
-            String inserted = firstAnswer->value(globalObject);
+            ReplacementResults inserted;
+            inserted.append(globalObject, firstAnswer);
             RETURN_IF_EXCEPTION(scope, nullptr);
             const std::array kept { Range<int32_t>(0, firstMatch.start), Range<int32_t>(firstMatch.end, length) };
-            RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, kept.data(), firstMatch.end < length ? 2 : 1, &inserted, 1));
+            RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, kept.data(), firstMatch.end < length ? 2 : 1, inserted));
         }
         hasRoom = replaced.tryAppendSource(0, firstMatch.start) && replaced.tryAppend(*firstAnswer);
     }
