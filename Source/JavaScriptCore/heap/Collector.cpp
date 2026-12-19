@@ -783,13 +783,25 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
     {
         ParallelModeEnabler enabler(visitor);
         SlotVisitor::SharedDrainResult result = visitor.drainInParallel(m_scheduler->timeToResume());
-        // Bun: a collection that has not shown work for its helpers stays in this pause. A resume leaves the marking to the
-        // helpers: that is a wake-up of each of them for less than one thread marks in the time of the wake-up. What the
-        // pause can grow by is the volume that starts the helpers, whatever the time it takes: the interval says only how
-        // often this thread looks. A drain that cannot donate (a chain of cells) starts no helper, so it has to look.
-        constexpr Seconds intervalBetweenLooks = 100_us;
-        while (result == SlotVisitor::SharedDrainResult::TimedOut && waitsForWorkToStartHelpers() && !visitor.hasWorkForHelpers())
-            result = visitor.drainInParallel(MonotonicTime::now() + intervalBetweenLooks);
+        // Bun: a collection that has not had work for its helpers stays in this pause. A resume leaves the marking to the
+        // helpers: that is a wake-up of each of them for less than one thread does in the time of the wake-up. The pause
+        // grows by the work that starts the helpers (SlotVisitor::hasWorkForHelpers), and this thread looks at each
+        // interval: a drain that cannot donate, as that of a chain of cells, starts no helper. The limit is for work that
+        // the volume does not measure, and for a thread that the system gives no processor.
+        if (result == SlotVisitor::SharedDrainResult::TimedOut && waitsForWorkToStartHelpers() && !visitor.hasWorkForHelpers()) {
+            constexpr Seconds intervalBetweenLooks = 100_us;
+            MonotonicTime limit = MonotonicTime::now() + Seconds::fromMilliseconds(Options::maximumGCPauseBeforeHelpersStartMS());
+            for (;;) {
+                MonotonicTime now = MonotonicTime::now();
+                if (now >= limit) {
+                    startHelpers();
+                    break;
+                }
+                result = visitor.drainInParallel(std::min(now + intervalBetweenLooks, limit));
+                if (result != SlotVisitor::SharedDrainResult::TimedOut || !waitsForWorkToStartHelpers() || visitor.hasWorkForHelpers())
+                    break;
+            }
+        }
     }
 
     m_scheduler->synchronousDrainingDidStall();
@@ -900,8 +912,7 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
         Locker locker { m_markingMutex };
         // Stop dispatching helpers first, so that one which returns below is not handed this client again.
         // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
-        // A collection that asked for no helper has no demand to take away and no helper to wait for.
-        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient); parallelMarkingClient && hasStartedHelpers()) {
+        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
             m_helpersHaveLeft = false;
             HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
         }
@@ -912,9 +923,8 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
         [](ParallelHelperClient& client) {
             client.finish();
         },
-        [&](std::unique_ptr<ParallelMarkingClient>& client) {
-            if (hasStartedHelpers())
-                HelperThreadPool::singleton().waitUntilIdle(*client);
+        [](std::unique_ptr<ParallelMarkingClient>& client) {
+            HelperThreadPool::singleton().waitUntilIdle(*client);
         });
 
     assertMarkStacksEmpty();
@@ -942,7 +952,8 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (m_afterGC - m_stopTime).milliseconds();
-        dataLog("p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), "), cycle ", (m_afterGC - m_beforeGC).milliseconds(), "ms END]\n");
+        // Bun: "helpers" where the collection asked for its marking helpers (startHelpers).
+        dataLog("p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), "), cycle ", (m_afterGC - m_beforeGC).milliseconds(), "ms", hasStartedHelpers() ? " helpers" : "", " END]\n");
     }
 
     {

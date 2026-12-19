@@ -55,9 +55,6 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SlotVisitor);
 
-// What a collection that starts its helpers lazily takes as work for a helper: this many cells on one mark stack.
-static constexpr size_t minCellsPerHelper = 512;
-
 #if ENABLE(GC_VALIDATION)
 static void validate(JSCell* cell)
 {
@@ -125,6 +122,7 @@ void SlotVisitor::reset()
     RELEASE_ASSERT(!m_extraMemoryInHeap.hasOverflowed() && !m_extraMemoryInHeap);
     m_bytesMarkedHeap = nullptr;
     m_flushedBytesMarked = 0;
+    m_bytesVisitedAgain = 0;
     m_extraMemoryHeap = nullptr;
     m_validatesCellVisits = false;
     RELEASE_ASSERT(!m_currentCell);
@@ -311,8 +309,12 @@ void SlotVisitor::markAuxiliary(const void* base)
     
     ASSERT(m_collector.hasHeap(*cell->heap()));
     
-    if (Heap::testAndSetMarked(m_markingVersion, cell))
+    if (Heap::testAndSetMarked(m_markingVersion, cell)) {
+        // Bun: the owner is visited again, and it scans this storage again (hasWorkForHelpers).
+        if (!m_isFirstVisit)
+            m_bytesVisitedAgain += cell->cellSize();
         return;
+    }
     
     noteLiveAuxiliaryCell(cell);
 }
@@ -531,6 +533,7 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 
     // A collection that starts its helpers lazily shares nothing until it has work for them (Collector::startsHelpersLazily).
     if (!collector().hasStartedHelpers()) {
+        constexpr size_t minCellsPerHelper = 512;
         if (Collector::usesHeapHelperPool() ? from.size() < minCellsPerHelper : !hasWorkForHelpers())
             return;
     }
@@ -562,10 +565,29 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 
 bool SlotVisitor::hasWorkForHelpers() const
 {
-    // Below this volume one thread has marked everything before a helper has woken and taken the lock. Cells that the
-    // mutator has stored into count apart: the visit of one marks no byte when its children are marked, and a large
-    // remembered set is work for every helper.
-    return bytesMarked() >= Options::minimumBytesMarkedBeforeGCHelpersStart() || m_mutatorStack.size() >= minCellsPerHelper;
+    // Below this volume one thread is through before a helper has woken and taken the lock.
+    return bytesMarked() + m_bytesVisitedAgain >= Options::minimumBytesMarkedBeforeGCHelpersStart();
+}
+
+void SlotVisitor::noteBytesVisitedAgain(size_t bytes)
+{
+    m_bytesVisitedAgain += bytes;
+    if (collector().waitsForWorkToStartHelpers() && hasWorkForHelpers())
+        collector().startHelpers();
+}
+
+// The cells that the mutator stored into are marked, so their visits mark no byte where their children are marked too.
+// Until the helpers have started, each one counts by its size, and the drain stops at the one that makes the work
+// enough: one cell can be an array of any length, and what is behind it on the stack is for the helpers.
+void SlotVisitor::drainMutatorStackBeforeHelpersStart(unsigned countdown)
+{
+    for (; countdown && m_mutatorStack.canRemoveLast(); --countdown) {
+        const JSCell* cell = m_mutatorStack.removeLast();
+        m_bytesVisitedAgain += cell->cellSize();
+        visitChildren(cell);
+        if (hasWorkForHelpers())
+            return;
+    }
 }
 
 void SlotVisitor::donateKnownParallel()
@@ -705,6 +727,10 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 if (Options::runsCompiledImage()) {
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
+                    return IterationStatus::Done;
+                }
+                if (!m_isFirstVisit && collector().waitsForWorkToStartHelpers()) [[unlikely]] {
+                    drainMutatorStackBeforeHelpersStart(countdown);
                     return IterationStatus::Done;
                 }
                 auto popAndPrefetch = [&] ALWAYS_INLINE_LAMBDA -> const JSCell* {

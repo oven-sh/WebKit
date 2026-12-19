@@ -1396,6 +1396,9 @@ BASE_MODES = [
             "--useRandomizingExecutableIslandAllocation=true",
             "--forceCodeBlockToJettisonDueToOldAge=true",
             "--verifyGC=true",
+            # Bun: the helpers start with every collection, as upstream has it. The heaps of most tests are too small to
+            # start them otherwise, and these modes keep several threads marking them.
+            "--minimumBytesMarkedBeforeGCHelpersStart=0",
         ] +
         NO_CJIT_OPTIONS
     ],
@@ -1460,6 +1463,7 @@ BASE_MODES = [
         [
             "--validateBytecode=true",
             "--validateGraph=true",
+            "--minimumBytesMarkedBeforeGCHelpersStart=0", # Bun: see EagerJettisonNoCJIT.
         ] +
         NO_CJIT_OPTIONS
     ],
@@ -1475,6 +1479,7 @@ BASE_MODES = [
             # Wrap on the second collection, so the first has populated the marks and newly
             # allocated bits.
             "--initialHeapVersion=#{2**32 - 2}",
+            "--minimumBytesMarkedBeforeGCHelpersStart=0", # Bun: see EagerJettisonNoCJIT.
         ] +
         NO_CJIT_OPTIONS
     ],

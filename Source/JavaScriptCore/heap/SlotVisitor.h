@@ -149,9 +149,14 @@ public:
     void clearMarkStacks();
 
     size_t bytesMarked() const { return m_flushedBytesMarked + m_bytesMarkedInHeap; }
-    // Whether this visitor has enough to mark for the helpers of a collection on the shared pool to be worth their
-    // wake-up: Options::minimumBytesMarkedBeforeGCHelpersStart. The conductor's visitor is asked, before a helper has come.
+    // Whether this visitor has had enough work for the helpers of a collection on the shared pool to be worth their
+    // wake-up: Options::minimumBytesMarkedBeforeGCHelpersStart. The work is the bytes that it marked and the bytes that
+    // it visited again. The conductor's visitor is asked, before a helper has come.
     bool hasWorkForHelpers() const;
+    // A visit of a cell that is marked marks nothing, and is work all the same: a cell that the mutator stored into, its
+    // butterfly, the cells of a block that a parallel constraint task walks. The task tells here, and a collection that
+    // waits for work starts its helpers from inside the task: they take the task where this thread is in it.
+    void noteBytesVisitedAgain(size_t);
     void flushBytesMarked();
     JS_EXPORT_PRIVATE void flushExtraMemoryVisited();
 
@@ -237,6 +242,7 @@ private:
 
     template<bool drainsCollectorStack, bool mutatorsAreStopped, typename Budget> void drainStackWithAppender(MarkStackArray&, unsigned countdown, Budget&);
     template<typename Budget> void drainStack(MarkStackArray&, unsigned countdown, Budget&);
+    void drainMutatorStackBeforeHelpersStart(unsigned countdown);
 
     void propagateExternalMemoryVisitedIfNecessary();
     void noteBytesMarked(JSC::Heap&, size_t);
@@ -261,6 +267,7 @@ private:
     size_t m_bytesMarkedInHeap { 0 };
     SUPPRESS_FORWARD_DECL_MEMBER JSC::Heap* m_bytesMarkedHeap { nullptr }; // Heap is not refcounted.
     size_t m_flushedBytesMarked { 0 }; // What this visitor has added to the heaps' counts, for bytesMarked().
+    size_t m_bytesVisitedAgain { 0 }; // For hasWorkForHelpers().
 
     size_t m_nonCellVisitCount { 0 }; // Used for incremental draining, ignored otherwise.
 

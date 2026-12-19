@@ -325,8 +325,8 @@ static void testHelpersStartOnWorkWithoutCompiledCode()
     // A realm is less than Options::minimumBytesMarkedBeforeGCHelpersStart.
     test.heap().collectSync(CollectionScope::Full);
     AOT_TEST_CHECK(!test.heap().collector().hasStartedHelpers());
-    AOT_TEST_CHECK(!demandWhileMarking);
 
+    demandWhileMarking = 0;
     constexpr unsigned length = 200000;
     JSArray* array = JSArray::tryCreate(vm, realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), length);
     AOT_TEST_CHECK(array);

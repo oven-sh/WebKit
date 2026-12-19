@@ -247,10 +247,10 @@ private:
     // HelperThreadPool in every other.
     static bool usesHeapHelperPool() { return Options::runsCompiledImage(); }
     // A collection that starts its helpers lazily begins with none and asks for them when it has work for them. On
-    // heapHelperPool() that is a donation of minCellsPerHelper cells. On the shared pool it is what
-    // SlotVisitor::hasWorkForHelpers() says of the conductor's visitor, and Options::minimumBytesMarkedBeforeGCHelpersStart
-    // set to 0 gives upstream's start in the Begin phase. collectContinuously gives it too: its collections are there to
-    // have several threads mark small heaps.
+    // heapHelperPool() that is a donation of 512 cells. On the shared pool it is what SlotVisitor::hasWorkForHelpers()
+    // says of the conductor's visitor, and Options::minimumBytesMarkedBeforeGCHelpersStart set to 0 gives upstream's
+    // start in the Begin phase. collectContinuously gives it too: its collections are there to have several threads mark
+    // small heaps.
     static bool startsHelpersLazily() { return usesHeapHelperPool() || (Options::minimumBytesMarkedBeforeGCHelpersStart() && !Options::collectContinuously()); }
     // Whether this collection has no helper yet and asks the shared pool for them once it has work for them. Not with one
     // marker: no helper can come, and such a collection is scheduled as if they had.

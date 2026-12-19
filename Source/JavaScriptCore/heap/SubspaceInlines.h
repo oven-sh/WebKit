@@ -100,11 +100,14 @@ Ref<SharedTask<void(Visitor&)>> Subspace::forEachMarkedCellInParallel(const Func
         void run(Visitor& visitor) final
         {
             while (MarkedBlock::Handle* handle = m_blockSource->run()) {
+                size_t cells = 0;
                 handle->forEachMarkedCell(
                     [&] (size_t, HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
                         m_func(visitor, cell, kind);
+                        ++cells;
                         return IterationStatus::Continue;
                     });
+                visitor.noteBytesVisitedAgain(cells * handle->cellSize());
             }
 
             if (m_doneVisitingPreciseAllocations.test_and_set(std::memory_order_relaxed))

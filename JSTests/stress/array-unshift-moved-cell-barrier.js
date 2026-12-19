@@ -1,4 +1,4 @@
-//@ requireOptions("--useDollarVM=1", "--numberOfGCMarkers=4", "--minimumGCPauseMS=0", "--gcPauseScale=0", "--maximumMutatorUtilization=0.01", "--useSamplingProfiler=true", "--sampleInterval=1")
+//@ requireOptions("--useDollarVM=1", "--numberOfGCMarkers=4", "--minimumGCPauseMS=0", "--gcPauseScale=0", "--maximumMutatorUtilization=0.01", "--useSamplingProfiler=true", "--sampleInterval=1", "--minimumBytesMarkedBeforeGCHelpersStart=0")
 
 // unshift on a Contiguous array moves the existing elements up to make room
 // before publicLength is updated, so a moved cell is briefly outside the range

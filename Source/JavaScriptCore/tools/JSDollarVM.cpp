@@ -4773,6 +4773,7 @@ JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* gl
         put(classResult, "tasks"_s, classStatistics.tasks);
         put(classResult, "tasksWithNoWork"_s, classStatistics.tasksWithNoWork);
         put(classResult, "migrations"_s, classStatistics.migrations);
+        put(classResult, "requests"_s, classStatistics.requests);
         result->putDirect(vm, Identifier::fromString(vm, helperThreadClassName(static_cast<HelperThreadClass>(i))), classResult);
     }
     return JSValue::encode(result);
