@@ -4448,6 +4448,19 @@ static bool accessorConditionHolds(const WalkState& state, const MemberCondition
     return condition.kind == MemberConditionKind::MemberAssigned ? state.isMemberAssigned(condition.layout, condition.key) : state.guardOfReadsHolds(condition.layout, condition.key);
 }
 
+// One test may answer for several names and several classes, each with its own closure of the same function.
+static void noteClosureOfAssignedAccessor(Walker& walker, LayoutID classLayout, PropertyKeyID key, bool isSetter, Reference closure)
+{
+    uint64_t classAndClosure = static_cast<uint64_t>(classLayout.index()) << 32 | closure.bits();
+    noteKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(classLayout, key), { }, key.index() << 1 | isSetter, declaredBoundInTable(Opcode::AreMembersUnchanged).reads, classAndClosure);
+}
+
+static Reference findClosureOfAssignedAccessor(const Walker& walker, LayoutID classLayout, PropertyKeyID key, bool isSetter)
+{
+    std::optional<uint64_t> classAndClosure = findKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(classLayout, key), { }, key.index() << 1 | isSetter);
+    return classAndClosure && *classAndClosure >> 32 == classLayout.index() ? Reference::fromBits(static_cast<uint32_t>(*classAndClosure)) : Reference();
+}
+
 static TypedForm buildAccessToAccessorBehindLooksForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
 {
     FunctionID half = findHalfRunBehindLooksForTypedAccess(walker, value, receivers, key);
@@ -4467,8 +4480,7 @@ static TypedForm buildAccessToAccessorBehindLooksForTypedAccess(Walker& walker, 
         std::optional<MemberConditionRecord> condition = findAssignedAccessorCondition(walker, receivers, key, isStore);
         if (!condition || !state.isMemberAssigned(condition->layout, key))
             return TypedForm::None;
-        std::optional<uint64_t> known = findKnown(walker, KnownNote::AssignedMemberClosure, state.assignedMemberTest(condition->layout, key), { }, isStore);
-        closureOfHalf = known ? Reference::fromBits(static_cast<uint32_t>(*known)) : Reference();
+        closureOfHalf = findClosureOfAssignedAccessor(walker, condition->layout, key, isStore);
         if (!closureOfHalf || singleFunctionOf(walker.types(), walker.types().at(walker.typeOf(closureOfHalf))) != half)
             return TypedForm::None;
     }
@@ -7115,7 +7127,7 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         Reference closure = checkClosureOf(walker, found, function, origin, continueIfCheckPasses);
         if (!closure)
             return;
-        noteKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(condition->layout, key), { }, isSetter, declaredBoundInTable(Opcode::AreMembersUnchanged).reads, closure.bits());
+        noteClosureOfAssignedAccessor(walker, condition->layout, key, isSetter, closure);
     }
     for (auto [id, method] : methodsReadOffHolder) {
         BodyValue read = walker.asWalked(index.value(id));
