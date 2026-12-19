@@ -14,8 +14,10 @@ const a = "a".repeat(length);
 const nested = "(?:".repeat(70) + "a" + ")".repeat(70) + "[^;]*;";
 
 const kept = [/(?:(?<n>a)|(?<n>b))[^;]*;/, /[\q{ab|a}]c?[^;]*;/v, new RegExp(nested.replaceAll("(?:", "(?:b|"))];
-const left = [/(?:(?<n>a)|(?<m>b))[^;]*;/, /[ab]c?[^;]*;/v, /(?<=a+)a[^;]*;|a[^;]*;/, /(?<!b)a[^;]*;/];
-for (const regExp of [...kept, ...left]) {
+// The interpreter has a table for this one, but compiled code reads a run in a lookbehind so much faster that it goes on for longer.
+const keptForLonger = [/(?<=a+)a[^;]*;|a[^;]*;/];
+const left = [/(?:(?<n>a)|(?<m>b))[^;]*;/, /[ab]c?[^;]*;/v, /(?<!b)a[^;]*;/];
+for (const regExp of [...kept, ...keptForLonger, ...left]) {
     for (let i = 0; i < 3; ++i) {
         shouldBe(regExp.exec(a), null, `${regExp} without a match, search ${i}`);
         shouldBe(regExp.test(a), false, `test() of ${regExp} without a match, search ${i}`);
@@ -29,7 +31,7 @@ shouldBe(/(?:(?<n>a)|(?<n>b))[^;]*;/.exec(a + "\nb;").groups.n, "a", "the group 
 // Undefined where compiled code never counts.
 const matchesLeft = regExp => $vm.regExpMatchesBehindReadLimit(regExp);
 if (matchesLeft(/a/) !== undefined && !jscOptions().useExecutableAllocationFuzz) {
-    for (const regExp of kept)
+    for (const regExp of [...kept, ...keptForLonger])
         shouldBe(matchesLeft(regExp), 0, `matches of ${regExp} that are left`);
     for (const regExp of left)
         shouldBe(matchesLeft(regExp) > 0, true, `${regExp} is left`);
