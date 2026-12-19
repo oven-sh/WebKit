@@ -33,3 +33,14 @@ for (const [regExp, subject, index] of [
     shouldBe(regExp.exec(subject)?.index, index, `index of ${regExp}`);
     shouldBe($vm.regExpSearchesLeftToTable(regExp), 0, `searches with ${regExp} that are left to the table`);
 }
+
+// This has too many states for a table. The code looks for the end that every match has after some turns, and goes on if that can still come.
+for (const [subject, index] of [["xa".repeat(4000) + "!", undefined], ["xa".repeat(4000) + "!\n" + "xa".repeat(50), 8002], ["xa".repeat(3000), 0]]) {
+    const regExp = /b?(?:x?a){1,5000}?$/g;
+    shouldBe(regExp.exec(subject)?.index, index, `index of ${regExp} in ${subject.length} characters`);
+    shouldBe($vm.regExpSearchesLeftToTable(regExp), 0, `searches with ${regExp} that are left to the table`);
+}
+{
+    const regExp = /(?:ab?){0,3000}e/;
+    shouldBe(regExp.exec(letters + "!" + letters + "e")?.index, 13001, `index of ${regExp}`);
+}

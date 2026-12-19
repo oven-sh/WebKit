@@ -14031,7 +14031,11 @@ public:
             } else
 #endif
 #endif
+#if defined(YARR_FOR_IMAGE)
+            m_jit.move(MacroAssembler::TrustedImm32(isInterruptible() ? turnsOfInterruptibleImageCode(m_pattern) : matchLimit), m_regs.remainingMatchCount);
+#else
             m_jit.move(MacroAssembler::TrustedImm32(isInterruptible() ? turnsBetweenInterruptions : matchLimit), m_regs.remainingMatchCount);
+#endif
 
             // Initialize freelist to null - contexts will be allocated from stack
             // and freed contexts will be added to the freelist for reuse

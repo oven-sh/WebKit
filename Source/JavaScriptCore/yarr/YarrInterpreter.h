@@ -595,6 +595,7 @@ public:
     std::unique_ptr<FlatProgram> m_flatProgram;
     // See canTableSaveSteps().
     bool m_needsNoMatchLimit { false };
+    unsigned m_turnsOfInterruptibleImageCode { turnsBetweenInterruptions };
     InterruptionCheck m_ownInterruptionCheck;
     // Bytecode that stands behind a flat program has that of its owner.
     InterruptionCheck* m_interruptionCheck { &m_ownInterruptionCheck };

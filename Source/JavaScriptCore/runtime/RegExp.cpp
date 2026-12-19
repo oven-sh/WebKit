@@ -34,6 +34,7 @@
 #include "YarrJIT.h"
 #include "YarrPattern.h"
 #include "YarrSyntaxChecker.h"
+#include <bit>
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
@@ -717,8 +718,14 @@ void RegExp::countInterpretedMatch(VM& vm)
 #if ENABLE(YARR_JIT)
 MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, MatchResult interrupted)
 {
+#if ENABLE(AOT)
+    const bool isCodeFromImage = isFromImage();
+#else
+    constexpr bool isCodeFromImage = false;
+#endif
     uint64_t turnsTaken = 0;
     unsigned placesTried = 0;
+    unsigned timesInterrupted = 0;
     do {
         if (terminateIfRequested(nullOrGlobalObject, vm))
             return MatchResult::failed();
@@ -732,12 +739,16 @@ MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject
         byteCodeCompileIfNecessary(&vm, BytecodeIsFor::LongSearch);
         if (m_state == ParseError)
             return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
-        turnsTaken += Yarr::turnsBetweenInterruptions;
-        placesTried += startOfLastAttempt - startOffset;
-        startOffset = Yarr::nextStartBehindFailedAttempts(*m_regExpBytecode, s, startOfLastAttempt);
-        if (startOffset > s.length())
-            return MatchResult::failed();
-        if (!Yarr::canFinishWithin(Yarr::mostTurnsOfLongSearch, turnsTaken, placesTried, s.length() - startOffset))
+        turnsTaken += isCodeFromImage ? m_regExpBytecode->m_turnsOfInterruptibleImageCode : Yarr::turnsBetweenInterruptions;
+        placesTried += startOfLastAttempt - std::exchange(startOffset, startOfLastAttempt);
+        const bool isTimeToDecide = !(turnsTaken % Yarr::turnsBetweenInterruptions);
+        // The texts may stand far behind, so a search that is interrupted often doesn't look for them each time.
+        if (isTimeToDecide || std::has_single_bit(++timesInterrupted)) {
+            startOffset = Yarr::nextStartBehindFailedAttempts(*m_regExpBytecode, s, startOfLastAttempt);
+            if (startOffset > s.length())
+                return MatchResult::failed();
+        }
+        if (isTimeToDecide && !Yarr::canFinishWithin(Yarr::mostTurnsOfLongSearch, turnsTaken, placesTried, s.length() - startOffset))
             return matchBehindLongSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         if (offsetVector)

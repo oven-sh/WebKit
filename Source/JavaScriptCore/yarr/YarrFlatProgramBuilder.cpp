@@ -245,6 +245,16 @@ bool canTableSaveSteps(const YarrPattern& pattern, StringView patternString)
     return !steps || tableSavesMostSteps(*steps);
 }
 
+unsigned turnsOfInterruptibleImageCode(const YarrPattern& analyzed)
+{
+    constexpr unsigned turnsBeforeFirstLook = 1 << 18;
+    // The attempt in which the turns run out is made again, so it has to be a small part of them.
+    constexpr unsigned mostStepsOfAttempt = turnsBeforeFirstLook / 8;
+    StackCheck stackCheck;
+    auto steps = stepsFromOnePlace(analyzed, *analyzed.m_body, SavingsInRuns::Most, stackCheck);
+    return steps && steps->tryingEveryWay <= mostStepsOfAttempt ? turnsBeforeFirstLook : turnsBetweenInterruptions;
+}
+
 class FlatProgramBuilder {
 public:
     FlatProgramBuilder(const YarrPattern& pattern, FlatProgramForm form)
