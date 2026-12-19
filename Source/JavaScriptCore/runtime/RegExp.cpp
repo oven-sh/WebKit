@@ -694,6 +694,8 @@ void RegExp::countInterpretedMatch(VM& vm)
 #if ENABLE(YARR_JIT)
 MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, MatchResult interrupted)
 {
+    uint64_t turnsTaken = 0;
+    unsigned placesTried = 0;
     do {
         if (terminateIfRequested(nullOrGlobalObject, vm))
             return MatchResult::failed();
@@ -707,9 +709,13 @@ MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject
         byteCodeCompileIfNecessary(&vm, BytecodeIsFor::LongSearch);
         if (m_state == ParseError)
             return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+        turnsTaken += Yarr::turnsBetweenInterruptions;
+        placesTried += startOfLastAttempt - startOffset;
         startOffset = Yarr::nextStartBehindFailedAttempts(*m_regExpBytecode, s, startOfLastAttempt);
         if (startOffset > s.length())
             return MatchResult::failed();
+        if (!Yarr::canFinishWithin(Yarr::mostTurnsOfLongSearch, turnsTaken, placesTried, s.length() - startOffset))
+            return matchBehindLongSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         if (offsetVector)
             interrupted = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
@@ -717,6 +723,24 @@ MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject
             interrupted = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, &regExpContext);
     } while (static_cast<int>(interrupted.start) == static_cast<int>(Yarr::JSRegExpResult::Interrupted));
     return interrupted;
+}
+
+// The interpreter would give up the same search later than the code has. What is left is the table, as behind matchLimit.
+NEVER_INLINE MatchResult RegExp::matchBehindLongSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    Vector<int, 32> offsets;
+    if (!offsetVector) {
+        offsets.grow(offsetVectorSize());
+        offsetVector = offsets.mutableSpan().data();
+    }
+    unsigned start;
+    {
+        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+        start = Yarr::interpretBehindLongSearch(*m_regExpBytecode, s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    }
+    if (start == Yarr::offsetInterrupted) [[unlikely]]
+        start = static_cast<unsigned>(interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector));
+    return start == Yarr::offsetNoMatch ? MatchResult::failed() : MatchResult(start, static_cast<size_t>(offsetVector[1]));
 }
 
 NEVER_INLINE int RegExp::matchBehindMatchLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)

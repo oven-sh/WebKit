@@ -324,6 +324,7 @@ private:
     // Code that writes offsets has kept the place where its last attempt began in the first one. So a match needs nothing but the start from the result of the code.
     static MatchResult interruptedResult(const int* offsetVector) { return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::Interrupted), static_cast<unsigned>(offsetVector[0])); }
     MatchResult continueInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, MatchResult interrupted);
+    MatchResult matchBehindLongSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
     int matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     MatchResult matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);

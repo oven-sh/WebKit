@@ -28,6 +28,7 @@
 #pragma once
 
 #include "YarrErrorCode.h"
+#include <algorithm>
 #include <climits>
 #include <limits>
 
@@ -63,6 +64,22 @@ static constexpr unsigned matchLimit = 100000000;
 // A search that needs no limit looks after so many turns, or steps of the interpreter, whether the VM wants to terminate it. That is some hundredth of a second.
 static constexpr unsigned turnsBetweenInterruptions = 1 << 24;
 static constexpr unsigned stepsBetweenInterruptions = 1 << 22;
+
+// A search that does only a limited work at each place goes on behind matchLimit, but not for minutes. Once it has taken that many turns, it has to come to its end within these at the pace that
+// it has had. That is some ten seconds in compiled code and some thirty in a flat program. Both count the same turns, so that they give the same answer. The interpreter of bytecode takes about eight
+// times as long for a turn.
+static constexpr uint64_t mostTurnsOfLongSearch = 2'500'000'000;
+static constexpr uint64_t mostTurnsOfLongSearchInBytecode = mostTurnsOfLongSearch / 8;
+
+inline bool canFinishWithin(uint64_t mostTurns, uint64_t turns, unsigned placesTried, unsigned placesLeft)
+{
+    if (turns < matchLimit)
+        return true;
+    if (turns > mostTurns)
+        return false;
+    uint64_t tried = std::max(placesTried, 1u);
+    return turns * (tried + placesLeft) <= mostTurns * tried;
+}
 
 enum class MatchFrom { VMThread, CompilerThread };
 

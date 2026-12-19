@@ -623,6 +623,8 @@ JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigne
 // This and the next two return JSRegExpResult::Interrupted, and nothing as an answer, where shouldStopSearch() has ended the search.
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// For a match that the JIT has given up later, since it would take too long: see canFinishWithin(). Every attempt in front of `start` has failed.
+unsigned interpretBehindLongSearch(const BytecodePattern&, StringView input, unsigned start, unsigned* output);
 // For a search that the JIT has interrupted, and whose attempts in front of `start` have failed: the first place from there on where a match can begin. Past the end: none.
 unsigned nextStartBehindFailedAttempts(const BytecodePattern&, StringView input, unsigned start);
 bool remembersFailedSearches(const BytecodePattern&);

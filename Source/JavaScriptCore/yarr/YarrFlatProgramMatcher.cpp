@@ -1425,10 +1425,18 @@ struct Machine {
 
     // Called when the steps have run out. Answers how many more the search may take, 0 if it is given up. This is rare, so it does not stand in the loop, and it is no member, since that would let the
     // machine's address escape: see FrameStorage.
-    static NEVER_INLINE uint64_t moreSteps(const FlatProgram& program, unsigned stepsAtFirst, uint64_t stepsLent, MemoTableParts* parts, unsigned position, unsigned matchStart)
+    static NEVER_INLINE uint64_t moreSteps(const FlatProgram& program, const Enclosure<CharType>& enclosure, uint64_t stepsTaken, uint64_t stepsLent, MemoTableParts* parts, unsigned position, unsigned matchStart)
     {
+        if (!program.countsTurns && (program.jitCountsTurns || program.needsNoMatchLimit)) {
+            // Another program goes on with the search: see matchLongSearch().
+            if (program.leavesLongSearches && !parts && stepsTaken >= turnsBetweenInterruptions)
+                return 0;
+            unsigned placesLeft = program.triesOnlyOnce ? 0 : enclosure.length - std::min(matchStart, enclosure.length);
+            if (!canFinishWithin(mostTurnsOfLongSearch, stepsTaken, matchStart - enclosure.startOffset(), placesLeft))
+                return 0;
+        }
         if (!parts || parts->lastTablePosition == MemoTableParts::noLastTablePosition) {
-            uint64_t steps = goesOnBehindLimit(program, stepsAtFirst) ? stepsBetweenInterruptions : std::min<uint64_t>(stepsLent, stepsBetweenInterruptions);
+            uint64_t steps = goesOnBehindLimit(program, enclosure.steps) ? stepsBetweenInterruptions : std::min<uint64_t>(stepsLent, stepsBetweenInterruptions);
             return steps && program.shouldStop() ? 0 : steps;
         }
         if (parts->hasPassedLastTablePosition || std::max(position, matchStart) > parts->lastTablePosition) {
@@ -1443,7 +1451,7 @@ struct Machine {
     {
         if constexpr (!remembers)
             return false;
-        uint64_t steps = moreSteps(program, enclosure.steps, stepsLent, memo ? memoTableParts : nullptr, position, matchStart);
+        uint64_t steps = moreSteps(program, enclosure, stepsGranted, stepsLent, memo ? memoTableParts : nullptr, position, matchStart);
         stepsLent -= std::min(stepsLent, steps);
         grantSteps(steps);
         return steps;
@@ -1623,8 +1631,10 @@ struct Machine {
                         return finishLongSearch(program, charactersForReading(length), enclosure, matchStart, output);
                     return matchBehindLimit<CharType, false>(program, charactersForReading(length), enclosure, output);
                 }
-                if (isFull && !memo)
+                if (isFull && !memo) {
+                    program.startOfLastAttempt = matchStart;
                     return matchBehindLimit<CharType, true>(program, charactersForReading(length), enclosure, output);
+                }
                 return JSRegExpResult::ErrorHitLimit;
             case Step::NeedsFrames:
                 if (!growFrames(frameStorage))
@@ -3368,30 +3378,24 @@ static NEVER_INLINE JSRegExpResult runFullMachine(const FlatProgram& program, co
     return Machine<CharType, true, true>(program, std::span { input, enclosure.length }, enclosure.startOffset(), output, enclosure, memo, memoTableParts).run();
 }
 
-// A search that begins further on finds the same match, unless it goes back to the start of the line or the program counts turns.
-static bool canBeginFurtherOn(const FlatProgram& program)
+static bool canSearchFromFurtherOn(const FlatProgram& program)
 {
     return !program.countsTurns && std::ranges::none_of(program.ops, [](const FlatOp& op) {
         return op.kind == FlatOp::Kind::DotStarEnclosure && !op.registerIndex;
     });
 }
 
-// A long search without a limit. The full machine looks at the traps of the VM now and then, and goes on. Every attempt in front of the last one has failed.
+// The full machine looks at the traps of the VM now and then, and goes on. Every attempt in front of the last one has failed.
 template<typename CharType>
 static NEVER_INLINE JSRegExpResult finishLongSearch(const FlatProgram& program, const CharType* input, const Enclosure<CharType>& unfinished, unsigned startOfLastAttempt, unsigned* output)
 {
     // Such a program makes an attempt at every place, so matchForgetting() makes no second search with it, and this one began with every turn.
+    if (program.leavesLongSearches)
+        return JSRegExpResult::ErrorHitLimit; // Another program goes on with it: see matchLongSearch().
     ASSERT(!program.countsTurns || (program.requiredTexts.isEmpty() && !program.precedingUnits));
     if (program.countsTurns)
         program.remainingTurns = matchLimit;
-    unsigned start = canBeginFurtherOn(program) ? startOfLastAttempt : unfinished.startOffset();
-    if (start > unfinished.startOffset()) {
-        // By now a search for the texts that every match holds is worth its time.
-        RequiredTextPlaces places { };
-        start = nextStartBehindFailedAttempts(program.textsForLongSearches, std::span { input, unfinished.length }, start, places);
-        if (start > unfinished.length)
-            return JSRegExpResult::NoMatch;
-    }
+    unsigned start = canSearchFromFurtherOn(program) ? startOfLastAttempt : unfinished.startOffset();
     Enclosure<CharType> enclosure { { start, { }, { }, unfinished.startSearch.skipsStarts }, unfinished.length, unfinished.steps };
     return runFullMachine(program, input, enclosure, output, nullptr, nullptr);
 }
@@ -3482,7 +3486,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     uint64_t count = std::max<uint64_t>(entries, 1);
     if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count)))
         return matchWithoutTable();
-    bool canMoveTable = usesPartialTable && canBeginFurtherOn(program);
+    bool canMoveTable = usesPartialTable && canSearchFromFurtherOn(program);
     for (;;) {
         // In operations: a large table asks the system for its pages and gives them back, and each row touches one of its own at least. A small one is cleared.
         program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
@@ -3789,6 +3793,24 @@ bool collectMatchesOfOneSetOrRun(const FlatProgram& program, StringView input, V
 JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy)
 {
     return matchByPolicy<char16_t, true>(program, input.span16(), start, output, policy);
+}
+
+bool canBeginFurtherOn(const FlatProgram& program)
+{
+    return canSearchFromFurtherOn(program);
+}
+
+template<typename CharType>
+static JSRegExpResult matchCountingTurnsWithoutTable(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output)
+{
+    ASSERT(program.countsTurns);
+    Enclosure<CharType> enclosure { { start }, static_cast<unsigned>(input.size()), matchLimit };
+    return runFullMachine(program, input.data(), enclosure, output, nullptr, nullptr);
+}
+
+JSRegExpResult matchCountingTurnsWithoutTable(const FlatProgram& program, StringView input, unsigned start, unsigned* output)
+{
+    return input.is8Bit() ? matchCountingTurnsWithoutTable(program, input.span8(), start, output) : matchCountingTurnsWithoutTable(program, input.span16(), start, output);
 }
 
 void validateFlatProgramResult(const FlatProgram& program, StringView input, unsigned start, RegExpMatchOutcome flat, RegExpMatchOutcome interpreter)

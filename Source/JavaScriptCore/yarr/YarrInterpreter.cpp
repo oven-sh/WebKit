@@ -2409,6 +2409,7 @@ public:
 
         dataLogLnIf(verbose, "  Interpret input: ", input, "\n  Matching");
 
+        m_bodyContext = context;
         JSRegExpResult result = matchDisjunction(pattern->m_body.get(), context, /* btrack= */ false);
         m_result = result;
         if (result == JSRegExpResult::Match) {
@@ -2475,6 +2476,12 @@ private:
         unsigned turns = pattern->m_needsNoMatchLimit ? stepsBetweenInterruptions : std::min(m_turnsBehindInterruption, stepsBetweenInterruptions);
         if (!turns)
             return false;
+        if (pattern->m_needsNoMatchLimit) {
+            m_turnsTaken += turns;
+            unsigned start = m_bodyContext->matchBegin;
+            if (!canFinishWithin(mostTurnsOfLongSearchInBytecode, m_turnsTaken, start - startOffset, pattern->sticky() ? 0 : input.end() - std::min(start, input.end())))
+                return false;
+        }
         // A compiler thread holds locks, and does not need the answer of a search without a limit.
         m_wasInterrupted = isCompilationThread() ? pattern->m_needsNoMatchLimit : pattern->m_interruptionCheck->shouldStop();
         if (m_wasInterrupted)
@@ -2505,6 +2512,8 @@ private:
     unsigned remainingMatchCount;
     unsigned m_turnsBehindInterruption; // Of a search with a limit: those that it gets when the others have been taken, unless the VM wants to stop it.
     bool m_wasInterrupted { false };
+    uint64_t m_turnsTaken { 0 }; // Of a search without a limit.
+    const DisjunctionContext* m_bodyContext { nullptr };
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };
     bool m_usesRequiredTexts;
@@ -3486,8 +3495,10 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
         }
         return bytecode;
     }
-    if ((*flatProgram)->needsNoMatchLimit)
+    if ((*flatProgram)->needsNoMatchLimit) {
+        (*flatProgram)->leavesLongSearches = true;
         (*flatProgram)->textsForLongSearches = requiredTexts;
+    }
     if (!requiredTexts.isEmpty()) {
         bool hasSelectiveStartScan = (*flatProgram)->hasSelectiveStartScan();
         RequiredTexts textsBehindRuns;
@@ -3560,20 +3571,20 @@ static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program,
     return matchFlatProgramBehindSurrogate(program, input, start, output, policy);
 }
 
-// Answers nothing where the pattern has no such program, or the program has given up before the turns ran out.
-static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns)
+// Null where the pattern has none.
+static FlatProgram* programThatCountsTurns(BytecodePattern* bytecode)
 {
     ConcurrentJSLocker locker(bytecode->m_lock);
     if (!bytecode->m_hasAskedForFlatProgramThatCountsTurns) {
         bytecode->m_hasAskedForFlatProgramThatCountsTurns = true;
         if (bytecode->m_source.isNull())
-            return std::nullopt;
+            return nullptr;
         // The analysis puts alternatives in another order. This has to make the search of the bytecode that stands behind it: see interpretBehindFlatProgram().
         auto analysis = bytecode->m_body ? PatternAnalysis::Performed : PatternAnalysis::Skipped;
         ErrorCode errorCode { ErrorCode::NoError };
         YarrPattern pattern(bytecode->m_source, bytecode->m_flags, errorCode, ExecutionMode::IncludeSubpatterns, analysis);
         if (hasError(errorCode))
-            return std::nullopt;
+            return nullptr;
         // It makes an attempt at every place, as the JIT does, which may run out of turns at a place that holds no match.
         if (auto program = compileFlatProgram(pattern, FlatProgramForm::CountsTurns)) {
             dataLogLnIf(Options::verboseRegExpCompilation(), "Counts turns on a second flat program");
@@ -3581,7 +3592,13 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
             bytecode->m_flatProgramThatCountsTurns->setInterruptionCheck(bytecode->m_interruptionCheck);
         }
     }
-    FlatProgram* program = bytecode->m_flatProgramThatCountsTurns.get();
+    return bytecode->m_flatProgramThatCountsTurns.get();
+}
+
+// Answers nothing where the pattern has no such program, or the program has given up before the turns ran out.
+static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns)
+{
+    FlatProgram* program = programThatCountsTurns(bytecode);
     if (!program)
         return std::nullopt;
     program->remainingTurns = matchLimit;
@@ -3758,6 +3775,51 @@ NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, Strin
     return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output) : offsetNoMatch;
 }
 
+unsigned interpretBehindLongSearch(const BytecodePattern& bytecode, StringView input, unsigned start, unsigned* output)
+{
+    return bytecode.m_flatProgram ? matchRememberingFailedSearches(*bytecode.m_flatProgram, input, start, output) : offsetNoMatch;
+}
+
+// A long search that does a limited work at each place. This counts the turns that the JIT counts, and decides where the JIT does whether to go on: see RegExp::continueInterruptedSearch().
+// Answers nothing where that cannot be done. needsFewerFrames says whether that was for want of frames.
+static NEVER_INLINE std::optional<unsigned> matchLongSearch(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, bool& needsFewerFrames)
+{
+    FlatProgram* programWithTurns = canBeginFurtherOn(program) ? programThatCountsTurns(bytecode) : nullptr;
+    if (!programWithTurns)
+        return std::nullopt;
+    uint64_t turnsTaken = 0;
+    unsigned placesTried = 0;
+    uint64_t turns = turnsBetweenInterruptions;
+    for (;;) {
+        programWithTurns->remainingTurns = static_cast<unsigned>(turns);
+        JSRegExpResult result = matchCountingTurnsWithoutTable(*programWithTurns, input, start, output);
+        if (!hasGivenUp(result))
+            return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+        if (program.mayHaveStopped()) [[unlikely]]
+            return offsetInterrupted;
+        if (result != JSRegExpResult::ErrorHitLimit || programWithTurns->remainingTurns) {
+            needsFewerFrames = result == JSRegExpResult::ErrorNoMemory;
+            return std::nullopt;
+        }
+        unsigned startOfLastAttempt = programWithTurns->startOfLastAttempt;
+        if (startOfLastAttempt == start) {
+            // One attempt takes more turns than that.
+            if (turns == mostTurnsOfLongSearch || !canFinishWithin(mostTurnsOfLongSearch, turns, 0, program.triesOnlyOnce ? 0 : input.length() - start))
+                break;
+            turns = std::min(turns * 2, mostTurnsOfLongSearch);
+            continue;
+        }
+        turnsTaken += turns;
+        placesTried += startOfLastAttempt - start;
+        start = nextStartBehindFailedAttempts(*bytecode, input, startOfLastAttempt);
+        if (start > input.length())
+            return offsetNoMatch;
+        if (!canFinishWithin(mostTurnsOfLongSearch, turnsTaken, placesTried, input.length() - start))
+            break;
+    }
+    return matchRememberingFailedSearches(program, input, start, output);
+}
+
 static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
@@ -3767,6 +3829,11 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.mayHaveStopped()) [[unlikely]]
         return offsetInterrupted;
+    bool needsFewerFrames = flatResult == JSRegExpResult::ErrorNoMemory;
+    if (flatResult == JSRegExpResult::ErrorHitLimit && program.leavesLongSearches) {
+        if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
+            return *matchStart;
+    }
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.memoRows && (program.beginsLine || program.captureKeyedMemoRows || program.needsMemoTableInParts(input.length()))) {
         // The form that counts turns would spend every turn first where the table of the whole subject is too large, and it keeps none for a program that begins a line.
         JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersWhereTableFits);
@@ -3781,7 +3848,7 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
         }
     }
-    if (flatResult == JSRegExpResult::ErrorNoMemory) {
+    if (needsFewerFrames) {
         if (auto result = matchDroppingFrames(bytecode, input, start, output))
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }

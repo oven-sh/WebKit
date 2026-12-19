@@ -331,7 +331,7 @@ public:
     // A subject of middling length whose first unit fits is looked through for the text first: the run alone costs more. Any other when the attempt has gone back this often,
     // and then the attempt begins anew: a short attempt pays nothing, or a bounded look, however long the subject is.
     std::optional<RequiredText> textOfEveryMatch;
-    // With needsNoMatchLimit: all the texts that every match holds. A short search may be over sooner than a search for them, but a long one asks: see finishLongSearch().
+    // With needsNoMatchLimit: all the texts that every match holds. A short search may be over sooner than a search for them, but a long one asks: see matchLongSearch().
     RequiredTexts textsForLongSearches;
     static constexpr unsigned leastLengthLookedThroughFirst = 256;
     static constexpr unsigned greatestLengthLookedThroughFirst = 4096;
@@ -385,6 +385,8 @@ public:
     bool countsTurns { false };
     // The JIT would take turns, but a search does only a limited work at each place: see canTableSaveSteps(). Then jitCountsTurns is false.
     bool needsNoMatchLimit { false };
+    // With that, for a pattern's first program: after turnsBetweenInterruptions steps another program goes on. See matchLongSearch().
+    bool leavesLongSearches { false };
     // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see FlatMatchPolicy.
     // What counts turns takes longer over a step, so it pays later. 0: it does not stop early.
     uint8_t stepsPerCharacterBeforeStopping { 0 };
@@ -478,6 +480,8 @@ public:
     static constexpr uint32_t enclosureDotMatchesAll = 8;
     // FlatProgramForm::CountsTurns: whoever starts a match sets this to matchLimit, and keeps every other thread from starting one.
     mutable unsigned remainingTurns { 0 };
+    // And where the attempt began in which they ran out, if the search kept no table.
+    mutable unsigned startOfLastAttempt { 0 };
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
     // Null: nothing ends a search.
@@ -531,6 +535,11 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
+
+// For FlatProgramForm::CountsTurns: takes remainingTurns, and keeps no table.
+JSRegExpResult matchCountingTurnsWithoutTable(const FlatProgram&, StringView input, unsigned start, unsigned* output);
+// A search that begins further on finds the same match, unless it goes back to the start of the line or the program counts turns.
+bool canBeginFurtherOn(const FlatProgram&);
 
 // See YarrGenerator::planReadLimit().
 constexpr unsigned leastReadsBeforeHandingOver = 65536;
