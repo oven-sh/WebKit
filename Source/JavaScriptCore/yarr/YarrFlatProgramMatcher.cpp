@@ -38,6 +38,7 @@
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
 #include <wtf/SIMDHelpers.h>
+#include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/UnalignedAccess.h>
 #include <wtf/text/StringCommon.h>
@@ -1453,7 +1454,7 @@ struct Machine {
             if (program.leavesLongSearches && !parts && stepsTaken >= turnsBetweenInterruptions)
                 return 0;
             unsigned placesLeft = program.triesOnlyOnce ? 0 : enclosure.length - std::min(matchStart, enclosure.length);
-            if (!canFinishWithin(mostTurnsOfLongSearch, stepsTaken, matchStart - enclosure.startOffset(), placesLeft))
+            if (!canFinishWithin(mostTurnsOfLongSearch, stepsTaken, program.placesPassedBefore + matchStart - enclosure.startOffset(), placesLeft))
                 return 0;
         }
         if (parts && parts->isOnTrial() && !staysOnTrial(*parts, stepsTaken, matchStart)) {
@@ -3567,6 +3568,8 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     if (!hasRoom || !(usesPartialTable ? memo.tryReserve(count) : memo.tryAllocate(count, std::min(entriesToClear, mostEntriesToClear))))
         return matchWithoutTable();
     bool canMoveTable = usesPartialTable && canSearchFromFurtherOn(program);
+    // The steps are counted anew for each part of the table, so no more places may stand beside them than a part holds.
+    SetForScope placesPassed(program.placesPassedBefore, usesPartialTable ? std::min(program.placesPassedBefore, placesInPartialTable) : program.placesPassedBefore);
     for (;;) {
         // In operations: a large table asks the system for its pages and gives them back, and each row touches one of its own at least. A small one is cleared.
         program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
@@ -3630,10 +3633,14 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
     if (program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
     ++program.searchesLeftToTable;
-    if (program.programThatStepsBackwardByCharacter)
-        return matchRemembering<CharType, true>(*program.programThatStepsBackwardByCharacter, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
-    if (program.programThatFindsEndsOfRuns)
-        return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
+    if (const auto& second = program.programThatStepsBackwardByCharacter) {
+        SetForScope placesPassed(second->placesPassedBefore, program.placesPassedBefore);
+        return matchRemembering<CharType, true>(*second, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
+    }
+    if (const auto& second = program.programThatFindsEndsOfRuns) {
+        SetForScope placesPassed(second->placesPassedBefore, program.placesPassedBefore);
+        return matchByPolicy<CharType, true>(*second, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
+    }
     if (isFull || program.captureKeyedMemoRows)
         return matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);

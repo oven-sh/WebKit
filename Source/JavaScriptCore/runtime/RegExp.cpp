@@ -562,9 +562,11 @@ bool RegExp::takeCodeFromImage(VM& vm)
 std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, bool& hasUsedUpSteps, unsigned startOfLastAttempt)
 {
     PaceOfCode pace;
+    Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
     if (startOfLastAttempt) {
         if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt, pace))
             return static_cast<int>(result->start);
+        placesPassed.goOnFrom(startOffset);
     }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
@@ -577,6 +579,7 @@ std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullO
         startOffset = *startForCode;
         if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector, pace))
             return static_cast<int>(result->start);
+        placesPassed.goOnFrom(startOffset);
         start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps);
     }
     if (m_state == ImageCodeBehindLimit)
@@ -676,6 +679,7 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
             reset();
         return -1;
     }
+    Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset, m_regExpJITCode->placesPassedByCaller());
     bool hasUsedUpSteps { false };
     if (isLongSearch && !isTooLongToNarrow) {
         if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector, hasUsedUpSteps, startOfLastAttempt))
@@ -981,9 +985,11 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
 {
     // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
     PaceOfCode pace;
+    Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
     if (m_state == JITCode) {
         if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt, pace))
             return static_cast<int>(result->start);
+        placesPassed.goOnFrom(startOffset);
     }
     m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
@@ -1000,6 +1006,7 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
             m_regExpJITCode->clearWorkForInterpreter();
             return static_cast<int>(result->start);
         }
+        placesPassed.goOnFrom(startOffset);
         start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps);
     }
     if (start == Yarr::offsetInterrupted) [[unlikely]]
@@ -1033,9 +1040,11 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
 {
     // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
     PaceOfCode pace;
+    Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
     if (m_state == JITCode) {
         if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, nullptr, startOfLastAttempt, pace))
             return *result;
+        placesPassed.goOnFrom(startOffset);
     }
     m_regExpJITCode->didMatchBehindReadLimit();
     Vector<int, 32> offsetVector;
@@ -1058,6 +1067,7 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
             m_regExpJITCode->clearWorkForInterpreter();
             return *result;
         }
+        placesPassed.goOnFrom(startOffset);
         start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work, hasUsedUpSteps);
     }
     if (start == Yarr::offsetInterrupted) [[unlikely]]

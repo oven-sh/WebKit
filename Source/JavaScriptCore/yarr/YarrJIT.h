@@ -346,6 +346,10 @@ public:
         m_workForInterpreter = std::numeric_limits<int64_t>::max();
     }
 
+    // Those in front of the start that code from an image has passed before its caller has gone on with RegExp::match(). See RegExp::SearchBehindImageCode.
+    unsigned placesPassedByCaller() const { return m_placesPassedByCaller; }
+    void setPlacesPassedByCaller(unsigned places) { m_placesPassedByCaller = places; }
+
     // See YarrGenerator::planReadLimit().
     static constexpr int32_t leastReadsBeforeHandingOver = 65536;
     static constexpr int32_t readsForEachCharacterBeforeHandingOver = 72;
@@ -554,6 +558,7 @@ private:
     unsigned m_matchesBehindReadLimit { 0 };
     int64_t m_workForInterpreter { 0 };
     unsigned m_lengthOfSubjectBehindLimit { 0 };
+    unsigned m_placesPassedByCaller { 0 };
     bool m_countsReads { false };
     bool m_mayCountReads { true };
 };

@@ -2439,7 +2439,7 @@ public:
     JSRegExpResult result() const { return m_result; }
     unsigned remainingTurns() const { return remainingMatchCount + m_turnsBehindInterruption; }
 
-    Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, bool triesEveryPlace = false)
+    Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, bool triesEveryPlace = false, unsigned placesPassedBefore = 0)
         : pattern(pattern)
         , compileMode(pattern->compileMode())
         , output(output)
@@ -2449,6 +2449,7 @@ public:
         , remainingMatchCount(stepsBetweenInterruptions)
         , m_turnsBehindInterruption(pattern->m_needsNoMatchLimit ? 0 : matchLimit - stepsBetweenInterruptions)
         , m_usesRequiredTexts(!triesEveryPlace && !pattern->m_requiredTexts.isEmpty())
+        , m_placesPassedBefore(placesPassedBefore)
     {
     }
 
@@ -2480,7 +2481,7 @@ private:
         if (pattern->m_needsNoMatchLimit) {
             m_turnsTaken += turns;
             unsigned start = m_bodyContext->matchBegin;
-            if (!canFinishWithin(mostTurnsOfLongSearchInBytecode, m_turnsTaken, start - startOffset, pattern->sticky() ? 0 : input.end() - std::min(start, input.end())))
+            if (!canFinishWithin(mostTurnsOfLongSearchInBytecode, m_turnsTaken, m_placesPassedBefore + start - startOffset, pattern->sticky() ? 0 : input.end() - std::min(start, input.end())))
                 return false;
         }
         // A compiler thread holds locks, and does not need the answer of a search without a limit.
@@ -2518,6 +2519,7 @@ private:
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };
     bool m_usesRequiredTexts;
+    unsigned m_placesPassedBefore; // See PlacesPassedBefore.
 };
 
 class ByteCompiler {
@@ -3551,16 +3553,16 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     return bytecode;
 }
 
-static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false)
+static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false, unsigned placesPassedBefore = 0)
 {
     if (input.is8Bit()) {
-        Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, triesEveryPlace);
+        Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, triesEveryPlace, placesPassedBefore);
         unsigned matchStart = interpreter.interpret();
         result = interpreter.result();
         remainingTurns = interpreter.remainingTurns();
         return matchStart;
     }
-    Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, triesEveryPlace);
+    Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, triesEveryPlace, placesPassedBefore);
     unsigned matchStart = interpreter.interpret();
     result = interpreter.result();
     remainingTurns = interpreter.remainingTurns();
@@ -3780,6 +3782,30 @@ uint64_t turnsInTimeOfMakingTable(const BytecodePattern& bytecode, unsigned subj
     return rows * subjectLength >= FlatProgram::leastMemoEntriesInPages ? rows * turnsInTimeOfRow : 0;
 }
 
+PlacesPassedBefore::PlacesPassedBefore(const BytecodePattern& bytecode, unsigned start, unsigned placesPassed)
+    : m_program(bytecode.m_flatProgram.get())
+    , m_start(start)
+{
+    if (!m_program)
+        return;
+    m_placesOfCaller = m_program->placesPassedBefore;
+    m_placesInFrontOfStart = m_placesOfCaller + placesPassed;
+    m_program->placesPassedBefore = m_placesInFrontOfStart;
+}
+
+PlacesPassedBefore::~PlacesPassedBefore()
+{
+    if (m_program)
+        m_program->placesPassedBefore = m_placesOfCaller;
+}
+
+void PlacesPassedBefore::goOnFrom(unsigned start)
+{
+    ASSERT(start >= m_start);
+    if (m_program)
+        m_program->placesPassedBefore = m_placesInFrontOfStart + start - m_start;
+}
+
 // The texts that every match holds may rule out the attempts that have used up the limit. This reads the subject once at most, so it is asked only for a search that has already been given up.
 static unsigned firstStartBehindLimit(const BytecodePattern& bytecode, StringView input, unsigned start)
 {
@@ -3803,8 +3829,11 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, policy);
     program.turnsOfCodeForEachPlace = 0;
     if (result == JSRegExpResult::ErrorHitLimit && !program.startForCode && !program.mayHaveStopped()) {
-        if (unsigned next = firstStartBehindLimit(*bytecode, input, start); next != start)
+        if (unsigned next = firstStartBehindLimit(*bytecode, input, start); next != start) {
+            PlacesPassedBefore placesPassed(*bytecode, start);
+            placesPassed.goOnFrom(next);
             result = matchFlatProgramWithSurrogates(program, input, next, output, policy);
+        }
     }
     if (auto startOfLastAttempt = std::exchange(program.startForCode, std::nullopt); startOfLastAttempt && hasGivenUp(result))
         startForCode = startOfLastAttempt;
@@ -3857,7 +3886,8 @@ static NEVER_INLINE std::optional<unsigned> matchLongSearch(BytecodePattern* byt
     if (!programWithTurns)
         return std::nullopt;
     uint64_t turnsTaken = 0;
-    unsigned placesTried = 0;
+    // What the other program took for these is not known in turns, only in steps, which are more. So it does not count.
+    unsigned placesTried = program.placesPassedBefore;
     uint64_t turns = turnsBetweenInterruptions;
     for (;;) {
         programWithTurns->remainingTurns = static_cast<unsigned>(turns);
@@ -3924,8 +3954,11 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
             return interpretFlatProgram<HasSearchedWithTable::Yes>(bytecode, input, start, output);
         return interpretFlatProgram(bytecode, input, start, output);
     }
-    if (flatResult == JSRegExpResult::ErrorHitLimit)
+    PlacesPassedBefore placesPassed(*bytecode, start);
+    if (flatResult == JSRegExpResult::ErrorHitLimit) {
         start = firstStartBehindLimit(*bytecode, input, startForLongSearch.value_or(start));
+        placesPassed.goOnFrom(start);
+    }
     bool needsFewerFrames = flatResult == JSRegExpResult::ErrorNoMemory;
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.leavesLongSearches) {
         if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
@@ -3982,7 +4015,7 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns, program.placesPassedBefore);
     if (result == JSRegExpResult::ErrorHitLimit)
         return searchBehindMatchLimit();
     return matchStart;

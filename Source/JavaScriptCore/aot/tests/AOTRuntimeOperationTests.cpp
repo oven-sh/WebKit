@@ -1111,7 +1111,7 @@ static void testSearchGoesOnWhereImageCodeHasStopped()
             Yarr::MatchingContextHolder context(*vm, regExp, Yarr::MatchFrom::VMThread);
             MatchResult result = regExp->executeImageCode(subject.span8(), start, context);
             AOT_TEST_CHECK(static_cast<int>(result.start) < -1);
-            start = RegExp::startBehindImageCode(start, result);
+            start = RegExp::SearchBehindImageCode(regExp, start, result).start();
         }
         AOT_TEST_CHECK(start > 0 && static_cast<int>(start) <= begin);
         AOT_TEST_CHECK(regExp->match(realm, subject, start, regExp->ovectorSpan()) == begin);
@@ -1140,7 +1140,7 @@ static void testSearchForWholeLineBeginsAgainWhereItBegan()
             Yarr::MatchingContextHolder context(*vm, regExp, Yarr::MatchFrom::VMThread);
             MatchResult result = regExp->executeImageCode(subject.span8(), start, context);
             AOT_TEST_CHECK(static_cast<int>(result.start) < -1);
-            start = RegExp::startBehindImageCode(start, result);
+            start = RegExp::SearchBehindImageCode(regExp, start, result).start();
         }
         AOT_TEST_CHECK(!start);
         AOT_TEST_CHECK(!regExp->match(realm, subject, start, regExp->ovectorSpan()));

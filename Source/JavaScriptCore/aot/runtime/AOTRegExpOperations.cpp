@@ -213,17 +213,24 @@ public:
                 return;
             }
             // Computed anew, so that no match that is found keeps it across the call.
-            start = RegExp::startBehindImageCode(static_cast<unsigned>(startOfNextSearch(m_regExp, m_source, match)), result);
+            RegExp::SearchBehindImageCode search(m_regExp, static_cast<unsigned>(startOfNextSearch(m_regExp, m_source, match)), result);
             m_context.reset();
             if (m_last)
                 m_globalObject->regExpGlobalData().recordMatch(m_vm, m_globalObject, m_regExp, m_string, m_last, false);
             m_last = MatchResult::failed();
+            match = performMatch(search.start());
+            return;
         }
-        int* offsets;
-        match = m_globalObject->regExpGlobalData().performMatch(m_globalObject, m_regExp, m_string, m_source, static_cast<int>(start), &offsets);
+        match = performMatch(start);
     }
 
 private:
+    MatchResult performMatch(unsigned start)
+    {
+        int* offsets;
+        return m_globalObject->regExpGlobalData().performMatch(m_globalObject, m_regExp, m_string, m_source, static_cast<int>(start), &offsets);
+    }
+
     JSGlobalObject* m_globalObject;
     VM& m_vm;
     RegExp* m_regExp;
@@ -717,6 +724,7 @@ static constexpr unsigned replacerOperandsWithoutGroups = 3;
 
 static ALWAYS_INLINE MatchResult performMatchWithGroups(JSGlobalObject* globalObject, VM& vm, RegExp* regExp, JSString* string, StringView source, unsigned start)
 {
+    int* groups;
     if (regExp->hasImageCodeFor(source.is8Bit()) && (source.is8Bit() || !regExp->eitherUnicode())) [[likely]] {
         MatchResult result;
         {
@@ -731,9 +739,9 @@ static ALWAYS_INLINE MatchResult performMatchWithGroups(JSGlobalObject* globalOb
         }
         if (found == -1)
             return MatchResult::failed();
-        start = RegExp::startBehindImageCode(start, result);
+        RegExp::SearchBehindImageCode search(regExp, start, result);
+        return globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, search.start(), &groups);
     }
-    int* groups;
     return globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, start, &groups);
 }
 

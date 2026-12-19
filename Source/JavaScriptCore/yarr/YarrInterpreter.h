@@ -621,6 +621,24 @@ private:
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { }, bool countsWhatJITCounts = true);
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+
+// A search may go on further behind than it has begun, as no match can begin in front. canFinishWithin() asks for the pace of the whole search, so it has to know of the places in front too. Else a stretch that
+// takes many steps counts as the pace of all that is left, and the search is given up.
+class PlacesPassedBefore {
+    WTF_MAKE_NONCOPYABLE(PlacesPassedBefore);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    PlacesPassedBefore(const BytecodePattern&, unsigned start, unsigned placesPassed = 0);
+    ~PlacesPassedBefore();
+    void goOnFrom(unsigned start);
+
+private:
+    const FlatProgram* m_program;
+    unsigned m_start;
+    unsigned m_placesInFrontOfStart { 0 };
+    unsigned m_placesOfCaller { 0 };
+};
+
 // This and the next two return JSRegExpResult::Interrupted, and nothing as an answer, where shouldStopSearch() has ended the search.
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);

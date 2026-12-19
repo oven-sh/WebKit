@@ -203,11 +203,27 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // Runs a global search for a pattern that is one character class, or a repetition of one, in a single pass. Returns false if the caller has to search match by match.
     bool collectMatchesOfOneSetOrRun(VM&, StringView, Vector<unsigned, 128>& matches);
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
-    // The start of the result is -1 where there is no match, and less than that where the code has given the search back. Then the caller falls back to match(), which begins at startBehindImageCode().
+    // The start of the result is -1 where there is no match, and less than that where the code has given the search back. Then the caller falls back to match() with a SearchBehindImageCode.
     template<typename CharacterType>
     MatchResult executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContext& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context); }
-    // Every attempt in front of the last one has failed. The end is 0 where the code doesn't say where that began.
-    static unsigned startBehindImageCode(unsigned start, MatchResult result) { return std::max(start, static_cast<unsigned>(result.end)); }
+    class SearchBehindImageCode {
+        WTF_MAKE_NONCOPYABLE(SearchBehindImageCode);
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        // Every attempt in front of the last one has failed. The end is 0 where the code doesn't say where that began.
+        SearchBehindImageCode(RegExp* regExp, unsigned start, MatchResult result)
+            : m_regExp(regExp)
+            , m_start(std::max(start, static_cast<unsigned>(result.end)))
+        {
+            m_regExp->m_regExpJITCode->setPlacesPassedByCaller(m_start - start);
+        }
+        ~SearchBehindImageCode() { m_regExp->m_regExpJITCode->setPlacesPassedByCaller(0); }
+        unsigned start() const { return m_start; }
+
+    private:
+        RegExp* m_regExp;
+        unsigned m_start;
+    };
 #endif
 
 #if ENABLE(AOT)

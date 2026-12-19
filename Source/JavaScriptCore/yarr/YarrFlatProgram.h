@@ -486,6 +486,8 @@ public:
     mutable unsigned startOfLastAttempt { 0 };
     // Where the other program goes on with a long search that this one has left: see leavesLongSearches. Every attempt in front of it has failed.
     mutable std::optional<unsigned> startForLongSearch;
+    // How many places in front of where this search begins have been passed or ruled out before. See PlacesPassedBefore.
+    mutable unsigned placesPassedBefore { 0 };
     // How many searches have stopped after stepsPerCharacterBeforeStopping and were left to a search with a table of failed searches. Tests ask.
     mutable unsigned searchesLeftToTable { 0 };
     // For a search behind the read limit of compiled code, which can go on with it: how many turns the code has made for each place that its attempts have passed. 0: not known.
