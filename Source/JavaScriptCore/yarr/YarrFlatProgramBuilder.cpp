@@ -3435,6 +3435,30 @@ bool holdsWhatFlatProgramsDecline(const YarrPattern& pattern)
     return FlatProgramBuilder::declines(pattern);
 }
 
+static bool hasRunInLookbehind(const PatternDisjunction& disjunction, bool isInLookbehind, StackCheck& stackCheck)
+{
+    constexpr unsigned manyTurns = 16;
+    if (!stackCheck.isSafeToRecurse()) [[unlikely]]
+        return true;
+    for (auto& alternative : disjunction.m_alternatives) {
+        for (auto& term : alternative->m_terms) {
+            bool isAssertion = term.type == PatternTerm::Type::ParentheticalAssertion;
+            bool isInside = isInLookbehind || (isAssertion && term.matchDirection() == MatchDirection::Backward);
+            if (isInside && term.quantityMaxCount >= manyTurns)
+                return true;
+            if ((isAssertion || term.type == PatternTerm::Type::ParenthesesSubpattern) && hasRunInLookbehind(*term.parentheses.disjunction, isInside, stackCheck))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool hasRunInLookbehind(const YarrPattern& pattern)
+{
+    StackCheck stackCheck;
+    return pattern.m_containsLookbehinds && hasRunInLookbehind(*pattern.m_body, false, stackCheck);
+}
+
 bool canInterpretBehindReadLimit(const YarrPattern& analyzed)
 {
     auto program = compileFlatProgram(analyzed);

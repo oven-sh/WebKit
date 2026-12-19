@@ -510,6 +510,8 @@ bool canTableSaveSteps(const YarrPattern&, StringView patternString);
 bool holdsWhatFlatProgramsDecline(const YarrPattern&);
 // Whether interpretBehindReadLimit() will be able to finish a search for the pattern.
 bool canInterpretBehindReadLimit(const YarrPattern& analyzed);
+// Whether a lookbehind has a term with many turns.
+bool hasRunInLookbehind(const YarrPattern&);
 // Whether the JIT takes one off matchLimit for each turn that this repeated group begins: it does where it keeps a context for each turn (YarrGenerator::opCompileParenthesesSubpattern()).
 // It depends on whether the group has anything to go back into. What has been found out about a disjunction is kept, so that each is walked once however deep groups are nested.
 using KnownBacktrackableContent = HashMap<const PatternDisjunction*, bool>;

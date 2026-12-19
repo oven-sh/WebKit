@@ -3063,6 +3063,7 @@ class YarrGenerator final : public YarrJITInfo {
             }
             m_readLimitSlot = slot;
             m_callFrameSizeInBytes = frameSize;
+            m_readLimitGrowsWithSquare = hasRunInLookbehind(m_pattern);
             m_leavesLongSearches = true;
         }
         if (m_leavesLongSearches && m_codeBlock)
@@ -3130,6 +3131,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
         m_readLimitSlot = m_callFrameSizeInBytes / sizeof(void*);
         m_callFrameSizeInBytes = alignCallFrameSizeInBytes(*m_readLimitSlot + 1);
+        m_readLimitGrowsWithSquare = hasRunInLookbehind(m_pattern);
 #endif
     }
 
@@ -3290,6 +3292,22 @@ class YarrGenerator final : public YarrJITInfo {
 #if CPU(X86_64) || CPU(ARM64)
         for (auto& check : m_readLimitChecks) {
             check.isOutOfReads.link(&m_jit);
+            if (m_readLimitGrowsWithSquare) {
+                // A lookbehind that holds reads its run again from every place, in the interpreter too, which takes about twenty times as long for it. So this stays here for as many reads as a few such runs need.
+                // timesLengthWasAdded is in the upper half of the slot, as below.
+                constexpr int32_t logOfReadsForEachPair = 2;
+                MacroAssembler::Address timesLengthWasAdded = readsLeft().withOffset(sizeof(int32_t));
+                m_jit.add32(MacroAssembler::TrustedImm32(1), timesLengthWasAdded);
+                m_jit.move(m_regs.length, m_regs.regT0);
+                m_jit.lshift32(MacroAssembler::TrustedImm32(logOfReadsForEachPair), m_regs.regT0);
+                m_jit.add32(MacroAssembler::TrustedImm32(readsForEachCharacter), m_regs.regT0);
+                m_hitReadLimit.append(m_jit.branch32(MacroAssembler::Below, m_regs.regT0, timesLengthWasAdded));
+                m_jit.load32(readsLeft(), m_regs.regT0);
+                m_jit.add32(m_regs.length, m_regs.regT0);
+                m_jit.store32(m_regs.regT0, readsLeft());
+                m_jit.jump().linkTo(check.goesOn, &m_jit);
+                continue;
+            }
 #if defined(YARR_FOR_IMAGE)
             // Adding the length once each time takes less code.
             MacroAssembler::Address timesLengthWasAdded = readsLeft().withOffset(sizeof(int32_t));
@@ -14636,6 +14654,7 @@ private:
     Vector<ReadLimitCheck> m_readLimitChecks;
     MacroAssembler::JumpList m_hitReadLimit;
     std::optional<unsigned> m_readLimitSlot;
+    bool m_readLimitGrowsWithSquare { false };
 #if !defined(YARR_FOR_IMAGE)
     bool m_leavesLongSearches { false };
     unsigned m_reservedFrameSizeInBytes { 0 };
