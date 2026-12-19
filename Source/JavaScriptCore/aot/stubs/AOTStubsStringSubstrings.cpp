@@ -24,6 +24,18 @@ static constexpr int32_t emptyPairBits = static_cast<int32_t>(0xff80ff80);
 static_assert(JSRopeString::offsetOfFiber0() == sizeof(EncodedJSValue) && JSRopeString::offsetOfLength() == 2 * sizeof(EncodedJSValue));
 static_assert(maxSingleCharacterString == 0xff);
 
+// The half of JSRopeString::shouldMakeSubstringRope() that is about the base, for a substring that is shorter than
+// JSRopeString::minLengthOfSubstringOfLongBase. `impl` is the StringImpl of the base.
+static JumpList branchIfShortSubstringIsNoRope(StubAssembler& jit, GPRReg impl, GPRReg scratch)
+{
+    JumpList isNoRope;
+    isNoRope.append(jit.branch32(CCallHelpers::Above, Address(impl, StringImpl::lengthMemoryOffset()), TrustedImm32(JSRopeString::maxBaseLengthForShortSubstring)));
+    jit.load32(Address(impl, StringImpl::flagsOffset()), scratch);
+    jit.and32(TrustedImm32(StringImpl::maskBufferOwnership()), scratch);
+    isNoRope.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(StringImpl::BufferSubstring)));
+    return isNoRope;
+}
+
 AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, const FlatSubstringRegisters& registers, JumpList& fails)
 {
     const auto [string, start, length, result, firstScratch, secondScratch, alsoKept] = registers;
@@ -42,6 +54,7 @@ AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, co
     jit.loadPtr(Address(string, JSString::offsetOfValue()), firstScratch);
     Jump isWhole = jit.branch32(CCallHelpers::Equal, length, Address(firstScratch, StringImpl::lengthMemoryOffset()));
     Jump isAtMostTwo = jit.branch32(CCallHelpers::BelowOrEqual, length, TrustedImm32(2));
+    Jump isShort = jit.branch32(CCallHelpers::Below, length, TrustedImm32(JSRopeString::minLengthOfSubstringOfLongBase));
 
     Label makesRope = jit.label();
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_PREFIX_OFFSET(ropeStringAllocator)), firstScratch);
@@ -59,18 +72,20 @@ AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, co
     jit.storePair64(secondScratch, firstScratch, result, TrustedImm32(2 * sizeof(EncodedJSValue)));
     Label isMade = jit.label();
 
-    jit.addOutOfLinePart([registers, savedAroundLeaf, isAtMostTwo, isWhole, makesRope, hasAllocator, isMade](StubAssembler& part) {
+    jit.addOutOfLinePart([registers, savedAroundLeaf, isAtMostTwo, isShort, isWhole, makesRope, hasAllocator, isMade](StubAssembler& part) {
         const auto [string, start, length, result, characters, codeUnit, alsoKept] = registers;
+        JumpList isShortOfBase;
+        JumpList isShortOfLoadedBase;
         isWhole.link(&part);
         part.move(string, result);
         part.jump().linkTo(isMade, &part);
 
         isAtMostTwo.link(&part);
         Jump isAtMostOne = part.branch32(CCallHelpers::BelowOrEqual, length, TrustedImm32(1));
-        part.branchTest32(CCallHelpers::NonZero, Address(characters, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())).linkTo(makesRope, &part);
+        isShortOfLoadedBase.append(part.branchTest32(CCallHelpers::NonZero, Address(characters, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
         part.loadPtr(Address(characters, StringImpl::dataOffset()), characters);
         part.load32(BaseIndex(characters, start, CCallHelpers::TimesTwo), codeUnit);
-        part.branchTest32(CCallHelpers::NonZero, codeUnit, TrustedImm32(emptyPairBits)).linkTo(makesRope, &part);
+        isShortOfBase.append(part.branchTest32(CCallHelpers::NonZero, codeUnit, TrustedImm32(emptyPairBits)));
         part.preserving(savedAroundLeaf.span(), [&] {
             part.recordClobbers(RegisterSet { leafArgumentGPR(0), leafArgumentGPR(1) });
             part.move(codeUnit, leafFunctionGPR);
@@ -79,6 +94,7 @@ AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, co
             part.callLeaf(Entry::operationAOTFindKeptStringOfTwoCharacters, WTF::roundUpToMultipleOf<stackAlignmentBytes()>(savedAroundLeaf.size() * sizeof(CPURegister)));
         });
         part.branchTestPtr(CCallHelpers::NonZero, result).linkTo(isMade, &part);
+        Label isLeftToCaller = part.label();
         part.move(TrustedImm32(0), characters);
         part.jump().linkTo(hasAllocator, &part);
 
@@ -92,11 +108,19 @@ AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, co
         Jump hasCodeUnit = part.jump();
         isWide.link(&part);
         part.load16(BaseIndex(characters, start, CCallHelpers::TimesTwo), codeUnit);
-        part.branch32(CCallHelpers::Above, codeUnit, TrustedImm32(maxSingleCharacterString)).linkTo(makesRope, &part);
+        isShortOfBase.append(part.branch32(CCallHelpers::Above, codeUnit, TrustedImm32(maxSingleCharacterString)));
         hasCodeUnit.link(&part);
         part.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(singleCharacterStrings)), characters);
         part.loadPtr(BaseIndex(characters, codeUnit, CCallHelpers::TimesEight), result);
         part.jump().linkTo(isMade, &part);
+
+        // JSRopeString::shouldMakeSubstringRope(). The caller's operation copies what is no rope.
+        isShortOfBase.link(&part);
+        part.loadPtr(Address(string, JSString::offsetOfValue()), characters);
+        isShort.link(&part);
+        isShortOfLoadedBase.link(&part);
+        branchIfShortSubstringIsNoRope(part, characters, codeUnit).linkTo(isLeftToCaller, &part);
+        part.jump().linkTo(makesRope, &part);
     });
     return refill;
 }
@@ -158,7 +182,8 @@ void generateSubstring(StubAssembler& jit)
     Jump isRope = jit.branchIfRopeStringImpl(fiber);
     isWhole.append(jit.branch32(CCallHelpers::Equal, span, Address(fiber, StringImpl::lengthMemoryOffset())));
     Jump isAtMostTwo = jit.branch64(CCallHelpers::LessThanOrEqual, span, TrustedImm32(2));
-    Label isLong = jit.label();
+    Jump isShort = jit.branch64(CCallHelpers::LessThan, span, TrustedImm32(JSRopeString::minLengthOfSubstringOfLongBase));
+    Label makesRope = jit.label();
     jit.load32(Address(fiber, StringImpl::flagsOffset()), flags);
     jit.move(string, base);
     jit.move(from, start);
@@ -182,7 +207,7 @@ void generateSubstring(StubAssembler& jit)
     isRope.link(&jit);
     isWhole.append(jit.branch32(CCallHelpers::Equal, span, Address(string, JSRopeString::offsetOfLength())));
     Jump isAtMostTwoOfRope = jit.branch64(CCallHelpers::LessThanOrEqual, span, TrustedImm32(2));
-    Label isLongPartOfRope = jit.label();
+    Jump isShortPartOfRope = jit.branch64(CCallHelpers::LessThan, span, TrustedImm32(JSRopeString::minLengthOfSubstringOfLongBase));
     fails.append(jit.branchTestPtr(CCallHelpers::Zero, fiber, TrustedImm32(JSRopeString::isSubstringInPointer)));
     jit.move(fiber, flags);
     loadSubstringBaseAndOffset(jit, string, base, start);
@@ -192,19 +217,30 @@ void generateSubstring(StubAssembler& jit)
     isWhole.link(&jit);
     returnResult(jit, string);
 
+    // A short substring of a substring: JSRopeString::shouldMakeSubstringRope() of the base of that one. `span` is computed again.
     isAtMostTwoOfRope.link(&jit);
     Jump isNotTwoOfRope = jit.branch64(CCallHelpers::NotEqual, span, TrustedImm32(2));
-    jit.branchTestPtr(CCallHelpers::NonZero, fiber, TrustedImm32(JSRopeString::is8BitInPointer)).linkTo(isLongPartOfRope, &jit);
+    Jump isTwoNarrowOfRope = jit.branchTestPtr(CCallHelpers::NonZero, fiber, TrustedImm32(JSRopeString::is8BitInPointer));
     fails.append(jit.branchTestPtr(CCallHelpers::Zero, fiber, TrustedImm32(JSRopeString::isSubstringInPointer)));
     jit.move(fiber, flags);
     loadSubstringBaseAndOffset(jit, string, base, start);
     jit.add64(from, start);
     jit.loadPtr(Address(base, JSString::offsetOfValue()), fiber);
     fails.append(jit.branchTest32(CCallHelpers::NonZero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    fails.append(branchIfShortSubstringIsNoRope(jit, fiber, span));
     jit.loadPtr(Address(fiber, StringImpl::dataOffset()), fiber);
     jit.load32(BaseIndex(fiber, start, CCallHelpers::TimesTwo), span);
     jit.branchTest32(CCallHelpers::NonZero, span, TrustedImm32(emptyPairBits)).linkTo(isReady, &jit);
     fails.append(jit.jump());
+    isTwoNarrowOfRope.link(&jit);
+    isShortPartOfRope.link(&jit);
+    fails.append(jit.branchTestPtr(CCallHelpers::Zero, fiber, TrustedImm32(JSRopeString::isSubstringInPointer)));
+    jit.move(fiber, flags);
+    loadSubstringBaseAndOffset(jit, string, base, start);
+    jit.add64(from, start);
+    jit.loadPtr(Address(base, JSString::offsetOfValue()), fiber);
+    fails.append(branchIfShortSubstringIsNoRope(jit, fiber, span));
+    jit.jump().linkTo(isReady, &jit);
     isNotTwoOfRope.link(&jit);
     Jump isSingleRopeCharacter = jit.branch64(CCallHelpers::Equal, span, TrustedImm32(1));
     Label isEmpty = jit.label();
@@ -214,11 +250,15 @@ void generateSubstring(StubAssembler& jit)
     isAtMostTwo.link(&jit);
     Jump isOne = jit.branch64(CCallHelpers::Equal, span, TrustedImm32(1));
     jit.branch64(CCallHelpers::LessThan, span, TrustedImm32(1)).linkTo(isEmpty, &jit);
-    jit.branchTest32(CCallHelpers::NonZero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())).linkTo(isLong, &jit);
+    Jump isTwoNarrow = jit.branchTest32(CCallHelpers::NonZero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     jit.loadPtr(Address(fiber, StringImpl::dataOffset()), base);
     jit.load32(BaseIndex(base, from, CCallHelpers::TimesTwo), span);
-    jit.branchTest32(CCallHelpers::NonZero, span, TrustedImm32(emptyPairBits)).linkTo(isLong, &jit);
-    fails.append(jit.jump());
+    fails.append(jit.branchTest32(CCallHelpers::Zero, span, TrustedImm32(emptyPairBits)));
+    // JSRopeString::shouldMakeSubstringRope(). The operation copies what is no rope.
+    isTwoNarrow.link(&jit);
+    isShort.link(&jit);
+    fails.append(branchIfShortSubstringIsNoRope(jit, fiber, flags));
+    jit.jump().linkTo(makesRope, &jit);
 
     isSingleRopeCharacter.link(&jit);
     Jump isSingleSubstringCharacter = jit.branchTestPtr(CCallHelpers::NonZero, fiber, TrustedImm32(JSRopeString::isSubstringInPointer));

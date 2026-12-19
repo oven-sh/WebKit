@@ -146,6 +146,59 @@ static void testSubstringsFromEveryStateOfTheFreeList()
     AOT_TEST_CHECK(ropes.runner.run(substring(), { string.address(), 2, 5 }).calledOperation);
 }
 
+// JSRopeString::shouldMakeSubstringRope(): the stub makes the rope, and leaves to the operation what is to be copied.
+static void testShortSubstringsOfEveryKindOfBase()
+{
+    constexpr uint64_t minLength = JSRopeString::minLengthOfSubstringOfLongBase;
+    constexpr size_t maxBaseLength = JSRopeString::maxBaseLengthForShortSubstring;
+    RopeAllocation ropes;
+    std::array<Latin1Character, maxBaseLength + 1> letters;
+    letters.fill('x');
+    std::array<char16_t, maxBaseLength + 1> wideLetters;
+    wideLetters.fill(0x416);
+    Ref<StringImpl> shortText = StringImpl::create(std::span<const Latin1Character> { letters }.first(maxBaseLength));
+    Ref<StringImpl> longText = StringImpl::create(std::span<const Latin1Character> { letters });
+    Ref<StringImpl> sharedText = StringImpl::createSubstringSharingImpl(longText.get(), 1, maxBaseLength / 2);
+    Ref<StringImpl> shortWideText = StringImpl::create(std::span<const char16_t> { wideLetters }.first(maxBaseLength));
+    Ref<StringImpl> longWideText = StringImpl::create(std::span<const char16_t> { wideLetters });
+    AOT_TEST_CHECK(sharedText->isSubString() && !shortText->isSubString() && !longText->isSubString());
+    FakeFlatString shortBase(shortText.get());
+    FakeFlatString longBase(longText.get());
+    FakeFlatString sharedBase(sharedText.get());
+    FakeFlatString shortWideBase(shortWideText.get());
+    FakeFlatString longWideBase(longWideText.get());
+
+    auto makesRope = [&](uint64_t string, uint64_t length) {
+        StubRun run = ropes.runner.run(substring(), { string, 1, 1 + length });
+        return !run.calledOperation && (run.result == ropes.room.address() || run.result == ropes.room.address() + sizeOfRope);
+    };
+    auto makesRopeOfFlat = [&](const FakeFlatString& base, uint64_t length) {
+        ropes.allocator.makeRoomAt(ropes.room.address(), ropes.room.bytes.size());
+        return makesRope(base.address(), length);
+    };
+    auto makesRopeOfSubstring = [&](const FakeFlatString& base, uint64_t length) {
+        ropes.allocator.makeRoomAt(ropes.room.address(), ropes.room.bytes.size());
+        StubRun outer = ropes.runner.run(substring(), { base.address(), 0, 2 * minLength });
+        AOT_TEST_CHECK(!outer.calledOperation && outer.result == ropes.room.address());
+        return makesRope(outer.result, length);
+    };
+
+    for (uint64_t length : { uint64_t { 2 }, uint64_t { 3 }, minLength - 1 }) {
+        for (const FakeFlatString* base : { &shortBase, &shortWideBase }) {
+            AOT_TEST_CHECK(makesRopeOfFlat(*base, length));
+            AOT_TEST_CHECK(makesRopeOfSubstring(*base, length));
+        }
+        for (const FakeFlatString* base : { &longBase, &sharedBase, &longWideBase }) {
+            AOT_TEST_CHECK(!makesRopeOfFlat(*base, length));
+            AOT_TEST_CHECK(!makesRopeOfSubstring(*base, length));
+        }
+    }
+    for (const FakeFlatString* base : { &shortBase, &longBase, &sharedBase, &shortWideBase, &longWideBase }) {
+        AOT_TEST_CHECK(makesRopeOfFlat(*base, minLength));
+        AOT_TEST_CHECK(makesRopeOfSubstring(*base, minLength));
+    }
+}
+
 static void testJoinedTextCharacter()
 {
     RopeAllocation ropes;
@@ -612,6 +665,7 @@ std::span<const NativeTest> stubValueTests()
         { "stubs/concatenate/long-key-of-pair"_s, ImageTests::whenExecutable<testLongPairKeyJoined> },
         { "stubs/substring/one-character-of-joined-text"_s, ImageTests::whenExecutable<testJoinedTextCharacter> },
         { "stubs/substring/ropes-from-every-state-of-the-free-list"_s, ImageTests::whenExecutable<testSubstringsFromEveryStateOfTheFreeList> },
+        { "stubs/substring/short-one-is-a-rope-only-of-a-short-base"_s, ImageTests::whenExecutable<testShortSubstringsOfEveryKindOfBase> },
         { "stubs/to-boolean/doubles"_s, ImageTests::whenExecutable<testTruthinessOfDoubles> },
         { "stubs/check-proof-of-kinds/a-value-passes-where-its-kind-is-among-them-and-nowhere-else"_s, ImageTests::whenExecutable<testKindsThatPassTheCheckOfAProof> },
         { "stubs/check-proof-of-closure/the-closure-asked-for-passes-and-no-other-object"_s, ImageTests::whenExecutable<testClosuresThatPassTheCheckOfAProof> },

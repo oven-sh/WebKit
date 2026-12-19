@@ -22125,6 +22125,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock bigCharacter = m_out.newBlock();
         LBasicBlock multiCharCase = m_out.newBlock();
         LBasicBlock notLengthTwoCase = m_out.newBlock();
+        LBasicBlock shortSpanCase = m_out.newBlock();
         LBasicBlock substringRopeAllocCase = m_out.newBlock();
         LBasicBlock substringRopeSlowAlloc = m_out.newBlock();
         LBasicBlock ropeSlowCase = m_out.newBlock();
@@ -22195,8 +22196,18 @@ IGNORE_CLANG_WARNINGS_END
         results.append(m_out.anchor(string));
         m_out.branch(m_out.equal(span, length), unsure(continuation), unsure(notLengthTwoCase));
 
-        m_out.appendTo(notLengthTwoCase, substringRopeAllocCase);
-        m_out.branch(m_out.equal(span, m_out.constInt32(2)), rarely(substringRopeSlowAlloc), usually(substringRopeAllocCase));
+        m_out.appendTo(notLengthTwoCase, shortSpanCase);
+        m_out.branch(m_out.below(span, m_out.constInt32(JSRopeString::minLengthOfSubstringOfLongBase)), unsure(shortSpanCase), unsure(substringRopeAllocCase));
+
+        // JSRopeString::shouldMakeSubstringRope(). The operation looks two code units up in a cache and copies the rest.
+        m_out.appendTo(shortSpanCase, substringRopeAllocCase);
+        LValue baseBufferOwnership = m_out.bitAnd(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::maskBufferOwnership()));
+        LValue isNotRope = m_out.bitOr(
+            m_out.equal(span, m_out.constInt32(2)),
+            m_out.bitOr(
+                m_out.above(length, m_out.constInt32(JSRopeString::maxBaseLengthForShortSubstring)),
+                m_out.equal(baseBufferOwnership, m_out.constInt32(StringImpl::BufferSubstring))));
+        m_out.branch(isNotRope, unsure(substringRopeSlowAlloc), unsure(substringRopeAllocCase));
 
         m_out.appendTo(substringRopeAllocCase, substringRopeSlowAlloc);
         Allocator allocator = allocatorForConcurrently<JSRopeString>(vm(), sizeof(JSRopeString), AllocatorForMode::AllocatorIfExists);

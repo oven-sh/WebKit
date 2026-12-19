@@ -407,6 +407,19 @@ public:
     static_assert(isSubstringInPointer == 0b010);
     static_assert(isRopeInPointer == 0b001);
     static constexpr uintptr_t stringMask = ~(isRopeInPointer | is8BitInPointer | isSubstringInPointer);
+
+    // A substring rope keeps its base alive, and the base keeps its characters alive. So a substring of fewer than
+    // minLengthOfSubstringOfLongBase code units is a rope only of a base that holds little: one of at most
+    // maxBaseLengthForShortSubstring code units in a buffer of its own. jsSubstringOfResolved() copies every other short
+    // substring. The FTL (compileStringSliceOrSubstring) and the AOT stubs (AOTStubsStringSubstrings.cpp) make
+    // substring ropes themselves: they test the same constants and leave what is to be copied to an operation.
+    static constexpr unsigned minLengthOfSubstringOfLongBase = 13;
+    static constexpr unsigned maxBaseLengthForShortSubstring = 128;
+    static ALWAYS_INLINE bool shouldMakeSubstringRope(const StringImpl& base, unsigned length)
+    {
+        return length >= minLengthOfSubstringOfLongBase || (base.length() <= maxBaseLengthForShortSubstring && !base.isSubString());
+    }
+
 #if CPU(ADDRESS64)
     static_assert(sizeof(uintptr_t) == sizeof(uint64_t));
     class CompactFibers {
@@ -751,6 +764,9 @@ private:
         ASSERT(newString->isRope());
         return newString;
     }
+
+    // What jsSubstringOfResolved() makes where shouldMakeSubstringRope() says no: a string with a buffer of its own.
+    JS_EXPORT_PRIVATE static JSString* createCopyOfSubstring(VM&, GCDeferralContext*, const String& base, unsigned offset, unsigned length);
 
     friend JSValue jsStringFromRegisterArray(JSGlobalObject*, Register*, unsigned);
 

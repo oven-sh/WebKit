@@ -961,6 +961,8 @@ inline JSString* jsSubstringOfResolved(VM& vm, GCDeferralContext* deferralContex
             return vm.keyAtomStringCache.make(vm, buffer, createFromSubstring);
         }
     }
+    if (!JSRopeString::shouldMakeSubstringRope(*base.impl(), length))
+        return JSRopeString::createCopyOfSubstring(vm, deferralContext, base, offset, length);
     return JSRopeString::createSubstringOfResolved(vm, deferralContext, s, offset, length, base.is8Bit());
 }
 

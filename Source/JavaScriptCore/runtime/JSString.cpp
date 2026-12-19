@@ -286,6 +286,13 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
+JSString* JSRopeString::createCopyOfSubstring(VM& vm, GCDeferralContext* deferralContext, const String& base, unsigned offset, unsigned length)
+{
+    // Not StringImpl::createSubstringSharingImpl(): what it makes of more than a few code units holds on to the buffer of the base.
+    Ref<StringImpl> characters = base.is8Bit() ? StringImpl::create(base.span8().subspan(offset, length)) : StringImpl::create(base.span16().subspan(offset, length));
+    return JSString::create(vm, deferralContext, WTF::move(characters));
+}
+
 GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();
