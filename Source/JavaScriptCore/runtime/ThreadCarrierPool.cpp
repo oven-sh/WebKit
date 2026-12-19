@@ -32,6 +32,7 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 // A native thread allocates its VM some time after room has been found for it. That room is enough for only so many.
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
+static constexpr Seconds timeBetweenLooksAtLongRun = 100_ms;
 static constexpr unsigned slicesUntilOverdue = 5;
 static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
 
@@ -845,7 +846,7 @@ void ThreadCarrierPool::wakeMonitorIfAsleep()
         wakeMonitor();
 }
 
-// False if the carrier wakes the monitor before it needs it again.
+// False if the carrier wakes the monitor when it needs it before `next`.
 bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, MonotonicTime& next)
 {
     MonotonicTime deadline = carrier.m_earliestDeadline.load();
@@ -891,8 +892,8 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         carrier.m_sightingOfBlocked.forget();
     bool isStuck = isBlocked && carrier.m_sightingOfBlocked.age(carrier.m_numberOfSwitches, now) >= 0.5_ms;
     // From then on the system shares its core out.
-    if (m_keepsThreadsApart && !carrier.m_isStoppedForIdling)
-        isStuck |= carrier.m_sightingOfSameThread.age(carrier.m_numberOfSwitches + carrier.m_numberOfFinishedThreads + carrier.m_numberOfEntries, now) >= 100_ms;
+    bool runsForLong = m_keepsThreadsApart && !carrier.m_isStoppedForIdling && carrier.m_sightingOfSameThread.age(carrier.m_numberOfSwitches + carrier.m_numberOfFinishedThreads + carrier.m_numberOfEntries, now) >= 100_ms;
+    isStuck |= runsForLong;
     if (isStuck != carrier.m_isStuck)
         carrier.m_isStuck = isStuck;
     Engrossed engrossed = Engrossed::No;
@@ -911,6 +912,11 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     bool othersWait = carrier.m_released.numberOfOffers || (carrier.hasOtherThreads() && (carrier.m_firstReady || (inbox & ~ThreadCarrier::inboxBits) || (requests & ThreadCarrier::CheckTimers)));
     if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested))) {
         carrier.m_sightingOfWaiting.forget();
+        // There is nobody to preempt it for. New work wakes the monitor, but not always behind a fence, so it still looks.
+        if (runsForLong && !isInEventLoop && !carrier.hasOtherThreads()) {
+            next = std::min(next, now + timeBetweenLooksAtLongRun);
+            return false;
+        }
         return !isInEventLoop;
     }
     if (isInEventLoop)
@@ -1068,9 +1074,11 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime next = std::min(m_scheduler.askRootToLookAtFailures(now, m_isActive.load()), m_scheduler.deferredErrors().timeToLook());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
+        bool isAnyStuckOutsideLoop = false;
         for (ThreadCarrier* carrier : carriers()) {
             isBusy |= carrier->m_hasVM && watch(*carrier, now, next);
             isAnyEngrossed |= carrier->m_engrossed != Engrossed::No;
+            isAnyStuckOutsideLoop |= carrier->m_hasVM && carrier->m_isStuck && !(carrier->m_inbox.load() & ThreadCarrier::isInEventLoopBit);
         }
         if (isAnyEngrossed != m_isAnyEngrossed)
             m_isAnyEngrossed = isAnyEngrossed;
@@ -1152,7 +1160,7 @@ void ThreadCarrierPool::runMonitor()
         }
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
-        if (!isBusy)
+        if (!isBusy && !isAnyStuckOutsideLoop)
             next = std::min(next, askRootToLookForDeadlock(now));
 
         if (isBusy)

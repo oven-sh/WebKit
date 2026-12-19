@@ -1379,6 +1379,7 @@ void ThreadCarrier::startRequestedThreads()
             return checkTimersBy(MonotonicTime::now() + 10_ms);
         }
         makeReady(createFiber(Job::CallFunction, thread));
+        m_pool.wakeMonitorIfAsleep();
     }
 }
 

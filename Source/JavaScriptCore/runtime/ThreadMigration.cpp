@@ -523,6 +523,8 @@ NEVER_INLINE bool ThreadCarrier::tryOffer(ThreadFiber& fiber, ThreadCarrier* wak
         pool.didOffer();
         Locker lockerOfWaker { waker->m_released };
         waker->m_released.add(fiber);
+        lockerOfWaker.unlockEarly();
+        pool.wakeMonitorIfAsleep();
         return true;
     }
     fiber.isOfferedToWaker |= !(++fiber.wakesFromElsewhere % wakesBetweenOffers) || fiber.wakerHasFollowed;
