@@ -14,6 +14,7 @@
 #include "AOTMachinePrinter.h"
 #include "AOTMachineTarget.h"
 #include "AOTRelocation.h"
+#include "AOTStaticFrameLiveness.h"
 #include "AOTStaticFunction.h"
 #include "AOTThreads.h"
 #include "RegisterAtOffsetList.h"
@@ -38,6 +39,7 @@ struct StaticFunctionCode {
     Vector<uint8_t> bytes;
     Vector<StaticCodeFixup> fixups;
     RegisterAtOffsetList saves;
+    Vector<uint32_t> liveWords { };
     uint32_t unpaddedSize { 0 };
     bool hasData { false };
 };
@@ -113,6 +115,7 @@ private:
         CCallHelpers::Label behind;
         const Line* line;
         const CCallHelpers::Label* handler;
+        const Machine::Operation* patch;
     };
     struct ArgumentPlaces {
         Machine::ValueRep next(Machine::Type type)
@@ -456,8 +459,8 @@ private:
                 } else
                     line.isIndirect ? jit.m_assembler.call(GPRInfo::nonArgGPR0) : jit.m_assembler.call();
 #endif
-                if (line.kind != Kind::CCall)
-                    m_calls.append({ jit.label(), &line, line.hasHandler ? params.successorLabels()[1] : nullptr });
+                RELEASE_ASSERT(params.frameIsSetUp() && params.frame().hasFrameRecord());
+                m_calls.append({ jit.label(), &line, line.hasHandler ? params.successorLabels()[1] : nullptr, params.value() });
                 if (line.hasHandler && !params.fallsThroughToSuccessor(0))
                     params.addLatePath([jump = jit.jump(), next = params.successorLabels()[0]](CCallHelpers& jit) { jump.linkTo(*next, &jit); });
             });
@@ -538,8 +541,11 @@ private:
         case Kind::Set:
             set(line.number, operand(0));
             return nullptr;
-        case Kind::Slot:
-            return m_out.slotBase(m_procedure.addStackSlot(roundUpToMultipleOf<8>(static_cast<unsigned>(line.number))));
+        case Kind::Slot: {
+            Machine::StackSlot* slot = m_procedure.addStackSlot(roundUpToMultipleOf<8>(static_cast<unsigned>(line.number)));
+            m_slotsOfLists.set(slot->index(), line.isList);
+            return m_out.slotBase(slot);
+        }
         case Kind::Frame:
             return m_out.framePointer();
         case Kind::Mark:
@@ -572,6 +578,26 @@ private:
         return operand(1) ? m_out.binary(line.opcode, operand(0), operand(1)) : m_out.unary(line.opcode, operand(0));
     }
 
+    Vector<uint32_t> findLiveWords(const auto& offsetOf)
+    {
+        uint32_t frameSize = m_procedure.frame().frameSize();
+        size_t rowSize = 1 + divideRoundedUp<size_t>(frameSize, 32 * StaticFrameLiveness::wordSize);
+        if (m_calls.isEmpty() || rowSize * std::max<size_t>(m_calls.size(), m_procedure.numberOfBlocks()) >= 1 << 23)
+            return { };
+        Vector<uint32_t> result { frameSize };
+        HashMap<const Machine::Operation*, size_t> rows;
+        for (const CallSite& call : m_calls) {
+            result.append(offsetOf(call.behind));
+            rows.add(call.patch, result.size());
+            result.insertFill(result.size(), UINT32_MAX, rowSize - 1);
+        }
+        StaticFrameLiveness(m_procedure, m_slotsOfLists).forEachPatch([&](const Machine::Operation* patch, const FastBitVector& live) {
+            if (size_t row = rows.get(patch))
+                live.forEachClearBit([&](size_t word) { result[row + word / 32] &= ~(1u << word % 32); });
+        });
+        return result;
+    }
+
     StaticFunctionCode layOut(ImageLinkBuffer& buffer, std::span<const Relocation> relocations)
     {
         StaticFunctionCode code { .bytes = Vector<uint8_t>(buffer.bytes()), .fixups = { }, .saves = m_procedure.frame().calleeSaveRegisterAtOffsetList(), .hasData = !relocations.empty() };
@@ -596,8 +622,11 @@ private:
         }
         code.unpaddedSize = code.bytes.size();
         align(16);
-        for (const CallSite& call : m_calls)
-            code.fixups.append({ offsetOf(call.behind), static_cast<uint32_t>(call.line->number), call.line->note, call.handler ? offsetOf(*call.handler) : 0 });
+        for (const CallSite& call : m_calls) {
+            if (call.line->kind != Kind::CCall)
+                code.fixups.append({ offsetOf(call.behind), static_cast<uint32_t>(call.line->number), call.line->note, call.handler ? offsetOf(*call.handler) : 0 });
+        }
+        code.liveWords = findLiveWords(offsetOf);
 
         // Not applyRelocations(), whose adrp would need the function to start a page.
         for (const Relocation& relocation : relocations) {
@@ -625,6 +654,7 @@ private:
     Vector<std::pair<uint32_t, Value>> m_assignments;
     Vector<std::pair<Machine::Block*, uint32_t>> m_splitEdges;
     Vector<CallSite> m_calls;
+    BitVector m_slotsOfLists;
     HashMap<uint64_t, Machine::PatchGenerator*> m_generators;
     HashMap<unsigned, Machine::PatchGenerator*> m_marks;
     uint32_t m_current { 0 };
@@ -656,12 +686,13 @@ WTF::Vector<uint8_t> compileUnlinkedStaticCode(std::span<const std::string_view>
             result.append(asByteSpan(value));
     };
     for (const StaticFunctionCode& function : compileStaticFunctions(texts)) {
-        words(function.unpaddedSize, function.hasData ? 16 : 4, function.saves.registerCount(), function.fixups.size());
+        words(function.unpaddedSize, (function.hasData ? 16 : 4) | function.liveWords.size() << 8, function.saves.registerCount(), function.fixups.size());
         for (const RegisterAtOffset& save : function.saves)
             words(save.reg().isGPR() ? static_cast<unsigned>(save.reg().gpr()) : 32 + static_cast<unsigned>(save.reg().fpr()), -save.offset());
         for (const StaticCodeFixup& fixup : function.fixups)
             words(fixup.end, fixup.callee, fixup.note, fixup.handler);
         result.append(function.bytes.span().first(roundUpToMultipleOf<4>(function.unpaddedSize)));
+        result.append(asBytes(function.liveWords.span()));
     }
     return result;
 }

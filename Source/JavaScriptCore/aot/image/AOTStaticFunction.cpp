@@ -108,9 +108,12 @@ private:
         case Kind::Const:
             line.type = type();
             [[fallthrough]];
-        case Kind::Slot:
         case Kind::Mark:
             line.number = number();
+            return;
+        case Kind::Slot:
+            line.number = number();
+            line.isList = !m_rest.empty() && number();
             return;
         case Kind::Get:
             line.type = type();

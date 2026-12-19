@@ -34,6 +34,8 @@ public:
         bool hasHandler { false };
         // The address of its callee is its first operand.
         bool isIndirect { false };
+        // See StaticFrameLiveness.
+        bool isList { false };
         bool isUsed { false };
         bool isUsedAsPointer { false };
         uint32_t note { 0 };

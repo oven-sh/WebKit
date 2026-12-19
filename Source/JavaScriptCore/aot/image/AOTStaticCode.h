@@ -27,6 +27,9 @@ JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileStaticCode(std::span<const std::st
 // its size, its alignment, and the numbers of its saved registers and of its calls; for each register, its number (from 32 if it is
 // a floating-point one) and its distance below the frame pointer; for each call, where it ends, its callee or 0,
 // its note, and the offset of its handler or 0. The bytes follow, padded to a word.
+// Then come as many words as the alignment has above its low byte. If any, they are the size of the frame and a row for each call, C calls too:
+// where it ends, and a bit for each four bytes from the frame pointer down, which is clear if nothing reads what they hold during that call.
+// At the place of a saved register, the bits are about what the function itself has in that register.
 JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileUnlinkedStaticCode(std::span<const std::string_view> functions);
 
 // Static code cannot poll a VM. While `vm` is asked to terminate, `limit` is the highest address, and otherwise what it is now.
