@@ -1901,7 +1901,7 @@ public:
         if (!isSafeToRecurse()) [[unlikely]]
             return JSRegExpResult::ErrorNoMemory;
 
-        if (countsTowardMatchLimit(disjunction, btrack) && !--remainingMatchCount && !canContinueWithoutLimit()) {
+        if (countsTowardMatchLimit(disjunction, btrack) && !--remainingMatchCount && !canContinue()) {
             dataLogLnIf(verbose, "      Reached match limit - Returning ErrorHitLimit");
             return JSRegExpResult::ErrorHitLimit;
         }
@@ -2419,7 +2419,7 @@ public:
                 startOffset, context->matchBegin, context->matchEnd, input.end());
             output[0] = context->matchBegin;
             output[1] = context->matchEnd;
-        } else if (result == JSRegExpResult::ErrorHitLimit && pattern->m_needsNoMatchLimit) [[unlikely]]
+        } else if (result == JSRegExpResult::ErrorHitLimit && m_wasInterrupted) [[unlikely]]
             output[0] = offsetInterrupted;
 
         freeDisjunctionContext(context);
@@ -2435,7 +2435,7 @@ public:
     }
 
     JSRegExpResult result() const { return m_result; }
-    unsigned remainingTurns() const { return remainingMatchCount; }
+    unsigned remainingTurns() const { return remainingMatchCount + m_turnsBehindInterruption; }
 
     Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, bool triesEveryPlace = false)
         : pattern(pattern)
@@ -2444,7 +2444,8 @@ public:
         , input(input, start, pattern->eitherUnicode())
         , startOffset(start)
         , noNewlineBefore(start)
-        , remainingMatchCount(pattern->m_needsNoMatchLimit ? stepsBetweenInterruptions : matchLimit)
+        , remainingMatchCount(stepsBetweenInterruptions)
+        , m_turnsBehindInterruption(pattern->m_needsNoMatchLimit ? 0 : matchLimit - stepsBetweenInterruptions)
         , m_usesRequiredTexts(!triesEveryPlace && !pattern->m_requiredTexts.isEmpty())
     {
     }
@@ -2469,12 +2470,18 @@ private:
         return true;
     }
 
-    NEVER_INLINE bool canContinueWithoutLimit()
+    NEVER_INLINE bool canContinue()
     {
-        // A compiler thread holds locks, and does not need the answer.
-        if (!pattern->m_needsNoMatchLimit || isCompilationThread() || shouldStopSearch(pattern->m_vm))
+        unsigned turns = pattern->m_needsNoMatchLimit ? stepsBetweenInterruptions : std::min(m_turnsBehindInterruption, stepsBetweenInterruptions);
+        if (!turns)
             return false;
-        remainingMatchCount = stepsBetweenInterruptions;
+        // A compiler thread holds locks, and does not need the answer of a search without a limit.
+        m_wasInterrupted = isCompilationThread() ? pattern->m_needsNoMatchLimit : shouldStopSearch(pattern->m_vm);
+        if (m_wasInterrupted)
+            return false;
+        remainingMatchCount = turns;
+        if (!pattern->m_needsNoMatchLimit)
+            m_turnsBehindInterruption -= turns;
         return true;
     }
 
@@ -2496,6 +2503,8 @@ private:
     static constexpr unsigned bolUnsatisfiable = std::numeric_limits<unsigned>::max();
     unsigned noNewlineBefore; // see matchDotStarEnclosure
     unsigned remainingMatchCount;
+    unsigned m_turnsBehindInterruption; // Of a search with a limit: those that it gets when the others have been taken, unless the VM wants to stop it.
+    bool m_wasInterrupted { false };
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };
     bool m_usesRequiredTexts;
@@ -3766,6 +3775,9 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (auto result = matchDroppingFrames(bytecode, input, start, output))
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
+    // One of the searches above may have stopped for this.
+    if (shouldStopSearch(program.vm)) [[unlikely]]
+        return offsetInterrupted;
     if (!bytecode->m_body) {
         if (!bytecode->m_bytecodeBehindFlatProgram) {
             if (bytecode->m_source.isNull())

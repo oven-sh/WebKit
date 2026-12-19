@@ -2947,7 +2947,11 @@ private:
             emit(Kind::Character, term.patternCharacter);
             return;
         }
-        unsigned op = count > 1 ? emitWithSet(Kind::SetCount, setForTerm(term), count) : emitWithSet(Kind::Set, setForTerm(term));
+        // A long one is read as a run is: it counts towards the next look at the traps, and is not read again from each of its places.
+        constexpr unsigned leastLongCount = 256;
+        unsigned op = count == 1 ? emitWithSet(Kind::Set, setForTerm(term))
+            : count < leastLongCount || m_countsTurns ? emitWithSet(Kind::SetCount, setForTerm(term), count)
+            : emitWithSet(Kind::PossessiveRun, setForTerm(term), count, count);
         if (testedForFromHere > count * unitsOfOne(term))
             setNeeded(op, testedForFromHere - count * unitsOfOne(term));
     }
