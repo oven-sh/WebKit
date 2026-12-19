@@ -3891,11 +3891,13 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
             return *matchStart;
     }
-    if (flatResult == JSRegExpResult::ErrorHitLimit && program.memoRows && (program.beginsLine || program.captureKeyedMemoRows || program.needsMemoTableInParts(input.length()))) {
+    if (flatResult == JSRegExpResult::ErrorHitLimit && program.memoRows && (program.remembersEveryChoice || program.beginsLine || program.captureKeyedMemoRows || program.needsMemoTableInParts(input.length()))) {
         // The form that counts turns would spend every turn first where the table of the whole subject is too large, and it keeps none for a program that begins a line.
         JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersWhereTableFits);
-        if (!hasGivenUp(result))
+        if (!hasGivenUp(result)) {
+            ++program.searchesLeftToTable;
             return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+        }
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };

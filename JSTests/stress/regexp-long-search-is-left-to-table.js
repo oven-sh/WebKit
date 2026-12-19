@@ -26,3 +26,16 @@ for (const subject of ["abc ab", "ab cd ef!", "a".repeat(40) + "!"]) {
     regExp.exec(subject);
     shouldBe($vm.regExpSearchesLeftToTable(regExp), 0, `searches of a short text with ${regExp}`);
 }
+
+// The ways through these multiply, and the table remembers every choice. So it finishes them before any turns are counted.
+for (const [regExp, subject, index, length] of [
+    [/(?:a|ab){1,100}$/, letters, 7900, 100],
+    [/(?:a|ab){1,90}$/, letters + "!a", 8001, 1],
+    [/(?:a|b|ab){1,50}c/i, "ab".repeat(4000) + "C", 7900, 101],
+    [/(?:(a)|(b)|(ab)){2,50}[cd]/, "ab".repeat(4000) + "d", 7900, 101],
+]) {
+    const match = regExp.exec(subject);
+    shouldBe(match?.index, index, `index of ${regExp}`);
+    shouldBe(match?.[0].length, length, `length of ${regExp}`);
+    shouldBe($vm.regExpSearchesLeftToTable(regExp), 1, `searches with ${regExp} that are left to the table`);
+}

@@ -441,6 +441,8 @@ public:
     unsigned runSuffixMemoRows { 0 };
     // Rows whose search also depends on capture bounds that a backreference can still read. See AroundMemoRow::liveCaptureBounds.
     unsigned captureKeyedMemoRows { 0 };
+    // Whether the rows stand for every choice that a search may come to twice in the same state. Then a search with the table takes time that grows with the size of the table.
+    bool remembersEveryChoice { false };
     // The output index of the start of each group that has live bounds.
     Vector<uint32_t> referencedGroups;
     static constexpr unsigned maxReferencedGroups = 8;
@@ -482,7 +484,7 @@ public:
     mutable unsigned remainingTurns { 0 };
     // And where the attempt began in which they ran out, if the search kept no table.
     mutable unsigned startOfLastAttempt { 0 };
-    // How many searches have stopped after stepsPerCharacterBeforeStopping, for another to finish them with a table of failed searches. Tests ask.
+    // How many searches have stopped after stepsPerCharacterBeforeStopping and were left to a search with a table of failed searches. Tests ask.
     mutable unsigned searchesLeftToTable { 0 };
     // For a search behind the read limit of compiled code, which can go on with it: how many turns the code has made for each place that its attempts have passed. 0: not known.
     // See MemoTableParts::isOnTrial().

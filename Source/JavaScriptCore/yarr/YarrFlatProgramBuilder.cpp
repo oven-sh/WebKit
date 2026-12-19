@@ -1089,7 +1089,7 @@ private:
         // A row only helps if the same search can start twice. A single-path choice never repeats, and neither does a single-path run whose search depends on a bound set along the path.
         auto liveBoundsOfAllGroups = computeLiveCaptureBounds();
         auto singlePathOps = findSinglePathOps();
-        auto canHaveRows = [&](unsigned i) {
+        auto canStartSameSearchTwice = [&](unsigned i) {
             switch (ops[i].kind) {
             case Kind::Choice:
             case Kind::ChoiceByFirst:
@@ -1102,14 +1102,13 @@ private:
             case Kind::LazyRun:
             case Kind::GreedyRunBeforeKnownCharacters:
             case Kind::LazyRunBeforeKnownCharacters:
-                if (singlePathOps[i].searchesHaveDistinctBounds(liveBoundsOfAllGroups[i]))
-                    return false;
-                // The step behind such a Choice changes the position in its frame.
-                return !hasTooManyRows[i] && !isStepBackward(ops[i + 1]);
+                return !singlePathOps[i].searchesHaveDistinctBounds(liveBoundsOfAllGroups[i]);
             default:
                 return false;
             }
         };
+        // The step behind a Choice that steps backward changes the position in its frame.
+        auto canHaveRows = [&](unsigned i) { return canStartSameSearchTwice(i) && !hasTooManyRows[i] && !isStepBackward(ops[i + 1]); };
         // Entries hold the bounds of at most maxReferencedGroups groups. Past that, ops with live bounds get no row.
         Vector<uint16_t> liveCaptureBounds(FillWith { }, ops.size(), 0);
         Vector<bool> hasTooManyLiveBounds(FillWith { }, ops.size(), false);
@@ -1148,9 +1147,13 @@ private:
             }
         };
         Vector<unsigned> opsWithRows;
-        for (unsigned i = 0; i < ops.size() && m_program->memoRows + 2 * maxRowsOfOp < maxIndexCount; ++i) {
-            if (!canHaveRows(i) || hasTooManyLiveBounds[i])
+        m_program->remembersEveryChoice = true;
+        for (unsigned i = 0; i < ops.size(); ++i) {
+            if (!canHaveRows(i) || hasTooManyLiveBounds[i] || m_program->memoRows + 2 * maxRowsOfOp >= maxIndexCount) {
+                if (canStartSameSearchTwice(i))
+                    m_program->remembersEveryChoice = false;
                 continue;
+            }
             opsWithRows.append(i);
             (liveCaptureBounds[i] ? m_program->captureKeyedMemoRows : m_program->positionKeyedMemoRows) += rowsOfOp[i];
             if (hasRunSuffixRow(i))
