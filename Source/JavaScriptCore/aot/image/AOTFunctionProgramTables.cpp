@@ -478,6 +478,7 @@ void FunctionTablesByRange::collectFunction(uint32_t index, RowsOfFunctionRange&
     FunctionTraceRecord trace = Typed::functionTraceOf(program, conventions, unit, unit.role == Typed::CodeRole::GenericCallEntry && m_encoder.plan.genericCallEntryWalksBody(unit.function));
     FunctionRecordData record { m_encoder.plan.functionKind(program, closureEntryThatDescribes(conventions, unit)), trace };
     record.trace.closuresAreSaidNeverToReachUnseenCode = AOT::hasFlag(m_encoder.build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime) && m_encoder.facts.linked().function(unit.function).everyCallerIsKnown;
+    record.trace.hasTailCalls = index >= m_firstClosureFunction && index < m_endOfClosureFunctions && m_encoder.inputs.bodyFacts.closuresWithTailCalls.get(unit.function.index());
     uint32_t bits = std::bit_cast<uint32_t>(record);
     m_bitsOfRecords[index] = bits;
     if (rows.records.isEmpty() || rows.records.last().bits != bits)

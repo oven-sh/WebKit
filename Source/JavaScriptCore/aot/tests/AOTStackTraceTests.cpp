@@ -14,8 +14,10 @@
 #include "AOTCompiledCallee.h"
 #include "AOTDriver.h"
 #include "AOTFunctionDescription.h"
+#include "AOTImage.h"
 #include "AOTLoadedProgramTestSupport.h"
 #include "AOTNativeTest.h"
+#include "AOTProgramTables.h"
 #include "AOTShellProcess.h"
 #include "AOTShellProgramTestSupport.h"
 #include "AOTStackTrace.h"
@@ -33,6 +35,8 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
+
+std::span<const NativeTest> stackTraceTests();
 
 static constexpr ASCIILiteral programText = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
 entry module=m0
@@ -383,6 +387,59 @@ static void testAskingForFunctionObjectOfBuiltinCreatesNothing()
     runWithLoadedProgram("stack-traces/asking-for-function-object-of-builtin-creates-nothing"_s, programText, checkAskingForFunctionObjectOfBuiltinCreatesNothing, { "admit=Inspector"_s });
 }
 
+static constexpr ASCIILiteral programWithTailCalls = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 name="main" kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="registry" [isFreeName]
+    v2 = NewClosure function=f1
+    PropSet v1, v2 key="returnsCall"
+    v4 = NewClosure function=f2
+    PropSet v1, v4 key="returnsCallInOneBranch"
+    v6 = NewClosure function=f3
+    PropSet v1, v6 key="returnsResultOfCall"
+    v8 = NewClosure function=f4
+    PropSet v1, v8 key="callsFunctionThatReturnsCall"
+    Return
+}
+function f1 name="returnsCall" parameters=[{type=anything}] results=[{type=anything}] {
+    v1 = Call v0 @10
+    ReturnCall v1
+}
+function f2 name="returnsCallInOneBranch" parameters=[{type=anything}] results=[{type=anything}] {
+    Branch v0 -> taken b1(), notTaken b2()
+  b1():
+    v1 = Call v0 @20
+    ReturnCall v1
+  b2():
+    Return v0
+}
+function f3 name="returnsResultOfCall" parameters=[{type=anything}] results=[{type=anything}] {
+    v1 = Call v0 @30
+    Return v1
+}
+function f4 name="callsFunctionThatReturnsCall" parameters=[{type=anything}] results=[{type=anything}] {
+    v1 = CallDirect v0 function=f1 @40
+    Return v1
+}
+)IR"_s;
+
+static void checkClosuresWithTailCalls(LoadedProgram& program)
+{
+    const ClosureFunctionRangeData& closureFunctions = Image::current()->programTables().closureFunctions;
+    unsigned numberChecked = 0;
+    for (uint32_t index = closureFunctions.first; index < closureFunctions.end; ++index) {
+        FunctionDescription description { FunctionID(index) };
+        String name = description.name(program.vm());
+        bool returnsCall = name == "returnsCall"_s || name == "returnsCallInOneBranch"_s;
+        if (!returnsCall && name != "returnsResultOfCall"_s && name != "callsFunctionThatReturnsCall"_s)
+            continue;
+        AOT_TEST_CHECK(description.hasTailCalls() == returnsCall);
+        ++numberChecked;
+    }
+    AOT_TEST_CHECK(numberChecked == 4);
+}
+
 static void testSizeOfTrace()
 {
     AOT_TEST_CHECK(ReturnAddressTrace::numberOfFlagWords(0) == 0);
@@ -445,6 +502,7 @@ std::span<const NativeTest> stackTraceTests()
         { "stack-traces/trace-with-builtin-formatted-by-gc"_s, testTraceWithBuiltinFormattedByGC },
         { "stack-traces/builtin-names-need-no-atom-table"_s, testBuiltinNamesNeedNoAtomTable },
         { "stack-traces/asking-for-function-object-of-builtin-creates-nothing"_s, testAskingForFunctionObjectOfBuiltinCreatesNothing },
+        { "stack-traces/closures-with-tail-calls"_s, runNativeTestWithLoadedProgram<stackTraceTests, programWithTailCalls, checkClosuresWithTailCalls> },
         { "stack-traces/size-of-trace"_s, testSizeOfTrace },
     };
     return tests;

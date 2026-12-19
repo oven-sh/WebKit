@@ -1067,7 +1067,7 @@ class YarrGenerator final : public YarrJITInfo {
 
     void allocateParenContext(MacroAssembler::RegisterID result)
     {
-        m_hitMatchLimit.append(m_jit.branchSub32(MacroAssembler::Zero, MacroAssembler::TrustedImm32(1), m_regs.remainingMatchCount));
+        (isInterruptible() ? m_interrupted : m_hitMatchLimit).append(m_jit.branchSub32(MacroAssembler::Zero, MacroAssembler::TrustedImm32(1), m_regs.remainingMatchCount));
 
         // Try to allocate from freelist first.
         MacroAssembler::Jump allocateFromStack;
@@ -1076,9 +1076,9 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.move(m_regs.freelistRegister, result);
             m_jit.loadPtr(MacroAssembler::Address(m_regs.freelistRegister, ParenContext::nextOffset()), m_regs.freelistRegister);
         } else {
-            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()), result);
+            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()), result);
             allocateFromStack = m_jit.branchTestPtr(MacroAssembler::Zero, result);
-            m_jit.transferPtr(MacroAssembler::Address(result, ParenContext::nextOffset()), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.transferPtr(MacroAssembler::Address(result, ParenContext::nextOffset()), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
         auto done = m_jit.jump();
 
@@ -1087,7 +1087,7 @@ class YarrGenerator final : public YarrJITInfo {
         size_t parenContextSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(ParenContext::sizeFor(m_parenContextSizes));
         m_jit.subPtr(MacroAssembler::stackPointerRegister, MacroAssembler::TrustedImm32(static_cast<int32_t>(parenContextSize)), result);
 
-        m_abortExecution.append(m_jit.branchPtr(MacroAssembler::Above, MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfStackLimit()), result));
+        m_abortExecution.append(m_jit.branchPtr(MacroAssembler::Above, MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfStackLimit()), result));
         m_jit.move(result, MacroAssembler::stackPointerRegister);
 
         done.link(&m_jit);
@@ -1099,8 +1099,8 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.storePtr(m_regs.freelistRegister, MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
             m_jit.move(headPtrRegister, m_regs.freelistRegister);
         } else {
-            m_jit.transferPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()), MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
-            m_jit.storePtr(headPtrRegister, MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.transferPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()), MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
+            m_jit.storePtr(headPtrRegister, MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
     }
 
@@ -1121,7 +1121,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (m_regs.freelistRegister != InvalidGPRReg)
             m_jit.move(MacroAssembler::TrustedImmPtr(nullptr), m_regs.freelistRegister);
         else
-            m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
     }
 
     void storeBeginAndMatchAmountToParenContext(MacroAssembler::RegisterID beginGPR, MacroAssembler::RegisterID matchAmountGPR, MacroAssembler::RegisterID parenContextGPR)
@@ -2929,7 +2929,7 @@ class YarrGenerator final : public YarrJITInfo {
 
     void generateTurnsOfLongSubject()
     {
-        if (!m_handsLongSearchesOver)
+        if (!m_subjectIsLong.isSet())
             return;
         m_subjectIsLong.link(&m_jit);
         m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
@@ -2937,8 +2937,428 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
 #endif
+    // A search that reads the same characters again and again takes a time that grows with a power of the length. The interpreter keeps a table of the searches that have failed, and doesn't make
+    // them again. So this code counts the characters that its loops read, and leaves the match to the interpreter after 72 for each of the subject and 65,536.
+    //
+    // The turns of repeated groups count in the same way, up to nine for each of the subject and 65,537. Code without this count gives a match up at matchLimit turns only.
+    //
+    // A match that is found at once should not pay for that. A loop that gives nothing back, or takes no more than it has to, counts where it has failed. Any other counts what it has read in one go.
+    // Code in an image leaves out the loops that skip the starts in a run that has failed: they do not read a character twice. See planForFailedRuns().
+    enum class CountsReads : uint8_t { Never, WhenFailed, WhenRead };
+    struct YarrOp;
+
+    static constexpr int32_t leastReadsBeforeHandingOver = YarrCodeBlock::leastReadsBeforeHandingOver;
+    static_assert(leastReadsBeforeHandingOver == Yarr::leastReadsBeforeHandingOver);
+    static constexpr int32_t readsForEachCharacter = YarrCodeBlock::readsForEachCharacterBeforeHandingOver;
+    static constexpr int32_t readsBeforeHandingOverWhenInlined = 1 << 20;
+    // The time that it takes grows no faster than the number of places with a loop of fewer turns.
+    static constexpr unsigned leastTurnsThatCount = 16;
+
+    static bool isLoop(const YarrOp& op)
+    {
+        if (op.m_op != YarrOpCode::Term)
+            return false;
+        const PatternTerm& term = *op.m_term;
+        return (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
+            && (term.quantityType == QuantifierType::Greedy || term.quantityType == QuantifierType::NonGreedy)
+            && term.quantityMaxCount >= leastTurnsThatCount;
+    }
+
+    // A search that does only a limited work at each place ends by itself, however many turns that takes on a long subject. So it only stops now and then to let the VM handle its traps, and
+    // goes on at the place where its last attempt began: see RegExp::continueInterruptedSearch(). Where that place is not kept, the interpreter finishes the search.
+    bool isInterruptible() const { return !interpreterCanSaveSteps() && !m_pattern.m_body->m_hasFixedSize; }
+
+    bool interpreterCanSaveSteps() const
+    {
+        if (!m_interpreterCanSaveSteps)
+            m_interpreterCanSaveSteps = canTableSaveSteps(m_pattern, m_patternString);
+        return *m_interpreterCanSaveSteps;
+    }
+
+    // The first loop of a pattern that is tried at one place only runs once.
+    bool firstLoopRunsOnce() const
+    {
+        const auto& alternatives = m_pattern.m_body->m_alternatives;
+        return alternatives.size() == 1 && alternatives[0]->m_startsWithBOL && !m_pattern.multiline() && !m_pattern.m_containsModifiers;
+    }
+
+#if !defined(YARR_FOR_IMAGE)
+    // A loop of the body behind which nothing can fail is not gone back into: the search ends with it. Only other loops, which can take nothing, and the ends of groups that are taken once and have one
+    // alternative may stand between it and the end of its alternative of the body. Everything else counts as a thing that can fail.
+    BitVector loopsBehindWhichNothingCanFail() const
+    {
+        BitVector loops;
+        bool canFail = true;
+        for (size_t i = m_ops.size(); i--;) {
+            const YarrOp& op = m_ops[i];
+            switch (op.m_op) {
+            case YarrOpCode::BodyAlternativeNext:
+            case YarrOpCode::BodyAlternativeEnd:
+                canFail = false;
+                break;
+            case YarrOpCode::SimpleNestedAlternativeEnd:
+            case YarrOpCode::ParenthesesSubpatternOnceEnd: {
+                const PatternTerm& group = *op.m_term;
+                if (group.type != PatternTerm::Type::ParenthesesSubpattern || group.quantityType != QuantifierType::FixedCount || group.quantityMaxCount != 1 || group.parentheses.disjunction->m_alternatives.size() != 1)
+                    canFail = true;
+                break;
+            }
+            case YarrOpCode::Term:
+                if (!isLoop(op))
+                    canFail = true;
+                else if (!canFail)
+                    loops.set(i);
+                break;
+            default:
+                canFail = true;
+                break;
+            }
+        }
+        return loops;
+    }
+
+    void planReadLimit()
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        if (m_pattern.m_containsBackreferences || (m_codeBlock && !m_codeBlock->mayCountReads()))
+            return;
+        bool runsOnce = firstLoopRunsOnce();
+        unsigned assertions = 0;
+        bool counts = false;
+        BitVector loopsAtEnd = loopsBehindWhichNothingCanFail();
+        for (size_t i = 0; i < m_ops.size(); ++i) {
+            YarrOp& op = m_ops[i];
+            if (op.m_op == YarrOpCode::ParentheticalAssertionBegin)
+                ++assertions;
+            else if (op.m_op == YarrOpCode::ParentheticalAssertionEnd)
+                --assertions;
+            if (!isLoop(op))
+                continue;
+            if (std::exchange(runsOnce, false) && !assertions)
+                continue;
+            if (loopsAtEnd.get(i))
+                continue;
+            // What an assertion has read is forgotten once it holds.
+            bool countsWhenRead = assertions || (op.m_term->quantityType == QuantifierType::Greedy && !op.m_term->possessive());
+            op.m_countsReads = countsWhenRead ? CountsReads::WhenRead : CountsReads::WhenFailed;
+            counts = true;
+        }
+        if (!counts && !m_containsNestedSubpatterns)
+            return;
+        // The interpreter would give the search back, and it would be made again from the start.
+        if (!interpreterCanSaveSteps() || holdsWhatFlatProgramsDecline(m_pattern)) {
+            for (YarrOp& op : m_ops)
+                op.m_countsReads = CountsReads::Never;
+            return;
+        }
+        m_leavesLongSearches = m_containsNestedSubpatterns;
+        if (counts) {
+            // The second slot is for regT1. Code that records subpatterns is never inlined.
+            unsigned slot = m_pattern.m_body->m_callFrameSize;
+            unsigned frameSize = alignCallFrameSizeInBytes(slot + (m_executionMode == ExecutionMode::IncludeSubpatterns ? 1 : 2));
+            if (m_executionMode == ExecutionMode::InlineTest && frameSize > m_reservedFrameSizeInBytes) {
+                for (YarrOp& op : m_ops)
+                    op.m_countsReads = CountsReads::Never;
+                return;
+            }
+            m_readLimitSlot = slot;
+            m_callFrameSizeInBytes = frameSize;
+            m_readLimitGrowsWithSquare = hasRunInLookbehind(m_pattern);
+            m_leavesLongSearches = true;
+        }
+        if (m_leavesLongSearches && m_codeBlock)
+            m_codeBlock->setCountsReads();
+#endif
+    }
+
+#else
+    void planReadLimit()
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        // Code that counts uses its frame, so it is never generated again without one.
+        if (m_failureReason || m_frameMode == FrameMode::Omitted || m_executionMode == ExecutionMode::InlineTest || m_pattern.m_containsBackreferences)
+            return;
+        bool runsOnce = firstLoopRunsOnce();
+        unsigned assertions = 0;
+        bool counts = false;
+        YarrOp* firstOpOfAttempt = nullptr;
+        auto isFollowedByTermThatCanFail = [&](size_t i) {
+            while (++i < m_ops.size() && m_ops[i].m_op != YarrOpCode::BodyAlternativeNext && m_ops[i].m_op != YarrOpCode::BodyAlternativeEnd) {
+                if (m_ops[i].m_op == YarrOpCode::Term && !isCountedAtom(m_ops[i]))
+                    return true;
+            }
+            return false;
+        };
+        for (size_t i = 0; i < m_ops.size(); ++i) {
+            YarrOp& op = m_ops[i];
+            if (op.m_op == YarrOpCode::ParentheticalAssertionBegin)
+                ++assertions;
+            else if (op.m_op == YarrOpCode::ParentheticalAssertionEnd)
+                --assertions;
+            else if (op.m_op == YarrOpCode::BodyAlternativeBegin || op.m_op == YarrOpCode::BodyAlternativeNext)
+                firstOpOfAttempt = nullptr;
+            if (op.m_claims.restoresIndexFromMatchStart)
+                firstOpOfAttempt = &op;
+            if (!isLoop(op))
+                continue;
+            if (std::exchange(runsOnce, false) && !assertions)
+                continue;
+            if (assertions)
+                op.m_countsReads = CountsReads::WhenRead;
+            else if (op.m_skipsStartsBehindFailedRun || op.m_failedRunSlot)
+                continue;
+            else if (op.m_claims.isInNonBacktrackingAlternative) {
+                // Where nothing behind the loop can fail, no later attempt reads the same characters.
+                if (!firstOpOfAttempt || !isFollowedByTermThatCanFail(i))
+                    continue;
+                // All that the attempt has read is counted in one go, unless the index stays where the first run has stopped.
+                if (firstOpOfAttempt->m_skipsStartsBehindFailedRun)
+                    op.m_countsReads = CountsReads::WhenRead;
+                else
+                    firstOpOfAttempt->m_countsReads = CountsReads::WhenFailed;
+            } else if (op.m_term->type == PatternTerm::Type::CharacterClass && needsNoMatchCount(op))
+                continue;
+            else
+                op.m_countsReads = op.m_term->quantityType == QuantifierType::Greedy && !op.m_term->possessive() ? CountsReads::WhenRead : CountsReads::WhenFailed;
+            counts = true;
+        }
+        if (!counts)
+            return;
+        if (!interpreterCanSaveSteps() || !canInterpretBehindReadLimit(m_pattern)) {
+            for (YarrOp& op : m_ops)
+                op.m_countsReads = CountsReads::Never;
+            return;
+        }
+        m_readLimitSlot = m_callFrameSizeInBytes / sizeof(void*);
+        m_callFrameSizeInBytes = alignCallFrameSizeInBytes(*m_readLimitSlot + 1);
+        m_readLimitGrowsWithSquare = hasRunInLookbehind(m_pattern);
+#endif
+    }
+
+#endif
+    bool restoresT1WhenGivingUp() const
+    {
+        if constexpr (requires { m_regs.restoresT1WhenGivingUp; })
+            return m_regs.restoresT1WhenGivingUp;
+        return false;
+    }
+
+    void startCountingReads()
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        if (!m_readLimitSlot)
+            return;
+#if !defined(YARR_FOR_IMAGE)
+        if (m_executionMode == ExecutionMode::InlineTest) {
+            storeToFrame(MacroAssembler::TrustedImm32(readsBeforeHandingOverWhenInlined), *m_readLimitSlot);
+            if (restoresT1WhenGivingUp())
+                storeToFrame(m_regs.regT1, *m_readLimitSlot + 1);
+            return;
+        }
+#endif
+        m_jit.storePtr(MacroAssembler::TrustedImm32(leastReadsBeforeHandingOver), readsLeft());
+#endif
+    }
+
+    // The slot holds what is left in its lower half, and in its upper half whether the length of the subject has been asked for. In an image: how many times the length has been added.
+    MacroAssembler::Address readsLeft() { return frameAddress().withOffset(*m_readLimitSlot * sizeof(void*)); }
+
+    void leaveWhenOutOfReads(MacroAssembler::Jump isOutOfReads)
+    {
+        if (m_executionMode == ExecutionMode::InlineTest)
+            m_hitReadLimit.append(isOutOfReads);
+        else
+            m_readLimitChecks.append({ isOutOfReads, m_jit.label() });
+    }
+
+    // Clobbers regT0.
+    void countReads(const YarrOp& op, CountsReads when, MacroAssembler::RegisterID amount, bool mayBeZero = true)
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        if (op.m_countsReads != when)
+            return;
+        ASSERT(amount != m_regs.regT0);
+#if CPU(X86_64)
+        leaveWhenOutOfReads(m_jit.branchSub32(MacroAssembler::Signed, amount, readsLeft()));
+#else
+        // Many runs take nothing, as the last one of /^\s*(.*?)\s*$/ does at most places. Passing over the count takes one instruction then. On x86-64 it would take as many as the count.
+        MacroAssembler::Jump hasReadNothing;
+        if (mayBeZero && amount != m_regs.index)
+            hasReadNothing = m_jit.branchTest32(MacroAssembler::Zero, amount);
+        m_jit.load32(readsLeft(), m_regs.regT0);
+        m_jit.sub32(amount, m_regs.regT0);
+        m_jit.store32(m_regs.regT0, readsLeft());
+        leaveWhenOutOfReads(m_jit.branchTest32(MacroAssembler::Signed, m_regs.regT0));
+        if (hasReadNothing.isSet())
+            hasReadNothing.link(&m_jit);
+#endif
+#else
+        UNUSED_PARAM(op);
+        UNUSED_PARAM(when);
+        UNUSED_PARAM(amount);
+        UNUSED_PARAM(mayBeZero);
+#endif
+    }
+
+    // Whether the loop goes on with what the term in front of it takes once, as that of \d+ does. Where it's tried again, it has mostly read something.
+    bool hasSameTermInFront(size_t opIndex) const
+    {
+        if (!opIndex || m_ops[opIndex - 1].m_op != YarrOpCode::Term)
+            return false;
+        const PatternTerm& term = *m_ops[opIndex].m_term;
+        const PatternTerm& inFront = *m_ops[opIndex - 1].m_term;
+        if (inFront.type != term.type || inFront.quantityType != QuantifierType::FixedCount)
+            return false;
+        if (term.type == PatternTerm::Type::PatternCharacter)
+            return inFront.patternCharacter == term.patternCharacter;
+        return inFront.characterClass == term.characterClass && inFront.invert() == term.invert();
+    }
+
+    // For a loop that has failed and gives everything back. One like \s* is tried again at each place, and reads nothing at most of them. Passing over it takes two instructions, as many as going
+    // back takes without the count. Clobbers regT0.
+    void loadAndCountFailedRun(size_t opIndex, unsigned countSlot, MacroAssembler::RegisterID countRegister)
+    {
+        const YarrOp& op = m_ops[opIndex];
+        bool passesOverEmptyRun = op.m_countsReads == CountsReads::WhenFailed && (isARM64() || !hasSameTermInFront(opIndex));
+        if (passesOverEmptyRun && isX86_64())
+            m_backtrackingState.append(m_jit.branch32(MacroAssembler::Equal, frameAddress().withOffset(countSlot * sizeof(void*)), MacroAssembler::TrustedImm32(0)));
+        loadFromFrame(countSlot, countRegister);
+        if (passesOverEmptyRun && !isX86_64())
+            m_backtrackingState.append(m_jit.branchTest32(MacroAssembler::Zero, countRegister));
+        countReads(op, CountsReads::WhenFailed, countRegister, !passesOverEmptyRun);
+    }
+
+    // For a loop of an assertion that takes one more character. Clobbers regT0.
+    void countRead(const YarrOp& op)
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        if (op.m_countsReads != CountsReads::WhenRead)
+            return;
+#if CPU(X86_64)
+        leaveWhenOutOfReads(m_jit.branchSub32(MacroAssembler::Signed, MacroAssembler::TrustedImm32(1), readsLeft()));
+#else
+        m_jit.load32(readsLeft(), m_regs.regT0);
+        m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.regT0);
+        m_jit.store32(m_regs.regT0, readsLeft());
+        leaveWhenOutOfReads(m_jit.branchTest32(MacroAssembler::Signed, m_regs.regT0));
+#endif
+#else
+        UNUSED_PARAM(op);
+#endif
+    }
+
+    // With countReads() of the index further on, this counts the characters in between. Clobbers regT0.
+    void willCountReadsByIndex(const YarrOp& op, CountsReads when = CountsReads::WhenRead)
+    {
+        if (op.m_countsReads != when)
+            return;
+#if CPU(X86_64)
+        m_jit.add32(m_regs.index, readsLeft());
+#elif CPU(ARM64)
+        m_jit.load32(readsLeft(), m_regs.regT0);
+        m_jit.add32(m_regs.index, m_regs.regT0);
+        m_jit.store32(m_regs.regT0, readsLeft());
+#endif
+    }
+
+#if defined(YARR_FOR_IMAGE)
+    // The index is where a failed attempt stopped, and restoreIndex() moves it back to where the attempt began. Clobbers regT0.
+    void countFailedReadsAndRestoreIndex(const YarrOp& op, NOESCAPE const Invocable<void()> auto& restoreIndex)
+    {
+        if (op.m_countsReads != CountsReads::WhenFailed) {
+            restoreIndex();
+            return;
+        }
+#if CPU(X86_64)
+        m_jit.sub32(m_regs.index, readsLeft());
+        restoreIndex();
+        leaveWhenOutOfReads(m_jit.branchAdd32(MacroAssembler::Signed, m_regs.index, readsLeft()));
+#elif CPU(ARM64)
+        m_jit.load32(readsLeft(), m_regs.regT0);
+        m_jit.sub32(m_regs.index, m_regs.regT0);
+        restoreIndex();
+        m_jit.add32(m_regs.index, m_regs.regT0);
+        m_jit.store32(m_regs.regT0, readsLeft());
+        leaveWhenOutOfReads(m_jit.branchTest32(MacroAssembler::Signed, m_regs.regT0));
+#else
+        restoreIndex();
+#endif
+    }
+
+#endif
+    // A match that is found at once doesn't ask for the length. So the reads that the length allows are added when the first ones have run out.
+    void generateReadLimitChecks()
+    {
+#if CPU(X86_64) || CPU(ARM64)
+        for (auto& check : m_readLimitChecks) {
+            check.isOutOfReads.link(&m_jit);
+            if (m_readLimitGrowsWithSquare) {
+                // A lookbehind that holds reads its run again from every place, in the interpreter too, which takes about twenty times as long for it. So this stays here for as many reads as a few such runs need.
+                // timesLengthWasAdded is in the upper half of the slot, as below.
+                constexpr int32_t logOfReadsForEachPair = 2;
+                MacroAssembler::Address timesLengthWasAdded = readsLeft().withOffset(sizeof(int32_t));
+                m_jit.add32(MacroAssembler::TrustedImm32(1), timesLengthWasAdded);
+                m_jit.move(m_regs.length, m_regs.regT0);
+                m_jit.lshift32(MacroAssembler::TrustedImm32(logOfReadsForEachPair), m_regs.regT0);
+                m_jit.add32(MacroAssembler::TrustedImm32(readsForEachCharacter), m_regs.regT0);
+                m_hitReadLimit.append(m_jit.branch32(MacroAssembler::Below, m_regs.regT0, timesLengthWasAdded));
+                m_jit.load32(readsLeft(), m_regs.regT0);
+                m_jit.add32(m_regs.length, m_regs.regT0);
+                m_jit.store32(m_regs.regT0, readsLeft());
+                m_jit.jump().linkTo(check.goesOn, &m_jit);
+                continue;
+            }
+#if defined(YARR_FOR_IMAGE)
+            // Adding the length once each time takes less code.
+            MacroAssembler::Address timesLengthWasAdded = readsLeft().withOffset(sizeof(int32_t));
+            m_jit.add32(MacroAssembler::TrustedImm32(1), timesLengthWasAdded);
+            m_hitReadLimit.append(m_jit.branch32(MacroAssembler::Above, timesLengthWasAdded, MacroAssembler::TrustedImm32(readsForEachCharacter)));
+#if CPU(X86_64)
+            m_jit.add32(m_regs.length, readsLeft());
+#else
+            m_jit.load32(readsLeft(), m_regs.regT0);
+            m_jit.add32(m_regs.length, m_regs.regT0);
+            m_jit.store32(m_regs.regT0, readsLeft());
+#endif
+            m_jit.jump().linkTo(check.goesOn, &m_jit);
+#else
+            MacroAssembler::Address hasAskedForLength = readsLeft().withOffset(sizeof(int32_t));
+            m_hitReadLimit.append(m_jit.branchTest32(MacroAssembler::NonZero, hasAskedForLength));
+            m_jit.store32(MacroAssembler::TrustedImm32(1), hasAskedForLength);
+            static_assert(readsForEachCharacter == 9 * 8);
+            m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight), m_regs.regT0);
+            m_jit.lshift64(MacroAssembler::TrustedImm32(3), m_regs.regT0);
+            auto fits = m_jit.branch64(MacroAssembler::BelowOrEqual, m_regs.regT0, MacroAssembler::TrustedImm32(std::numeric_limits<int32_t>::max()));
+            m_jit.move(MacroAssembler::TrustedImm32(std::numeric_limits<int32_t>::max()), m_regs.regT0);
+            fits.link(&m_jit);
+            m_jit.add32(readsLeft(), m_regs.regT0);
+            m_jit.store32(m_regs.regT0, readsLeft());
+            m_jit.jump().linkTo(check.goesOn, &m_jit);
+#endif
+        }
+#endif
+    }
+
     void generateJITFailReturn()
     {
+        generateReadLimitChecks();
+#if defined(YARR_FOR_IMAGE)
+        m_abortExecution.append(m_hitReadLimit);
+#else
+        // What m_abortExecution holds gives up without having read much, and needs no table.
+        m_hitMatchLimit.append(m_hitReadLimit);
+#endif
+        if (!m_interrupted.empty()) {
+            m_interrupted.link(&m_jit);
+            getMatchStart(m_regs.returnRegister2);
+#if !defined(YARR_FOR_IMAGE)
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::Interrupted)), m_regs.returnRegister);
+#else
+            moveBodyResult(static_cast<size_t>(JSRegExpResult::Interrupted));
+#endif
+            generateReturn();
+        }
+
         if (m_abortExecution.empty() && m_hitMatchLimit.empty())
             return;
 
@@ -2958,7 +3378,7 @@ class YarrGenerator final : public YarrJITInfo {
 #if !defined(YARR_FOR_IMAGE)
             m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
 #else
-            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
+            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver || !interpreterCanSaveSteps() ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
 #endif
         }
 
@@ -3282,6 +3702,7 @@ class YarrGenerator final : public YarrJITInfo {
         // This flag is used to null out the subsequent pattern characters, when
         // multiple are fused to match as a group.
         bool m_isDeadCode { false };
+        CountsReads m_countsReads { CountsReads::Never };
 #if defined(YARR_FOR_IMAGE)
         InputClaims m_claims;
         // See planForFailedRuns().
@@ -3319,6 +3740,10 @@ class YarrGenerator final : public YarrJITInfo {
         MaskedAlternativeInfo* m_maskedAltInfo { nullptr };
 #if defined(YARR_FOR_IMAGE)
         std::optional<StartPositionSearch> m_startPositionSearch;
+        // See planSearchesInRuns().
+        std::optional<StartPositionSearch> m_searchInRun;
+        unsigned m_unitsFromSearchToIndex { 0 };
+        unsigned m_unitsTakenBeforeSearch { 8 };
 #endif
 
         // Set on the alternative Begin/Next/End ops of a nested disjunction whose
@@ -4970,16 +5395,23 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
             else if (savesStartIndex && !op.m_skipsStartsBehindFailedRun)
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
+            bool countsFromSavedStart = isARM64() && savesStartIndex && !op.m_skipsStartsBehindFailedRun && !claimSinceMatchStart(op);
+            if (!countsFromSavedStart)
+                willCountReadsByIndex(op);
             if (isLatin1(ch) || m_charSize != CharSize::Char8) {
                 MacroAssembler::JumpList endsRun;
-                MacroAssembler::Label nextCharacter(&m_jit);
                 endsRun.append(atEndOfInput());
+                MacroAssembler::Label nextCharacter(&m_jit);
                 endsRun.append(jumpIfCharNotEquals(ch, op.m_checkedOffset - term->inputPosition, character, term->ignoreCase()));
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
                 if (term->quantityMaxCount == quantifyInfinite)
-                    m_jit.jump(nextCharacter);
+                    notAtEndOfInput().linkTo(nextCharacter, &m_jit);
                 endsRun.link(&m_jit);
             }
+            if (countsFromSavedStart)
+                countReadsFromSavedStart(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex(), countRegister);
+            else
+                countReads(op, CountsReads::WhenRead, m_regs.index);
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex());
             defineReentryLabel(op);
@@ -4994,6 +5426,7 @@ class YarrGenerator final : public YarrJITInfo {
             MacroAssembler::JumpList failures;
             MacroAssembler::Label loop(&m_jit);
             failures.append(atEndOfInput());
+            MacroAssembler::Label loopBehindCheckOfInput(&m_jit);
             if (m_direction == Backward && m_decodeSurrogatePairs && !U_IS_BMP(ch)) {
                 // Backward astral literal: the frontier-adjacent unit must be the
                 // trail; take it, then require and compare the lead below it, taking
@@ -5035,12 +5468,13 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
 
             if (term->quantityMaxCount == quantifyInfinite)
-                m_jit.jump(loop);
+                notAtEndOfInput().linkTo(loopBehindCheckOfInput, &m_jit);
             else
                 m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
 
             failures.link(&m_jit);
         }
+        countReads(op, CountsReads::WhenRead, countRegister);
         defineReentryLabel(op);
 
         storeToFrame(countRegister, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex());
@@ -5070,7 +5504,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
         if (savesStartIndexInsteadOfCount(op)) {
             if (!op.m_skipsStartsBehindFailedRun)
-                restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
+                countFailedRunAndRestoreIndex(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
             m_backtrackingState.fallthrough();
             return;
         }
@@ -5079,7 +5513,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (term->possessive()) {
             // When term is possessive, we do not need to do backtracking.
             // Just rewind index completely and falling through to the next backtracking.
-            loadFromFrame(term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
+            loadAndCountFailedRun(opIndex, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
             if (m_decodeSurrogatePairs && !U_IS_BMP(term->patternCharacter))
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister);
             rewindIndex(countRegister);
@@ -5170,9 +5604,11 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
             }
             m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
+            countRead(op);
 
             m_jit.jump(op.m_reentry);
             nonGreedyFailures.link(&m_jit);
+            countReads(op, CountsReads::WhenFailed, countRegister);
         }
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
@@ -5449,9 +5885,11 @@ class YarrGenerator final : public YarrJITInfo {
         if (!op.m_claims.restoresIndexFromMatchStart)
             return;
         m_backtrackingState.link(*this, op);
-        getMatchStart(m_regs.index);
-        if (op.m_claims.byAlternative)
-            m_jit.add32(MacroAssembler::Imm32(op.m_claims.byAlternative), m_regs.index);
+        countFailedReadsAndRestoreIndex(op, [&] {
+            getMatchStart(m_regs.index);
+            if (op.m_claims.byAlternative)
+                m_jit.add32(MacroAssembler::Imm32(op.m_claims.byAlternative), m_regs.index);
+        });
         m_backtrackingState.fallthrough();
     }
 
@@ -5647,6 +6085,29 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(MacroAssembler::Imm32(*claim), m_regs.index);
     }
 
+    // Many runs take nothing, as the one behind the name in /\w+(?=\s*=>)/ does at most places. Then there is nothing to count, and the index is where it was. Clobbers regT0.
+    void countFailedRunAndRestoreIndex(const YarrOp& op, unsigned startSlot)
+    {
+        MacroAssembler::Jump hasTakenNothing;
+        if (op.m_countsReads == CountsReads::WhenFailed && !claimSinceMatchStart(op))
+            hasTakenNothing = m_jit.branch32(MacroAssembler::Equal, m_regs.index, frameAddress().withOffset(startSlot * sizeof(void*)));
+        countFailedReadsAndRestoreIndex(op, [&] {
+            restoreIndexReachedAt(op, startSlot);
+        });
+        if (hasTakenNothing.isSet())
+            hasTakenNothing.link(&m_jit);
+    }
+
+    // For ARM64, where counting by the index takes two loads and two stores. On x86-64 it takes three instructions, and this saves none.
+    void countReadsFromSavedStart(const YarrOp& op, unsigned startSlot, MacroAssembler::RegisterID amount)
+    {
+        if (op.m_countsReads != CountsReads::WhenRead)
+            return;
+        loadFromFrame(startSlot, amount);
+        m_jit.sub32(m_regs.index, amount, amount);
+        countReads(op, CountsReads::WhenRead, amount);
+    }
+
     static constexpr int32_t emptyIterationAccepted = -1;
 
     static bool countsEmptyIterations(const PatternTerm& term)
@@ -5735,12 +6196,29 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
             else if (savesStartIndex && !op.m_skipsStartsBehindFailedRun)
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
+            bool countsFromSavedStart = isARM64() && savesStartIndex && !op.m_skipsStartsBehindFailedRun && !claimSinceMatchStart(op);
+            if (!countsFromSavedStart)
+                willCountReadsByIndex(op);
+            auto finishRun = [&] {
+                if (countsFromSavedStart)
+                    countReadsFromSavedStart(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex(), countRegister);
+                else
+                    countReads(op, CountsReads::WhenRead, m_regs.index);
+                if (goesBackByIndex(op))
+                    storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
+                defineReentryLabel(op);
+            };
+            if (op.m_searchInRun) {
+                generateGreedyRunToStop(op, std::nullopt);
+                finishRun();
+                return;
+            }
             MacroAssembler::JumpList endsRun;
             MacroAssembler::JumpList endsRunAfterOneUnit;
-            MacroAssembler::Label nextCharacter(&m_jit);
             bool checksInputInRoutine = tableForMatchingByRoutine(*term);
             if (!checksInputInRoutine)
                 endsRun.append(atEndOfInput());
+            MacroAssembler::Label nextCharacter(&m_jit);
             bool hasClaimedSecondUnit = readAndMatchCharacterClassTerm(term, op.m_checkedOffset - term->inputPosition, m_regs.index, endsRun, character, scratch, SurrogatePairAdvance::ClaimsSecondUnitBeforeCallerAdvances, checksInputInRoutine ? InputCheck::FailsIfIndexIsLength : InputCheck::DoneByCaller);
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
             if (m_decodeSurrogatePairs && !hasClaimedSecondUnit)
@@ -5748,24 +6226,38 @@ class YarrGenerator final : public YarrJITInfo {
             else
 #endif
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
-            if (term->quantityMaxCount == quantifyInfinite)
-                m_jit.jump(nextCharacter);
-            else if (!endsRunAfterOneUnit.empty())
+            if (term->quantityMaxCount == quantifyInfinite) {
+                if (checksInputInRoutine)
+                    m_jit.jump(nextCharacter);
+                else {
+                    notAtEndOfInput().linkTo(nextCharacter, &m_jit);
+                    if (!endsRunAfterOneUnit.empty())
+                        endsRun.append(m_jit.jump());
+                }
+            } else if (!endsRunAfterOneUnit.empty())
                 endsRun.append(m_jit.jump());
             if (!endsRunAfterOneUnit.empty()) {
                 endsRunAfterOneUnit.link(&m_jit);
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
             }
             endsRun.link(&m_jit);
-            if (goesBackByIndex(op))
-                storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
-            defineReentryLabel(op);
+            finishRun();
             return;
         }
 #endif
 
         if (m_decodeSurrogatePairs && (!term->characterClass->hasOneCharacterSize() || term->invert()))
             storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
+#if defined(YARR_FOR_IMAGE)
+        if (op.m_searchInRun) {
+            unsigned countSlot = term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex();
+            generateGreedyRunToStop(op, countSlot);
+            countReads(op, CountsReads::WhenRead, countRegister);
+            defineReentryLabel(op);
+            storeToFrame(countRegister, countSlot);
+            return;
+        }
+#endif
         m_jit.move(MacroAssembler::TrustedImm32(0), countRegister);
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
@@ -5794,6 +6286,7 @@ class YarrGenerator final : public YarrJITInfo {
                     m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(sharedLoop, &m_jit);
 
                 sharedFailures.link(&m_jit);
+                countReads(op, CountsReads::WhenRead, countRegister);
                 defineReentryLabel(op);
                 storeToFrame(countRegister, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
                 return;
@@ -5807,8 +6300,11 @@ class YarrGenerator final : public YarrJITInfo {
 #if defined(YARR_FOR_IMAGE)
         bool checksInputInRoutine = tableForMatchingByRoutine(*term);
         if (!checksInputInRoutine)
+#else
+        constexpr bool checksInputInRoutine = false;
 #endif
         failures.append(atEndOfInput());
+        MacroAssembler::Label loopBehindCheckOfInput(&m_jit);
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (m_direction == Backward && m_decodeSurrogatePairs) {
@@ -5855,10 +6351,13 @@ class YarrGenerator final : public YarrJITInfo {
         }
         m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
 
-        if (term->quantityMaxCount == quantifyInfinite)
+        if (term->quantityMaxCount == quantifyInfinite && checksInputInRoutine)
             m_jit.jump(loop);
         else {
-            m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
+            if (term->quantityMaxCount == quantifyInfinite)
+                notAtEndOfInput().linkTo(loopBehindCheckOfInput, &m_jit);
+            else
+                m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
             if (!failuresDecrementIndex.empty()) {
                 // Don't emit the superfluous jump to the next instruction if we don't have any failuresDecrementIndex jumps to link.
                 failures.append(m_jit.jump());
@@ -5876,6 +6375,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
 
         failures.link(&m_jit);
+        countReads(op, CountsReads::WhenRead, countRegister);
         defineReentryLabel(op);
 
         storeToFrame(countRegister, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
@@ -5906,7 +6406,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
         if (savesStartIndexInsteadOfCount(op)) {
             if (!op.m_skipsStartsBehindFailedRun)
-                restoreIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
+                countFailedRunAndRestoreIndex(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
             m_backtrackingState.fallthrough();
             return;
         }
@@ -5916,7 +6416,7 @@ class YarrGenerator final : public YarrJITInfo {
         // Important thing is possessive in YarrJIT is optional optimization flag: we can leverage this only when we can use it easily.
         // We can completely ignore this flag and still this is OK.
         if (term->possessive() && (!m_decodeSurrogatePairs || term->isFixedWidthCharacterClass())) {
-            loadFromFrame(term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
+            loadAndCountFailedRun(opIndex, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
             if (m_decodeSurrogatePairs && term->characterClass->hasNonBMPCharacters())
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister); // 2 code units per match.
             rewindIndex(countRegister);
@@ -6012,6 +6512,9 @@ class YarrGenerator final : public YarrJITInfo {
         if (!checksInputInRoutine)
 #endif
         nonGreedyFailures.append(atEndOfInput());
+#if defined(YARR_FOR_IMAGE)
+        if (!op.m_searchInRun)
+#endif
         nonGreedyFailures.append(m_jit.branch32(MacroAssembler::Equal, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)));
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
@@ -6055,7 +6558,12 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
+        countRead(op);
 
+#if defined(YARR_FOR_IMAGE) && (CPU(X86_64) || CPU(ARM64))
+        if (op.m_searchInRun)
+            generateSkipInLazyRun(op, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
+#endif
         m_jit.jump(op.m_reentry);
 
         if (!nonGreedyFailuresDecrementIndex.empty()) {
@@ -6068,6 +6576,7 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         nonGreedyFailures.link(&m_jit);
+        countReads(op, CountsReads::WhenFailed, countRegister);
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
             storeToFrame(m_regs.index, *op.m_failedRunSlot);
@@ -11379,6 +11888,261 @@ class YarrGenerator final : public YarrJITInfo {
             m_ops[*search.settledTermOp].m_isDeadCode = true;
     }
 
+    void callRoutineOfSearch(const StartPositionSearch& search)
+    {
+        if (search.exactUnits) {
+            uint64_t repeats = m_charSize == CharSize::Char8 ? 0x01010101 : 0x00010001;
+            moveConstant((*search.exactUnits)[0] * repeats | (*search.exactUnits)[1] * repeats << 32, m_regs.regT1);
+            callRoutine(SharedRoutine::FindFirstOfTwoUnits { m_charSize });
+            return;
+        }
+        auto [low, high] = search.asciiMembers;
+        SharedRoutine::FindFirstOfClass routine = startPositionSearchRoutine(search);
+        if (routine.words == ClassWords::Both) {
+            BoyerMooreBitmap::Map map;
+            map.storage()[0] = low;
+            map.storage()[1] = high;
+            m_addressing.moveAddressOfData(asBytes(getBoyerMooreBitmap(map)), m_regs.regT1);
+        } else
+            moveConstant(low ? low : high, m_regs.regT1);
+        callRoutine(routine);
+    }
+
+    // A lazy run takes one more unit each time the rest of the pattern fails: /<!--[^]*?-->/. The rest can only match where its first unit stands. So the run goes on at once to
+    // the next such unit, or to the next one that it cannot take.
+    static constexpr unsigned leastRarityOfUnitWorthSkippingTo = 3;
+    static constexpr unsigned greatestRarityOfLettersAndDigits = 5;
+    static constexpr unsigned unitsTakenBeforeSearchForCommonUnits = 16;
+
+    static unsigned rarityOfStops(const std::array<uint64_t, 2>& asciiMembers)
+    {
+        constexpr uint64_t digits = 0x3ffull << '0';
+        constexpr uint64_t letters = 0x3ffffffull << ('A' - 64) | 0x3ffffffull << ('a' - 64);
+        unsigned rarity = rarityOfUnits(asciiMembers, false);
+        // A long run often passes over text such as base64, where any letter is common.
+        if ((asciiMembers[0] & digits) || (asciiMembers[1] & letters))
+            return std::min(rarity, greatestRarityOfLettersAndDigits);
+        return rarity;
+    }
+
+    enum class CommonStops : bool { Refuse, Accept };
+
+    std::optional<StartPositionSearch> planSkipTo(const CharacterSet& next, const CharacterSet& run, CommonStops commonStops = CommonStops::Refuse) const
+    {
+        constexpr char32_t firstNonASCII = BoyerMooreBitmap::mapSize;
+        const char32_t lastCharacter = m_charSize == CharSize::Char8 ? 0xff : 0xffff;
+        StartPositionSearch search;
+        Vector<char16_t, 3> units;
+        bool hasManyUnits = false;
+        bool stopsAtNonASCII = false;
+        auto stopAt = [&](char32_t begin, char32_t end) {
+            end = std::min(end, lastCharacter);
+            for (char32_t character = begin; character <= end; ++character) {
+                if (character < firstNonASCII)
+                    search.asciiMembers[character / 64] |= 1ull << (character % 64);
+                else
+                    stopsAtNonASCII = true;
+                if (units.contains(static_cast<char16_t>(character)))
+                    continue;
+                if (units.size() == 2) {
+                    hasManyUnits = true;
+                    if (character >= firstNonASCII)
+                        return;
+                } else
+                    units.append(static_cast<char16_t>(character));
+            }
+        };
+        for (auto [begin, end] : next.ranges)
+            stopAt(begin, end);
+        char32_t firstUnseen = 0;
+        for (auto [begin, end] : run.ranges) {
+            if (begin > firstUnseen)
+                stopAt(firstUnseen, begin - 1);
+            firstUnseen = end + 1;
+        }
+        stopAt(firstUnseen, lastCharacter);
+
+        // Wide texts often hold little else than units that are not ASCII.
+        bool isStoppedByAllNonASCII = run.ranges.isEmpty() || run.ranges.last().second < firstNonASCII;
+        if (units.isEmpty() || (hasManyUnits && stopsAtNonASCII && (commonStops == CommonStops::Refuse || !isStoppedByAllNonASCII)))
+            return std::nullopt;
+        if (commonStops == CommonStops::Refuse && rarityOfStops(search.asciiMembers) < leastRarityOfUnitWorthSkippingTo)
+            return std::nullopt;
+        search.matchesAllNonASCII = hasManyUnits && stopsAtNonASCII;
+        if (!hasManyUnits && canGenerateSharedRoutine(SharedRoutine { SharedRoutine::FindFirstOfTwoUnits { m_charSize } }))
+            search.exactUnits = std::array<char16_t, 2> { units[0], units.last() };
+        else if ((stopsAtNonASCII && !search.matchesAllNonASCII) || !canGenerateSharedRoutine(SharedRoutine { startPositionSearchRoutine(search) }))
+            return std::nullopt;
+        return search;
+    }
+
+    bool takesEveryUnit(const CharacterSet& run) const
+    {
+        return run.ranges.size() == 1 && !run.ranges[0].first && run.ranges[0].second >= (m_charSize == CharSize::Char8 ? 0xff : 0xffff);
+    }
+
+    // /(?:[A-Za-z0-9+\/]{1,76}\n)+/: the count of such a run is in the frame, which has room for the length of the subject.
+    bool canSearchInLimitedRun(const YarrOp& op) const
+    {
+        constexpr unsigned leastLimit = 2 * unitsTakenBeforeSearchForCommonUnits;
+        constexpr unsigned greatestLimit = 1 << 16;
+        const PatternTerm& term = *op.m_term;
+        return term.quantityMaxCount >= leastLimit && term.quantityMaxCount <= greatestLimit && !needsNoMatchCount(op) && !savesStartIndexInsteadOfCount(op) && !goesBackByIndex(op);
+    }
+
+    void planSearchInGreedyRun(YarrOp& op)
+    {
+        bool hasLimit = op.m_term->quantityMaxCount != quantifyInfinite;
+        if (hasLimit && !canSearchInLimitedRun(op))
+            return;
+        const CharacterSet& run = m_pattern.m_firstFollowSets.set(op.m_term->m_matchedSet);
+        if (takesEveryUnit(run)) {
+            if (!hasLimit)
+                op.m_searchInRun = StartPositionSearch { };
+        } else {
+            // A run with a limit that high is often as long as its limit: a line of base64, for example.
+            op.m_searchInRun = planSkipTo({ }, run, hasLimit ? CommonStops::Accept : CommonStops::Refuse);
+        }
+        if (!op.m_searchInRun)
+            return;
+        op.m_unitsFromSearchToIndex = op.m_checkedOffset.value() - op.m_term->inputPosition;
+        if (hasLimit && (op.m_searchInRun->matchesAllNonASCII || rarityOfStops(op.m_searchInRun->asciiMembers) < leastRarityOfUnitWorthSkippingTo))
+            op.m_unitsTakenBeforeSearch = unitsTakenBeforeSearchForCommonUnits;
+    }
+
+    void planSearchesInRuns()
+    {
+        if (m_decodeSurrogatePairs || m_executionMode == ExecutionMode::InlineTest)
+            return;
+        auto isAtom = [](const YarrOp& op) {
+            return op.m_op == YarrOpCode::Term && op.m_direction == Forward && op.m_term->m_matchedSet != CharacterSetID::Unknown
+                && (op.m_term->type == PatternTerm::Type::PatternCharacter || op.m_term->type == PatternTerm::Type::CharacterClass);
+        };
+        for (size_t i = 0; i < m_ops.size(); ++i) {
+            YarrOp& op = m_ops[i];
+            if (!isAtom(op) || op.m_term->type != PatternTerm::Type::CharacterClass)
+                continue;
+            if (op.m_term->quantityType == QuantifierType::Greedy)
+                planSearchInGreedyRun(op);
+            if (op.m_term->quantityType != QuantifierType::NonGreedy || op.m_term->quantityMaxCount != quantifyInfinite)
+                continue;
+            const CharacterSet& run = m_pattern.m_firstFollowSets.set(op.m_term->m_matchedSet);
+            bool runTakesEveryUnit = takesEveryUnit(run);
+            unsigned greatestRarity = 0;
+            for (size_t next = i + 1; next < m_ops.size(); ++next) {
+                if (isOnceGroupBoundary(next))
+                    continue;
+                if (!isAtom(m_ops[next]) || m_ops[next].m_term->quantityType != QuantifierType::FixedCount || !m_ops[next].m_term->quantityMaxCount)
+                    break;
+                // termOrderOf() moves classes behind the characters that follow them. A search at a later place than the run's next one would not see the units that end the run.
+                const PatternTerm& rest = *m_ops[next].m_term;
+                if ((rest.inputPosition != op.m_term->inputPosition && !runTakesEveryUnit) || rest.inputPosition >= op.m_checkedOffset.value())
+                    continue;
+                auto search = planSkipTo(m_pattern.m_firstFollowSets.set(rest.m_matchedSet), run);
+                if (!search)
+                    continue;
+                unsigned rarity = rarityOfStops(search->asciiMembers);
+                if (op.m_searchInRun && rarity <= greatestRarity)
+                    continue;
+                greatestRarity = rarity;
+                op.m_searchInRun = search;
+                op.m_unitsFromSearchToIndex = op.m_checkedOffset.value() - rest.inputPosition;
+            }
+            if (!op.m_searchInRun)
+                continue;
+            m_skipsInLazyRuns = true;
+        }
+    }
+
+    void moveIndexToStop(const YarrOp& op)
+    {
+        m_jit.sub32(MacroAssembler::Imm32(op.m_unitsFromSearchToIndex), m_regs.index);
+        callRoutineOfSearch(*op.m_searchInRun);
+        // The routine takes the vector registers in which the search for the next start has its constants.
+        for (const auto& [constant, destination] : m_constantsOfStartSearch)
+            m_jit.move128ToVector(constant, destination);
+        m_jit.add32(MacroAssembler::Imm32(op.m_unitsFromSearchToIndex), m_regs.index);
+        MacroAssembler::Jump isInSubject = m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.length);
+        m_jit.move(m_regs.length, m_regs.index);
+        isInSubject.link(&m_jit);
+        m_usesSIMD = true;
+    }
+
+    // A greedy run that ends at a rare unit: /"[^"]*"/. It takes the first units one at a time, and looks for the end once it is long. Two turns of the loop share one test of
+    // that, which costs what the two jumps did. Leaves the index behind the run and, with a slot for it, the count in regT1.
+    void generateGreedyRunToStop(YarrOp& op, std::optional<unsigned> countSlot)
+    {
+        const StartPositionSearch& search = *op.m_searchInRun;
+        const MacroAssembler::RegisterID countOrBound = m_regs.regT1;
+        JIT_COMMENT(m_jit, "greedy run to its stop");
+        dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for the end of a greedy run");
+        if (!search.asciiMembers[0] && !search.asciiMembers[1] && !search.exactUnits && !search.matchesAllNonASCII) {
+            if (countSlot)
+                m_jit.sub32(m_regs.length, m_regs.index, countOrBound);
+            m_jit.move(m_regs.length, m_regs.index);
+            return;
+        }
+        MacroAssembler::JumpList endsRun;
+        auto takeUnit = [&] {
+            endsRun.append(atEndOfInput());
+            readAndMatchCharacterClassTerm(op.m_term, op.m_unitsFromSearchToIndex, m_regs.index, endsRun, m_regs.regT0, m_regs.regT2);
+            m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
+            if (countSlot)
+                m_jit.add32(MacroAssembler::TrustedImm32(1), countOrBound);
+        };
+        if (countSlot)
+            m_jit.move(MacroAssembler::TrustedImm32(0), countOrBound);
+        else {
+            takeUnit();
+            m_jit.add32(MacroAssembler::TrustedImm32(op.m_unitsTakenBeforeSearch), m_regs.index, countOrBound);
+        }
+        MacroAssembler::Label next = m_jit.label();
+        takeUnit();
+        takeUnit();
+        if (countSlot) {
+            m_jit.branch32(MacroAssembler::Below, countOrBound, MacroAssembler::TrustedImm32(op.m_unitsTakenBeforeSearch)).linkTo(next, &m_jit);
+            m_jit.sub32(m_regs.index, countOrBound, m_regs.regT0);
+            storeToFrame(m_regs.regT0, *countSlot);
+        } else
+            m_jit.branch32(MacroAssembler::Below, m_regs.index, countOrBound).linkTo(next, &m_jit);
+        bool hasLimit = op.m_term->quantityMaxCount != quantifyInfinite;
+        unsigned lengthSlot = op.m_term->frameLocation + BackTrackInfoCharacterClass::beginIndex();
+        if (hasLimit) {
+            // The subject ends at the limit for the search. Without that, each of many limited runs in a row would look for the end of them all.
+            ASSERT(countSlot);
+            storeToFrame(m_regs.length, lengthSlot);
+            m_jit.add32(MacroAssembler::Imm32(op.m_term->quantityMaxCount), m_regs.regT0);
+            MacroAssembler::Jump endsBeforeLimit = m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.length, m_regs.regT0);
+            m_jit.move(m_regs.regT0, m_regs.length);
+            endsBeforeLimit.link(&m_jit);
+        }
+        moveIndexToStop(op);
+        if (hasLimit)
+            loadFromFrame(lengthSlot, m_regs.length);
+        if (countSlot) {
+            loadFromFrame(*countSlot, m_regs.regT0);
+            m_jit.sub32(m_regs.index, m_regs.regT0, countOrBound);
+        }
+        endsRun.link(&m_jit);
+    }
+
+    // Behind a unit that the run has just taken. Falls through with index and count as if the run had taken every unit in front of the place that was found.
+    void generateSkipInLazyRun(YarrOp& op, unsigned countSlot, MacroAssembler::RegisterID count)
+    {
+        JIT_COMMENT(m_jit, "skip in a lazy run");
+        dataLogLnIf(Options::verboseRegExpCompilation(), "Skips in a lazy run");
+        m_jit.branch32(MacroAssembler::Below, count, MacroAssembler::TrustedImm32(op.m_unitsTakenBeforeSearch)).linkTo(op.m_reentry, &m_jit);
+        // The routine takes the register of the count.
+        m_jit.sub32(m_regs.index, count, m_regs.regT0);
+        storeToFrame(m_regs.regT0, countSlot);
+        willCountReadsByIndex(op);
+        moveIndexToStop(op);
+        countReads(op, CountsReads::WhenRead, m_regs.index);
+        loadFromFrame(countSlot, m_regs.regT0);
+        m_jit.sub32(m_regs.index, m_regs.regT0, count);
+        m_usesT2 = true;
+    }
+
     static constexpr unsigned leastRarityOfStartPreferredToStride = 8;
     static constexpr unsigned unitsProbedBeforeStartPositionSearch = 8;
     static constexpr unsigned leastRestWorthCallOfStartPositionSearch = 16;
@@ -12239,6 +13003,14 @@ class YarrGenerator final : public YarrJITInfo {
         constexpr uint64_t tblMask = 0x1c1814100c080400ULL;
         m_jit.move64ToDouble(MacroAssembler::TrustedImm64(tblMask), m_regs.vectorTemp4);
 #endif
+#if defined(YARR_FOR_IMAGE)
+        m_constantsOfStartSearch = { { maskedChars1Vector, m_regs.vectorTemp0 }, { mask1Vector, m_regs.vectorTemp1 }, { maskedChars2Vector, m_regs.vectorTemp2 }, { mask2Vector, m_regs.vectorTemp3 } };
+#if CPU(ARM64)
+        v128_t tblMaskVector { };
+        tblMaskVector.u64x2[0] = tblMask;
+        m_constantsOfStartSearch.append({ tblMaskVector, m_regs.vectorTemp4 });
+#endif
+#endif
 
         // ==================== SIMD LOOP ====================
         // Bounds check at bottom, single compare instruction.
@@ -12531,6 +13303,7 @@ class YarrGenerator final : public YarrJITInfo {
                 v128_t repeated;
                 repeated.u64x2[0] = repeated.u64x2[1] = 0x01010101'01010101ULL * character;
                 m_jit.move128ToVector(repeated, destination);
+                m_constantsOfStartSearch.append({ repeated, destination });
             };
             moveRepeated(charactersFastPath.at(0), m_regs.vectorTemp0);
             if (charactersFastPath.size() > 1)
@@ -12557,6 +13330,7 @@ class YarrGenerator final : public YarrJITInfo {
         hiNibbleLookup.u64x2[1] = 0x80402010'08040201ULL;
         m_jit.move128ToVector(hiNibbleLookup, highNibbleLookupFPR);
 #if defined(YARR_FOR_IMAGE)
+            m_constantsOfStartSearch = { { fromBitmap(bitmap), nibbleTableFPR }, { lowNibbleMask, lowNibbleMaskFPR }, { hiNibbleLookup, highNibbleLookupFPR } };
         }
 #endif
 
@@ -13023,7 +13797,7 @@ public:
     NODELETE static constexpr void functionChecks()
     {
         static_assert(FunctionTraits<OperationType>::cCallArity() == 5, "YarrJITCode takes 5 arguments");
-        static_assert(std::is_same<MatchingContextHolder*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContextHolder* is expected as the function 5th argument");
+        static_assert(std::is_same<MatchingContext*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContext* is expected as the function 5th argument");
     }
 
 #if !defined(YARR_FOR_IMAGE)
@@ -13131,6 +13905,7 @@ public:
             codeBlock.setFallBackWithFailureReason(*m_failureReason);
             return;
         }
+        planReadLimit();
 #else
         if (m_failureReason)
             return false;
@@ -13138,9 +13913,11 @@ public:
         computeClaimsSinceMatchStart();
         findAlternativesNeverTriedAgain();
 #if CPU(X86_64) || CPU(ARM64)
+        planSearchesInRuns();
         planRequiredTextSearches();
 #endif
         planForFailedRuns();
+        planReadLimit();
 #endif
 
         if (Options::dumpDisassembly() || Options::dumpRegExpDisassembly()) [[unlikely]]
@@ -13178,14 +13955,14 @@ public:
             // Check stack size
             m_jit.addPtr(MacroAssembler::TrustedImm32(-m_callFrameSizeInBytes), MacroAssembler::stackPointerRegister, m_regs.regT0);
 
-            // Make sure that the JITed functions have 5 parameters and that the 5th argument is a MatchingContextHolder*
+            // Make sure that the JITed functions have 5 parameters and that the 5th argument is a MatchingContext*
             functionChecks<YarrCodeBlock::YarrJITCode8>();
             functionChecks<YarrCodeBlock::YarrJITCode16>();
             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly8>();
             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly16>();
-            // The MatchingContextHolder* arrives in the 5th argument register.
+            // The MatchingContext* arrives in the 5th argument register.
             MacroAssembler::RegisterID matchingContext = GPRInfo::argumentGPR4;
-            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::BelowOrEqual, MacroAssembler::Address(matchingContext, MatchingContextHolder::offsetOfStackLimit()), m_regs.regT0);
+            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::BelowOrEqual, MacroAssembler::Address(matchingContext, MatchingContext::offsetOfStackLimit()), m_regs.regT0);
 
             // Exceeded stack limit, punt to the interpreter.
 #if !defined(YARR_FOR_IMAGE)
@@ -13208,7 +13985,7 @@ public:
 #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
         if (m_containsNestedSubpatterns) {
 #if CPU(X86_64)
-            // Preserve the MatchingContextHolder* in m_regs.matchingContext.
+            // Preserve the MatchingContext* in m_regs.matchingContext.
             m_jit.move(GPRInfo::argumentGPR4, m_regs.matchingContext);
 #else
             ASSERT(GPRInfo::argumentGPR4 == m_regs.matchingContext);
@@ -13219,21 +13996,31 @@ public:
             // ordinary search does not come near, nine a unit and 65,537, and whoever called it makes the match again as for a pattern made at run time. However long the subject is, it makes no
             // more than matchLimit: see generateTurnsOfLongSubject(). The count is a word of 32 bits, which the sum fits up to that length.
             m_handsLongSearchesOver = remembersFailedSearches();
-            if (m_handsLongSearchesOver) {
+            if (m_handsLongSearchesOver && interpreterCanSaveSteps()) {
                 static_assert(static_cast<uint64_t>(greatestLengthWithFewerTurnsThanMatchLimit) * 9 + turnsBeforeHandingOver <= matchLimit);
                 m_subjectIsLong = m_jit.branch32(MacroAssembler::Above, m_regs.length, MacroAssembler::TrustedImm32(greatestLengthWithFewerTurnsThanMatchLimit));
                 m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight, turnsBeforeHandingOver), m_regs.remainingMatchCount);
                 m_hasTurnsOfSubject = m_jit.label();
             } else
+#else
+#if CPU(X86_64) || CPU(ARM64)
+            if (m_leavesLongSearches) {
+                m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight, leastReadsBeforeHandingOver + 1), m_regs.remainingMatchCount);
+                // The count is a word of 32 bits.
+                MacroAssembler::Jump fits = m_jit.branch64(MacroAssembler::BelowOrEqual, m_regs.remainingMatchCount, MacroAssembler::TrustedImm32(matchLimit));
+                m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
+                fits.link(&m_jit);
+            } else
 #endif
-            m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
+#endif
+            m_jit.move(MacroAssembler::TrustedImm32(isInterruptible() ? turnsBetweenInterruptions : matchLimit), m_regs.remainingMatchCount);
 
             // Initialize freelist to null - contexts will be allocated from stack
             // and freed contexts will be added to the freelist for reuse
             if (m_regs.freelistRegister != InvalidGPRReg)
                 m_jit.move(MacroAssembler::TrustedImmPtr(nullptr), m_regs.freelistRegister);
             else
-                m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+                m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
 #endif
 
@@ -13250,6 +14037,7 @@ public:
             storeToFrame(m_regs.index, m_pattern.initialStartFrameLocation());
             storeToFrame(m_regs.index, m_pattern.noNewlineBeforeFrameLocation());
         }
+        startCountingReads();
 #if defined(YARR_FOR_IMAGE)
         for (const YarrOp& op : m_ops) {
             if (op.m_failedRunSlot)
@@ -13399,6 +14187,9 @@ public:
         // We need to compile before generating code since we set flags based on compilation that
         // are used during generation.
         opCompileBody(m_pattern.m_body);
+        m_reservedFrameSizeInBytes = reservedFrameSizeInBytes;
+        if (!m_failureReason)
+            planReadLimit();
 
 #if !ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         RELEASE_ASSERT(!m_decodeSurrogatePairs);
@@ -13445,6 +14236,7 @@ public:
             storeToFrame(m_regs.index, m_pattern.initialStartFrameLocation());
             storeToFrame(m_regs.index, m_pattern.noNewlineBeforeFrameLocation());
         }
+        startCountingReads();
 
         generate();
         if (m_disassembler)
@@ -13456,9 +14248,18 @@ public:
         RELEASE_ASSERT(!m_failureReason);
         RELEASE_ASSERT(m_abortExecution.empty());
         RELEASE_ASSERT(m_hitMatchLimit.empty());
+        RELEASE_ASSERT(m_interrupted.empty());
 
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
+
+        if (!m_hitReadLimit.empty()) {
+            m_hitReadLimit.link(&m_jit);
+            if (restoresT1WhenGivingUp())
+                loadFromFrame(*m_readLimitSlot + 1, m_regs.regT1);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
+            m_jit.move(MacroAssembler::TrustedImm32(0), m_regs.returnRegister2);
+        }
 
         m_inlinedFailedMatch.link(&m_jit);
         m_inlinedMatched.link(&m_jit);
@@ -13484,7 +14285,8 @@ public:
     bool hasUnusedFrame() const { return m_frameMode == FrameMode::Allocated && m_callFrameSizeInBytes && !m_didUseFrame; }
     bool didUseFrame() const { return m_didUseFrame; }
     unsigned classTableLimitHits() const { return m_classTableLimitHits; }
-    bool handsLongSearchesOver() const { return m_handsLongSearchesOver; }
+    bool handsLongSearchesOver() const { return m_handsLongSearchesOver || m_readLimitSlot; }
+    bool searchesForStartWithVectors() const { return !m_constantsOfStartSearch.isEmpty(); }
 #endif
 
     const char* variant() final
@@ -13788,6 +14590,8 @@ private:
     static constexpr int32_t turnsBeforeHandingOver = 65537;
     static constexpr int32_t greatestLengthWithFewerTurnsThanMatchLimit = (matchLimit - turnsBeforeHandingOver) / 9;
     bool m_handsLongSearchesOver { false };
+    // What the vector loop that looks for the start of a match keeps in registers.
+    Vector<std::pair<v128_t, FPRReg>, 5> m_constantsOfStartSearch;
     MacroAssembler::Jump m_subjectIsLong;
     MacroAssembler::Label m_hasTurnsOfSubject;
     Vector<std::unique_ptr<CachedClassTable>> m_classTables;
@@ -13806,6 +14610,7 @@ private:
     const YarrPattern& m_pattern;
 #endif
     const StringView m_patternString;
+    mutable std::optional<bool> m_interpreterCanSaveSteps;
 
     const CharSize m_charSize;
     const ExecutionMode m_executionMode;
@@ -13820,6 +14625,9 @@ private:
 
     bool m_usesSIMD : 1 { false };
     bool m_usesT2 : 1 { false };
+#if defined(YARR_FOR_IMAGE)
+    bool m_skipsInLazyRuns : 1 { false };
+#endif
     // True when MatchOnly mode needs internal subpattern output storage for backreferences
     bool m_needsInternalSubpatternOutput : 1 { false };
     unsigned m_callFrameSizeInBytes;
@@ -13838,6 +14646,19 @@ private:
     RegisterAtOffsetList m_calleeSaves;
     MacroAssembler::JumpList m_abortExecution;
     MacroAssembler::JumpList m_hitMatchLimit;
+    MacroAssembler::JumpList m_interrupted;
+    struct ReadLimitCheck {
+        MacroAssembler::Jump isOutOfReads;
+        MacroAssembler::Label goesOn;
+    };
+    Vector<ReadLimitCheck> m_readLimitChecks;
+    MacroAssembler::JumpList m_hitReadLimit;
+    std::optional<unsigned> m_readLimitSlot;
+    bool m_readLimitGrowsWithSquare { false };
+#if !defined(YARR_FOR_IMAGE)
+    bool m_leavesLongSearches { false };
+    unsigned m_reservedFrameSizeInBytes { 0 };
+#endif
     MacroAssembler::JumpList m_inlinedMatched;
     MacroAssembler::JumpList m_inlinedFailedMatch;
     MacroAssembler::JumpList m_stringListLengthMismatches;
@@ -14135,6 +14956,11 @@ bool GeneratedCode::hasElidedFrame() const
 bool GeneratedCode::handsLongSearchesOver() const
 {
     return m_attempt->generator->handsLongSearchesOver();
+}
+
+bool GeneratedCode::searchesForStartWithVectors() const
+{
+    return m_attempt->generator->searchesForStartWithVectors();
 }
 
 unsigned GeneratedCode::classTableLimitHits() const

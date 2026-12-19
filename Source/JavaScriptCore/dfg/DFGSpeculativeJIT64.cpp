@@ -2949,7 +2949,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         // Clobbering input registers is OK since we already called flushRegisters.
         // All slowCases jumps, except the JIT failure check below are already done.
-        // The JIT failure is generated in the inlined code before we trash/reuse baseGPR (regT1).
+        // Where the inlined code gives the match up, baseGPR (regT1) holds the RegExpObject again.
         // The other registers needed for the slow paths are globalObjectGPR and argumentGPR, which are preserved for the inlined result.
         Yarr::YarrJITRegisters yarrRegisters;
         yarrRegisters.input = stringDataGPR;
@@ -2963,6 +2963,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         yarrRegisters.returnRegister = temp0GPR;
         yarrRegisters.returnRegister2 = stringDataGPR;
+        yarrRegisters.restoresT1WhenGivingUp = true;
 
         auto commonData = jitCode()->dfgCommon();
         move(TrustedImm32(0), yarrRegisters.index);

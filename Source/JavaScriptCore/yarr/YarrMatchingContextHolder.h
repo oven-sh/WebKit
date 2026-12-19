@@ -37,36 +37,74 @@ class RegExp;
 
 namespace Yarr {
 
-class MatchingContextHolder {
+// What the code of a regular expression reads and writes.
+class MatchingContext {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    MatchingContextHolder(VM&, RegExp*, MatchFrom);
-    ~MatchingContextHolder();
+    MatchingContext(VM&, MatchFrom);
 
-    static constexpr ptrdiff_t offsetOfStackLimit() { return OBJECT_OFFSETOF(MatchingContextHolder, m_stackLimit); }
-    static constexpr ptrdiff_t offsetOfFreeList() { return OBJECT_OFFSETOF(MatchingContextHolder, m_freeList); }
+    static constexpr ptrdiff_t offsetOfStackLimit() { return OBJECT_OFFSETOF(MatchingContext, m_stackLimit); }
+    static constexpr ptrdiff_t offsetOfFreeList() { return OBJECT_OFFSETOF(MatchingContext, m_freeList); }
 
     void* stackLimit() const { return m_stackLimit; }
     void* freeList() const { return m_freeList; }
 
 private:
-    VM& m_vm;
     void* m_stackLimit;
     void* m_freeList { nullptr };
+};
+
+// Tells the sampling profiler which regular expression is executing. It stands apart from the context, whose address the code gets, so that the VM stays in a register around a match.
+template<MatchFrom matchFrom>
+class ExecutingRegExpScope {
+    WTF_FORBID_HEAP_ALLOCATION;
+    WTF_MAKE_NONCOPYABLE(ExecutingRegExpScope);
+public:
+    ALWAYS_INLINE ExecutingRegExpScope(VM& vm, RegExp* regExp)
+        : m_vm(vm)
+    {
+        if constexpr (matchFrom == MatchFrom::VMThread)
+            m_vm.m_executingRegExp = regExp;
+    }
+
+    ALWAYS_INLINE ~ExecutingRegExpScope()
+    {
+        if constexpr (matchFrom == MatchFrom::VMThread)
+            m_vm.m_executingRegExp = nullptr;
+    }
+
+private:
+    VM& m_vm;
+};
+
+// Both in one.
+class MatchingContextHolder : public MatchingContext {
+public:
+    MatchingContextHolder(VM&, RegExp*, MatchFrom);
+    ~MatchingContextHolder();
+
+private:
+    VM& m_vm;
     MatchFrom m_matchFrom;
 };
 
-inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, MatchFrom matchFrom)
-    : m_vm(vm)
-    , m_matchFrom(matchFrom)
+ALWAYS_INLINE MatchingContext::MatchingContext(VM& vm, MatchFrom matchFrom)
 {
-    if (matchFrom == MatchFrom::VMThread) {
+    if (matchFrom == MatchFrom::VMThread)
         m_stackLimit = vm.softStackLimit();
-        vm.m_executingRegExp = regExp;
-    } else {
+    else {
         StackBounds stack = Thread::currentSingleton().stack();
         m_stackLimit = stack.recursionLimit(Options::reservedZoneSize());
     }
+}
+
+inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, MatchFrom matchFrom)
+    : MatchingContext(vm, matchFrom)
+    , m_vm(vm)
+    , m_matchFrom(matchFrom)
+{
+    if (matchFrom == MatchFrom::VMThread)
+        vm.m_executingRegExp = regExp;
 }
 
 inline MatchingContextHolder::~MatchingContextHolder()

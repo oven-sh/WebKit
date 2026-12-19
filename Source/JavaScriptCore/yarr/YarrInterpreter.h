@@ -593,6 +593,12 @@ public:
     static constexpr ptrdiff_t offsetOfFlatProgram() { return OBJECT_OFFSETOF(BytecodePattern, m_flatProgram); }
 
     std::unique_ptr<FlatProgram> m_flatProgram;
+    // See canTableSaveSteps().
+    bool m_needsNoMatchLimit { false };
+    InterruptionCheck m_ownInterruptionCheck;
+    // Bytecode that stands behind a flat program has that of its owner.
+    InterruptionCheck* m_interruptionCheck { &m_ownInterruptionCheck };
+    void setVM(VM*);
     std::optional<FlatProgramDecline> m_flatProgramDecline;
     RequiredTexts m_requiredTexts;
     // A pattern that has only a flat program gets its bytecode out of its text on the day the flat program runs out of frames.
@@ -614,9 +620,19 @@ private:
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { }, bool countsWhatJITCounts = true);
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// This and the next two return JSRegExpResult::Interrupted, and nothing as an answer, where shouldStopSearch() has ended the search.
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// For a match that the JIT has given up later, since it would take too long: see canFinishWithin(). Every attempt in front of `start` has failed.
+unsigned interpretBehindLongSearch(const BytecodePattern&, StringView input, unsigned start, unsigned* output);
+// For a search that the JIT has interrupted, and whose attempts in front of `start` have failed: the first place from there on where a match can begin. Past the end: none.
+unsigned nextStartBehindFailedAttempts(const BytecodePattern&, StringView input, unsigned start);
 bool remembersFailedSearches(const BytecodePattern&);
+// Whether interpretBehindReadLimit() may answer.
+bool canFinishSearchBehindReadLimit(const BytecodePattern&);
+// With a table of the searches that have failed from the start. Answers nothing where the pattern or the subject's length has no table, or where it doesn't keep the search short.
+// work: how much it has read, for YarrCodeBlock::didInterpret().
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 } // namespace JSC::Yarr

@@ -942,8 +942,11 @@ bool Modules::tryDiscardFailureDuringFetch(ModuleID file)
     if (!data(file).runsAgainAfterThrow() && !mayBeEvicted(file) && !mayBeMocked(file))
         return false;
     std::optional<ModuleID> facade = data(file).kind == ModuleKind::CommonJs ? m_table.facadeOf(file) : std::nullopt;
-    ModuleRegistryEntry* entry = facade ? loader()->registryEntry(moduleKey(*facade)) : nullptr;
-    if (!entry || entry->status() != ModuleRegistryEntry::Status::Fetching)
+    if (!facade)
+        return false;
+    ModuleRegistryEntry* entry = loader()->registryEntry(moduleKey(*facade));
+    bool runsAheadOfLoader = !entry && m_innermostEagerLoad && m_innermostEagerLoad->runsFileInItsTurn;
+    if (!runsAheadOfLoader && (!entry || entry->status() != ModuleRegistryEntry::Status::Fetching))
         return false;
     discardFailure(file);
     return true;
@@ -2071,7 +2074,7 @@ void Modules::rerunBodyOfFacade(ModuleID facade)
     callBodyUnderOwnMark(facade, evaluatesItself);
 }
 
-bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy jobs, ErrorOfImportedFile error, ModuleGraphLoadingState* load, ModuleRecord* record, PendingFactoryModules pendingFactoryModules)
+bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy jobs, ErrorOfImportedFile error, ModuleGraphLoadingState* load, ModuleRecord* record, PendingFactoryModules pendingFactoryModules, bool* didLeaveFilesToLoader)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2084,7 +2087,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
         bool loadEndsEarly = comesToCodeThatDoesNotLoad(root);
         RETURN_IF_EXCEPTION(scope, false);
         if (loadEndsEarly) {
-            m_rootAwaitingLoader = root;
+            setRootAwaitingLoader(root);
             return false;
         }
     }
@@ -2117,6 +2120,10 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
     EagerLoad eagerLoad { root, std::nullopt, m_innermostEagerLoad, jobs == EagerLoadJobPolicy::DeferJobs, load, record };
     eagerLoad.runsBeforeLoaderSteps = jobs == EagerLoadJobPolicy::DeferLoaderSteps;
     eagerLoad.loadQueue = vm.synchronousModuleQueue();
+    auto noteFilesLeftToLoader = [&](bool areLeft) {
+        if (didLeaveFilesToLoader)
+            *didLeaveFilesToLoader = areLeft;
+    };
     SetForScope innermostEagerLoad(m_innermostEagerLoad, &eagerLoad);
     SetForScope modulesWithEagerLoads(vm.aotState().modulesWithEagerLoads, eagerLoad.runsBeforeLoaderJobs ? this : vm.aotState().modulesWithEagerLoads);
     if (jobs == EagerLoadJobPolicy::DeferJobs && data(root).evaluatesItself() && data(root).isEntryPoint() && !doOtherJobsWait() && !m_rootWhoseFilesRun) {
@@ -2139,6 +2146,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                     else
                         errorOfFile = recordIfExists(file)->evaluationError();
                 }
+                noteFilesLeftToLoader(!errorOfFile);
                 finishStepInWhichFileRan(file, errorOfFile);
                 return true;
             }
@@ -2168,19 +2176,21 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                             dropErrorOfFile(*failedFile);
                         else
                             errorOfFile = exception->value();
+                        noteFilesLeftToLoader(!errorOfFile);
                         finishStepInWhichFileRan(*failedFile, errorOfFile);
                         return true;
                     }
                     holdJobsBehind(0, *failedFile);
                 }
                 if (!wasImportedDuringEvaluation(m_table.moduleBehindFacade(*failedFile).value_or(*failedFile))) {
-                    m_rootAwaitingLoader = root;
+                    setRootAwaitingLoader(root);
                     return true;
                 }
                 dropErrorOfFile(*failedFile);
             }
             if (m_moduleWithDeferredJobs || hasDeferredLoads()) {
-                m_rootAwaitingLoader = root;
+                setRootAwaitingLoader(root);
+                noteFilesLeftToLoader(true);
                 return true;
             }
             if (!hadQueuedTicks && hasQueuedTicks()) [[unlikely]] {
@@ -2195,6 +2205,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                     transferGraphToLoader(eagerLoad, *lastFile);
                     RETURN_IF_EXCEPTION(scope, true);
                     if (eagerLoad.transferredModule) {
+                        noteFilesLeftToLoader(true);
                         finishStepInWhichFileRan(*lastFile, JSValue());
                         return true;
                     }
@@ -2287,6 +2298,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                 else
                     errorOfFile = exception->value();
             }
+            noteFilesLeftToLoader(!errorOfFile);
             finishStepInWhichFileRan(imported, errorOfFile);
             return didRunFile;
         }
@@ -2307,7 +2319,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                         setFailed(imported, exception->value());
                     if (queuedJobCount(jobs) != numberOfJobs)
                         holdJobsBehind(numberOfJobs, imported, jobs);
-                    m_rootAwaitingLoader = root;
+                    setRootAwaitingLoader(root);
                 }
                 return didRunFile;
             }
@@ -2319,12 +2331,68 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
             continue;
         if (didQueueJobs)
             holdJobsBehind(numberOfJobs, imported, jobs);
-        m_rootAwaitingLoader = root;
+        setRootAwaitingLoader(root, fileOf(imported));
+        noteFilesLeftToLoader(didRunFile);
         return didRunFile;
     }
     if (didRunFile)
         m_rootsLoadedWithoutLoader.append(root);
     return didRunFile;
+}
+
+// A file has queued a job or a tick, and the loader has taken over the graph. It goes through it level by level, so it would come to a file
+// before those that stand in front of it further down. The remaining files run in a job in front of its steps instead, in the order of the
+// import statements. Ticks run before all jobs, so if the files ran right here, one that queues ticks without end would keep the loader from
+// going on.
+void Modules::queueRemainingCommonJSModules(ModuleID root, uint32_t firstPlace)
+{
+    VM& vm = *m_instance.vm;
+    // The requests of a graph don't tell which files come behind its code on disk.
+    if (isTestRun() || vm.synchronousModuleQueue() || data(root).reachesUncompiledCode())
+        return;
+    MicrotaskQueue& queue = vm.defaultMicrotaskQueue();
+    Ref<MicrotaskQueue> laterJobs = MicrotaskQueue::create(vm);
+    queue.moveTasksAfter(0, laterJobs.get());
+    m_instance.globalObject->queueMicrotask(vm, InternalMicrotask::CompiledCommonJSModules, 0, jsNumber(root.index()), jsNumber(firstPlace), jsUndefined());
+    laterJobs->moveTasksAfter(0, queue);
+}
+
+void Modules::evaluateRemainingCommonJSModules(ModuleID root, uint32_t firstPlace)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    MicrotaskQueue& queue = vm.defaultMicrotaskQueue();
+    // The load of every module of the graph may have begun, and the files can still require() them.
+    SetForScope runsFileInItsTurn(m_runsFileInItsTurn, true);
+    std::span<const ModuleRequestData> requests = m_table.requests(root);
+    for (uint32_t place = firstPlace; place < requests.size(); ++place) {
+        const ModuleRequestData& request = requests[place];
+        if (request.isRequire)
+            continue;
+        ModuleID module = request.targetModule();
+        if (request.isDeferred || !isCommonJSModuleOrFacade(module)) {
+            if (endsFilesThatRunAhead(request))
+                break;
+            continue;
+        }
+        if ((!hasNotBegun(module) && status(module) != ModuleStatus::Failed) || isEvaluatingModuleOrFileBehind(module))
+            continue;
+        m_runsFileInItsTurn = true;
+        size_t numberOfJobs = queue.size();
+        bool hadQueuedTicks = hasQueuedTicks();
+        evaluateLoadedCommonJSFile(module);
+        if (m_moduleWithDeferredJobs && m_deferredJobs) [[unlikely]]
+            queue.moveTasksAfter(numberOfJobs, *m_deferredJobs);
+        if (Exception* exception = scope.exception()) [[unlikely]] {
+            // The file keeps its error, and the load fails with it when the loader comes to the file.
+            if (!vm.isTerminationException(exception))
+                TRY_CLEAR_EXCEPTION(scope, void());
+            return;
+        }
+        // The host runs the first ticks of a program right behind the job that queued them. Those of the files further back aren't among them.
+        if (!hadQueuedTicks && hasQueuedTicks()) [[unlikely]]
+            return queueRemainingCommonJSModules(root, place + 1);
+    }
 }
 
 void Modules::holdJobsBehind(size_t numberOfJobs, ModuleID file, EagerLoadJobPolicy jobs)
@@ -2382,7 +2450,7 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
     Ref<MicrotaskQueue> jobsOfFile = MicrotaskQueue::create(vm);
     queue.moveTasksAfter(files.jobCountBeforeModule, jobsOfFile.get());
     m_canJobsOfFileTellWhenTextsCome |= !jobsOfFile->isEmpty() && isTestRun();
-    m_rootAwaitingLoader = files.root;
+    setRootAwaitingLoader(files.root);
     files.transferredModule = running;
     {
         DeferTerminationForAWhile deferTermination(vm);
@@ -2392,7 +2460,11 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         record->adoptStatusIfNeeded();
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
-        loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
+        {
+            // The loader asks for each of the root's requests whether its file is running.
+            SetForScope fileOfLoad(files.moduleOrFacade, running);
+            loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
+        }
         if (Exception* exception = scope.exception()) [[unlikely]] {
             // The load fails with it, as with an error that comes later.
             if (scope.tryClearException())
@@ -2414,7 +2486,7 @@ void Modules::transferSynchronousLoad(EagerLoad& files)
     if (!files.moduleOrFacade || !vm.synchronousModuleQueue() || !vm.synchronousModuleQueue()->tasks.isEmpty())
         return;
     ModuleID running = *files.moduleOrFacade;
-    m_rootAwaitingLoader = files.root;
+    setRootAwaitingLoader(files.root);
     files.transferredModule = running;
     DeferTerminationForAWhile deferTermination(vm);
     SetForScope moduleBeingTransferred(m_moduleBeingTransferred, fileOf(running));
@@ -2506,6 +2578,11 @@ void Modules::runStepsOfLoaderInFrontOf(ModuleID file)
                     return true;
                 }
             }
+            if (job.job() == InternalMicrotask::CompiledCommonJSModules) {
+                ++processedStepCount;
+                unfinishedModuleSteps->enqueue(QueuedTask(job));
+                return true;
+            }
             ++processedStepCount;
             runInternalMicrotask(job.globalObject(), vm, job.job(), job.payload(), arguments[0], arguments[1], arguments[2], arguments[3]);
             vm.didEnterVM = true;
@@ -2555,6 +2632,10 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
 
 void RuntimeHooks::transferEagerLoadsToLoader(VM& vm)
 {
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return;
+    // A require() that throws closes its queue, which can lead here before the file that calls it catches the error. The loader would take that error for one of the graph.
+    SuspendExceptionScope errorStillThrown(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     Modules* modules = vm.aotState().modulesWithEagerLoads;
     // A built-in module may be the first to read process.nextTick. The loader could ask for that module before it is done. Ticks that the file
@@ -2601,7 +2682,7 @@ void Modules::didFailToLoadGraph(ModuleID root)
     resumeGraphsDeferredForImports();
     if (m_rootAwaitingLoader != root)
         return;
-    m_rootAwaitingLoader = std::nullopt;
+    setRootAwaitingLoader(std::nullopt);
     resumeDeferredJobs();
     resumeDeferredLoadsOfFinishedFiles();
 }
@@ -2609,7 +2690,7 @@ void Modules::didFailToLoadGraph(ModuleID root)
 void Modules::didLoadGraph(ModuleID root)
 {
     if (m_rootAwaitingLoader == root) [[unlikely]] {
-        m_rootAwaitingLoader = std::nullopt;
+        setRootAwaitingLoader(std::nullopt);
         resumeDeferredLoadsOfFinishedFiles();
     }
     m_loadsInFlight.didLoad(root);
@@ -2620,7 +2701,7 @@ unsigned Modules::numberOfGraphsBeingLoaded()
 {
     m_loadsInFlight.removeSettledIf([&](const LoadInFlight& load) {
         if (m_rootAwaitingLoader == load.root)
-            m_rootAwaitingLoader = std::nullopt;
+            setRootAwaitingLoader(std::nullopt);
         return true;
     });
     bool hostLoadsGraph = m_rootAwaitingLoader && !m_loadsInFlight.hasRoot(*m_rootAwaitingLoader);
@@ -3433,8 +3514,14 @@ void Modules::runFileThatWaitsForItsTurn(ModuleID module)
         return;
     for (ModuleID held : { module, m_table.moduleBehindFacade(module).value_or(module) }) {
         if (ModuleRecord* record = recordIfExists(held); record && record->takeRunsInItsTurn()) [[unlikely]]
-            return evaluateFilesOfLevel(held, true);
+            return evaluateFilesInTheirTurn(held);
     }
+}
+
+void Modules::evaluateFilesInTheirTurn(ModuleID moduleOnWay)
+{
+    SetForScope runsFileInItsTurn(m_runsFileInItsTurn, true);
+    evaluateFilesOfLevel(moduleOnWay, true);
 }
 
 std::optional<ModuleID> Modules::facadeYetToBeEvaluated(ModuleID file) const
@@ -3482,6 +3569,7 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
     }
     {
         EagerLoad eagerLoad { module, module, m_innermostEagerLoad };
+        eagerLoad.runsFileInItsTurn = std::exchange(m_runsFileInItsTurn, false);
         SetForScope innermostEagerLoad(m_innermostEagerLoad, &eagerLoad);
         m_loadsInFlight.didRunFile();
         bool shouldBypassPendingMock = false;
@@ -4936,7 +5024,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         if (!queue)
             return;
         if (m_rootAwaitingLoader == module)
-            m_rootAwaitingLoader = std::nullopt;
+            setRootAwaitingLoader(std::nullopt);
         stopHoldingSteps();
         leaveStepsOfLoaderToJobs();
         queue.reset();
@@ -4946,8 +5034,11 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         evaluateImportedCommonJSModules(module, queue ? EagerLoadJobPolicy::DeferLoaderSteps : EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile::IsLeftToLoader);
         RETURN_IF_EXCEPTION(scope, void());
         needsLoader |= m_rootAwaitingLoader == module;
-        if (!needsLoader && status(module) != statusAtStart)
-            RELEASE_AND_RETURN(scope, evaluateSynchronously(module, reason, requiredFrom));
+        if (!needsLoader && status(module) != statusAtStart) {
+            evaluateSynchronously(module, reason, requiredFrom);
+            RETURN_IF_EXCEPTION(scope, void());
+            return;
+        }
     }
 
     JSPromise* promise = nullptr;
@@ -4982,8 +5073,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             RETURN_IF_EXCEPTION(scope, void());
             if (exception) [[unlikely]]
                 throwException(realm, scope, exception);
-            else if (hasEagerLoadCycle) [[unlikely]]
-                RELEASE_AND_RETURN(scope, evaluateRootIfAllModulesAreThere(m_innermostEagerLoad->root));
+            else if (hasEagerLoadCycle) [[unlikely]] {
+                evaluateRootIfAllModulesAreThere(m_innermostEagerLoad->root);
+                RETURN_IF_EXCEPTION(scope, void());
+            }
             return;
         }
         promise = evaluate(module, std::nullopt, nullptr);
@@ -4993,8 +5086,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     }
     RETURN_IF_EXCEPTION(scope, void());
     // The load may only wait for the CommonJS module whose require() this is. Where all code is compiled, such a require() is refused, as in plain Bun.
+    // But a CommonJS file that has waited for its turn runs later than there, and the load of the module can have begun in the meantime.
     bool involvesCodeFromDisk = requiredFrom == RequiredFrom::Disk || moduleData.reachesUncompiledCode();
-    if (runsStepsOfLoader && involvesCodeFromDisk && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
+    bool isRequiredByFileInItsTurn = m_innermostEagerLoad && m_innermostEagerLoad->runsFileInItsTurn;
+    if (runsStepsOfLoader && (involvesCodeFromDisk || isRequiredByFileInItsTurn) && promise->status() == JSPromise::Status::Pending && status(module) == ModuleStatus::Unlinked && !loadsModulesIndividually()) [[unlikely]] {
         evaluateRootIfAllModulesAreThere(module, TopLevelAwait::IsNotAllowed);
         RETURN_IF_EXCEPTION(scope, void());
     }

@@ -1243,7 +1243,7 @@ void Modules::forgetRootThatRanBeforeItsLoadEnded()
         return;
     if (hasDeferredLoads() || m_loadsInFlight.hasPendingPromise())
         return;
-    m_rootAwaitingLoader = std::nullopt;
+    setRootAwaitingLoader(std::nullopt);
 }
 
 void Modules::retireRecordsOfSettledLoads()
@@ -5107,6 +5107,12 @@ void runCompiledModuleImportStep(JSValue importPromise, JSValue module, JSValue 
         });
 }
 
+void runCompiledCommonJSModules(JSGlobalObject* realm, JSValue root, JSValue firstPlace)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->evaluateRemainingCommonJSModules(ModuleID(static_cast<uint32_t>(root.asInt32())), firstPlace.asInt32());
+}
+
 void runCompiledModuleImportSettled(JSGlobalObject*, JSValue importPromise, JSValue resolution, JSValue module, JSPromise::Status status)
 {
     auto* promise = uncheckedDowncast<JSPromise>(importPromise);
@@ -7614,8 +7620,11 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             return;
         }
         if (!isWalked) {
-            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load, record);
+            bool didLeaveFilesToLoader = false;
+            evaluateImportedCommonJSModules(module, EagerLoadJobPolicy::DeferJobs, ErrorOfImportedFile::IsLeftToLoader, &load, record, PendingFactoryModules::Evaluate, &didLeaveFilesToLoader);
             RETURN_IF_EXCEPTION(scope, void());
+            if (didLeaveFilesToLoader)
+                queueRemainingCommonJSModules(module);
             if (!record->requestedModules().isEmpty())
                 return;
             isWalked = m_rootAwaitingLoader == module;
@@ -11216,7 +11225,7 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
     if (m_moduleInstance && status() == Status::Evaluated && !evaluationError()) [[unlikely]]
         return index;
     if (takeRunsInItsTurn()) [[unlikely]] {
-        modules().evaluateFilesOfLevel(m_module, true);
+        modules().evaluateFilesInTheirTurn(m_module);
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, invalidIndex);
     }
     EvaluationContext context { stack, index, referrerAsyncOrder < 0 ? std::nullopt : std::optional(referrerAsyncOrder), dynamicImportPromise };

@@ -7094,7 +7094,10 @@ void ScanOfBody::readDecoratorsOfMethod(const BodyValue& value)
         return;
     }
     uint32_t found = newJoin();
-    addEdge(isMethod ? addRead(site, holder, key) : oneNodeFor(listOf(declared->second)), found);
+    if (isMethod)
+        addEdge(addRead(site, holder, key), found);
+    else
+        addSink(SinkKindInScan::Edge, listOf(declared->second), found);
     uint32_t outermost = found;
     for (size_t place = listed.size(); place--;) {
         if (!listed[place])

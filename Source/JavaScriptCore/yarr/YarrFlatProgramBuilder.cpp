@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <tuple>
@@ -43,6 +44,207 @@ namespace JSC { namespace Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FlatProgram);
 
+// At most what a search does from one place where everything fails.
+struct StepsFromOnePlace {
+    static constexpr uint64_t unknown = std::numeric_limits<uint32_t>::max();
+
+    static uint64_t sum(uint64_t a, uint64_t b) { return std::min(a + b, unknown); }
+    static uint64_t product(uint64_t a, uint64_t b) { return std::min(a * b, unknown); }
+
+    uint64_t ways { 1 };
+    uint64_t tryingEveryWay { 0 }; // As compiled code does.
+    uint64_t tryingEachStateOnce { 0 }; // As the interpreter does with its table. It reads a run once for all places, but each end of a run that may go on in several ways, and each turn of a counted group, is a state of its own at each place.
+    uint64_t emptyWays { 0 }; // Of a group: alternatives without a term. The ways leave them out.
+};
+
+// What to take for a run before the analysis has said whether what follows it can begin with a character that it takes: the most that the table can save, or the least.
+enum class SavingsInRuns : uint8_t { Most, Least };
+
+static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern&, const PatternDisjunction&, SavingsInRuns, StackCheck&);
+
+static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternTerm& term, SavingsInRuns savings, StackCheck& stackCheck)
+{
+    using Steps = StepsFromOnePlace;
+    const uint64_t turns = term.quantityMaxCount;
+    const bool isFixed = term.quantityType == QuantifierType::FixedCount;
+    switch (term.type) {
+    case PatternTerm::Type::AssertionBOL:
+    case PatternTerm::Type::AssertionEOL:
+    case PatternTerm::Type::AssertionWordBoundary:
+        return Steps { 1, 1, 1 };
+    case PatternTerm::Type::PatternCharacter:
+    case PatternTerm::Type::CharacterClass:
+        if (turns >= Steps::unknown)
+            return std::nullopt;
+        if (isFixed)
+            return Steps { 1, turns, turns };
+        if (term.possessive())
+            return Steps { 1, turns, 1 };
+        // Where the run takes nothing that can follow it, as in /(?:ab?){0,64}e/, what follows fails at once at every end but the last.
+        if (pattern.m_firstFollowSets.areDisjoint(term.m_matchedSet, term.m_followSet))
+            return Steps { 1, 2 * turns, 1 };
+        // Each end is a state.
+        if (pattern.m_analysis == PatternAnalysis::Performed)
+            return Steps { turns + 1, turns, turns + 1 };
+        return savings == SavingsInRuns::Most ? Steps { turns + 1, turns, 1 } : Steps { 1, turns, turns + 1 };
+    case PatternTerm::Type::ParenthesesSubpattern: {
+        if (turns >= Steps::unknown)
+            return std::nullopt;
+        auto turn = stepsFromOnePlace(pattern, *term.parentheses.disjunction, savings, stackCheck);
+        if (!turn)
+            return std::nullopt;
+        uint64_t waysToTurn = 1;
+        uint64_t waysToAnyTurn = 0;
+        // A turn that takes nothing is the last one, so its ways do not multiply. Where a least number of turns has to be made there may be several.
+        uint64_t waysToEnd = 1;
+        if (!isFixed && !term.quantityMinCount)
+            waysToEnd += turn->emptyWays;
+        else
+            turn->ways = Steps::sum(turn->ways, turn->emptyWays);
+        if (turn->ways == 1)
+            waysToAnyTurn = turns;
+        else {
+            for (uint64_t i = 0; i < turns && waysToAnyTurn < Steps::unknown; ++i) {
+                waysToAnyTurn = Steps::sum(waysToAnyTurn, waysToTurn);
+                waysToTurn = Steps::product(waysToTurn, turn->ways);
+            }
+        }
+        return Steps { Steps::product(isFixed ? waysToTurn : Steps::sum(waysToAnyTurn, waysToTurn), waysToEnd), Steps::product(waysToAnyTurn, turn->tryingEveryWay), Steps::product(turns, turn->tryingEachStateOnce) };
+    }
+    case PatternTerm::Type::NumberedBackReference:
+    case PatternTerm::Type::NamedBackReference:
+    case PatternTerm::Type::NumberedForwardReference:
+    case PatternTerm::Type::NamedForwardReference:
+    case PatternTerm::Type::ParentheticalAssertion:
+    case PatternTerm::Type::DotStarEnclosure:
+        return std::nullopt;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+// Whether at most one of the two matches at a place: they begin with other characters, as in a|b, or differ at a later one, as in jan|jun or [ab]x|[bc]y.
+static bool areExclusive(const YarrPattern& pattern, const PatternAlternative& one, const PatternAlternative& other)
+{
+    if (one.m_minimumSize && other.m_minimumSize && pattern.m_firstFollowSets.areDisjoint(one.m_firstSet, other.m_firstSet))
+        return true;
+    auto takesOneCharacter = [](const PatternTerm& term) {
+        return (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
+            && term.quantityType == QuantifierType::FixedCount && term.quantityMaxCount == 1 && term.matchDirection() == Forward;
+    };
+    for (size_t i = 0; i < std::min(one.m_terms.size(), other.m_terms.size()); ++i) {
+        const PatternTerm& termOfOne = one.m_terms[i];
+        const PatternTerm& termOfOther = other.m_terms[i];
+        if (!takesOneCharacter(termOfOne) || !takesOneCharacter(termOfOther))
+            return false;
+        bool areCharacters = termOfOne.type == PatternTerm::Type::PatternCharacter && termOfOther.type == PatternTerm::Type::PatternCharacter && !termOfOne.ignoreCase() && !termOfOther.ignoreCase();
+        if (areCharacters ? termOfOne.patternCharacter != termOfOther.patternCharacter : pattern.m_firstFollowSets.areDisjoint(termOfOne.m_matchedSet, termOfOther.m_matchedSet))
+            return true;
+    }
+    return false;
+}
+
+// Then the ways through a group do not add up. Leaves out the empty alternatives.
+static bool alternativesExcludeEachOther(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings)
+{
+    auto& alternatives = disjunction.m_alternatives;
+    // Each is compared with each other.
+    constexpr size_t mostAlternativesCompared = 64;
+    if (&disjunction == pattern.m_body || alternatives.size() < 2 || alternatives.size() > mostAlternativesCompared)
+        return false;
+    // Only the analysis knows what a class matches.
+    const bool mayExclude = pattern.m_analysis != PatternAnalysis::Performed && savings == SavingsInRuns::Least;
+    for (size_t i = 1; i < alternatives.size(); ++i) {
+        for (size_t j = 0; j < i; ++j) {
+            if (!alternatives[i]->m_terms.isEmpty() && !alternatives[j]->m_terms.isEmpty() && !areExclusive(pattern, *alternatives[i], *alternatives[j]))
+                return mayExclude;
+        }
+    }
+    return true;
+}
+
+static std::optional<StepsFromOnePlace> stepsFromOnePlace(const YarrPattern& pattern, const PatternDisjunction& disjunction, SavingsInRuns savings, StackCheck& stackCheck)
+{
+    using Steps = StepsFromOnePlace;
+    if (!stackCheck.isSafeToRecurse()) [[unlikely]]
+        return std::nullopt;
+    const bool excludeEachOther = alternativesExcludeEachOther(pattern, disjunction, savings);
+    Steps result { 0, 0, 0 };
+    for (auto& alternative : disjunction.m_alternatives) {
+        if (alternative->m_terms.isEmpty()) {
+            ++result.emptyWays;
+            continue;
+        }
+        Steps inAlternative { 1, 0, 0 };
+        for (auto& term : alternative->m_terms) {
+            auto steps = stepsFromOnePlace(pattern, term, savings, stackCheck);
+            if (!steps)
+                return std::nullopt;
+            inAlternative.tryingEveryWay = Steps::sum(inAlternative.tryingEveryWay, Steps::product(inAlternative.ways, steps->tryingEveryWay));
+            inAlternative.tryingEachStateOnce = Steps::sum(inAlternative.tryingEachStateOnce, steps->tryingEachStateOnce);
+            inAlternative.ways = Steps::product(inAlternative.ways, steps->ways);
+        }
+        if (excludeEachOther) {
+            // The others fail at their first character.
+            result.ways = std::max(result.ways, inAlternative.ways);
+            result.tryingEveryWay = std::max(result.tryingEveryWay, inAlternative.tryingEveryWay);
+            result.tryingEachStateOnce = std::max(result.tryingEachStateOnce, inAlternative.tryingEachStateOnce);
+            continue;
+        }
+        result.ways = Steps::sum(result.ways, inAlternative.ways);
+        result.tryingEveryWay = Steps::sum(result.tryingEveryWay, inAlternative.tryingEveryWay);
+        result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, inAlternative.tryingEachStateOnce);
+    }
+    if (excludeEachOther) {
+        result.tryingEveryWay = Steps::sum(result.tryingEveryWay, disjunction.m_alternatives.size());
+        result.tryingEachStateOnce = Steps::sum(result.tryingEachStateOnce, disjunction.m_alternatives.size());
+    }
+    return result;
+}
+
+// A search with /(?:ab?){0,64}e/ does no more than a limited work at each place, and the table of the interpreter saves none of it: each place has states of its own, and a step takes the
+// interpreter 5 to 12 times as long. With /(?:a|aa){0,12}e/ the ways double with each turn, and the table saves nearly all. Measured over such patterns on x86-64 and ARM64, a count that begins
+// at 30 steps for each state makes a search take up to 2.4 times as long, and one that begins at 50 up to 1.4 times.
+static bool tableSavesMostSteps(const StepsFromOnePlace& steps)
+{
+    constexpr uint64_t leastStepsForEachState = 50;
+    return steps.tryingEveryWay == StepsFromOnePlace::unknown || steps.tryingEveryWay > leastStepsForEachState * steps.tryingEachStateOnce;
+}
+
+static bool isTriedAtOnePlace(const YarrPattern& pattern)
+{
+    if (pattern.sticky())
+        return true;
+    return !pattern.multiline() && !pattern.m_containsModifiers && std::ranges::all_of(pattern.m_body->m_alternatives, [](auto& alternative) {
+        return alternative->m_startsWithBOL;
+    });
+}
+
+bool canTableSaveSteps(const YarrPattern& pattern, StringView patternString)
+{
+    StackCheck stackCheck;
+    auto steps = stepsFromOnePlace(pattern, *pattern.m_body, SavingsInRuns::Most, stackCheck);
+    if (!steps)
+        return true;
+    if (!tableSavesMostSteps(*steps))
+        return false;
+    // A search that makes fewer steps than it has reads never uses them up.
+    if (isTriedAtOnePlace(pattern))
+        return steps->tryingEveryWay > leastReadsBeforeHandingOver;
+    if (pattern.m_analysis == PatternAnalysis::Performed || patternString.isNull())
+        return true;
+    // Without the analysis each run seems to have as many ends as it takes characters. To read the pattern again with the analysis takes longer than most searches, so this asks first
+    // whether that could change the answer.
+    steps = stepsFromOnePlace(pattern, *pattern.m_body, SavingsInRuns::Least, stackCheck);
+    if (!steps || tableSavesMostSteps(*steps))
+        return true;
+    ErrorCode errorCode { ErrorCode::NoError };
+    YarrPattern analyzed(patternString, pattern.m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Performed);
+    if (hasError(errorCode))
+        return true;
+    steps = stepsFromOnePlace(analyzed, *analyzed.m_body, SavingsInRuns::Most, stackCheck);
+    return !steps || tableSavesMostSteps(*steps);
+}
+
 class FlatProgramBuilder {
 public:
     FlatProgramBuilder(const YarrPattern& pattern, FlatProgramForm form)
@@ -53,6 +255,11 @@ public:
         , m_omitsRunsAtEndOfLookbehind(form != FlatProgramForm::CountsTurns && form != FlatProgramForm::StepsBackwardByCharacter)
         , m_dropsEmptyTurnFrames(form == FlatProgramForm::DropsEmptyTurnFrames)
     {
+    }
+
+    static bool declines(const YarrPattern& pattern)
+    {
+        return pattern.hasDuplicateNamedCaptureGroups() || pattern.containsUnsignedLengthPattern() || declines(*pattern.m_body, pattern.eitherUnicode(), 0);
     }
 
     std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> build()
@@ -111,8 +318,13 @@ public:
         // Machine::popChoice() can leave a RecordFailure frame behind. A capture-keyed entry needs the captures restored by the time that frame resumes.
         if (!program->captureKeyedMemoRows)
             removeUnneededLogging(*program);
+        bool canSaveSteps = !program->jitCountsTurns || canTableSaveSteps(m_pattern, { });
+        if (!canSaveSteps) {
+            program->jitCountsTurns = false;
+            program->needsNoMatchLimit = true;
+        }
         if (!m_countsTurns)
-            program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns ? 32 : program->memoRows ? 8 : 0;
+            program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns ? 32 : program->memoRows && canSaveSteps ? 8 : 0;
         program->needsFullMachine = std::ranges::any_of(program->ops, isStepBackward);
         const auto& ops = program->ops;
         bool isOneRun = ops[0].kind == Kind::PossessiveRun && ops[0].target == 1 && ops[0].argument == quantifyInfinite;
@@ -131,6 +343,7 @@ public:
         if (!m_countsTurns)
             findPrecedingUnits(alternatives.span().first(count));
         computeDirtyCaptureRanges();
+        program->readsEachRunOnce = readsEachRunOnce();
 
         if (!program->text.isEmpty()) {
             for (unsigned i = 0; i < sizeof(uint64_t); ++i)
@@ -153,6 +366,41 @@ public:
 
 private:
     static bool isSingleCodeUnit(char32_t character) { return U_IS_BMP(character) && !U_IS_SURROGATE(character); }
+
+    bool readsEachRunOnce() const
+    {
+        // A loop over a fixed number of characters or turns reads them again from every place. Compiled code does that faster, so only a few are let through.
+        constexpr unsigned fewTurns = 16;
+        if (m_searchDependsOnMoreThanPosition || std::ranges::any_of(m_loopsThatCountTurns, [&](auto& loop) { return std::get<3>(loop) >= fewTurns; }))
+            return false;
+        bool hasRun = false;
+        for (const FlatOp& op : m_program->ops) {
+            switch (op.kind) {
+            case Kind::PossessiveRun:
+            case Kind::UnguardedRun:
+            case Kind::CapturedRun:
+            case Kind::LoggedCapturedRun:
+                hasRun = true;
+                break;
+            case Kind::GreedyRun:
+            case Kind::LazyRun:
+            case Kind::GreedyRunBeforeKnownCharacters:
+            case Kind::LazyRunBeforeKnownCharacters:
+            case Kind::BackwardRun:
+            case Kind::DotStarEnclosure:
+            case Kind::BackReference:
+            case Kind::BackReferenceIgnoringCase:
+                return false;
+            case Kind::SetCount:
+                if (op.argument >= fewTurns)
+                    return false;
+                break;
+            default:
+                break;
+            }
+        }
+        return hasRun;
+    }
 
     void findWholeTexts()
     {
@@ -228,6 +476,19 @@ private:
             return range.begin <= 0xdfff && range.end >= 0xd800;
         });
         return !hasSurrogate;
+    }
+
+    static bool declines(const PatternDisjunction& disjunction, bool isUnicode, unsigned nestingDepth)
+    {
+        if (nestingDepth >= maxNestingDepth)
+            return true;
+        return std::ranges::any_of(disjunction.m_alternatives, [&](auto& alternative) {
+            return std::ranges::any_of(alternative->m_terms, [&](const PatternTerm& term) {
+                if (term.type == PatternTerm::Type::CharacterClass)
+                    return isUnicode && term.characterClass->hasStrings();
+                return (term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion) && declines(*term.parentheses.disjunction, isUnicode, nestingDepth + 1);
+            });
+        });
     }
 
     enum class Steps : uint8_t { SingleCodeUnits, Surrogates, Strings };
@@ -2688,7 +2949,11 @@ private:
             emit(Kind::Character, term.patternCharacter);
             return;
         }
-        unsigned op = count > 1 ? emitWithSet(Kind::SetCount, setForTerm(term), count) : emitWithSet(Kind::Set, setForTerm(term));
+        // A long one is read as a run is: it counts towards the next look at the traps, and is not read again from each of its places.
+        constexpr unsigned leastLongCount = 256;
+        unsigned op = count == 1 ? emitWithSet(Kind::Set, setForTerm(term))
+            : count < leastLongCount || m_countsTurns ? emitWithSet(Kind::SetCount, setForTerm(term), count)
+            : emitWithSet(Kind::PossessiveRun, setForTerm(term), count, count);
         if (testedForFromHere > count * unitsOfOne(term))
             setNeeded(op, testedForFromHere - count * unitsOfOne(term));
     }
@@ -3050,8 +3315,9 @@ private:
             case PatternTerm::Type::NamedForwardReference:
                 break;
             case PatternTerm::Type::DotStarEnclosure:
-                // Under /m whether a leading ^ holds depends on the line that the attempt began in.
-                m_searchDependsOnMoreThanPosition |= term.anchors.bolAnchor && term.multiline();
+                // Under /m whether a leading ^ holds depends on the line that the attempt began in. A program that counts turns makes an attempt at every place, as the JIT does.
+                if (term.anchors.bolAnchor && term.multiline())
+                    (m_countsTurns ? m_searchDependsOnMoreThanPosition : m_program->beginsLine) = true;
                 emitWithSet(Kind::DotStarEnclosure, newlineSet(), (term.anchors.bolAnchor ? FlatProgram::enclosureBeginsLine : 0) | (term.anchors.eolAnchor ? FlatProgram::enclosureEndsLine : 0)
                     | (term.multiline() ? FlatProgram::enclosureIsMultiline : 0) | (term.dotAll() ? FlatProgram::enclosureDotMatchesAll : 0));
                 break;
@@ -3093,7 +3359,7 @@ size_t FlatProgram::estimatedSizeInBytes() const
         + dispatchClasses.capacity() * sizeof(uint16_t) + dispatchEntries.capacity() * sizeof(uint32_t)
         + wideRanges.capacity() * sizeof(CharacterRange) + text.capacity() + wideText.capacity() * sizeof(char16_t) + wholeTextSlots.capacity() * sizeof(WholeTextSlot)
         + turnsThatMayTakeNothing.capacity() * sizeof(TurnThatMayTakeNothing) + loopsThatCountTurns.capacity() * sizeof(LoopThatCountsTurns) + aroundMemoRow.capacity() * sizeof(AroundMemoRow)
-        + referencedGroups.capacity() * sizeof(uint32_t)
+        + referencedGroups.capacity() * sizeof(uint32_t) + textsForLongSearches.capacity() * sizeof(RequiredText)
         + (programThatStepsBackwardByCharacter ? sizeof(FlatProgram) + programThatStepsBackwardByCharacter->estimatedSizeInBytes() : 0)
         + (programThatFindsEndsOfRuns ? sizeof(FlatProgram) + programThatFindsEndsOfRuns->estimatedSizeInBytes() : 0);
 }
@@ -3166,11 +3432,50 @@ std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgr
     return program;
 }
 
+bool holdsWhatFlatProgramsDecline(const YarrPattern& pattern)
+{
+    return FlatProgramBuilder::declines(pattern);
+}
+
+static bool hasRunInLookbehind(const PatternDisjunction& disjunction, bool isInLookbehind, StackCheck& stackCheck)
+{
+    constexpr unsigned manyTurns = 16;
+    if (!stackCheck.isSafeToRecurse()) [[unlikely]]
+        return true;
+    for (auto& alternative : disjunction.m_alternatives) {
+        for (auto& term : alternative->m_terms) {
+            bool isAssertion = term.type == PatternTerm::Type::ParentheticalAssertion;
+            bool isInside = isInLookbehind || (isAssertion && term.matchDirection() == MatchDirection::Backward);
+            if (isInside && term.quantityMaxCount >= manyTurns)
+                return true;
+            if ((isAssertion || term.type == PatternTerm::Type::ParenthesesSubpattern) && hasRunInLookbehind(*term.parentheses.disjunction, isInside, stackCheck))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool hasRunInLookbehind(const YarrPattern& pattern)
+{
+    StackCheck stackCheck;
+    return pattern.m_containsLookbehinds && hasRunInLookbehind(*pattern.m_body, false, stackCheck);
+}
+
+bool canInterpretBehindReadLimit(const YarrPattern& analyzed)
+{
+    auto program = compileFlatProgram(analyzed);
+    // It has no required texts yet. They may be left out later, so they do not count here.
+    return program && (*program)->canFinishSearchBehindReadLimit();
+}
+
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView patternString)
 {
     auto fast = compileFlatProgram(analyzed);
     if (!fast || !(*fast)->jitCountsTurns)
         return false;
+    // The form that counts turns keeps no table for these. Its place is taken by a search that begins at a line: see interpretBehindFlatProgram().
+    if ((*fast)->beginsLine && (*fast)->memoRows)
+        return true;
     ErrorCode errorCode { ErrorCode::NoError };
     YarrPattern asWritten(patternString, analyzed.m_flags, errorCode, ExecutionMode::IncludeSubpatterns, PatternAnalysis::Skipped);
     if (hasError(errorCode))

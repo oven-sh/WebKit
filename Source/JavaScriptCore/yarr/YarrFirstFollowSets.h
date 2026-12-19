@@ -84,8 +84,18 @@ private:
 
     CharacterSetID intern(CharacterSet&&);
 
+    // What joining sets has given. The terms of a repeated group stand next to each other and are mostly followed by the same sets, so the last few are enough.
+    struct Union {
+        Vector<CharacterSetID, 8> members;
+        bool includesEndOfInput { false };
+        CharacterSetID result { CharacterSetID::Unknown };
+    };
+    static constexpr unsigned unionsRemembered = 8;
+
     Vector<CharacterSet> m_sets;
     HashMap<unsigned, Vector<CharacterSetID, 1>> m_idsByHash;
+    std::array<Union, unionsRemembered> m_lastLargeUnions;
+    unsigned m_largeUnionCount { 0 };
     CharacterSetID m_lineTerminators { CharacterSetID::Unknown };
     std::array<CharacterSetID, 2> m_wordCharacters { };
     std::array<CharacterSetID, 2> m_notWordCharacters { };

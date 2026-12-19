@@ -8406,7 +8406,8 @@ void Walker::leadHandlerEdge()
         bindParametersOfHeadForHandlerOfStep(frameIndex);
 
     SetForScope isLeading(m_isLeadingHandlerEdge, true);
-    BodyTarget target = m_frames[frameIndex].index->block(m_frames[frameIndex].block).handler();
+    BlockID blockRestarted = frameIndex == m_frameOfRestartedLoop ? m_headOfRestartedLoop : BlockID();
+    BodyTarget target = m_frames[frameIndex].index->block(blockRestarted ? blockRestarted : m_frames[frameIndex].block).handler();
     const OpenLoop* loopLeft = loopLeftByHoisting(frameIndex);
     if (loopLeft) {
         BodyBlock header = m_frames[frameIndex].index->block(m_frames[frameIndex].index->loop(loopLeft->loop).head);
@@ -8426,7 +8427,7 @@ void Walker::leadHandlerEdge()
             fail("a handler edge hands on a value that nothing was built for"_s);
             return;
         }
-        if (m_inputs.options.verifiesCode && !loopLeft && !isWhatHeadNamesForHandler(frameIndex, argument, reference)) [[unlikely]] {
+        if (m_inputs.options.verifiesCode && !loopLeft && !blockRestarted && !isWhatHeadNamesForHandler(frameIndex, argument, reference)) [[unlikely]] {
             fail("a handler edge passes a placeholder for a value"_s, InternalErrorKind::HandlerEdgePassesPlaceholder);
             return;
         }

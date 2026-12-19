@@ -51,7 +51,7 @@ static ProgramSymbols createSymbols(uint32_t numberOfPlaces)
 static void insert(ProgramSymbols& symbols, ProgramSymbol symbol)
 {
     ASSERT(symbol.number && symbol.uid && (symbols.count + 1) * 2 <= symbols.mask + 1);
-    ProgramSymbol* entry = &symbols.entries[symbol.number & symbols.mask];
+    ProgramSymbol* entry = &symbols.entries[ProgramSymbols::placeOf(symbol.number, symbols.mask)];
     while (entry->number)
         ++entry;
     *entry = symbol;

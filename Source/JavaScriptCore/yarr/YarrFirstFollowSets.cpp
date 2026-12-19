@@ -397,20 +397,35 @@ CharacterSetWalker::NextCharacters CharacterSetWalker::internMembers(Walk& walk)
         return { };
     }
 
+    // It takes longer to look for a union of fewer ranges than to make it again.
+    constexpr size_t leastRangesInLargeUnion = 64;
+    const bool isLarge = rangeCount >= leastRangesInLargeUnion;
+    if (isLarge) {
+        for (auto& known : sets().m_lastLargeUnions) {
+            if (known.includesEndOfInput == walk.includesEndOfInput && known.members == walk.members)
+                return { known.result, reachesEnd };
+        }
+    }
+
     CharacterSet result;
     result.includesEndOfInput = walk.includesEndOfInput;
     CharacterRanges& ranges = result.ranges;
     ranges.reserveInitialCapacity(rangeCount);
-    // The ranges of each member are in order.
-    constexpr size_t maxMembersMergedOneByOne = 4;
+    Vector<size_t, 16> ends;
     for (CharacterSetID member : walk.members) {
-        size_t sizeBefore = ranges.size();
         ranges.appendVector(sets().set(member).ranges);
-        if (walk.members.size() <= maxMembersMergedOneByOne)
-            std::inplace_merge(ranges.begin(), ranges.begin() + sizeBefore, ranges.end());
+        ends.append(ranges.size());
     }
-    if (walk.members.size() > maxMembersMergedOneByOne)
-        std::ranges::sort(ranges);
+    // The ranges of each member are in order, so neighbors are merged in pairs. To sort them all takes many times as long: std::ranges::sort() is slow for parts that are in order already.
+    for (size_t count = 1; count < ends.size(); count *= 2) {
+        for (size_t first = 0; first + count < ends.size(); first += 2 * count) {
+            size_t begin = first ? ends[first - 1] : 0;
+            size_t middle = ends[first + count - 1];
+            size_t end = ends[std::min(first + 2 * count, ends.size()) - 1];
+            if (begin < middle && middle < end && ranges[middle] < ranges[middle - 1])
+                std::inplace_merge(ranges.begin() + begin, ranges.begin() + middle, ranges.begin() + end);
+        }
+    }
     size_t mergedCount = 0;
     for (auto [begin, end] : ranges) {
         if (mergedCount && begin <= ranges[mergedCount - 1].second + 1)
@@ -419,7 +434,10 @@ CharacterSetWalker::NextCharacters CharacterSetWalker::internMembers(Walk& walk)
             ranges[mergedCount++] = std::pair { begin, end };
     }
     ranges.shrink(mergedCount);
-    return { sets().intern(WTF::move(result)), reachesEnd };
+    CharacterSetID id = sets().intern(WTF::move(result));
+    if (isLarge)
+        sets().m_lastLargeUnions[sets().m_largeUnionCount++ % FirstFollowSets::unionsRemembered] = { walk.members, walk.includesEndOfInput, id };
+    return { id, reachesEnd };
 }
 
 CharacterSetWalker::NextCharacters CharacterSetWalker::firstSet(const PatternAlternative& alternative)

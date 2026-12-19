@@ -178,6 +178,7 @@ private:
     bool mayLoadWithoutCells() const;
     bool isLoadedWithoutCells(ModuleID);
     bool doesLoaderHaveRecord(ModuleID);
+    bool isReadyForLoader(ModuleID);
     uint32_t graphOf(ModuleGraphLoadingState&);
     uint32_t addLoad(ModuleID, uint32_t graph);
     LoadedModule* find(ModuleID) const;
@@ -215,6 +216,7 @@ private:
     Vector<LaterImporter> m_laterImporters;
     HashMap<ModuleID, Requests> m_requestsOfRecords;
     Deque<Batch, 2> m_batches;
+    Vector<QueuedStep, 16>* m_stepsToRunNow { nullptr };
     uint32_t m_numberOfNextBatch { 0 };
     uint64_t m_firstLoad { 0 };
     unsigned m_stepsUnderWay { 0 };

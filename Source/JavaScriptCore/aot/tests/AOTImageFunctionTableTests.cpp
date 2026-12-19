@@ -651,6 +651,7 @@ static void checkTablesOfVariedFunctions(const TestBuild& build, const TestImage
         uint32_t source = unit.function.index();
         const Typed::Function& function = program.at(unit.function);
         FunctionTraceRecord trace = Typed::functionTraceOf(program, conventions, unit);
+        trace.hasTailCalls = index >= closureFunctions.first && index < closureFunctions.end && bodyFacts.closuresWithTailCalls.get(source);
         FunctionRecordData record { build.plan().functionKind(program, Typed::isGenericEntry(unit.role) ? unit : conventions.closureEntryOf(unit.function)), trace };
         AOT_TEST_CHECK(std::bit_cast<uint32_t>(tables.recordOfFunction(index)) == std::bit_cast<uint32_t>(record));
         AOT_TEST_CHECK(tables.sourceFunctionOf(index) == source);

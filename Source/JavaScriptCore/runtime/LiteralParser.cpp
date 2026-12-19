@@ -2510,23 +2510,35 @@ const JSONRanges::Entry* JSONRanges::findMemberSlow(const Entry& object, Uniqued
     return found == indexOfKeys->end() ? nullptr : &members[found->value];
 }
 
+NEVER_INLINE bool JSONRanges::tryMakeRoomForClosedMembers(size_t count)
+{
+    constexpr size_t largestSharedCapacity = 64 * KB;
+    Vector<Entry> nextMembers;
+    if (!nextMembers.tryReserveInitialCapacity(std::max<size_t>({ 16, count, std::min(m_closedMembers.capacity() * 2, largestSharedCapacity) }))) [[unlikely]]
+        return false;
+    if (!m_closedMembers.isEmpty())
+        m_fullVectorsOfClosedMembers.append(WTF::move(m_closedMembers));
+    m_closedMembers = WTF::move(nextMembers);
+    return true;
+}
+
 bool JSONRanges::tryClose(const OpenEntry& open, unsigned end, Entry& closed)
 {
     JSObject* object = asObject(m_values.at(open.value));
     std::span members = m_pendingMembers.mutableSpan().subspan(open.firstPendingMember);
     bool isArray = isJSArray(object);
+    if (members.size() > m_closedMembers.capacity() - m_closedMembers.size() && !tryMakeRoomForClosedMembers(members.size())) [[unlikely]]
+        return false;
     closed = Entry {
         .value = open.value,
         .range = { open.begin, end },
-        .firstMember = static_cast<unsigned>(m_members.size()),
         .numberOfMembers = static_cast<unsigned>(members.size()),
         .kind = isArray ? Entry::Kind::Array : Entry::Kind::Object,
         .mayRepeatKeys = !isArray && object->structure()->inlineSize() + object->structure()->outOfLineSize() != members.size(),
+        .members = m_closedMembers.span().data() + m_closedMembers.size(),
     };
-    for (Entry& member : members) {
-        if (!m_members.tryAppend(WTF::move(member))) [[unlikely]]
-            return false;
-    }
+    for (Entry& member : members)
+        m_closedMembers.unsafeAppendWithoutCapacityCheck(WTF::move(member));
     m_pendingMembers.shrink(open.firstPendingMember);
     return true;
 }

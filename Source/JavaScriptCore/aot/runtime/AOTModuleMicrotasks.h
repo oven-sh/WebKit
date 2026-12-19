@@ -20,6 +20,7 @@ void runCompiledModuleImport(JSGlobalObject*, JSValue importPromise, JSValue mod
 void runCompiledModuleImportSettled(JSGlobalObject*, JSValue importPromise, JSValue resolution, JSValue module, JSPromise::Status);
 void runCompiledModuleImportStep(JSValue importPromise, JSValue module, JSValue error, uint8_t stepsLeft);
 void runCompiledModuleLoadStep(JSGlobalObject*, JSValue batch);
+void runCompiledCommonJSModules(JSGlobalObject*, JSValue root, JSValue firstPlace);
 void didSettleLoad(JSPromise* settled);
 
 } // namespace AOT

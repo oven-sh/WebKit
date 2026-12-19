@@ -267,11 +267,15 @@ Hashtable* ensureHashtable()
             return currentHashtable;
 
         auto newHashtable = makeUnique<Hashtable>(maxLoadFactor);
+        for (auto& bucketPointer : newHashtable->data)
+            bucketPointer.store(new Bucket());
         if (hashtable.compareExchangeWeak(nullptr, newHashtable.get())) {
             if (verbose)
                 dataLogForCurrentThread(": created initial hashtable ", RawPointer(newHashtable.get()), "\n");
             return newHashtable.release(); // Leak the hash table.
         }
+        for (auto& bucketPointer : newHashtable->data)
+            delete bucketPointer.load();
     }
 }
 
@@ -285,27 +289,9 @@ Vector<Bucket*> lockHashtable()
 
         ASSERT(currentHashtable);
 
-        // Now find all of the buckets. This makes sure that the hashtable is full of buckets so that
-        // we can lock all of the buckets, not just the ones that are materialized.
         Vector<Bucket*> buckets;
-        for (unsigned i = currentHashtable->data.size(); i--;) {
-            Atomic<Bucket*>& bucketPointer = currentHashtable->data[i];
-
-            for (;;) {
-                Bucket* bucket = bucketPointer.load();
-
-                if (!bucket) {
-                    bucket = new Bucket();
-                    if (!bucketPointer.compareExchangeWeak(nullptr, bucket)) {
-                        delete bucket;
-                        continue;
-                    }
-                }
-
-                buckets.append(bucket);
-                break;
-            }
-        }
+        for (unsigned i = currentHashtable->data.size(); i--;)
+            buckets.append(currentHashtable->data[i].load());
 
 IGNORE_CLANG_WARNINGS_BEGIN("thread-safety")
         // Now lock the buckets in the right order.
@@ -400,15 +386,12 @@ void ensureHashtableSize(unsigned numThreads)
         bucket->enqueue(threadData);
     }
     
-    // At this point there may be some buckets left unreused. This could easily happen if the
-    // number of enqueued threads right now is low but the high watermark of the number of threads
-    // enqueued was high. We place these buckets into the hashtable basically at random, just to
-    // make sure we don't leak them.
-    for (unsigned i = 0; i < newHashtable->data.size() && !reusableBuckets.isEmpty(); ++i) {
-        Atomic<Bucket*>& bucketPtr = newHashtable->data[i];
-        if (bucketPtr.load())
-            continue;
-        bucketPtr.store(reusableBuckets.takeLast());
+    // Fill the rest of the hashtable, first with the buckets that are left unreused. A hashtable is
+    // always full, so that parking a thread never allocates a bucket: a thread can park when there is
+    // no memory left.
+    for (auto& bucketPointer : newHashtable->data) {
+        if (!bucketPointer.load())
+            bucketPointer.store(reusableBuckets.isEmpty() ? new Bucket() : reusableBuckets.takeLast());
     }
     
     // Since we increased the size of the hashtable, we should have exhausted our preallocated
@@ -465,19 +448,7 @@ bool enqueue(const void* address, NOESCAPE const Functor& functor)
     for (;;) {
         Hashtable* myHashtable = ensureHashtable();
         unsigned index = hash % myHashtable->data.size();
-        Atomic<Bucket*>& bucketPointer = myHashtable->data[index];
-        Bucket* bucket;
-        for (;;) {
-            bucket = bucketPointer.load();
-            if (!bucket) {
-                bucket = new Bucket();
-                if (!bucketPointer.compareExchangeWeak(nullptr, bucket)) {
-                    delete bucket;
-                    continue;
-                }
-            }
-            break;
-        }
+        Bucket* bucket = myHashtable->data[index].load();
         if (verbose)
             dataLogForCurrentThread(": enqueueing onto bucket ", RawPointer(bucket), " with index ", index, " for address ", RawPointer(address), " with hash ", hash, "\n");
         bucket->lock.lock();
@@ -502,14 +473,9 @@ bool enqueue(const void* address, NOESCAPE const Functor& functor)
     }
 }
 
-enum class BucketMode {
-    EnsureNonEmpty,
-    IgnoreEmpty
-};
-
 template<typename DequeueFunctor, typename FinishFunctor>
 bool dequeue(
-    const void* address, BucketMode bucketMode, NOESCAPE const DequeueFunctor& dequeueFunctor,
+    const void* address, NOESCAPE const DequeueFunctor& dequeueFunctor,
     NOESCAPE const FinishFunctor& finishFunctor)
 {
     unsigned hash = hashAddress(address);
@@ -517,24 +483,7 @@ bool dequeue(
     for (;;) {
         Hashtable* myHashtable = ensureHashtable();
         unsigned index = hash % myHashtable->data.size();
-        Atomic<Bucket*>& bucketPointer = myHashtable->data[index];
-        Bucket* bucket = bucketPointer.load();
-        if (!bucket) {
-            if (bucketMode == BucketMode::IgnoreEmpty)
-                return false;
-
-            for (;;) {
-                bucket = bucketPointer.load();
-                if (!bucket) {
-                    bucket = new Bucket();
-                    if (!bucketPointer.compareExchangeWeak(nullptr, bucket)) {
-                        delete bucket;
-                        continue;
-                    }
-                }
-                break;
-            }
-        }
+        Bucket* bucket = myHashtable->data[index].load();
 
         bucket->lock.lock();
 
@@ -613,7 +562,7 @@ NEVER_INLINE ParkingLot::ParkResult ParkingLot::parkConditionallyImpl(
 
     bool didDequeue = false;
     dequeue(
-        address, BucketMode::IgnoreEmpty,
+        address,
         [&] (ThreadData* element, bool) {
             if (element == me) {
                 didDequeue = true;
@@ -693,15 +642,11 @@ NEVER_INLINE void ParkingLot::unparkCountImpl(
     bool timeToBeFair = false;
     dequeue(
         address,
-        // EnsureNonEmpty, so that the callback runs even when there is nothing to dequeue, and
-        // runs holding the bucket lock. The lock is what serializes the callback's decision
-        // against a thread that is on its way to parking: without it, that thread's validation
-        // could still observe the pre-callback state and enqueue itself after we have concluded
-        // the queue is empty, leaving it asleep with nobody left to wake it. The token-less forms have
-        // nothing to serialize but take this path too: the bucket this materializes lives in the
-        // hashtable slot and is reused forever after, so the cost is one allocation per slot rather
-        // than per call, and once a slot has had a waiter IgnoreEmpty would take the lock as well.
-        BucketMode::EnsureNonEmpty,
+        // The callback runs even when there is nothing to dequeue, and runs holding the bucket lock.
+        // The lock is what serializes the callback's decision against a thread that is on its way to
+        // parking: without it, that thread's validation could still observe the pre-callback state and
+        // enqueue itself after we have concluded the queue is empty, leaving it asleep with nobody left
+        // to wake it.
         [&] (ThreadData* element, bool passedTimeToBeFair) {
             if (element->address != address)
                 return DequeueResult::Ignore;
@@ -747,8 +692,6 @@ NEVER_INLINE void ParkingLot::forEachImpl(NOESCAPE const ScopedLambda<void(uintp
     Hashtable* currentHashtable = hashtable.load();
     for (unsigned i = currentHashtable->data.size(); i--;) {
         Bucket* bucket = currentHashtable->data[i].load();
-        if (!bucket)
-            continue;
         for (RefPtr currentThreadData = bucket->queueHead; currentThreadData; currentThreadData = currentThreadData->nextInQueue)
             callback(reinterpret_cast<uintptr_t>(static_cast<ThreadData*>(currentThreadData)), currentThreadData->address);
     }

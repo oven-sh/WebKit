@@ -88,6 +88,10 @@ public:
 
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(RegExp, m_flags); }
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }
+#if ENABLE(YARR_JIT)
+    // For tests: how many matches the JIT's code has left because it had read too much.
+    unsigned matchesBehindReadLimit() const { return m_regExpJITCode ? m_regExpJITCode->matchesBehindReadLimit() : 0; }
+#endif
     static constexpr ptrdiff_t offsetOfState() { return OBJECT_OFFSETOF(RegExp, m_state); }
 #if ENABLE(AOT)
     static constexpr uint8_t stateWithImageCode() { return ImageCode; }
@@ -199,17 +203,24 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
     // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure, in which case the caller falls back to match().
     template<typename CharacterType>
-    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
+    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContext& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
 #endif
 
-    bool hasCode()
+#if ENABLE(AOT)
+    bool isFromImage() const { return m_state == ImageCode || m_state == ImageCodeBehindLimit || m_state == ImageAtom; }
+#endif
+
+    // True in the states that a match seldom meets.
+    bool isBehindLimitOrHasImageCode() const
     {
 #if ENABLE(AOT)
-        if (m_state == ImageCode || m_state == ImageAtom)
-            return true;
+        return m_state >= ImageCode && m_state <= ImageCodeBehindLimit;
+#else
+        return m_state == JITCodeBehindLimit;
 #endif
-        return m_state == JITCode || m_state == ByteCode;
     }
+
+    bool hasCode() const { return m_state > ParseError && m_state < NotCompiled; }
 
     bool hasCodeFor(Yarr::CharSize);
     bool hasMatchOnlyCodeFor(Yarr::CharSize);
@@ -280,27 +291,51 @@ private:
     void finishCreationFromImage(VM&, const AOT::ImageRegExp&);
     bool takeCodeFromImage(VM&);
     int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
+    int matchInStateBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    std::optional<int> interpretBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    int interpretWithoutLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;
     void crashIfLiteralIsInterpreted() const;
 #endif
 
+    // The states with code stand together, and so do those of isBehindLimitOrHasImageCode(). A match compares with ImageCode once to tell it from those in front of it and behind it.
     enum RegExpState : uint8_t {
         ParseError,
         JITCode,
         ByteCode,
 #if ENABLE(AOT)
         ImageCode,
+#endif
+        JITCodeBehindLimit, // Has the code too, but the interpreter had to finish the last search: see YarrCodeBlock::startsInInterpreter().
+#if ENABLE(AOT)
+        ImageCodeBehindLimit, // The same for code from an image. Compiled code only looks for ImageCode, and calls match() here.
         ImageAtom,
 #endif
         NotCompiled
     };
 
     void byteCodeCompileIfNecessary(VM*, BytecodeIsFor = BytecodeIsFor::Interpreter);
+    // For a search that has stopped with JSRegExpResult::Interrupted. Where the VM terminates, the exception is thrown and there is no match. Else these go on with the search.
+    static bool terminateIfRequested(JSGlobalObject*, VM&);
+    int interpretInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
 #if ENABLE(YARR_JIT)
+    // May return JSRegExpResult::JITCodeFailure. The offsets are null for code that only matches.
+    // Code that writes offsets has kept the place where its last attempt began in the first one. So a match needs nothing but the start from the result of the code.
+    static MatchResult interruptedResult(const int* offsetVector) { return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::Interrupted), static_cast<unsigned>(offsetVector[0])); }
+    MatchResult continueInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, MatchResult interrupted);
+    MatchResult matchBehindLongSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
-    int matchBehindMatchLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
-    MatchResult matchBehindMatchLimit(VM&, StringView, unsigned startOffset);
+    int matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    MatchResult matchBehindMatchLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
+    // For a match that the JIT has given up because it reads the same characters again and again, once there is bytecode.
+    int matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    MatchResult matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
+    int matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
+    MatchResult matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
+    void didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work);
+    void setIsBehindLimit(bool);
+    Yarr::YarrCodeBlock* codeWithoutReadLimit(VM&, StringView, Yarr::ExecutionMode);
 #endif
 
     void compile(VM*, Yarr::CharSize, std::optional<StringView> sampleString);
