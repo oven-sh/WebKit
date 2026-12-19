@@ -267,6 +267,15 @@ private:
     template<Yarr::MatchFrom thread>
     MatchResult matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
 
+    // The bytecode's answer.
+    template<Yarr::MatchFrom thread>
+    int interpretFrom(VM&, StringView, unsigned startOffset, int* offsetVector);
+    // On the VM's thread. The first stops the match when a trap waits for the VM, and handles the trap: -1 if that throws. See Yarr::TrapPoll.
+    int interpretPollingTraps(VM&, StringView, unsigned startOffset, int* offsetVector);
+    int interpretIgnoringTraps(VM&, StringView, unsigned startOffset, int* offsetVector);
+    // For a match without an ovector that the JIT's code has given up with JSRegExpResult::ErrorInterrupted.
+    MatchResult matchAfterInterruption(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
+
     friend class RegExpCache;
     RegExp(VM&, const String&, OptionSet<Yarr::Flags>);
     void finishCreation(VM&);

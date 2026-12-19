@@ -43,6 +43,8 @@ public:
     MatchingContextHolder(VM&, RegExp*, MatchFrom);
     ~MatchingContextHolder();
 
+    // Code that polls the VM's traps reads the VM from here (YarrGenerator::loadTrapBitsAddress).
+    static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(MatchingContextHolder, m_vm); }
     static constexpr ptrdiff_t offsetOfStackLimit() { return OBJECT_OFFSETOF(MatchingContextHolder, m_stackLimit); }
     static constexpr ptrdiff_t offsetOfFreeList() { return OBJECT_OFFSETOF(MatchingContextHolder, m_freeList); }
 
@@ -50,14 +52,50 @@ public:
     void* freeList() const { return m_freeList; }
 
 private:
-    VM& m_vm;
+    VM* m_vm;
     void* m_stackLimit;
     void* m_freeList { nullptr };
     MatchFrom m_matchFrom;
 };
 
+// For a matcher that is written in C++: whether a trap waits for the VM. The matcher asks where the JIT's code polls (YarrGenerator::pollTraps() in
+// YarrJIT.cpp), and gives the match up with no result when the answer is yes. It holds locks then, so it does not handle the trap: whoever made this
+// does, and makes the match again without it (RegExp::interpretPollingTraps()).
+class TrapPoll {
+    WTF_FORBID_HEAP_ALLOCATION;
+    WTF_MAKE_NONCOPYABLE(TrapPoll);
+public:
+    explicit TrapPoll(VM& vm)
+        : m_trapBits(static_cast<const Atomic<VMTraps::BitField>*>(vm.traps().trapBitsAddress()))
+    {
+    }
+
+    // For a match that nothing stops. It never says yes, so every thread can ask it.
+    static TrapPoll& none() { return s_none; }
+
+    ALWAYS_INLINE bool shouldStop()
+    {
+        if (!(m_trapBits->loadRelaxed() & VMTraps::NonDebuggerAsyncEvents)) [[likely]]
+            return false;
+        m_hasStopped = true;
+        return true;
+    }
+    bool hasStopped() const { return m_hasStopped; }
+
+private:
+    constexpr TrapPoll() = default;
+
+    static inline constinit const Atomic<VMTraps::BitField> s_noTrapBits { 0 };
+    static TrapPoll s_none;
+
+    const Atomic<VMTraps::BitField>* const m_trapBits { &s_noTrapBits };
+    bool m_hasStopped { false };
+};
+
+inline constinit TrapPoll TrapPoll::s_none;
+
 inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, MatchFrom matchFrom)
-    : m_vm(vm)
+    : m_vm(&vm)
     , m_matchFrom(matchFrom)
 {
     if (matchFrom == MatchFrom::VMThread) {
@@ -72,7 +110,7 @@ inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, Matc
 inline MatchingContextHolder::~MatchingContextHolder()
 {
     if (m_matchFrom == MatchFrom::VMThread)
-        m_vm.m_executingRegExp = nullptr;
+        m_vm->m_executingRegExp = nullptr;
 }
 
 } } // namespace JSC::Yarr

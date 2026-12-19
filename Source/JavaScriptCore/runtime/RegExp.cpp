@@ -604,8 +604,7 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpCompiledCodeFailures);
         countInterpretedMatch(vm);
     }
-    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    return interpretFrom<Yarr::MatchFrom::VMThread>(vm, s, startOffset, offsetVector);
 }
 
 bool RegExp::collectMatchesOfOneSetOrRun(VM& vm, StringView subject, Vector<unsigned, 128>& matches)
@@ -624,6 +623,37 @@ void RegExp::countInterpretedMatch(VM& vm)
 }
 #endif
 
+// The matcher stops when a trap waits for the VM, and the trap is handled here, where the matcher holds none of its locks. If that throws, the
+// answer is -1. If it throws nothing (a termination that is deferred, a watchdog with time left), the match is made again and runs to its end: a
+// trap that nothing takes away cannot stop it forever.
+NEVER_INLINE int RegExp::interpretPollingTraps(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    unsigned* output = reinterpret_cast<unsigned*>(offsetVector);
+    Yarr::TrapPoll trapPoll(vm);
+    int result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, output, &trapPoll);
+    if (!trapPoll.hasStopped()) [[likely]]
+        return result;
+    if (vm.hasExceptionsAfterHandlingTraps())
+        return -1;
+    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, output);
+}
+
+NEVER_INLINE int RegExp::interpretIgnoringTraps(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+}
+
+// The match that fills an ovector handles the trap: it stops as this one did if the trap still waits, and then throws or lets the bytecode make the match.
+NEVER_INLINE MatchResult RegExp::matchAfterInterruption(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
+{
+    Vector<int, 32> ovector;
+    ovector.grow(offsetVectorSize());
+    int position = matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset, ovector.mutableSpan());
+    return position >= 0 ? MatchResult(position, ovector[1]) : MatchResult::failed();
+}
+
 #if ENABLE(YARR_JIT)
 NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
@@ -634,7 +664,15 @@ NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned st
             m_state = ByteCode;
     }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    unsigned* output = reinterpret_cast<unsigned*>(offsetVector);
+    Yarr::TrapPoll trapPoll(vm);
+    int result = Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, output, &trapPoll);
+    // As in interpretPollingTraps().
+    if (!trapPoll.hasStopped()) [[likely]]
+        return result;
+    if (vm.hasExceptionsAfterHandlingTraps())
+        return -1;
+    return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, output);
 }
 
 NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned startOffset)

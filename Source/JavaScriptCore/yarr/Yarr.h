@@ -63,6 +63,8 @@ static constexpr unsigned matchLimit = 100000000;
 
 enum class MatchFrom { VMThread, CompilerThread };
 
+class TrapPoll;
+
 enum class JSRegExpResult {
     Match = 1,
     NoMatch = 0,
@@ -71,6 +73,8 @@ enum class JSRegExpResult {
     ErrorHitLimit = -3,
     ErrorNoMemory = -4,
     ErrorInternal = -5,
+    // The match stopped because a trap waits for the VM (a termination, a watchdog). RegExp::matchInlineOnce() handles the trap.
+    ErrorInterrupted = -6,
 };
 
 enum class CharSize : uint8_t {

@@ -33,6 +33,7 @@
 #include "SuperSampler.h"
 #include "Yarr.h"
 #include "YarrCanonicalize.h"
+#include "YarrMatchingContextHolder.h"
 #include <numeric>
 #include <wtf/BitVector.h>
 #include <wtf/BumpPointerAllocator.h>
@@ -1855,6 +1856,8 @@ public:
 
 #define MATCH_NEXT() { if (verbose) { dataLog(" - Match\n"); if (btrack) { dataLog("  Matching\n"); btrack = false; } }  ++context->term; goto matchAgain; }
 #define BACKTRACK() { if (verbose) { dataLog(" - Backtrack\n"); if (!btrack) { dataLog("  Backtracking\n"); btrack = true; } } --context->term; goto backtrack; }
+// For where a failure goes forward again, to terms that it has matched before: the match stops there if a trap waits for the VM. See TrapPoll.
+#define MATCH_NEXT_BEHIND_BACKTRACK() { if (m_trapPoll.shouldStop()) [[unlikely]] return JSRegExpResult::ErrorInterrupted; MATCH_NEXT(); }
 #define currentTerm() (disjunction->terms[context->term])
 
 #define DUMP_TERM() \
@@ -1904,6 +1907,10 @@ public:
             dataLogLnIf(verbose, "      Reached match limit - Returning ErrorHitLimit");
             return JSRegExpResult::ErrorHitLimit;
         }
+
+        // A group or a lookaround begins, or begins another turn: as at MATCH_NEXT_BEHIND_BACKTRACK().
+        if (m_trapPoll.shouldStop()) [[unlikely]]
+            return JSRegExpResult::ErrorInterrupted;
 
         ByteTermDumper termDumper(compileMode);
 
@@ -2228,7 +2235,7 @@ public:
             int offset = currentTerm().alternative.next;
             context->term += offset;
             if (offset > 0)
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
 
             if (input.atEnd() || pattern->sticky()) {
                 DUMP_EXTRA("- Return NoMatch\n");
@@ -2254,7 +2261,7 @@ public:
                 context->term += next;
             }
 
-            MATCH_NEXT();
+            MATCH_NEXT_BEHIND_BACKTRACK();
         }
         case ByteTerm::Type::BodyAlternativeEnd:
             RELEASE_ASSERT_NOT_REACHED();
@@ -2264,7 +2271,7 @@ public:
             int offset = currentTerm().alternative.next;
             context->term += offset;
             if (offset > 0)
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         }
         case ByteTerm::Type::AlternativeEnd: {
@@ -2285,28 +2292,28 @@ public:
         case ByteTerm::Type::PatternCharacterGreedy:
         case ByteTerm::Type::PatternCharacterNonGreedy:
             if (backtrackPatternCharacter(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::PatternCasedCharacterOnce:
         case ByteTerm::Type::PatternCasedCharacterFixed:
         case ByteTerm::Type::PatternCasedCharacterGreedy:
         case ByteTerm::Type::PatternCasedCharacterNonGreedy:
             if (backtrackPatternCasedCharacter(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::CharacterClass:
             if (backtrackCharacterClass(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::BackReference:
             if (backtrackBackReference(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpattern: {
             JSRegExpResult result = backtrackParentheses(currentTerm(), context);
 
             if (result == JSRegExpResult::Match) {
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             } else if (result != JSRegExpResult::NoMatch)
                 return result;
 
@@ -2314,27 +2321,27 @@ public:
         }
         case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
             if (backtrackParenthesesOnceBegin(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
             if (backtrackParenthesesOnceEnd(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternTerminalBegin:
             if (backtrackParenthesesTerminalBegin(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
             if (backtrackParenthesesTerminalEnd(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionBegin:
             if (backtrackParentheticalAssertionBegin(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionEnd:
             if (backtrackParentheticalAssertionEnd(currentTerm(), context))
-                MATCH_NEXT();
+                MATCH_NEXT_BEHIND_BACKTRACK();
             BACKTRACK();
 
         case ByteTerm::Type::CheckInput:
@@ -2435,7 +2442,7 @@ public:
     JSRegExpResult result() const { return m_result; }
     unsigned remainingTurns() const { return remainingMatchCount; }
 
-    Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, bool triesEveryPlace = false)
+    Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, TrapPoll* trapPoll, bool triesEveryPlace = false)
         : pattern(pattern)
         , compileMode(pattern->compileMode())
         , output(output)
@@ -2444,10 +2451,12 @@ public:
         , noNewlineBefore(start)
         , remainingMatchCount(matchLimit)
         , m_usesRequiredTexts(!triesEveryPlace && !pattern->m_requiredTexts.isEmpty())
+        , m_trapPoll(trapPoll ? *trapPoll : TrapPoll::none())
     {
     }
 
 private:
+
     NODELETE inline bool isLegacyCompilation() const { return compileMode == CompileMode::Legacy; }
     NODELETE inline bool isUnicodeCompilation() const { return compileMode == CompileMode::Unicode; }
     NODELETE inline bool isUnicodeSetsCompilation() const { return compileMode == CompileMode::UnicodeSets; }
@@ -2488,6 +2497,7 @@ private:
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };
     bool m_usesRequiredTexts;
+    TrapPoll& m_trapPoll;
 };
 
 class ByteCompiler {
@@ -3507,16 +3517,16 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     return bytecode;
 }
 
-static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false)
+static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, TrapPoll* trapPoll, bool triesEveryPlace = false)
 {
     if (input.is8Bit()) {
-        Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, triesEveryPlace);
+        Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, trapPoll, triesEveryPlace);
         unsigned matchStart = interpreter.interpret();
         result = interpreter.result();
         remainingTurns = interpreter.remainingTurns();
         return matchStart;
     }
-    Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, triesEveryPlace);
+    Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, trapPoll, triesEveryPlace);
     unsigned matchStart = interpreter.interpret();
     result = interpreter.result();
     remainingTurns = interpreter.remainingTurns();
@@ -3524,18 +3534,18 @@ static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, u
 }
 
 // Not for where time matters: there the second match is made in interpretBehindFlatProgram().
-static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy = FlatMatchPolicy::HandsOverEarly)
+static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program, StringView input, unsigned start, unsigned* output, TrapPoll* trapPoll, FlatMatchPolicy policy = FlatMatchPolicy::HandsOverEarly)
 {
     unsigned remainingTurns = program.remainingTurns;
-    JSRegExpResult result = matchFlatProgram(program, input, start, output, policy);
+    JSRegExpResult result = matchFlatProgram(program, input, start, output, policy, trapPoll);
     if (result != JSRegExpResult::JITCodeFailure)
         return result;
     program.remainingTurns = remainingTurns;
-    return matchFlatProgramBehindSurrogate(program, input, start, output, policy);
+    return matchFlatProgramBehindSurrogate(program, input, start, output, policy, trapPoll);
 }
 
 // Answers nothing where the pattern has no such program, or the program has given up before the turns ran out.
-static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns)
+static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns, TrapPoll* trapPoll)
 {
     ConcurrentJSLocker locker(bytecode->m_lock);
     if (!bytecode->m_hasAskedForFlatProgramThatCountsTurns) {
@@ -3558,7 +3568,7 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
     if (!program)
         return std::nullopt;
     program->remainingTurns = matchLimit;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output, trapPoll);
     remainingTurns = program->remainingTurns;
     if (result == JSRegExpResult::ErrorNoMemory || result == JSRegExpResult::JITCodeFailure || (result == JSRegExpResult::ErrorHitLimit && remainingTurns))
         return std::nullopt;
@@ -3568,7 +3578,7 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
 static bool hasGivenUp(JSRegExpResult);
 
 // Answers nothing where the pattern has no such program, or it has given up too.
-static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, TrapPoll* trapPoll)
 {
     FlatProgram* program { nullptr };
     {
@@ -3588,7 +3598,7 @@ static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* byteco
     }
     if (!program)
         return std::nullopt;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output, trapPoll);
     if (hasGivenUp(result))
         return std::nullopt;
     return result;
@@ -3599,7 +3609,7 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     JSRegExpResult bytecodeResult { JSRegExpResult::NoMatch };
     unsigned bytecodeRemainingTurns { 0 };
     Vector<unsigned, 32> bytecodeOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-    interpretBytecode(bytecode, input, start, bytecodeOutput.mutableSpan().data(), bytecodeResult, bytecodeRemainingTurns, program.jitCountsTurns);
+    interpretBytecode(bytecode, input, start, bytecodeOutput.mutableSpan().data(), bytecodeResult, bytecodeRemainingTurns, nullptr, program.jitCountsTurns);
     validateFlatProgramResult(program, input, start, { flatResult, output }, { bytecodeResult, bytecodeOutput.span().data() });
     if (flatResult == JSRegExpResult::JITCodeFailure) {
         Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
@@ -3608,11 +3618,11 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     }
 
     Vector<unsigned, 32> memoOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-    JSRegExpResult memoResult = matchFlatProgramWithSurrogates(program, input, start, memoOutput.mutableSpan().data(), FlatMatchPolicy::RemembersFromStart);
+    JSRegExpResult memoResult = matchFlatProgramWithSurrogates(program, input, start, memoOutput.mutableSpan().data(), nullptr, FlatMatchPolicy::RemembersFromStart);
     validateFlatProgramResult(program, input, start, { memoResult, memoOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
     Vector<unsigned, 32> droppingOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-    if (auto droppingResult = matchDroppingFrames(bytecode, input, start, droppingOutput.mutableSpan().data()))
+    if (auto droppingResult = matchDroppingFrames(bytecode, input, start, droppingOutput.mutableSpan().data(), nullptr))
         validateFlatProgramResult(program, input, start, { *droppingResult, droppingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
     for (const FlatProgram* second : { program.programThatFindsEndsOfRuns.get(), program.programThatStepsBackwardByCharacter.get() }) {
@@ -3620,14 +3630,14 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
             continue;
         for (FlatMatchPolicy policy : { FlatMatchPolicy::HandsOverEarly, FlatMatchPolicy::RemembersFromStart }) {
             Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-            JSRegExpResult secondResult = matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data(), policy);
+            JSRegExpResult secondResult = matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data(), nullptr, policy);
             validateFlatProgramResult(*second, input, start, { secondResult, secondOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
         }
     }
 
     unsigned remainingTurns { 0 };
     Vector<unsigned, 32> countingOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-    auto countingResult = matchCountingTurns(bytecode, input, start, countingOutput.mutableSpan().data(), remainingTurns);
+    auto countingResult = matchCountingTurns(bytecode, input, start, countingOutput.mutableSpan().data(), remainingTurns, nullptr);
     if (!countingResult || bytecodeResult == JSRegExpResult::ErrorNoMemory)
         return;
     validateFlatProgramResult(program, input, start, { *countingResult, countingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
@@ -3649,11 +3659,11 @@ static bool hasGivenUp(JSRegExpResult flatResult)
 }
 
 // The steps of a program that keeps a table are no measure of those of the JIT, so they are not counted against its limit.
-static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output)
+static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output, TrapPoll* trapPoll)
 {
     if (!program.memoRows)
         return offsetNoMatch;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersBehindMatchLimit);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, trapPoll, FlatMatchPolicy::RemembersBehindMatchLimit);
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
 }
 
@@ -3662,29 +3672,29 @@ bool remembersFailedSearches(const BytecodePattern& bytecode)
     return bytecode.m_flatProgram && bytecode.m_flatProgram->memoRows;
 }
 
-NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, TrapPoll* trapPoll)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpretBehindMatchLimit);
-    return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output) : offsetNoMatch;
+    return bytecode->m_flatProgram ? matchRememberingFailedSearches(*bytecode->m_flatProgram, input, start, output, trapPoll) : offsetNoMatch;
 }
 
-static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
+static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult, TrapPoll* trapPoll)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
-        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output);
+        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output, FlatMatchPolicy::HandsOverEarly, trapPoll);
         if (!hasGivenUp(flatResult))
             return flatResult == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
-        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns)) {
+        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns, trapPoll)) {
             if (*result == JSRegExpResult::ErrorHitLimit)
-                return matchRememberingFailedSearches(program, input, start, output);
+                return matchRememberingFailedSearches(program, input, start, output, trapPoll);
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
         }
     }
     if (flatResult == JSRegExpResult::ErrorNoMemory) {
-        if (auto result = matchDroppingFrames(bytecode, input, start, output))
+        if (auto result = matchDroppingFrames(bytecode, input, start, output, trapPoll))
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
     if (!bytecode->m_body) {
@@ -3704,21 +3714,21 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, trapPoll, program.jitCountsTurns);
     if (result == JSRegExpResult::ErrorHitLimit)
-        return matchRememberingFailedSearches(program, input, start, output);
+        return matchRememberingFailedSearches(program, input, start, output, trapPoll);
     return matchStart;
 }
 
-static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, TrapPoll* trapPoll)
 {
-    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output);
+    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output, FlatMatchPolicy::HandsOverEarly, trapPoll);
     if (bytecode->m_body) [[unlikely]]
         validateFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, flatResult, output);
     if (flatResult == JSRegExpResult::Match)
         return output[0];
     if (hasGivenUp(flatResult)) [[unlikely]]
-        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult);
+        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult, trapPoll);
     return offsetNoMatch;
 }
 
@@ -3730,7 +3740,7 @@ static void validateRequiredTexts(BytecodePattern* bytecode, StringView input, u
     auto answer = [&](Vector<unsigned, 32>& output, bool triesEveryPlace) {
         JSRegExpResult result { JSRegExpResult::NoMatch };
         unsigned remainingTurns { 0 };
-        interpretBytecode(bytecode, input, start, output.mutableSpan().data(), result, remainingTurns, triesEveryPlace);
+        interpretBytecode(bytecode, input, start, output.mutableSpan().data(), result, remainingTurns, nullptr, triesEveryPlace);
         return result;
     };
     Vector<unsigned, 32> output(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
@@ -3757,17 +3767,17 @@ bool collectMatchesOfOneSetOrRun(BytecodePattern* bytecode, StringView input, Ve
     return program && program->isOneSetOrRun && !bytecode->m_body && collectMatchesOfOneSetOrRun(*program, input, matches);
 }
 
-NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, TrapPoll* trapPoll)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpret);
     SuperSamplerScope superSamplerScope(false);
     if (Options::validateRegExpFlatProgram()) [[unlikely]]
         validateRequiredTexts(bytecode, input, start);
     if (bytecode->m_flatProgram) [[unlikely]]
-        return interpretFlatProgram(bytecode, input, start, output);
+        return interpretFlatProgram(bytecode, input, start, output, trapPoll);
     if (input.is8Bit())
-        return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret();
-    return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret();
+        return Interpreter<Latin1Character>(bytecode, output, input.span8(), start, trapPoll).interpret();
+    return Interpreter<char16_t>(bytecode, output, input.span16(), start, trapPoll).interpret();
 }
 
 // These should be the same for both char16_t & Latin1Character.

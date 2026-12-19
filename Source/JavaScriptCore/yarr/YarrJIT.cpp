@@ -2939,7 +2939,7 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
     void generateJITFailReturn()
     {
-        if (m_abortExecution.empty() && m_hitMatchLimit.empty())
+        if (m_abortExecution.empty() && m_hitMatchLimit.empty() && m_trapExits.empty())
             return;
 
         MacroAssembler::JumpList finishExiting;
@@ -2953,6 +2953,14 @@ class YarrGenerator final : public YarrJITInfo {
             finishExiting.append(m_jit.jump());
         }
 
+#if !defined(YARR_FOR_IMAGE)
+        if (!m_trapExits.empty()) {
+            m_trapExits.link(&m_jit);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorInterrupted)), m_regs.returnRegister);
+            finishExiting.append(m_jit.jump());
+        }
+
+#endif
         if (!m_hitMatchLimit.empty()) {
             m_hitMatchLimit.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
@@ -4286,6 +4294,7 @@ class YarrGenerator final : public YarrJITInfo {
 
             m_jit.sub32(MacroAssembler::TrustedImm32(1), matchAmount);
             storeToFrame(matchAmount, parenthesesFrameLocation + BackTrackInfoBackReference::matchAmountIndex());
+            pollTraps();
             m_jit.jump(op.m_reentry);
             break;
         }
@@ -4310,6 +4319,7 @@ class YarrGenerator final : public YarrJITInfo {
 
             m_jit.add32(MacroAssembler::TrustedImm32(1), matchAmount);
             storeToFrame(matchAmount, parenthesesFrameLocation + BackTrackInfoBackReference::matchAmountIndex());
+            pollTraps();
             m_jit.jump(op.m_reentry);
 
             nonGreedyFailures.link(&m_jit);
@@ -5079,6 +5089,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (term->possessive()) {
             // When term is possessive, we do not need to do backtracking.
             // Just rewind index completely and falling through to the next backtracking.
+            pollTraps();
             loadFromFrame(term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
             if (m_decodeSurrogatePairs && !U_IS_BMP(term->patternCharacter))
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister);
@@ -5098,6 +5109,7 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(MacroAssembler::TrustedImm32(characterWidth), m_regs.index);
         else
             m_jit.sub32(MacroAssembler::TrustedImm32(characterWidth), m_regs.index);
+        pollTraps();
         m_jit.jump(op.m_reentry);
     }
 
@@ -5171,6 +5183,7 @@ class YarrGenerator final : public YarrJITInfo {
             }
             m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
 
+            pollTraps();
             m_jit.jump(op.m_reentry);
             nonGreedyFailures.link(&m_jit);
         }
@@ -5693,6 +5706,7 @@ class YarrGenerator final : public YarrJITInfo {
     {
         MacroAssembler::Jump hasGivenEverythingBack = m_jit.branch32(MacroAssembler::Equal, m_regs.index, frameAddress().withOffset(beginSlot * sizeof(void*)));
         m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
+        pollTraps();
         m_jit.jump(op.m_reentry);
         hasGivenEverythingBack.link(&m_jit);
         loadFromFrame(endSlot, m_regs.index);
@@ -5916,6 +5930,7 @@ class YarrGenerator final : public YarrJITInfo {
         // Important thing is possessive in YarrJIT is optional optimization flag: we can leverage this only when we can use it easily.
         // We can completely ignore this flag and still this is OK.
         if (term->possessive() && (!m_decodeSurrogatePairs || term->isFixedWidthCharacterClass())) {
+            pollTraps();
             loadFromFrame(term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
             if (m_decodeSurrogatePairs && term->characterClass->hasNonBMPCharacters())
                 m_jit.lshift32(MacroAssembler::TrustedImm32(1), countRegister); // 2 code units per match.
@@ -5959,11 +5974,13 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.add32(character, m_regs.index);
             else
                 m_jit.sub32(character, m_regs.index);
+            pollTraps();
             m_jit.jump(op.m_reentry);
 
             backtrackToBegin.link(&m_jit);
             loadFromFrame(term->frameLocation + BackTrackInfoCharacterClass::beginIndex(), m_regs.index);
         }
+        pollTraps();
         m_jit.jump(op.m_reentry);
     }
 
@@ -6056,6 +6073,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
         m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
 
+        pollTraps();
         m_jit.jump(op.m_reentry);
 
         if (!nonGreedyFailuresDecrementIndex.empty()) {
@@ -6502,13 +6520,25 @@ class YarrGenerator final : public YarrJITInfo {
     void backtrackBodyAlternativeWithDispatch(YarrOp& op)
     {
         size_t retryOp = op.m_bodyAltDispatchInfo->retryOp;
-        MacroAssembler::Label target;
         if (retryOp == notFound) {
-            target = alternativeBeginOp(op).m_bodyAltDispatchInfo->advanceLabel;
+            MacroAssembler::Label target = alternativeBeginOp(op).m_bodyAltDispatchInfo->advanceLabel;
             ASSERT(target.isSet());
-        } else
-            target = m_ops[retryOp].m_reentry;
-        m_backtrackingState.linkTo(target, &m_jit);
+            linkBacktracksToNextStart(op, target);
+            return;
+        }
+        m_backtrackingState.linkTo(m_ops[retryOp].m_reentry, &m_jit);
+    }
+
+    // For the failures of the last alternative that can match at a start, where the code at the label goes on to the next start.
+    void linkBacktracksToNextStart(const YarrOp& op, MacroAssembler::Label label)
+    {
+        if (!m_pollsTrapsBetweenStarts || m_backtrackingState.isEmpty()) {
+            m_backtrackingState.linkTo(label, &m_jit);
+            return;
+        }
+        m_backtrackingState.link(*this, op);
+        pollTraps();
+        m_jit.jump(label);
     }
 
     void generate()
@@ -7335,6 +7365,7 @@ class YarrGenerator final : public YarrJITInfo {
                 // The iteration consumed input, or it is the one empty iteration that a minimum of
                 // one accepts. Loop back up to the head of the subpattern.
 #endif
+                pollTrapsBetweenTurns(*term);
                 m_jit.jump(beginOp.m_reentry);
 
                 // This is the entry point to jump to when we stop matching - we will
@@ -7438,6 +7469,7 @@ class YarrGenerator final : public YarrJITInfo {
                 storeToFrame(countTemporary, parenthesesFrameLocation + BackTrackInfoParentheses::matchAmountIndex());
 
                 // If we haven't matched enough times yet, loop back.
+                pollTrapsBetweenTurns(*term);
                 m_jit.branch32(MacroAssembler::Below, countTemporary, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(beginOp.m_reentry, &m_jit);
 #if defined(YARR_FOR_IMAGE)
                 tookNoInput.link(&m_jit);
@@ -7554,6 +7586,7 @@ class YarrGenerator final : public YarrJITInfo {
                     // maximum iteration count (FixedCount has max == N, so it stops at
                     // exactly N; Greedy with an infinite max always loops back). If we get
                     // a failed match from after the parentheses we re-enter at this label.
+                    pollTrapsBetweenTurns(*term);
                     if (term->quantityMaxCount != quantifyInfinite)
                         m_jit.branch32(MacroAssembler::Below, countTemporary, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(beginOp.m_reentry, &m_jit);
                     else
@@ -7566,8 +7599,10 @@ class YarrGenerator final : public YarrJITInfo {
                     // For NonGreedy parentheses, link the jump from before the subpattern to here.
                     // For min > 0, run min mandatory iterations before lazily falling through:
                     // if matchAmount < min, loop back to BEGIN.reentry to run another iteration.
-                    if (term->quantityMinCount)
+                    if (term->quantityMinCount) {
+                        pollTrapsBetweenTurns(*term);
                         m_jit.branch32(MacroAssembler::Below, countTemporary, MacroAssembler::Imm32(term->quantityMinCount)).linkTo(beginOp.m_reentry, &m_jit);
+                    }
                     beginOp.m_jumps.link(&m_jit);
                     defineReentryLabel(op);
                     break;
@@ -7711,6 +7746,7 @@ class YarrGenerator final : public YarrJITInfo {
                         // alternative. Materialise the failure flow, then advance from
                         // this alternative's claim.
                         m_backtrackingState.link(*this, op);
+                        pollTrapsBetweenStarts();
                         YarrOp* beginOp = &op;
                         while (beginOp->m_op != YarrOpCode::BodyAlternativeBegin)
                             beginOp = &m_ops[beginOp->m_previousOp];
@@ -7749,11 +7785,12 @@ class YarrGenerator final : public YarrJITInfo {
                         // (in which case we omit the store of the start index until the pattern has matched)
                         // then we can just link the backtrack out of the last alternative straight to the
                         // head of the first alternative.
-                        m_backtrackingState.linkTo(beginOp->m_reentry, &m_jit);
+                        linkBacktracksToNextStart(op, beginOp->m_reentry);
                     } else {
                         // We need to generate a trampoline of code to execute before looping back
                         // around to the first alternative.
                         m_backtrackingState.link(*this, op);
+                        pollTrapsBetweenStarts();
                         if (auto* dispatchInfo = beginOp->m_bodyAltDispatchInfo) {
                             dispatchInfo->advanceLabel = m_jit.label();
                             dispatchInfo->failures.linkTo(dispatchInfo->advanceLabel, &m_jit);
@@ -7895,6 +7932,8 @@ class YarrGenerator final : public YarrJITInfo {
                 // For repeating alternatives, link any input check failure from the last alternative to
                 // this point.
                 op.m_jumps.link(&m_jit);
+                if (!m_pattern.sticky())
+                    pollTrapsBetweenStarts();
 
                 bool needsToUpdateMatchStart = !m_pattern.m_body->m_hasFixedSize;
 #if defined(YARR_FOR_IMAGE)
@@ -8163,6 +8202,7 @@ class YarrGenerator final : public YarrJITInfo {
                 if (op.m_op == YarrOpCode::NestedAlternativeEnd && !isDispatchNeverReentered(op)) {
 #endif
                     m_backtrackingState.link(*this, op);
+                    pollTraps();
 
                     // Jump to the return address stored by whichever alternative was taken
                     // (stored during forward generation by NestedAlternativeNext/End, and
@@ -8271,6 +8311,7 @@ class YarrGenerator final : public YarrJITInfo {
 
                 if (term->quantityType != QuantifierType::FixedCount) {
                     m_backtrackingState.link(*this, op);
+                    pollTraps();
 
                     // Check whether we should backtrack back into the parentheses, or if we
                     // are currently in a state where we had skipped over the subpattern
@@ -8528,6 +8569,7 @@ class YarrGenerator final : public YarrJITInfo {
                 unsigned parenthesesFrameLocation = term->frameLocation;
 
                 m_backtrackingState.link(*this, op);
+                pollTraps();
                 switch (term->quantityType) {
                 case QuantifierType::Greedy: {
                     // Check whether we should backtrack back into the parentheses, or if we
@@ -12737,6 +12779,194 @@ class YarrGenerator final : public YarrJITInfo {
     }
 #endif
 
+    // A match can take longer than any time limit: /(a+)+$/ takes a time that doubles with each "a" of a subject that it does not match. In
+    // that time the thread hears nothing that the VM asks of it, the termination of a worker and the timeout of node:vm among them. So the
+    // code reads the VM's trap bits before it runs code that it has run before for the same attempt, and leaves the match if one is set
+    // (JSRegExpResult::ErrorInterrupted, which RegExp::matchInlineOnce() handles). There are three such places:
+    //  - where a failure goes back into a term or a group that has matched, to match it another way or to give up what it took;
+    //  - where a counted group begins another turn, if a turn has a loop in it;
+    //  - where the search goes on to the next start, if the pattern has a loop that the first two do not cover.
+    // Between two of them the code makes one pass over the pattern and the input. An alternative that fails and lets the next one try is a
+    // part of that pass, and does not poll. A pattern without any of the three has no poll, and its code is what it was without them.
+    enum class TrapPolls : uint8_t {
+        None,
+        ThroughRegister, // m_trapBitsRegister holds the VM on x86-64, and the address of the bits elsewhere.
+        ThroughMatchingContext, // x86-64 has no register for it: the code reads the VM from the matching context at each poll.
+        AtAbsoluteAddress, // Inlined code is made for one VM.
+    };
+
+#if CPU(X86_64)
+    static constexpr ptrdiff_t offsetOfTrapBitsFromRegister = VM::offsetOfTrapsBits();
+#else
+    // The offset may be more than a load takes.
+    static constexpr ptrdiff_t offsetOfTrapBitsFromRegister = 0;
+#endif
+
+    void pollTraps()
+    {
+        const MacroAssembler::TrustedImm32 events(VMTraps::NonDebuggerAsyncEvents);
+        switch (m_trapPolls) {
+        case TrapPolls::None:
+            return;
+        case TrapPolls::ThroughRegister:
+            m_trapExits.append(m_jit.branchTest32(MacroAssembler::NonZero, MacroAssembler::Address(m_trapBitsRegister, offsetOfTrapBitsFromRegister), events));
+            return;
+        case TrapPolls::ThroughMatchingContext:
+#if CPU(X86_64)
+            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfVM()), MacroAssembler::s_scratchRegister);
+            m_trapExits.append(m_jit.branchTest32(MacroAssembler::NonZero, MacroAssembler::Address(MacroAssembler::s_scratchRegister, VM::offsetOfTrapsBits()), events));
+            return;
+#else
+            break;
+#endif
+        case TrapPolls::AtAbsoluteAddress:
+#if !defined(YARR_FOR_IMAGE)
+            m_trapExits.append(m_jit.branchTest32(MacroAssembler::NonZero, MacroAssembler::AbsoluteAddress(m_vm->traps().trapBitsAddress()), events));
+            return;
+#else
+            break;
+#endif
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    void pollTrapsBetweenStarts()
+    {
+        if (m_pollsTrapsBetweenStarts)
+            pollTraps();
+    }
+
+    void pollTrapsBetweenTurns(const PatternTerm& group)
+    {
+        if (holdsLoop(*group.parentheses.disjunction))
+            pollTraps();
+    }
+
+    // A term that is matched a fixed and small number of times is as good as that many terms in a row.
+    static constexpr unsigned leastFixedCountOfLoop = 32;
+
+    NODELETE static bool isLoop(const PatternTerm& term)
+    {
+        if (term.quantityType == QuantifierType::FixedCount)
+            return term.quantityMaxCount >= leastFixedCountOfLoop;
+        return term.quantityMaxCount != 1;
+    }
+
+    NODELETE static bool isGroup(const PatternTerm& term)
+    {
+        return term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion;
+    }
+
+    NODELETE static bool holdsLoop(const PatternDisjunction& disjunction)
+    {
+        for (auto& alternative : disjunction.m_alternatives) {
+            for (auto& term : alternative->m_terms) {
+                if (isLoop(term) || (isGroup(term) && holdsLoop(*term.parentheses.disjunction)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // A term or a group that a failure behind it goes back into: the first kind of poll.
+    NODELETE static bool holdsChoice(const PatternDisjunction& disjunction, bool isBody)
+    {
+        if (!isBody && disjunction.m_alternatives.size() > 1)
+            return true;
+        for (auto& alternative : disjunction.m_alternatives) {
+            for (auto& term : alternative->m_terms) {
+                if (term.quantityType != QuantifierType::FixedCount || (isGroup(term) && holdsChoice(*term.parentheses.disjunction, false)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // A counted group that has a loop in a turn: the second kind of poll.
+    NODELETE static bool holdsLoopInTurn(const PatternDisjunction& disjunction)
+    {
+        for (auto& alternative : disjunction.m_alternatives) {
+            for (auto& term : alternative->m_terms) {
+                if (!isGroup(term))
+                    continue;
+                if ((isLoop(term) && holdsLoop(*term.parentheses.disjunction)) || holdsLoopInTurn(*term.parentheses.disjunction))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // A loop that can run for an attempt that passes none of the first two kinds of poll. A term that is matched a number of times that varies
+    // polls when a failure goes back into it. These do not: a term with a fixed count, which nothing goes back into; a counted group, which may
+    // be one that nothing goes back into (ParenthesesSubpatternTerminalBegin, ParenthesesSubpatternFixedCountBegin); a lookaround, which nothing
+    // goes back into once it has matched.
+    NODELETE static bool holdsLoopThatNothingGoesBackInto(const PatternDisjunction& disjunction)
+    {
+        for (auto& alternative : disjunction.m_alternatives) {
+            for (auto& term : alternative->m_terms) {
+                if (term.type == PatternTerm::Type::ParentheticalAssertion) {
+                    if (holdsLoop(*term.parentheses.disjunction))
+                        return true;
+                    continue;
+                }
+                if (term.type == PatternTerm::Type::ParenthesesSubpattern) {
+                    if (isLoop(term) || holdsLoopThatNothingGoesBackInto(*term.parentheses.disjunction))
+                        return true;
+                    continue;
+                }
+                if (isLoop(term) && term.quantityType == QuantifierType::FixedCount)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // After opCompileBody(), which finds out whether the pattern needs the matching context.
+    void planTrapPolls()
+    {
+#if !defined(YARR_FOR_IMAGE)
+        const PatternDisjunction& body = *m_pattern.m_body;
+        bool searchesOn = !m_pattern.sticky() && body.m_alternatives.containsIf([](auto& alternative) {
+            return !alternative->onceThrough();
+        });
+        bool pollsBetweenStarts = searchesOn && holdsLoopThatNothingGoesBackInto(body);
+        if (!pollsBetweenStarts && !holdsChoice(body, true) && !holdsLoopInTurn(body))
+            return;
+#if ENABLE(YARR_JIT_REGEXP_TEST_INLINE)
+        if (m_executionMode == ExecutionMode::InlineTest) {
+            m_trapPolls = TrapPolls::AtAbsoluteAddress;
+            m_pollsTrapsBetweenStarts = pollsBetweenStarts;
+            return;
+        }
+#endif
+        if (m_regs.trapBits == InvalidGPRReg)
+            return;
+        m_trapPolls = TrapPolls::ThroughRegister;
+        m_trapBitsRegister = m_regs.trapBits;
+        m_pollsTrapsBetweenStarts = pollsBetweenStarts;
+#if CPU(X86_64)
+        // Every register has a use. That of endOfStringAddress is in code that decodes surrogate pairs, and the register is saved with the others
+        // wherever the code has a frame (calleeSaveRegisters()): most patterns that poll have one. The others give the polls the register of the
+        // matching context, which they save for that, unless they need the matching context.
+        static_assert(YarrJITDefaultRegisters::trapBits == YarrJITDefaultRegisters::matchingContext);
+        if (!m_decodeSurrogatePairs && (mayCall() || m_callFrameSizeInBytes))
+            m_trapBitsRegister = m_regs.endOfStringAddress;
+        else if (m_containsNestedSubpatterns)
+            m_trapPolls = TrapPolls::ThroughMatchingContext;
+#endif
+#endif
+    }
+
+    // The MatchingContextHolder* is still in the register that it arrived in.
+    void loadTrapBitsAddress()
+    {
+        if (m_trapPolls != TrapPolls::ThroughRegister)
+            return;
+        m_jit.loadPtr(MacroAssembler::Address(GPRInfo::argumentGPR4, MatchingContextHolder::offsetOfVM()), m_trapBitsRegister);
+        if (VM::offsetOfTrapsBits() != offsetOfTrapBitsFromRegister)
+            m_jit.addPtr(MacroAssembler::TrustedImm32(VM::offsetOfTrapsBits()), m_trapBitsRegister);
+    }
+
     NODELETE RegisterSet calleeSaveRegisters()
     {
         RegisterSet registers;
@@ -12744,7 +12974,8 @@ class YarrGenerator final : public YarrJITInfo {
         if (m_containsNestedSubpatterns) {
             registers.add(X86Registers::ebx, IgnoreVectors); // matchingContext
             registers.add(X86Registers::r12, IgnoreVectors); // remainingMatchCount
-        }
+        } else if (m_trapPolls == TrapPolls::ThroughRegister && m_trapBitsRegister == X86Registers::ebx)
+            registers.add(X86Registers::ebx, IgnoreVectors); // trapBits
 
 #if !defined(YARR_FOR_IMAGE)
         if (mayCall() || m_callFrameSizeInBytes) {
@@ -13149,6 +13380,7 @@ public:
         if (m_disassembler)
             m_disassembler->setStartOfCode(m_jit.label());
 
+        planTrapPolls();
         m_calleeSaves = RegisterAtOffsetList(calleeSaveRegisters());
 
         MacroAssembler::Label functionEntry = m_jit.label();
@@ -13204,6 +13436,8 @@ public:
         if (m_decodeSurrogatePairs)
             m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.input, m_regs.length, MacroAssembler::TimesTwo), m_regs.endOfStringAddress);
 #endif
+
+        loadTrapBitsAddress();
 
 #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
         if (m_containsNestedSubpatterns) {
@@ -13375,10 +13609,10 @@ public:
         if (m_executionMode == ExecutionMode::MatchOnly) {
             if (m_charSize == CharSize::Char8) {
                 codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
-                codeBlock.set8BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
+                codeBlock.set8BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2, m_trapPolls != TrapPolls::None);
             } else {
                 codeBlock.set16BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly16BitPtrTag, nullptr, "Match-only 16-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
-                codeBlock.set16BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
+                codeBlock.set16BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2, m_trapPolls != TrapPolls::None);
             }
         } else {
             if (m_charSize == CharSize::Char8)
@@ -13391,7 +13625,7 @@ public:
     }
 
 #if ENABLE(YARR_JIT_REGEXP_TEST_INLINE)
-    void compileInline(YarrBoyerMooreData& boyerMooreData, unsigned reservedFrameSizeInBytes)
+    void compileInline(YarrBoyerMooreData& boyerMooreData, unsigned reservedFrameSizeInBytes, bool pollsTraps)
     {
         RELEASE_ASSERT(!m_pattern.m_containsBackreferences);
         RELEASE_ASSERT(m_callFrameSizeInBytes <= reservedFrameSizeInBytes);
@@ -13399,6 +13633,9 @@ public:
         // We need to compile before generating code since we set flags based on compilation that
         // are used during generation.
         opCompileBody(m_pattern.m_body);
+        // Without it the caller has no register left for the operation that a poll falls back to.
+        if (pollsTraps)
+            planTrapPolls();
 
 #if !ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         RELEASE_ASSERT(!m_decodeSurrogatePairs);
@@ -13456,6 +13693,13 @@ public:
         RELEASE_ASSERT(!m_failureReason);
         RELEASE_ASSERT(m_abortExecution.empty());
         RELEASE_ASSERT(m_hitMatchLimit.empty());
+
+        if (!m_trapExits.empty()) {
+            // The caller makes the match again with the operation, which handles the trap.
+            m_trapExits.link(&m_jit);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
+            m_jit.move(MacroAssembler::TrustedImm32(0), m_regs.returnRegister2);
+        }
 
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
@@ -13838,6 +14082,10 @@ private:
     RegisterAtOffsetList m_calleeSaves;
     MacroAssembler::JumpList m_abortExecution;
     MacroAssembler::JumpList m_hitMatchLimit;
+    MacroAssembler::JumpList m_trapExits;
+    TrapPolls m_trapPolls { TrapPolls::None };
+    MacroAssembler::RegisterID m_trapBitsRegister { InvalidGPRReg };
+    bool m_pollsTrapsBetweenStarts { false };
     MacroAssembler::JumpList m_inlinedMatched;
     MacroAssembler::JumpList m_inlinedFailedMatch;
     MacroAssembler::JumpList m_stringListLengthMismatches;
@@ -14051,7 +14299,7 @@ void jitCompile(YarrPattern& pattern, StringView patternString, CharSize charSiz
 #error "No support for inlined JIT'ing of RegExp.test for this CPU / OS combination."
 #endif
 
-void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringView patternString, OptionSet<Yarr::Flags> flags, CharSize charSize, VM* vm, YarrBoyerMooreData& boyerMooreData, CCallHelpers& jit, YarrJITRegisters& jitRegisters, unsigned reservedFrameSizeInBytes)
+void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringView patternString, OptionSet<Yarr::Flags> flags, CharSize charSize, VM* vm, YarrBoyerMooreData& boyerMooreData, CCallHelpers& jit, YarrJITRegisters& jitRegisters, unsigned reservedFrameSizeInBytes, bool pollsTraps)
 {
     Yarr::ErrorCode errorCode;
     Yarr::YarrPattern pattern(patternString, flags, errorCode, ExecutionMode::InlineTest);
@@ -14066,7 +14314,7 @@ void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringVi
 
     YarrGenerator<YarrJITRegisters> yarrGenerator(jit, vm, &boyerMooreData, jitRegisters, pattern, patternString, charSize, ExecutionMode::InlineTest);
     yarrGenerator.setStackChecker(m_compilationThreadStackChecker);
-    yarrGenerator.compileInline(boyerMooreData, reservedFrameSizeInBytes);
+    yarrGenerator.compileInline(boyerMooreData, reservedFrameSizeInBytes, pollsTraps);
 }
 #endif
 

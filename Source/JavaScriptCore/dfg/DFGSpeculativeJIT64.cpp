@@ -2931,6 +2931,14 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
         temp1GPR = temp1->gpr();
     }
 
+    // Code that polls the VM's traps can leave a match that it has begun to the operation, which needs the base.
+    std::optional<GPRTemporary> temp2;
+    GPRReg temp2GPR = baseGPR;
+    if (inlineCodeStats8Bit.pollsTraps()) {
+        temp2.emplace(this);
+        temp2GPR = temp2->gpr();
+    }
+
     speculateRegExpObject(node->child2(), baseGPR);
 
     JumpList slowCases;
@@ -2949,7 +2957,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         // Clobbering input registers is OK since we already called flushRegisters.
         // All slowCases jumps, except the JIT failure check below are already done.
-        // The JIT failure is generated in the inlined code before we trash/reuse baseGPR (regT1).
+        // The JIT failure is generated in the inlined code before we trash/reuse baseGPR (regT1), or in code that has a register of its own for regT1.
         // The other registers needed for the slow paths are globalObjectGPR and argumentGPR, which are preserved for the inlined result.
         Yarr::YarrJITRegisters yarrRegisters;
         yarrRegisters.input = stringDataGPR;
@@ -2957,7 +2965,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
         yarrRegisters.length = strLengthGPR;
         yarrRegisters.output = outputGPR;
         yarrRegisters.regT0 = temp0GPR;
-        yarrRegisters.regT1 = baseGPR;
+        yarrRegisters.regT1 = temp2GPR;
         if (inlineCodeStats8Bit.needsTemp2())
             yarrRegisters.regT2 = temp1GPR;
 
@@ -2966,7 +2974,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         auto commonData = jitCode()->dfgCommon();
         move(TrustedImm32(0), yarrRegisters.index);
-        Yarr::jitCompileInlinedTest(&m_graph.m_stackChecker, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, &vm(), commonData->m_boyerMooreData, *this, yarrRegisters, m_graph.m_parameterSlots * sizeof(Register));
+        Yarr::jitCompileInlinedTest(&m_graph.m_stackChecker, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, &vm(), commonData->m_boyerMooreData, *this, yarrRegisters, m_graph.m_parameterSlots * sizeof(Register), inlineCodeStats8Bit.pollsTraps());
 
         slowCases.append(branch32(Equal, yarrRegisters.returnRegister, TrustedImm32(static_cast<int32_t>(Yarr::JSRegExpResult::JITCodeFailure))));
 

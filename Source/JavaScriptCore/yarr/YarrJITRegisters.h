@@ -49,6 +49,8 @@ public:
 
     static constexpr GPRReg matchingContext = ARM64Registers::x4;
     static constexpr GPRReg freelistRegister = ARM64Registers::x13;
+    // The address of the VM's trap bits, in a pattern that polls them (YarrGenerator::pollTraps).
+    static constexpr GPRReg trapBits = ARM64Registers::x11;
 
     // Scratch registers
     static constexpr GPRReg regT0 = ARM64Registers::x6;
@@ -89,6 +91,8 @@ public:
 
     static constexpr GPRReg matchingContext = X86Registers::ebx;
     static constexpr GPRReg freelistRegister = InvalidGPRReg;
+    // There is no register to spare: this is matchingContext's. See YarrGenerator::planTrapPolls().
+    static constexpr GPRReg trapBits = X86Registers::ebx;
 
     // Scratch registers
     static constexpr GPRReg regT0 = X86Registers::eax;
@@ -127,6 +131,7 @@ public:
     static constexpr GPRReg output = RISCV64Registers::x13;
     static constexpr GPRReg matchingContext = RISCV64Registers::x14;
     static constexpr GPRReg freelistRegister = InvalidGPRReg;
+    static constexpr GPRReg trapBits = InvalidGPRReg;
 
     // Scratch registers
     static constexpr GPRReg regT0 = RISCV64Registers::x16;
@@ -176,6 +181,8 @@ public:
 
     GPRReg matchingContext { InvalidGPRReg };
     GPRReg freelistRegister { InvalidGPRReg };
+    // Inlined code has the address of the trap bits as a constant.
+    static constexpr GPRReg trapBits = InvalidGPRReg;
 
     GPRReg returnRegister { InvalidGPRReg };
     GPRReg returnRegister2 { InvalidGPRReg };

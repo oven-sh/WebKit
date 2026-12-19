@@ -264,15 +264,17 @@ class YarrCodeBlock final : public YarrBoyerMooreData {
             : m_insnCount(0)
             , m_stackSize(0)
             , m_needsTemp2(false)
+            , m_pollsTraps(false)
             , m_canInline(false)
         {
         }
 
-        void set(unsigned insnCount, unsigned stackSize, bool canInline, bool needsTemp2)
+        void set(unsigned insnCount, unsigned stackSize, bool canInline, bool needsTemp2, bool pollsTraps)
         {
             m_insnCount= insnCount;
             m_stackSize = stackSize;
             m_needsTemp2 = needsTemp2;
+            m_pollsTraps = pollsTraps;
             WTF::storeStoreFence();
             m_canInline = canInline;
         }
@@ -285,10 +287,13 @@ class YarrCodeBlock final : public YarrBoyerMooreData {
         unsigned stackSize() const { return m_stackSize; }
         bool canInline() const { return m_canInline; }
         bool needsTemp2() const { return m_needsTemp2; }
+        // The inlined code can leave a match that is not decided, for the operation to make again: see YarrGenerator::pollTraps().
+        bool pollsTraps() const { return m_pollsTraps; }
 
         unsigned m_insnCount;
-        unsigned m_stackSize : 30;
+        unsigned m_stackSize : 29;
         bool m_needsTemp2 : 1;
+        bool m_pollsTraps : 1;
         bool m_canInline : 1;
     };
 
@@ -362,14 +367,14 @@ public:
         saveMaps(WTF::move(maps));
     }
 
-    void set8BitInlineStats(unsigned insnCount, unsigned stackSize, bool canInline, bool needsT2)
+    void set8BitInlineStats(unsigned insnCount, unsigned stackSize, bool canInline, bool needsT2, bool pollsTraps)
     {
-        m_matchOnly8Stats.set(insnCount, stackSize, canInline, needsT2);
+        m_matchOnly8Stats.set(insnCount, stackSize, canInline, needsT2, pollsTraps);
     }
 
-    void set16BitInlineStats(unsigned insnCount, unsigned stackSize, bool canInline, bool needsT2)
+    void set16BitInlineStats(unsigned insnCount, unsigned stackSize, bool canInline, bool needsT2, bool pollsTraps)
     {
-        m_matchOnly16Stats.set(insnCount, stackSize, canInline, needsT2);
+        m_matchOnly16Stats.set(insnCount, stackSize, canInline, needsT2, pollsTraps);
     }
 
     InlineStats& get8BitInlineStats() LIFETIME_BOUND { return m_matchOnly8Stats; }
@@ -545,7 +550,8 @@ JS_EXPORT_PRIVATE std::expected<GeneratedCode, JITFailureReason> generateCode(co
 
 class YarrJITRegisters;
 
-void jitCompileInlinedTest(StackCheck*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
+// pollsTraps: what InlineStats::pollsTraps() says. The code may then give up a match that it has begun, with JITCodeFailure.
+void jitCompileInlinedTest(StackCheck*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes, bool pollsTraps);
 #endif
 
 } } // namespace JSC::Yarr
