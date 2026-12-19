@@ -190,6 +190,15 @@ public:
     void loadProperty(GPRReg objectGPR, GPRReg offsetGPR, GPRReg resultGPR);
     void storeProperty(GPRReg valueGPR, GPRReg objectGPR, GPRReg offsetGPR, GPRReg scratchGPR);
 
+    // The two steps of a comparison of two StringImpls that are not one StringImpl, for the compiled lookup in a
+    // Map or a Set. The first step jumps to `notEqual` if the lengths differ, and to `notCompared` for a pair that
+    // WTF::equal compares with vector instructions: it has to compare those. Only ARM64 has such pairs. After the
+    // first step, lengthGPR is the length of each string, and leftGPR and rightGPR are as they were. The second step
+    // needs two more registers, jumps to `equal` or to `notEqual`, and changes all five registers. Neither step
+    // changes another register. On x86-64 that includes the scratch register of the MacroAssembler.
+    void loadLengthOfStringImplsToCompare(GPRReg leftGPR, GPRReg rightGPR, GPRReg lengthGPR, JumpList& notEqual, JumpList& notCompared);
+    void compareCharactersOfStringImpls(GPRReg leftGPR, GPRReg rightGPR, GPRReg lengthGPR, GPRReg temp1GPR, GPRReg temp2GPR, JumpList& equal, JumpList& notEqual);
+
     JumpList loadMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     // lookupBaseGPR supplies the StructureID for the lookup and may be scratch1GPR. Own properties load from baseGPR.
     JumpList loadMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg lookupBaseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
