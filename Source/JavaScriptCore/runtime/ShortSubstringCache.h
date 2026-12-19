@@ -40,6 +40,12 @@ public:
         m_entries.fill({ });
     }
 
+    // The heap hears of no single allocation as small as a copy (Heap::reportExtraMemoryAllocated()), so the bytes of the
+    // copies are added up here and reported together. Without that, a loop that makes copies and drops them would have the
+    // collector run half as often as one that makes ropes, and leave several times the memory in use until it runs.
+    ALWAYS_INLINE size_t addBytesOfCopy(size_t bytes) { return m_bytesOfCopiesNotReported += bytes; }
+    ALWAYS_INLINE void didReportBytesOfCopies() { m_bytesOfCopiesNotReported = 0; }
+
 private:
     struct Key {
         uint64_t low { 0 };
@@ -70,6 +76,7 @@ private:
     }
 
     std::array<Entry, capacity> m_entries;
+    size_t m_bytesOfCopiesNotReported { 0 };
 };
 
 } // namespace JSC
