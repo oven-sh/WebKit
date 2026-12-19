@@ -595,8 +595,9 @@ public:
     std::unique_ptr<FlatProgram> m_flatProgram;
     // See canTableSaveSteps().
     bool m_needsNoMatchLimit { false };
-    // See FlatProgram::vm.
-    VM* m_vm { nullptr };
+    InterruptionCheck m_ownInterruptionCheck;
+    // Bytecode that stands behind a flat program has that of its owner.
+    InterruptionCheck* m_interruptionCheck { &m_ownInterruptionCheck };
     void setVM(VM*);
     std::optional<FlatProgramDecline> m_flatProgramDecline;
     RequiredTexts m_requiredTexts;

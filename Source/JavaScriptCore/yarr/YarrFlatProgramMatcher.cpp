@@ -1429,14 +1429,14 @@ struct Machine {
     {
         if (!parts || parts->lastTablePosition == MemoTableParts::noLastTablePosition) {
             uint64_t steps = goesOnBehindLimit(program, stepsAtFirst) ? stepsBetweenInterruptions : std::min<uint64_t>(stepsLent, stepsBetweenInterruptions);
-            return steps && shouldStopSearch(program.vm) ? 0 : steps;
+            return steps && program.shouldStop() ? 0 : steps;
         }
         if (parts->hasPassedLastTablePosition || std::max(position, matchStart) > parts->lastTablePosition) {
             parts->hasPassedLastTablePosition = true;
             parts->startOfLastAttempt = matchStart;
             return 0;
         }
-        return shouldStopSearch(program.vm) ? 0 : stepsBetweenPositionChecks;
+        return program.shouldStop() ? 0 : stepsBetweenPositionChecks;
     }
 
     ALWAYS_INLINE bool canContinue()

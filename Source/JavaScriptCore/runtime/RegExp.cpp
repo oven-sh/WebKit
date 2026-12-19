@@ -1010,19 +1010,19 @@ bool RegExp::terminateIfRequested(JSGlobalObject* nullOrGlobalObject, VM& vm)
 NEVER_INLINE int RegExp::interpretInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
     int result;
+    unsigned timesLeftOut = 0;
     do {
         if (terminateIfRequested(nullOrGlobalObject, vm))
             return -1;
         // A termination that is deferred stays requested, and must not stop the search again and again.
-        bool isDeferred = Yarr::shouldStopSearch(&vm);
-        if (isDeferred)
-            m_regExpBytecode->setVM(nullptr);
+        // A time limit may be checked again and again and let the program go on. The search begins anew each time, so each time it gets twice as far before it looks again.
+        *m_regExpBytecode->m_interruptionCheck = { Yarr::shouldStopSearch(&vm) ? nullptr : &vm, timesLeftOut };
+        timesLeftOut = timesLeftOut ? std::min(timesLeftOut * 2, 1u << 30) : 1;
         {
             Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
             result = static_cast<int>(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector)));
         }
-        if (isDeferred)
-            m_regExpBytecode->setVM(&vm);
+        *m_regExpBytecode->m_interruptionCheck = { &vm, 0 };
     } while (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted));
     return result;
 }

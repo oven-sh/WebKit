@@ -92,6 +92,7 @@
 #include "TypeProfilerLog.h"
 #include "VMEntryScopeInlines.h"
 #include "VMInspector.h"
+#include "Watchdog.h"
 #include "VMTrapsInlines.h"
 #include "WasmCapabilities.h"
 #if USE(BUN_JSC_ADDITIONS)
@@ -2250,6 +2251,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionVMTaintedState);
 static JSC_DECLARE_HOST_FUNCTION(functionHaveABadTime);
 static JSC_DECLARE_HOST_FUNCTION(functionIsHavingABadTime);
 static JSC_DECLARE_HOST_FUNCTION(functionRegExpMatchesBehindReadLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionCheckTimeLimitAndGoOn);
 static JSC_DECLARE_HOST_FUNCTION(functionMakePropertiesImmutable);
 static JSC_DECLARE_HOST_FUNCTION(functionHasImmutableProperties);
 static JSC_DECLARE_HOST_FUNCTION(functionCallWithStackSize);
@@ -3406,6 +3408,30 @@ JSC_DEFINE_HOST_FUNCTION(functionHaveABadTime, (JSGlobalObject* globalObject, Ca
 
     target->haveABadTime(vm);
     return JSValue::encode(jsBoolean(true));
+}
+
+// The callback sets the limit anew. One that only lets the program go on is not called again.
+static bool extendTimeLimit(JSGlobalObject* globalObject, void* milliseconds, void*)
+{
+    globalObject->vm().watchdog()->setTimeLimit(Seconds::fromMilliseconds(std::bit_cast<uintptr_t>(milliseconds)), extendTimeLimit, milliseconds);
+    return false;
+}
+
+// Sets a time limit that is checked each time that many milliseconds have passed, and is always extended.
+// Usage: $vm.checkTimeLimitAndGoOn(milliseconds)
+JSC_DEFINE_HOST_FUNCTION(functionCheckTimeLimitAndGoOn, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    uint32_t milliseconds = callFrame->argument(0).toUInt32(globalObject);
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    bool isMadeInsideVM = !vm.watchdog();
+    Ref watchdog = vm.ensureWatchdog();
+    watchdog->setTimeLimit(Seconds::fromMilliseconds(milliseconds), extendTimeLimit, std::bit_cast<void*>(static_cast<uintptr_t>(milliseconds)));
+    if (isMadeInsideVM)
+        watchdog->enteredVM();
+    return JSValue::encode(jsUndefined());
 }
 
 // Returns how many matches of a regular expression its JIT code has left to the interpreter because it had read too much, or undefined where that code never counts.
@@ -6429,6 +6455,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "haveABadTime"_s, functionHaveABadTime, 1);
     addFunction(vm, alwaysAllow, "isHavingABadTime"_s, functionIsHavingABadTime, 1);
     addFunction(vm, alwaysAllow, "regExpMatchesBehindReadLimit"_s, functionRegExpMatchesBehindReadLimit, 1);
+    addFunction(vm, alwaysAllow, "checkTimeLimitAndGoOn"_s, functionCheckTimeLimitAndGoOn, 1);
     addFunction(vm, alwaysAllow, "makePropertiesImmutable"_s, functionMakePropertiesImmutable, 1);
     addFunction(vm, alwaysAllow, "hasImmutableProperties"_s, functionHasImmutableProperties, 1);
 

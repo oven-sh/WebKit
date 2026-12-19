@@ -149,6 +149,28 @@ struct FlatFrame {
     uint32_t extra;
 };
 
+// Whether the VM is asked to terminate, or to check a time limit.
+bool shouldStopSearch(VM*);
+bool isAskedToTerminate(VM*);
+
+// A long search asks this now and then.
+struct InterruptionCheck {
+    // Null: nothing ends a search.
+    VM* vm { nullptr };
+    // This many times the search does not look whether a time limit is to be checked: see RegExp::interpretInterruptedSearch().
+    unsigned timesLeftOut { 0 };
+
+    bool shouldStop()
+    {
+        if (timesLeftOut) {
+            --timesLeftOut;
+            return isAskedToTerminate(vm);
+        }
+        return shouldStopSearch(vm);
+    }
+    bool mayHaveStopped() const { return timesLeftOut ? isAskedToTerminate(vm) : shouldStopSearch(vm); }
+};
+
 enum class FlatStartScan : uint8_t { None, OneCharacter, Table, TableBehindPair, RequiredTextsAlone, PrecedingUnitOnly };
 
 class FlatProgram {
@@ -458,16 +480,19 @@ public:
     mutable unsigned remainingTurns { 0 };
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
-    // Whose traps end a search. Null: nothing does.
-    VM* vm { nullptr };
-    void setVM(VM* newVM)
+    // Null: nothing ends a search.
+    InterruptionCheck* interruptionCheck { nullptr };
+    void setInterruptionCheck(InterruptionCheck* check)
     {
-        vm = newVM;
+        interruptionCheck = check;
         if (programThatFindsEndsOfRuns)
-            programThatFindsEndsOfRuns->setVM(newVM);
+            programThatFindsEndsOfRuns->setInterruptionCheck(check);
         if (programThatStepsBackwardByCharacter)
-            programThatStepsBackwardByCharacter->setVM(newVM);
+            programThatStepsBackwardByCharacter->setInterruptionCheck(check);
     }
+    bool shouldStop() const { return interruptionCheck && interruptionCheck->shouldStop(); }
+    // Asked behind a search that has given up.
+    bool mayHaveStopped() const { return interruptionCheck && interruptionCheck->mayHaveStopped(); }
 };
 
 // Fast: leaves out every part of the search that it can tell will fail. Where the JIT counts turns it gives up at matchLimit steps, which says nothing about where the JIT gives up. Where the JIT counts none it goes on, as the JIT does.
@@ -506,8 +531,6 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
-// Whether the VM is asked to terminate, or to check a time limit.
-bool shouldStopSearch(VM*);
 
 // See YarrGenerator::planReadLimit().
 constexpr unsigned leastReadsBeforeHandingOver = 65536;
