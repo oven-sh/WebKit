@@ -278,8 +278,14 @@ private:
         return tableFromIndexVector(index) + usedCount();
     }
 
+    // Both are zeros. An allocator hands out the zeros that it knows of without a write to them, and the first read of such
+    // a page maps the system's shared page of zeros. The write that replaces that page is a second fault, and where a
+    // processor cannot flush the address translations of the others (x86-64 without INVLPGB), Linux interrupts every
+    // other running thread of the process for it. A lookup reads a slot of the index before anything writes one, so
+    // allocateZeroedIndexVector() writes the index. The caller of allocateIndexVector() writes it.
     static uintptr_t allocateIndexVector(bool isCompact, unsigned indexSize);
     static uintptr_t allocateZeroedIndexVector(bool isCompact, unsigned indexSize);
+    static size_t indexDataSize(bool isCompact, unsigned indexSize) { return indexSize * (isCompact ? sizeof(uint8_t) : sizeof(uint32_t)); }
     static void destroyIndexVector(uintptr_t indexVector);
 
     template<typename Func>
@@ -643,12 +649,14 @@ inline size_t PropertyTable::dataSize(bool isCompact)
 
 ALWAYS_INLINE uintptr_t PropertyTable::allocateIndexVector(bool isCompact, unsigned indexSize)
 {
-    return std::bit_cast<uintptr_t>(PropertyTableMalloc::malloc(PropertyTable::dataSize(isCompact, indexSize))) | (isCompact ? isCompactFlag : 0);
+    return std::bit_cast<uintptr_t>(PropertyTableMalloc::zeroedMalloc(PropertyTable::dataSize(isCompact, indexSize))) | (isCompact ? isCompactFlag : 0);
 }
 
 ALWAYS_INLINE uintptr_t PropertyTable::allocateZeroedIndexVector(bool isCompact, unsigned indexSize)
 {
-    return std::bit_cast<uintptr_t>(PropertyTableMalloc::zeroedMalloc(PropertyTable::dataSize(isCompact, indexSize))) | (isCompact ? isCompactFlag : 0);
+    uintptr_t indexVector = allocateIndexVector(isCompact, indexSize);
+    memset(std::bit_cast<void*>(indexVector & indexVectorMask), 0, indexDataSize(isCompact, indexSize));
+    return indexVector;
 }
 
 ALWAYS_INLINE void PropertyTable::destroyIndexVector(uintptr_t indexVector)
