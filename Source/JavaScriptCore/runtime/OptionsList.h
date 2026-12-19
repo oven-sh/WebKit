@@ -495,6 +495,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, numberOfGCMarkers, computeNumberOfGCMarkers(8), Normal, nullptr) \
     v(Bool, gcHelpersLeaveWhenConductorIsAway, true, Normal, "A marking helper of the shared pool of helper threads that has nothing to do gives its thread back when its collection has waited gcHelpersLeaveDelayMS for a mutator to poll. false = upstream's lifetime of a helper: it waits in the collection until it has work or the collection ends. The switch is for comparisons and for the search for a fault. It has no effect in a process that runs a compiled image."_s) \
     v(Double, gcHelpersLeaveDelayMS, 20, Normal, "How long a marking helper with nothing to do waits for the mutator that has the conn to poll, before it gives its thread back (gcHelpersLeaveWhenConductorIsAway)."_s) \
+    v(Size, minimumBytesMarkedBeforeGCHelpersStart, 1 * MB, Normal, "A collection on the shared pool of helper threads begins with no marking helper. It asks for them once its conductor has marked this many bytes, or has 512 cells of the remembered set to visit again, and it keeps its mutators stopped until then. 0 = upstream's start: every collection asks for all of its helpers as it begins. collectContinuously has the start of 0. It has no effect in a process that runs a compiled image."_s) \
     v(Bool, useParallelMarkingConstraintSolver, true, Normal, nullptr) \
     v(Unsigned, opaqueRootMergeThreshold, 1000, Normal, nullptr) \
     v(Unsigned, maxHeapSizeAsRAMSizeMultiple, 0, Normal, nullptr) \

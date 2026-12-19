@@ -243,7 +243,18 @@ private:
     void beginCollectionInEachHeap(GCConductor, CollectionScope, MonotonicTime startTime) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void setUpVisitors(CollectionScope) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void createParallelSlotVisitors();
-    static bool startsHelpersLazily() { return Options::runsCompiledImage(); }
+    // Which pool the helpers are threads of: heapHelperPool() in a process that runs a compiled image, the shared
+    // HelperThreadPool in every other.
+    static bool usesHeapHelperPool() { return Options::runsCompiledImage(); }
+    // A collection that starts its helpers lazily begins with none and asks for them when it has work for them. On
+    // heapHelperPool() that is a donation of minCellsPerHelper cells. On the shared pool it is what
+    // SlotVisitor::hasWorkForHelpers() says of the conductor's visitor, and Options::minimumBytesMarkedBeforeGCHelpersStart
+    // set to 0 gives upstream's start in the Begin phase. collectContinuously gives it too: its collections are there to
+    // have several threads mark small heaps.
+    static bool startsHelpersLazily() { return usesHeapHelperPool() || (Options::minimumBytesMarkedBeforeGCHelpersStart() && !Options::collectContinuously()); }
+    // Whether this collection has no helper yet and asks the shared pool for them once it has work for them. Not with one
+    // marker: no helper can come, and such a collection is scheduled as if they had.
+    bool waitsForWorkToStartHelpers() const { return !usesHeapHelperPool() && startsHelpersLazily() && !hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty(); }
     // Nothing else may give m_helperClient its task, or its first demand on the shared pool: the guards and hasStartedHelpers()
     // are here for both. Behind it the demand changes with m_markingMutex held: a helper that leaves takes it away
     // (helperWillLeave), recallHelpers() gives it back, and the End phase takes it away for the last time.

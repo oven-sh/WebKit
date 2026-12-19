@@ -301,14 +301,17 @@ static void checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers()
     ensureStillAliveHere(array);
 }
 
-static void testHelpersStartEagerlyWithoutCompiledCode()
+// Without compiled code the helpers are tasks of the shared pool, and a collection asks for them when its conductor has
+// work for them (Collector::startsHelpersLazily).
+static void testHelpersStartOnWorkWithoutCompiledCode()
 {
-    if (Options::useAOT())
+    if (Options::useAOT() || Options::numberOfGCMarkers() < 2 || !Options::minimumBytesMarkedBeforeGCHelpersStart() || Options::collectContinuously())
         return;
     unsigned numberOfHelpers = Options::numberOfGCMarkers() - 1;
     std::atomic<unsigned> demandWhileMarking { 0 };
     TestVM test;
-    test.createRealm();
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
     test.heap().addMarkingConstraint(makeUnique<SimpleMarkingConstraint>(
         "Hd"_s, "Helper Demand of a Test"_s,
         MarkingConstraintExecutorPair([](AbstractSlotVisitor&) { }, [&](SlotVisitor&) {
@@ -318,9 +321,21 @@ static void testHelpersStartEagerlyWithoutCompiledCode()
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,
         ConstraintParallelism::Sequential));
+
+    // A realm is less than Options::minimumBytesMarkedBeforeGCHelpersStart.
+    test.heap().collectSync(CollectionScope::Full);
+    AOT_TEST_CHECK(!test.heap().collector().hasStartedHelpers());
+    AOT_TEST_CHECK(!demandWhileMarking);
+
+    constexpr unsigned length = 200000;
+    JSArray* array = JSArray::tryCreate(vm, realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), length);
+    AOT_TEST_CHECK(array);
+    for (unsigned index = 0; index < length; ++index)
+        array->putDirectIndex(realm, index, constructEmptyObject(realm));
     test.heap().collectSync(CollectionScope::Full);
     AOT_TEST_CHECK(test.heap().collector().hasStartedHelpers());
     AOT_TEST_CHECK(demandWhileMarking >= numberOfHelpers);
+    ensureStillAliveHere(array);
 }
 
 static void checkEdenCollectionWithEmptyEdenSkipsMarking()
@@ -670,7 +685,7 @@ std::span<const NativeTest> collectorTests()
         { "collector/helpers/small-heap-starts-none"_s, withCompiledCodeOptions<checkSmallHeapStartsNoHelper> },
         { "collector/helpers/wide-heap-starts-them"_s, withCompiledCodeOptions<checkWideHeapStartsHelpers> },
         { "collector/helpers/collector-thread-marks-without-them"_s, withConcurrentMarking<checkCollectorThreadMarksWithoutHelpers> },
-        { "collector/helpers/eager-without-compiled-code"_s, testHelpersStartEagerlyWithoutCompiledCode },
+        { "collector/helpers/start-on-work-without-compiled-code"_s, testHelpersStartOnWorkWithoutCompiledCode },
         { "collector/helpers/collector-thread-marks-beside-a-running-mutator-without-them"_s, withCompiledCodeOptionsCollectingContinuously<checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers> },
         { "collector/roots/full-collection-defers-regions"_s, withCompiledCodeOptions<checkFullCollectionDefersRegionsOfRoots> },
         { "collector/roots/store-after-deferral-is-seen"_s, withCompiledCodeOptions<checkStoreAfterDeferralIsSeen> },
