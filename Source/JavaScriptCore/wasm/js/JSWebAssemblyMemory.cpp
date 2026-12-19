@@ -35,6 +35,7 @@
 #include "JSCInlines.h"
 #include "JSWebAssemblyHelpers.h"
 #include "ObjectConstructor.h"
+#include "WasmThreads.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -67,15 +68,36 @@ JSWebAssemblyMemory::JSWebAssemblyMemory(VM& vm, Structure* structure)
     : Base(vm, structure)
     , m_memory(Wasm::Memory::create())
 {
+    Wasm::willBelongToCurrentThread(vm, m_ownerThread);
 }
 
 // A wrapper reports only the bytes that nothing has reported yet.
+static bool mayUseMemoryOnThisThread(JSGlobalObject* globalObject, ThrowScope& scope, JSWebAssemblyMemory* memory)
+{
+    if (!Wasm::belongsToAnotherThread(scope.vm(), memory) || memory->memory().sharingMode() == MemorySharingMode::Shared) [[likely]]
+        return true;
+    Wasm::throwBelongsToAnotherThread(globalObject, scope);
+    return false;
+}
+
+static CellLocker lockToReplaceBuffer(JSGlobalObject* globalObject, JSWebAssemblyMemory* memory)
+{
+    // Initializing the structure can let go of the lock.
+    if (threadsEnabled()) [[unlikely]]
+        globalObject->arrayBufferStructure(ArrayBufferSharingMode::Shared);
+    return CellLocker { memory };
+}
+
 JSArrayBuffer* JSWebAssemblyMemory::createBufferWrapper(VM& vm, JSGlobalObject* globalObject)
 {
     size_t size = m_buffer->byteLength();
     size_t bytesAlreadyReported = std::min(m_reportedBytes, size);
     m_reportedBytes = size;
-    return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get(), bytesAlreadyReported);
+    auto* arrayBuffer = JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get(), bytesAlreadyReported);
+    // A thread cannot search the heap of another for the memory of a view.
+    if (m_buffer->isResizableNonShared() || (threadsEnabled() && !m_buffer->isShared()))
+        arrayBuffer->setAssociatedWasmMemoryWrapper(vm, this);
+    return arrayBuffer;
 }
 
 void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, bool shouldBeFixedLength)
@@ -111,13 +133,12 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
     m_buffer->makeWasmMemory();
 
     auto* arrayBuffer = createBufferWrapper(vm, globalObject);
-    if (m_buffer->isResizableNonShared())
-        arrayBuffer->setAssociatedWasmMemoryWrapper(vm, this);
     if (m_memory->sharingMode() == MemorySharingMode::Shared) {
         objectConstructorFreeze(globalObject, arrayBuffer);
         RETURN_IF_EXCEPTION(throwScope, void());
     }
 
+    publicationFence();
     m_bufferWrapper.set(vm, this, arrayBuffer);
     RELEASE_ASSERT(m_bufferWrapper);
 }
@@ -138,6 +159,14 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
+        return { };
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto* wrapper = m_bufferWrapper.get(); wrapper && wrapper->impl()->byteLength() == memory().size())
+            return wrapper;
+    }
+    CellLocker threadLocker = lockToReplaceBuffer(globalObject, this);
 
     if (Options::useWasmMemoryToBufferAPIs()) {
         if (auto* wrapper = m_bufferWrapper.get()) {
@@ -186,6 +215,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
         RETURN_IF_EXCEPTION(throwScope, { });
     }
 
+    publicationFence();
     m_bufferWrapper.set(vm, this, arrayBuffer);
     RELEASE_ASSERT(m_bufferWrapper);
     return m_bufferWrapper.get();
@@ -198,6 +228,10 @@ JSArrayBuffer* JSWebAssemblyMemory::toFixedLengthBuffer(JSGlobalObject* globalOb
     ASSERT(Options::useWasmMemoryToBufferAPIs());
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
+        return { };
+    CellLocker threadLocker = lockToReplaceBuffer(globalObject, this);
 
     if (!m_buffer) {
         associateArrayBuffer(globalObject, true);
@@ -218,6 +252,10 @@ JSArrayBuffer* JSWebAssemblyMemory::toResizableBuffer(JSGlobalObject* globalObje
     ASSERT(Options::useWasmMemoryToBufferAPIs());
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
+        return { };
+    CellLocker threadLocker = lockToReplaceBuffer(globalObject, this);
 
     if (!m_memory->maximum()) [[unlikely]] {
         throwTypeError(globalObject, throwScope, "WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum"_s);
@@ -240,6 +278,9 @@ JSArrayBuffer* JSWebAssemblyMemory::toResizableBuffer(JSGlobalObject* globalObje
 PageCount JSWebAssemblyMemory::grow(VM& vm, JSGlobalObject* globalObject, uint64_t delta)
 {
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
+        return { };
 
     auto grown = memory().grow(vm, PageCount(delta)); // calls growSuccessCallback() after growing
     if (!grown) {
@@ -294,8 +335,10 @@ JSObject* JSWebAssemblyMemory::type(JSGlobalObject* globalObject)
 }
 
 
-void JSWebAssemblyMemory::growSuccessCallback(VM& vm, PageCount oldPageCount, PageCount newPageCount)
+void JSWebAssemblyMemory::growSuccessCallback(VM& vmOfCreator, PageCount oldPageCount, PageCount newPageCount)
 {
+    VM& vm = vmOfCurrentThread(vmOfCreator);
+    CellLocker threadLocker { this };
     if (m_buffer) {
         if (Options::useWasmMemoryToBufferAPIs()) {
             // https://webassembly.github.io/threads/js-api/index.html#refresh-the-memory-buffer
@@ -309,10 +352,7 @@ void JSWebAssemblyMemory::growSuccessCallback(VM& vm, PageCount oldPageCount, Pa
         } else {
             // historical behavior before the SAB feature:
             // clear out the old array buffer because it might now be pointing to stale memory.
-            if (m_memory->sharingMode() == MemorySharingMode::Default)
-                m_buffer->detach(vm);
-            m_buffer = nullptr;
-            m_bufferWrapper.clear();
+            disassociateArrayBuffer(vm);
         }
     }
 

@@ -15,6 +15,7 @@
 #include "AOTPropertyWalk.h"
 #include "AOTSlotAccess.h"
 #include "JSObject.h"
+#include "ThreadLocks.h"
 #include <algorithm>
 #include <wtf/OptionSet.h>
 #include <wtf/ScopedLambda.h>
@@ -108,7 +109,8 @@ private:
 
 inline bool CompiledStructure::hasSpareWord() const { return m_extraPropertiesSlot.offset && !m_layout->hasExtraPropertiesSlot; }
 
-class Object final : public JSObject {
+// Not final, because a restricted one has the ClassInfo of a subclass.
+class Object : public JSObject {
 public:
     using Base = JSObject;
     static constexpr unsigned StructureFlags = Base::StructureFlags | OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames | OverridesPut | OverridesIsExtensible | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero | ProhibitsPropertyCaching | GetOwnPropertySlotIsImpureForPropertyAbsence;
@@ -131,6 +133,34 @@ public:
     Instance& instance() const;
     State& state() const;
     bool isInFrame() const { return static_cast<uint8_t>(cellState()) == frameCellState; }
+
+    // Compiled code reads and overwrites the filled slots of a shared object without its lock, so a filled slot is emptied only while the
+    // other threads are stopped, except for the fields of AOTSharedFields.h. The lock guards the rest: empty slots, the extension, the order word and the extra properties.
+    ALWAYS_INLINE bool mayBeShared() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return layout().mayBeShared && !isInFrame();
+        return false;
+    }
+    ALWAYS_INLINE const JSCell* cellToLock() const
+    {
+#if ASSERT_ENABLED
+        if (auto check = s_checkSharing.load(std::memory_order_relaxed)) [[unlikely]]
+            check(this);
+#endif
+        return mayBeShared() ? this : nullptr;
+    }
+    JS_EXPORT_PRIVATE static std::atomic<void (*)(const JSCell*)> s_checkSharing; // See AOTSharingCheck.h.
+    // Also for an object in a frame: what is cached about it is used for every object of its structure.
+    bool movesUnderLock(const FieldData& field) const { return threadsEnabled() && layout().mayBeShared && (field.flags & fieldIsMovedUnderLock) == fieldIsMovedUnderLock; }
+    ALWAYS_INLINE bool isOpenToRunningThreads(VM& vm) const { return mayBeShared() && otherThreadsMayRun(vm); }
+    ALWAYS_INLINE bool isRestricted() const { return threadsEnabled() && hasExtraProperties() && extraPropertiesAreRestricted(); }
+    static bool otherThreadsMayRun(VM&);
+    bool extraPropertiesAreRestricted() const;
+    void restrictToCurrentThread(JSGlobalObject*);
+    static const ClassInfo* infoOfRestricted();
+    // For an operation that finds that it has to empty the slot. The object can change while the threads stop.
+    bool startOverWithOtherThreadsStopped(VM&, const FieldData&, const ScopedLambda<bool()>& operation);
     VM& vm() const;
 
     template<typename T> T& at(uint32_t offset) const { return *reinterpret_cast<T*>(reinterpret_cast<uint8_t*>(const_cast<Object*>(this)) + offset); }
@@ -185,6 +215,9 @@ public:
     JSValue readInline(const FieldData&) const;
     template<typename Functor> auto readInlineUnboxed(const FieldData&, const Functor&) const;
     bool tryStore(VM&, const FieldData&, JSValue);
+    // For Atomics, under the lock. The replacement fails if compiled code has overwritten the value since it was read.
+    const FieldData* writableFieldInSlot(PropertyName) const;
+    bool tryReplaceAtomically(VM&, const FieldData&, JSValue expected, JSValue);
     bool tryInitialize(VM&, const FieldData&, JSValue);
     bool store(VM&, const FieldData&, AcceptedValue);
     void clear(const FieldData&);
@@ -255,7 +288,6 @@ public:
     bool tryDefineAccessorsOfLiteral(VM&, JSGlobalObject*, std::span<const NamedAccessor>, uint32_t getters, uint32_t enumerable);
     static bool getOwnPropertySlot(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
     static bool getOwnPropertySlotSlow(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
-    static bool getOwnPropertySlotWithoutExtraProperties(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
     static bool getOwnPropertySlotByIndex(JSObject*, JSGlobalObject*, unsigned, PropertySlot&);
     static void getOwnPropertyNames(JSObject*, JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
     static bool put(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
@@ -362,6 +394,10 @@ public:
     static bool structureGuaranteesAbsence(Structure*, UniquedStringImpl*);
 
 private:
+    static bool getOwnPropertySlotImpl(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
+    JSValue getDirectFromNativeCodeImpl(VM&, PropertyName, unsigned* attributes);
+    ExtraPropertyStoreResult tryStoreExtraPropertyImpl(VM&, PropertyName, JSValue, OptionSet<ExtraPropertyStoreFlag>);
+
     Object(VM& vm, Structure* structure)
         : Base(vm, structure)
     {
@@ -381,6 +417,8 @@ private:
 static_assert(sizeof(Object) == offsetOfOrderWord);
 
 JSObject* extraPropertiesIfCreated(const Object&);
+// The caller has the object's lock. Empty unless the key is the index of an own element without attributes in an ArrayStorage.
+JSValue tryGetSparseElement(const Object&, JSValue key);
 
 class Extension {
 public:
@@ -501,9 +539,12 @@ ALWAYS_INLINE JSValue Object::readInline(const FieldData& field) const
 ALWAYS_INLINE std::optional<std::span<const FieldAsProperty>> Object::fieldsInKeyOrder() const
 {
     static_assert(CompiledStructure::ListedFields::noOrderWord & orderWordIntegrityBits);
-    const CompiledStructure::ListedFields& listed = compiledStructure().listedFields();
-    if ((orderWord() & ~orderWordIntegrityBits) == listed.orderAndCount) [[likely]]
+    const CompiledStructure& structure = compiledStructure();
+    if ((orderWord() & ~orderWordIntegrityBits) == structure.listedFields().orderAndCount) [[likely]] {
+        subscriptionFence();
+        CompiledStructure::ListedFields listed = structure.listedFields();
         return std::span { listed.fields, listed.size };
+    }
     return fieldsInKeyOrderSlow();
 }
 
@@ -530,7 +571,22 @@ ALWAYS_INLINE void Object::visitFields(Object* object, const CompiledStructure& 
     const LayoutData& layout = structure.layout();
     visitReferences(object, layout, layout.hasExtension(), visitor);
     if (object->hasExtraProperties() && structure.hasSpareWord()) [[unlikely]]
-        visitReferenceAt(object, *structure.extraPropertiesSlot(), visitor);
+        visitor.appendUnbarriered(referenceAt(object, *structure.extraPropertiesSlot()));
+}
+
+// A copy in bulk goes through states that a reader without the lock must not see.
+ALWAYS_INLINE bool takesPropertiesOneByOne(VM& vm, const JSCell* target)
+{
+    if (!threadsEnabled() || target->type() != CompiledObjectType) [[likely]]
+        return false;
+    return uncheckedDowncast<Object>(target)->isOpenToRunningThreads(vm) || uncheckedDowncast<Object>(target)->isRestricted();
+}
+
+// The argument of a locker, for an object of any kind.
+ALWAYS_INLINE const JSCell* cellToLock(JSValue value)
+{
+    JSCell* cell = objectToLock(value);
+    return cell && cell->type() == CompiledObjectType ? uncheckedDowncast<Object>(cell)->cellToLock() : cell;
 }
 
 } } // namespace JSC::AOT

@@ -1373,6 +1373,7 @@ ALWAYS_INLINE bool Allocator::allocateWithChildrenForLeaves(Operation* operation
     Operation* leaves[numberOfLeaves];
     uint32_t indexes[numberOfLeaves];
     unsigned flagsOfLeaves = 0;
+#pragma clang loop unroll(full)
     for (unsigned index = 0; index < numberOfLeaves; ++index) {
         leaves[index] = children[index];
         indexes[index] = leaves[index]->index();

@@ -126,7 +126,7 @@ inline JSObject* TableFixture::createPrototype()
 
 inline const PackedSlot& TableFixture::cellAt(Structure* structure, uint32_t column, SlotAccess access)
 {
-    return front().plane(access)[StructureRows::singleton().rowOf(structure->id()) + column];
+    return front().plane(access)[StructureRows::of(structure->vm()).rowOf(structure->id()) + column];
 }
 
 inline size_t TableFixture::numberOfSlots()
@@ -150,7 +150,7 @@ inline size_t TableFixture::sweep(CollectionScope scope)
 
 inline uint32_t rowOf(Structure* structure)
 {
-    return StructureRows::singleton().rowOf(structure->id());
+    return StructureRows::of(structure->vm()).rowOf(structure->id());
 }
 
 inline bool isSameSlot(const Slot& a, const Slot& b)

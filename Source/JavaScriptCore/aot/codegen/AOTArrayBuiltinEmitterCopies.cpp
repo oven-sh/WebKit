@@ -402,7 +402,7 @@ void ArrayBuiltinEmitter::generateArraySplice(const InlineCall& call)
 
     Representation representation = resultIsRead(call) ? resultRepresentationOf(call) : Representation::Void;
     OperandJoin join(m_out, representation);
-    std::optional<int64_t> inlineDeleteCount = deleteCountOfInlineSplice(call);
+    std::optional<int64_t> inlineDeleteCount = call.context().isShared() ? std::nullopt : deleteCountOfInlineSplice(call);
     if (inlineDeleteCount) {
         LBasicBlock outOfLine = newBlock();
         spliceInline(call, wholeNumberOrElse(call.argument(0), outOfLine), *inlineDeleteCount, outOfLine, [&](const InlineSplice& splice, const ArrayStorageForm& form) {

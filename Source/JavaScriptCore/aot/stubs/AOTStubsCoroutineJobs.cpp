@@ -113,8 +113,7 @@ void emitPutAsyncContextOfJobInPlace(StubAssembler& jit, std::optional<Address> 
     };
 
     Jump tracksNone = emitBranchIfTracksNoAsyncContext(jit, tuple);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), tuple);
-    jit.loadPtr(Address(tuple, JSGlobalObject::offsetOfAsyncContextData()), tuple);
+    emitLoadAsyncContextData(jit, tuple);
     loadContextOfJob();
     Jump isInPlace = jit.branch64(CCallHelpers::Equal, context, current);
     isLeftToJobLoop.append(jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.asyncContextIsPutBack))));

@@ -42,6 +42,7 @@
 #include "JSWebAssemblySuspendingWrapper.h"
 #include "JSWebAssemblyTag.h"
 #include "ObjectConstructor.h"
+#include "WasmThreads.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
 #endif
@@ -175,6 +176,17 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
     JSC_REMOVABLE_DEFINITION(WebAssembly, &WebAssemblyModuleRecord::initializeImports);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (Wasm::belongsToAnotherThread(vm, m_instance.get())) [[unlikely]] {
+        if (creationMode != Wasm::CreationMode::FromModuleLoader) {
+            Wasm::throwBelongsToAnotherThread(globalObject, scope);
+            return;
+        }
+        // The loader makes the instance with the record, even for a thread that only imports the source.
+        auto* instance = m_instance->tryCreateAgainForCurrentThread(globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+        publicationFence();
+        m_instance.set(vm, this, instance);
+    }
 
     RELEASE_ASSERT(m_instance);
 
@@ -310,6 +322,10 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
             WebAssemblyFunction* wasmFunction;
             WebAssemblyWrapperFunction* wasmWrapperFunction;
             if (isWebAssemblyHostFunction(function, wasmFunction, wasmWrapperFunction)) {
+                if (wasmFunction && Wasm::belongsToAnotherThread(vm, wasmFunction->instance())) [[unlikely]] {
+                    Wasm::throwBelongsToAnotherThread(globalObject, scope);
+                    return;
+                }
                 // a. If the signature of v does not match the signature of i, throw a WebAssembly.LinkError.
                 RefPtr<const Wasm::RTT> importedRTT = nullptr;
                 if (wasmFunction) {
@@ -481,6 +497,10 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
         case Wasm::ExternalKind::Table: {
             // 7. If i is a table import:
             JSWebAssemblyTable* table = dynamicDowncast<JSWebAssemblyTable>(value);
+            if (table && Wasm::belongsToAnotherThread(vm, table)) [[unlikely]] {
+                Wasm::throwBelongsToAnotherThread(globalObject, scope);
+                return;
+            }
             // i. If v is not a WebAssembly.Table object, throw a WebAssembly.LinkError.
             if (!table)
                 return exception(createJSWebAssemblyLinkError(globalObject, vm, importFailMessage(import, "Table import"_s, "is not an instance of WebAssembly.Table"_s)));
@@ -531,6 +551,10 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
 
         case Wasm::ExternalKind::Memory:
             JSWebAssemblyMemory* memory = dynamicDowncast<JSWebAssemblyMemory>(value);
+            if (memory && memory->memory().sharingMode() != MemorySharingMode::Shared && Wasm::belongsToAnotherThread(vm, memory)) [[unlikely]] {
+                Wasm::throwBelongsToAnotherThread(globalObject, scope);
+                return;
+            }
             // i. If v is not a WebAssembly.Memory object, throw a WebAssembly.LinkError.
             if (!memory)
                 return exception(createJSWebAssemblyLinkError(globalObject, vm, importFailMessage(import, "Memory import"_s, "is not an instance of WebAssembly.Memory"_s)));
@@ -570,6 +594,10 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeExports(JSGlobalObject* glo
     JSC_REMOVABLE_DEFINITION(WebAssembly, &WebAssemblyModuleRecord::initializeExports);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (Wasm::belongsToAnotherThread(vm, m_instance.get())) [[unlikely]] {
+        Wasm::throwBelongsToAnotherThread(globalObject, scope);
+        return;
+    }
 
     RELEASE_ASSERT(m_instance);
 
@@ -897,6 +925,10 @@ NEVER_INLINE JSValue WebAssemblyModuleRecord::evaluate(JSGlobalObject* globalObj
     JSC_REMOVABLE_DEFINITION(WebAssembly, &WebAssemblyModuleRecord::evaluate);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (Wasm::belongsToAnotherThread(vm, m_instance.get())) [[unlikely]] {
+        Wasm::throwBelongsToAnotherThread(globalObject, scope);
+        return { };
+    }
 
     Wasm::Module& module = m_instance->module(); const Wasm::ModuleInformation& moduleInformation = module.moduleInformation();
 

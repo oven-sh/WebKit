@@ -7,14 +7,14 @@
 
 #include <JavaScriptCore/Identifier.h>
 #include <wtf/OptionSet.h>
-#include <wtf/RefCounted.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace JSC {
 
 class JSGlobalObject;
 
-class ImmutablePropertyNames final : public RefCounted<ImmutablePropertyNames> {
+class ImmutablePropertyNames final : public ThreadSafeRefCounted<ImmutablePropertyNames> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(ImmutablePropertyNames, JS_EXPORT_PRIVATE);
 public:
     enum class Part : uint8_t {
@@ -26,7 +26,7 @@ public:
     };
 
     // Names kept elsewhere, in a form that costs nothing to set up. Checked last, so only a write that nothing else rejects gets here.
-    class OutsideNames : public RefCounted<OutsideNames> {
+    class OutsideNames : public ThreadSafeRefCounted<OutsideNames> {
     public:
         virtual ~OutsideNames() = default;
         virtual bool contains(UniquedStringImpl*) const = 0;

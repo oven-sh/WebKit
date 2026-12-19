@@ -179,6 +179,25 @@ JSValue asyncFromSyncIteratorNext(JSGlobalObject* globalObject, JSAsyncFromSyncI
     return promise;
 }
 
+JSValue asyncFromSyncIteratorNextUnlessTaken(JSGlobalObject* globalObject, JSAsyncFromSyncIterator* iterator, JSValue argument, NOESCAPE const ScopedLambda<bool(JSValue, bool done)>& take)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    JSValue value = jsUndefined();
+    bool done = driveSyncIterator(globalObject, vm, iterator, argument, value);
+    if (!scope.exception() && take(value, done))
+        return { };
+
+    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    if (scope.exception()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, promise->rejectWithCaughtException(vm, scope));
+
+    scope.release();
+    awaitAndContinue(globalObject, vm, iterator, promise, /* closeSyncIteratorOnRejection */ true, value, done);
+    return promise;
+}
+
 JSC_DEFINE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncNext, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto* iterator = downcast<JSAsyncFromSyncIterator>(callFrame->thisValue());

@@ -197,7 +197,7 @@ bool buildReadByPartsOfKey(Walker& walker, const BodyValue& read, const InputsOf
     Reference object = walker.referenceOf(read.objectOperand());
     Reference key = walker.referenceOf(read.propertyOperand());
     Reference root = key && key.isRecord() ? rootForStrings(walker, key) : Reference();
-    if (!object || !root || !root.isValue())
+    if (!object || !root || !root.isValue() || walker.accessesSharedState())
         return false;
     const Code& code = walker.code();
     const Operation& joined = code.at(root.id());

@@ -26,6 +26,7 @@
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkNumberGuesses.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkTextBuilders.h"
 #include <array>
@@ -2038,6 +2039,7 @@ public:
         next.setTableOperand(entered.table);
         next.setEntryOperand(entered.position);
         Reference found = build(WTF::move(next));
+        Reference tableOfStep = tableBehindSharedStep(entered.list);
         BlockID giving = addBlock();
         branch(resultAt(found, MapNextResult::HasEntry), giving, finished);
 
@@ -2060,7 +2062,7 @@ public:
             given = build(WTF::move(pair));
         }
         m_walker.indexedIteration(state).position = operatorOnNumbers(Opcode::Increment, resultAt(found, MapNextResult::Entry));
-        m_walker.indexedIteration(state).table = tableOf(entered.list);
+        m_walker.indexedIteration(state).table = tableOfStep ? tableOfStep : tableOf(entered.list);
         if (m_walker.isUnreachable())
             return true;
         m_walker.bind(resume.id(), resultsOf(boolean(false), given));
@@ -2854,6 +2856,12 @@ private:
 
     static bool stepsThroughTable(ContentsStepped contents) { return contents == ContentsStepped::Map || contents == ContentsStepped::Set; }
 
+    // The run time remembers the table that such a step ended in until the next collection.
+    Reference tableBehindSharedStep(Reference collection)
+    {
+        return m_walker.accessesSharedState() ? tableOf(collection) : Reference();
+    }
+
     Reference tableOf(Reference collection)
     {
         Draft table = draft(Opcode::CollectionTable);
@@ -2914,7 +2922,8 @@ private:
             return believed;
         };
         if (iteration.contents == ContentsStepped::View) {
-            hoistViewMemoryTest(m_walker, list, m_origin);
+            if (!m_walker.accessesSharedState())
+                hoistViewMemoryTest(m_walker, list, m_origin);
             if (m_walker.hasFailed() || m_walker.isUnreachable())
                 return { };
             return heldAgainstMemory([&] {
@@ -2976,6 +2985,13 @@ private:
         if (!isEffectFree)
             m_walker.letLeave(list);
         TypeID before = m_walker.exchangeResultOfReadBeingTyped(provenByLink);
+        if (accessesSharedContentsOf(m_walker, list)) {
+            Draft read = readOfElementAt(list, position, isEffectFree, std::nullopt);
+            read.setAsksCellWhereNothingIsFound(restsOnLinksWord);
+            Reference element = m_walker.build(WTF::move(read));
+            m_walker.exchangeResultOfReadBeingTyped(before);
+            return element;
+        }
         Reference built;
         std::optional<HoistedArrayGuard> tested = findHoistedArrayGuard(m_walker, list);
         if (!tested && m_takesListApart && m_site)
@@ -3077,6 +3093,7 @@ private:
         next.setTableOperand(iteration.table);
         next.setEntryOperand(iteration.position);
         Reference found = build(WTF::move(next));
+        Reference tableOfStep = tableBehindSharedStep(collection);
         BlockID giving = addBlock();
         BlockID ending = addBlock();
         branch(resultAt(found, MapNextResult::HasEntry), giving, ending);
@@ -3099,7 +3116,7 @@ private:
         }
         Reference behind = operatorOnNumbers(Opcode::Increment, resultAt(found, MapNextResult::Entry));
         Reference goesOn = boolean(false);
-        endStepThroughTable(iteration, after, goesOn, given, behind, tableOf(collection), key, value);
+        endStepThroughTable(iteration, after, goesOn, given, behind, tableOfStep ? tableOfStep : tableOf(collection), key, value);
     }
 
     Reference codeUnitAt(Reference text, Reference position)
@@ -3503,6 +3520,9 @@ private:
 
     void stepInWayBesideIndex(const Walker::IndexedIteration& iteration, BlockID after)
     {
+        IterationHelper helper = iteration.stepsMatches ? IterationHelper::StepMatchesInWay : IterationHelper::StepIteratorInWay;
+        if (m_walker.accessesSharedState() && !findHelper(helper))
+            return;
         BlockID byCall = addBlock();
         BlockID throughTable = addBlock();
         BlockID notThroughTable = addBlock();
@@ -3526,7 +3546,7 @@ private:
         continueIn(byHelper);
         if (iteration.stepsMatches)
             m_walker.count(StatisticID::MatchIterationsStepped);
-        jumpTo(stepped, { callHelper(findHelper(iteration.stepsMatches ? IterationHelper::StepMatchesInWay : IterationHelper::StepIteratorInWay), { iteration.iterator, iteration.wayToStep }) });
+        jumpTo(stepped, { callHelper(findHelper(helper), { iteration.iterator, iteration.wayToStep }) });
         continueIn(stepped);
         Draft isClosed = draft(Opcode::IsCollectionIteratorClosedMark);
         isClosed.setTableOperand(stepValue);
@@ -3618,7 +3638,7 @@ private:
                 read.setIsInBounds(*inside);
                 read.setIsPresent(*inside);
             }
-            return buildAsItIs(WTF::move(read));
+            return SharedAccesses::buildAccessToPrivateList(m_walker, WTF::move(read));
         }
         Draft load = draft(Opcode::GetHeapFrameWord);
         load.setFrameOperand(m_state);
@@ -3642,7 +3662,7 @@ private:
             if (std::optional<PassedTest> inside = findWhatHoldsWordInsideListOfState(word))
                 put.setIsInBounds(*inside);
             put.setStorageIsWritable(true);
-            buildAsItIs(WTF::move(put));
+            SharedAccesses::buildAccessToPrivateList(m_walker, WTF::move(put));
             return;
         }
         Draft store = draft(Opcode::PutHeapFrameWord);
@@ -5597,6 +5617,8 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
     ValueID openID = onlyTakerBehindCasts(index, callID);
     if (!openID || index.isParameter(openID) || index.blockOf(openID) != block.id() || index.opcodeOf(openID) != Opcode::IteratorOpen)
         return false;
+    if (isSharedOperation(walker, openID) && !walker.accessesSharedState())
+        return false;
     for (uint32_t number = callID.index() + 1; number < openID.index(); ++number) {
         if (!opcodesThatStateTypes.contains(index.opcodeOf(ValueID(number))))
             return false;
@@ -6194,7 +6216,11 @@ bool replaceIteration(Walker& walker, const BodyValue& value)
     } else {
         RELEASE_ASSERT(opcode == Opcode::AppendSpread);
         BuilderOfIteration builder(walker, written.origin(), IteratorKind::Sync, WordingOfIteration::Spread);
-        builder.appendAll(written.arrayOperand(), written.iterableOperand());
+        // The run time copies a list under one lock.
+        if (walker.accessesSharedState())
+            builder.appendAllOutOfLine(written.arrayOperand(), written.iterableOperand());
+        else
+            builder.appendAll(written.arrayOperand(), written.iterableOperand());
     }
 
     if (FunctionID listed = walker.facts().linked().calleeAt(walker.currentFunction(), value.id()))

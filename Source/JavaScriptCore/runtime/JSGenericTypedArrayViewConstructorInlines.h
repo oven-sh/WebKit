@@ -157,7 +157,8 @@ inline JSObject* constructGenericTypedArrayViewWithArrayBuffer(JSGlobalObject* g
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    RefPtr<ArrayBuffer> buffer = jsBuffer->impl();
+    EnsureStillAliveScope keepAlive { jsBuffer };
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = jsBuffer->impl();
     if (buffer->isDetached()) {
         throwTypeError(globalObject, scope, typedArrayErrorMessageBufferIsAlreadyDetached);
         return nullptr;
@@ -182,7 +183,7 @@ inline JSObject* constructGenericTypedArrayViewWithArrayBuffer(JSGlobalObject* g
         }
     }
 
-    RELEASE_AND_RETURN(scope, ViewClass::create(globalObject, structure, WTF::move(buffer), offset, length));
+    RELEASE_AND_RETURN(scope, ViewClass::createOnLiveBuffer(globalObject, structure, buffer, offset, length));
 }
 
 template<typename ViewClass>
@@ -319,11 +320,73 @@ inline JSObject* operationConstructGenericTypedArrayViewWithOneArgumentImpl(JSGl
     RELEASE_AND_RETURN(scope, constructGenericTypedArrayViewWithArguments<ViewClass>(globalObject, structure, firstValue, 0,  length));
 }
 
+// Runs no JavaScript. Unlike isIteratorProtocolFastAndNonObservable(), it holds for subclasses.
+inline NEVER_INLINE bool hasBuiltinArrayIteratorWithThreads(VM& vm, JSGlobalObject* globalObject, JSArray* array)
+{
+    assumeThreadsEnabledIs<true>();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSGlobalObject* realm = array->realm();
+    JSValue values = realm->arrayProtoValuesFunction();
+    PropertySlot slot(array, PropertySlot::InternalMethodType::VMInquiry, &vm);
+    bool found = array->getPropertySlot(globalObject, vm.propertyNames->iteratorSymbol, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    return found && !slot.isTaintedByOpaqueObject() && slot.isValue() && slot.getPureResult() == values && realm->arrayIteratorProtocolWatchpointSet().isStillValid();
+}
+
+// The array's length is read once, where its iterator would read it at each step. So it must not change until the elements are read.
+// `uninitialized` is null, or was made for the array when it had that type. It is filled completely or dropped.
+template<typename ViewClass>
+NEVER_INLINE JSObject* fillGenericTypedArrayViewFromArrayWithThreads(JSGlobalObject* globalObject, Structure* structure, JSArray* array, IndexingType type, ViewClass* uninitialized)
+{
+    assumeThreadsEnabledIs<true>();
+    SharedCellLocker locker { array };
+    size_t length = array->length();
+    if (uninitialized && uninitialized->lengthRaw() == length && array->indexingType() == type) [[likely]]
+        return uninitialized->setFromArrayLike(globalObject, 0, array, 0, length) ? uninitialized : nullptr;
+    return constructGenericTypedArrayViewWithArguments<ViewClass>(globalObject, structure, array, 0, std::nullopt);
+}
+
+template<typename ViewClass>
+NEVER_INLINE std::optional<EncodedJSValue> tryConstructGenericTypedArrayViewFromArrayWithThreads(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    if (!isJSArray(callFrame->argument(0)))
+        return std::nullopt;
+
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    JSObject* newTarget = asObject(callFrame->newTarget());
+    Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, typedArrayStructureWithTypedArrayType<ViewClass::TypedArrayStorageType>, newTarget, callFrame->jsCallee());
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
+
+    // A thread cannot collect while it has a lock, so the view is allocated first.
+    JSArray* array = asArray(callFrame->uncheckedArgument(0));
+    IndexingType type = array->indexingType();
+    bool isReadByIndex = array->isIteratorProtocolFastAndNonObservable();
+    if (!isReadByIndex) [[unlikely]] {
+        isReadByIndex = !hasAnyArrayStorage(type) && hasBuiltinArrayIteratorWithThreads(vm, globalObject, array);
+        RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    } else if (hasContiguous(type) || hasAnyArrayStorage(type))
+        RELEASE_AND_RETURN(scope, JSValue::encode(constructGenericTypedArrayViewFromFastArray<ViewClass>(globalObject, structure, array)));
+    ViewClass* uninitialized = nullptr;
+    if (isReadByIndex) [[likely]] {
+        uninitialized = ViewClass::createUninitialized(globalObject, structure, array->length());
+        RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(fillGenericTypedArrayViewFromArrayWithThreads<ViewClass>(globalObject, structure, array, type, uninitialized)));
+}
+
 // This is equivalent to https://tc39.es/ecma262/#sec-typedarray
 template<typename ViewClass>
 ALWAYS_INLINE EncodedJSValue constructGenericTypedArrayViewImpl(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     static_assert(ViewClass::TypedArrayStorageType != TypeDataView);
+
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto result = tryConstructGenericTypedArrayViewFromArrayWithThreads<ViewClass>(globalObject, callFrame))
+            return *result;
+    }
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -407,7 +470,7 @@ static EncodedJSValue constructDataViewImpl(JSGlobalObject* globalObject, CallFr
     if (!arrayBuffer) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "Expected ArrayBuffer for the first argument."_s);
 
-    RefPtr<ArrayBuffer> buffer = arrayBuffer->impl();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = arrayBuffer->impl();
 
     size_t offset = 0;
     if (argCount > 1) {

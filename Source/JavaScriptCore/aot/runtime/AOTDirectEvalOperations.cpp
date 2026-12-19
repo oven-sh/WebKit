@@ -937,7 +937,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDirectEval, EncodedJSValue, (Instance* inst
         .callFrame = std::bit_cast<CallFrame*>(frameRecord),
         .scope = chain.innermost,
         .thisValue = chain.thisValue,
-        .sourceOrigin = instance->state->modules->sourceOrigin(ModuleID(request.module)),
+        .sourceOrigin = modulesOf(*instance).sourceOrigin(ModuleID(request.module)),
         .lexicallyScopedFeatures = request.isStrict ? StrictModeLexicallyScopedFeature : NoLexicallyScopedFeatures,
         .derivedContextType = request.allowsSuperCall ? DerivedContextType::DerivedConstructorContext : request.allowsSuperProperty ? DerivedContextType::DerivedMethodContext : DerivedContextType::None,
         .evalContextType = request.isInFieldInitializer ? EvalContextType::InstanceFieldEvalContext : request.isInFunction ? EvalContextType::FunctionEvalContext : EvalContextType::None,

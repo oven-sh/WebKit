@@ -209,6 +209,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instan
     }
     if (object->structure()->isDictionary()) [[unlikely]]
         flattenForListing(vm, object);
+    SharedCellLocker locker { cellToLock(object) };
     Object* compiled = instance->state->objects->layouts.compiledObject(object);
     if (compiled && !globalObject->isHavingABadTime()) {
         if (JSArray* keys = tryListOwnKeys(globalObject, *compiled, kind))
@@ -563,6 +564,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectToStringOfAnyValue, EncodedJSValue, (
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectValues, JSCell*, (Instance* instance, EncodedJSValue encodedValue))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTObjectValues);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedValue)) };
     JSValue values = listOwnProperties(instance, JSValue::decode(encodedValue), OwnPropertyList::Values);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, values.asCell());
@@ -571,6 +573,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectValues, JSCell*, (Instance* instance,
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectEntries, JSCell*, (Instance* instance, EncodedJSValue encodedValue))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTObjectEntries);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedValue)) };
     JSValue entries = listOwnProperties(instance, JSValue::decode(encodedValue), OwnPropertyList::Entries);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, entries.asCell());
@@ -596,6 +599,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTIsPrototypeOf, size_t, (Instance* instance,
 JSC_DEFINE_JIT_OPERATION(operationAOTPropertyIsEnumerable, size_t, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedKey))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPropertyIsEnumerable);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     auto name = JSValue::decode(encodedKey).toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     JSObject* object = JSValue::decode(encodedBase).toObject(globalObject);
@@ -653,10 +657,17 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
         OPERATION_RETURN(scope, true);
     JSObject* object = cellArgument<JSObject>(target, entry);
     JSObject* from = asObject(source);
+    constexpr bool isUnpublished = entry == Entry::operationAOTObjectAssignToUnpublished;
+    if (!isUnpublished && takesPropertiesOneByOne(vm, object)) [[unlikely]]
+        OPERATION_RETURN(scope, PropertyWalk::tryAssign(vm, object, from));
+    CellLocker targetLocker { cellToLock(object) };
+    SharedCellLocker sourceLocker { cellToLock(from) };
+    if (threadsEnabled() && tryAssignFollowingPlanUnderLocks(*instance, target, encodedSource)) [[unlikely]]
+        OPERATION_RETURN(scope, true);
     if (!mayCallGetters && isCompiledObject(from) && PropertyWalk::hasGetterToCall(from))
         OPERATION_RETURN(scope, false);
     if (Object* record = compiledObjectOrNull(object))
-        OPERATION_RETURN(scope, (!isCompiledObject(from) && &record->state() == instance->state && tryAssignOrdinaryObjectAsBefore(vm, *instance->state, *record, from)) || PropertyWalk::tryAssign(vm, object, from));
+        OPERATION_RETURN(scope, (!isCompiledObject(from) && &record->state() == instance->state && tryAssignOrdinaryObjectAsBefore(vm, *instance->state, *record, from)) || (isUnpublished ? PropertyWalk::tryAssignToUnpublished(vm, object, from) : PropertyWalk::tryAssign(vm, object, from)));
     if (isCompiledObject(from) && tryAssignToOrdinaryObject(vm, *instance->state, object, from))
         OPERATION_RETURN(scope, true);
     JSFinalObject* ordinary = dynamicDowncast<JSFinalObject>(object);
@@ -678,6 +689,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignWithoutCode, size_t, (Instance*
     if (tryAssignFollowingPlanWithoutFrame(*instance, target, encodedSource))
         return { true, nullptr };
     return assignSource<Entry::operationAOTObjectAssignWithoutCode, true>(instance, AOT_OPERATION_FRAME_RECORD(), target, encodedSource);
+}
+
+// No other thread can have the target yet.
+JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignToUnpublished, size_t, (Instance* instance, JSCell* target, EncodedJSValue encodedSource))
+{
+    auto result = assignSource<Entry::operationAOTObjectAssignToUnpublished, false>(instance, AOT_OPERATION_FRAME_RECORD(), target, encodedSource);
+    publicationFence();
+    return result;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignWithoutGetters, size_t, (Instance* instance, JSCell* target, EncodedJSValue encodedSource))
@@ -733,6 +752,7 @@ static ALWAYS_INLINE JSObject* tryDescribeField(JSGlobalObject* globalObject, JS
 JSC_DEFINE_JIT_OPERATION(operationAOTGetOwnPropertyDescriptor, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedKey))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetOwnPropertyDescriptor);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     JSValue base = JSValue::decode(encodedBase);
     JSObject* object;
     if (base.isObject()) [[likely]]
@@ -786,7 +806,7 @@ static void storeOwnPropertyFields(EncodedJSValue* results, const OwnPropertyFie
 
 static bool hasOrdinaryOwnProperties(JSObject* object)
 {
-    return object->type() == FinalObjectType || object->inherits<Object>();
+    return object->type() == FinalObjectType || object->classInfo() == Object::info();
 }
 
 static bool mayChangeDescriptors(VM& vm, JSObject* objectPrototype)
@@ -987,11 +1007,13 @@ private:
 
 extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__ownEntriesFlat(JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue encodedObject)
 {
+    JSC::SharedCellLocker locker { JSC::AOT::cellToLock(JSC::JSValue::decode(encodedObject)) };
     return JSC::JSValue::encode(JSC::AOT::listOwnProperties(JSC::AOT::Instance::of(globalObject), JSC::JSValue::decode(encodedObject), JSC::AOT::OwnPropertyList::FlatEntries));
 }
 
 extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__describeUnlessOrdinary(JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue encodedSource)
 {
+    JSC::SharedCellLocker locker { JSC::AOT::cellToLock(JSC::JSValue::decode(encodedSource)) };
     using namespace JSC;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1015,11 +1037,13 @@ extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__definePropertiesF
     }
     JSObject* target = asObject(JSValue::decode(encodedTarget));
     JSObject* source = asObject(JSValue::decode(encodedDescribed));
+    CellLocker targetLocker { AOT::cellToLock(target) };
+    SharedCellLocker sourceLocker { AOT::cellToLock(source) };
     AOT::prepareForWalk(globalObject, source);
     RETURN_IF_EXCEPTION(scope, { });
 
     auto* describedElsewhere = dynamicDowncast<InternalFieldTuple>(source);
-    if (describedElsewhere || !AOT::hasOrdinaryOwnProperties(target) || AOT::mayChangeDescriptors(vm, globalObject->objectPrototype())) [[unlikely]] {
+    if (describedElsewhere || AOT::takesPropertiesOneByOne(vm, target) || !AOT::hasOrdinaryOwnProperties(target) || AOT::mayChangeDescriptors(vm, globalObject->objectPrototype())) [[unlikely]] {
         JSValue descriptors = describedElsewhere ? describedElsewhere->getInternalField(0) : objectConstructorGetOwnPropertyDescriptors(globalObject, source);
         RETURN_IF_EXCEPTION(scope, { });
         RELEASE_AND_RETURN(scope, JSValue::encode(objectDefineProperties(globalObject, target, asObject(descriptors))));

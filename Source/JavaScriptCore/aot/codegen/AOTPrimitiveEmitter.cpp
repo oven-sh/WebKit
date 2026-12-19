@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTMachineTarget.h"
+#include "AOTMovableFrames.h"
 #include "AOTPrimitives.h"
 #include "AOTStubRegisters.h"
 #include "AOTTrailingZeros.h"
@@ -124,13 +125,28 @@ Pointer PrimitiveEmitter::loadStructure(CellPointer cell)
 
 Pointer PrimitiveEmitter::decodeStructureID(Word32 structureID)
 {
-    LValue offset = m_out.zeroExtPtr(structureID.value());
+    LValue bits = structureID.value();
+    // A test of a type is no access to the sharing analysis, so the only thread that uses the object may be adding to it.
+    if (m_out.procedure().traits().sharesTablesWithOtherThreads)
+        bits = m_out.bitAnd(bits, m_out.constInt32(~StructureID::nukedStructureIDBit));
+    LValue offset = m_out.zeroExtPtr(bits);
     return Pointer(m_out.bitOr(offset, loadImmutablePointer(AOT_INSTANCE_PREFIX_OFFSET(structureIDBase)).value()));
+}
+
+// What is in collectorState is loaded again behind a call, which may return on another thread.
+TypedPointer PrimitiveEmitter::fixedInstanceField(ptrdiff_t offset)
+{
+    return instanceField(m_out.procedure().traits().mayMoveAtCalls && isFixedForOneThread(offset) ? m_heaps.collectorState : m_heaps.AOTInstance_fixedFields, offset);
+}
+
+Pointer PrimitiveEmitter::vm()
+{
+    return m_out.procedure().traits().mayMoveAtCalls ? loadImmutablePointer(AOT_INSTANCE_OFFSET(vm)) : Pointer(m_out.loadPtr(m_instance, m_heaps.AOTInstance_vm));
 }
 
 Pointer PrimitiveEmitter::loadImmutablePointer(ptrdiff_t offset)
 {
-    return Pointer(m_out.loadPtr(instanceField(m_heaps.AOTInstance_fixedFields, offset)));
+    return Pointer(m_out.loadPtr(fixedInstanceField(offset)));
 }
 
 Word32 PrimitiveEmitter::loadImmutable32(ptrdiff_t offset)
@@ -140,7 +156,7 @@ Word32 PrimitiveEmitter::loadImmutable32(ptrdiff_t offset)
 
 Integer PrimitiveEmitter::loadImmutable64(ptrdiff_t offset)
 {
-    return Integer(m_out.load64(instanceField(m_heaps.AOTInstance_fixedFields, offset)));
+    return Integer(m_out.load64(fixedInstanceField(offset)));
 }
 
 Word32 PrimitiveEmitter::loadFilledOnce32(ptrdiff_t offset)
@@ -202,6 +218,10 @@ void PrimitiveEmitter::mutatorFence()
     m_owesFenceBehindStores = false;
     if (isX86_64())
         return;
+    if (m_mayPublishNewCells) {
+        m_out.fence();
+        return;
+    }
 
     LBasicBlock fence = m_out.newBlock();
     LBasicBlock done = m_out.newBlock();

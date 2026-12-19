@@ -28,6 +28,7 @@
 
 #include "CPU.h"
 #include "Options.h"
+#include "ThreadsEnabled.h"
 #include <wtf/SequesteredAutomaticThread.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
@@ -100,6 +101,14 @@ private:
         : HelperThreadPoolWorkerBase(locker, pool.m_lock, pool.m_workAvailable.copyRef(), ThreadType::Compiler, compilerThreadQOS(), idleTimeout)
         , m_pool(pool)
     {
+    }
+#endif
+
+#if ENABLE(AOT)
+    // With useJSThreads, the collector thread marks with or without help, and no JavaScript is compiled.
+    bool isOptional() const final WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        return threadsEnabled() && !m_pool.runnableTasks(NoLockingNecessary, HelperThreadClass::Wasm);
     }
 #endif
 

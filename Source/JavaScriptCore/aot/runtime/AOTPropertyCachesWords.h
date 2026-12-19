@@ -248,6 +248,17 @@ struct KeyedValuePlace {
     static constexpr int32_t minInheritedWordIndex = -80;
     static constexpr int32_t numberOfInheritedWordIndices = 120;
     static_assert(minInheritedValueKind + numberOfInheritedWordIndices == 1u << structureIDPlaceShift);
+    struct InheritedValues {
+        int32_t minKind;
+        int32_t minWordIndex;
+        int32_t count;
+    };
+    // With threads, the first of those kinds are the forms of the stubs for shared objects.
+    static constexpr InheritedValues inheritedValues(bool usesThreads)
+    {
+        int32_t leftOut = usesThreads ? 8 : 0;
+        return { static_cast<int32_t>(minInheritedValueKind) + leftOut, minInheritedWordIndex + leftOut, numberOfInheritedWordIndices - leftOut };
+    }
     static constexpr uint32_t globalObjectBit = 1;
     static constexpr uint32_t additionBit = 4;
     static constexpr uint32_t fieldOfAnyValueBits = additionBit | absenceBit;

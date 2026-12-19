@@ -61,6 +61,10 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 
 No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a build that is, what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
 
+## Collection
+
+While no other thread marks or mutates, as on one core, `SoloMarker` marks without atomic instructions and fences. A program with threads uses it at other times too, with as many of those as it needs. It visits a compiled object from a plan that it makes of the layout, so a new place for a reference has to be known to `SoloMarker::makePlan()` as well as to `Object::visitFields()`. `verifyGC` checks it only together with `verifySoloMarking`.
+
 ## Signed return addresses
 
 With `ENABLE(RETURN_ADDRESS_SIGNING)` (ARM64 Linux, on with `BUN_HARDENED`) an image signs the addresses that its code returns to or resumes at. There is no option: such an engine writes no other images, and the description of the run time makes it refuse them. Every instruction is a hint, so an image still runs on a processor without pointer authentication, unprotected.
@@ -121,7 +125,7 @@ What this asks of new code:
 
 offlineasm inserts `BTI` at every label of LLInt that C++ can name or whose address the code takes. A `jmp` through a register with a tag goes through x16 (`Tools/Scripts/aot/test-offlineasm-bti.ts`). The processor checks the engine's own code only where the embedder maps it with `PROT_BTI`, as `jsc` does (`shell/BTI.ld`, `Tools/Scripts/check-indirect-branch-targets.py`).
 
-Not checked: the memory of the JITs, and shared libraries that the loader maps without `PROT_BTI`. Every function that saves its link register is a valid call target, whether its address is taken or not, and so is any `PACIBSP` in the middle of one. Every entry has a `BTI`, also one that only `BL` names or that the spill of the argument registers falls into. `BTI` does not say who may branch to it, and Yarr backtracks through x16, which every `BTI` accepts. A veneer to a place without one ends in `RET x16`.
+Not checked: the memory of the JITs, and shared libraries that the loader maps without `PROT_BTI`. Every function that saves its link register is a valid call target, whether its address is taken or not, and so is any `PACIBSP` in the middle of one. Every entry has a `BTI`, also one that only `BL` names or that the spill of the argument registers or `emitSafepointAtEntry()` falls into. `BTI` does not say who may branch to it, and Yarr backtracks through x16, which every `BTI` accepts. A veneer to a place without one ends in `RET x16`.
 
 ## Rules
 

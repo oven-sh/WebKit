@@ -428,7 +428,7 @@ String BunV8HeapSnapshotBuilder::getDetailedNodeType(JSCell* cell)
     }
     case JSType::RegExpObjectType: {
         auto* object = uncheckedDowncast<RegExpObject>(cell);
-        auto* regExp = object->regExp();
+        auto* regExp = object->storedRegExp();
         if (!regExp)
             return "RegExp"_s;
 

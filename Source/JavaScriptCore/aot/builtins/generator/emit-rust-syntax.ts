@@ -150,6 +150,7 @@ function formatIntrinsic(meaning: ModelIntrinsicMeaning): string {
     case "Argument":
     case "PrivateGlobal":
     case "ReplaceablePrivateGlobal":
+    case "UsesThreads":
     case "PrivateName":
     case "ModulePrivateName":
     case "Erased":

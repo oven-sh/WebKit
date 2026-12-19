@@ -134,6 +134,9 @@ DEFINE_VISIT_CHILDREN(UnlinkedCodeBlock);
 
 UnlinkedFunctionExecutable* UnlinkedCodeBlock::functionDeclSlow(unsigned index)
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && m_functionDecls[index]) [[unlikely]]
+        return m_functionDecls[index].get();
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread());
     auto* moduleProgramCodeBlock = dynamicDowncast<UnlinkedModuleProgramCodeBlock>(this);
     ModuleFunctionDeclarationSlots* slots = moduleProgramCodeBlock ? moduleProgramCodeBlock->heapAllocatedFunctionDeclSlots() : nullptr;
@@ -191,7 +194,9 @@ ExpressionInfo::Entry UnlinkedCodeBlock::expressionInfoForBytecodeIndex(Bytecode
 
 LineColumn UnlinkedCodeBlock::lineColumnInTextForBytecodeIndex(BytecodeIndex bytecodeIndex, SourceProvider& provider, unsigned sourceOffset)
 {
-    return expressionInfo().lineColumnInTextForInstPC(bytecodeIndex.offset(), provider, sourceOffset);
+    ExpressionInfo& info = expressionInfo();
+    SharedStateLocker threadLocker { m_lock.forThreads() };
+    return info.lineColumnInTextForInstPC(bytecodeIndex.offset(), provider, sourceOffset);
 }
 
 #ifndef NDEBUG
@@ -305,7 +310,9 @@ BytecodeLivenessAnalysis& UnlinkedCodeBlock::livenessAnalysisSlow(CodeBlock* cod
         if (!m_liveness) {
             // There is a chance two compiler threads raced to the slow path.
             // Grabbing the lock above defends against computing liveness twice.
-            m_liveness = makeUnique<BytecodeLivenessAnalysis>(codeBlock);
+            auto liveness = makeUnique<BytecodeLivenessAnalysis>(codeBlock);
+            publicationFence();
+            m_liveness = WTF::move(liveness);
         }
     }
     
@@ -382,6 +389,7 @@ void UnlinkedCodeBlock::allocateSharedProfiles(unsigned numBinaryArithProfiles, 
 
 void UnlinkedCodeBlock::ensureValueAndArrayProfiles()
 {
+    SharedStateLocker threadLocker { m_lock.forThreads() };
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread());
     if (m_valueAndArrayProfiles || isBuiltinFunction())
         return;

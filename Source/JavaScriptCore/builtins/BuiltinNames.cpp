@@ -29,6 +29,7 @@
 
 #include "AOTEngineNames.h"
 #include "IdentifierInlines.h"
+#include "ThreadsEnabled.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -83,6 +84,10 @@ BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
     // Reserved here and not when the sets are filled, because allocating may fail by then.
     m_privateNameSet.reserveInitialCapacity(1024);
     m_wellKnownSymbolsMap.reserveInitialCapacity(32);
+
+    // The threads of a group share these names, so a lookup must not write.
+    if (threadsEnabled()) [[unlikely]]
+        fillSets();
 }
 
 void BuiltinNames::fillSets() const

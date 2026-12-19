@@ -37,6 +37,7 @@
 #include "ExceptionHelpers.h"
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSMapInlines.h"
 #include "JSModuleEnvironment.h"
@@ -54,8 +55,10 @@
 #include "ObjectConstructor.h"
 #include "SyntheticModuleRecord.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include "WebAssemblyModuleRecord.h"
+#include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 #include "HeapAnalyzer.h"
 
@@ -186,6 +189,8 @@ bool AbstractModuleRecord::ModuleRequest::operator==(const ModuleRequest& other)
 void AbstractModuleRecord::appendRequestedModule(const Identifier& moduleName, RefPtr<ScriptFetchParameters>&& attributes, ModulePhase phase)
 {
     m_requestedModules.append({ moduleName, WTF::move(attributes), phase });
+    if (phase == ModulePhase::Defer) [[unlikely]]
+        expectHiddenCycles();
 }
 
 void AbstractModuleRecord::addStarExportEntry(const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType)
@@ -317,6 +322,8 @@ void AbstractModuleRecord::initializePrelinked(VM&, Ref<PrelinkedModuleGraph>&& 
     auto requests = m_prelinked->requests(module);
     m_requestedModules = Vector<ModuleRequest>(requests.size(), [&](size_t i) {
         const auto& request = requests[i];
+        if (request.isDeferred()) [[unlikely]]
+            expectHiddenCycles();
         return ModuleRequest { m_prelinked->identifier(request.specifierSid), m_prelinked->fetchParameters(request), request.isDeferred() ? ModulePhase::Defer : ModulePhase::Evaluation };
     });
 }
@@ -641,6 +648,7 @@ void AbstractModuleRecord::forgetRequests()
 
 auto AbstractModuleRecord::resolveImport(JSGlobalObject* globalObject, const Identifier& localName, AbstractModuleRecord** requestedModule) -> Resolution
 {
+    EngineLocker codeLocker { EngineLock::Code };
 #if USE(BUN_JSC_ADDITIONS)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -667,6 +675,7 @@ auto AbstractModuleRecord::resolveImport(JSGlobalObject* globalObject, const Ide
 
 auto AbstractModuleRecord::resolveImportByName(JSGlobalObject* globalObject, const Identifier& localName, AbstractModuleRecord** requestedModule) -> Resolution
 {
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -769,6 +778,8 @@ NODELETE inline bool AbstractModuleRecord::ResolveQuery::Hash::equal(const Resol
 
 auto AbstractModuleRecord::tryGetCachedResolution(UniquedStringImpl* exportName) -> std::optional<Resolution>
 {
+    // The callers of forgetCachedResolutions() do not hold the lock that this one's do.
+    SharedCellLocker locker { this };
     const auto iterator = m_resolutionCache.find(exportName);
     if (iterator == m_resolutionCache.end())
         return std::nullopt;
@@ -1091,9 +1102,9 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
     Resolution firstLiveRecordViaStarExport = Resolution::notFound();
     // Read once: the loop below visits every module that an `export *` leads to, for every name.
 #if ENABLE(AOT)
-    bool someRecordHasLiveExports = vm.codeCache()->hasModuleRecordWithLiveExports();
+    bool someRecordHasLiveExports = vm.rootVM().codeCache()->hasModuleRecordWithLiveExports();
 #else
-    const bool someRecordHasLiveExports = vm.codeCache()->hasModuleRecordWithLiveExports();
+    const bool someRecordHasLiveExports = vm.rootVM().codeCache()->hasModuleRecordWithLiveExports();
 #endif
 #endif
 
@@ -1234,7 +1245,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
                 Vector<AbstractModuleRecord*, 8> starTargets;
                 AOT::ModuleRecord::Statement statement;
                 Resolution resolution = compiled->resolveOwnExport(globalObject, Identifier::fromUid(vm, query.exportName.get()), starTargets, task.reexporter, statement);
-                someRecordHasLiveExports = vm.codeCache()->hasModuleRecordWithLiveExports();
+                someRecordHasLiveExports = vm.rootVM().codeCache()->hasModuleRecordWithLiveExports();
                 RELEASE_ASSERT(!isReexporterDependent || starTargets.isEmpty());
                 RETURN_IF_EXCEPTION(scope, Resolution::error());
                 wasResolvedByRemovedMock |= resolution.isFromRemovedMock;
@@ -1416,6 +1427,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
 #if ENABLE(AOT)
 auto AbstractModuleRecord::resolveExportViaReexporter(JSGlobalObject* globalObject, const Identifier& exportName, AOT::ModuleRecord* reexporter) -> Resolution
 {
+    EngineLocker codeLocker { EngineLock::Code };
     auto* compiled = dynamicDowncast<AOT::ModuleRecord>(this);
     if (!compiled || !compiled->resolvesPerReexporter()) [[likely]]
         return resolveExport(globalObject, exportName);
@@ -1425,6 +1437,7 @@ auto AbstractModuleRecord::resolveExportViaReexporter(JSGlobalObject* globalObje
 
 auto AbstractModuleRecord::resolveExport(JSGlobalObject* globalObject, const Identifier& exportName) -> Resolution
 {
+    EngineLocker codeLocker { EngineLock::Code };
 #if USE(BUN_JSC_ADDITIONS)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1450,6 +1463,7 @@ auto AbstractModuleRecord::resolveExport(JSGlobalObject* globalObject, const Ide
 // when the graph has no answer and as the reference under Options::validatePrelinkedModuleInfo().
 auto AbstractModuleRecord::resolveExportByName(JSGlobalObject* globalObject, const Identifier& exportName) -> Resolution
 {
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1525,6 +1539,12 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
             return m_deferredNamespaceObject.get();
     } else if (m_moduleNamespaceObject)
         return m_moduleNamespaceObject.get();
+
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto* existing = (phase == ModulePhase::Defer ? m_deferredNamespaceObject : m_moduleNamespaceObject).get())
+            return existing;
+    }
 
     Vector<std::pair<Identifier, Resolution>> resolutions;
 #if USE(BUN_JSC_ADDITIONS)
@@ -1736,6 +1756,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
     auto* moduleNamespaceObject = JSModuleNamespaceObject::create(globalObject, globalObject->moduleNamespaceObjectStructure(), this, WTF::move(resolutions), shouldPreventExtensions, phase == ModulePhase::Defer);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    publicationFence();
     if (phase == ModulePhase::Defer) {
         m_deferredNamespaceObject.set(vm, this, moduleNamespaceObject);
         return moduleNamespaceObject;
@@ -1748,6 +1769,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
         constexpr bool ignoreReadOnlyErrors = true;
         symbolTablePutTouchWatchpointSet(m_moduleEnvironment.get(), globalObject, vm.propertyNames->starNamespacePrivateName, moduleNamespaceObject, shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
         RETURN_IF_EXCEPTION(scope, nullptr);
+        publicationFence();
     }
     m_moduleNamespaceObject.set(vm, this, moduleNamespaceObject);
 
@@ -1772,6 +1794,7 @@ static JSModuleEnvironment* createSourceEnvironment(JSGlobalObject* globalObject
 
 JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
 {
+    ModuleLocker moduleLocker;
 #if ENABLE(WEBASSEMBLY)
     if (auto* wasmModuleRecord = dynamicDowncast<WebAssemblyModuleRecord>(this))
         return wasmModuleRecord->moduleSource();
@@ -1786,8 +1809,13 @@ JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
         auto scope = DECLARE_THROW_SCOPE(vm);
         JSObject* source = hostModuleSource(globalObject, moduleLoader(), moduleKey(), this);
         RETURN_IF_EXCEPTION(scope, nullptr);
-        if (source)
-            m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));
+        if (!source)
+            return nullptr;
+        JSModuleEnvironment* environment = createSourceEnvironment(globalObject, this, source);
+        // The host can let go of the lock. The first source that any thread gets is the module's.
+        if (threadsEnabled() && m_sourceEnvironment) [[unlikely]]
+            RELEASE_AND_RETURN(scope, moduleSource(globalObject));
+        m_sourceEnvironment.set(vm, this, environment);
         return source;
     }
 #else
@@ -1935,6 +1963,12 @@ void AbstractModuleRecord::evaluateSync(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     // 1. If ReadyForSyncExecution(module) is false, throw a TypeError exception.
+    ModuleLocker moduleLocker;
+    if (threadsEnabled()) [[unlikely]] {
+        DeferredUseScope deferredUse(vm, { this });
+        waitForEvaluationByOtherThreads(globalObject, this, WaitBefore::CheckOfReadiness);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     bool isReady = readyForSyncExecution();
     RETURN_IF_EXCEPTION(scope, void());
     if (!isReady) {
@@ -1988,10 +2022,17 @@ void AbstractModuleRecord::setModuleEnvironment(JSGlobalObject* globalObject, JS
 
 void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if ENABLE(AOT)
     auto* compiled = AOT::compiledModule(vm, this);
+    if (threadsEnabled() && compiled) [[unlikely]] {
+        if (auto* current = compiled->replacement(); current && current->status() <= CyclicModuleRecord::Status::Unlinked) {
+            current->AbstractModuleRecord::link(globalObject, scriptFetcher);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
 #endif
 #if USE(BUN_JSC_ADDITIONS)
     {
@@ -2024,20 +2065,31 @@ void AbstractModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetch
     }
 #endif
 #if ENABLE(AOT)
+    auto linkAgainIfLeft = [&] {
+        if (!scope.exception() || !threadsEnabled() || !vm.hasCompiledCode()) [[likely]]
+            return;
+        bool linksAgain = AOT::ModuleRecord::takeStepOutsideLink(globalObject);
+        if (!scope.exception() && linksAgain)
+            link(globalObject, scriptFetcher);
+    };
     if (compiled) {
         compiled->adoptStatusIfNeeded();
         // A linked module stays linked no matter how this step ends. The loader is done with the graph.
         if (compiled->status() >= CyclicModuleRecord::Status::Linked) {
-            AOT::ModuleLinkingStack stack;
-            AOT::LinkScope linkScope(globalObject);
-            scope.release();
-            compiled->innerModuleLinking(globalObject, stack, 0, WTF::move(scriptFetcher));
-            return;
+            {
+                AOT::ModuleLinkingStack stack;
+                AOT::LinkScope linkScope(globalObject);
+                compiled->innerModuleLinking(globalObject, stack, 0, scriptFetcher);
+            }
+            RELEASE_AND_RETURN(scope, linkAgainIfLeft());
         }
     }
 #endif
     if (auto* cyclicModuleRecord = dynamicDowncast<CyclicModuleRecord>(this)) {
-        cyclicModuleRecord->link(globalObject, WTF::move(scriptFetcher));
+        cyclicModuleRecord->link(globalObject, scriptFetcher);
+#if ENABLE(AOT)
+        linkAgainIfLeft();
+#endif
         RETURN_IF_EXCEPTION(scope, void());
     } else if (auto* moduleRecord = dynamicDowncast<SyntheticModuleRecord>(this)) {
         moduleRecord->link(globalObject, WTF::move(scriptFetcher));
@@ -2079,11 +2131,16 @@ JSPromise* AbstractModuleRecord::evaluate(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
 
+    ModuleLocker moduleLocker;
     auto wrap = [&](JSValue value) -> JSPromise* {
         if (!value)
             return nullptr;
-        if (auto* promise = dynamicDowncast<JSPromise>(value))
+        if (auto* promise = dynamicDowncast<JSPromise>(value)) {
+            // Another thread can be the one to finish the evaluation. What asked for it goes on here.
+            if (threadsEnabled() && vm.group()->hasThreads() && !vm.synchronousModuleQueue() && !vm.hasPendingTerminationException()) [[unlikely]]
+                return settleOnCurrentThread(globalObject, promise, dynamicDowncast<CyclicModuleRecord>(this));
             return promise;
+        }
         auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
         promise->resolve(globalObject, vm, value);
         return promise;
@@ -2095,6 +2152,8 @@ JSPromise* AbstractModuleRecord::evaluate(JSGlobalObject* globalObject)
         // An importer of a CommonJS module that is still evaluating gets whatever the module has exported so far.
         if (compiled->isEvaluatingCommonJSModule())
             return wrap(jsUndefined());
+        if (auto* current = threadsEnabled() ? compiled->replacement() : nullptr; current && current->status() >= CyclicModuleRecord::Status::Linked) [[unlikely]]
+            return current->AbstractModuleRecord::evaluate(globalObject, referrerAsyncOrder, dynamicImportPromise);
     }
 #endif
     if (auto* cyclicRecord = dynamicDowncast<CyclicModuleRecord>(this))
@@ -2141,7 +2200,7 @@ static void checkSafeToRecurse(JSGlobalObject* globalObject, ThrowScope& scope)
 #if USE(BUN_JSC_ADDITIONS)
 bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency)
 {
-    auto resumesDependency = [&](AbstractModuleRecord* module) -> bool {
+    return anyModuleAwaits(importPromise, [&](AbstractModuleRecord* module) -> bool {
         HashSet<AbstractModuleRecord*> seen;
         Vector<AbstractModuleRecord*, 8> work;
         work.append(module);
@@ -2155,8 +2214,11 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
                 work.append(parent.get());
         }
         return false;
-    };
+    });
+}
 
+bool anyModuleAwaits(JSPromise* awaited, const ScopedLambda<bool(AbstractModuleRecord*)>& matches)
+{
     auto cellOf = [](JSValue value) -> JSCell* {
         if (value.isEmpty() || !value.isCell())
             return nullptr;
@@ -2172,7 +2234,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
 
     HashSet<JSPromise*> seen;
     Vector<JSPromise*, 16> work;
-    work.append(importPromise);
+    work.append(awaited);
     bool found = false;
 
     auto follow = [&](JSValue value) {
@@ -2189,7 +2251,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         else if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(cell))
             follow(generator->context());
         else if (auto* module = dynamicDowncast<AbstractModuleRecord>(cell))
-            found = resumesDependency(module);
+            found = matches(module);
 #if ENABLE(AOT)
         else {
             for (JSPromise* settledPromise : AOT::promisesSettledBy(cell))
@@ -2237,6 +2299,10 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
             break;
         }
         case InternalMicrotask::None:
+            // The follower that settleOnCurrentThread() has made.
+            if (JSCell* box = threadsEnabled() ? unwrapContext(context) : nullptr; box && box->inherits<JSCellButterfly>()) [[unlikely]]
+                follow(uncheckedDowncast<JSCellButterfly>(box)->get(0));
+            [[fallthrough]];
         case InternalMicrotask::PromiseResolveThenableJobFast:
         case InternalMicrotask::PromiseResolveThenableJobWithInternalMicrotaskFast:
         case InternalMicrotask::PromiseResolveThenableJob:
@@ -2315,6 +2381,10 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
         // 1.b. Return index.
         return index;
     }
+    if (threadsEnabled() && !stack.isEmpty() && (module->status() != Status::Evaluating || !stack.contains(this))) [[unlikely]] {
+        waitForEvaluationByOtherThreads(globalObject, module);
+        RETURN_IF_EXCEPTION(scope, invalid);
+    }
     // 2. If module.[[Status]] is either EVALUATING-ASYNC or EVALUATED, then
     if (auto status = module->status(); status == Status::EvaluatingAsync || status == Status::Evaluated) {
         // 2.a. If module.[[EvaluationError]] is EMPTY, return index.
@@ -2337,6 +2407,8 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
     ASSERT(module->status() == Status::Linked);
     // 5. Set module.[[Status]] to EVALUATING.
     module->setStatus(Status::Evaluating);
+    ModuleClaim claim;
+    claim.take(vm, module);
     // 6. Let moduleIndex be index.
     unsigned moduleIndex = index;
     // 7. Set module.[[DFSAncestorIndex]] to index.
@@ -2362,6 +2434,12 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             HashSet<AbstractModuleRecord*> seen;
             requiredModule->gatherAsynchronousTransitiveDependencies(evaluationList, seen);
             RETURN_IF_EXCEPTION(scope, invalid);
+            if (threadsEnabled()) {
+                for (AbstractModuleRecord* each : seen) {
+                    if (evaluationList.contains(each))
+                        claim.didGather(each);
+                }
+            }
         } else {
             // 11.c. Else if evaluationList does not contain requiredModule, then
             //   11.c.i. Append requiredModule to evaluationList.
@@ -2380,6 +2458,10 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #endif
         RETURN_IF_EXCEPTION(scope, invalid);
         index = result;
+#if ENABLE(AOT)
+        if (auto* compiled = threadsEnabled() ? AOT::compiledModule(vm, requiredModule) : nullptr) [[unlikely]]
+            requiredModule = compiled->recordThatRan();
+#endif
         // 12.b. If requiredModule is a Cyclic Module Record, then
         if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(requiredModule)) {
 #if USE(BUN_JSC_ADDITIONS)
@@ -2432,6 +2514,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
                 // referrerAsyncOrder covers an import() whose promise reaches the suspended referrer only through native code (an HTTP round trip, a captured resolver), where the walk cannot follow.
                 bool deadlocks = cyclic->asyncEvaluationOrder().order() == referrerAsyncOrder
                     || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic));
+                deadlocks = deadlocks || (threadsEnabled() && cyclic->status() != Status::Evaluating && isCyclicAcrossThreads(vm, cyclic));
                 if (!deadlocks) {
 #endif
                 // 12.b.v.1. Set module.[[PendingAsyncDependencies]] to module.[[PendingAsyncDependencies]] + 1.
@@ -2677,7 +2760,10 @@ void AbstractModuleRecord::readLazyExports(JSGlobalObject* globalObject, const L
             continue;
         }
 #endif
-        module->setDidReadLazyExportsOfImports();
+        // Another thread can link the module while a getter runs here.
+        if (!threadsEnabled()) [[likely]]
+            module->setDidReadLazyExportsOfImports();
+        auto didRead = makeScopeExit([&] { module->setDidReadLazyExportsOfImports(); });
         std::span<const LinkPreparation::Request> requests = preparation.requestsAt(index);
         if (!std::ranges::any_of(requests, &LinkPreparation::Request::hasLazyExports) && !(mayImportThroughOthers && (!requests.empty() || module->isPrelinked())))
             continue;
@@ -2721,8 +2807,9 @@ void AbstractModuleRecord::readLazyExportsOfLinkedModules(JSGlobalObject* global
     modulesWithoutExport.overflowCheckNotNeeded();
     for (size_t index = 0; index < modulesWithoutExport.size(); ++index) {
         auto* module = uncheckedDowncast<CyclicModuleRecord>(modulesWithoutExport.at(index));
-        // Set again where a getter that is running is passed by once more.
-        module->setWasLinkedWithoutLazyExport(false);
+        // Set again where a getter that is running is passed by once more. Other threads still need it while the getter runs.
+        if (!threadsEnabled()) [[likely]]
+            module->setWasLinkedWithoutLazyExport(false);
         module->readLazyExportsOfImports(globalObject, { }, true);
         if (!scope.exception()) [[likely]]
             continue;
@@ -2765,6 +2852,11 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
     //    cyclic->status(Status::Linked) and downgrade the evaluating module, wiping its
     //    in-flight bindings.
     if (auto status = module->status(); status == Status::Linking || status == Status::Linked || status == Status::Evaluating || status == Status::EvaluatingAsync || status == Status::Evaluated) {
+        // Code that runs in two threads' links can wait for each other, and then one of the links goes on.
+        if (threadsEnabled() && status == Status::Linking && ModuleClaim::isOwnedByOtherThread(vm, vm.group()) && !stack.contains(module)) [[unlikely]] {
+            throwTypeError(globalObject, scope, "Cannot load a module that another thread is still linking"_s);
+            return invalid;
+        }
         // 2.a. Return index.
         return index;
     }
@@ -2791,6 +2883,10 @@ unsigned AbstractModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, 
     for (const ModuleRequest& request : module->requestedModulesToLink()) {
         // 9.a. Let requiredModule be GetImportedModule(module, request).
         AbstractModuleRecord* requiredModule = JSModuleLoader::getImportedModule(module, request);
+#if ENABLE(AOT)
+        if (threadsEnabled() && requiredModule->inherits<AOT::ModuleRecord>()) [[unlikely]]
+            didLinkToCompiledModule(requiredModule);
+#endif
         checkSafeToRecurse(globalObject, scope);
         RETURN_IF_EXCEPTION(scope, invalid);
         // 9.b. Set index to ? InnerModuleLinking(requiredModule, stack, index).
@@ -3004,7 +3100,7 @@ void AbstractModuleRecord::setHasLiveExports()
 {
     RELEASE_ASSERT(!m_prelinked);
     m_hasLiveExports = true;
-    vm().codeCache()->didCreateModuleRecordWithLiveExports();
+    vm().rootVM().codeCache()->didCreateModuleRecordWithLiveExports();
 }
 
 void AbstractModuleRecord::setLiveExportsSource(VM& vm, JSObject* source)
@@ -3018,7 +3114,7 @@ void AbstractModuleRecord::setIsCompiledOriginal(VM& vm, JSObject* source)
     RELEASE_ASSERT(!m_prelinked && !m_hasLiveExports && source);
     m_isCompiledOriginal = true;
     m_liveExportsSource.set(vm, this, source);
-    vm.codeCache()->didCreateModuleRecordWithLiveExports();
+    vm.rootVM().codeCache()->didCreateModuleRecordWithLiveExports();
 }
 
 JSValue AbstractModuleRecord::getLiveExport(JSGlobalObject* globalObject, PropertyName exportName)

@@ -55,6 +55,8 @@
 #include "AOTWalkScalarReplacement.h"
 #include "AOTWalkBirths.h"
 #include "AOTWalkMergedObjects.h"
+#include "AOTWalkSharing.h"
+#include "AOTWalkSharingChecks.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkWrittenDescriptors.h"
 #include <algorithm>
@@ -819,6 +821,7 @@ Walker::Walker(const WalkInputs& inputs, TypeArena& types, Arrivals& arrivals, K
     , gettersExpectedInFunction(kept.gettersExpectedInFunction)
     , m_keptByGeneratorsInLoops(kept.keptByGeneratorsInLoops)
     , m_keptByTypedAccesses(kept.keptByTypedAccesses)
+    , m_keptBySharing(kept.keptBySharing)
     , m_keptByUnionTableCalls(kept.keptByUnionTableCalls)
     , m_keptByCopiesOwnKeys(kept.keptByCopiesOwnKeys)
     , m_keptByPlainInstances(kept.keptByPlainInstances)
@@ -1025,6 +1028,8 @@ void Walker::beginUnit(CodeUnit unit)
     if (isSlowBody || m_way == WalkMode::Closed)
         m_numbersOfStates.rememberNoPlace();
 
+    if (facts().sharing().hasThreads()) [[unlikely]]
+        SharedAccesses::beginUnit(*this);
     m_code.reset(unit);
     m_code.setMarksLoops(!isSlowBody);
     m_code.setKeepsTestsPassed(m_inputs.options.verifiesCode && (!m_inputs.options.shouldAssumeIndexesInBounds || m_inputs.options.shouldVerifyAssumedBounds));
@@ -1119,6 +1124,7 @@ bool Walker::hasLastWalksOfLoopsToWalkAlone() const
 bool Walker::walkLastWalksOfLoopsAlone(Walker& first)
 {
     m_isWalkingLastAlone = true;
+    m_sharing.ledger = first.m_sharing.ledger;
     m_loopSummaries = WTF::move(first.m_loopSummaries);
     m_loopSummaryIndices = WTF::move(first.m_loopSummaryIndices);
     m_carriedResultRequests = WTF::move(first.m_carriedResultRequests);
@@ -1688,6 +1694,7 @@ void Walker::holdWhatIsFoundInPlace(Reference found, TypeID held, ProofSource so
 
 ALWAYS_INLINE_INTO_OTHER_FILES void Walker::holdVariableOfAnotherFileStoredFirst(VariableID variable)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     if (!facts().linked().variables[variable.index()].isFilled || program().at(variable).module == program().at(currentFunction()).module)
         return;
     if (m_state.isPastDeadZone(variable) || plan().deferredDefinitions().findDeferred(variable))
@@ -1712,6 +1719,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Walker::holdVariableOfAnotherFileStoredFirst
 
 void Walker::holdVariablesStoredFirstWhereFunctionsAreUsed(std::span<const LinkedVariableStoredFirst> claims, std::span<const FunctionID> used, VariableID storedByOperation)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     bool isListOfUnitItself = claims.data() == m_frames.first().variablesStoredFirst.data();
     for (FunctionID function : used) {
         if (isListOfUnitItself && m_state.claimsAreAnswered(function))
@@ -1782,6 +1790,7 @@ void Walker::noteStoreIntoSlotStoredFirst(const BodyValue& store, Reference envi
 
 void Walker::holdSlotStoredFirst(Reference environment, FieldReference field, Reference found)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     if (isUnreachable() || m_state.isPastDeadZone(environment, field))
         return;
     TypeID held = m_positionsOfBuild->environmentField(TypeLevel::Proven, field.layout, field.field);
@@ -1919,6 +1928,7 @@ void Walker::showThatLiteralHoldsWhatIsHeldFilled(const BodyValue& finishOrData)
 
 void Walker::showThatObjectHoldsWhatIsHeldFilled(Reference object, LayoutID id, bool mayBeFilledByCopies)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     Vector<FieldIndex, 8> fieldsToAsk = fieldsHeldFilledThatAreNotShown(object, id);
     bool recordOfLayoutNamesThemAll = plan().layout(id).holdsCompiledObjects() && std::ranges::all_of(fieldsToAsk, [&](FieldIndex field) {
         return plan().slot(id, field).indexInLayoutRecord.has_value();
@@ -2157,12 +2167,16 @@ void Walker::checkProofThatSlotIsFilled(const Draft& read)
             return;
         object = Reference::value(record.valueOperand());
     }
+    bool holdsDeclaredType = read.opcode == Opcode::GetSlot && (read.holdsDeclaredType() || givesRawWord);
+    if (ValueID passed = hasThreads() ? testOfSlotJustPassed(*this, read.objectOperand(), read.key()) : ValueID(); passed && (!holdsDeclaredType || m_code.at(passed).holdsDeclaredType()))
+        return;
     Draft test(Opcode::IsSlotFilled, read.origin());
     test.setObjectOperand(read.objectOperand());
     test.setKey(read.key());
     test.setReceivers(read.receivers());
     test.setLevel(read.level());
-    test.setHoldsDeclaredType(read.opcode == Opcode::GetSlot && (read.holdsDeclaredType() || givesRawWord));
+    test.setHoldsDeclaredType(holdsDeclaredType);
+    test.standsForNoValueOfInput = read.standsForNoValueOfInput;
     Reference isFilled = buildTestOfCheck(WTF::move(test));
     if (isFilled && isFilled.isValue() && !isUnreachable())
         checkProof(isFilled, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::Field, read.origin());
@@ -2973,6 +2987,11 @@ void Walker::checkThatMemoryAnswersAsBelieved(Reference believed, Draft&& readAg
 
 void Walker::checkThatValuesAreTheSame(Reference found, Reference believed, Origin origin)
 {
+    // Another thread may have stored in between.
+    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).hasSharedMark()) {
+        ++m_untestableProofCount;
+        return;
+    }
     auto isSame = [&](Reference left, Reference right) -> Reference {
         if (!left || !right || isUnreachable())
             return { };
@@ -3002,6 +3021,8 @@ void Walker::verifyRememberedTest(Draft&& test)
         return;
     uint32_t numberOfRecordsInFront = m_code.numberOfValues();
     Origin origin = test.origin();
+    if (hasThreads() && test.opcode == Opcode::IsPristine && readsLengthOfSharedView(*this, test.valueOperand()))
+        test.setAspects(test.aspects() | PristineAspects::LengthAlone);
     Reference holds = buildTestOfCheck(WTF::move(test));
     if (holds && holds.isValue() && !isUnreachable())
         buildCheckOfProof(holds, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::RememberedFact, origin);
@@ -3286,6 +3307,10 @@ TypeID Walker::typeThatFormSays(Reference value)
 
 void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof told, ProofSource source, Origin origin, bool mayBringClasses, bool isNotShownToFit, bool isConstantWrittenInBody, bool standsInFrontOfStoreOfValue)
 {
+    if (hasThreads() && source == ProofSource::RememberedFact && value.isRecord() && otherThreadsMayFailRepeatedTest(*this, value.id())) {
+        ++m_untestableProofCount;
+        return;
+    }
     TypeID withoutProof = told.type();
     Reference asked = value;
     Representation form = representationOf(value);
@@ -4335,7 +4360,8 @@ void Walker::noteOperationBuiltWhereCodeIsVerified(ValueID id, const Draft& draf
 Draft Walker::draftOf(const BodyValue& value)
 {
     const Frame& frame = m_frames.last();
-    Draft draft(value.opcode(), originOf(value));
+    Draft draft(value.opcode());
+    draft.setOrigin(originOf(value));
     draft.inputValueGiven = value.id();
     ASSERT(value.flags() <= UINT8_MAX);
     draft.flags = static_cast<uint8_t>(value.flags());
@@ -4717,13 +4743,19 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     if (isUnreachable())
         return { };
     RELEASE_ASSERT(!m_hasFailed);
+    if (draft.opcode == Opcode::GetArrayLength && hasThreads()) [[unlikely]]
+        SharedAccesses::holdListForItsLength(*this, draft.arrayOperand());
+    if (accessesSharedState() && !foundByCaller) [[unlikely]] {
+        if (Reference answer = SharedAccesses::simplifyAccessToElements(*this, draft))
+            return answer;
+    }
     const uint32_t steps = stepsOfBuildOf(draft.opcode);
     if (steps & (Step::isTypeTest | Step::mayHaveNoEmitter | Step::storesIntoSlots)) [[unlikely]] {
         if (steps & Step::storesIntoSlots) {
             m_valueBeforePendingStore = { };
             if (draft.opcode != Opcode::PutEnvironmentField && draft.opcode != Opcode::PutModuleVariable)
                 m_pendingUndoableStore = 0;
-            if (draft.opcode == Opcode::PutSlot && !m_isUndoingStores && draft.level() == KnowledgeLevel::Proven && !draft.isDefinition() && canRestartIteration() && m_code.at(m_block).frequency == BlockFrequency::Normal) {
+            if (draft.opcode == Opcode::PutSlot && !m_isUndoingStores && !accessesSharedState() && draft.level() == KnowledgeLevel::Proven && !draft.isDefinition() && canRestartIteration() && m_code.at(m_block).frequency == BlockFrequency::Normal) {
                 m_valueBeforePendingStore = readFilledFieldOfProvenObject(*this, draft.objectOperand(), draft.key(), draft.origin());
                 if (m_hasFailed || isUnreachable())
                     return { };
@@ -4948,6 +4980,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             break;
         }
         applyUnderstatedEffects(draft, effects);
+        if (hasThreads()) [[unlikely]]
+            SharedAccesses::willBuild(*this, draft, effects);
         if ((steps & Step::storesIntoSlots) && draft.opcode == Opcode::PutSlot) [[unlikely]] {
             static constexpr AbstractHeapSet irreversibleHeaps { AbstractHeap::NamedProperties, AbstractHeap::ShapeWords, AbstractHeap::OrderWords, AbstractHeap::PrototypeLinks };
             if (Reference held = std::exchange(m_valueBeforePendingStore, Reference()); held && !effects.mayRunOtherCode() && !effects.writes.containsAny(irreversibleHeaps)) {
@@ -5013,8 +5047,14 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         m_block = m_hasFailed ? BlockID() : otherRow;
         return built;
     }
+    if (hasThreads()) [[unlikely]] {
+        if (Reference asked = SharedAccesses::tryHoistReadOfLateBinding(*this, draft, effects, proven))
+            return asked;
+        if (m_hasFailed || isUnreachable())
+            return { };
+    }
     if (!m_openLoops.isEmpty()) {
-        if (!m_openLoops.isEmpty() && proven && !isNeverType(proven)) {
+        if (!draft.isShared && proven && !isNeverType(proven)) {
             if (draft.opcode == Opcode::GetEnvironmentField && draft.isKnownInitialized()) {
                 if (Reference asked = tryHoistCapturedVariableRead(draft, effects, proven))
                     return asked;
@@ -5025,6 +5065,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             static constexpr OpcodeSet neverLeaveLoops { Opcode::Narrowed, Opcode::ResultAt, Opcode::IsElementPresent, Opcode::HasStructureOfClass, Opcode::GetGlobalProperty, Opcode::GetKeyedProperty };
             bool mayLeaveLoop = !neverLeaveLoops.contains(draft.opcode) && ((!effects.mayThrow && effects.writes.isEmpty()) || mayLeaveLoopsDespiteEffects.contains(draft.opcode) || isFirstStep || (draft.opcode == Opcode::NewClosure && draft.isHeldByClosureTable()));
             std::optional<uint32_t> loop = mayLeaveLoop ? findLoopToBuildInFrontOf(draft, effects, proven) : std::nullopt;
+            if (loop && hasThreads()) [[unlikely]]
+                loop = SharedAccesses::limitHoisting(*this, draft, effects, proven, *loop);
             if (loop && excludesInitialPrimitive(draft, proven)) {
                 std::optional<uint32_t> ofOwnFrame = findLoopThatReaderVouchesFor(draft, *loop);
                 if (ofOwnFrame != loop) {
@@ -5043,6 +5085,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             }
             if (loop) {
             bool isHeldAgainstMemory = checksBounds() && effects.reads.containsAny(AbstractHeapSet { AbstractHeap::ArrayStorage, AbstractHeap::TypedArrayStorage }) && m_types.isSubset(proven, m_types.unionOf(TypeTable::integer, TypeTable::boolean));
+            isHeldAgainstMemory &= !hasThreads() || !effects.reads.contains(AbstractHeap::TypedArrayElements);
             std::optional<Draft> readAgain = isHeldAgainstMemory ? std::optional<Draft>(draft) : std::nullopt;
             if (draft.opcode == Opcode::GetValueAtSiteOrAbsent)
                 count(StatisticID::SiteCachedReadsHoisted);
@@ -5065,7 +5108,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         }
     }
 
-    if ((steps & Step::findsEqualOperation) && !m_isBuildingInPlace) {
+    if ((steps & Step::findsEqualOperation) && !m_isBuildingInPlace && !draft.isShared) {
         if (Reference equal = findEqualOperationBuiltOfItsOpcodes(*this, draft, effects); equal && (m_numberOfLoopsThatMayBeLeft >= m_openLoops.size() || isInvariantInLoop(m_numberOfLoopsThatMayBeLeft, equal)))
             return equal;
     }
@@ -5133,6 +5176,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         return { };
     }
     ValueID id = m_code.append(m_block, draft, proven, hasNoEffects ? EffectTraits() : EffectTraits(effects));
+    if (hasThreads() && !hasNoEffects) [[unlikely]]
+        SharedAccesses::didBuild(*this, draft, effects);
     m_readsHoleAsNaN |= draft.opcode == Opcode::GetArrayElement && draft.readsHoleAsNaN();
     if (m_inputs.options.checksEffects && m_operationWritesWhatTurnHasMade && !hasNoEffects && !effects.mayBeRunAgainUnseen()) [[unlikely]]
         m_code.noteThatOperationWritesWhatTurnHasMade(id);
@@ -5407,8 +5452,11 @@ bool Walker::copy(const BodyValue& value)
             if (read.opcode == Opcode::PropGet && !read.isFreeName() && read.objectOperand() == draft.thisValueOperand().id())
                 draft.setCalleeKey(read.key());
         }
-        if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls))
+        if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls)) {
             nameMethodOfReceiverAsMade(*this, value, draft);
+            if (draft.methodOfReceiverAsMade() == Builtins::MapPrototypeGet)
+                cutKeyAgainInRareLookup(*this, draft);
+        }
         if ((draft.opcode == Opcode::CallList || draft.opcode == Opcode::ConstructList || draft.opcode == Opcode::SuperConstructList) && has(Mechanism::EscapeAnalysis))
             elideSpreadCopy(*this, value, draft);
         if (draft.opcode == Opcode::StrictEq && has(Mechanism::Guesses) && m_opensGuesses)
@@ -5859,6 +5907,8 @@ Reference Walker::tryCallInline(TerminatorDraft&& terminator, BlockID done, Bloc
     if (effects.mayCollect && isUnderHandler())
         effects.mayThrow |= ThrowEffect::onlyForLackOfMemory();
 
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::willBuild(*this, terminator, effects);
     bool mayKeepReceiver = writesReceiverArrayAlone(terminator, effects);
     for (uint32_t operandIndex = 0; operandIndex < terminator.numberOfOperands(); ++operandIndex) {
         if (Reference operand = terminator.operand(operandIndex); operand && !(mayKeepReceiver && !operandIndex))
@@ -7191,11 +7241,18 @@ static bool provesObjectForDefinitions(Walker& walker, const BodyEdgeResult& res
         && walker.types().at(index.value(result.test).as<Opcode::TypeTest>().testedType()).isObject();
 }
 
+// As in front of the use of a static private field. Calls take nothing that may be absent, so even a closed walk has to narrow.
+static bool isResultOfTestForAbsent(const BodyIndex& index, const BodyEdgeResult& result)
+{
+    return result.test && !index.isParameter(result.test) && index.opcodeOf(result.test) == Opcode::TypeTest && index.value(result.test).as<Opcode::TypeTest>().testedType() == TypeTable::absent;
+}
+
 std::optional<Draft> Walker::draftOfNarrowedOnEdge(BlockID from, uint32_t targetIndex, const BodyEdgeResult& result, Reference holderOfSubject, Reference termOfSubject)
 {
     targetIndex = m_edgeOfCodeBeingLed.value_or(targetIndex);
     Reference subject = referenceOf(result.subject);
-    if ((!reckonsOnWhatItHasBuilt() && !provesObjectForDefinitions(*this, result)) || !subject || !subject.isValue())
+    bool narrows = reckonsOnWhatItHasBuilt() || provesObjectForDefinitions(*this, result) || (m_way == WalkMode::Closed && isResultOfTestForAbsent(currentBodyIndex(), result));
+    if (!narrows || !subject || !subject.isValue())
         return std::nullopt;
     Reference named = holderOfSubject ? holderOfSubject : termOfSubject ? termOfSubject : subject;
     if (!named.isValue() || m_state.isFresh(referenceTo(underlyingCellOf(m_code, named.id()))))
@@ -8629,6 +8686,13 @@ static bool comesRoundAsNarrowReference(Walker& walker, BlockID inputHead, uint3
 
 void Walker::enterLoopHead(BlockID inputHead)
 {
+    if (hasThreads()) [[unlikely]]
+        return SharedAccesses::enterLoopHead(*this, inputHead);
+    enterLoopHeadForOneThread(inputHead);
+}
+
+void Walker::enterLoopHeadForOneThread(BlockID inputHead)
+{
     if (walkIsCutShortHere())
         return;
     size_t frameIndex = m_frames.size() - 1;
@@ -8644,6 +8708,8 @@ void Walker::enterLoopHead(BlockID inputHead)
     closeEdgesInto(preheader, inputHead, edges.span(), false);
     if (m_hasFailed)
         return;
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::beginFrontOfLoop(*this, inputHead);
 
     if (!m_generatorsWalkedInConsumers.isEmpty()) [[unlikely]]
         chooseInlineFrameOfStep();
@@ -8659,11 +8725,12 @@ void Walker::enterLoopHead(BlockID inputHead)
         takePassedGeneratorForLoop(inputHead);
     if (!loopStepsGeneratorTaken(inputHead) && (writeOutTurnsOfLoop(inputHead, entering.span()) || unrollOverListedKeys(inputHead, entering.span()) || writeOutTurnsOfForIn(inputHead, entering.span()) || writeOutTurnsOfForOf(inputHead, entering.span())))
         return;
-    if (!hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead }))
+    bool mayWriteAhead = !hasThreads() || SharedAccesses::mayTryLoop(*this, inputHead);
+    if (mayWriteAhead && !hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead }))
         reserveRoomOfListsThatLoopFills(*this, inputHead, entering.span());
     if (m_hasFailed || isUnreachable())
         return;
-    if (!hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead })) {
+    if (mayWriteAhead && !hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead })) {
         bool isMoved = copyElementsBeforeLoop(*this, inputHead, entering);
         for (uint32_t index = 0; isMoved && index < numberOfParameters; ++index)
             entryTypes[index] = ownTypeOf(entering[index]);
@@ -9111,6 +9178,8 @@ void Walker::walkBlock(BlockID inputBlock, bool isWalkedOnPaths)
         }
     }
 
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::beginBlock(*this, inputBlock);
     if (!m_versionedLoops.isEmpty() && !m_frames[frameIndex].firstOperationToWalk)
         readElementsAhead(inputBlock);
 
@@ -9342,16 +9411,23 @@ void Walker::walkStretch(BlockID inputBlock, uint32_t begin, uint32_t end)
     uint32_t endBefore = std::exchange(m_frames[frameIndex].endOfStretch, end);
     uint32_t beginBefore = std::exchange(m_frames[frameIndex].beginOfStretch, begin);
     ++m_frames[frameIndex].numberOfStretchesBeingWalked;
+    uint32_t stretchWithThreads = hasThreads() ? SharedAccesses::beginStretch(*this) : 0;
     for (uint32_t place = begin; place < end && !isUnreachable() && !m_hasFailed; ++place) {
         if (Reference made = m_operatorsMadeInFrontOfLoops.isEmpty() ? Reference() : nameOfOperatorMadeInFrontOfLoop(ValueID(firstValue + place)))
             bind(ValueID(firstValue + place), made);
         else if (Reference held = m_hoistedRows.isEmpty() ? Reference() : findHoistedFieldInCopy(*this, ValueID(firstValue + place)))
             bind(ValueID(firstValue + place), held);
         else if (place >= m_frames[frameIndex].walkedUpTo) {
+            if (m_inputs.options.checksSharing) [[unlikely]]
+                checkSharingInFrontOf(*this, index.value(ValueID(firstValue + place)));
             [[clang::always_inline]] walkOperation(index.value(ValueID(firstValue + place)));
+            if (m_inputs.options.checksSharing && frameIndex + 1 == m_frames.size()) [[unlikely]]
+                checkSharingBehind(*this, index.value(ValueID(firstValue + place)));
             if (m_inputs.options.verifiesCode && index.opcodeOf(ValueID(firstValue + place)) == Opcode::ElemGet) [[unlikely]]
                 holdReadToRecordMadeForIt(frameIndex, ValueID(firstValue + place));
         }
+        if (hasThreads() && frameIndex + 1 == m_frames.size()) [[unlikely]]
+            SharedAccesses::didPass(*this, ValueID(firstValue + place), stretchWithThreads);
         storeValueBehindItsDefinition(ValueID(firstValue + place));
     }
     Frame& frame = m_frames[frameIndex];
@@ -9544,6 +9620,13 @@ ALWAYS_INLINE_INTO_OTHER_FILES Walker::ChainOfOpcode Walker::chainOf(Opcode opco
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Walker::walkThroughChain(const BodyValue& written)
 {
+    if (hasThreads()) [[unlikely]]
+        return SharedAccesses::walkThroughChain(*this, written);
+    return walkThroughChainForOneThread(written);
+}
+
+bool Walker::walkThroughChainForOneThread(const BodyValue& written)
+{
     if (accessesUnderComputedKeys.contains(written.opcode()) || !m_versionedLoops.isEmpty()) [[unlikely]]
         return walkThroughChainAfterPreparing(written);
     return (this->*chainOf(written.opcode()))(written);
@@ -9681,6 +9764,11 @@ static bool readsHoleAsNaNInWalk(const Code& code, Reference element)
 
 bool Walker::checkWhatIsRememberedOf(const BodyValue& read)
 {
+    // A second read may find what another thread has stored. The ledger sees to it that the first is not an older answer.
+    if (mayBeChangedByAnotherThread(*this, read)) {
+        ++m_untestableProofCount;
+        return false;
+    }
     if ((isInLoop() || guardedReadArray()) && ((read.opcode() == Opcode::ElemGet && findHoistedArrayGuard(*this, read)) || readsLengthOfViewTestedInFrontOfLoop(*this, read))) {
         ++m_untestableProofCount;
         return false;
@@ -9695,6 +9783,15 @@ bool Walker::checkWhatIsRememberedOf(const BodyValue& read)
     if (!type || !m_types.at(type).isJavaScriptValue() || (m_types.at(type).primitives & Primitive::Absent) || readsHoleAsNaNInWalk(m_code, remembered) || isArithmeticReadInReadArm(*this, read)) {
         ++m_untestableProofCount;
         return false;
+    }
+    // Another thread may store to an element of any view between two reads of it.
+    if (hasThreads() && read.opcode() == Opcode::ElemGet && (m_types.at(type).primitives & (Primitive::Number | Primitive::BigInt))) {
+        Reference base = referenceOf(read.objectOperand());
+        TypeID typeOfBase = base ? typeOf(base) : TypeID();
+        if (!typeOfBase || !(m_types.at(typeOfBase).hasOnlyLayouts() || m_types.isSubset(typeOfBase, m_types.builtinClass(BuiltinClasses::Array)))) {
+            ++m_untestableProofCount;
+            return false;
+        }
     }
     WalkState believed = m_state;
     auto goOnAsBelieved = makeScopeExit([&] {

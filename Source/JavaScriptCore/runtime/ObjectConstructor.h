@@ -150,7 +150,7 @@ inline JSObject* constructObjectFromPropertyDescriptor(JSGlobalObject* globalObj
 }
 
 
-// Nothing lies on the object, and nothing refuses what is laid there: a definition has nothing to check.
+// Nothing lies on the object, and nothing refuses what is laid there: a definition has nothing to check. With threads, for as long as it stays locked.
 bool takesEveryNewProperty(JSObject*);
 void addNewProperty(JSGlobalObject*, JSObject*, PropertyName, const PropertyDescriptor&);
 JS_EXPORT_PRIVATE JSObject* objectConstructorFreeze(JSGlobalObject*, JSObject*);

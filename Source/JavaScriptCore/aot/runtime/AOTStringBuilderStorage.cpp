@@ -102,11 +102,17 @@ StringBuilderStorage* StringBuilderStorage::acquire(Instance& instance)
         head->m_nextFree.clear();
         return head;
     }
+    registerPool(instance);
+    return create(instance);
+}
+
+void StringBuilderStorage::registerPool(Instance& instance)
+{
+    StringBuilderWords& words = instance.stringBuilder;
     if (!words.isPoolRegistered) {
         instance.state->caches->addClearedEachCollection("string builder pool"_s, asMutableByteSpan(words.freeStorage));
         words.isPoolRegistered = true;
     }
-    return create(instance);
 }
 
 void StringBuilderStorage::release(Instance& instance)
@@ -132,10 +138,18 @@ void StringBuilderStorage::returnToPool(Instance& instance)
     words.freeStorage = this;
 }
 
+// Marking does not begin while this thread runs. With threads the lock takes five times the instructions.
+static ALWAYS_INLINE JSCellLock* lockAgainstMarker(StringBuilderStorage& storage)
+{
+    if (threadsEnabled() && !storage.owningVM().heap.mutatorShouldBeFenced()) [[unlikely]]
+        return nullptr;
+    return &storage.cellLock();
+}
+
 void StringBuilderStorage::reset()
 {
     if (!m_segments.isEmpty()) {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_segments.shrink(0);
     }
     if (m_units.size() > maxRetainedUnits)
@@ -211,7 +225,7 @@ NEVER_INLINE bool StringBuilderStorage::tryReplaceBuffer(size_t newCapacity)
     if (m_buffer)
         countEvent(vm(), RuntimeCounterID::StringBuilderGrowths);
     {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_buffer = WTF::move(buffer);
     }
     m_characters = characters.data();
@@ -224,7 +238,7 @@ NEVER_INLINE bool StringBuilderStorage::tryReplaceBuffer(size_t newCapacity)
 void StringBuilderStorage::dropBuffer()
 {
     {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_buffer = nullptr;
     }
     m_characters = nullptr;
@@ -450,7 +464,7 @@ void StringBuilderStorage::widenShortLatin1Text()
     m_units.grow(startOfUnits + length);
     StringImpl::copyCharacters(m_units.mutableSpan().subspan(startOfUnits), std::span<const Latin1Character> { m_characters + start, length });
     if (m_segments.isEmpty()) {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_segments.append(Segment { start, length, startOfUnits, { } });
     } else
         m_segments.last().length += length;
@@ -492,7 +506,7 @@ ALWAYS_INLINE auto StringBuilderStorage::addUnits(JSGlobalObject* globalObject, 
     if (extendsLastSegment)
         m_segments.last().length += length;
     else {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_segments.append(Segment { m_position, length, start, { } });
     }
     m_lengthOutsideBuffer += length;
@@ -513,7 +527,7 @@ auto StringBuilderStorage::addSegment(JSGlobalObject* globalObject, JSString* st
             return AppendResult::Failed;
     }
     {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_segments.append(Segment { m_position, length, 0, WriteBarrier<JSString>(vm, this, string) });
     }
     m_lengthOutsideBuffer += length;
@@ -609,7 +623,7 @@ void StringBuilderStorage::rollBack(uint32_t length)
         uint32_t start = last.offsetInBuffer + (m_lengthOutsideBuffer - last.length);
         if (length >= start + last.length)
             break;
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         uint32_t remainingLength = length > start ? length - start : 0;
         m_lengthOutsideBuffer -= last.length - remainingLength;
         if (!last.string)
@@ -826,7 +840,7 @@ bool StringBuilderStorage::collapseSegments(JSGlobalObject* globalObject)
     uint32_t length = all->length();
     ASSERT(length == this->length());
     {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_segments.shrink(0);
         m_segments.append(Segment { 0, length, 0, WriteBarrier<JSString>(vm, this, all) });
     }
@@ -845,7 +859,7 @@ void StringBuilderStorage::joinPiecesInto(VM& vm, JSString* all)
 {
     ASSERT(all->length() == length());
     {
-        Locker locker { cellLock() };
+        Locker locker { lockAgainstMarker(*this) };
         m_segments.shrink(0);
         m_segments.append(Segment { m_position, all->length(), 0, WriteBarrier<JSString>(vm, this, all) });
     }

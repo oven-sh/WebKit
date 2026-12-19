@@ -236,6 +236,7 @@ void AOTHeaps::appendHeapsWrittenByCollection(HeapList& list) const
     list.append(&collectorState);
     list.append(&weakTableStorage);
     list.append(&weakTableEntries);
+    list.append(&recentThreadLocals);
     // The end of a collection formats the stacks of errors, which resolves the ropes that name their frames.
     list.append(&JSRopeString_fiber0);
 }

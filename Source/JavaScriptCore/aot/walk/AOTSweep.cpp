@@ -26,7 +26,7 @@ static constexpr uint8_t leavesOwedErrorMarkOfSweep = static_cast<uint8_t>(Sweep
 static constexpr uint8_t pollsForNothingMarkOfSweep = static_cast<uint8_t>(SweepMark::PollsForNothing);
 static_assert(!OptionSet<SweepMark> { SweepMark::IsNeeded, SweepMark::ReleasesOperand, SweepMark::LaterBarrierCovers, SweepMark::LeavesOwedError, SweepMark::PollsForNothing, SweepMark::LaterFenceCovers, SweepMark::OwnerIsYoung }.containsAny(OptionSet<SweepMark>::fromRaw(passedByMarkOfSweep)));
 
-static constexpr OpcodeSet operationsThatSweepNeverDrops { Opcode::LoopHint, Opcode::CountExecution, Opcode::CheckProof, Opcode::EndCellLifetime, Opcode::ReleaseList, Opcode::PrefetchElements, Opcode::AskObjectAgain, Opcode::EnterBodyThatRunsOnce, Opcode::CallBuiltin };
+static constexpr OpcodeSet operationsThatSweepNeverDrops { Opcode::LoopHint, Opcode::BeginBurst, Opcode::BurstGoesOn, Opcode::EndBurst, Opcode::CountExecution, Opcode::CheckProof, Opcode::EndCellLifetime, Opcode::ReleaseList, Opcode::PrefetchElements, Opcode::AskObjectAgain, Opcode::CheckSharing, Opcode::EnterBodyThatRunsOnce, Opcode::CallBuiltin };
 
 static constexpr OpcodeSet operationsThatSweepKeepsForTheirOperand { Opcode::MarkEnvironmentEscaped, Opcode::ReleaseEnvironment, Opcode::ReleaseArray };
 static_assert(OperandIndex::ReleaseArray::array == OperandIndex::ReleaseEnvironment::environment);
@@ -677,7 +677,8 @@ public:
     {
         for (; m_next != store; m_next = code.at(m_next).previous) {
             const Operation& operation = code.at(m_next);
-            bool mayExit = operation.traits().mayExitSideways() || operation.traits().mayCollect();
+            // A shared store may hand the object to another thread.
+            bool mayExit = operation.traits().mayExitSideways() || operation.traits().mayCollect() || operation.hasSharedMark();
             if (operation.opcode == Opcode::PutSlot && !mayExit) {
                 ++m_numberPassed;
                 continue;
@@ -839,7 +840,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Sweep::visitOperationsOf(BlockID id)
             if (hasOwnerBarrier || !m_storesThatAwaitBirth.isEmpty())
                 lookForBirthOfOwner(value, operation);
         }
-        if (opcode == Opcode::CreateUnmappedArguments && m_looksForBirthsToMove)
+        if ((opcode == Opcode::CreateUnmappedArguments || opcode == Opcode::Substring) && m_looksForBirthsToMove)
             noteIfBirthMayMove(value, operation);
         if (looksForCoveredFences && (m_laterFenceCovers || (row & isAllocationWithFenceInRowOfSweep)))
             lookForCoveredFence(value, operation);
@@ -866,7 +867,7 @@ bool Sweep::isOverwrittenUnread(ValueID store, const Operation& operation, SlotS
 {
     if (m_sweepsAgainBehindMovedBirths)
         return std::ranges::binary_search(m_overwrittenStores, store.index(), { }, &ValueID::index);
-    if (operation.traits().mayExitSideways() || operation.traits().mayCollect())
+    if (operation.traits().mayExitSideways() || operation.traits().mayCollect() || operation.hasSharedMark())
         return false;
     const Code& code = *m_code;
     uint32_t laterStore = stores.noteStore(store, underlyingCellOf(code, operation.objectOperand()), operation.key());
@@ -1072,6 +1073,7 @@ void Sweep::putOperationsNeededLateInOrder()
     AOT::sort(m_operationsNeededLate, { }, [](const OperationInBlock& late) {
         return std::tuple(late.block, late.operation);
     });
+    BitVector isInOrder;
     for (size_t first = 0, end = 0; first < m_operationsNeededLate.size(); first = end) {
         BlockID id = m_operationsNeededLate[first].block;
         while (end < m_operationsNeededLate.size() && m_operationsNeededLate[end].block == id)
@@ -1088,6 +1090,17 @@ void Sweep::putOperationsNeededLateInOrder()
         for (size_t index = firstInOrder; index < order.size(); ++index) {
             bool takesEarly = early < endOfEarly && (late == end || order[early] < m_operationsNeededLate[late].operation);
             order[index] = takesEarly ? order[early++] : m_operationsNeededLate[late++].operation;
+        }
+        // What Code::prepend() has added has a higher number than the operations behind it.
+        if (code.bursts()) [[unlikely]] {
+            for (ValueID value : order.subspan(firstInOrder))
+                isInOrder.set(value.index());
+            size_t index = order.size();
+            for (ValueID value = block.m_last; value; value = code.at(value).previous) {
+                if (isInOrder.get(value.index()))
+                    order[--index] = value;
+            }
+            RELEASE_ASSERT(index == firstInOrder);
         }
         block.m_firstInOrder = firstInOrder;
         block.m_numberInOrder = numberInOrder;

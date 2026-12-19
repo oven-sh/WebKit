@@ -29,6 +29,7 @@
 
 #include "IntlDateTimeFormat.h"
 #include "IntlObject.h"
+#include "WeakInlines.h"
 #include <atomic>
 #include <mutex>
 #include <wtf/Language.h>

@@ -50,6 +50,7 @@ private:
     ptrdiff_t offsetOfClosureHeader(FunctionKindData) const;
     TypedPointer closureCellOf(FunctionID);
     Condition hasClosureWordOf(CellPointer, bool isSlim, FunctionID);
+    Condition isReifiedSlimClosure(CellPointer);
     Word32 closureNumberOf(FunctionID, int32_t addend = 0);
     uint32_t mentionOfUpperHalfOfClosureWordOf(FunctionID);
 

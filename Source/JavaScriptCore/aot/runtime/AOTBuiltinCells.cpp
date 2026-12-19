@@ -27,6 +27,7 @@
 #include "AOTRuntimeCheckFailure.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AOTSharedTables.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
 #include "AOTVector.h"
@@ -37,8 +38,10 @@
 #include "GlobalObjectMethodTable.h"
 #include "ImmutablePropertyNames.h"
 #include "JSCInlines.h"
+#include "LoopHolds.h"
 #include "Options.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include <algorithm>
 #include <bit>
 #include <mutex>
@@ -134,6 +137,11 @@ BuiltinCells::BuiltinCells(State& state)
 {
     RELEASE_ASSERT(state.tables.builtinCells().size() < limitOfNumbersOfBuiltinCells);
     m_instance.prefix().builtinCells = m_cells;
+    // Read without the lock.
+    if (threadsEnabled()) [[unlikely]] {
+        m_isUnavailable.ensureSize(state.tables.builtinCells().size());
+        m_lockedBuiltins.ensureSize(BuiltinTable::singleton().builtinCount());
+    }
     size_t numberOfClasses = BuiltinTable::singleton().classCount();
     m_classesWrittenAbove = unsafeMakeSpan(state.tableArena.allocate<uint8_t>(numberOfClasses), numberOfClasses);
     zeroSpan(m_classesWrittenAbove);
@@ -155,7 +163,8 @@ BuiltinCells::BuiltinCells(State& state)
     m_instance.builtins.hostValues = std::bit_cast<EncodedJSValue*>(std::bit_cast<uintptr_t>(m_values.data()) - m_numberOfFirstValue * sizeof(EncodedJSValue));
     m_instance.builtinBindings.directFunctions = BuiltinBindings::directFunctions().data();
     m_instance.builtinBindings.nativeFunctionsOfHost = BuiltinBindings::nativeFunctionsOfHost().data();
-    const VMState& vmState = m_instance.vm->aotState();
+    const TablesLocker tablesLocker { m_state };
+    VMState& vmState = m_instance.vm->aotState();
     vmState.builtinMembersWrittenInSomeRealm.forEachSetBit([&](size_t index) {
         noteWriteAboveInstances(BuiltinTable::singleton().at(BuiltinID(static_cast<uint32_t>(index))).holder);
     });
@@ -230,9 +239,52 @@ std::optional<uint32_t> BuiltinCells::numberOf(BuiltinCellKey key) const
     return static_cast<uint32_t>(position - keys.begin());
 }
 
+JSObject* BuiltinCells::lockedObject(BuiltinID id) const
+{
+    TablesReadLocker tablesLocker { m_state };
+    return m_lockedObjects.get(id.index());
+}
+
+void BuiltinCells::awaitConstructor(JSObject* prototype, BuiltinID constructor)
+{
+    TablesLocker tablesLocker { m_state };
+    m_awaitedConstructors.append({ prototype, constructor });
+}
+
+BuiltinID BuiltinCells::takeAwaitedConstructor(JSObject* prototype)
+{
+    TablesLocker tablesLocker { m_state };
+    size_t index = m_awaitedConstructors.findIf([&](const AwaitedConstructor& awaited) { return awaited.prototype == prototype; });
+    if (index == notFound)
+        return { };
+    BuiltinID constructor = m_awaitedConstructors[index].constructor;
+    m_awaitedConstructors.removeAt(index);
+    return constructor;
+}
+
+// An object is entered before it and what it leads to are immutable, and often from the middle of its initializer.
+// Until both are over, others have to go by its holder or its lazy property, where they wait.
+bool BuiltinCells::isBeingMadeByOtherThread(BuiltinID id) const
+{
+    VM& vm = runningVM(m_state);
+    auto isOfOtherThread = [&](const NewlyLocked& entry) { return entry.id == id && entry.thread != vm.groupMember()->threadID; };
+    if (TablesReadLocker readLocker { m_state }; !m_newlyLocked.containsIf(isOfOtherThread))
+        return false;
+    EngineLocker codeLocker { EngineLock::Code };
+    TablesLocker tablesLocker { m_state };
+    size_t index = m_newlyLocked.findIf(isOfOtherThread);
+    if (index == notFound)
+        return false;
+    const NewlyLocked& entry = m_newlyLocked[index];
+    if (entry.isBeingLocked || vm.group()->lazyInitializations.containsIf([&](auto* running) { return running->threadID == entry.thread; }))
+        return true;
+    m_newlyLocked.removeAt(index);
+    return false;
+}
+
 JSObject* BuiltinCells::findKnownObject(BuiltinID id) const
 {
-    if (JSObject* object = m_lockedObjects.get(id.index()))
+    if (JSObject* object = lockedObject(id); object && !(threadsEnabled() && isBeingMadeByOtherThread(id)))
         return object;
     std::optional<uint32_t> number = numberOf(BuiltinCellKey::object(id));
     JSCell* filled = number ? m_cells[*number] : nullptr;
@@ -252,6 +304,7 @@ std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::findInKnownHolder(Bui
     VM& vm = realm->vm();
     const BuiltinTable& table = BuiltinTable::singleton();
     Identifier name = table.identifierOf(vm, table.at(key.builtin()).name);
+    CellLocker threadLocker { holder };
     if (!reportsCreationOfMember(holder, name.impl()) || isValidOffset(holder->getDirectOffset(vm, name)))
         return findInHolder(realm, key, holder);
     if (JSObject* member = memberMadeAhead(holder, name.impl()))
@@ -259,15 +312,22 @@ std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::findInKnownHolder(Bui
     auto made = makeMemberOfStaticTable(realm, key, holder);
     if (!made || !(*made)->isObject())
         return made;
+    // The lock is let go if making the member runs JavaScript.
+    if (threadsEnabled() && (memberMadeAhead(holder, name.impl()) || isValidOffset(holder->getDirectOffset(vm, name)))) [[unlikely]]
+        return findInKnownHolder(key, holder);
     m_state.immortalCells->add(holder);
     m_state.immortalCells->add(*made);
-    m_membersMadeAhead.append(MemberMadeAhead { holder, name, asObject(*made) });
+    {
+        TablesLocker tablesLocker { m_state };
+        m_membersMadeAhead.append(MemberMadeAhead { holder, name, asObject(*made) });
+    }
     lockMemberOfLockedHolder(realm, holder, name.impl(), asObject(*made));
     return made;
 }
 
 JSObject* BuiltinCells::memberMadeAhead(JSObject* holder, UniquedStringImpl* key) const
 {
+    TablesReadLocker tablesLocker { m_state };
     for (const MemberMadeAhead& made : m_membersMadeAhead) {
         if (made.holder == holder && made.key.impl() == key)
             return made.member;
@@ -277,6 +337,7 @@ JSObject* BuiltinCells::memberMadeAhead(JSObject* holder, UniquedStringImpl* key
 
 JSObject* BuiltinCells::takePreallocatedMember(JSObject* holder, UniquedStringImpl* key)
 {
+    TablesLocker tablesLocker { m_state };
     size_t index = m_membersMadeAhead.findIf([&](const MemberMadeAhead& made) {
         return made.holder == holder && made.key.impl() == key;
     });
@@ -288,6 +349,20 @@ JSObject* BuiltinCells::takePreallocatedMember(JSObject* holder, UniquedStringIm
 }
 
 std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::find(BuiltinCellKey key)
+{
+    bool wasWritten = m_writtenMembers.quickGet(key.builtin().index());
+    auto found = findUnlessWrittenMeanwhile(key);
+    if (!threadsEnabled()) [[likely]]
+        return found;
+    if (!wasWritten && m_writtenMembers.quickGet(key.builtin().index()))
+        found = findUnlessWrittenMeanwhile(key);
+    // findKnownObject() may hide a module, to which no holder leads. loadModuleOf() has waited for it.
+    if (JSObject* object = !found && key.kind() == BuiltinCellKey::Kind::Object ? lockedObject(key.builtin()) : nullptr)
+        return static_cast<JSCell*>(object);
+    return found;
+}
+
+std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::findUnlessWrittenMeanwhile(BuiltinCellKey key)
 {
     JSGlobalObject* realm = m_instance.globalObject;
     const BuiltinTable& table = BuiltinTable::singleton();
@@ -310,9 +385,12 @@ std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::find(BuiltinCellKey k
     }
     if (m_writtenMembers.quickGet(id.index())) {
         JSObject* object = holder == Builtins::GlobalThis ? realm : findKnownObject(holder);
+        if (!object && threadsEnabled()) [[unlikely]]
+            object = lockedObject(holder);
         if (!object)
             return makeUnexpected(BuiltinLookupFailure::HolderIsMissing);
-        if (JSObject* made = key.kind() == BuiltinCellKey::Kind::Object ? m_membersMadeBehindAnnouncedWrite.get(id.index()) : nullptr)
+        CellLocker threadLocker { object };
+        if (TablesReadLocker tablesLocker { m_state }; JSObject* made = key.kind() == BuiltinCellKey::Kind::Object ? m_membersMadeBehindAnnouncedWrite.get(id.index()) : nullptr)
             return static_cast<JSCell*>(made);
         if (isValidOffset(object->getDirectOffset(realm->vm(), table.identifierOf(realm->vm(), table.at(id).name))) || object->staticPropertiesReified())
             return makeMemberOfStaticTable(realm, key, object);
@@ -332,17 +410,18 @@ void BuiltinCells::loadModuleOf(BuiltinID id)
 {
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinID root = rootOf(table, id);
-    if (root == Builtins::GlobalThis || m_lockedObjects.contains(root.index()))
+    if (root == Builtins::GlobalThis || (lockedObject(root) && !(threadsEnabled() && isBeingMadeByOtherThread(root))))
         return;
     RuntimeModuleID module = findModuleWithNamespace(table, root);
     if (!module)
         return;
-    if (JSObject* exports = requireModule(*m_state.modules, table, module))
+    if (JSObject* exports = requireModule(modulesOf(m_instance), table, module))
         didLock(root, exports);
 }
 
 bool BuiltinCells::didLock(BuiltinID id, JSObject* object)
 {
+    TablesLocker tablesLocker { m_state };
     if (!m_lockedObjects.add(id.index(), object).isNewEntry)
         return false;
     m_lockedBuiltins.set(id.index());
@@ -351,8 +430,28 @@ bool BuiltinCells::didLock(BuiltinID id, JSObject* object)
     return true;
 }
 
+bool BuiltinCells::beginLocking(BuiltinID id, JSObject* object, bool& isFirst)
+{
+    const uint64_t thread = runningVM(m_state).groupMember()->threadID;
+    TablesLocker tablesLocker { m_state };
+    if (!didLock(id, object))
+        return false;
+    isFirst |= !m_newlyLocked.containsIf([&](const NewlyLocked& entry) { return entry.thread == thread && entry.isBeingLocked; });
+    m_newlyLocked.append({ id, thread, true });
+    return true;
+}
+
+void BuiltinCells::finishLocking()
+{
+    const uint64_t thread = runningVM(m_state).groupMember()->threadID;
+    TablesLocker tablesLocker { m_state };
+    for (NewlyLocked& entry : m_newlyLocked)
+        entry.isBeingLocked &= entry.thread != thread;
+}
+
 BuiltinID BuiltinCells::builtinOfLockedObject(JSObject* object) const
 {
+    TablesReadLocker tablesLocker { m_state };
     auto found = m_builtinsOfLockedObjects.find(object);
     return found == m_builtinsOfLockedObjects.end() ? BuiltinID() : BuiltinID(found->value);
 }
@@ -379,6 +478,26 @@ static JSFunction* makeFunctionOfMissingHost(JSGlobalObject* realm, const Builti
     return JSFunction::create(vm, realm, 0, table.identifierOf(vm, table.at(key.builtin()).name).string(), exitForFunctionOfMissingHost, ImplementationVisibility::Public);
 }
 
+bool BuiltinCells::wasStoredInPlaceOfAwaitedMember(uint32_t number)
+{
+    auto hasNumber = [&](const AwaitedMember& member) { return member.number == number; };
+    TablesReadLocker readLocker { m_state };
+    size_t index = m_awaitedMembers.findIf(hasNumber);
+    if (index == notFound)
+        return false;
+    AwaitedMember awaited = m_awaitedMembers[index];
+    readLocker.unlockEarly();
+
+    // Whoever makes the member holds this lock until it has told of it.
+    SharedCellLocker threadLocker { awaited.holder };
+    if (!isValidOffset(awaited.holder->getDirectOffset(runningVM(m_state), awaited.key)))
+        return false;
+    TablesLocker tablesLocker { m_state };
+    if (m_awaitedMembers.removeFirstMatching(hasNumber))
+        m_isUnavailable.ensureSizeAndSet(number, m_tables.builtinCells().size());
+    return m_isUnavailable.get(number);
+}
+
 JSCell* BuiltinCells::cell(uint32_t number)
 {
     std::span<const uint32_t> keys = m_tables.builtinCells();
@@ -386,23 +505,19 @@ JSCell* BuiltinCells::cell(uint32_t number)
         return filled;
     if (m_isUnavailable.get(number))
         return nullptr;
-    size_t awaited = m_awaitedMembers.findIf([&](const AwaitedMember& member) {
-        return member.number == number;
-    });
-    if (awaited != notFound && isValidOffset(m_awaitedMembers[awaited].holder->getDirectOffset(*m_instance.vm, m_awaitedMembers[awaited].key))) {
-        m_awaitedMembers.removeAt(awaited);
-        m_isUnavailable.ensureSizeAndSet(number, keys.size());
+    LoopHolds::checkMayStop();
+    if (wasStoredInPlaceOfAwaitedMember(number))
         return nullptr;
-    }
 
     const BuiltinTable& table = BuiltinTable::singleton();
     std::optional<BuiltinCellKey> key = BuiltinCellKey::decode(keys[number], table);
     RELEASE_ASSERT(key);
-    DeferTerminationForAWhile deferTermination(*m_instance.vm);
-    SuspendExceptionScope exceptionOnItsWay(*m_instance.vm);
-    UseOfStackKeptFromProgram stackKeptFromProgram(*m_instance.vm);
+    DeferTerminationForAWhile deferTermination(runningVM(m_state));
+    SuspendExceptionScope exceptionOnItsWay(runningVM(m_state));
+    UseOfStackKeptFromProgram stackKeptFromProgram(runningVM(m_state));
     loadModuleOf(key->builtin());
     auto found = find(*key);
+    TablesLocker tablesLocker { m_state };
     if (JSCell* filledDuringLookup = m_cells[number])
         return filledDuringLookup;
 
@@ -414,16 +529,13 @@ JSCell* BuiltinCells::cell(uint32_t number)
             failure.report();
             CRASH();
         }
-        if (JSFunction* function = makeFunctionOfMissingHost(m_instance.globalObject, table, *key)) {
-            fillAndKeepAlive(number, function);
-            return function;
-        }
+        if (JSFunction* function = makeFunctionOfMissingHost(m_instance.globalObject, table, *key))
+            return fillAndKeepAlive(number, function);
         m_isUnavailable.ensureSizeAndSet(number, keys.size());
         return nullptr;
     }
 
-    fillAndKeepAlive(number, *found);
-    return *found;
+    return fillAndKeepAlive(number, *found);
 }
 
 static JSC_DECLARE_HOST_FUNCTION(refuseCallOfBuiltinChangedBeforeFirstUse);
@@ -447,22 +559,20 @@ JSCell* BuiltinCells::cellReadWithoutTest(uint32_t number)
     std::optional<BuiltinCellKey> key = BuiltinCellKey::decode(m_tables.builtinCells()[number], table);
     RELEASE_ASSERT(key);
     const Builtin& entry = table.at(key->builtin());
-    VM& vm = *m_instance.vm;
+    VM& vm = runningVM(m_state);
     if (key->kind() != BuiltinCellKey::Kind::Object || !BuiltinBindings::provides(entry.origin) || table.overloadSummariesOf(key->builtin()).empty())
         return nullptr;
     JSFunction* refusing = JSFunction::create(vm, m_instance.globalObject, 0, table.identifierOf(vm, entry.name).string(), refuseCallOfBuiltinChangedBeforeFirstUse, ImplementationVisibility::Public);
-    fillAndKeepAlive(number, refusing);
-    return refusing;
+    return fillAndKeepAlive(number, refusing);
 }
 
 JSCell* BuiltinCells::findObject(BuiltinID id)
 {
-    auto& [recentID, recentNumber] = m_recentObjects[id.index() % m_recentObjects.size()];
-    if (recentID == id)
-        return cell(recentNumber);
+    auto& place = m_recentObjects[id.index() % m_recentObjects.size()];
+    if (RecentObject recent = place.load(std::memory_order_relaxed); recent.id == id)
+        return cell(recent.number);
     if (std::optional<uint32_t> number = numberOf(BuiltinCellKey::object(id))) {
-        recentID = id;
-        recentNumber = *number;
+        place.store({ id, *number }, std::memory_order_relaxed);
         return cell(*number);
     }
     return find(BuiltinCellKey::object(id)).value_or(nullptr);
@@ -484,22 +594,27 @@ JSCell* BuiltinCells::findFunctionAsBuilt(BuiltinBoxedStub form)
 {
     static_assert(numberOfBuiltinBoxedStubs <= BuiltinWords::numberOfFunctionsAsBuilt);
     const BuiltinTable& table = BuiltinTable::singleton();
-    FunctionOfBuiltinAsBuilt& words = m_instance.builtins.functionsAsBuilt[static_cast<unsigned>(form)];
+    FunctionOfBuiltinAsBuilt& words = instanceOfCurrentThread(m_instance).builtins.functionsAsBuilt[static_cast<unsigned>(form)];
     words = { 0, FunctionOfBuiltinAsBuilt::never };
     BuiltinID function = table.methodCalledBy(form);
     BuiltinID holder = function ? table.canonicalID(table.at(function).holder) : BuiltinID();
     if (!holder)
         return nullptr;
     const VMState& vmState = m_instance.vm->aotState();
-    for (BuiltinID member : table.membersThatHoldMethodOf(form)) {
-        if (m_writtenMembers.quickGet(member.index()) || vmState.builtinMembersWrittenInSomeRealm.get(member.index()))
-            return nullptr;
-    }
-    JSObject* receiver = m_lockedObjects.get(holder.index());
+    auto someMemberIsWritten = [&] {
+        TablesReadLocker tablesLocker { m_state };
+        return std::ranges::any_of(table.membersThatHoldMethodOf(form), [&](BuiltinID member) {
+            return m_writtenMembers.quickGet(member.index()) || vmState.builtinMembersWrittenInSomeRealm.get(member.index());
+        });
+    };
+    if (someMemberIsWritten())
+        return nullptr;
+    JSObject* receiver = lockedObject(holder);
     if (!receiver || !receiver->structure()->listedImmutablePropertyNames())
         return nullptr;
     JSCell* cell = readMember(m_instance.globalObject, receiver, function);
-    if (!cell)
+    TablesReadLocker tablesLocker { m_state };
+    if (!cell || (threadsEnabled() && someMemberIsWritten()))
         return nullptr;
     m_state.immortalCells->add(cell);
     words = { JSValue::encode(receiver), JSValue::encode(cell) };
@@ -509,8 +624,17 @@ JSCell* BuiltinCells::findFunctionAsBuilt(BuiltinBoxedStub form)
 void BuiltinCells::takeFunctionAsWritten(BuiltinID member)
 {
     const BuiltinTable& table = BuiltinTable::singleton();
-    if (std::optional<BuiltinBoxedStub> form = table.boxedCallStubOf(table.canonicalID(member)))
-        m_instance.builtins.functionsAsBuilt[static_cast<unsigned>(*form)] = { 0, FunctionOfBuiltinAsBuilt::never };
+    std::optional<BuiltinBoxedStub> form = table.boxedCallStubOf(table.canonicalID(member));
+    if (!form)
+        return;
+    if (threadsEnabled()) [[unlikely]] {
+        // A thread that has just compared the receiver goes on to load the function.
+        forEachThreadState(m_state, [&](State& each) {
+            each.instance.builtins.functionsAsBuilt[static_cast<unsigned>(*form)].receiver = 0;
+        });
+        return;
+    }
+    m_instance.builtins.functionsAsBuilt[static_cast<unsigned>(*form)] = { 0, FunctionOfBuiltinAsBuilt::never };
 }
 
 std::optional<BuiltinCellKey> BuiltinCells::keyOfCellHolding(JSCell* object) const
@@ -531,6 +655,8 @@ EncodedJSValue* BuiltinCells::addressOfValue(BuiltinCellKey key)
     return &m_values[*number - m_numberOfFirstValue];
 }
 
+static constinit std::atomic<unsigned> s_timesValuesWereForgotten { 0 };
+
 JSValue BuiltinCells::fillValue(JSGlobalObject* realm, BuiltinCellKey key)
 {
     VM& vm = realm->vm();
@@ -550,15 +676,35 @@ JSValue BuiltinCells::fillValue(JSGlobalObject* realm, BuiltinCellKey key)
         reportMissingHolder(table, key.builtin());
         CRASH();
     }
+    unsigned timesForgotten = threadsEnabled() ? s_timesValuesWereForgotten.load() : 0;
     JSValue value = asObject(holder)->get(realm, privateName ? Identifier::fromUid(*privateName) : table.identifierOf(vm, member.name));
     RETURN_IF_EXCEPTION(scope, { });
+    TablesLocker tablesLocker { m_state };
     if (JSValue filledDuringRead = JSValue::decode(*word))
         return filledDuringRead;
+    // On another thread the host may have replaced what was read.
+    if (threadsEnabled() && timesForgotten != s_timesValuesWereForgotten.load()) [[unlikely]] {
+        tablesLocker.unlockEarly();
+        RELEASE_AND_RETURN(scope, fillValue(realm, key));
+    }
 
     if (value.isCell())
         m_state.immortalCells->add(value.asCell());
+    publicationFence();
     *word = JSValue::encode(value);
     return value;
+}
+
+JSValue BuiltinCells::readValueInPlaceWithThreads(uint32_t encodedKey) const
+{
+    TablesReadLocker tablesLocker { m_state };
+    auto found = std::ranges::find(m_valuesReadInPlace, encodedKey, &ValueReadInPlace::encodedKey);
+    if (found == m_valuesReadInPlace.end())
+        return { };
+    ValueReadInPlace read = *found;
+    tablesLocker.unlockEarly();
+    SharedCellLocker threadLocker { read.holder };
+    return read.holder->structureID() == read.structure ? read.holder->getDirect(read.offset) : JSValue();
 }
 
 JSValue BuiltinCells::fillWatchedValue(JSGlobalObject* realm, BuiltinCellKey key)
@@ -589,6 +735,13 @@ JSValue BuiltinCells::fillWatchedValue(JSGlobalObject* realm, BuiltinCellKey key
             value = slot.getValue(realm, name);
     }
     RETURN_IF_EXCEPTION(scope, { });
+    if (threadsEnabled() && !slot.isCacheableValue()) [[unlikely]]
+        return value;
+    CellLocker threadLocker { holder };
+    TablesLocker tablesLocker { m_state };
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    if (unsigned attributes = 0; threadsEnabled() && (asObject(holder)->getDirectOffset(vm, name, attributes) != slot.cachedOffset() || attributes != slot.attributes())) [[unlikely]]
+        return value;
     Structure* structure = holder->structure();
     bool mayBeReadInPlace = slot.isCacheableValue() && slot.slotBase() == holder && structure->propertyAccessesAreCacheable() && !structure->isDictionary();
 
@@ -612,14 +765,18 @@ JSValue BuiltinCells::fillWatchedValue(JSGlobalObject* realm, BuiltinCellKey key
     if (m_watchesOfValues.size() <= place)
         m_watchesOfValues.grow(m_values.size());
     m_watchesOfValues[place] = WTF::move(watch);
+    publicationFence();
     *word = JSValue::encode(value);
     return value;
 }
 
 void BuiltinCells::forgetValuesNamed(UniquedStringImpl* key)
 {
+    TablesLocker tablesLocker { m_state };
+    if (threadsEnabled()) [[unlikely]]
+        ++s_timesValuesWereForgotten;
     const BuiltinTable& table = BuiltinTable::singleton();
-    BuiltinName name = table.nameOf(*m_instance.vm, key);
+    BuiltinName name = table.nameOf(runningVM(m_state), key);
     if (!name)
         return;
     std::span<const uint32_t> keys = m_tables.builtinCells().subspan(m_numberOfFirstValue);
@@ -644,10 +801,12 @@ bool BuiltinCells::awaitCreation(uint32_t number)
     if (!holder)
         return false;
 
-    VM& vm = *m_instance.vm;
+    VM& vm = runningVM(m_state);
     Identifier name = table.identifierOf(vm, member.name);
+    SharedCellLocker threadLocker { holder };
     if (!reportsCreationOfMember(holder, name.impl()) || isValidOffset(holder->getDirectOffset(vm, name)))
         return false;
+    TablesLocker tablesLocker { m_state };
     m_state.immortalCells->add(holder);
     m_awaitedMembers.append(AwaitedMember { holder, WTF::move(name), number });
     return true;
@@ -671,8 +830,12 @@ void BuiltinCells::noteWriteAboveInstances(BuiltinID holder)
             continue;
         if (!std::exchange(m_classesWrittenAbove[index], 1))
             m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::WatchOverBuiltinsEnded);
-        if (isTypedView(table.typedArrayTypeOf(BuiltinClassID(index))))
-            m_instance.builtins.someClassOfViewsWasWrittenAbove = 1;
+        if (isTypedView(table.typedArrayTypeOf(BuiltinClassID(index)))) {
+            EngineLocker viewsLocker { EngineLock::Code };
+            forEachThreadState(m_state, [](State& each) {
+                each.instance.builtins.someClassOfViewsWasWrittenAbove = 1;
+            });
+        }
     }
 }
 
@@ -706,6 +869,7 @@ void BuiltinCells::takeAsHolderWithAddedNames(BuiltinID holder)
 
 void BuiltinCells::willAddNameTo(BuiltinID holder)
 {
+    TablesLocker tablesLocker { m_state };
     if (!m_namesOnHolders.empty() && std::exchange(m_namesOnHolders[BuiltinTable::singleton().canonicalID(holder).index()], NamesOnHolder::WereAdded) == NamesOnHolder::AreAsBuilt)
         m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::WatchOverBuiltinsEnded);
     noteWriteAboveInstances(holder);
@@ -719,6 +883,7 @@ void BuiltinCells::willAddNameTo(BuiltinID holder)
 void BuiltinCells::willWrite(BuiltinID member, UniquedStringImpl* key)
 {
     const BuiltinTable& table = BuiltinTable::singleton();
+    TablesLocker tablesLocker { m_state };
     takeFunctionAsWritten(member);
     if (!m_membersWritten.empty() && !std::exchange(m_membersWritten[member.index()], 1))
         m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::WatchOverBuiltinsEnded);
@@ -730,11 +895,11 @@ void BuiltinCells::willWrite(BuiltinID member, UniquedStringImpl* key)
     }
     if (!BuiltinBindings::provides(table.at(member).origin) || m_writtenMembers.quickSet(member.index()))
         return;
-    JSObject* holder = m_lockedObjects.get(table.at(member).holder.index());
+    JSObject* holder = lockedObject(table.at(member).holder);
     if (!holder)
         return;
     unsigned attributes = 0;
-    JSValue held = holder->getDirect(*m_instance.vm, key, attributes);
+    JSValue held = holder->getDirect(runningVM(m_state), key, attributes);
     if (!held || !held.isCell() || attributes & PropertyAttribute::CustomValue)
         return;
     auto fill = [&](BuiltinCellKey cellKey, JSCell* cell) {
@@ -758,14 +923,14 @@ void BuiltinCells::willWrite(BuiltinID member, UniquedStringImpl* key)
     fill(BuiltinCellKey::setter(member), accessors->isSetterNull() ? nullptr : accessors->setter());
 }
 
-void BuiltinCells::didMakeMember(BuiltinID member, JSObject* made)
+std::optional<uint32_t> BuiltinCells::didMakeMember(BuiltinID member, JSObject* made)
 {
+    TablesLocker tablesLocker { m_state };
     if (!m_writtenMembers.quickGet(member.index()) || !m_membersMadeBehindAnnouncedWrite.add(member.index(), made).isNewEntry)
-        return;
+        return std::nullopt;
     m_state.immortalCells->add(made);
     std::optional<uint32_t> number = numberOf(BuiltinCellKey::object(member));
-    if (number && !m_isUnavailable.get(*number))
-        fillAndKeepAlive(*number, made);
+    return number && !m_isUnavailable.get(*number) ? number : std::nullopt;
 }
 
 static BitVector namespacesOfBuiltinModules(const BuiltinTable& table)
@@ -796,7 +961,8 @@ void BuiltinCells::fillCellsUnderModules()
             rootSeenLast = root;
             module = findModuleWithNamespace(table, root);
         }
-        if (!m_lockedObjects.contains(root.index()) && table.at(module).flags.contains(RuntimeModuleFlag::HasSource)) {
+        if (!lockedObject(root) && table.at(module).flags.contains(RuntimeModuleFlag::HasSource)) {
+            TablesLocker tablesLocker { m_state };
             m_cellsAwaitingModules.append({ root.index(), number });
             continue;
         }
@@ -807,6 +973,7 @@ void BuiltinCells::fillCellsUnderModules()
 
 void BuiltinCells::hearsOfWritesTo(BuiltinID holder)
 {
+    TablesLocker tablesLocker { m_state };
     if (m_membersWritten.empty())
         return;
     const VMState& vmState = m_instance.vm->aotState();
@@ -831,6 +998,7 @@ void BuiltinCells::hearsOfWritesTo(BuiltinID holder)
 
 void BuiltinCells::cannotHearOfWritesTo(BuiltinID holder)
 {
+    TablesLocker tablesLocker { m_state };
     const BuiltinTable& table = BuiltinTable::singleton();
     for (BuiltinID member : table.membersOf(holder))
         takeFunctionAsWritten(member);
@@ -863,6 +1031,7 @@ void BuiltinCells::cannotHearOfWritesTo(BuiltinID holder)
 void BuiltinCells::didLoadModule(RuntimeModuleID module, JSObject* exports)
 {
     BuiltinID root = BuiltinTable::singleton().namespaceOf(module);
+    TablesLocker tablesLocker { m_state };
     if (!root || m_cellsAwaitingModules.isEmpty())
         return;
     Vector<uint32_t, 16> numbers;
@@ -875,6 +1044,7 @@ void BuiltinCells::didLoadModule(RuntimeModuleID module, JSObject* exports)
     if (numbers.isEmpty())
         return;
     didLock(root, exports);
+    tablesLocker.unlockEarly();
     for (uint32_t number : numbers) {
         if (!awaitCreation(number))
             cell(number);
@@ -892,25 +1062,28 @@ void BuiltinCells::didLoadNativeModule(RuntimeModuleID module, JSObject* exports
     didLock(root, exports);
 }
 
-void BuiltinCells::didCreateMember(JSObject* holder, UniquedStringImpl* key, JSObject* created)
+std::optional<uint32_t> BuiltinCells::didCreateMember(JSObject* holder, UniquedStringImpl* key)
 {
+    TablesLocker tablesLocker { m_state };
     size_t awaited = m_awaitedMembers.findIf([&](const AwaitedMember& member) {
         return member.holder == holder && member.key.impl() == key;
     });
     if (awaited == notFound)
-        return;
+        return std::nullopt;
     uint32_t number = m_awaitedMembers[awaited].number;
     m_awaitedMembers.removeAt(awaited);
-    if (!m_cells[number])
-        fillAndKeepAlive(number, created);
+    return number;
 }
 
-void BuiltinCells::fillAndKeepAlive(uint32_t number, JSCell* cell)
+JSCell* BuiltinCells::fillAndKeepAlive(uint32_t number, JSCell* cell)
 {
-    if (m_cells[number])
-        return;
+    TablesLocker tablesLocker { m_state };
+    if (JSCell* filled = m_cells[number])
+        return filled;
     m_state.immortalCells->add(cell);
+    publicationFence();
     m_cells[number] = cell;
+    return cell;
 }
 
 static BuiltinCells* builtinCellsOfRealm(JSGlobalObject* realm)
@@ -970,14 +1143,14 @@ void acceptForeignBinaryData(JSGlobalObject* realm)
 {
     Instance* instance = realm->aotInstance();
     if (instance && instance->state)
-        instance->state->acceptsForeignBinaryData = true;
+        instance->state->home.acceptsForeignBinaryData = true;
 }
 
 void disallowEvaluation(JSGlobalObject* realm)
 {
     Instance* instance = realm->aotInstance();
     if (instance && instance->state)
-        instance->state->disallowsEvaluation = true;
+        instance->state->home.disallowsEvaluation = true;
 }
 
 bool areBuiltinsLockedWithoutImage()
@@ -1378,6 +1551,12 @@ public:
         ASSERT(m_cells || m_lockedWithoutCells);
     }
 
+    ~BuiltinLocker()
+    {
+        if (m_isOutermostOfThread) [[unlikely]]
+            m_cells->finishLocking();
+    }
+
     bool hasLocked(BuiltinID id) const { return m_cells ? m_cells->hasLocked(id) : m_lockedWithoutCells->get(id.index()); }
 
     void lock(BuiltinID nameOfObject, JSObject* object)
@@ -1443,6 +1622,8 @@ private:
     {
         if (!m_cells)
             return !m_lockedWithoutCells->set(id.index());
+        if (threadsEnabled() && m_vm.group()->hasThreads()) [[unlikely]]
+            return m_cells->beginLocking(id, object, m_isOutermostOfThread);
         return m_cells->didLock(id, object);
     }
 
@@ -1487,6 +1668,7 @@ private:
     const ProgramTables& m_tables;
     const Instance& m_instance;
     const bool m_isTestRun;
+    bool m_isOutermostOfThread { false };
     BuiltinCells* m_cells;
     const BitVector& m_builtinsToLock;
     BitVector* m_lockedWithoutCells;
@@ -1663,9 +1845,11 @@ void didCreateStaticProperty(JSObject* holder, UniquedStringImpl* key, JSValue v
     if (!value || !value.isObject())
         return;
     JSGlobalObject* realm = holder->realm();
-    if (BuiltinCells* cells = builtinCellsOfRealm(realm))
-        cells->didCreateMember(holder, key, asObject(value));
+    BuiltinCells* cells = builtinCellsOfRealm(realm);
+    std::optional<uint32_t> awaited = cells ? cells->didCreateMember(holder, key) : std::nullopt;
     lockMemberOfLockedHolder(realm, holder, key, asObject(value));
+    if (awaited)
+        cells->fillCellOfLockedMember(*awaited, asObject(value));
 }
 
 static void lockMemberOfLockedHolder(JSGlobalObject* realm, JSObject* holder, UniquedStringImpl* key, JSObject* made)
@@ -1680,9 +1864,11 @@ static void lockMemberOfLockedHolder(JSGlobalObject* realm, JSObject* holder, Un
     BuiltinID member = name ? table.findOwnMember(holderID, name) : BuiltinID();
     if (!member)
         return;
-    cells.didMakeMember(member, made);
+    std::optional<uint32_t> number = cells.didMakeMember(member, made);
     BuiltinLocker locker(*instance);
     locker.lock(member, made);
+    if (number)
+        cells.fillCellOfLockedMember(*number, made);
 }
 
 static void lockObjectNamedByGlobalObject(JSGlobalObject* realm, BuiltinID id, JSObject* object)

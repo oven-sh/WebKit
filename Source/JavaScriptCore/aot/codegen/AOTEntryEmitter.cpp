@@ -88,6 +88,46 @@ void EntryEmitter::generateEntries()
     generateEntry(0, emitter<CallEmitter>().ownLocations());
 }
 
+bool checksThreadAtEntry(const CodeGenerationInputs& inputs, CodeUnit unit)
+{
+    if (!inputs.facts.sharing().checksThreadAtStart(unit.function))
+        return false;
+    // That of a coroutine is also entered to resume it.
+    if (unit.role == CodeRole::SlowBody)
+        return !inputs.plan.conventions().isCoroutine(unit.function);
+    if (unit.role == CodeRole::GenericCallEntry)
+        return inputs.plan.genericCallEntryWalksBody(unit.function);
+    return unit.role == CodeRole::Body || unit.role == CodeRole::CoroutineBody;
+}
+
+bool checksAtEntryThatNoThreadHasStarted(const CodeGenerationInputs& inputs, CodeUnit unit)
+{
+    return inputs.facts.sharing().checksThatItStartsAlone(unit.function) && (unit.role == CodeRole::Body || unit.role == CodeRole::CoroutineBody);
+}
+
+// It does not throw, because the handlers of the function are for the main thread too.
+void EntryEmitter::stopUnlessOnMainThread()
+{
+    LBasicBlock stops = newBlock();
+    LBasicBlock goesOn = newBlock();
+    m_out.suspendDeclaredAccesses();
+    LValue isOnThread = m_out.notZero32(m_out.load32(mutableInstanceField(AOT_INSTANCE_OFFSET(thread.indexInGroup))));
+    ScopeFork fork = m_out.forkScope();
+    m_out.branch(isOnThread, rareEdge(stops), normalEdge(goesOn));
+    m_out.appendToArm(stops, fork);
+    Operand function = word32(static_cast<int32_t>(m_unit.function.index()));
+    callWithoutSite(RuntimeOperation::StopOffMainThread, singleElementSpan(function), Representation::Void, { .isOnRarePath = true });
+    m_out.resumeDeclaredAccesses();
+    m_out.unreachable();
+    m_out.appendToArm(goesOn, fork);
+}
+
+void EntryEmitter::checkThreadBehindSuspension()
+{
+    if (inputs().facts.sharing().checksThreadWhenResumed(m_unit.function) && m_code.hasSuspensions()) [[unlikely]]
+        stopUnlessOnMainThread();
+}
+
 void EntryEmitter::generateEntry(uint16_t entry, const ArgumentLocations& locations)
 {
     BlockID block = m_code.entries()[entry].block;
@@ -108,6 +148,12 @@ void EntryEmitter::generateEntry(uint16_t entry, const ArgumentLocations& locati
             if (location.kind != ArgumentLocation::Kind::None && m_code.isNeeded(parameters[index]) && (location.kind == ArgumentLocation::Kind::Stack) == readsStackWords)
                 passed[index] = read(location, locations.convention);
         }
+    }
+    if (checksThreadAtEntry(inputs(), m_unit)) [[unlikely]]
+        stopUnlessOnMainThread();
+    if (checksAtEntryThatNoThreadHasStarted(inputs(), m_unit)) [[unlikely]] {
+        Operand function = word32(static_cast<int32_t>(m_unit.function.index()));
+        callWithoutSite(RuntimeOperation::StopIfThreadHasStarted, singleElementSpan(function), Representation::Void, { });
     }
     const bool goesOnHere = generator().goesOnInBlockOfEntry(block);
     for (size_t index = 0; index < parameters.size(); ++index) {

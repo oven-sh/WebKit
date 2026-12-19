@@ -37,6 +37,7 @@ namespace JSC {
 enum class AtomicsWaitType : uint8_t { Sync, Async };
 enum class AtomicsWaitValidation : uint8_t { Pass, Fail };
 
+class ThreadParker;
 class WaiterList;
 
 class Waiter final : public WTF::BasicRawSentinelNode<Waiter>, public ThreadSafeRefCounted<Waiter> {
@@ -52,6 +53,9 @@ public:
     void notifyOfTerminationRequest();
     // Sync waiter only; its own thread, holding the lock of the list it is (un)parking on.
     void setParkedList(RefPtr<WaiterList>&&);
+
+    // Takes the place of the condition.
+    ThreadParker* parker { nullptr };
 
     bool isAsync() const
     {

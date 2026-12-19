@@ -261,15 +261,17 @@ ParserError BytecodeGenerator::generate(unsigned& size)
                         //     }
                         // ```
                         // Therefore, we're guaranteed to have this resolve to a top level variable.
+                        // But between the checks of an eval and its code, another thread can shadow the name with a global let, or delete it.
+                        // A name that sloppy code cannot have in scope always resolves to the variable scope.
                         RefPtr<RegisterID> topLevelObjectScope = shouldHoistInEval
-                            ? emitResolveScopeForHoistingFuncDeclInEval(nullptr, metadata->ident())
+                            ? emitResolveScopeForHoistingFuncDeclInEval(nullptr, threadsEnabled() ? propertyNames().starNamespacePrivateName.impl() : metadata->ident())
                             : emitResolveScope(nullptr, Variable(metadata->ident()));
 
                         topLevelScope = newBlockScopeVariable();
                         move(topLevelScope.get(), topLevelObjectScope.get());
                     }
                     if (shouldHoistInEval)
-                        emitPutToScopeDynamic(topLevelScope.get(), metadata->ident(), temp.get(), ThrowIfNotFound, InitializationMode::NotInitialization);
+                        emitPutToScopeDynamic(topLevelScope.get(), metadata->ident(), temp.get(), threadsEnabled() ? DoNotThrowIfNotFound : ThrowIfNotFound, InitializationMode::NotInitialization);
                     else
                         emitPutToScope(topLevelScope.get(), Variable(metadata->ident()), temp.get(), ThrowIfNotFound, InitializationMode::NotInitialization);
                 } else

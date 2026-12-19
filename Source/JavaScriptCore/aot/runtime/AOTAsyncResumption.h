@@ -59,6 +59,9 @@ ALWAYS_INLINE bool canRunJobHandler(JSGlobalObject* globalObject, VM& vm, JSValu
 }
 JS_EXPORT_PRIVATE bool isDriverWithUnsavedFrame(JSObject* driver);
 void deferDriverResume(JSGlobalObject*, uint8_t status, JSValue bareStepIsDone, JSValue resolution, JSObject* driver, JSValue asyncContext);
+// The watches lie on the stack of a Thread, so a carrier sets this aside when it goes on with another.
+class DroppedResumeWatch;
+DroppedResumeWatch*& innermostDroppedResumeWatch();
 JS_EXPORT_PRIVATE JSValue deliverStepToDriver(JSObject* driver, JSValue resolution, bool isRejected);
 JS_EXPORT_PRIVATE bool acceptsBareSteps(JSValue settlementTarget);
 JS_EXPORT_PRIVATE JSValue driverResumeContext(JSValue settlementTarget);

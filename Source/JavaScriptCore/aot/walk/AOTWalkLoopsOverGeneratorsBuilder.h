@@ -11,6 +11,7 @@
 #include "AOTIRProgram.h"
 #include "AOTIterationHelpers.h"
 #include "AOTWalk.h"
+#include "AOTWalkSharing.h"
 #include <array>
 #include <initializer_list>
 #include <optional>
@@ -382,7 +383,7 @@ private:
             element.setIsInBounds(*inside);
             element.setIsPresent(*inside);
         }
-        return buildAsItIs(WTF::move(element));
+        return SharedAccesses::buildAccessToPrivateList(m_walker, WTF::move(element));
     }
 
     void callReturn(Reference iterator, bool resultMustBeObject)

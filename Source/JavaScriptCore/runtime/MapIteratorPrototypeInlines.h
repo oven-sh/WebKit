@@ -42,6 +42,7 @@ ALWAYS_INLINE bool mapIteratorProtocolIsFastAndNonObservable(VM& vm, JSMapIterat
         return false;
 
     if (mapIterator->hasCustomProperties()) {
+        SharedCellLocker threadLocker { mapIterator };
         if (mapIterator->getDirectOffset(vm, vm.propertyNames->next) != invalidOffset)
             return false;
         if (mapIterator->getDirectOffset(vm, vm.propertyNames->returnKeyword) != invalidOffset)

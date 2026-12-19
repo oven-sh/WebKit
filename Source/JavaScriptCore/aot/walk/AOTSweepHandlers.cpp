@@ -758,7 +758,7 @@ private:
         for (ValueID id : m_code.valuesOf(block)) {
             const Operation& operation = m_code.at(id);
             OptionSet<SweepMark> marks = m_code.marksOf(id);
-            if (operation.opcode == Opcode::LoopHint)
+            if (operation.opcode == Opcode::LoopHint || operation.opcode == Opcode::BurstGoesOn)
                 m_blocksWithPolls.quickSet(block.index());
 
             if (!awaited.storesByOwner.isEmpty() && ((sweptOperationMayExitSidewaysOrCollect(m_code, operation) && !storesOnlyRequiredObject(awaited, operation)) || awaited.storesByOwner.contains(id.index())))

@@ -288,6 +288,7 @@ ipintOp(_loop, macro()
     # loop
     # We already validateOpcodeConfig in ipintLoopOSRCheck.
     ipintLoopOSRCheck(1, _ipint_op_loop_tier_up)
+    bpb cfr, JSWebAssemblyInstance::m_stackMirror + StackManager::Mirror::m_trapAwareSoftStackLimit[wasmInstance], _ipint_op_loop_poll
     ipintLoopTail()
 end)
 
@@ -10646,6 +10647,11 @@ _ipint_op_global_set_ref:
 
 _ipint_op_loop_tier_up:
     ipintLoopOSRTierUp()
+    jmp _ipint_op_loop_poll
+
+_ipint_op_loop_poll:
+    move cfr, a1
+    operationCallMayThrow(macro() cCall2(_ipint_extern_poll) end)
     ipintLoopTail()
 
 _ipint_op_throw:

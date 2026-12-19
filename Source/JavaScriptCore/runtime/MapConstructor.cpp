@@ -27,6 +27,7 @@
 #include "MapConstructor.h"
 
 #include "BuiltinNames.h"
+#include "ForEachCursor.h"
 #include "GetterSetter.h"
 #include "IteratorOperations.h"
 #include "JSCInlines.h"
@@ -171,6 +172,9 @@ JSC_DEFINE_HOST_FUNCTION(mapPrivateFuncMapIterationNext, (JSGlobalObject* global
     if (cell == vm.orderedHashTableSentinel())
         return JSValue::encode(vm.orderedHashTableSentinel());
 
+    if (threadsEnabled()) [[unlikely]]
+        return ForEachCursor::advance<JSMap>(vm, cell, callFrame->uncheckedArgument(1));
+
 #if ENABLE(AOT)
     if (JSMap::Helper::isCompact(*cell)) [[unlikely]]
         return JSValue::encode(JSMap::Helper::nextAndUpdateIterationEntry(vm, *cell, JSMap::Helper::toNumber(callFrame->uncheckedArgument(1))));
@@ -189,6 +193,9 @@ JSC_DEFINE_HOST_FUNCTION(mapPrivateFuncMapIterationEntry, (JSGlobalObject* globa
     JSCell* cell = callFrame->uncheckedArgument(0).asCell();
     ASSERT_UNUSED(vm, cell != vm.orderedHashTableSentinel());
 
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(ForEachCursor::get(cell, ForEachCursor::Field::Entry));
+
 #if ENABLE(AOT)
     if (JSMap::Helper::isCompact(*cell)) [[unlikely]]
         return JSValue::encode(JSMap::Helper::getIterationEntry(*cell));
@@ -205,6 +212,9 @@ JSC_DEFINE_HOST_FUNCTION(mapPrivateFuncMapIterationEntryKey, (JSGlobalObject* gl
     VM& vm = globalObject->vm();
     JSCell* cell = callFrame->uncheckedArgument(0).asCell();
     ASSERT_UNUSED(vm, cell != vm.orderedHashTableSentinel());
+
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(ForEachCursor::get(cell, ForEachCursor::Field::Key));
 
 #if ENABLE(AOT)
     if (JSMap::Helper::isCompact(*cell)) [[unlikely]]
@@ -223,6 +233,9 @@ JSC_DEFINE_HOST_FUNCTION(mapPrivateFuncMapIterationEntryValue, (JSGlobalObject* 
     JSCell* cell = callFrame->uncheckedArgument(0).asCell();
     ASSERT_UNUSED(vm, cell != vm.orderedHashTableSentinel());
 
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(ForEachCursor::get(cell, ForEachCursor::Field::Value));
+
 #if ENABLE(AOT)
     if (JSMap::Helper::isCompact(*cell)) [[unlikely]]
         return JSValue::encode(JSMap::Helper::getIterationEntryValue(*cell));
@@ -236,6 +249,8 @@ JSC_DEFINE_HOST_FUNCTION(mapPrivateFuncMapStorage, (JSGlobalObject* globalObject
 {
     ASSERT(is<JSMap>(callFrame->argument(0)));
     JSMap* map = uncheckedDowncast<JSMap>(callFrame->uncheckedArgument(0));
+    if (threadsEnabled()) [[unlikely]]
+        return ForEachCursor::create(getVM(globalObject), map);
     return JSValue::encode(map->storageOrSentinel(getVM(globalObject)));
 }
 

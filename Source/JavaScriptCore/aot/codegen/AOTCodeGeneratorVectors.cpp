@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBurstEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTControlEmitter.h"
 #include "AOTConversionEmitter.h"
@@ -20,6 +21,7 @@ namespace JSC { namespace AOT { namespace Typed {
 
 static constexpr int32_t iterationsBetweenPolls = 1 << 20;
 static constexpr int32_t iterationsOfSums = 1 << 14;
+static_assert(iterationsOfSums <= BurstEmitter::turnsOfVectorsBetweenPauses);
 static constexpr int64_t largestNarrowTerm = std::numeric_limits<uint16_t>::max();
 static constexpr int fewestInstructionsSaved = 6;
 static constexpr int instructionsOfTwoConversions = 3;
@@ -395,7 +397,7 @@ bool LaneFinder::noteReadsOfLanes()
 bool LaneFinder::canCoexistWithVectors(ValueID value) const
 {
     static constexpr OpcodeSet computations {
-        Opcode::LoopHint, Opcode::Narrowed, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::ToInt32,
+        Opcode::LoopHint, Opcode::BurstGoesOn, Opcode::Narrowed, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::ToInt32,
         Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Increment, Opcode::Decrement, Opcode::Negate,
         Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift, Opcode::URShift,
         Opcode::Less, Opcode::LessEq, Opcode::Greater, Opcode::GreaterEq,
@@ -765,7 +767,7 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
         }
         LValue counter = phisOfStretch[indexOfCounter];
         if (pollsBetweenStretches) {
-            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), iterationsBetweenPolls * loop.step));
+            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), (isBurst(loop) ? BurstEmitter::turnsBetweenPauses : iterationsBetweenPolls) * loop.step));
             endOfStretch = m_out.select(countsUp ? m_out.lessThan(behindStretch, bound) : m_out.greaterThan(behindStretch, bound), behindStretch, bound);
         } else
             endOfStretch = bound;
@@ -807,7 +809,8 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
     m_out.appendTo(turns);
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
-    m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
+    if (!isBurst(loop))
+        m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
     if (m_followsNumbersOutOfBytes)
         m_blocksBegun.quickSet(head.index());
     if (m_followsNumbersOutOfBytes && !m_followsMarkers) {
@@ -933,7 +936,10 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
             });
             m_out.branch(askCounter(loop.relation, counterAfterIteration, bound), normalEdge(polls), normalEdge(ended));
             m_out.appendTo(polls);
-            generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
+            if (isBurst(loop)) [[unlikely]]
+                BurstEmitter(*this).askBetweenStretches(loop.poll, ended);
+            else
+                generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
             m_out.setOrigin(Machine::Origin());
             pass(phisOfStretch, stretch, [&](size_t index) {
                 return values[index];
@@ -1022,6 +1028,8 @@ private:
     bool isConsecutive(ValueID position) const { return stepOf(position) == 1; }
     bool classifyAccess(ValueID);
     bool classifyListAccess(ValueID);
+    size_t placeOfSharedOperation(ValueID) const;
+    bool isSteady(const Operation&) const;
     bool isNumberOperand(ValueID);
     bool classifyInteger(ValueID);
     bool classifyNumber(ValueID);
@@ -1250,7 +1258,7 @@ bool WideLoopFinder::findTests()
         if (terminator.kind != TerminatorKind::Branch || m_code.at(terminator.taken()).to != next || next == m_head)
             return false;
         ValueID condition = terminator.conditionOperand();
-        if (m_loop.relationsOfCounterBelowBound.contains(condition)) {
+        if (condition == m_loop.poll || m_loop.relationsOfCounterBelowBound.contains(condition)) {
             m_tests.append(condition);
             continue;
         }
@@ -1282,8 +1290,13 @@ bool WideLoopFinder::classifyListAccess(ValueID value)
 {
     const Operation& access = at(value);
     ValueID storage = access.storageOperand();
-    if (m_found.lanes != CodeGenerator::WideLanes::Numbers || !storage || !isInvariant(storage) || !isInvariant(access.arrayOperand()) || !isConsecutive(access.positionOperand()))
+    bool readsOneElement = access.hasSharedMark() && !storesElement(access) && !isBoxedTerm(value) && isInteger(representationOf(access.positionOperand())) && stepOf(access.positionOperand()) == 0;
+    if (m_found.lanes != CodeGenerator::WideLanes::Numbers || !storage || !isInvariant(storage) || !isInvariant(access.arrayOperand()) || (!readsOneElement && !isConsecutive(access.positionOperand())))
         return false;
+    if (readsOneElement) {
+        m_found.readsOfOneElement.append(value);
+        m_found.steady.append(value);
+    }
     m_found.accesses.append(value);
     if (isBoxedTerm(value))
         return access.isInBounds() || access.isPresent();
@@ -1327,6 +1340,32 @@ bool WideLoopFinder::classifyListAccess(ValueID value)
         return false;
     m_found.accessesComparedWithLength.append(value);
     return true;
+}
+
+bool WideLoopFinder::isSteady(const Operation& operation) const
+{
+    static constexpr OpcodeSet operators { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Pow, Opcode::Negate };
+    bool result = operation.representation == Representation::Double && operation.traits().isPure()
+        && (operators.contains(operation.opcode) ? operation.form() == OperatorForm::Numbers : operation.opcode == Opcode::CallInline);
+    operation.forEachChild([&](ValueID operand) { result &= isInvariant(operand) || m_found.steady.contains(operand); });
+    return result;
+}
+
+// The program comes to an element as `a[i + 1]` before it does as `a[i]`, so the vectors of one list are loaded from the top down.
+size_t WideLoopFinder::placeOfSharedOperation(ValueID value) const
+{
+    const Operation& read = at(value);
+    size_t place = m_found.computed.size();
+    for (size_t index = read.opcode == Opcode::GetArrayElement ? place : 0; index-- && !storesElement(at(m_found.computed[index]));) {
+        const Operation& earlier = at(m_found.computed[index]);
+        if (earlier.opcode != Opcode::GetArrayElement || earlier.storageOperand() != read.storageOperand())
+            continue;
+        auto own = m_generator.elementIndexOf(read.positionOperand());
+        auto other = m_generator.elementIndexOf(earlier.positionOperand());
+        if (own.base == other.base && own.offset > other.offset)
+            place = index;
+    }
+    return place;
 }
 
 bool WideLoopFinder::isNumberOperand(ValueID value)
@@ -1566,7 +1605,9 @@ std::optional<CodeGenerator::WideLoop> WideLoopFinder::find()
         }
         bool isStore = storesElement(operation);
         hasStored |= isStore;
-        if (isAccessOfView(operation)) {
+        if (!m_found.steady.isEmpty() && isSteady(operation)) [[unlikely]]
+            m_found.steady.append(value);
+        else if (isAccessOfView(operation)) {
             if (!classifyAccess(value))
                 return std::nullopt;
         } else if (isAccessOfList(operation)) {
@@ -1574,7 +1615,7 @@ std::optional<CodeGenerator::WideLoop> WideLoopFinder::find()
                 return std::nullopt;
         } else if (!(m_found.lanes == CodeGenerator::WideLanes::Numbers ? classifyNumber(value) : classifyInteger(value)))
             return std::nullopt;
-        m_found.computed.append(value);
+        m_found.computed.insert(operation.hasSharedMark() ? placeOfSharedOperation(value) : m_found.computed.size(), value);
     }
     if (m_found.accesses.isEmpty() || !m_presences.isEmpty())
         return std::nullopt;
@@ -1842,6 +1883,8 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
         return;
     }
     const Operation& operation = code().at(value);
+    if (wide.steady.contains(value)) [[unlikely]]
+        return;
     ValueContext context(operation.block(), value, operation, nullptr);
     SetForScope<const OperationContext*> whileEmitting(m_operation, &context);
     m_out.setOrigin(machineOriginOf(value));
@@ -1855,6 +1898,8 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
     case Opcode::PutContiguousIndex: {
         TypedPointer first = elementOfWideLoop(wide, context);
         TypedPointer element(*first.heap(), first.base(), first.offset() + group * bytesOfVector);
+        if (operation.hasSharedMark()) [[unlikely]]
+            m_out.forgetLoadsFrom(*element.heap());
         if (operation.opcode == Opcode::GetArrayElement)
             result = m_out.load(element, Machine::Vector128);
         else
@@ -2061,7 +2106,8 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             LValue position = wideValue(get(operation.positionOperand()).value);
             LValue length = m_out.zeroExt(get(operation.lengthOperands()[0]).value, Machine::Int64);
             require(m_out.below(position, length));
-            require(m_out.belowOrEqual(m_out.add(position, iterationsLeft), length));
+            if (!wide.readsOfOneElement.contains(access))
+                require(m_out.belowOrEqual(m_out.add(position, iterationsLeft), length));
         }
         for (auto [relation, step] : wide.relationsHeldBeforeLoop) {
             const Operation& operation = code().at(relation);
@@ -2072,12 +2118,40 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             require(m_out.lessThan(m_out.add(position, distance), wideValue(get(operation.rightOperand()).value)));
         }
         unsigned iterationsInOrder = storesAtEnd ? static_cast<unsigned>(iterations) : lanes;
+        // No other access may come to an element that is loaded once for all lanes, but for one read if the turn looks at it again before it stores.
+        // If it has its old value then, the lane has seen at most a value that came and went. Two lanes would show that value come twice.
+        for (ValueID read : wide.readsOfOneElement) {
+            const Access& one = accesses[wide.accesses.find(read)];
+            LValue numberOfReads = m_out.constInt32(0);
+            for (const Access& other : accesses) {
+                bool stays = wide.readsOfOneElement.contains(other.value);
+                if (!isAccessOfList(code().at(other.value)) || (stays && (&other >= &one || accessSameElement(code().at(one.value), code().at(other.value)))))
+                    continue;
+                LValue distance = m_out.sub(one.address, other.address);
+                LValue reach = m_out.mul(stays ? m_out.constInt64(1) : iterationsLeft, m_out.constInt64(other.size));
+                if (stays || !storesAtEnd || storesElement(code().at(other.value)))
+                    require(m_out.aboveOrEqual(distance, reach));
+                else
+                    numberOfReads = m_out.add(numberOfReads, m_out.below(distance, reach));
+            }
+            require(m_out.belowOrEqual(numberOfReads, m_out.constInt32(1)));
+        }
         for (size_t later = 0; later < accesses.size(); ++later) {
             for (size_t earlier = 0; earlier < later; ++earlier) {
                 const Operation& first = code().at(accesses[earlier].value);
                 const Operation& second = code().at(accesses[later].value);
-                if (!storesElement(first) && !storesElement(second))
+                // Two reads of an element that other threads write keep their order too.
+                bool mayRace = isAccessOfList(first) && isAccessOfList(second) && first.hasSharedMark() && second.hasSharedMark();
+                if (!storesElement(first) && !storesElement(second) && !mayRace)
                     continue;
+                if (wide.readsOfOneElement.contains(accesses[earlier].value) || wide.readsOfOneElement.contains(accesses[later].value)) [[unlikely]]
+                    continue;
+                if (mayRace && !storesElement(first) && !storesElement(second)) [[unlikely]] {
+                    bool areSwapped = wide.computed.find(accesses[later].value) < wide.computed.find(accesses[earlier].value);
+                    LValue ahead = m_out.sub(accesses[later].address, accesses[earlier].address);
+                    require(m_out.aboveOrEqual(areSwapped ? m_out.neg(ahead) : m_out.sub(ahead, m_out.constInt64(1)), m_out.constInt64(bytesOfVector - 1)));
+                    continue;
+                }
                 if (accessSameElement(first, second) && (!storesAtEnd || !storesElement(first) || storesElement(second)))
                     continue;
                 LValue distance = m_out.sub(accesses[later].address, accesses[earlier].address);
@@ -2112,6 +2186,36 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
     LValue signsOfWords = nullptr;
     LValue endOfStretch = lastStart;
     m_out.appendTo(stretch);
+    wide.vectors.fill(nullptr, wide.computed.size());
+    Vector<std::pair<TypedPointer, LValue>> steadyElements;
+    if (!wide.steady.isEmpty()) [[unlikely]] {
+        setIndexes(phisOfStretch);
+        Vector<LValue> numbers;
+        for (ValueID value : wide.steady) {
+            const Operation& operation = code().at(value);
+            bool isRead = wide.readsOfOneElement.contains(value);
+            if (!isRead)
+                generateValue(operation.block(), value, operation, false, { });
+            ValueContext contextOfValue(operation.block(), value, operation, nullptr);
+            SetForScope<const OperationContext*> whileMaking(m_operation, &contextOfValue);
+            declareAccessesOf(contextOfValue);
+            ValueID first = isRead ? *std::ranges::find_if(wide.readsOfOneElement, [&](ValueID read) { return read == value || accessSameElement(code().at(read), operation); }) : value;
+            if (first != value)
+                m_values[value.index()] = m_values[first.index()];
+            else if (isRead) {
+                TypedPointer element = elementOfWideLoop(wide, contextOfValue);
+                m_out.forgetLoadsFrom(*element.heap());
+                m_values[value.index()] = m_out.loadDouble(element);
+                steadyElements.append({ element, m_out.bitCast(m_values[value.index()], Machine::Int64) });
+            }
+            numbers.append(numberForLane(value));
+        }
+        m_out.setOrigin(Machine::Origin());
+        // Only now, since no vector may live across a call (checkVectorsAcrossCalls()).
+        SetForScope<const OperationContext*> whileSplatting(m_operation, &context);
+        for (size_t index = 0; index < numbers.size(); ++index)
+            wide.vectors[wide.computed.find(wide.steady[index])] = vectors.splat(numbers[index]);
+    }
     {
         SetForScope<const OperationContext*> whileBeginning(m_operation, &context);
         for (const WideSum& sum : wide.sums)
@@ -2148,7 +2252,7 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
         }
         if (loop.poll || stretchIsWritten) {
             LValue counter = phisOfStretch[indexOfCounter];
-            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), stretchIsWritten ? iterationsOfSums : iterationsBetweenPolls));
+            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), stretchIsWritten ? iterationsOfSums : isBurst(loop) ? BurstEmitter::turnsOfVectorsBetweenPauses : iterationsBetweenPolls));
             endOfStretch = m_out.select(m_out.lessThan(behindStretch, lastStart), behindStretch, lastStart);
         }
         wide.stepsOfLanes.shrink(0);
@@ -2180,7 +2284,6 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
 
     m_out.appendTo(turns);
     setIndexes(phisOfTurns);
-    wide.vectors.fill(nullptr, wide.computed.size());
     wide.splatsOfSteppedWords.fill(nullptr, wide.steppedWords.size());
     Vector<LValue, 4> reduced;
     for (const WideReduction& reduction : wide.reductions)
@@ -2210,8 +2313,10 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
         LValue sum = nullptr;
         for (unsigned group = 0; group < groups; ++group) {
             emitOperations(group, false);
-            for (ValueID tested : wide.numbersTested)
-                sum = sum ? vectors.compute(VectorOutput::Arithmetic::Add, sum, wideOperand(wide, tested)) : wideOperand(wide, tested);
+            for (ValueID tested : wide.numbersTested) {
+                if (!group || !wide.steady.contains(tested))
+                    sum = sum ? vectors.compute(VectorOutput::Arithmetic::Add, sum, wideOperand(wide, tested)) : wideOperand(wide, tested);
+            }
             vectorsOfGroups.append(wide.vectors);
         }
         SetForScope<const OperationContext*> whileTesting(m_operation, &context);
@@ -2219,6 +2324,24 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
         LBasicBlock someIsNaN = m_out.newBlock();
         LValue sumOfLanes = m_out.doubleAdd(vectors.lane(sum, 0), vectors.lane(sum, 1));
         m_out.branch(m_out.doubleEqual(sumOfLanes, sumOfLanes), normalEdge(noneIsNaN), unlikelyEdge(someIsNaN));
+        if (!steadyElements.isEmpty()) [[unlikely]] {
+            RELEASE_ASSERT(isBurst(loop));
+            LBasicBlock hasChanged = m_out.newBlock();
+            for (auto [element, bits] : steadyElements) {
+                Machine::DeclaredAccessesSuspension suspension(m_out);
+                m_out.appendTo(std::exchange(noneIsNaN, m_out.newBlock()));
+                m_out.forgetLoadsFrom(*element.heap());
+                m_out.branch(m_out.equal(m_out.load64(element), bits), normalEdge(noneIsNaN), unlikelyEdge(hasChanged));
+            }
+            // That ends the stretch. Another follows only if this one got somewhere, or a busy writer could hold the loop up.
+            LBasicBlock hasAdvanced = m_out.newBlock();
+            m_out.appendTo(hasChanged);
+            m_out.branch(m_out.notEqual(phisOfTurns[indexOfCounter], phisOfStretch[indexOfCounter]), normalEdge(hasAdvanced), normalEdge(someIsNaN));
+            m_out.appendTo(hasAdvanced);
+            BurstEmitter(*this).askBetweenStretches(loop.poll, someIsNaN);
+            m_out.setOrigin(Machine::Origin());
+            pass(phisOfStretch, stretch, [&](size_t index) { return phisOfTurns[index]; });
+        }
         m_out.appendTo(someIsNaN);
         pass(phisOfWrittenHead, writtenHead, [&](size_t index) { return phisOfTurns[index]; });
         m_out.appendTo(noneIsNaN);
@@ -2306,7 +2429,10 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             m_out.branch(askCounter(loop.relation, counterBehind, lastStart), normalEdge(goesOn), normalEdge(ended));
             m_out.appendTo(goesOn);
             if (loop.poll) {
-                generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
+                if (isBurst(loop)) [[unlikely]]
+                    BurstEmitter(*this).askBetweenStretches(loop.poll, ended);
+                else
+                    generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
                 m_out.setOrigin(Machine::Origin());
             }
             pass(phisOfStretch, stretch, [&](size_t index) { return values[index]; });

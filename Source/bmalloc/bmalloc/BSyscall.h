@@ -27,6 +27,9 @@
 
 #include <errno.h>
 
+// For calls whose failure is ignored. They leave errno alone, so that an allocation that succeeds does too.
 #define SYSCALL(x) do { \
+    int bmallocSavedErrno = errno; \
     while ((x) == -1 && errno == EAGAIN) { } \
+    errno = bmallocSavedErrno; \
 } while (0);

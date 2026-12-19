@@ -23,6 +23,7 @@
 #pragma once
 
 #include "CallData.h"
+#include "CellLockValidation.h"
 #include "CellState.h"
 #include "ConstructData.h"
 #include "DestructionMode.h"
@@ -35,6 +36,7 @@
 #include "SlotVisitor.h"
 #include "SlotVisitorMacros.h"
 #include "SubspaceAccess.h"
+#include "ThreadLocks.h"
 #include "TypedArrayType.h"
 #include "WriteBarrier.h"
 
@@ -175,6 +177,8 @@ public:
     Structure* structure() const { return m_structureID.decode(); }
     void setStructure(VM&, Structure*);
     void setStructureIDDirectly(StructureID id) { m_structureID = id; }
+    // For a change of class: a marking thread that sees the new structure sees the new type.
+    void setStructureIDAndType(StructureID, JSType);
     void clearStructure() { m_structureID = StructureID(); }
 
     TypeInfo::InlineTypeFlags inlineTypeFlags() const
@@ -236,6 +240,7 @@ public:
 
     static inline bool canUseFastGetOwnProperty(const Structure&);
     inline JSValue fastGetOwnProperty(VM&, Structure&, PropertyName);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue fastGetOwnPropertyWithThreads(VM&, PropertyName);
 
     // The recommended idiom for using cellState() is to switch on it or perform an == comparison on it
     // directly. We deliberately avoid helpers for this, because we want transparency about how the various

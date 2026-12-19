@@ -12,6 +12,7 @@ import type {
   ModelParameter,
   ModelType,
 } from "./model.ts";
+import { overloadsWithoutThreads } from "./model.ts";
 import { compareBytes } from "./paths.ts";
 import { callModes, primitives, type CallMode, type Primitive } from "./vocabulary.ts";
 
@@ -318,7 +319,8 @@ export function buildDispatches(builder: ModelBuilder, types: TypeInterner): voi
   const dispatches: ModelDispatch[] = [];
   for (const builtin of builder.builtins) {
     for (const mode of callModes) {
-      const overloads = builtin.overloads.filter(overload => overload.mode === mode);
+      const overloadsWithThreads = builtin.overloads.filter(overload => overload.mode === mode);
+      const overloads = overloadsWithoutThreads(overloadsWithThreads);
       if (overloads.length === 0) continue;
       const describedAs = builder.bindingsOfFunctions.get(builtin) ?? builtin;
       const written = declared
@@ -331,6 +333,10 @@ export function buildDispatches(builder: ModelBuilder, types: TypeInterner): voi
           ? dispatchOn(overloads, types, builder.problems)
           : dispatchFromDeclaration(written.root, overloads, types, written.source);
       dispatches.push({ builtin, mode, root });
+      if (overloadsWithThreads.length > overloads.length) {
+        const rootWithThreads = dispatchOn(overloadsWithThreads, types, builder.problems);
+        dispatches.push({ builtin, mode, root: rootWithThreads, needsThreads: true });
+      }
     }
   }
   builder.dispatches = dispatches;

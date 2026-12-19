@@ -11,6 +11,7 @@
 #include "AOTBuildContext.h"
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBuiltinTableBindings.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTEffectsNet.h"
 #include "AOTExceptionEmitter.h"
@@ -20,12 +21,14 @@
 #include "AOTPureOperations.h"
 #include "AOTRelocation.h"
 #include "AOTSavedFrameEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStaticsEmitter.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubsArithmetic.h"
 #include "AOTStubsCallHost.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsStrings.h"
 #include "AOTStubsValues.h"
 #include "AOTSweep.h"
@@ -955,8 +958,11 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     RELEASE_ASSERT(!branchesOnFlags || resultKind == StubResult::Flags);
 
     std::optional<Effects> effectsOfCalleeSayingLess;
-    if (generator().watchesCalls()) [[unlikely]]
+    if (generator().watchesCalls()) [[unlikely]] {
+        if (context && context->hasSharedMark())
+            SharedElementEmitter(generator()).checkCall(*context, request.key, request.entry);
         generator().zeroCountsAtCall(*request.effectsOfCallee);
+    }
     if (generator().watchesCalls() && m_options.understatedEffects) [[unlikely]] {
         effectsOfCalleeSayingLess = *request.effectsOfCallee;
         UnderstatedEffects row = UnderstatedEffects::decode(m_options.understatedEffects);
@@ -992,6 +998,10 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     bool mayThrow = effects->mayThrow;
     bool mayExitSideways = effects->mayExitSideways();
     bool mayCollect = knownEffects ? calleeMayCollect && effectsOfOperation->mayCollect : effects->mayCollect;
+    if (m_code.bursts() && !neverReturns && !options.followsThrow && !options.pureFunction && !effectsOfCallee.isPure()) [[unlikely]]
+        BurstEmitter(generator()).checkCall(context ? context->block() : generator().blockBeingGenerated(), request.entry, key.family(), branchesOnFlags);
+    if (m_code.bursts() && options.pureFunction) [[unlikely]]
+        BurstEmitter(generator()).checkPureCall(*options.pureFunction);
     bool mayFailToAllocate = context && returns && calleeMayCollect && !options.pureFunction && !options.followsThrow && functionHasHandlers();
     bool hasSite = mayExitSideways || options.capturesStackTrace || mayFailToAllocate;
     RELEASE_ASSERT(context || (!hasSite && (!mayCollect || options.followsThrow)));
@@ -1687,6 +1697,10 @@ StubCallResult RuntimeCallEmitter::resultOfCall(StubResult result, LValue call)
 
 StubCallResult RuntimeCallEmitter::callStub(const OperationContext& context, StubKey key, std::span<const LValue> operands, const CallOptions& options)
 {
+    // A stub with a shared form is only for operations that can ask for that form.
+    ASSERT(stubForSharedReceiver(key) == key || !context.valueID() || operationAt(context.valueID()).canBeShared());
+    if (context.hasSharedMark()) [[unlikely]]
+        key = stubForSharedReceiver(key);
     CallRequest request;
     fillRequest(request, key, operands, options);
     return emitCall(&context, request);
@@ -1860,6 +1874,7 @@ LValue RuntimeCallEmitter::transientBuffer(size_t bytes)
     if (!m_transientBuffer) {
         m_transientBuffer = m_proc.addStackSlot(byteSize);
         m_transientBuffer->setIsDeadAtSuspensions(true);
+        m_transientBuffer->setMayChangeAddress();
     } else
         m_transientBuffer->ensureSize(byteSize);
     return m_out.slotBase(m_transientBuffer);

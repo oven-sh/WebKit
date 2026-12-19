@@ -28,6 +28,11 @@ public:
     void generateFindsNoMember(const ValueContext&);
     void generateGetInternalField(const ValueContext&);
     void generatePutInternalField(const ValueContext&);
+    void generateBeginHold(const ValueContext&);
+    void generateAcquireLock(const ValueContext&);
+    void generateEndHold(const ValueContext&);
+    void generateLockForLibrary(const ValueContext&);
+    void generateUnlockForLibrary(const ValueContext&);
 
 private:
     Condition hasJSType(const Operation&, CellPointer);

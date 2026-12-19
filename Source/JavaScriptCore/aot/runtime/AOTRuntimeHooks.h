@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTRealmStartup.h"
+#include "MarkedVector.h"
 #include <atomic>
 
 namespace JSC {
@@ -30,11 +31,14 @@ enum class RejectedWrite : uint8_t { Store, Definition, Deletion, Prototype };
 
 void didChangeChainObject(VM&, JSObject* changed, UniquedStringImpl* uidOrNull);
 void didSetPrototypeOfChainObject(VM&, JSObject* changed);
+// False if it has thrown. It sees no fill(), splice() or other locked change of an array half done, but may see some of several single stores.
+bool appendArrayLike(JSGlobalObject*, VM&, MarkedArgumentBuffer&, JSValue list);
 
 } // namespace AOT
 
 namespace AOT::RuntimeHooks {
 
+using AOT::appendArrayLike;
 using AOT::didCreateClass;
 using AOT::didCreateStaticProperty;
 using AOT::didRejectWrite;
@@ -57,12 +61,22 @@ enum class DeferredWatchpointKind : bool { Structure, PropertyChange };
 void willWatchBuiltins(JSGlobalObject*);
 void didWatchBuiltins(JSGlobalObject*);
 bool defersWatchpoints(JSGlobalObject*);
+struct DeferredWatchpoints;
+DeferredWatchpoints*& watchpointsOfRealmBeingCreated();
 bool deferWatchpoint(JSGlobalObject*, const ObjectPropertyCondition&, InlineWatchpointSet&, DeferredWatchpointKind);
 void installDeferredWatchpoints(JSGlobalObject*);
 [[noreturn]] void crashOnHavingABadTime();
 [[noreturn]] void stopAtHostResult(Instance&, CallerFrameAndPC* operationFrameRecord, JSValue found, JSCell* function, uint32_t kinds);
 inline void didChangePrototypeChain(VM& vm, JSObject* changed, UniquedStringImpl* nameOrNull) { didChangeChainObject(vm, changed, nameOrNull); }
 inline void didSetPrototypeOfPrototype(VM& vm, JSObject* changed) { didSetPrototypeOfChainObject(vm, changed); }
+// With threads, under the lock of the object. Caches read the new value without that lock, so the guards have to end before it is stored.
+void willReplaceMemberOfPrototypeWithThreads(VM&, JSObject* changed, UniquedStringImpl*);
+void didReplaceMemberOfPrototype(VM&, JSObject* changed, UniquedStringImpl*);
+// Asked under the object's lock. If so, a property may be deleted, or turn into or from an accessor, only while they are stopped.
+bool isReadInPlaceByOtherThreads(VM&, JSObject*);
+// Likewise for another accessor, or another value with other attributes: it would be read in place by threads that have cached what the old one does.
+bool redefinitionStopsOtherThreads(VM&, JSObject*, const PropertyDescriptor& current, const PropertyDescriptor&);
+void willStartFirstThread(VM&);
 void willAddElementsToPrototype(VM&);
 void willInterceptIndexedAccesses(VM&);
 bool shouldUseDictionaryForAddition(VM&, JSObject*, Structure*, UniquedStringImpl*);
@@ -72,6 +86,7 @@ void finishFillingObjects(VM&);
 void transferEagerLoadsToLoader(VM&);
 void didStartWatchingReplacements(VM&);
 void didChangeMicrotaskQueueing(VM&);
+void didChangeHasOwnLastIndices(VM&);
 void didMoveStorageOf(VM&, JSCell* view);
 void willRecompileRegExp(VM&);
 void didChangeGlobalLexicalBindings(JSGlobalObject*);

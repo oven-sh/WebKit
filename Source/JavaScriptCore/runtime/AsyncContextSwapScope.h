@@ -120,7 +120,7 @@ public:
         if (!vm.isAsyncContextTrackingEnabled())
             return jsUndefined();
         ASSERT(globalObject->m_asyncContextData);
-        return globalObject->m_asyncContextData->getInternalField(0);
+        return globalObject->asyncContextData()->getInternalField(0);
     }
 
     // Pair userContext with asyncContext in an InternalFieldTuple
@@ -149,7 +149,7 @@ private:
         ASSERT(globalObject->m_asyncContextData);
         if (asyncContext.isEmpty())
             asyncContext = jsUndefined();
-        m_asyncContextData = globalObject->m_asyncContextData.get();
+        m_asyncContextData = globalObject->asyncContextData();
         m_restoreAsyncContext = m_asyncContextData->getInternalField(0);
         if (m_restoreAsyncContext != asyncContext)
             m_asyncContextData->putInternalField(m_vm, 0, asyncContext);

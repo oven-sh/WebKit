@@ -244,6 +244,7 @@ JSC_DEFINE_HOST_FUNCTION(stringRaw, (JSGlobalObject* globalObject, CallFrame* ca
     for (uint64_t index = 0; ; ++index) {
         JSValue segment;
         if (rawArray) [[likely]] {
+            SharedCellLocker threadLocker { rawArray };
             Butterfly* butterfly = rawArray->butterfly();
             switch (rawArray->indexingType()) {
             case ALL_INT32_INDEXING_TYPES:

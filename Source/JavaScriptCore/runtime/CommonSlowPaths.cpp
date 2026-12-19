@@ -73,7 +73,7 @@ namespace JSC {
 #define BEGIN_NO_SET_PC() \
     CodeBlock* codeBlock = callFrame->codeBlock(); \
     JSGlobalObject* globalObject = codeBlock->globalObject(); \
-    VM& vm = codeBlock->vm(); \
+    VM& vm = codeBlock->vmThatRunsIt(); \
     SlowPathFrameTracer tracer(vm, callFrame); \
     auto throwScope = DECLARE_THROW_SCOPE(vm); \
     UNUSED_PARAM(throwScope)
@@ -178,10 +178,18 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
         ObjectAllocationProfileWithPrototype* allocationProfile = constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity)->objectAllocationProfile();
         CHECK_EXCEPTION();
         Structure* structure = allocationProfile->structure();
+        JSObject* prototype = allocationProfile->prototype();
+        while (threadsEnabled() && (!structure || !prototype)) [[unlikely]] {
+            // Another thread is clearing the profile, or filling it.
+            CellLocker threadLocker { constructor };
+            constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity);
+            CHECK_EXCEPTION();
+            structure = allocationProfile->structure();
+            prototype = allocationProfile->prototype();
+        }
         result = constructEmptyObject(vm, structure);
         if (structure->hasPolyProto()) {
-            JSObject* prototype = allocationProfile->prototype();
-            ASSERT(prototype == constructor->prototypeForConstruction(vm, globalObject));
+            ASSERT(threadsEnabled() || prototype == constructor->prototypeForConstruction(vm, globalObject));
             result->putDirectOffset(vm, knownPolyProtoOffset, prototype);
             prototype->didBecomePrototype(vm);
             ASSERT_WITH_MESSAGE(!hasIndexedProperties(result->indexingType()), "We rely on JSFinalObject not starting out with an indexing type otherwise we would potentially need to convert to slow put storage");
@@ -446,7 +454,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_negate)
 }
 
 #if ENABLE(DFG_JIT)
-static void updateArithProfileForBinaryArithOp(JSGlobalObject*, CodeBlock* codeBlock, const JSInstruction* pc, JSValue result, JSValue left, JSValue right)
+static ALWAYS_INLINE void updateArithProfileForBinaryArithOp(JSGlobalObject*, CodeBlock* codeBlock, const JSInstruction* pc, JSValue result, JSValue left, JSValue right)
 {
     BinaryArithProfile& profile = *codeBlock->binaryArithProfileForPC(pc);
 
@@ -483,7 +491,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_number)
     JSValue result = jsNumber(argument.toNumber(globalObject));
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.argSawNonNumber();
+        profile.observeArgOfSlowPath(argument);
         profile.observeResult(result);
     });
 }
@@ -497,7 +505,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_numeric)
     JSValue result = argument.toNumeric(globalObject);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.argSawNonNumber();
+        profile.observeArgOfSlowPath(argument);
         profile.observeResult(result);
     });
 }
@@ -516,7 +524,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_object)
     RETURN_PROFILED(result);
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_add)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_add)
 {
     BEGIN();
     auto bytecode = pc->as<OpAdd>();
@@ -664,10 +672,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_bitnot)
     auto result = jsBitwiseNot(globalObject, operand);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        if (operand.isNumber())
-            profile.argSawNumber();
-        else
-            profile.argSawNonNumber();
+        profile.observeArg(operand);
         profile.observeResult(result);
     });
 }
@@ -792,7 +797,8 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
 
     // For-of and spread run no user code between opening the iterator and its first step, so an empty collection's
     // iterator is never observed. Destructuring evaluates targets in between, and so can a debugger pause.
-    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes();
+    // Threads would contend for its lock.
+    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes() && !threadsEnabled();
 
     switch (iterationMode) {
     case IterationMode::FastArray: {
@@ -809,7 +815,7 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     case IterationMode::FastArrayEntries: {
         auto* arrayIterator = uncheckedDowncast<JSArrayIterator>(iterable.asCell());
         auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT_UNUSED(array, isJSArray(array));
+        ASSERT_UNUSED(array, wasJSArray(array));
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | iterationMode;
         JSSentinel* sentinel = nullptr;
         switch (iterationMode) {
@@ -1018,7 +1024,7 @@ ALWAYS_INLINE UGPRPair iteratorNextTryFastImpl(VM& vm, JSGlobalObject* globalObj
     JSObject* iterator = uncheckedDowncast<JSObject>(GET(bytecode.m_iterator).jsValue());;
     if (auto arrayIterator = dynamicDowncast<JSArrayIterator>(iterator)) {
         auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT(isJSArray(array));
+        ASSERT(wasJSArray(array));
         metadata.m_iterableProfile.observeStructureID(array->structureID());
 
         IterationKind kind = arrayIterator->kind();
@@ -1125,7 +1131,7 @@ ALWAYS_INLINE UGPRPair iteratorNextTryFastImpl(VM& vm, JSGlobalObject* globalObj
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_try_fast_narrow)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(iterator_next_try_fast_narrow)
 {
     BEGIN();
     return iteratorNextTryFastImpl<Narrow>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
@@ -1151,7 +1157,7 @@ ALWAYS_INLINE UGPRPair iteratorNextFastArrayImpl(VM& vm, JSGlobalObject* globalO
     ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
 
     JSValue iterable = GET(bytecode.m_iterable).jsValue();
-    RELEASE_ASSERT(isJSArray(iterable));
+    RELEASE_ASSERT(wasJSArray(iterable));
     auto* array = asArray(iterable);
     metadata.m_iterableProfile.observeStructureID(array->structureID());
     metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
@@ -1237,7 +1243,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_iterator_close_check)
     }
 
     ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
-    RELEASE_ASSERT(isJSArray(iterable));
+    RELEASE_ASSERT(wasJSArray(iterable));
     auto* iterator = JSArrayIterator::create(vm, globalObject->arrayIteratorStructure(), asArray(iterable), IterationKind::Values);
     iterator->setIndex(GET(bytecode.m_next).jsValue().asAnyInt());
     GET(bytecode.m_iterator) = iterator;
@@ -1539,7 +1545,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_get_by_val_with_this)
     if (subscript.isUInt32()) {
         uint32_t i = subscript.asUInt32();
         if (isJSString(baseValue) && asString(baseValue)->canGetIndex(i))
-            RETURN_PROFILED(asString(baseValue)->getIndex(globalObject, i));
+            RETURN_PROFILED(asString(baseValue)->getIndex(vm, globalObject, i));
         
         RETURN_PROFILED(baseValue.get(globalObject, i, slot));
     }
@@ -1683,6 +1689,13 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_array_with_spread)
         if (bitVector.get(i)) {
             // We are spreading.
             JSCellButterfly* array = uncheckedDowncast<JSCellButterfly>(value);
+            // putDirectIndex() would lock the result, which no other thread has, for each element.
+            if (threadsEnabled() && hasContiguous(result->indexingType())) [[unlikely]] {
+                array->copyToArguments(globalObject, std::bit_cast<JSValue*>(result->butterfly()->contiguous().data() + index), 0, array->publicLength());
+                vm.writeBarrier(result);
+                index += array->publicLength();
+                continue;
+            }
             for (unsigned i = 0; i < array->publicLength(); i++) {
                 RELEASE_ASSERT(array->get(i));
                 result->putDirectIndex(globalObject, index, array->get(i));

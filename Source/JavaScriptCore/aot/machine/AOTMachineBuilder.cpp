@@ -263,11 +263,6 @@ static bool machineBuilderMayBeFusedIntoItsUser(const Operation* operation)
     return isComparison(opcode) || opcode == BitAnd || opcode == Add || opcode == Shl || opcode == Trunc;
 }
 
-static uint64_t machineBuilderPayloadOfSymbol(CodeSymbol symbol)
-{
-    return static_cast<uint64_t>(symbol.space) << 48 | static_cast<uint64_t>(symbol.entry) << 32 | symbol.index;
-}
-
 static bool machineBuilderIsBaseOfAddWithoutPosition(const Operation* operation)
 {
     return operation->opcode() == FramePointer || operation->opcode() == SlotBase || (operation->opcode() == ArgumentReg && operation->hasNoPosition());
@@ -630,7 +625,10 @@ Operation* Builder::duplicateInheritedFindIfFusable(Operation* operand)
 
     Operation* copy;
     if (isLoad(operand->opcode())) {
-        if (!m_numbering.isStillValid(machineBuilderKeyOfLoad(operand, operand->child(0)), operand))
+        // No other thread changes the type or the shape number of a cell.
+        constexpr uint32_t sizeOfHeader = 16;
+        auto staysTheSame = [&] { return operand->has(OperationFlag::ReadsImmutableHeap) && operand->type() == Int32 && static_cast<uint32_t>(operand->offset()) < sizeOfHeader; };
+        if (((m_proc.loadsMayRace() || m_proc.traits().sharesTablesWithOtherThreads) && !staysTheSame()) || !m_numbering.isStillValid(machineBuilderKeyOfLoad(operand, operand->child(0)), operand))
             return operand;
         copy = reload(operand);
     } else {
@@ -1013,7 +1011,7 @@ Operation* Builder::slotBase(StackSlot* slot)
 Operation* Builder::addressOf(CodeSymbol symbol)
 {
     ASSERT(symbol.space != SymbolSpace::Number && symbol.space != SymbolSpace::InstanceWord);
-    Operation* result = createWithoutPosition(AddressOf, pointerType(), machineBuilderPayloadOfSymbol(symbol));
+    Operation* result = createWithoutPosition(AddressOf, pointerType(), Operation::payloadOf(symbol));
     result->m_auxiliary = static_cast<uint8_t>(symbol.space);
     return result;
 }
@@ -1022,7 +1020,7 @@ Operation* Builder::numberOf(CodeSymbol symbol, Type type)
 {
     ASSERT(symbol.space == SymbolSpace::Number);
     constexpr uint64_t isWide = uint64_t { 1 } << 63;
-    Operation* result = createWithoutPosition(NumberOf, type, machineBuilderPayloadOfSymbol(symbol) | (type == Int64 ? isWide : 0));
+    Operation* result = createWithoutPosition(NumberOf, type, Operation::payloadOf(symbol) | (type == Int64 ? isWide : 0));
     result->m_auxiliary = static_cast<uint8_t>(symbol.space);
     return result;
 }
@@ -1030,7 +1028,7 @@ Operation* Builder::numberOf(CodeSymbol symbol, Type type)
 Operation* Builder::instanceAddressOf(CodeSymbol symbol)
 {
     ASSERT(symbol.space == SymbolSpace::InstanceWord);
-    Operation* result = createWithoutPosition(InstanceAddressOf, pointerType(), machineBuilderPayloadOfSymbol(symbol));
+    Operation* result = createWithoutPosition(InstanceAddressOf, pointerType(), Operation::payloadOf(symbol));
     result->m_auxiliary = static_cast<uint8_t>(symbol.space);
     return result;
 }

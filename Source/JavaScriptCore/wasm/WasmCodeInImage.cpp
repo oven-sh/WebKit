@@ -311,7 +311,7 @@ CodeInImage::CodeInImage(const ModuleInformation& info, const IPIntCallees& ipin
     auto operations = imageCodeOperations();
     for (uint32_t slot = 0; slot < ImagePointerTable::numberOfOperations; ++slot)
         m_pointers[slot] = operations[slot];
-    m_pointers[ImagePointerTable::genericJSEntrypoint] = LLInt::getCodePtr<JSEntryPtrTag>(js_to_wasm_wrapper_entry).taggedPtr();
+    m_pointers[ImagePointerTable::genericJSEntrypoint] = LLInt::getCodePtr<JSEntryPtrTag>(threadsEnabled() ? llint_native_call_trampoline : js_to_wasm_wrapper_entry).taggedPtr();
     m_pointers[ImagePointerTable::defaultJSCall] = LLInt::defaultCall().code().taggedPtr();
     m_pointers[ImagePointerTable::wasmToJSCallee] = CalleeBits::boxNativeCallee(&WasmToJSCallee::singleton());
     m_pointers[ImagePointerTable::restoreFrameCallee] = CalleeBits::boxNativeCallee(&RestoreFrameCallee::singleton());

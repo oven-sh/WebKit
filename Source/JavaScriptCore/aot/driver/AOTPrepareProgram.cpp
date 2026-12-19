@@ -142,6 +142,17 @@ static bool planPreparedProgram(PreparedProgram& prepared, BuildContext& build)
         [&] {
             StubOptions options = StubOptions::from(build.recordedOptions(), program, facts.hasOneInstance(), facts.matchesRegExps(), facts.mayReadLegacyRegExpStatics(), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckWalkAtRunTime));
             leaveOutCallsOfBuiltinsThatProgramCannotHold(options, program, facts);
+            options.sharesPromises = facts.sharing().ofKind(Typed::SharedKind::Promise) != Typed::Sharing::Confined;
+            options.sharesAsyncGenerators = facts.sharing().ofKind(Typed::SharedKind::AsyncGenerator) != Typed::Sharing::Confined;
+            options.sharesGenerators = facts.sharing().ofKind(Typed::SharedKind::Generator) != Typed::Sharing::Confined;
+            options.sharesArrays = facts.sharing().ofKind(Typed::SharedKind::Array) == Typed::Sharing::Shared;
+            options.sharesCollections = facts.sharing().ofKind(Typed::SharedKind::Collection) == Typed::Sharing::Shared;
+            options.sharesObjects = facts.sharing().ofKind(Typed::SharedKind::Object) == Typed::Sharing::Shared;
+            // The handler enters that function with any array.
+            for (const auto& entry : program.runtimeFunctions) {
+                if (options.sharesArrays && entry.function && std::ranges::contains(program.builtins().at(entry.id).implements, program.builtins().canonicalID(Builtins::ArrayPrototypeSort)) && facts.sharing().ofFunction(entry.function) != Typed::Sharing::Shared)
+                    options.boxedCallsOutOfReach.set(static_cast<size_t>(BuiltinBoxedStub::ArraySort));
+            }
             prepared.stubCatalog = makeUniqueWithoutFastMallocCheck<const StubCatalog>(options);
         },
         [&] {

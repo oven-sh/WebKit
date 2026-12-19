@@ -40,6 +40,20 @@
 
 namespace JSC {
 
+static ALWAYS_INLINE JSValue callInVM(VM& vm, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args)
+{
+    ASSERT_WITH_MESSAGE(callData.type == CallData::Type::JS || callData.type == CallData::Type::Native || callData.type == CallData::Type::Compiled, "Expected object to be callable but received %d", static_cast<int>(callData.type));
+    ASSERT_WITH_MESSAGE(!thisValue.isEmpty(), "Expected thisValue to be non-empty. Use jsUndefined() if you meant to use undefined.");
+#if ASSERT_ENABLED
+    for (size_t i = 0; i < args.size(); ++i) {
+        ASSERT_WITH_MESSAGE(!args.at(i).isEmpty(), "arguments[%zu] is JSValue(). Use jsUndefined() if you meant to make it undefined.", i);
+        if (args.at(i).isCell())
+            Integrity::auditCell(vm, args.at(i).asCell());
+    }
+#endif
+    return vm.interpreter.executeCall(asObject(functionObject), callData, thisValue, nullptr, args);
+}
+
 JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const ArgList& args, ASCIILiteral errorMessage)
 {
     return call(globalObject, functionObject, functionObject, args, errorMessage);
@@ -54,34 +68,23 @@ JSValue call(JSGlobalObject* globalObject, JSValue functionObject, JSValue thisV
     if (callData.type == CallData::Type::None)
         return throwTypeError(globalObject, scope, errorMessage);
 
-    RELEASE_AND_RETURN(scope, call(globalObject, functionObject, callData, thisValue, args));
+    RELEASE_AND_RETURN(scope, callInVM(vm, functionObject, callData, thisValue, args));
 }
 
 JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args)
 {
-    VM& vm = globalObject->vm();
-    ASSERT_WITH_MESSAGE(callData.type == CallData::Type::JS || callData.type == CallData::Type::Native || callData.type == CallData::Type::Compiled, "Expected object to be callable but received %d", static_cast<int>(callData.type));
-    ASSERT_WITH_MESSAGE(!thisValue.isEmpty(), "Expected thisValue to be non-empty. Use jsUndefined() if you meant to use undefined.");
-#if ASSERT_ENABLED
-    for (size_t i = 0; i < args.size(); ++i) {
-        ASSERT_WITH_MESSAGE(!args.at(i).isEmpty(), "arguments[%zu] is JSValue(). Use jsUndefined() if you meant to make it undefined.", i);
-        if (args.at(i).isCell())
-            Integrity::auditCell(vm, args.at(i).asCell());
-    }
-#endif
-    return vm.interpreter.executeCall(asObject(functionObject), callData, thisValue, nullptr, args);
+    return callInVM(globalObject->vm(), functionObject, callData, thisValue, args);
 }
 
-JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args, NakedPtr<Exception>& returnedException)
+static ALWAYS_INLINE JSValue callInVM(VM& vm, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args, NakedPtr<Exception>& returnedException)
 {
-    VM& vm = globalObject->vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 #if ENABLE(AOT)
     std::optional<SetForScope<void*>> catcherScope;
     if (vm.hasCompiledCode()) [[unlikely]]
         catcherScope.emplace(vm.aotState().exceptionCatcherStackPointer, currentStackPointer());
 #endif
-    JSValue result = call(globalObject, functionObject, callData, thisValue, args);
+    JSValue result = callInVM(vm, functionObject, callData, thisValue, args);
     if (scope.exception()) [[unlikely]] {
         returnedException = scope.exception();
         scope.clearException();
@@ -91,18 +94,23 @@ JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallDat
     return result;
 }
 
+JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args, NakedPtr<Exception>& returnedException)
+{
+    return callInVM(globalObject->vm(), functionObject, callData, thisValue, args, returnedException);
+}
+
 JSValue profiledCall(JSGlobalObject* globalObject, ProfilingReason reason, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args)
 {
     VM& vm = globalObject->vm();
     ScriptProfilingScope profilingScope(vm.deprecatedVMEntryGlobalObject(globalObject), reason);
-    return call(globalObject, functionObject, callData, thisValue, args);
+    return callInVM(vm, functionObject, callData, thisValue, args);
 }
 
 JSValue profiledCall(JSGlobalObject* globalObject, ProfilingReason reason, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args, NakedPtr<Exception>& returnedException)
 {
     VM& vm = globalObject->vm();
     ScriptProfilingScope profilingScope(vm.deprecatedVMEntryGlobalObject(globalObject), reason);
-    return call(globalObject, functionObject, callData, thisValue, args, returnedException);
+    return callInVM(vm, functionObject, callData, thisValue, args, returnedException);
 }
 
 } // namespace JSC

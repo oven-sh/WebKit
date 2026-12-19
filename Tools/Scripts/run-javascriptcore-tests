@@ -965,6 +965,7 @@ sub runJSCStressTests
             "JSTests/heapProfiler.yaml",
             "JSTests/es6.yaml",
             "JSTests/modules.yaml",
+            "JSTests/threads.yaml",
             "JSTests/complex.yaml",
             "JSTests/ChakraCore.yaml");
 

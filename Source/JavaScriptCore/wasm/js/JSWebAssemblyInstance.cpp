@@ -54,6 +54,7 @@
 #include "WebAssemblyFunctionBase.h"
 #include "WebAssemblyModuleRecord.h"
 #include "WebAssemblyWrapperFunction.h"
+#include "WasmThreads.h"
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
@@ -104,6 +105,10 @@ JSWebAssemblyInstance::JSWebAssemblyInstance(VM& vm, Structure* structure, JSWeb
     , m_passiveDataSegments(m_moduleInformation->dataSegmentsCount())
     , m_tags(m_moduleInformation->exceptionIndexSpaceSize())
 {
+    if (threadsEnabled()) [[unlikely]] {
+        m_maxStackUsage = Options::maxPerThreadStackUsage();
+        Wasm::willBelongToCurrentThread(vm, m_ownerThread);
+    }
     for (unsigned i = 0; i < m_numImportFunctions; ++i)
         new (importFunctionInfo(i)) WasmOrJSImportableFunctionCallLinkInfo();
 
@@ -310,6 +315,18 @@ void JSWebAssemblyInstance::finalizeCreation(VM& vm, JSGlobalObject* globalObjec
     }
 }
 
+NEVER_INLINE JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreateAgainForCurrentThread(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* instance = tryCreate(vm, globalObject->webAssemblyInstanceStructure(), globalObject, m_moduleRecord->moduleLoader(), m_moduleRecord->moduleKey(), jsModule(), nullptr, CreationMode::FromModuleLoader, sourceProvider());
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    instance->m_moduleRecord.set(vm, instance, m_moduleRecord.get());
+    instance->finalizeCreation(vm, globalObject, module().compileSync(vm, instance->memory0Mode()), CreationMode::FromModuleLoader);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    return instance;
+}
+
 void JSWebAssemblyInstance::adoptCalleeGroup(const CalleeGroup& calleeGroup)
 {
     m_imageCodePointers = calleeGroup.imageCodePointers();
@@ -492,6 +509,7 @@ void JSWebAssemblyInstance::setGlobal(unsigned i, JSValue value)
         Global* global = getGlobalBinding(i);
         if (!global)
             return;
+        publicationFence();
         global->valuePointer()->m_externref.set(vm(), global->owner(), value);
         return;
     }
@@ -753,6 +771,7 @@ void JSWebAssemblyInstance::copyElementSegment(JSWebAssemblyArray* array, const 
     ASSERT((srcOffset + length) <= segment.length());
 
     auto set = [&](size_t index, uint64_t value) {
+        publicationFence();
         values[index] = value;
         if (array->elementsAreRefTypes())
             m_vm->writeBarrier(array);

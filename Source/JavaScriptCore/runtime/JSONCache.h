@@ -223,6 +223,8 @@ public:
         m_secondaryLongStrings.fill({ });
     }
 
+    bool isParsing() const { return m_isParsing; }
+
     template<typename Visitor> void visitAggregate(Visitor&);
 
     void reconcileTransitionsAtGCEnd()

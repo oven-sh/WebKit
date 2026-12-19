@@ -37,7 +37,7 @@
 
 #include <wtf/CagedPtr.h>
 #include <wtf/Function.h>
-#include <wtf/RefCounted.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/RefPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
@@ -56,7 +56,7 @@ namespace Wasm {
 // both by the address type's own ceiling and by what a single growable reservation may claim.
 uint64_t maxAllocatableBytes(AddressType);
 
-class Memory final : public RefCounted<Memory> {
+class Memory final : public ThreadSafeRefCounted<Memory> {
     WTF_MAKE_NONCOPYABLE(Memory);
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(Memory, JS_EXPORT_PRIVATE);
     friend LLIntOffsetsExtractor;
@@ -96,6 +96,9 @@ public:
 
     void registerInstance(JSWebAssemblyInstance&);
 
+    // For a thread that has an attached buffer of this memory, and goes on to use the memory without it. From then on every grow() stops the threads.
+    void willBeUsedByAnotherThread() { m_isUsedByOtherThreads.store(true); }
+
     static constexpr ptrdiff_t offsetOfHandle() { return OBJECT_OFFSETOF(Memory, m_handle); }
 
     SharedArrayBufferContents* shared() const { return m_shared.get(); }
@@ -112,6 +115,7 @@ private:
     const RefPtr<SharedArrayBufferContents> m_shared;
     WTF::Function<void(GrowSuccess, PageCount, PageCount)> m_growSuccessCallback;
     AddressType m_addressType;
+    std::atomic<bool> m_isUsedByOtherThreads { false };
     // FIXME: If/When merging this into JSWebAssemblyMemory we should just use an unconditionalFinalizer.
 };
 

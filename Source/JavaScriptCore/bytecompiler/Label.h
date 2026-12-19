@@ -30,6 +30,7 @@
 
 #include "InstructionStream.h"
 #include "Options.h"
+#include "ThreadsEnabled.h"
 #include <limits>
 #include <wtf/Assertions.h>
 #include <wtf/Vector.h>
@@ -85,7 +86,7 @@ public:
         if (m_type == GeneratorForward) {
             m_savedTarget = m_writer->position();
             // Without a JIT a target that does not fit its instruction is looked up in a table at every jump, so a forward jump starts with 16 bits.
-            return Options::runsCompiledImage() ? std::numeric_limits<int8_t>::max() + 1 : 0;
+            return bytecodeStaysInInterpreter() ? std::numeric_limits<int8_t>::max() + 1 : 0;
         }
 
         m_savedTarget = target();

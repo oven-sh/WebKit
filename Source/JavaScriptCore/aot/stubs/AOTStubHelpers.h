@@ -133,6 +133,8 @@ void allocateCell(StubAssembler&, GPRReg result, GPRReg allocator, GPRReg scratc
 void emitLateRefill(StubAssembler&, const AssemblyHelpers::FreeListRefill&, JumpList& slowPath);
 void storeHeaderAndButterfly(StubAssembler&, GPRReg header, GPRReg butterfly, GPRReg array);
 void fenceAfterAllocation(StubAssembler&);
+// Compiled code fences where it stores a cell that other threads can read. C++ and the interpreter fence where they make a cell, and take it that everybody has.
+void fenceBeforeLeavingCompiledCode(StubAssembler&);
 
 constexpr unsigned maxGranulesOfExtensionFromStub = 13;
 void loadUnitsOfExtensionWith(StubAssembler&, GPRReg granuleBits, GPRReg units, GPRReg scratch);
@@ -145,6 +147,7 @@ struct StorageGrowth {
     GPRReg storage;
     GPRReg scratch;
     std::optional<GPRReg> addedValue;
+    bool objectIsLocked { false };
 };
 void growOutOfLineStorage(StubAssembler&, const StorageGrowth&, JumpList& slowPath);
 [[nodiscard]] AssemblyHelpers::FreeListRefill createOutOfLineStorage(StubAssembler&, const StorageGrowth&, JumpList& slowPath);
@@ -157,6 +160,7 @@ struct StorageGrowthWithElements {
     GPRReg allocator;
     GPRReg scratch;
     GPRReg addedValue;
+    bool objectIsLocked { false };
 };
 void growStorageWithElements(StubAssembler&, const StorageGrowthWithElements&, JumpList& slowPath);
 struct VectorGrowth {

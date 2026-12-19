@@ -24,6 +24,7 @@
 #include "BuiltinNames.h"
 #include "AOTEngineNames.h"
 #include "IdentifierInlines.h"
+#include "ThreadLocks.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -56,7 +57,10 @@ CommonIdentifiers::~CommonIdentifiers() = default;
 
 void CommonIdentifiers::appendExternalName(const Identifier& publicName, const Identifier& privateName)
 {
-    m_builtinNames->appendExternalName(publicName, privateName);
+    callWithCopyForThreads([](BuiltinNames* names, const Identifier* publicName, const Identifier* privateName) ALWAYS_INLINE_LAMBDA {
+        EngineLocker codeLocker { EngineLock::Code };
+        names->appendExternalName(*publicName, *privateName);
+    }, &*m_builtinNames, &publicName, &privateName);
 }
 
 } // namespace JSC

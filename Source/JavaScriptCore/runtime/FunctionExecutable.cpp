@@ -119,7 +119,7 @@ void FunctionExecutable::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         visitCodeBlockEdge(visitor, codeBlockForConstruct);
 
     if (shouldKeepInConstraintSet(visitor, codeBlockForCall, codeBlockForConstruct))
-        thisObject->vm().heap.functionExecutableSpaceAndSet.outputConstraintsSet.add(thisObject);
+        thisObject->heap()->functionExecutableSpaceAndSet.outputConstraintsSet.add(thisObject);
 }
 
 DEFINE_VISIT_CHILDREN(FunctionExecutable);
@@ -140,7 +140,7 @@ void FunctionExecutable::visitOutputConstraintsImpl(JSCell* cell, Visitor& visit
     }
 
     if (!shouldKeepInConstraintSet(visitor, codeBlockForCall, codeBlockForConstruct))
-        executable->vm().heap.functionExecutableSpaceAndSet.outputConstraintsSet.remove(executable);
+        executable->heap()->functionExecutableSpaceAndSet.outputConstraintsSet.remove(executable);
 }
 
 DEFINE_VISIT_OUTPUT_CONSTRAINTS(FunctionExecutable);
@@ -169,6 +169,9 @@ FunctionExecutable* FunctionExecutable::fromGlobalCode(const Identifier& name, J
 
 FunctionExecutable::RareData& FunctionExecutable::ensureRareDataSlow()
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && m_rareData) [[unlikely]]
+        return *m_rareData;
     ASSERT(!m_rareData);
     auto rareData = makeUnique<RareData>();
     rareData->m_parametersStartOffset = parametersStartOffset();
@@ -182,7 +185,7 @@ FunctionExecutable::RareData& FunctionExecutable::ensureRareDataSlow()
 JSString* FunctionExecutable::toStringSlow(JSGlobalObject* globalObject)
 {
     VM& vm = getVM(globalObject);
-    ASSERT(m_rareData && !m_rareData->m_asString);
+    ASSERT(m_rareData && (threadsEnabled() || !m_rareData->m_asString));
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 

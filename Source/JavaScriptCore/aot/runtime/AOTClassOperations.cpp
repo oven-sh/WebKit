@@ -202,11 +202,18 @@ static OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES createThisSlow(Inst
     OPERATION_RETURN(scope, instance->state->objects->classes.createThis(globalObject, constructorObject, newTargetObject));
 }
 
+// Only the first call takes the cache line from the other threads.
+static ALWAYS_INLINE void setFlagOfAllThreads(VM& vm, bool VMState::* flag)
+{
+    if (VMState& root = vm.rootVM().aotState(); !(root.*flag))
+        root.*flag = true;
+}
+
 JSCellButterfly* ClassToken::create(VM& vm, const LayoutData& classLayout)
 {
     JSCellButterfly* butterfly = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, firstNameSlot + classLayout.numberOfFields);
     butterfly->setIndex(vm, classIndexSlot, jsNumber(classLayout.index));
-    vm.aotState().someClassHasPrivateNames = true;
+    setFlagOfAllThreads(vm, &VMState::someClassHasPrivateNames);
     return butterfly;
 }
 
@@ -252,6 +259,7 @@ static std::optional<PropertyOffset> findInKnownStructure(const State& state, JS
         unsigned first = ClassToken::slotOfRecord(field, record);
         if (butterfly->get(first + ClassToken::StructureNumber) != number)
             continue;
+        subscriptionFence();
         int32_t brand = butterfly->get(first + ClassToken::LocationOfBrand).asInt32();
         if (brand && object->getDirect(offsetAt(brand)) != JSValue(token))
             return std::nullopt;
@@ -270,9 +278,13 @@ static void addKnownStructure(VM& vm, State& state, JSCellButterfly* token, uint
         unsigned first = ClassToken::slotOfRecord(field, record);
         if (butterfly->get(first + ClassToken::StructureNumber))
             continue;
+        EngineLocker locker { EngineLock::Code };
+        if (threadsEnabled() && butterfly->get(first + ClassToken::StructureNumber)) [[unlikely]]
+            return;
         butterfly->setIndex(vm, first + ClassToken::KeptStructure, structure);
         butterfly->setIndex(vm, first + ClassToken::LocationOfValue, jsNumber(locationOf(value)));
         butterfly->setIndex(vm, first + ClassToken::LocationOfBrand, jsNumber(brand ? locationOf(*brand) : 0));
+        publicationFence();
         butterfly->setIndex(vm, first + ClassToken::StructureNumber, jsNumber(static_cast<int32_t>(structure->id().bits())));
         return;
     }
@@ -304,9 +316,13 @@ static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, S
             return;
         if (taken)
             continue;
+        EngineLocker locker { EngineLock::Code };
+        if (threadsEnabled() && butterfly->get(first + ClassToken::NumberOfStructureBefore)) [[unlikely]]
+            return;
         butterfly->setIndex(vm, first + ClassToken::KeptStructureBefore, before);
         butterfly->setIndex(vm, first + ClassToken::StructureAfter, after);
         butterfly->setIndex(vm, first + ClassToken::Places, jsNumber(static_cast<int32_t>(static_cast<uint32_t>(placeOfBrand) << 16 | static_cast<uint16_t>(placeOfValue))));
+        publicationFence();
         butterfly->setIndex(vm, first + ClassToken::NumberOfStructureBefore, number);
         return;
     }
@@ -343,12 +359,28 @@ static bool isKnownToLackName(JSCellButterfly* token, uint32_t field, JSObject* 
     return place[0].get() == JSValue(object->structure()) && place[1].get() == jsNumber(field);
 }
 
+static void createTableOfClassToken(VM& vm, JSCellButterfly* token, unsigned slot, unsigned length)
+{
+    JSCellButterfly* table = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, length);
+    EngineLocker locker { EngineLock::Code };
+    publicationFence();
+    if (!token->get(slot))
+        token->setIndex(vm, slot, table);
+}
+
 static void rememberStructureWithoutName(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure)
 {
     if (!token->get(ClassToken::structuresWithoutNamesSlot))
-        token->setIndex(vm, ClassToken::structuresWithoutNamesSlot, JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, ClassToken::numberOfStructuresWithoutNames * 2));
+        createTableOfClassToken(vm, token, ClassToken::structuresWithoutNamesSlot, ClassToken::numberOfStructuresWithoutNames * 2);
     JSCellButterfly* places = uncheckedDowncast<JSCellButterfly>(token->get(ClassToken::structuresWithoutNamesSlot).asCell());
     unsigned place = placeOfStructureWithoutName(structure->id(), field);
+    // Other threads read the two words one after the other.
+    auto isTakenForGood = [&] { return threadsEnabled() && places->get(place); };
+    if (isTakenForGood())
+        return;
+    EngineLocker locker { EngineLock::Code };
+    if (isTakenForGood())
+        return;
     places->setIndex(vm, place, structure);
     places->setIndex(vm, place + 1, jsNumber(field));
 }
@@ -367,7 +399,7 @@ static const LayoutData& declaringLayoutOf(State& state, const Object& object, J
 static void ensureRecordsOfKnownStructures(VM& vm, State& state, JSCellButterfly* token)
 {
     if (!token->get(ClassToken::knownStructuresSlot)) [[unlikely]]
-        token->setIndex(vm, ClassToken::knownStructuresSlot, JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, ClassToken::slotOfRecord(declaringLayoutOf(state, token).numberOfFields, 0)));
+        createTableOfClassToken(vm, token, ClassToken::knownStructuresSlot, ClassToken::slotOfRecord(declaringLayoutOf(state, token).numberOfFields, 0));
 }
 
 static bool objectsWithoutLayoutTakeNamesOfEvaluation(const LayoutData& declaringLayout)
@@ -423,6 +455,10 @@ static Symbol* privateNameOf(VM& vm, State& state, JSCellButterfly* token, uint3
     const ImageText& text = state.instance.program->text();
     String description = text.createString(text.identifier(declaringLayoutOf(state, token).fields()[field].name).text());
     Symbol* name = Symbol::create(vm, PrivateSymbolImpl::create(*description.impl()).get());
+    EngineLocker locker { EngineLock::Code };
+    if (Symbol* madeByOtherThread = privateNameIfCreated(token, field)) [[unlikely]]
+        return madeByOtherThread;
+    publicationFence();
     token->setIndex(vm, nameSlotOf(token, field), name);
     return name;
 }
@@ -657,6 +693,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateGet, EncodedJSValue, (Instance* inst
     constexpr Entry entry = Entry::operationAOTPrivateGet;
     // A lookup may make the property table of a Structure, which ends in a place where the collector may stop this thread. Compiled code counts on no collection here.
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (JSValue::decode(object).isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createPrivateNameOfNullishError(globalObject, JSValue::decode(object)));
@@ -683,6 +720,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateHas, EncodedJSValue, (Instance* inst
 {
     constexpr Entry entry = Entry::operationAOTPrivateHas;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     JSValue base = JSValue::decode(object);
     if (!base.isObject()) {
@@ -708,6 +746,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateSet, void, (Instance* instance, Enco
 {
     constexpr Entry entry = Entry::operationAOTPrivateSet;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (JSValue::decode(object).isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createPrivateNameOfNullishError(globalObject, JSValue::decode(object)));
@@ -749,6 +788,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
 {
     constexpr Entry entry = Entry::operationAOTPrivateDefine;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     State& state = *instance->state;
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (!JSValue::decode(object).isObject()) [[unlikely]] {
@@ -764,6 +804,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
     PrivateLocation location = locatePrivateName(vm, state, base, classToken, field);
     bool isBrand = location.declared->isBrand();
     if (location.name) {
+        // Such a field is an entry of a WeakMap or a WeakSet, and the caller has found it missing. Its value counts as overwritten by the thread that added it since.
+        if (threadsEnabled() && !location.hasBrand && !location.declared->isWrittenPrivateName)
+            OPERATION_RETURN(scope);
         throwException(globalObject, scope, isBrand ? createReinstallPrivateMethodError(globalObject) : createRedefinedPrivateNameError(globalObject));
         OPERATION_RETURN(scope);
     }
@@ -782,7 +825,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
             bool hadExtraProperties = compiledObject->hasExtraProperties();
             JSObject* extraBefore = extraPropertiesIfCreated(*compiledObject);
             Structure* extraStructureBefore = WTF::opaque(extraBefore ? extraBefore->structure() : instance->realm.emptyExtraPropertiesStructure);
-            vm.aotState().somePrivateNameLiesBesideFields = true;
+            setFlagOfAllThreads(vm, &VMState::somePrivateNameLiesBesideFields);
             compiledObject->putDirectFromNativeCode(vm, uid, defined, attributesOfNameWithoutField);
             ensureRecordsOfKnownStructures(vm, state, classToken);
             bool needsBrand = !isBrand && location.hasBrand;
@@ -795,7 +838,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
         if (base->hasFrozenElementsInPlace()) [[unlikely]]
             base->moveFrozenElementsToSparseMap(vm);
         Structure* before = WTF::opaque(base->structure());
-        vm.aotState().somePrivateNameLiesBesideFields = true;
+        setFlagOfAllThreads(vm, &VMState::somePrivateNameLiesBesideFields);
         if (!base->tryPutDirectByExistingTransition(vm, uid, defined, attributesOfNameWithoutField)) [[unlikely]] {
             PutPropertySlot slot(base, true);
             base->definePrivateField(globalObject, uid, defined, slot, attributesOfNameWithoutField);
@@ -850,7 +893,7 @@ Symbol* ClassToken::tryNameForText(VM& vm, State& state, JSValue value, UniquedS
     for (const FieldData& field : declaringLayout.fields()) {
         if (!field.isPrivate() || state.objects->layouts.nameOf(vm, field) != declaredName)
             continue;
-        vm.aotState().someTextKnowsPrivateNames = true;
+        setFlagOfAllThreads(vm, &VMState::someTextKnowsPrivateNames);
         return privateNameOf(vm, state, token, declaringLayout.indexOf(field));
     }
     return nullptr;
@@ -858,13 +901,14 @@ Symbol* ClassToken::tryNameForText(VM& vm, State& state, JSValue value, UniquedS
 
 UniquedStringImpl* ClassToken::declaredNameUnder(VM& vm, Object& holder, UniquedStringImpl* nameOfEvaluation)
 {
+    SharedCellLocker locker { holder.cellToLock() };
     State& state = holder.state();
     NameOfEvaluation found;
     for (const FieldData& field : holder.layout().fields()) {
         if (field.isBrand())
             findNameAmongThoseOf(state, findFieldProperty(vm, holder, field).valueOrAccessor, nameOfEvaluation, found);
     }
-    JSObject* extra = !found.token && vm.aotState().somePrivateNameLiesBesideFields ? extraPropertiesIfCreated(holder) : nullptr;
+    JSObject* extra = !found.token && vm.rootVM().aotState().somePrivateNameLiesBesideFields ? extraPropertiesIfCreated(holder) : nullptr;
     if (extra && !extra->structure()->isQuickPropertyAccessAllowedForEnumeration()) {
         extra->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
             if (PropertyName(entry.key()).isPrivateName())
@@ -881,7 +925,7 @@ UniquedStringImpl* ClassToken::declaredNameUnder(VM& vm, Object& holder, Uniqued
 UniquedStringImpl* ClassToken::nameBesideFields(VM& vm, const Object& allocated, const FieldData& field, bool holderIsCompiled)
 {
     State& state = allocated.state();
-    vm.aotState().somePrivateNameLiesBesideFields = true;
+    setFlagOfAllThreads(vm, &VMState::somePrivateNameLiesBesideFields);
     UniquedStringImpl* declaredName = state.objects->layouts.nameOf(vm, field);
     for (const FieldData& brand : allocated.layout().fields()) {
         JSCellButterfly* token = !holderIsCompiled && brand.isBrand() ? classTokenOrNull(state, findFieldProperty(vm, allocated, brand).valueOrAccessor) : nullptr;
@@ -942,13 +986,14 @@ static void collectClassTokens(VM& vm, State& state, const MarkedArgumentBuffer&
     };
     for (size_t index = 0; index < objects.size(); ++index) {
         JSObject* object = asObject(objects.at(index));
+        SharedCellLocker locker { cellToLock(object) };
         if (Object* compiledObject = compiledObjectOrNull(object)) {
             for (const FieldData& field : compiledObject->layout().fields() | std::views::reverse) {
                 if (field.isBrand())
                     add(findFieldProperty(vm, *compiledObject, field).valueOrAccessor);
             }
         }
-        JSObject* holder = vm.aotState().somePrivateNameLiesBesideFields ? holderOfNamesWithoutField(object) : nullptr;
+        JSObject* holder = vm.rootVM().aotState().somePrivateNameLiesBesideFields ? holderOfNamesWithoutField(object) : nullptr;
         if (!holder || holder->structure()->isQuickPropertyAccessAllowedForEnumeration())
             continue;
         holder->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
@@ -962,6 +1007,7 @@ static void collectClassTokens(VM& vm, State& state, const MarkedArgumentBuffer&
 static JSValue findPrivateFieldAmong(VM& vm, State& state, const MarkedArgumentBuffer& objects, size_t numberBelowProxies, JSCellButterfly* token, uint32_t field)
 {
     for (size_t index = 0; index < objects.size(); ++index) {
+        SharedCellLocker locker { cellToLock(objects.at(index)) };
         if (PrivateLocation location = locatePrivateName(vm, state, asObject(objects.at(index)), token, field); location.name)
             return index < numberBelowProxies ? location.property.value : jsUndefined();
     }
@@ -972,7 +1018,7 @@ template<typename Functor>
 static void forEachWrittenPrivateFieldOn(JSGlobalObject* globalObject, JSObject* lowest, PropertyWalk::ObjectsOnChain& chain, const Functor& functor)
 {
     VM& vm = globalObject->vm();
-    if (!vm.aotState().someClassHasPrivateNames)
+    if (!vm.rootVM().aotState().someClassHasPrivateNames)
         return;
     auto scope = DECLARE_THROW_SCOPE(vm);
     Instance* instance = Instance::of(globalObject);

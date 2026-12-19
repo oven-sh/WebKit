@@ -27,12 +27,14 @@
 #include "FunctionHasExecutedCache.h"
 
 #include "AOTRemovableFeature.h"
+#include "ThreadLocks.h"
 #include <limits.h>
 
 namespace JSC {
 
 bool FunctionHasExecutedCache::hasExecutedAtOffset(SourceID id, unsigned offset)
 {
+    EngineLocker locker { EngineLock::Code };
     auto iterator = m_rangeMap.find(id);
     if (iterator == m_rangeMap.end())
         return false;
@@ -53,6 +55,7 @@ bool FunctionHasExecutedCache::hasExecutedAtOffset(SourceID id, unsigned offset)
 
 void FunctionHasExecutedCache::insertUnexecutedRange(SourceID id, unsigned start, unsigned end, SourceParseMode parseMode)
 {
+    EngineLocker locker { EngineLock::Code };
     JSC_BEGIN_REMOVABLE_ENTRY_POINT(Profilers, ReturnDefault, void)
     RangeMap& map = m_rangeMap.add(id, RangeMap { }).iterator->value;
     FunctionRange range;
@@ -67,6 +70,7 @@ void FunctionHasExecutedCache::insertUnexecutedRange(SourceID id, unsigned start
 
 void FunctionHasExecutedCache::removeUnexecutedRange(SourceID id, unsigned start, unsigned end, SourceParseMode parseMode)
 {
+    EngineLocker locker { EngineLock::Code };
     JSC_BEGIN_REMOVABLE_ENTRY_POINT(Profilers, ReturnDefault, void)
     // FIXME: We should never have an instance where we return here, but currently do in some situations. Find out why.
     auto iterator = m_rangeMap.find(id);
@@ -85,6 +89,7 @@ void FunctionHasExecutedCache::removeUnexecutedRange(SourceID id, unsigned start
 
 Vector<std::tuple<bool, unsigned, unsigned, SourceParseMode>> FunctionHasExecutedCache::getFunctionRanges(SourceID id)
 {
+    EngineLocker locker { EngineLock::Code };
     Vector<std::tuple<bool, unsigned, unsigned, SourceParseMode>> ranges(0);
     auto iterator = m_rangeMap.find(id);
     if (iterator == m_rangeMap.end())

@@ -61,7 +61,7 @@ static void printEnforcedFields(TestCommandContext& context, StagedBuild& stage,
         for (FieldIndex field = 0; field < planned.numberOfFields(); ++field) {
             FieldReference reference { id, field };
             FieldFacts row = facts.field(reference);
-            EnforcedField answer = hasTypedSlots ? enforcedTypeOfField(program, facts.linked(), facts.held(), facts.families(), familiesOfInstances, writtenInFamilies, types, reference) : EnforcedField();
+            EnforcedField answer = hasTypedSlots ? enforcedTypeOfField(program, facts.linked(), facts.held(), facts.families(), familiesOfInstances, writtenInFamilies, types, reference, facts.sharing()) : EnforcedField();
             bool differsFromTable = answer.type != row.slotType || !!answer.type != row.facts.contains(FieldFact::IsEnforced) || answer.holdsUndefinedAndNull != row.facts.contains(FieldFact::SlotHoldsUndefinedAndNull);
             bool sparesTest = answer.type && enforcedTypeSparesTestOfStoresByName(types, answer.type);
 

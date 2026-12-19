@@ -27,6 +27,7 @@
 
 #include "JSGlobalObject.h"
 #include "SlotVisitor.h"
+#include "ThreadLocks.h"
 #include "WriteBarrier.h"
 
 namespace JSC {
@@ -47,6 +48,8 @@ private:
 
 inline Structure* InternalFunctionAllocationProfile::createAllocationStructureFromBase(VM& vm, JSGlobalObject* baseGlobalObject, JSCell* owner, JSObject* prototype, Structure* baseStructure, InlineWatchpointSet& watchpointSet)
 {
+    // The poly proto watchpoint clears the profile without the function's lock.
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     ASSERT(!m_structureID || m_structureID.get()->classInfoForCells() != baseStructure->classInfoForCells() || m_structureID->realm() != baseStructure->realm());
     ASSERT(baseStructure->hasMonoProto());
 

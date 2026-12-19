@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "VariableEnvironment.h"
+#include "ThreadLocks.h"
 #include "VariableEnvironmentInlines.h"
 #include <wtf/CommaPrinter.h>
 #include <wtf/HexNumber.h>
@@ -279,6 +280,7 @@ bool CompactTDZEnvironment::operator==(const CompactTDZEnvironment& other) const
 
 TDZEnvironment& CompactTDZEnvironment::toTDZEnvironmentSlow() const
 {
+    ASSERT(EngineLocker::isHeld(EngineLock::Code));
     Inflated inflated;
     {
         auto& compact = std::get<Compact>(m_variables);
@@ -303,6 +305,7 @@ CompactTDZEnvironmentMap::Handle CompactTDZEnvironmentMap::get(const TDZEnvironm
 
 CompactTDZEnvironmentMap::Handle CompactTDZEnvironmentMap::get(CompactTDZEnvironment* environment, bool& isNewEntry)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     CompactTDZEnvironmentKey key { *environment };
     auto addResult = m_map.add(key, 1);
     isNewEntry = addResult.isNewEntry;
@@ -321,6 +324,7 @@ CompactTDZEnvironmentMap::Handle::~Handle()
         return;
     }
 
+    EngineLocker codeLocker { EngineLock::Code };
     RELEASE_ASSERT(m_environment);
     auto iter = m_map->m_map.find(CompactTDZEnvironmentKey { *m_environment });
     RELEASE_ASSERT(iter != m_map->m_map.end());
@@ -330,6 +334,7 @@ CompactTDZEnvironmentMap::Handle::~Handle()
         m_map->m_map.remove(iter);
         delete m_environment;
     }
+    m_map = nullptr; // While the lock is held.
 }
 
 CompactTDZEnvironmentMap::Handle::Handle(const CompactTDZEnvironmentMap::Handle& other)
@@ -337,6 +342,7 @@ CompactTDZEnvironmentMap::Handle::Handle(const CompactTDZEnvironmentMap::Handle&
     , m_map(other.m_map)
 {
     if (m_map) {
+        ASSERT(EngineLocker::isHeld(EngineLock::Code));
         auto iter = m_map->m_map.find(CompactTDZEnvironmentKey { *m_environment });
         RELEASE_ASSERT(iter != m_map->m_map.end());
         ++iter->value;

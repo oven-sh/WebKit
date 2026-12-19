@@ -25,11 +25,13 @@ struct RegExpMatch {
     bool isExpected { false };
     bool isArgument { false };
     bool resetsLastIndex { false };
+    bool isShared { false };
     ValueID subject { };
     BuiltinID calledBuiltin { };
     std::optional<Integer> lastIndexStored { };
 
     bool usesLastIndex() const { return !resetsLastIndex && flags.containsAny({ RegExpFlags::Global, RegExpFlags::Sticky }); }
+    bool mayUseLastIndexOfThread() const { return isShared && !isPrivate && usesLastIndex(); }
 };
 
 enum class RegExpMatchAnswer : uint8_t { Boolean, Index, Array, Parts };
@@ -84,6 +86,7 @@ private:
     Pointer matchOutput();
     Pointer matchIntoFrameByCall(const ValueContext&, LValue slot);
     RegExpMatchEmitter::Begin beginOfMatch(const RegExpMatch&, RegExpMatchEmitter&, const CharacterView&, LBasicBlock calls, LValue& first);
+    void storeLastIndex(const RegExpMatch&, Boxed);
     void storeBounds(RegExpMatchEmitter&, const RegExpMatchEmitter::Bounds&, LValue output, ptrdiff_t offset = 0);
     Boxed createMatchArray(const OperationContext&, const RegExpMatch&);
     Condition isMadeByLiteral(const RegExpMatch&);

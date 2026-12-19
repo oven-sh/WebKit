@@ -18,6 +18,7 @@
 #include "AOTPlan.h"
 #include "AOTShapeTest.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubsArrays.h"
 #include "AOTStubsPropertyKeys.h"
 #include "JSCellButterfly.h"
@@ -32,8 +33,9 @@ enum class KeyListKey : uint8_t { Shape, Structure, StructureForEnumerableKeys }
 
 class KeyListReader final : public BuiltinFamilyEmitter {
 public:
-    explicit KeyListReader(CodeGenerator& generator)
+    KeyListReader(CodeGenerator& generator, bool isShared)
         : BuiltinFamilyEmitter(generator)
+        , m_isShared(isShared)
     {
     }
 
@@ -47,7 +49,8 @@ public:
             leaveUnless(emitter<GuardEmitter>().belongsToInstance(object), otherwise);
         ShapeTestEmitter& shapeTests = emitter<ShapeTestEmitter>();
         const Machine::AbstractHeap& heap = key == KeyListKey::Shape ? m_heaps.entire(AbstractHeap::RuntimeState) : m_heaps.collectorState;
-        Word32 shapeWord = key == KeyListKey::Shape ? shapeTests.shapeWordOf(object) : shiftRightUnsigned(loadStructureID(object), 1);
+        std::optional<Word32> structureID = key != KeyListKey::Shape || m_isShared ? std::optional(loadStructureID(object)) : std::nullopt;
+        Word32 shapeWord = key == KeyListKey::Shape ? shapeTests.shapeWordOf(object) : shiftRightUnsigned(*structureID, 1);
         if (key == KeyListKey::StructureForEnumerableKeys)
             shapeWord = bitOr(shapeWord, word32(1));
         if (kind != KeyListKind::Strings)
@@ -59,6 +62,8 @@ public:
         leaveUnless(equal(Word32(m_out.load32(m_out.address(heap, entry, OBJECT_OFFSETOF(KeyListCacheEntry, orderWord)))), objectOrderWord), otherwise);
         Pointer list(m_out.loadPtr(m_out.address(heap, entry, OBJECT_OFFSETOF(KeyListCacheEntry, list))));
         leaveUnless(Condition(m_out.notNull(list.value())), otherwise);
+        if (m_isShared) [[unlikely]]
+            SharedElementEmitter(generator()).leaveUnlessKeysAreSettled(object, *structureID, objectOrderWord, otherwise.block());
         return list;
     }
 
@@ -99,6 +104,8 @@ private:
         m_out.branch(mustHold.value(), normalEdge(continuation), otherwise);
         m_out.appendToContinuation(continuation);
     }
+
+    const bool m_isShared;
 };
 
 } // anonymous namespace
@@ -134,7 +141,8 @@ void OwnPropertyBuiltinEmitter::generateOwnPropertyKeys(const InlineCall& call)
         return;
     }
     const Type& type = typeOf(argument);
-    KeyListReader reader(generator());
+    const bool isShared = call.context().isShared();
+    KeyListReader reader(generator(), isShared);
     ShapeTestEmitter& shapeTests = emitter<ShapeTestEmitter>();
     Join<CellPointer> results(m_out);
     bool testsForObject = !call.canMiss() && !type.isObject();
@@ -148,7 +156,7 @@ void OwnPropertyBuiltinEmitter::generateOwnPropertyKeys(const InlineCall& call)
         finish(call, results.finish());
     };
     static_assert(!static_cast<unsigned>(OwnKeysKind::Keys));
-    if (!call.canMiss() && kind == OwnKeysKind::Keys && !generator().isInLoop(call.context().block())) {
+    if (!call.canMiss() && kind == OwnKeysKind::Keys && !isShared && !generator().isInLoop(call.context().block())) {
         results.add(CellPointer(callStub(call.context(), listOwnKeys(), { boxCell(object).value() }, { .calledBuiltin = functionOf(call.overload()) }).first));
         finishWithResults();
         return;

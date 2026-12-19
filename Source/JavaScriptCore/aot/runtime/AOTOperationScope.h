@@ -52,6 +52,8 @@ public:
 
     ~NoCollectionGuard() { s_frameRecord = m_outerFrameRecord; }
 
+    static CallerFrameAndPC*& innermostFrameRecord() { return s_frameRecord; }
+
     static ALWAYS_INLINE CallerFrameAndPC* frameRecordThatNamesCaller(CallerFrameAndPC* frameRecordOfOperation)
     {
         CallerFrameAndPC* guard = s_frameRecord;
@@ -143,6 +145,9 @@ ALWAYS_INLINE void prepareInlineAllocation(Instance* instance, InlineAllocation 
     if (data.allocator) [[likely]]
         return;
     data.header = cellHeaderFor(structure);
+    using enum InlineAllocation;
+    if (kind == Promise || kind == Map || kind == Set || kind == WeakMap || kind == WeakSet || kind == DefaultFinalObject || kind == NullPrototypeObject || kind == SmallNullPrototypeObject)
+        data.header ^= instance->ownership.bitsOfBirth;
     data.allocator = subspaceFor<CellType>(*instance->vm)->allocatorFor(sizeof(CellType), AllocatorForMode::EnsureAllocator).localAllocator();
 }
 

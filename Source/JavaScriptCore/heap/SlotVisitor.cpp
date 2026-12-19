@@ -41,8 +41,10 @@
 #include "JSString.h"
 #include "MarkingConstraintSolver.h"
 #include "SlotVisitorInlines.h"
+#include "SoloMarker.h"
 #include "StopIfNecessaryTimer.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <wtf/ListDump.h>
 #include <wtf/Lock.h>
 #include <wtf/Scope.h>
@@ -334,8 +336,26 @@ void SlotVisitor::noteLiveAuxiliaryCell(HeapCell* cell)
     m_nonCellVisitCount += cellSize;
 }
 
+NEVER_INLINE void SlotVisitor::willMarkInAnotherHeap()
+{
+    if (!threadsEnabled())
+        return flushBytesMarked();
+    if (!m_bytesMarkedInHeap)
+        return;
+    unsigned index = m_bytesMarkedHeap->vm().groupMember()->index();
+    while (index >= m_bytesMarkedInHeapsOfGroup.size())
+        m_bytesMarkedInHeapsOfGroup.append({ nullptr, 0 });
+    m_bytesMarkedInHeapsOfGroup[index].first = m_bytesMarkedHeap;
+    m_bytesMarkedInHeapsOfGroup[index].second += m_bytesMarkedInHeap;
+    m_flushedBytesMarked += std::exchange(m_bytesMarkedInHeap, 0);
+}
+
 NEVER_INLINE void SlotVisitor::flushBytesMarked()
 {
+    for (auto& [heap, bytes] : m_bytesMarkedInHeapsOfGroup) {
+        if (bytes)
+            heap->reportBytesMarked(std::exchange(bytes, 0));
+    }
     if (!m_bytesMarkedInHeap)
         return;
     m_bytesMarkedHeap->reportBytesMarked(m_bytesMarkedInHeap);
@@ -535,6 +555,9 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     if (to.size())
         return;
 
+    if (!m_donatesWhileDraining) [[unlikely]]
+        return;
+
     // If we're contending on the lock, be conservative and assume that another
     // thread is already donating.
     if (!collector().m_markingMutex.tryLock())
@@ -688,6 +711,15 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage()) {
+                    if (SoloMarker::canDrain(*this)) {
+                        constexpr size_t bytesBetweenDonations = 32 * KB;
+                        SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
+                        return IterationStatus::Done;
+                    }
+                    if (threadsEnabled()) [[unlikely]] {
+                        if (SoloMarker::tryDrainInCompany(*this, stack, timeout))
+                            return IterationStatus::Done;
+                    }
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
@@ -713,8 +745,47 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
     }
 }
 
+void SlotVisitor::drainWithoutDonating(MonotonicTime timeout)
+{
+    SetForScope keepWork { m_donatesWhileDraining, false };
+    drain(timeout);
+}
+
+bool SlotVisitor::tryDrainSomeFromShared(MonotonicTime timeout)
+{
+    ASSERT(isEmpty());
+    if (!collector().m_sharedCollectorMarkStack->size() && !collector().m_sharedMutatorMarkStack->size())
+        return false;
+    if (!collector().m_markingMutex.tryLock())
+        return false;
+    {
+        Locker locker { AdoptLock, collector().m_markingMutex };
+        // The threads that spin are not counted as waiting.
+        size_t numberOfShares = collector().m_numberOfWaitingParallelMarkers + 2;
+        forEachMarkStack(
+            [&] (MarkStackArray& stack) -> IterationStatus {
+                stack.stealSomeCellsFrom(correspondingGlobalStack(stack), numberOfShares);
+                return IterationStatus::Continue;
+            });
+        if (isEmpty())
+            return false;
+        collector().m_numberOfActiveParallelMarkers++;
+    }
+
+    drain(timeout);
+
+    Locker locker { collector().m_markingMutex };
+    collector().m_numberOfActiveParallelMarkers--;
+    if (!isEmpty())
+        donateAll(locker);
+    else if (didReachTermination(locker))
+        collector().m_markingConditionVariable.notifyAll();
+    return true;
+}
+
 size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
 {
+    UnlockedCellAccessScope unlockedAccess;
     RELEASE_ASSERT(m_isInParallelMode);
 
     size_t cellsRequested = bytesRequested / MarkedBlock::atomSize;
@@ -750,6 +821,10 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage()) {
+                    if (SoloMarker::canDrain(*this)) {
+                        cellBytesVisited += SoloMarker::drain(*this, stack, bytesRequested - bytesVisited(), MonotonicTime::infinity());
+                        return IterationStatus::Done;
+                    }
                     ByteDrainBudget budget { bytesRequested, cellBytesVisited };
                     drainStack(stack, countdown, budget);
                     cellBytesVisited = budget.cellBytesVisited;
@@ -876,7 +951,8 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                     // - WebCore never releases access. But WebCore has a runloop. The runloop will check
                     //   if we reached termination.
                     // So, this tells the runloop that it's got things to do.
-                    m_collector.heap().m_stopIfNecessaryTimer->scheduleSoon();
+                    if (!threadsEnabled())
+                        m_collector.heap().m_stopIfNecessaryTimer->scheduleSoon();
                 }
 
                 auto isReady = [&] () -> bool {
@@ -1078,6 +1154,10 @@ NO_RETURN_DUE_TO_CRASH void SlotVisitor::addParallelConstraintTask(RefPtr<Shared
 
 void SlotVisitor::addParallelConstraintTask(RefPtr<SharedTask<void(SlotVisitor&)>> task)
 {
+    // A thread's constraint is itself run by a parallel task.
+    if (!m_currentSolver && threadsEnabled())
+        return task->run(*this);
+
     RELEASE_ASSERT(m_currentSolver);
     RELEASE_ASSERT(m_currentConstraint);
     RELEASE_ASSERT(task);

@@ -11,6 +11,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTStubsCollections.h"
+#include "AOTStubsSharedArrays.h"
 #include "JSString.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -111,6 +112,22 @@ void StringEmitter::generateStringRangeParseInt(const ValueContext& value)
     }, Machine::EdgeClass::Normal);
     ensureStillAliveHere(view.owner);
     define(value, emitter<ConversionEmitter>().inRepresentation(value, number, typeOf(value.id()), value.representation()));
+}
+
+void StringEmitter::generateGetSharedMapValueByStringRange(const ValueContext& value)
+{
+    CellPointer map = in<CellPointer>(value->mapOperand());
+    CharacterView view = viewOfRange(value);
+    Boxed told = selectByWidth<Boxed>(view.is8Bit, [&](bool is8Bit) {
+        return Boxed(callStub(value, tryGetCharactersInSharedMap(is8Bit), { map.value(), view.characters.value(), view.length.value() }).first);
+    });
+    ensureStillAliveHere(view.owner);
+    Boxed found = selectByBranch<Boxed>(isEmpty(told), [&] {
+        return callOperation<Boxed>(value, RuntimeOperation::SharedMapGetStringRange, { map, in<CellPointer>(value->stringOperand()), word32Of(value->startOperand()), word32Of(value->endOperand()) });
+    }, [&] {
+        return told;
+    }, Machine::EdgeClass::Rare);
+    define(value, emitter<ConversionEmitter>().inRepresentation(value, found, typeOf(value.id()), value.representation()));
 }
 
 void StringEmitter::generateFindStringRangeInMap(const ValueContext& value)

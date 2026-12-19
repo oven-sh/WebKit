@@ -85,6 +85,7 @@ enum class SlotStorage : uint8_t {
 struct PlacedSlot {
     bool hasStorage() const { return storage != SlotStorage::None; }
     bool isOutOfLine() const { return storage == SlotStorage::OutOfLine; }
+    bool mayLookEmptyWhenFilled() const { return isListedOnlyByKeyOrder(representation) || (isOutOfLine() && mayExistWithoutStorage); }
     bool needsExtension() const { return isOutOfLine(); }
     bool liesInCellOnTrial() const { return storage == SlotStorage::Inline && mayTakeWordLeftInCell; }
     uint32_t width() const { return widthOf(representation); }
@@ -143,6 +144,7 @@ struct PlannedLayout {
     std::optional<FieldIndex> environmentOfDeferredClosures;
     BitVector fieldsThatHoldRawValuesFromBirth;
     bool mayBearMark { false };
+    bool fieldsMayLeaveSlotsUnderLock { false };
     bool isFilledByInitializer { false };
     Vector<FieldIndex> fieldsHeldFilled;
 };

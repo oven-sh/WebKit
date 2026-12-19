@@ -69,6 +69,7 @@ class alignas(slotVisitorAlignment) SlotVisitor final : public AbstractSlotVisit
     friend class Heap;
     friend class CellVisitValidator;
     friend class FastMarkAppender;
+    friend class SoloMarker;
 
 public:
     class ReferrerContext {
@@ -155,6 +156,10 @@ public:
     void donate();
     void drain(MonotonicTime timeout = MonotonicTime::infinity());
     void donateAndDrain(MonotonicTime timeout = MonotonicTime::infinity());
+
+    // For HelpingThreads. The second never waits, leaves this visitor empty, and returns whether it got any work.
+    void drainWithoutDonating(MonotonicTime timeout);
+    bool tryDrainSomeFromShared(MonotonicTime timeout);
     
     enum SharedDrainMode { HelperDrain, MainDrain };
     // Left: a helper with nothing to do gave its thread back before the collection ended (Collector::helperWillLeave).
@@ -237,6 +242,7 @@ private:
 
     void propagateExternalMemoryVisitedIfNecessary();
     void noteBytesMarked(JSC::Heap&, size_t);
+    void willMarkInAnotherHeap();
     
     void donateKnownParallel();
     void donateKnownParallel(MarkStackArray& from, MarkStackArray& to);
@@ -265,9 +271,13 @@ private:
     CheckedSize m_extraMemoryInHeap { 0 };
     SUPPRESS_FORWARD_DECL_MEMBER JSC::Heap* m_extraMemoryHeap { nullptr }; // Heap is not refcounted.
 
+    // By VMGroupMember::index(). The cells of threads are mixed, and the markers would contend for the heaps' counts.
+    Vector<std::pair<JSC::Heap*, size_t>> m_bytesMarkedInHeapsOfGroup;
+
     JSCell* m_currentCell { nullptr };
     bool m_isFirstVisit { false };
     bool m_mutatorsAreStopped { false };
+    bool m_donatesWhileDraining { true };
     bool m_isInParallelMode { false };
 
     bool m_validatesCellVisits { false };
@@ -280,7 +290,7 @@ private:
 ALWAYS_INLINE void SlotVisitor::noteBytesMarked(JSC::Heap& heap, size_t bytes)
 {
     if (&heap != m_bytesMarkedHeap) [[unlikely]] {
-        flushBytesMarked();
+        willMarkInAnotherHeap();
         m_bytesMarkedHeap = &heap;
     }
     m_bytesMarkedInHeap += bytes;

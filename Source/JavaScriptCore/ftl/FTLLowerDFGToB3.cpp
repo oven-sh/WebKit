@@ -543,12 +543,9 @@ private:
 
         if (Options::validateDFGClobberize()) {
             bool clobberedWorld = m_highBlock->predecessors.isEmpty() || m_highBlock->isOSRTarget || m_highBlock->isCatchEntrypoint;
-            auto validateClobberize = [&] () {
-                clobberedWorld = true;
-            };
 
             for (auto* predecessor : m_highBlock->predecessors)
-                clobberize(m_graph, predecessor->terminal(), [] (auto...) { }, [] (auto...) { }, [] (auto...) { }, validateClobberize);
+                clobberedWorld |= clobbersTopForValidation(m_graph, predecessor->terminal());
 
             if (!clobberedWorld) {
                 LValue didNotEnterVM = m_out.notZero32(m_out.load8ZeroExt32(m_out.absolute(&vm().didEnterVM)));
@@ -2129,12 +2126,7 @@ private:
         }
 
         if (Options::validateDFGClobberize() && !m_node->isTerminal()) {
-            bool clobberedWorld = false;
-            auto validateClobberize = [&] () {
-                clobberedWorld = true;
-            };
-
-            clobberize(m_graph, m_node, [] (auto...) { }, [] (auto...) { }, [] (auto...) { }, validateClobberize);
+            bool clobberedWorld = clobbersTopForValidation(m_graph, m_node);
             if (!clobberedWorld) {
                 LValue didNotEnterVM = m_out.notZero32(m_out.load8ZeroExt32(m_out.absolute(&vm().didEnterVM)));
                 auto* check = m_out.speculate(didNotEnterVM);

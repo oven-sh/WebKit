@@ -1173,6 +1173,21 @@ static void testMachineNumberingPhiStandsInPlaceOfPurePatch()
     }
 }
 
+static void testMachineNumberingOtherThreadLoadsAgain()
+{
+    for (bool mayResumeOnOtherThread : { true, false }) {
+        NumberingTestFixture fixture(ProcedureTraits { .savesFrameOnSuspend = true, .mayResumeOnOtherThread = mayResumeOnOtherThread });
+        auto load = [&] { return fixture.load(fixture.immutable, 0); };
+        Operation* first = load();
+        fixture.appendCall();
+        AOT_TEST_CHECK(load() == first);
+        fixture.appendCall()->setIsSuspension(true);
+        Operation* second = load();
+        AOT_TEST_CHECK((second != first) == mayResumeOnOtherThread);
+        AOT_TEST_CHECK(load() == second);
+    }
+}
+
 static void testMachineNumberingPhiStandsInPlaceOfReadOfMemory()
 {
     constexpr PureFunction function { 62, true, false, true };
@@ -1360,6 +1375,7 @@ static std::span<const NativeTest> listOfMachineNumberingTests()
         { "machine/numbering/pure-patches-are-shared-by-id-and-children"_s, testMachineNumberingPurePatchesAreSharedByIDAndChildren },
         { "machine/numbering/patch-that-depends-on-memory-is-shared-until-a-write-there"_s, testMachineNumberingPatchThatDependsOnMemoryIsSharedUntilWriteThere },
         { "machine/numbering/phi-stands-in-place-of-a-pure-patch"_s, testMachineNumberingPhiStandsInPlaceOfPurePatch },
+        { "machine/numbering/other-thread-loads-again"_s, testMachineNumberingOtherThreadLoadsAgain },
         { "machine/numbering/phi-stands-in-place-of-a-read-of-memory"_s, testMachineNumberingPhiStandsInPlaceOfReadOfMemory },
         { "machine/numbering/truncation-of-a-converted-integer"_s, testMachineNumberingTruncationOfConvertedInteger },
     };

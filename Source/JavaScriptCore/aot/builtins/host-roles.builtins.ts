@@ -42,6 +42,8 @@ export default b.declarations(
   b.hostRoles(
     "%NativeFunctions%",
     "%PrivateGlobals%",
+    "%PrivateGlobals%.asyncContextOfThisThread",
+    "%PrivateGlobals%.threadBehindStandIn",
     "%PrivateGlobals%.createInternalModuleById",
     "%PrivateGlobals%.esmLoadSync",
     "%PrivateGlobals%.inherits",

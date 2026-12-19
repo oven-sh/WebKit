@@ -251,7 +251,7 @@ public:
 private:
     class Lexer {
     public:
-        Lexer(std::span<const CharType> characters, ParserMode mode)
+        ALWAYS_INLINE Lexer(std::span<const CharType> characters, ParserMode mode)
             : m_mode(mode)
             , m_ptr(characters.data())
             , m_end(std::to_address(characters.end()))
@@ -260,6 +260,7 @@ private:
         }
         
         TokenType next();
+        TokenType nextOutOfLine();
         TokenType nextMaybeIdentifier();
         TokenType nextAfterValue();
         TokenType nextValueStart();
@@ -356,6 +357,8 @@ private:
         ALWAYS_INLINE TokenType lexStringWithEscapes(LiteralParserToken<CharType>&, const CharType* runStart, CharType terminator);
         template<SafeStringCharacterSet, typename OutputCharType>
         TokenType lexStringWithEscapesImpl(LiteralParserToken<CharType>&, Vector<OutputCharType>&, size_t length, const CharType*, CharType terminator);
+        void setErrorMessageForSingleQuote();
+        void setErrorMessageForUnrecognizedToken();
         TokenType lexStringError(const CharType*);
         ALWAYS_INLINE TokenType lexNumber(LiteralParserToken<CharType>&);
         TokenType lexDouble(LiteralParserToken<CharType>&, const CharType* initial, const CharType* start, uint64_t integer);
@@ -397,6 +400,7 @@ private:
     JSValue parseIteratively(VM&);
 
     JSValue parsePrimitiveValue(VM&);
+    JSValue parsePrimitiveValueOutOfLine(VM&);
 
     JSArray* materializeArray(VM&, unsigned stackBase);
 
@@ -407,6 +411,7 @@ private:
 
     JSValue didFailToParse();
     void setErrorMessageForToken(TokenType);
+    void setErrorMessageForMissingValue();
 
     JSGlobalObject* const m_globalObject;
     CodeBlock* const m_nullOrCodeBlock;

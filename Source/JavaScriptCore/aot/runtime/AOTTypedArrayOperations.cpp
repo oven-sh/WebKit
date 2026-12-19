@@ -28,6 +28,7 @@
 #include "JSCInlines.h"
 #include "JSGenericTypedArrayViewInlines.h"
 #include "JSGenericTypedArrayViewPrototypeFunctions.h"
+#include "JSTypedArrayViewPrototype.h"
 #include "JSTypedArrays.h"
 #include "ObjectConstructor.h"
 #include "StructureCache.h"
@@ -164,6 +165,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTTypedArrayOfPlainArray, EncodedJSValue, (In
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTTypedArrayOfPlainArray);
     JSValue given = JSValue::decode(source);
     JSArray* array = given.isCell() && given.asCell()->type() == ArrayType ? asArray(given) : nullptr;
+    if (threadsEnabled() && array) [[unlikely]]
+        array = copyIfOtherThreadsRead(globalObject, array);
+    CellLocker locker { array };
     if (!array || !array->isPristine() || array->structure()->realm() != globalObject || globalObject->isHavingABadTime() || !globalObject->isArrayPrototypeIteratorProtocolFastAndNonObservable())
         OPERATION_RETURN(scope, encodedJSValue());
     IndexingType shape = array->indexingType() & IndexingShapeMask;
@@ -241,11 +245,12 @@ static JSArrayBufferView* plainSubarray(JSGlobalObject* globalObject, View* view
     };
     int64_t first = placeOf(begin, 0);
     int64_t last = std::max(first, placeOf(end, length));
-    RefPtr<ArrayBuffer> buffer = view->possiblySharedBuffer();
+    EnsureStillAliveScope keepAlive { view };
+    ArrayBuffer* buffer = view->possiblySharedBuffer();
     if (!buffer) [[unlikely]]
         return nullptr;
     Structure* structure = globalObject->typedArrayStructure(View::TypedArrayStorageType, false);
-    RELEASE_AND_RETURN(scope, View::create(globalObject, structure, WTF::move(buffer), view->byteOffsetRaw() + (static_cast<size_t>(first) << logElementSize(View::TypedArrayStorageType)), static_cast<size_t>(last - first)));
+    RELEASE_AND_RETURN(scope, View::createOnLiveBuffer(globalObject, structure, buffer, view->byteOffsetRaw() + (static_cast<size_t>(first) << logElementSize(View::TypedArrayStorageType)), static_cast<size_t>(last - first)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTTypedArraySubarrayOfAnyValue, EncodedJSValue, (Instance* instance, EncodedJSValue encodedReceiver, EncodedJSValue encodedBegin, EncodedJSValue encodedEnd))
@@ -287,6 +292,21 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRefreshViewMirror, uint64_t, (uint
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTypedArrayLength, uint64_t, (JSCell* view))
 {
     return cellArgument<JSArrayBufferView>(view, Entry::operationAOTTypedArrayLength)->length();
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTViewFindsBuiltinLength, size_t, (JSCell* cell))
+{
+    JSObject* holder = cellArgument<JSArrayBufferView>(cell, Entry::operationAOTViewFindsBuiltinLength);
+    UniquedStringImpl* length = holder->vm().propertyNames->length.impl();
+    while (!holder->inherits<JSTypedArrayViewPrototype>()) {
+        Structure* structure = holder->structure();
+        if (structure->isCompiledStructure() || isValidOffset(structure->getConcurrently(length)))
+            return false;
+        holder = structure->storedPrototypeObject(holder);
+        if (!holder || holder->structure()->typeInfo().overridesGetOwnPropertySlot())
+            return false;
+    }
+    return true;
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTypedArrayPut, void, (Instance* instance, JSCell* cell, uint64_t index, double number))

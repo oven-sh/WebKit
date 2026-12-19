@@ -16,8 +16,10 @@
 #include "AOTStubsCallAdapters.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsOwnership.h"
 #include "CallFrame.h"
 #include "EntryFrame.h"
+#include "OrderingAssembler.h"
 #include "StackAlignment.h"
 #include "StackManager.h"
 #include "VM.h"
@@ -40,6 +42,8 @@ static void emitUnmodifiedGeneratorCheck(StubAssembler& jit, GPRReg generator, G
     Jump isAsAllPlainOnesAreMade = jit.branch32(CCallHelpers::Equal, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.plainGeneratorHeader)));
     loadStructure(jit, generator, scratch);
     jit.loadPtr(Address(scratch, Structure::prototypeOffset()), scratch);
+    if (jit.options().sharesGenerators)
+        otherwise.append(jit.branchIfNotCell(scratch));
     jit.load32(Address(scratch, JSCell::structureIDOffset()), scratch);
     otherwise.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.emptyGeneratorPrototypeStructureID))));
     isAsAllPlainOnesAreMade.link(&jit);
@@ -77,7 +81,14 @@ static void emitReleaseHeapFrame(StubAssembler& jit, GPRReg frame, GPRReg scratc
 {
     JumpList isLeftToCollector;
     isLeftToCollector.append(jit.branchTest8(CCallHelpers::Zero, Address(frame, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), TrustedImm32(SavedFrame::liesOnHeapBit)));
+    // The collector drops the tag of a frame that it visits.
+    JumpList hasOwnTag;
+    if (jit.options().usesThreads) {
+        jit.load8(Address(frame, JSCell::cellStateOffset()), scratch);
+        hasOwnTag.append(jit.branch32(CCallHelpers::Equal, scratch, AOT_OWNERSHIP_WORD(tag)));
+    }
     isLeftToCollector.append(jit.branch8(CCallHelpers::NotEqual, Address(frame, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
+    hasOwnTag.link(&jit);
     isLeftToCollector.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
     jit.load32(Address(frame, SavedFrame::offsetOfCapacityOfHeapFrame()), scratch);
     jit.and32(TrustedImm32(numberOfReleasedHeapFrames - 1), scratch);
@@ -104,13 +115,19 @@ void generateStepGenerator(StubAssembler& jit)
 
     JumpList isNotStepped;
     emitStepCheck(jit, check, generator, status, scratch, isNotStepped);
-    jit.load32(Address(generator, Generator::offsetOfState()), status);
-    isNotStepped.append(jit.branch32(CCallHelpers::LessThan, status, TrustedImm32(0)));
-    jit.loadPtr(Address(generator, Generator::offsetOfSavedFrame()), saved);
-    if (!jit.options().hasOneInstance) {
-        jit.load32(Address(saved, JSCell::structureIDOffset()), scratch);
-        isNotStepped.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
-    }
+    auto loadFrameToResume = [&](JumpList& otherwise) {
+        jit.load32(Address(generator, Generator::offsetOfState()), status);
+        otherwise.append(jit.branch32(CCallHelpers::LessThan, status, TrustedImm32(0)));
+        jit.loadPtr(Address(generator, Generator::offsetOfSavedFrame()), saved);
+        if (!jit.options().hasOneInstance) {
+            jit.load32(Address(saved, JSCell::structureIDOffset()), scratch);
+            otherwise.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
+        }
+    };
+    Jump isShared;
+    if (jit.options().sharesGenerators)
+        isShared = jit.branchTest32(CCallHelpers::NonZero, jit.operand(1), TrustedImm32(stepsSharedGeneratorBit));
+    loadFrameToResume(isNotStepped);
 
     JumpList hasNoLeafStep;
     jit.load64(Address(saved, SavedFrame::offsetOfAsyncContext()), scratch);
@@ -120,9 +137,24 @@ void generateStepGenerator(StubAssembler& jit)
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), scratch);
     jit.move(generator, generatorOfLeafStep);
     jit.farJump(scratch, JSEntryPtrTag);
-
     hasNoLeafStep.link(&jit);
+    Label resumes = jit.label();
     jit.jumpToStub(resumeSteppedGenerator());
+
+    // No leaf step, which would return straight to the caller, past where the claim is given up.
+    if (isShared.isSet()) {
+        isShared.link(&jit);
+        const Address isClaimed(generator, Generator::offsetOfIsClaimed());
+        LockedStretch locked(jit, true, generator, status, scratch, isNotStepped);
+        locked.failures().append(jit.branchTest8(CCallHelpers::NonZero, isClaimed));
+        Ordering::fenceLoads(jit);
+        loadFrameToResume(locked.failures());
+        jit.store8(TrustedImm32(1), isClaimed);
+        locked.unlock();
+        jit.and32(TrustedImm32(~stepsSharedGeneratorBit), jit.clobberOperand(1));
+        jit.jump().linkTo(resumes, &jit);
+        locked.emitFailures();
+    }
 
     isNotStepped.link(&jit);
     jit.move(TrustedImm32(static_cast<int32_t>(GeneratorStepStatus::NotStepped)), status);
@@ -164,6 +196,8 @@ void generateResumeSteppedGenerator(StubAssembler& jit)
     jit.returnToCaller();
 
     didYield.link(&jit);
+    if (jit.options().sharesGenerators)
+        Ordering::storeZeroRelease8(jit, Address(status, Generator::offsetOfIsClaimed()));
     jit.move(TrustedImm32(static_cast<int32_t>(GeneratorStepStatus::Yielded)), status);
     jit.returnToCaller();
 }

@@ -119,6 +119,7 @@ private:
     }
 
     void finishCreation(VM&);
+    JSValue nextInline(JSGlobalObject*);
 };
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSRegExpStringIterator);

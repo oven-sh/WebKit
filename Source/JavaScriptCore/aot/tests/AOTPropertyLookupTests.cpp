@@ -168,7 +168,7 @@ static Presence presenceAfterRead(LoadedProgram& program, JSObject* object, cons
 {
     DeferGC deferGC(program.vm());
     readAndClassify(program, object, name);
-    return PropertyWalk::hasPropertyOnChain(object->structure(), name.impl());
+    return presenceForStructure(object->vm(), object->structure(), name.impl());
 }
 
 static void testOwnAccessor(LoadedProgram& program)
@@ -217,7 +217,7 @@ static void testDictionary(LoadedProgram& program)
     AOT_TEST_CHECK(isAbsent(readAndClassify(program, object, other)));
 
     object->convertToDictionary(vm);
-    AOT_TEST_CHECK(PropertyWalk::hasPropertyOnChain(object->structure(), label.impl()) == Presence::Unknown);
+    AOT_TEST_CHECK(presenceForStructure(object->vm(), object->structure(), label.impl()) == Presence::Unknown);
     AOT_TEST_CHECK(isOwn(readAndClassify(program, object, label, ChainWalkMode::AllocatesNothing), PropertyAnswerKind::Value, object->getDirectOffset(vm, label)));
     AOT_TEST_CHECK(isLastingRefusal(readAndClassify(program, object, other, ChainWalkMode::AllocatesNothing)));
     AOT_TEST_CHECK(object->structure()->isDictionary());
@@ -356,7 +356,7 @@ static void testOtherBase(LoadedProgram& program)
     sharedStorage->setIndex(vm, 1, jsNumber(2));
     JSArray* sharing = JSArray::createWithButterfly(vm, nullptr, program.realm()->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous), sharedStorage->toButterfly());
     AOT_TEST_CHECK(isOwn(readAndClassify(program, sharing, vm.propertyNames->length), PropertyAnswerKind::ArrayLength, invalidOffset));
-    AOT_TEST_CHECK(PropertyWalk::hasPropertyOnChain(array->structure(), label.impl()) == Presence::Unknown);
+    AOT_TEST_CHECK(presenceForStructure(array->vm(), array->structure(), label.impl()) == Presence::Unknown);
 
     JSString* text = jsNontrivialString(vm, "text"_s);
     AOT_TEST_CHECK(isAbsent(readAndClassify(program, text, label)));

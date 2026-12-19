@@ -19,6 +19,10 @@ public:
     explicit HintEmitter(CodeGenerator& generator) : OperationEmitter(generator) { }
 
     void generateLoopHint(const ValueContext&);
+    void generateBeginBurst(const ValueContext&);
+    void generateBurstGoesOn(const ValueContext&);
+    void generateHoldListForBurst(const ValueContext&);
+    void generateEndBurst(const ValueContext&);
     void generateEndCellLifetime(const ValueContext&);
     void generateReleaseArray(const ValueContext&);
     void generateReleaseList(const ValueContext&);
@@ -29,11 +33,13 @@ public:
     void generateCheckInlineeFallback(const ValueContext&);
     void generateCheckReloadBypass(const ValueContext&);
     void generateAskObjectAgain(const ValueContext&);
+    void generateCheckSharing(const ValueContext&);
     bool shouldEmitLifetimeEnds();
     void emitLifetimeEnd(const OperationContext&, ValueID cell);
     void noteThatCellIsLent(const ValueContext& made, CellPointer);
     void crashIfLifetimeEnded(const OperationContext&, CellPointer);
     void pollWhereNoFrameIsSetUp(const OperationContext&);
+    void prefetchMergedStrings(const ValueContext& comparison);
 
 private:
     void emitPoll(const ValueContext&);

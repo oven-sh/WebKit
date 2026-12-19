@@ -110,6 +110,8 @@ static bool isExpectedInRealm(const RealmComparison& comparison, BuiltinID id)
     auto& builtin = table.at(id);
     if (builtin.kind == BuiltinKind::NativeBinding || builtin.scope == BuiltinScope::Module || !table.existsOn(id, currentPlatform))
         return false;
+    if (table.has(BuiltinMark::NeedsThreads, id))
+        return threadsEnabled();
     if (!hasHookThatCreates(comparison.realm, id) || table.has(BuiltinMark::IsAddedByOption, id))
         return false;
 #if !ENABLE(WEBASSEMBLY)

@@ -29,6 +29,7 @@
 
 #include "JSCInlines.h"
 #include "SymbolPrototype.h"
+#include "VMGroup.h"
 #include <wtf/text/SymbolRegistry.h>
 
 namespace JSC {
@@ -99,6 +100,18 @@ JSC_DEFINE_HOST_FUNCTION(constructSymbol, (JSGlobalObject* globalObject, CallFra
     return throwVMError(globalObject, scope, createNotAConstructorError(globalObject, callFrame->jsCallee()));
 }
 
+// The registry has one lock for all threads.
+static NEVER_INLINE SymbolImpl& registeredSymbolWithThreads(VM& vm, const String& key)
+{
+    auto& recentSymbols = vm.groupMember()->recentRegisteredSymbols;
+    SUPPRESS_UNCOUNTED_LOCAL SymbolImpl*& symbol = recentSymbols[key.hash() % recentSymbols.size()];
+    if (!symbol || !equal(*symbol, *key.impl())) {
+        Ref registered = protect(vm.symbolRegistry())->symbolForKey(key);
+        symbol = registered.ptr();
+    }
+    return *symbol;
+}
+
 JSC_DEFINE_HOST_FUNCTION(symbolConstructorFor, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -109,6 +122,8 @@ JSC_DEFINE_HOST_FUNCTION(symbolConstructorFor, (JSGlobalObject* globalObject, Ca
     auto string = stringKey->value(globalObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(Symbol::create(vm, registeredSymbolWithThreads(vm, string)));
     return JSValue::encode(Symbol::create(vm, protect(vm.symbolRegistry())->symbolForKey(string)));
 }
 

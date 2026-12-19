@@ -52,20 +52,20 @@ ALWAYS_INLINE JSValue enterCompiledCode(VM& vm, const CallData& callData, JSObje
     ASSERT(callData.type == CallData::Type::Compiled);
     void* entry = const_cast<void*>(callData.compiled.entrypoint);
     if constexpr (!sizeof...(args))
-        return JSValue::decode(vmEntryToJavaScriptWith0Arguments(entry, &vm, nullptr, callee, thisValue, context));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith0Arguments>(entry, &vm, nullptr, callee, thisValue, context));
     else if constexpr (sizeof...(args) == 1)
-        return JSValue::decode(vmEntryToJavaScriptWith1Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith1Arguments>(entry, &vm, nullptr, callee, thisValue, context, args...));
     else if constexpr (sizeof...(args) == 2)
-        return JSValue::decode(vmEntryToJavaScriptWith2Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith2Arguments>(entry, &vm, nullptr, callee, thisValue, context, args...));
     else if constexpr (sizeof...(args) == 3)
-        return JSValue::decode(vmEntryToJavaScriptWith3Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith3Arguments>(entry, &vm, nullptr, callee, thisValue, context, args...));
     else if constexpr (sizeof...(args) == 4)
-        return JSValue::decode(vmEntryToJavaScriptWith4Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith4Arguments>(entry, &vm, nullptr, callee, thisValue, context, args...));
     else if constexpr (sizeof...(args) == 5)
-        return JSValue::decode(vmEntryToJavaScriptWith5Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith5Arguments>(entry, &vm, nullptr, callee, thisValue, context, args...));
     else {
         static_assert(sizeof...(args) == 6);
-        return JSValue::decode(vmEntryToJavaScriptWith6Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith6Arguments>(entry, &vm, nullptr, callee, thisValue, context, args...));
     }
 }
 

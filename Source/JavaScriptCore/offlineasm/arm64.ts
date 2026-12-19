@@ -461,7 +461,7 @@ function arm64FixSpecialRegisterArithmeticMode(opcode: string): Lowering | undef
 }
 
 function isOnlyJumpedTo(label: Label): boolean {
-  return label.alignTo !== undefined || /^_llint_(aot_)?op_|_return_location(_wide16|_wide32)?$/.test(label.name);
+  return label.alignTo !== undefined || /^_llint_(aot_|threads_)?op_|_return_location(_wide16|_wide32)?$/.test(label.name);
 }
 
 // A label gets a BTI if C++ can name it or the code takes its address. Consecutive labels share one, because code relies on their addresses being equal.

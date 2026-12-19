@@ -636,6 +636,16 @@ void encodeFunctionProgramTables(TableEncoder& encoder)
     });
     times.didFinish("write what hangs on other ranges"_s);
     tables.appendTo(encoder.part);
+    Vector<uint32_t> entriesOfThreads;
+    if (auto* entries = encoder.facts.sharing().onlyEntriesOfThreads()) {
+        for (uint32_t index = 0; index < tables.numberOfFunctions(); ++index) {
+            if (std::ranges::contains(*entries, unitOfImageFunction(encoder, index).function))
+                entriesOfThreads.append(index);
+        }
+        // There may be none with code, and an empty table admits everything.
+        entriesOfThreads.append(static_cast<uint32_t>(encoder.facts.sharing().mustHideCurrentThread() ? EndOfThreadEntries::HidesCurrentThread : EndOfThreadEntries::ShowsCurrentThread));
+    }
+    encoder.part.setTable(ProgramTableIndex::onlyEntriesOfThreads, entriesOfThreads);
     times.didFinish("append the tables"_s);
 }
 

@@ -147,12 +147,12 @@ LValue Output::constBool(bool value)
     return booleanFalse;
 }
 
-LValue Output::constInt32(int32_t value)
+NEVER_INLINE LValue Output::constInt32(int32_t value)
 {
     return m_block->appendNew<B3::Const32Value>(m_proc, origin(), value);
 }
 
-LValue Output::constInt64(int64_t value)
+NEVER_INLINE LValue Output::constInt64(int64_t value)
 {
     return m_block->appendNew<B3::Const64Value>(m_proc, origin(), value);
 }
@@ -911,7 +911,7 @@ void Output::trap()
     m_block->appendNew<Value>(m_proc, B3::Oops, origin());
 }
 
-ValueFromBlock Output::anchor(LValue value)
+NEVER_INLINE ValueFromBlock Output::anchor(LValue value)
 {
     B3::UpsilonValue* upsilon = m_block->appendNew<B3::UpsilonValue>(m_proc, origin(), value);
     return ValueFromBlock(upsilon, m_block);

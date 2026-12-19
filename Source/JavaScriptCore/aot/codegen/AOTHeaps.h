@@ -50,6 +50,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
 // Both stay below AllocatorState and change: code fills some of these words itself, and a zero that was read ahead of the store must not be found again behind it.
 #define FOR_EACH_AOT_FIELD_HEAP_UNDER_IR_HEAP(v) \
     v(AOTInstance_mutableFields, 0, Mutable, RuntimeState) \
+    v(recentThreadLocals, 0, Mutable, RuntimeState) \
     v(AOTCompiledStructure_furtherFlags, CompiledStructure::offsetOfFurtherFlags(), Mutable, RuntimeState) \
     v(AOTInstance_stringCells, 0, PermanentCellOutsideDeclaredEffects, AllocatorState) \
     v(AOTImage_offsetsOfHeaders, 0, OutsideDeclaredEffects, AllocatorState) \
@@ -60,6 +61,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(AOTInstance_siteCaches, 0, OutsideDeclaredEffects, RuntimeState) \
     v(AOTInstance_arrayProfiles, 0, OutsideDeclaredEffects, RuntimeState) \
     v(AOTInstance_keyOrderRuns, 0, OutsideDeclaredEffects, RuntimeState) \
+    v(AOTInstance_fieldsChangedInStop, 0, OutsideDeclaredEffects, RuntimeState) \
     v(AOTCompiledStructure_numberOfExtraKeys, CompiledStructure::offsetOfNumberOfExtraKeys(), OutsideDeclaredEffects, RuntimeState) \
     v(AOTPropertyCaches_front, 0, Mutable, RuntimeState) \
     v(AOTClassToken_knownStructures, JSCellButterfly::offsetOfData() + ClassToken::knownStructuresSlot * sizeof(EncodedJSValue), OutsideDeclaredEffects, RuntimeState) \

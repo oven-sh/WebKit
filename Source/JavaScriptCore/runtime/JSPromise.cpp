@@ -27,7 +27,9 @@
 #include "JSPromise.h"
 
 #include "AOTAsyncResumption.h"
+#include "AOTOwnership.h"
 #include "AOTPropertyWalk.h"
+#include "AOTRemovableFeature.h"
 
 #include "BuiltinNames.h"
 #include "CodeBlock.h"
@@ -53,6 +55,7 @@
 #include "Microtask.h"
 #include "MicrotaskQueueInlines.h"
 #include "ObjectConstructor.h"
+#include "ThreadReactions.h"
 #include "TopExceptionScope.h"
 #include "VMInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
@@ -80,11 +83,35 @@ static ALWAYS_INLINE bool runsInSynchronousModuleQueue(VM& vm, InternalMicrotask
 }
 #endif
 
+// See sizeOfCell().
+static ALWAYS_INLINE void* allocatePromise(VM& vm)
+{
+    size_t size = vm.promiseSpace().cellSize();
+    __builtin_assume(!(size % JSPromise::atomSize));
+    return allocateCell<JSPromise>(vm, size);
+}
+
+// Inline, it would cost each allocation the saving of three registers.
+template<typename Create>
+static NEVER_INLINE JSPromise* createPromiseInNextInterval(VM& vm, Structure* structure)
+{
+    return Create()(vm, structure);
+}
+
 JSPromise* JSPromise::create(VM& vm, Structure* structure)
 {
-    JSPromise* promise = new (NotNull, allocateCell<JSPromise>(vm)) JSPromise(vm, structure);
-    promise->finishCreation(vm);
-    return promise;
+#if ENABLE(AOT)
+    // Where this is inlined, the caller's StructureID is decoded before the allocation. See find-structures-decoded-behind-calls.py.
+    structure = WTF::opaque(structure);
+#endif
+    auto create = [](VM& vm, Structure* structure) ALWAYS_INLINE_LAMBDA {
+        JSPromise* promise = new (NotNull, allocatePromise(vm)) JSPromise(vm, structure);
+        promise->finishCreation(vm);
+        return promise;
+    };
+    if (!vm.promiseSpace().allocatorFor(0, AllocatorForMode::MustAlreadyHaveAllocator).localAllocator()->hasCellInInterval()) [[unlikely]]
+        return createPromiseInNextInterval<decltype(create)>(vm, structure);
+    return create(vm, structure);
 }
 
 JSPromise* JSPromise::createWithInitialValues(VM& vm, Structure* structure)
@@ -206,38 +233,185 @@ JSPromise* JSPromise::rejectedPromiseWithCaughtException(JSGlobalObject* globalO
     return rejectedPromise(globalObject, exception->value());
 }
 
+// What the owner of a promise does without its lock (docs/Threads.md, "Owners"). False if nothing has been done.
+class PromiseWithThreads {
+public:
+    // The function allocates no cell, takes no lock and queues no job.
+    static ALWAYS_INLINE bool tryAsOwner([[maybe_unused]] JSPromise* promise, [[maybe_unused]] const Invocable<bool()> auto& function)
+    {
+#if ENABLE(AOT)
+        if (auto* words = AOT::Ownership::tryBeginSectionAsOwner(promise)) [[likely]] {
+            bool isDone = function();
+            AOT::Ownership::endSection(*words);
+            return isDone;
+        }
+#endif
+        return false;
+    }
+
+    static ALWAYS_INLINE bool mayHaveReactionsOfOthers(JSPromise* promise, VM& vm)
+    {
+        return promise->hasReaction() && promise->registrant() != vm.synchronizationState().registrant;
+    }
+
+    static ALWAYS_INLINE bool tryNoteFirstRegistrant(JSPromise* promise, VM& vm)
+    {
+        return promise->status() == JSPromise::Status::Pending && !promise->hasReaction() && (promise->registrant() = vm.synchronizationState().registrant);
+    }
+
+    static ALWAYS_INLINE void noteRegistrant(JSPromise* promise, VM& vm)
+    {
+        if (promise->status() == JSPromise::Status::Pending && !tryNoteFirstRegistrant(promise, vm))
+            callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::willAdd>(vm, promise);
+    }
+
+    // False if it is left to the caller, who still has the lock then.
+    static ALWAYS_INLINE bool trySettleForOthers(JSPromise* promise, VM& vm, JSPromise::Status status, JSValue value, CellLocker& locker)
+    {
+        if (promise->status() != JSPromise::Status::Pending) [[unlikely]]
+            return true;
+        return mayHaveReactionsOfOthers(promise, vm) && callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::trySettleForOthers>(vm, promise, status, value, locker);
+    }
+
+    static NEVER_INLINE void reject(JSPromise*, VM&, JSValue);
+    static NEVER_INLINE void then(JSPromise*, VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability);
+
+#if USE(BUN_JSC_ADDITIONS)
+    static NEVER_INLINE void addReaction(JSPromise*, VM&, InternalMicrotask, JSCell*, JSValue context, JSValue asyncContext);
+
+    static ALWAYS_INLINE bool tryFulfill(JSPromise* promise, VM& vm, JSValue value)
+    {
+        using Kind = JSPromise::InlineReactionKind;
+        constexpr auto fulfilled = static_cast<uint8_t>(JSPromise::Status::Fulfilled);
+        uint16_t flags = 0;
+        JSCell* cell = nullptr;
+        JSValue slot;
+        bool isFulfilled = !vm.synchronousModuleQueue() && tryAsOwner(promise, [&] ALWAYS_INLINE_LAMBDA {
+            if (promise->status() != JSPromise::Status::Pending || mayHaveReactionsOfOthers(promise, vm))
+                return false;
+            flags = promise->flags();
+            cell = promise->payloadCell();
+            slot = promise->m_slot.get();
+            promise->m_slot.setWithoutWriteBarrier(value);
+            promise->setPackedCell(vm, (flags & ~(JSPromise::inlineReactionKindMask | JSPromise::inlineReactionMicrotaskMask | JSPromise::inlineReactionAsyncContextFlag)) | fulfilled, nullptr);
+            return true;
+        });
+        if (!isFulfilled)
+            return false;
+
+        switch (static_cast<Kind>((flags & JSPromise::inlineReactionKindMask) >> JSPromise::inlineReactionKindShift)) {
+        case Kind::None:
+            if (cell)
+                JSPromise::triggerPromiseReactions(vm, promise->realm(), JSPromise::Status::Fulfilled, uncheckedDowncast<JSPromiseReaction>(cell), value);
+            break;
+        case Kind::InternalMicrotask: {
+            auto task = static_cast<InternalMicrotask>((flags & JSPromise::inlineReactionMicrotaskMask) >> JSPromise::inlineReactionMicrotaskShift);
+            bool cellIsAsyncContext = flags & JSPromise::inlineReactionAsyncContextFlag;
+            promise->realm()->queueMicrotask(vm, task, fulfilled, cell && !cellIsAsyncContext ? JSValue(cell) : jsUndefined(), value, slot, cellIsAsyncContext ? JSValue(cell) : JSValue());
+            break;
+        }
+        case Kind::FulfillHandler:
+            promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, fulfilled, cell, slot, value);
+            break;
+        case Kind::RejectHandler:
+            promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, fulfilled, cell, value, jsUndefined());
+            break;
+        }
+        return true;
+    }
+#endif
+};
+
+bool JSPromise::trySetFlagUnderLock(uint16_t flag)
+{
+    if (flags() & flag)
+        return false;
+    auto trySet = [&] ALWAYS_INLINE_LAMBDA {
+        if (flags() & flag)
+            return false;
+        setFlags(flags() | flag);
+        return true;
+    };
+    if (PromiseWithThreads::tryAsOwner(this, trySet)) [[likely]]
+        return true;
+    CellLocker threadLocker { this };
+    return trySet();
+}
+
+ALWAYS_INLINE bool JSPromise::trySetFirstResolvingFunctionCalled()
+{
+    if (isFirstResolvingFunctionCalled())
+        return false;
+    if (threadsEnabled()) [[unlikely]]
+        return trySetFlagUnderLock(isFirstResolvingFunctionCalledFlag);
+    setFlags(flags() | isFirstResolvingFunctionCalledFlag);
+    return true;
+}
+
+// Reacting to a fulfilled promise changes nothing in it, so any number of threads can await a cached one.
+static ALWAYS_INLINE JSCell* cellToLockForReaction(JSPromise* promise)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return promise->status() != JSPromise::Status::Fulfilled ? promise : nullptr;
+    return nullptr;
+}
+
+// A locker in the function itself would cost it its tail calls with the option off.
+template<auto function, typename... Arguments>
+static NEVER_INLINE void addReactionUnderLock(JSPromise* promise, VM& vm, Arguments... arguments)
+{
+    CellLocker threadLocker { cellToLockForReaction(promise) };
+    if (promise->status() != JSPromise::Status::Pending && (promise->flags() & JSPromise::mayHaveUndeliveredReactionsFlag)) [[unlikely]] {
+        threadLocker.unlockEarly();
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::queueEarlierReactions>(vm, promise);
+        CellLocker again { cellToLockForReaction(promise) };
+        return (promise->*function)(vm, arguments...);
+    }
+    PromiseWithThreads::noteRegistrant(promise, vm);
+    (promise->*function)(vm, arguments...);
+}
+
 void JSPromise::resolve(JSGlobalObject* globalObject, VM& vm, JSValue value)
 {
     ASSERT(!value.inherits<Exception>());
-    if (!isFirstResolvingFunctionCalled()) {
-        setFlags(flags() | isFirstResolvingFunctionCalledFlag);
+    if (trySetFirstResolvingFunctionCalled())
         resolvePromise(globalObject, vm, value);
-    }
 }
 
 void JSPromise::reject(VM& vm, JSValue value)
 {
     ASSERT(!value.inherits<Exception>());
-    if (!isFirstResolvingFunctionCalled()) {
-        setFlags(flags() | isFirstResolvingFunctionCalledFlag);
+    if (trySetFirstResolvingFunctionCalled())
         rejectPromise(vm, value);
-    }
 }
 
 void JSPromise::fulfill(VM& vm, JSValue value)
 {
     ASSERT(!value.inherits<Exception>());
-    if (!isFirstResolvingFunctionCalled()) {
-        setFlags(flags() | isFirstResolvingFunctionCalledFlag);
+    if (trySetFirstResolvingFunctionCalled())
         fulfillPromise(vm, value);
-    }
+}
+
+void JSPromise::leaveReactionsToSettler()
+{
+    RELEASE_ASSERT(threadsEnabled());
+    CellLocker threadLocker { this };
+    if (status() == Status::Pending)
+        registrant() = ThreadReactions::whoeverSettles | (registrant() & ThreadReactions::followsOthers);
+}
+
+JSPromise* JSPromise::ofResolveFunction(JSValue value)
+{
+    auto* function = dynamicDowncast<JSFunctionWithFields>(value);
+    if (!function || function->nativeFunction() != toTagged(promiseFirstResolvingFunctionResolve))
+        return nullptr;
+    return uncheckedDowncast<JSPromise>(function->getField(JSFunctionWithFields::Field::FirstResolvingPromise));
 }
 
 void JSPromise::pipeFrom(VM& vm, JSPromise* from)
 {
-    if (isFirstResolvingFunctionCalled())
+    if (!trySetFirstResolvingFunctionCalled())
         return;
-    setFlags(flags() | isFirstResolvingFunctionCalledFlag);
 
     from->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseFulfillWithoutHandlerJob, this, jsUndefined());
 }
@@ -249,10 +423,12 @@ void JSPromise::performPromiseThenExported(VM& vm, JSGlobalObject* globalObject,
 
 void JSPromise::rejectAsHandled(VM& vm, JSValue value)
 {
+    CellLocker threadLocker { this };
     // Setting isHandledFlag before calling reject since this removes round-trip between JSC and PromiseRejectionTracker, and it does not show an user-observable behavior.
     if (!isFirstResolvingFunctionCalled()) {
-        markAsHandled();
-        reject(vm, value);
+        setFlags(flags() | isHandledFlag | isFirstResolvingFunctionCalledFlag);
+        threadLocker.unlockEarly();
+        rejectPromise(vm, value);
     }
 }
 
@@ -350,8 +526,15 @@ JSPromiseReaction* JSPromise::reactionHead(VM& vm)
     return uncheckedDowncast<JSPromiseReaction>(payloadCell());
 }
 
+// For functions whose callers have seen the promise pending without holding its lock.
+static ALWAYS_INLINE bool hasBeenSettledByAnotherThread(const JSPromise* promise)
+{
+    return threadsEnabled() && promise->status() != JSPromise::Status::Pending;
+}
+
 JSValue JSPromise::asyncStackTraceContext() const
 {
+    SharedCellLocker threadLocker { this };
     if (status() != Status::Pending)
         return { };
     switch (inlineReactionKind()) {
@@ -389,6 +572,9 @@ JSPromise* JSPromise::promiseForReactionCell(JSCell* cell)
 
 void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>& callback) const
 {
+    SharedCellLocker threadLocker { this };
+    if (hasBeenSettledByAnotherThread(this)) [[unlikely]]
+        return;
     ASSERT(status() == Status::Pending);
     switch (inlineReactionKind()) {
     case InlineReactionKind::None: {
@@ -474,6 +660,7 @@ bool JSPromise::hasUnhandledRejectionChain() const
         if (!visitedPromises.add(promise).isNewEntry)
             continue;
 
+        SharedCellLocker threadLocker { promise };
         if (promise->status() != Status::Pending)
             continue;
 
@@ -534,7 +721,38 @@ bool JSPromise::hasUnhandledRejectionChain() const
     return false;
 }
 
+void PromiseWithThreads::then(JSPromise* promise, VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    auto hasNoReaction = [&] ALWAYS_INLINE_LAMBDA {
+        return tryNoteFirstRegistrant(promise, vm);
+    };
+    // Compiled code adds a single handler by itself.
+    if (tryAsOwner(promise, hasNoReaction) && onRejected.isCallable() && onFulfilled.isCallable()) {
+        JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+        auto* reaction = asyncContext.isUndefined() ? JSFullPromiseReaction::create(vm, promiseOrCapability, onFulfilled, onRejected, jsUndefined(), nullptr)
+            : JSFullPromiseReaction::createWithAsyncContext(vm, promiseOrCapability, onFulfilled, onRejected, asyncContext, nullptr);
+        bool isAdded = tryAsOwner(promise, [&] ALWAYS_INLINE_LAMBDA {
+            if (!hasNoReaction())
+                return false;
+            promise->setPackedCell(vm, promise->flags() | JSPromise::isHandledFlag, reaction);
+            return true;
+        });
+        if (isAdded) [[likely]]
+            return;
+    }
+#endif
+    addReactionUnderLock<&JSPromise::performPromiseThenImpl>(promise, vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
+}
+
 void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return PromiseWithThreads::then(this, vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
+    performPromiseThenImpl(vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
+}
+
+ALWAYS_INLINE void JSPromise::performPromiseThenImpl(VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
 {
     bool fulfilledCallable = onFulfilled.isCallable();
     bool rejectedCallable = onRejected.isCallable();
@@ -620,9 +838,6 @@ void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue
 #if USE(BUN_JSC_ADDITIONS)
 void JSPromise::performPromiseThenWithContext(VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability, JSValue userContext)
 {
-    bool fulfilledCallable = onFulfilled.isCallable();
-    bool rejectedCallable = onRejected.isCallable();
-
     // PromiseReactionJob unwraps an InternalFieldTuple context as [userContext,
     // asyncContext], so pair the two when an async context is captured - and also
     // when userContext is itself an InternalFieldTuple (e.g. the ReadableStream
@@ -631,6 +846,16 @@ void JSPromise::performPromiseThenWithContext(VM& vm, JSGlobalObject* globalObje
     JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
     if (!asyncContext.isUndefined() || userContext.inherits<InternalFieldTuple>())
         context = InternalFieldTuple::create(vm, globalObject->internalFieldTupleStructure(), userContext, asyncContext);
+
+    if (threadsEnabled()) [[unlikely]]
+        return addReactionUnderLock<&JSPromise::performPromiseThenWithContextImpl>(this, vm, globalObject, onFulfilled, onRejected, promiseOrCapability, context);
+    performPromiseThenWithContextImpl(vm, globalObject, onFulfilled, onRejected, promiseOrCapability, context);
+}
+
+ALWAYS_INLINE void JSPromise::performPromiseThenWithContextImpl(VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability, JSValue context)
+{
+    bool fulfilledCallable = onFulfilled.isCallable();
+    bool rejectedCallable = onRejected.isCallable();
 
     switch (status()) {
     case JSPromise::Status::Pending: {
@@ -666,7 +891,27 @@ void JSPromise::performPromiseThenWithContext(VM& vm, JSGlobalObject* globalObje
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)
+void PromiseWithThreads::addReaction(JSPromise* promise, VM& vm, InternalMicrotask task, JSCell* cell, JSValue context, JSValue asyncContext)
+{
+    bool hasAsyncContext = asyncContext && !asyncContext.isUndefined();
+    bool isAdded = (!hasAsyncContext || (!cell && asyncContext.isCell())) && tryAsOwner(promise, [&] ALWAYS_INLINE_LAMBDA {
+        if (!tryNoteFirstRegistrant(promise, vm))
+            return false;
+        promise->setInlineMicrotaskReaction(vm, task, hasAsyncContext ? asyncContext.asCell() : cell, context, hasAsyncContext ? JSPromise::inlineReactionAsyncContextFlag : 0);
+        return true;
+    });
+    if (!isAdded)
+        addReactionUnderLock<&JSPromise::performPromiseThenWithInternalMicrotaskImpl>(promise, vm, task, cell, context, asyncContext);
+}
+
 void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotask task, JSCell* cell, JSValue context, JSValue asyncContext)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return PromiseWithThreads::addReaction(this, vm, task, cell, context, asyncContext);
+    performPromiseThenWithInternalMicrotaskImpl(vm, task, cell, context, asyncContext);
+}
+
+ALWAYS_INLINE void JSPromise::performPromiseThenWithInternalMicrotaskImpl(VM& vm, InternalMicrotask task, JSCell* cell, JSValue context, JSValue asyncContext)
 {
     // Only the tasks that take no cell argument (the await family) capture an
     // async context; it travels in the slots the cell would use.
@@ -675,6 +920,9 @@ void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotas
 #else
 void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotask task, JSCell* cell, JSValue context)
 {
+    CellLocker threadLocker { cellToLockForReaction(this) };
+    if (threadsEnabled()) [[unlikely]]
+        PromiseWithThreads::noteRegistrant(this, vm);
 #endif
     JSValue cellValue = cell ? JSValue(cell) : jsUndefined();
     switch (status()) {
@@ -741,6 +989,15 @@ void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotas
     }
 }
 
+// Asked ahead of the walk, during which another thread can add `then` to a dictionary and flatten it.
+static ALWAYS_INLINE bool shouldCacheNonThenableState(Structure* structure, Structure::DefinitelyNonThenableState state)
+{
+    if (state != Structure::DefinitelyNonThenableState::NotComputed || structure->isDictionary()) [[likely]]
+        return false;
+    subscriptionFence();
+    return true;
+}
+
 #if ENABLE(AOT)
 static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* object, JSGlobalObject* globalObject, Structure* structure, Structure::DefinitelyNonThenableState state)
 {
@@ -750,7 +1007,8 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
 
     UniquedStringImpl* then = globalObject->vm().propertyNames->then.impl();
     if (state == Structure::DefinitelyNonThenableState::NotComputed && structure->isCompiledStructure() && structure->realm() == globalObject) {
-        switch (AOT::PropertyWalk::hasPropertyOnChain(structure, then)) {
+        std::optional<SharedStateLocker> chainLocker;
+        switch (AOT::PropertyWalk::hasPropertyOnChain(structure, then, chainLocker)) {
         case AOT::PropertyWalk::Presence::Absent:
             structure->setDefinitelyNonThenableState(Structure::DefinitelyNonThenableState::NonThenable);
             return true;
@@ -762,6 +1020,7 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
         }
     }
 
+    bool shouldCache = shouldCacheNonThenableState(structure, state);
     bool result = true;
     bool dependsOnObjectState = false;
     bool isChainFixed = true;
@@ -788,7 +1047,7 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
         current = holder ? holder->structure() : nullptr;
     }
 
-    if (state == Structure::DefinitelyNonThenableState::NotComputed && !structure->isDictionary()) [[unlikely]] {
+    if (shouldCache) [[unlikely]] {
         // A `true` result is cacheable only when no object above this one can gain `then`:
         // each either has immutable properties or is Object.prototype, whose `then`
         // absence promiseThenWatchpointSet watches.
@@ -805,6 +1064,8 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
 }
 #endif
 
+static NEVER_INLINE bool isDefinitelyNonThenableSlow(JSObject*, JSGlobalObject*, Structure*, Structure::DefinitelyNonThenableState);
+
 bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
 {
     if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
@@ -816,11 +1077,17 @@ bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
         return true;
     if (state == Structure::DefinitelyNonThenableState::MaybeThenable)
         return false;
+    return isDefinitelyNonThenableSlow(object, globalObject, structure, state);
+}
+
+bool isDefinitelyNonThenableSlow([[maybe_unused]] JSObject* object, [[maybe_unused]] JSGlobalObject* globalObject, Structure* structure, Structure::DefinitelyNonThenableState state)
+{
 #if ENABLE(AOT)
     if (globalObject->vm().hasCompiledCode()) [[unlikely]]
         return isDefinitelyNonThenableWithCompiledCode(object, globalObject, structure, state);
 #endif
 
+    bool shouldCache = shouldCacheNonThenableState(structure, state);
     bool result = true;
     auto* current = structure;
     while (current) {
@@ -838,7 +1105,7 @@ bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
     // so the cached state could become stale (e.g. caching NonThenable, then adding `then`).
     // Give up caching entirely for them; the per-call walk above remains correct because
     // `hasSpecialProperties` is updated in place even for dictionaries.
-    if (state == Structure::DefinitelyNonThenableState::NotComputed && !structure->isDictionary()) [[unlikely]] {
+    if (shouldCache) [[unlikely]] {
         if (!result) {
             // Always safe: a stale `false` only loses the optimization, never miscompiles.
             structure->setDefinitelyNonThenableState(Structure::DefinitelyNonThenableState::MaybeThenable);
@@ -892,6 +1159,7 @@ ALWAYS_INLINE void JSPromise::settleInlineInternalMicrotask(VM& vm, JSGlobalObje
 #if ENABLE(AOT)
 std::optional<JSPromise::InlineJob> JSPromise::tryFulfillTakingInlineJob(VM& vm, JSValue argument)
 {
+    CellLocker threadLocker { this };
     uint16_t currentFlags = flags();
     if ((currentFlags & (stateMask | isFirstResolvingFunctionCalledFlag)) || (currentFlags & inlineReactionKindMask) != (static_cast<uint16_t>(InlineReactionKind::InternalMicrotask) << inlineReactionKindShift))
         return std::nullopt;
@@ -899,6 +1167,12 @@ std::optional<JSPromise::InlineJob> JSPromise::tryFulfillTakingInlineJob(VM& vm,
     if (cell && !(currentFlags & inlineReactionAsyncContextFlag))
         return std::nullopt;
     InlineJob job { static_cast<InternalMicrotask>((currentFlags & inlineReactionMicrotaskMask) >> inlineReactionMicrotaskShift), m_slot.get(), cell ? JSValue(cell) : jsUndefined() };
+    if (threadsEnabled()) [[unlikely]] {
+        if (PromiseWithThreads::mayHaveReactionsOfOthers(this, vm))
+            return std::nullopt;
+        // As in fulfillPromiseUnderLock().
+        WTF::loadStoreFence();
+    }
     setSlot(vm, argument);
     setPackedCell(vm, (currentFlags & ~(inlineReactionKindMask | inlineReactionMicrotaskMask | inlineReactionAsyncContextFlag)) | isFirstResolvingFunctionCalledFlag | static_cast<uint16_t>(Status::Fulfilled), nullptr);
     return job;
@@ -923,7 +1197,21 @@ ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* global
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(newStatus), resultPromise, argument, jsUndefined());
 }
 
+void PromiseWithThreads::reject(JSPromise* promise, VM& vm, JSValue argument)
+{
+    CellLocker threadLocker { promise };
+    if (!trySettleForOthers(promise, vm, JSPromise::Status::Rejected, argument, threadLocker))
+        promise->rejectPromiseImpl(vm, argument);
+}
+
 void JSPromise::rejectPromise(VM& vm, JSValue argument)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return PromiseWithThreads::reject(this, vm, argument);
+    rejectPromiseImpl(vm, argument);
+}
+
+void JSPromise::rejectPromiseImpl(VM& vm, JSValue argument)
 {
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
@@ -957,6 +1245,8 @@ void JSPromise::rejectPromise(VM& vm, JSValue argument)
 // Storing a non-cell needs no write barrier, so splitting on that keeps the common path free of calls, removing stack frame.
 void JSPromise::fulfillPromise(VM& vm, JSValue argument)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return fulfillPromiseUnderLock(vm, argument);
     if (argument.isCell()) [[unlikely]]
         return fulfillPromiseWithCell(vm, argument.asCell());
     fulfillPromiseImpl(vm, argument);
@@ -965,6 +1255,19 @@ void JSPromise::fulfillPromise(VM& vm, JSValue argument)
 NEVER_INLINE void JSPromise::fulfillPromiseWithCell(VM& vm, JSCell* argument)
 {
     fulfillPromiseImpl(vm, argument);
+}
+
+NEVER_INLINE void JSPromise::fulfillPromiseUnderLock(VM& vm, JSValue argument)
+{
+    // What this thread has done happens before the reactions of those that find the promise fulfilled, which take no lock.
+    WTF::loadStoreFence();
+#if USE(BUN_JSC_ADDITIONS)
+    if (PromiseWithThreads::tryFulfill(this, vm, argument)) [[likely]]
+        return;
+#endif
+    CellLocker threadLocker { this };
+    if (!PromiseWithThreads::trySettleForOthers(this, vm, Status::Fulfilled, argument, threadLocker)) [[likely]]
+        fulfillPromiseImpl(vm, argument);
 }
 
 ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
@@ -995,31 +1298,29 @@ ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
     }
 }
 
-void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue resolution)
+// Out of line, so that resolving with any other value saves no registers.
+static NEVER_INLINE void resolvePromiseWithObject(JSPromise* promiseToResolve, JSGlobalObject* globalObject, VM& vm, JSValue resolution)
 {
-    if (resolution == this) [[unlikely]] {
+    if (resolution == promiseToResolve) [[unlikely]] {
         Structure* errorStructure = globalObject->errorStructure(ErrorType::TypeError);
         auto* error = ErrorInstance::create(vm, errorStructure, "Cannot resolve a promise with itself"_s, jsUndefined(), nullptr, TypeNothing, ErrorType::TypeError, false);
-        return rejectPromise(vm, error);
+        return promiseToResolve->rejectPromise(vm, error);
     }
-
-    if (!resolution.isObject())
-        return fulfillPromise(vm, resolution);
 
     auto* resolutionObject = asObject(resolution);
     if (resolutionObject->inherits<JSPromise>()) {
         auto* promise = uncheckedDowncast<JSPromise>(resolutionObject);
         if (promise->isThenFastAndNonObservable()) {
 #if USE(BUN_JSC_ADDITIONS)
-            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, this, AsyncContextSwapScope::current(vm, globalObject));
+            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, promiseToResolve, AsyncContextSwapScope::current(vm, globalObject));
 #else
-            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, this, jsUndefined());
+            return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, promiseToResolve, jsUndefined());
 #endif
         }
     }
 
     if (isDefinitelyNonThenable(resolutionObject, globalObject))
-        return fulfillPromise(vm, resolution);
+        return promiseToResolve->fulfillPromise(vm, resolution);
 
     JSValue then;
     JSValue error;
@@ -1033,16 +1334,23 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
         }
     }
     if (error) [[unlikely]]
-        return rejectPromise(vm, error);
+        return promiseToResolve->rejectPromise(vm, error);
 
     if (!then.isCallable()) [[likely]]
-        return fulfillPromise(vm, resolutionObject);
+        return promiseToResolve->fulfillPromise(vm, resolutionObject);
 
 #if USE(BUN_JSC_ADDITIONS)
-    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, this, AsyncContextSwapScope::current(vm, globalObject));
+    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve, AsyncContextSwapScope::current(vm, globalObject));
 #else
-    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, this);
+    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve);
 #endif
+}
+
+NEVER_INLINE void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue resolution)
+{
+    if (!resolution.isObject())
+        return fulfillPromise(vm, resolution);
+    resolvePromiseWithObject(this, globalObject, vm, resolution);
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionResolve, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -1050,12 +1358,14 @@ JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionResolve, (JSGlobalObject* globa
     VM& vm = globalObject->vm();
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
+    CellLocker threadLocker { callee->getField(JSFunctionWithFields::Field::ResolvingPromise).asCell() };
     auto* other = dynamicDowncast<JSFunctionWithFields>(callee->getField(JSFunctionWithFields::Field::ResolvingOther));
     if (!other) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     callee->setField(vm, JSFunctionWithFields::Field::ResolvingOther, jsNull());
     other->setField(vm, JSFunctionWithFields::Field::ResolvingOther, jsNull());
+    threadLocker.unlockEarly();
 
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::ResolvingPromise));
     JSValue argument = callFrame->argument(0);
@@ -1069,12 +1379,14 @@ JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionReject, (JSGlobalObject* global
     VM& vm = globalObject->vm();
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
+    CellLocker threadLocker { callee->getField(JSFunctionWithFields::Field::ResolvingPromise).asCell() };
     auto* other = dynamicDowncast<JSFunctionWithFields>(callee->getField(JSFunctionWithFields::Field::ResolvingOther));
     if (!other) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     callee->setField(vm, JSFunctionWithFields::Field::ResolvingOther, jsNull());
     other->setField(vm, JSFunctionWithFields::Field::ResolvingOther, jsNull());
+    threadLocker.unlockEarly();
 
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::ResolvingPromise));
     JSValue argument = callFrame->argument(0);
@@ -1153,6 +1465,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseCapabilityExecutor, (JSGlobalObject* globalObjec
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
+    CellLocker threadLocker { callee };
     JSValue resolve = callee->getField(JSFunctionWithFields::Field::ExecutorResolve);
     if (!resolve.isUndefined()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "resolve function is already set"_s);
@@ -1203,6 +1516,12 @@ std::tuple<JSFunction*, JSFunction*> JSPromise::createFirstResolvingFunctions(VM
 #if USE(BUN_JSC_ADDITIONS)
 std::tuple<JSFunction*, JSFunction*> JSPromise::createResolvingFunctionsWithInternalMicrotask(VM& vm, JSGlobalObject* globalObject, InternalMicrotask task, JSValue context, JSValue asyncContext)
 {
+    // Any thread may call them, and only a promise knows whose job it is.
+    if (threadsEnabled()) [[unlikely]] {
+        JSPromise* promise = create(vm, globalObject->promiseStructure());
+        promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context, asyncContext);
+        return promise->createFirstResolvingFunctions(vm, globalObject);
+    }
     auto* resolve = JSFunctionWithFields::create(vm, globalObject, vm.promiseResolvingFunctionResolveWithInternalMicrotaskExecutable());
     auto* reject = JSFunctionWithFields::create(vm, globalObject, vm.promiseResolvingFunctionRejectWithInternalMicrotaskExecutable());
 
@@ -1339,6 +1658,9 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
 #define BUN_ASYNC_CONTEXT
 #endif
 
+    if (!resolution.isObject())
+        return fulfillWithInternalMicrotask(vm, globalObject, resolution, task, context BUN_ASYNC_CONTEXT);
+
     if (resolution.inherits<JSPromise>()) {
         auto* promise = uncheckedDowncast<JSPromise>(resolution);
         if (promise->realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, promise)) [[likely]]
@@ -1440,6 +1762,19 @@ void JSPromise::fulfillWithInternalMicrotask(VM& vm, JSGlobalObject* globalObjec
 }
 #endif
 
+static NEVER_INLINE bool inheritsThen(JSPromise* promise, JSGlobalObject* globalObject)
+{
+    if (promise->getPrototypeDirect() != globalObject->promisePrototype() || isRestrictedToThread(promise))
+        return false;
+
+    VM& vm = globalObject->vm();
+    SharedCellLocker threadLocker { promise };
+    if (promise->getDirectOffset(vm, vm.propertyNames->then) != invalidOffset)
+        return false;
+
+    return true;
+}
+
 bool JSPromise::isThenFastAndNonObservable()
 {
     JSGlobalObject* globalObject = this->realm();
@@ -1450,14 +1785,7 @@ bool JSPromise::isThenFastAndNonObservable()
     if (structure == globalObject->promiseStructure())
         return true;
 
-    if (getPrototypeDirect() != globalObject->promisePrototype())
-        return false;
-
-    VM& vm = globalObject->vm();
-    if (getDirectOffset(vm, vm.propertyNames->then) != invalidOffset)
-        return false;
-
-    return true;
+    return inheritsThen(this, globalObject);
 }
 
 JSObject* promiseSpeciesConstructor(JSGlobalObject* globalObject, JSObject* thisObject)

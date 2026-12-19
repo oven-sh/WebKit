@@ -218,6 +218,8 @@ NODELETE bool isWellFormedCurrencyCode(StringView);
 
 bool ensureCollationIsAvailable(JSGlobalObject*);
 
+void setConstructorOfIntlPrototype(VM&, JSObject* prototype, JSObject* constructor);
+
 std::optional<Vector<char, 32>> canonicalizeLocaleIDWithoutNullTerminator(const char* localeID);
 
 struct UFieldPositionIteratorDeleter {

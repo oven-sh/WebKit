@@ -87,6 +87,8 @@ private:
     static void destroy(JSCell*);
     void finishCreation(VM&);
 
+    static Symbol* findOrCreateForAllThreads(VM&, SymbolImpl&);
+
     PrivateName m_privateName;
     WriteBarrier<JSString> m_description;
     WriteBarrier<JSString> m_string;

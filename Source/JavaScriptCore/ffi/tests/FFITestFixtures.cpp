@@ -346,6 +346,15 @@ double ffi_call_cb_ret_f64(double (*cb)(void)) { return cb(); }
 const char* ffi_call_cb_ret_cstring(const char* (*cb)(void)) { return cb(); }
 void* ffi_call_cb_ret_ptr(void* (*cb)(void)) { return cb(); }
 
+uint32_t ffi_call_cb_then_wait(uint32_t* (*cb)(void), uint32_t* p)
+{
+    uint32_t* result = cb();
+    WTF::atomicStore(p, 1U);
+    while (WTF::atomicLoad(p) == 1)
+        Thread::yield();
+    return *result;
+}
+
 uint32_t ffi_call_cb_then_read_u32(uint32_t (*cb)(void), uint32_t* p)
 {
     cb();
@@ -778,6 +787,7 @@ std::span<const FFIFixtureEntry> ffiTestFixtures()
         FFI_FIXTURE(ffi_call_cb_ret_cstring),
         FFI_FIXTURE(ffi_call_cb_ret_ptr),
         FFI_FIXTURE(ffi_call_cb_then_read_u32),
+        FFI_FIXTURE(ffi_call_cb_then_wait),
         FFI_FIXTURE(ffi_canary_call),
         FFI_FIXTURE(ffi_sum_i32_x10),
         FFI_FIXTURE(ffi_call_cb_from_thread),

@@ -23,12 +23,15 @@
 #include "AOTOwnPropertyBuiltinEmitter.h"
 #include "AOTPromiseBuiltinEmitter.h"
 #include "AOTRegExpBuiltinEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStringBuiltinEmitter.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
 void InlineBuiltinEmitter::generate(const InlineCall& call)
 {
+    if (call.context().isShared() && SharedElementEmitter(generator()).tryGenerate(call)) [[unlikely]]
+        return;
     switch (call.builtin()) {
 #include "AOTSchemaInlineBuiltinDispatch.inc"
     }

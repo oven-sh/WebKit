@@ -393,6 +393,7 @@ struct SummaryChange {
     bool getterEscapesOnlyThroughLink { false };
     bool accessorEscapesOnlyThroughLink { false };
     bool fillsObjectBeingMade { false };
+    bool isCallThatTakesAttributes { false };
     uint32_t getterInSight { noSummaryNode };
     uint32_t setterInSight { noSummaryNode };
     bool laysValueInSight { false };
@@ -708,6 +709,8 @@ struct ThinSummary : SummaryWithoutLists {
     struct NameThatLoaderTakes {
         uint32_t read { 0 };
         VariableID variable;
+        // If the module's value is a literal with this key: what the literal holds there flows into the variable too.
+        PropertyKeyID keyInLiteral { };
     };
 
     struct Inspection {

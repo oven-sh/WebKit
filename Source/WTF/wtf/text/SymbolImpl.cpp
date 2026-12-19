@@ -95,10 +95,11 @@ RegisteredSymbolImpl::RegisteredSymbolImpl(std::span<const char16_t> characters,
 // normal hash would lead to lots of conflicts.
 unsigned SymbolImpl::nextHashForSymbol()
 {
-    static unsigned s_nextHashForSymbol = 0;
-    s_nextHashForSymbol += 1 << s_flagCount;
-    s_nextHashForSymbol |= 1u << 31;
-    return s_nextHashForSymbol;
+    // Two threads can get the same hash.
+    static constinit std::atomic<unsigned> s_lastHashForSymbol;
+    unsigned hash = (s_lastHashForSymbol.load(std::memory_order_relaxed) + (1 << s_flagCount)) | 1u << 31;
+    s_lastHashForSymbol.store(hash, std::memory_order_relaxed);
+    return hash;
 }
 
 Ref<SymbolImpl> SymbolImpl::create(StringImpl& rep)

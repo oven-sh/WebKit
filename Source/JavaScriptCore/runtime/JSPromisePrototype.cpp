@@ -93,6 +93,18 @@ void JSPromisePrototype::addOwnInternalSlots(VM& vm, JSGlobalObject* globalObjec
     putDirectWithoutTransition(vm, vm.propertyNames->builtinNames().thenPrivateName(), globalObject->promiseProtoThenFunction(), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
 }
 
+static ALWAYS_INLINE bool inheritsPromiseConstructor(VM& vm, JSPromise* thisObject)
+{
+    if (isRestrictedToThread(thisObject))
+        return false;
+
+    if (!thisObject->hasCustomProperties())
+        return true;
+
+    SharedCellLocker threadLocker { thisObject };
+    return thisObject->getDirectOffset(vm, vm.propertyNames->constructor) == invalidOffset;
+}
+
 bool promiseSpeciesWatchpointIsValid(VM& vm, JSPromise* thisObject)
 {
     auto* structure = thisObject->structure();
@@ -108,10 +120,7 @@ bool promiseSpeciesWatchpointIsValid(VM& vm, JSPromise* thisObject)
     if (promisePrototype != structure->storedPrototype(thisObject))
         return false;
 
-    if (!thisObject->hasCustomProperties())
-        return true;
-
-    return thisObject->getDirectOffset(vm, vm.propertyNames->constructor) == invalidOffset;
+    return JSC_CALL_WITH_COPY_FOR_THREADS(inheritsPromiseConstructor, std::ref(vm), thisObject);
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseProtoFuncThen, (JSGlobalObject* globalObject, CallFrame* callFrame))

@@ -144,7 +144,7 @@ public:
     static bool calendarMatchesICU(StringView temporalId, const String& icuCalId);
 
     using UDateFormatDeleter = ICUDeleter<udat_close>;
-    UDateFormat* getTemporalFormatter(VM&, TemporalFieldKind) const; // Non-owning; no clone needed (single-threaded JS).
+    UDateFormat* getTemporalFormatter(VM&, TemporalFieldKind) const; // Non-owning; no clone needed (formatting does not change it).
     std::unique_ptr<UDateFormat, UDateFormatDeleter> computeTemporalFormatter(VM&, TemporalFieldKind) const;
     std::unique_ptr<UDateFormat, UDateFormatDeleter> computeAdjustDateTimeStyleFormat(VM&, TemporalFieldKind, const Vector<char16_t, 32>& skeleton) const;
     std::unique_ptr<UDateFormat, UDateFormatDeleter> computeGetDateTimeFormat(VM&, TemporalFieldKind) const;

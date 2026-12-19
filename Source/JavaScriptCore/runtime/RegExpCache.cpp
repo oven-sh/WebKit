@@ -31,8 +31,12 @@
 
 #include "AOTRegExpRecords.h"
 #include "AOTRemovableFeature.h"
+#include "DeferGCInlines.h"
 #include "HeapCellInlines.h"
+#include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "StrongInlines.h"
+#include "VMGroup.h"
 #include "WeakInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -144,6 +148,34 @@ NEVER_INLINE RegExp* RegExp::createFromCache(VM& vm, const String& patternString
         regExp->finishCreationFromCache(vm, numSubpatterns, WTF::move(atom), specificPattern);
         return regExp;
     });
+}
+
+NEVER_INLINE RegExp* RegExp::addCopyForThread(VM& vm)
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::addCopyForThread);
+    DeferGCForAWhile deferGC(vm);
+    Locker locker { cellLock() };
+    RegExp* copy = vm.regExpCache()->lookupOrCreate(vm, m_patternString, m_flags, [&] {
+        // This one failed to parse.
+        if (m_ovector.isEmpty())
+            return createWithoutCaching(vm, m_patternString, m_flags);
+        RegExp* regExp = new (NotNull, allocateCell<RegExp>(vm)) RegExp(vm, m_patternString, m_flags);
+        regExp->finishCreationAsCopyOf(vm, *this);
+        return regExp;
+    });
+
+    unsigned index = vm.groupMember()->index();
+    auto& copies = ensureConcurrentData().copiesOfThreads;
+    if (!copies || index >= copies->length()) {
+        auto* larger = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, roundUpToPowerOfTwo(index + 4));
+        for (unsigned i = 0; i < larger->length(); ++i)
+            larger->toButterfly()->contiguous().atUnsafe(i).setWithoutWriteBarrier(copies && i < copies->length() ? copies->get(i) : JSValue());
+        publicationFence();
+        copies.set(vm, this, larger);
+    }
+    publicationFence();
+    copies->setIndex(vm, index, copy);
+    return copy;
 }
 
 NEVER_INLINE RegExp* RegExpCache::lookupOrCreate(VM& vm, const String& patternString, OptionSet<Yarr::Flags> flags)

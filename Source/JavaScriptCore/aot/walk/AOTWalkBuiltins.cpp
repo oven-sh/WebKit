@@ -33,6 +33,7 @@
 #include "AOTWalkNumberForms.h"
 #include "AOTWalkNumberGuesses.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkStringFolds.h"
 #include "AOTWalkCoroutinePromises.h"
@@ -1413,6 +1414,8 @@ private:
     BuiltinOperandTypes typesAndAspectsPassed() const;
     bool matchOverload();
 
+    bool isToJSONOfSharedDate() const { return m_builtin == Builtins::DatePrototypeToJSON && m_walker.accessesShared(AbstractHeap::NamedProperties); }
+    bool mayFindNameAddedByOtherThread() const;
     PristineAspectSet aspectsSeenOf(const Operand&) const;
     bool isProvenToLieIn(const Operand&, BuiltinTypeID) const;
     TypeID typeConvertedWithoutCode(TypeID, BuiltinConversion) const;
@@ -1756,6 +1759,28 @@ static bool membersAboveInstancesAreAsBuiltInWalkBuiltins(const Walker& walker, 
     return true;
 }
 
+// A native function looks up names such as `constructor` and `then` again, and another thread adds those without a stop.
+bool CallInWalkBuiltins::mayFindNameAddedByOtherThread() const
+{
+    if (!m_walker.accessesShared(AbstractHeap::NamedProperties))
+        return false;
+
+    // The code in line of toJSON() and search() looks nothing up. That of replace() does, but its row may run JavaScript and it always gives a string.
+    // Bun's test/js/bun/threads/compiled-pristine.test.ts races them and all the others.
+    bool isInLineOnString = m_builtin == Builtins::StringPrototypeSearch || ((m_builtin == Builtins::StringPrototypeReplace || m_builtin == Builtins::StringPrototypeReplaceAll) && m_passed.size() == 2);
+    if (isToJSONOfSharedDate() || (isInLineOnString && m_thisValue && m_thisValue->type && m_types.at(m_thisValue->type).isAnyString()))
+        return false;
+
+    auto reliesOnNames = [&](const BuiltinParameter& parameter) {
+        return parameter.accepted && std::ranges::any_of(m_table.at(parameter.accepted).parts, [](const BuiltinTypePart& part) { return part.pristine.contains(PristineAspects::Names); });
+    };
+    return std::ranges::any_of(m_table.overloadsOf(m_builtin), [&](const BuiltinOverload& row) {
+        const BuiltinImplementation& implementation = row.code.implementation;
+        return implementation.otherwise.value_or(implementation.kind) == BuiltinImplementationKind::HostCall
+            && ((row.receiver && reliesOnNames(*row.receiver)) || std::ranges::any_of(row.parameters, reliesOnNames));
+    });
+}
+
 PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) const
 {
     PristineAspectSet seen;
@@ -1774,6 +1799,9 @@ PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) cons
         return seen;
     if (operand.heirBehindLook && operand.value && findKnown(m_walker, KnownNote::ElementsOfSubclassAreSeen, operand.value))
         seen.add(PristineAspects::Storage);
+    auto isLiteralOfThisCall = [&](ValueID argument) { return findRegExpWrittenForCall(m_walker, m_call, argument) && m_walker.referenceOf(argument) == operand.written; };
+    if (mayFindNameAddedByOtherThread() && !(m_call.opcode() == Opcode::Call && std::ranges::any_of(m_call.argumentsOperands(), isLiteralOfThisCall)))
+        return seen;
     return seen | (isKnownPristine(m_walker, operand.written) ? aspectsOfObjectAsMade : PristineAspectSet());
 }
 
@@ -1965,7 +1993,7 @@ bool CallInWalkBuiltins::planOperands()
 
 bool CallInWalkBuiltins::hasNativeEntry() const
 {
-    if (BuiltinBindings::directFunctionNumberOf(m_overloadID, m_arguments.size()))
+    if (BuiltinBindings::directFunctionNumberOf(m_overloadID, m_arguments.size(), m_program.usesThreads))
         return true;
     if (m_table.at(m_overload->builtin).flags.contains(BuiltinFlag::IsCompilerHelper))
         return !BuiltinBindings::hasHost() && m_overload->code.implementation.kind == BuiltinImplementationKind::HostCall;
@@ -2038,13 +2066,15 @@ bool CallInWalkBuiltins::chooseForm()
         AccessContext context { m_program, WalkFacts(m_walker.facts()), m_walker.plan(), m_types, m_walker.currentFunction() };
         bool isHiddenInStackTraces = m_program.at(m_walker.currentFunction()).isHiddenInStackTraces();
         m_inlineForm = chooseInlineForm({ context, *m_overload, *implementation.inlineBuiltin, BuiltinCallForm::Whole, received, !!implementation.otherwise, isDoneInPlace(), isHiddenInStackTraces });
-        if (m_inlineForm == InlineForm::TwoWay && *implementation.inlineBuiltin != InlineBuiltin::ReflectConstruct && ((!m_walker.isInLoop() && runsAtMostOnce()) || m_walker.isOutsideLoopsOfAsyncBody()))
+        if (m_inlineForm == InlineForm::TwoWay && *implementation.inlineBuiltin != InlineBuiltin::ReflectConstruct && !isToJSONOfSharedDate() && ((!m_walker.isInLoop() && runsAtMostOnce()) || m_walker.isOutsideLoopsOfAsyncBody()))
             m_inlineForm = InlineForm::Call;
-        bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt;
+        bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt && !m_walker.accessesSharedState();
         bool pushesSeveralOnce = implementation.inlineBuiltin == InlineBuiltin::ArrayPush && m_arguments.size() > 1 && !m_walker.isInRepeatedCode();
         if (implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && !m_walker.isInRepeatedCode() && (m_arguments.isEmpty() || !m_types.at(m_arguments[0].type).isObject()))
             return false;
-        if (stubDoesSameWork || pushesSeveralOnce || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
+        bool needsLockOfDate = implementation.inlineBuiltin == InlineBuiltin::DateSetTime && m_walker.accessesSharedState();
+        bool mayRefuseThread = implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && m_inlineForm == InlineForm::Whole && m_walker.accessesSharedState() && m_walker.facts().sharing().mayRestrictObjects();
+        if (stubDoesSameWork || pushesSeveralOnce || needsLockOfDate || mayRefuseThread || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
             m_inlineForm = InlineForm::Call;
     }
     if (m_inlineForm != InlineForm::Whole && !hasNativeEntry())
@@ -2457,7 +2487,8 @@ Effects CallInWalkBuiltins::effectsOfRow(std::optional<InlineBuiltin> codeInLine
             return Effects::unknownCode();
         effects.reads.add(row.effects.reads);
         effects.writes.add(row.effects.writes);
-        switch (row.effects.capability) {
+        bool isGuarded = m_program.usesThreads && m_table.hostGuardsOperandsOf(row);
+        switch (isGuarded ? BuiltinCapability::Heap : row.effects.capability) {
         case BuiltinCapability::None:
             break;
         case BuiltinCapability::Heap:
@@ -2470,8 +2501,8 @@ Effects CallInWalkBuiltins::effectsOfRow(std::optional<InlineBuiltin> codeInLine
             break;
         }
         }
-        if (row.throws())
-            effects.mayThrow |= row.onlyPropagatesErrors() ? ThrowEffect::onlyForLackOfMemory() : ThrowEffect(true);
+        if (row.throws() || isGuarded)
+            effects.mayThrow |= row.onlyPropagatesErrors() && !isGuarded ? ThrowEffect::onlyForLackOfMemory() : ThrowEffect(true);
     }
     if (m_table.has(BuiltinMark::MayTerminateProcess, row.builtin))
         effects.mayBeTerminated = true;
@@ -2817,7 +2848,8 @@ void CallInWalkBuiltins::holdLinksWordAgainstOperands()
             holdLinksWordAgainstObjectAsMade(m_walker, m_thisValue->written, origin);
     }
     for (const Operand& operand : m_passed) {
-        m_walker.verifyPristineObject(operand.written);
+        if (m_walker.checksProofs() && !isSharedOperandOfUnsharedOperation(m_walker, operand.written))
+            m_walker.verifyPristineObject(operand.written);
         if (operand.staysAsMade)
             holdLinksWordAgainstObjectAsMade(m_walker, operand.written, origin);
     }
@@ -3480,6 +3512,8 @@ Reference CallInWalkBuiltins::buildComparisonByContents(std::span<const Referenc
 
 Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference> arguments, AnswerOfSearch answer, Origin origin)
 {
+    if (m_walker.accessesShared(AbstractHeap::Elements))
+        return { };
     Reference list = m_receiver->value;
     if (!m_walker.isInRepeatedCode() || m_call.opcode() != Opcode::Call || !list || !list.isValue() || !m_types.isSubset(m_walker.typeOf(list), m_types.builtinClass(BuiltinClasses::Array)))
         return { };
@@ -3518,6 +3552,32 @@ Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference
     return m_walker.joinArms(arms.span(), m_walker.addBlock(), std::span<Reference>(&met, 1)) ? met : Reference();
 }
 
+static void checkTableOfColumnsInWalkBuiltins(Walker& walker, Reference table, Reference tags, Reference keys, Draft&& readAgain, const Effects& ofRead)
+{
+    if (!walker.hasThreads()) {
+        walker.holdLookupInFrontAgainstLookupInTurn(table, WTF::move(readAgain), ofRead);
+        return;
+    }
+    // A mere read can settle a striped table. Its columns are tags and no keys, and then each lookup loads the table anew.
+    Origin origin = readAgain.origin();
+    auto isSame = [&](Reference left, Reference right) { return buildIntegerOperator(walker, Opcode::StrictEq, left, right, origin); };
+    Draft draftOfZero(Opcode::Integer, origin);
+    draftOfZero.setInteger(0);
+    Reference zero = walker.constant(WTF::move(draftOfZero));
+    Reference hasNoTags = isSame(tags, zero);
+    Reference lookupsRelyOnTable = isSame(hasNoTags, isSame(keys, zero));
+    WalkState asBelieved = walker.state();
+    BlockID check = walker.addBlock();
+    BlockID behind = walker.addBlock();
+    walker.branch(lookupsRelyOnTable, check, behind);
+    walker.continueIn(check);
+    walker.holdLookupInFrontAgainstLookupInTurn(table, WTF::move(readAgain), ofRead);
+    if (!walker.isUnreachable())
+        walker.jumpTo(behind);
+    walker.continueIn(behind);
+    walker.state() = WTF::move(asBelieved);
+}
+
 static bool isReachedInEveryTurn(const BodyIndex& index, BlockID block)
 {
     LoopID loop = index.loopOf(block);
@@ -3526,6 +3586,8 @@ static bool isReachedInEveryTurn(const BodyIndex& index, BlockID block)
 
 Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
 {
+    if (m_walker.accessesShared(AbstractHeap::CollectionStorage))
+        return { };
     Reference collection = m_receiver->value;
     if (!m_walker.isInLoop() || m_walker.code().at(m_walker.currentBlock()).frequency != BlockFrequency::Normal || !key || !key.isValue() || !collection || !collection.isValue() || m_walker.isInvariantInInnermostLoop(key))
         return { };
@@ -3573,9 +3635,10 @@ Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
         m_walker.chooseConservativeFields(storage);
         storage.setCollectionOperand(collection);
         Draft storageAgain = storage;
-        Reference table = m_walker.buildInFrontOfOpenLoop(*loop, WTF::move(storage), &ofTableRead);
-        if (table && !m_walker.hasFailed())
-            m_walker.holdLookupInFrontAgainstLookupInTurn(table, WTF::move(storageAgain), ofTableRead);
+        // The table that was loaded for an earlier lookup may have been settled before these columns were read.
+        Reference table = m_walker.hasThreads() ? m_walker.buildAnewInFrontOfOpenLoop(*loop, WTF::move(storage), ofTableRead) : m_walker.buildInFrontOfOpenLoop(*loop, WTF::move(storage), &ofTableRead);
+        if (table && tags && keys && !m_walker.hasFailed() && !m_walker.isUnreachable())
+            checkTableOfColumnsInWalkBuiltins(m_walker, table, tags, keys, WTF::move(storageAgain), ofTableRead);
     }
     if (!tags || (!mayBeReplaced && (!mask || !keys || (getsValue && !values))) || m_walker.hasFailed() || m_walker.isUnreachable())
         return { };
@@ -3897,7 +3960,9 @@ Reference CallInWalkBuiltins::buildCodeInLineOrCall(std::span<const Reference> a
         return { };
 
     m_walker.continueIn(miss);
-    Reference called = m_inlineBuiltin == InlineBuiltin::ObjectIs ? buildComparisonByContents(arguments) : buildCall(arguments);
+    // The code of toJSON() misses only for an invalid date.
+    Reference called = isToJSONOfSharedDate() ? m_walker.constant(PrimitiveKnownToFolding::null())
+        : m_inlineBuiltin == InlineBuiltin::ObjectIs ? buildComparisonByContents(arguments) : buildCall(arguments);
     if (m_walker.hasFailed())
         return { };
     bool notesLength = readsLengthAfterPush();
@@ -4587,6 +4652,9 @@ bool goOverListInPlaceOfCallOfBuiltin(Walker& walker, const BodyValue& call, Dra
     Type type = walker.types().at(proven);
     BuiltinID called = type.isObject() ? singleBuiltinOf(walker.types(), type) : BuiltinID();
     FunctionID function = called ? findFunctionThatGoesOverListPassedTo(walker, walker.program().builtins().canonicalID(called)) : FunctionID();
+    // A shared one cannot ask for the kind of storage, and so finds nothing.
+    if (function && walker.facts().sharing().ofFunction(function) == Sharing::Shared)
+        return false;
     if (!function || !canCallCompilerHelper(walker, function))
         return false;
     Origin origin = written.origin();

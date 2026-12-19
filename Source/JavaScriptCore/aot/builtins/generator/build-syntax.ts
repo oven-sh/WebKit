@@ -282,6 +282,7 @@ function resolveMeaning(builder: ModelBuilder, line: SyntaxLine): ModelIntrinsic
     case "Argument":
     case "PrivateGlobal":
     case "ReplaceablePrivateGlobal":
+    case "UsesThreads":
     case "PrivateName":
     case "ModulePrivateName":
     case "Erased":

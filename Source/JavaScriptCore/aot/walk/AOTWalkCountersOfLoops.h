@@ -41,6 +41,7 @@ struct CounterHeldBelowRoomOfViews {
     ValueID relation;
     ValueID bound;
     ValueID viewWhoseLengthIsBound;
+    ValueID textWhoseLengthIsBound;
     ValueID boundElement;
     Reference boundFieldView;
     VariableID boundVariable;

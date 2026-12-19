@@ -87,7 +87,7 @@ void PromiseIntrinsicEmitter::generateResolvePromise(const ValueContext& value)
 {
     CellPointer promise = in<CellPointer>(value->promiseOperand());
     Boxed resolution = in<Boxed>(value->valueOperand());
-    if (value->valueHasFailedTestForNoThen()) {
+    if (value->valueHasFailedTestForNoThen() || (value->isShared() && inputs().stubCatalog.options().sharesPromises)) {
         m_out.noteForm(Form::Runtime, StateOfKnowledge::FailsTest);
         callVoidOperation(value, RuntimeOperation::ResolvePromise, { promise, resolution });
         return;

@@ -16,14 +16,17 @@
 #include "AOTStubProgramTables.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsCalls.h"
+#include "AOTStubsClosures.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "AOTStubsSharedProperties.h"
 #include "Butterfly.h"
 #include "JSArrayBufferView.h"
 #include "JSObject.h"
 #include "JSString.h"
+#include "OrderingAssembler.h"
 #include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "VM.h"
@@ -92,6 +95,18 @@ static bool hasReadArm(SlotHandlerTableTraits traits, Slot::Kind kind)
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();
+}
+
+void returnCachedNameOfFunction(StubAssembler& jit, GPRReg number, GPRReg cached, GPRReg scratch, JumpList& isNotCached)
+{
+    jit.and32(TrustedImm32(ConstantCellWords::numberOfCachedFunctionNames - 1), number, scratch);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.functionNameCache)), cached);
+    jit.load64(BaseIndex(cached, scratch, CCallHelpers::TimesEight), cached);
+    jit.add32(TrustedImm32(1), number);
+    isNotCached.append(jit.branch32(CCallHelpers::NotEqual, cached, number));
+    jit.urshift64(TrustedImm32(32), cached);
+    decodeCell32(jit, cached, jit.result());
+    jit.returnToCaller();
 }
 
 void generateReadSlot(StubAssembler& jit)
@@ -443,12 +458,12 @@ void generateReadSlot(StubAssembler& jit)
         }
         case Slot::Kind::ClosureLength: {
             const GPRReg number = T11;
-            Jump isSlim = jit.branch8(CCallHelpers::Equal, Address(R0, JSCell::typeInfoTypeOffset()), TrustedImm32(SlimClosureType));
+            Jump isSlim = jit.options().usesThreads ? jit.branchIfNotType(R0, CompiledClosureType) : jit.branchIfType(R0, SlimClosureType);
             jit.load64(Address(R0, offsetOfClosureEntry), number);
             Jump hasWord = jit.jump();
 
             isSlim.link(&jit);
-            jit.load64(Address(R0, offsetOfSlimClosureWord), number);
+            loadWordOfClosureFoundSlim(jit, R0, number);
 
             hasWord.link(&jit);
             extractBits(jit, number, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, number);
@@ -463,21 +478,14 @@ void generateReadSlot(StubAssembler& jit)
                 static_assert(hasOneBitSet(ConstantCellWords::numberOfCachedFunctionNames));
                 const GPRReg number = T11;
                 const GPRReg cached = T10;
-                Jump isSlim = jit.branch8(CCallHelpers::Equal, Address(R0, JSCell::typeInfoTypeOffset()), TrustedImm32(SlimClosureType));
+                Jump isSlim = jit.options().usesThreads ? jit.branchIfNotType(R0, CompiledClosureType) : jit.branchIfType(R0, SlimClosureType);
                 jit.load64(Address(R0, offsetOfClosureEntry), number);
                 Jump hasWord = jit.jump();
                 isSlim.link(&jit);
-                jit.load64(Address(R0, offsetOfSlimClosureWord), number);
+                loadWordOfClosureFoundSlim(jit, R0, number);
                 hasWord.link(&jit);
                 extractBits(jit, number, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, number);
-                jit.and32(TrustedImm32(ConstantCellWords::numberOfCachedFunctionNames - 1), number, T14);
-                jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.functionNameCache)), cached);
-                jit.load64(BaseIndex(cached, T14, CCallHelpers::TimesEight), cached);
-                jit.add32(TrustedImm32(1), number);
-                miss.append(jit.branch32(CCallHelpers::NotEqual, cached, number));
-                jit.urshift64(TrustedImm32(32), cached);
-                decodeCell32(jit, cached, R0);
-                jit.returnToCaller();
+                returnCachedNameOfFunction(jit, number, cached, T14, miss);
                 return;
             }
             miss.append(jit.jump());
@@ -519,12 +527,17 @@ StubSignature signatureOfThroughProxy(StubKey key)
     return StubSignature::withGPRResult({ gprOf(firstStubOperandRegister), gprOf(slotPayloadRegister), gprOf(slotHeaderRegister) });
 }
 
+StubSignature signatureOfThroughSharedProxy(StubKey key) { return signatureOfThroughProxy(key); }
+
 void generateThroughProxy(StubAssembler& jit)
 {
     static_assert(numberOfArgumentGPRs >= 4 && !(sizeof(ProxyAccessWords) % stackAlignmentBytes()));
     constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
     const TrapOfProxy trap = static_cast<TrapOfProxy>(jit.key().form());
     const bool isStore = trap == TrapOfProxy::Set;
+    const bool isShared = jit.key().family() == StubFamily::ThroughSharedProxy;
+    if (isShared && !jit.options().usesThreads)
+        return jit.breakpoint();
     const GPRReg R0 = jit.operand(0);
     const GPRReg key = jit.operand(1);
     const GPRReg handler = isStore ? jit.clobberOperand(2) : jit.allocateScratch(valueStoredThroughProxyRegister);
@@ -559,9 +572,10 @@ void generateThroughProxy(StubAssembler& jit)
     };
 
     auto emitQuestionAboutTarget = [&] {
-        RELEASE_ASSERT(signatureOf(inById(PresenceQuestion::In)).operands[0] == Reg(R0) && signatureOf(inById(PresenceQuestion::In)).immediate == name);
+        const StubKey question = isShared ? StubKey(StubFamily::HasSharedById).withForm(inById(PresenceQuestion::In).form()) : inById(PresenceQuestion::In);
+        RELEASE_ASSERT(signatureOf(question).operands[0] == Reg(R0) && signatureOf(question).immediate == name);
         Jump isAnswered = jit.branch64(CCallHelpers::BelowOrEqual, R0, TrustedImm32(1));
-        jit.jumpToStub(inById(PresenceQuestion::In));
+        jit.jumpToStub(question);
         isAnswered.link(&jit);
     };
     const ScopedLambda<void()> askTarget = emitQuestionAboutTarget;
@@ -594,13 +608,24 @@ void generateThroughProxy(StubAssembler& jit)
             jit.store64(jit.operand(2), kept(OBJECT_OFFSETOF(ProxyAccessWords, storeIsStrictOrHeaderOfSlot)));
         jit.load64(inProxy(ProxyObject::Field::Handler), handler);
         jit.load64(inProxy(ProxyObject::Field::Target), target);
-        jit.load32(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.numbersOfNamesOfTraps) + static_cast<int32_t>(static_cast<unsigned>(trap) * sizeof(uint32_t))), name);
+        const Address nameOfTrap(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.numbersOfNamesOfTraps) + static_cast<int32_t>(static_cast<unsigned>(trap) * sizeof(uint32_t)));
+        jit.load32(nameOfTrap, name);
         jit.storePtr(target, kept(OBJECT_OFFSETOF(ProxyAccessWords, target)));
         jit.storePtr(handler, kept(OBJECT_OFFSETOF(ProxyAccessWords, handler)));
         runTimeDoesAll.append(jit.branchIfNotCell(handler));
         runTimeDoesAll.append(jit.branchTest32(CCallHelpers::Zero, name));
         jit.move(handler, R0);
-        jit.callStub(getByIdOfCell().withCallerFrame(CallerFrame::StubFrame));
+        if (isShared) {
+            jit.callStub(findSharedById());
+            Jump isFound = jit.branchTest64(CCallHelpers::NonZero, R0);
+            jit.loadPtr(kept(OBJECT_OFFSETOF(ProxyAccessWords, handler)), operationArgumentGPR(1));
+            jit.load32(nameOfTrap, operationArgumentGPR(2));
+            callOperation(Entry::operationAOTGetSharedById);
+            isDone.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2));
+            isFound.link(&jit);
+            Ordering::fenceLoads(jit); // See BarrierEmitter::fenceAfterSubscription().
+        } else
+            jit.callStub(getByIdOfCell().withCallerFrame(CallerFrame::StubFrame));
         isNoFunction.append(jit.branchIfNotCell(R0));
         auto loadOperandsOfTrap = [&] {
             jit.move(R0, calleeGPR);
@@ -646,7 +671,10 @@ void generateThroughProxy(StubAssembler& jit)
         isClosure.link(&jit);
         loadOperandsOfTrap();
         if (entersClosure) {
-            enterClosure(offsetOfSlimClosureWord);
+            if (jit.options().usesThreads)
+                jit.callStub(callValueCell(operations.numberOfArguments));
+            else
+                enterClosure(offsetOfSlimClosureWord);
             hasCalled.link(&jit);
         } else
             jit.callStub(callValueCell(operations.numberOfArguments));
@@ -668,6 +696,9 @@ void generateThroughProxy(StubAssembler& jit)
         loadExtraPropertiesByStructure(jit, target, scratch, handler, extraProperties, runTimeFinishes);
         runTimeFinishes.append(jit.branchIfNotType(extraProperties, FinalObjectType));
         loadStructure(jit, extraProperties, scratch);
+        // Another thread may be growing their storage. Structures are aligned, so the bit of the ID shows in the address.
+        if (jit.options().usesThreads)
+            runTimeFinishes.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(StructureID::nukedStructureIDBit)));
         bindsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasNonConfigurablePropertiesBits)));
         runTimeFinishes.append(jit.jump());
 
@@ -700,7 +731,8 @@ void generateThroughProxy(StubAssembler& jit)
 
         isNoFunction.link(&jit);
         if (trap == TrapOfProxy::Get) {
-            const StubSignature probe = signatureOfTryGetSuperById(tryGetSuperById());
+            const StubKey findsInTarget = isShared ? findSharedById() : tryGetSuperById();
+            const StubSignature probe = signatureOf(findsInTarget);
             RELEASE_ASSERT(probe.immediate && probe.operands[0] == Reg(R0) && *probe.immediate != R0);
             const GPRReg column = *probe.immediate;
             JumpList tablesDoNotSay;
@@ -708,8 +740,13 @@ void generateThroughProxy(StubAssembler& jit)
             jit.load16(kept(OBJECT_OFFSETOF(ProxyAccessWords, storeIsStrictOrHeaderOfSlot) + Slot::offsetOfLocation()), column);
             tablesDoNotSay.append(jit.branchTest32(CCallHelpers::Zero, column));
             jit.loadPtr(kept(OBJECT_OFFSETOF(ProxyAccessWords, target)), R0);
-            jit.callStub(tryGetSuperById());
+            // That stub answers for the getters of a view, which throw for a Proxy.
+            JumpList isView;
+            if (isShared)
+                isView.append(jit.branchIfType(R0, JSTypeRange { static_cast<JSType>(FirstTypedArrayType), static_cast<JSType>(LastTypedArrayType) }));
+            jit.callStub(findsInTarget);
             isDone.append(jit.branchTest64(CCallHelpers::NonZero, R0));
+            isView.link(&jit);
             jit.move(TrustedImm64(JSValue::ValueUndefined), R0);
             tablesDoNotSay.link(&jit);
         }
@@ -728,7 +765,9 @@ void generateThroughProxy(StubAssembler& jit)
             jit.loadPtr(kept(OBJECT_OFFSETOF(ProxyAccessWords, key)), gprOf(keyCellRegister));
             jit.load64(kept(OBJECT_OFFSETOF(ProxyAccessWords, storedValue)), gprOf(storedValueByValRegister));
         };
-        if (isStore) {
+        // Another thread may change the target between the operation's look at it and the store.
+        const bool storesToTarget = isStore && !jit.options().usesThreads;
+        if (storesToTarget) {
             const GPRReg receiver = gprOf(StubRegister::T9);
             checkStubOperands(tryReflectSet(), { R0, gprOf(keyCellRegister), gprOf(storedValueByValRegister), receiver });
             operationStores.append(jit.branchIfNotUndefined(R0));
@@ -740,7 +779,7 @@ void generateThroughProxy(StubAssembler& jit)
             operationStores.link(&jit);
         }
         callWithWords(operations.withoutFunction);
-        if (isStore) {
+        if (storesToTarget) {
             // The operation clears the handler where an ordinary store to the target does the rest.
             isDone.append(jit.branchTestPtr(CCallHelpers::NonZero, kept(OBJECT_OFFSETOF(ProxyAccessWords, handler))));
             checkStubOperands(putByValCached(PutMode::Sloppy), { R0, gprOf(keyCellRegister), gprOf(storedValueByValRegister) });
@@ -762,6 +801,8 @@ void generateThroughProxy(StubAssembler& jit)
         jit.addPtr(TrustedImm32(sizeof(ProxyAccessWords)), stackPointer);
     });
 }
+
+void generateThroughSharedProxy(StubAssembler& jit) { generateThroughProxy(jit); }
 
 struct ReadSlotExitTraits {
     SlotHandlerTable table;

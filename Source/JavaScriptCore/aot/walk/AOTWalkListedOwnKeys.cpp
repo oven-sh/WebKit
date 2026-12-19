@@ -17,6 +17,7 @@
 #include "AOTTypeArena.h"
 #include "AOTWalkCopies.h"
 #include "AOTWalkKnown.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <optional>
 #include <span>
@@ -191,7 +192,7 @@ static bool buildListBehindTestsInListedOwnKeys(Walker& walker, const CallOfOwnK
     for (size_t number = 0; number < plan.orders.size() && !walker.isUnreachable(); ++number) {
         BlockID whereTestFails = number + 1 == plan.orders.size() ? asWritten : walker.addBlock();
         Reference object = source;
-        if (continueIfOwnKeys(walker, object, plan.orders[number], plan.layoutsAreProven, asked.origin, whereTestFails))
+        if (continueIfOwnKeys(walker, object, plan.orders[number], plan.layoutsAreProven, asked.origin, whereTestFails, OwnValuesAreRead::AtOnce))
             tested.append({ walker.currentBlock(), object, number });
         if (walker.hasFailed())
             return true;
@@ -232,7 +233,7 @@ static bool buildListBehindTestsInListedOwnKeys(Walker& walker, const CallOfOwnK
 void noteListedOwnKeys(Walker& walker, ValueID id)
 {
     BodyValue call = walker.currentBodyIndex().value(id);
-    if (call.opcode() != Opcode::Call || listAskedForInListedOwnKeys(walker, call) != OwnKeyList::Keys)
+    if (call.opcode() != Opcode::Call || listAskedForInListedOwnKeys(walker, call) != OwnKeyList::Keys || isSharedOperation(walker, id))
         return;
     Reference list = walker.isUnreachable() ? Reference() : walker.referenceBoundTo(call.id());
     Reference object = walker.referenceOf(call.argumentsOperands()[0]);

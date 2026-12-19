@@ -190,7 +190,7 @@ bool JSCell::inheritsSlow(const ClassInfo* info) const
     return inherits(info);
 }
 
-JSObject* JSCell::toObjectSlow(JSGlobalObject* globalObject) const
+NEVER_INLINE JSObject* JSCell::toObjectSlow(JSGlobalObject* globalObject) const
 {
     Integrity::auditStructureID(structureID());
     ASSERT(!isObject());
@@ -285,14 +285,18 @@ JSString* JSCell::toStringSlowCase(JSGlobalObject* globalObject) const
     return emptyString;
 }
 
-void JSCellLock::lockSlow()
+NEVER_INLINE void JSCellLock::lockSlow()
 {
+    if (threadsEnabled())
+        return ThreadLocks::lock(ThreadLocks::wordOf(this), ThreadLocks::Kind::CellForCollector);
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
     IndexingTypeLockAlgorithm::lockSlow(*lock);
 }
 
-void JSCellLock::unlockSlow()
+NEVER_INLINE void JSCellLock::unlockSlow()
 {
+    if (threadsEnabled())
+        return ThreadLocks::unlock(ThreadLocks::wordOf(this));
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
     IndexingTypeLockAlgorithm::unlockSlow(*lock);
 }

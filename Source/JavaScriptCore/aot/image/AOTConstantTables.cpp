@@ -126,7 +126,9 @@ static Vector<uint32_t> listConstantAndUnlockedBuiltinMembers(const TableEncoder
     const BuiltinTable& builtins = program.builtins();
 
     Vector<BuiltinID> constantMembers;
-    for (size_t index : encoder.facts.builtinMembersLockedAtStartUp()) {
+    auto lockedMembers = encoder.facts.sharing().membersToLock();
+    lockedMembers.merge(encoder.facts.builtinMembersLockedAtStartUp());
+    for (size_t index : lockedMembers) {
         BuiltinID member(static_cast<uint32_t>(index));
         const Builtin& entry = builtins.at(member);
         if (entry.holder && entry.name && builtins.findOwnMember(entry.holder, entry.name) == member)
