@@ -351,6 +351,7 @@ private:
     };
     std::optional<MatchResult> matchInSlices(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, PaceOfCode&, std::optional<uint64_t> mostTurns = std::nullopt);
     std::optional<MatchResult> matchBeforeTableIsMade(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt, PaceOfCode&);
+    std::optional<int> interpretInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     int matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     MatchResult matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     void didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work);

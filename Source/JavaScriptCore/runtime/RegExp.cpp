@@ -604,9 +604,7 @@ NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* null
         bool hasUsedUpSteps { false };
         if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector, hasUsedUpSteps))
             return *start;
-        // The code would come to its limit, and then this would ask the table again.
-        AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
-        return interpretWithoutLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector, hasUsedUpSteps);
+        // As in interpretInStateBehindLimit().
     }
     {
         Locker locker { cellLock() };
@@ -845,6 +843,25 @@ void RegExp::setIsBehindLimit(bool isBehindLimit)
     m_state = isBehindLimit ? JITCodeBehindLimit : JITCode;
 }
 
+// Null where the table has given up. Then the search is made as if none had been made before, so that the same search has the same answer.
+std::optional<int> RegExp::interpretInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+{
+    ASSERT(m_state == JITCodeBehindLimit);
+    m_regExpJITCode->didMatchBehindReadLimit();
+    Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
+    uint64_t work { 0 };
+    bool hasUsedUpSteps { false };
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, hasUsedUpSteps);
+    m_regExpJITCode->didInterpret(work);
+    if (!start) {
+        m_regExpJITCode->clearWorkForInterpreter();
+        return std::nullopt;
+    }
+    if (*start == Yarr::offsetInterrupted) [[unlikely]]
+        return interpretInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector);
+    return static_cast<int>(*start);
+}
+
 NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
 {
 #if ENABLE(AOT)
@@ -852,8 +869,12 @@ NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObj
         return matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, ovector.data());
 #endif
     ASSERT(m_state == JITCodeBehindLimit);
-    if (m_regExpJITCode->startsInInterpreter(s.length()))
-        return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, ovector.data());
+    if (m_regExpJITCode->startsInInterpreter(s.length())) {
+        if (!Yarr::canFinishSearchBehindReadLimit(*m_regExpBytecode))
+            return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, ovector.data());
+        if (auto start = interpretInStateBehindLimit(nullOrGlobalObject, vm, s, startOffset, ovector.data()))
+            return *start;
+    }
     setIsBehindLimit(false);
     return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset, ovector);
 }
@@ -869,8 +890,14 @@ NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrG
     }
 #endif
     ASSERT(m_state == JITCodeBehindLimit);
-    if (m_regExpJITCode->startsInInterpreter(s.length()))
-        return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset);
+    if (m_regExpJITCode->startsInInterpreter(s.length())) {
+        if (!Yarr::canFinishSearchBehindReadLimit(*m_regExpBytecode))
+            return matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset);
+        Vector<int, 32> offsetVector;
+        offsetVector.grow(offsetVectorSize());
+        if (auto start = interpretInStateBehindLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data()))
+            return *start >= 0 ? MatchResult(*start, offsetVector[1]) : MatchResult::failed();
+    }
     setIsBehindLimit(false);
     return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset);
 }
