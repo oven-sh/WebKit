@@ -1977,13 +1977,17 @@ WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, Propert
     if (!hasRareData())
         allocateRareData(vm);
     ConcurrentJSLocker locker(m_lock);
-    Structure* structure = this;
-    StructureRareData* rareData = structure->rareData();
-    auto result = rareData->m_replacementWatchpointSets.add(offset, nullptr);
+    StructureRareData* rareData = this->rareData();
+    auto& watchpoints = rareData->ensureReplacementWatchpoints();
+    if (watchpoints.firedOffsets.get(offset)) {
+        ASSERT(!watchpoints.sets.contains(offset));
+        return &vm.invalidatedPropertyReplacementWatchpointSet();
+    }
+    auto result = watchpoints.sets.add(offset, nullptr);
     if (result.isNewEntry) {
         result.iterator->value = WatchpointSet::create(IsWatched);
         rareData->incrementActiveReplacementWatchpointSet();
-        structure->setIsWatchingReplacement(true);
+        setIsWatchingReplacement(true);
 #if ENABLE(AOT)
         if (vm.hasCompiledCode())
             AOT::RuntimeHooks::didStartWatchingReplacements(vm);
@@ -1995,13 +1999,33 @@ WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, Propert
 WatchpointSet* Structure::firePropertyReplacementWatchpointSet(VM& vm, PropertyOffset offset, const char* reason)
 {
     ASSERT(!isCompilationThread());
-    auto* structure = this;
-    auto* watchpointSet = structure->ensurePropertyReplacementWatchpointSet(vm, offset);
-    if (watchpointSet && watchpointSet->state() == IsWatched) {
-        StructureRareData* rareData = structure->rareData();
+    ASSERT(!isUncacheableDictionary());
+
+    // In some places it's convenient to call this with an invalid offset. So, we do the check here.
+    if (!isValidOffset(offset))
+        return nullptr;
+
+    if (!hasRareData())
+        allocateRareData(vm);
+    StructureRareData* rareData = this->rareData();
+    WatchpointSet* watchpointSet = nullptr;
+    {
+        ConcurrentJSLocker locker(m_lock);
+        auto& watchpoints = rareData->ensureReplacementWatchpoints();
+        watchpointSet = watchpoints.sets.get(offset);
+        if (!watchpointSet) {
+            // Nothing watches this offset, so there is no set to fire. The bit makes
+            // ensurePropertyReplacementWatchpointSet() refuse a later watch of it.
+            watchpoints.setFired(offset);
+            return &vm.invalidatedPropertyReplacementWatchpointSet();
+        }
+        ASSERT(!watchpoints.firedOffsets.get(offset));
+    }
+    // Outside m_lock, as before: firing runs the watchpoints.
+    if (watchpointSet->state() == IsWatched) {
         watchpointSet->fireAll(vm, reason);
         if (!rareData->decrementActiveReplacementWatchpointSet())
-            structure->setIsWatchingReplacement(false);
+            setIsWatchingReplacement(false);
     }
     return watchpointSet;
 }

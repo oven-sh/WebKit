@@ -212,9 +212,12 @@ inline WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset
     StructureRareData* rareData = tryRareData();
     if (!rareData)
         return nullptr;
-    if (!rareData->m_replacementWatchpointSets.isNullStorage())
-        return rareData->m_replacementWatchpointSets.get(offset);
-    return nullptr;
+    auto* watchpoints = rareData->m_replacementWatchpoints.get();
+    if (!watchpoints)
+        return nullptr;
+    if (watchpoints->firedOffsets.get(offset))
+        return &vm().invalidatedPropertyReplacementWatchpointSet();
+    return watchpoints->sets.get(offset);
 }
 
 inline size_t nextOutOfLineStorageCapacity(size_t currentCapacity)
