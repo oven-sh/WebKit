@@ -572,6 +572,7 @@ export const builtinMarks = [
   "MayLayListenerForUncaughtExceptions",
   "IsReportedAsReadOnly",
   "AppliesMethodDecorators",
+  "HandsOutObjectsOfModules",
 ] as const;
 export type BuiltinMark = (typeof builtinMarks)[number];
 

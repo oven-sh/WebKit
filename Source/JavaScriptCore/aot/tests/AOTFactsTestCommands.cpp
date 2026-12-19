@@ -1258,6 +1258,11 @@ static void printLinkedVariables(IRPrinter& printer, const LinkTables& tables)
         printer.print(VariableID(index));
         printLinkedCell(printer, tables.variables[index]);
     }
+    for (const LinkedImportOfBuiltin& imported : tables.importsOfBuiltins) {
+        printer.out().print("imported-builtin "_s);
+        printer.print(imported.variable);
+        printer.out().println(" "_s, BuiltinTable::singleton().textOf(imported.member));
+    }
     for (auto [variable, function] : tables.functionsTakenOutOfRequiredFiles) {
         printer.out().print("taken-out-of-required-file "_s);
         printer.print(variable);
