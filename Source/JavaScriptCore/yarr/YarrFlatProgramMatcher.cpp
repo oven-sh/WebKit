@@ -1402,7 +1402,7 @@ struct Machine {
         , framesOfRegisters(program.framesOfRegisters)
         , enclosure(enclosure)
         , matchStart(start)
-        , remainingSteps(isFirstStretch ? std::min(enclosure.steps, lengthOfFirstStretch) : goesOnBehindLimit(program, enclosure.steps) ? stepsAtATime : remembers ? std::min<uint64_t>(enclosure.steps, stepsAtATime) : enclosure.steps)
+        , remainingSteps(isFirstStretch ? std::min(enclosure.steps, lengthOfFirstStretch) : goesOnBehindLimit(program, enclosure.steps) ? stepsAtATime(program) : remembers ? std::min<uint64_t>(enclosure.steps, stepsAtATime(program)) : enclosure.steps)
         , memo(memo)
         , memoTableParts(memoTableParts)
     {
@@ -1424,8 +1424,12 @@ struct Machine {
     // In steps and attempts.
     static constexpr unsigned lengthOfFirstStretch = 512;
 
-    // For a search without a limit. The machine without a table takes them once and ends: see finishLongSearch(). So its loop has nothing to ask.
-    static constexpr uint64_t stepsAtATime = remembers ? stepsBetweenInterruptions : turnsBetweenInterruptions;
+    // For a search without a limit. The machine without a table takes them once and ends: see finishLongSearch(). So its loop has nothing to ask. With a program that counts turns it goes on from where it
+    // stands: see runFromOp().
+    static ALWAYS_INLINE uint64_t stepsAtATime(const FlatProgram& program)
+    {
+        return remembers || program.countsTurns ? stepsBetweenInterruptions : turnsBetweenInterruptions;
+    }
 
     // The JIT gives up where its turns run out, and nowhere else. So a program that counts them goes on, and so does one of a pattern that has none: what stands behind it would make the whole search again, and more slowly.
     static bool goesOnBehindLimit(const FlatProgram& program, unsigned steps)
@@ -1658,6 +1662,12 @@ struct Machine {
                         return goOnBehindFirstStretch(program, std::span { charactersForReading(length), length }, output, enclosure, frameStorage, top - storage, op - ops, position, matchStart);
                 }
                 if constexpr (!remembers) {
+                    if (!remainingSteps && program.countsTurns) {
+                        if (program.shouldStop())
+                            return JSRegExpResult::ErrorHitLimit;
+                        grantSteps(stepsAtATime(program));
+                        continue;
+                    }
                     if (!remainingSteps && goesOnBehindLimit(program, enclosure.steps))
                         return finishLongSearch(program, charactersForReading(length), enclosure, matchStart, output);
                     return matchBehindLimit<CharType, false>(program, charactersForReading(length), enclosure, output);
@@ -3333,10 +3343,10 @@ struct Machine {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    // The op that has failed must not run again, since what it has asked for may have been put back by now. So a machine that goes on from here begins with one that only fails.
+    // The op that has failed must not run again, since what it has asked for may have been put back by now. So whoever goes on from here begins with one that only fails.
     ALWAYS_INLINE Step hitLimitBehindFailure()
     {
-        if constexpr (isFirstStretch)
+        if constexpr (!remembers && !isFull)
             op = ops + program.recordFailureOp;
         return Step::HitLimit;
     }
@@ -3422,12 +3432,9 @@ static bool canSearchFromFurtherOn(const FlatProgram& program)
 template<typename CharType>
 static NEVER_INLINE JSRegExpResult finishLongSearch(const FlatProgram& program, const CharType* input, const Enclosure<CharType>& unfinished, unsigned startOfLastAttempt, unsigned* output)
 {
-    // Such a program makes an attempt at every place, so matchForgetting() makes no second search with it, and this one began with every turn.
+    ASSERT(!program.countsTurns);
     if (program.leavesLongSearches)
         return JSRegExpResult::ErrorHitLimit; // Another program goes on with it: see matchLongSearch().
-    ASSERT(!program.countsTurns || (program.requiredTexts.isEmpty() && !program.precedingUnits));
-    if (program.countsTurns)
-        program.remainingTurns = matchLimit;
     unsigned start = canSearchFromFurtherOn(program) ? startOfLastAttempt : unfinished.startOffset();
     Enclosure<CharType> enclosure { { start, { }, { }, unfinished.startSearch.skipsStarts }, unfinished.length, unfinished.steps };
     return runFullMachine(program, input, enclosure, output, nullptr, nullptr);
@@ -3509,8 +3516,8 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
         // This would be the search that the JIT has given up.
         if (policy == FlatMatchPolicy::RemembersBehindMatchLimit || policy == FlatMatchPolicy::RemembersWhereTableFits)
             return JSRegExpResult::ErrorHitLimit;
-        // The machine that keeps no table and is not the full one begins every attempt at the first op, and ends before its limit where it has read much.
-        if (program.laterAttemptsBeginAt || program.jitCountsTurns)
+        // Only the full machine begins later attempts at another op, and decodes surrogate pairs.
+        if (program.laterAttemptsBeginAt || (sizeof(CharType) > 1 && program.decodesSurrogatePairs))
             return matchForgetting<CharType, true>(program, input, length, start, output, matchLimit);
         return matchForgetting<CharType, isFull>(program, input, length, start, output, matchLimit);
     };
