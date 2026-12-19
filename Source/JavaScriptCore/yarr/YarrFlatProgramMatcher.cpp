@@ -1283,6 +1283,8 @@ struct MemoTableParts {
     unsigned startOfLastAttempt { 0 };
     // The searches whose frames lie below this depth have read a back reference, or have left out a search that may have.
     uint32_t depthOfReferenceReads { 0 };
+    // The limit on steps is one on time, so a long read does not give back what it takes. See Machine::lendSteps().
+    bool readsTakeSteps { false };
 };
 
 // The table of failed searches. A large one is made of pages that are committed only when they are touched: a match that reads little must not pay for the length of the subject.
@@ -1500,8 +1502,15 @@ struct Machine {
     {
         steps = std::min(steps, remainingSteps - 1);
         dropSteps(steps);
-        if constexpr (remembers)
+        if (!readsTakeSteps())
             stepsLent += steps;
+    }
+
+    ALWAYS_INLINE bool readsTakeSteps() const
+    {
+        if constexpr (remembers)
+            return memo && memoTableParts->readsTakeSteps;
+        return true;
     }
 
     // An attempt that has made no choice ends without a step. So the next one asks too.
@@ -1509,7 +1518,7 @@ struct Machine {
     {
         if (remainingSteps > 1) [[likely]]
             return true;
-        if constexpr (!remembers) {
+        if (readsTakeSteps()) {
             remainingSteps = 0;
             return false;
         }
@@ -3468,6 +3477,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
         program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
         Enclosure<CharType> enclosure { { start }, length, steps };
         MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
+        memoTableParts.readsTakeSteps = policy == FlatMatchPolicy::RemembersWhereTableFits && steps != matchLimit;
         unsigned remainingTurns = program.remainingTurns;
         JSRegExpResult result;
         if constexpr (isFull)
@@ -3551,6 +3561,11 @@ static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const 
             constexpr uint64_t stepsPerEntry = 16;
             if (program.captureKeyedMemoRows)
                 steps = static_cast<unsigned>(std::min<uint64_t>(matchLimit - 1, stepsPerEntry * program.memoRows * (static_cast<uint64_t>(length) + 32)));
+        } else if (policy == FlatMatchPolicy::RemembersWhereTableFits && program.captureKeyedMemoRows && !program.beginsLine) {
+            // The failed searches are as many as the square of the subject, and each may compare a long text. What stands behind this has a limit of its own.
+            constexpr uint64_t mostSteps = 1 << 19;
+            uint64_t places = static_cast<uint64_t>(length) + 1;
+            steps = static_cast<unsigned>(std::min(mostSteps, program.memoRows * places * places));
         }
         if (isFull || program.captureKeyedMemoRows)
             return matchRemembering<CharType, true>(program, input.data(), length, start, output, policy, steps, placesLeftToPass);
