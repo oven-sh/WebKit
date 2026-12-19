@@ -1301,8 +1301,7 @@ public:
     bool tryAllocate(uint64_t count)
     {
 #if !OS(WINDOWS)
-        constexpr uint64_t leastEntriesInPages = 64 * KB / sizeof(uint32_t);
-        if (count >= leastEntriesInPages)
+        if (count >= FlatProgram::leastMemoEntriesInPages)
             return tryReserve(count);
 #endif
         if (!m_entries.tryGrow(count))
@@ -1541,9 +1540,8 @@ struct Machine {
         JSRegExpResult result = runWithoutReport();
         if constexpr (countsReads) {
             // About what a step takes: it goes back to a choice, and from there a few operations follow, of which some read a character.
-            constexpr unsigned workOfEachStep = 8;
             uint64_t placesPassed = std::min(matchStart, length) - std::min(begin, length);
-            program.workBehindReadLimit += workOfEachStep * (stepsGranted - remainingSteps) + placesPassed + input.readCount() + enclosure.stepsReadBackward + std::exchange(enclosure.unitsReadBesideSteps, 0);
+            program.workBehindReadLimit += FlatProgram::workOfEachStep * (stepsGranted - remainingSteps) + placesPassed + input.readCount() + enclosure.stepsReadBackward + std::exchange(enclosure.unitsReadBesideSteps, 0);
         }
         return result;
     }
@@ -3536,7 +3534,10 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
 {
     if (enclosure.steps == FlatProgram::stepsBeforeLookingForText)
         return matchIfSubjectHoldsText(program, std::span { input, enclosure.length }, enclosure.startOffset(), output);
-    if (enclosure.steps == matchLimit || program.jitCountsTurns)
+    if (enclosure.steps == matchLimit)
+        return JSRegExpResult::ErrorHitLimit;
+    program.didTakeStepsInVain(enclosure.steps, enclosure.length);
+    if (program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
     if (program.programThatStepsBackwardByCharacter)
         return matchRemembering<CharType, true>(*program.programThatStepsBackwardByCharacter, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
@@ -3707,6 +3708,13 @@ static NEVER_INLINE JSRegExpResult matchOutOfLine(const FlatProgram& program, st
     {
         StartSearch search { start };
         return matchOneSetOrRun(program, input, start, output, search);
+    }
+    if (program.searchesWithTableFirst.areMade && policy == FlatMatchPolicy::HandsOverEarly) [[unlikely]] {
+        if (input.size() == program.searchesWithTableFirst.subjectLength) {
+            program.searchesWithTableFirst.hasLeftOutProgram = true;
+            return JSRegExpResult::ErrorHitLimit;
+        }
+        program.beginSearchesWithProgram();
     }
     if (program.needsFullMachine)
         return matchByPolicy<CharType, true>(program, input, start, output, policy);

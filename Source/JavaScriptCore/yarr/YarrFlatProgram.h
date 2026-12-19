@@ -389,7 +389,7 @@ public:
     bool leavesLongSearches { false };
     // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see FlatMatchPolicy.
     // What counts turns takes longer over a step, so it pays later. 0: it does not stop early.
-    uint8_t stepsPerCharacterBeforeStopping { 0 };
+    mutable uint8_t stepsPerCharacterBeforeStopping { 0 };
     // A lookbehind with a group, a run or a reference is read backward, a surrogate pair is taken as one character, and the table is kept beside references, by a machine of its own,
     // so that the machines for everything else stay small. needsFullMachine: from the start, and then stepsPerCharacterBeforeStopping is 0.
     uint8_t stepsPerCharacterBeforeStoppingOnFullMachine { 0 };
@@ -403,7 +403,7 @@ public:
     bool hasShorterLookbehinds { false };
     std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
     bool needsFullMachine { false };
-    bool isEnteredOutOfLine { false };
+    mutable bool isEnteredOutOfLine { false };
     // The pattern is one set, or a run of at least one of its members: [aeiou], \d+. A match needs no machine.
     bool isOneSetOrRun { false };
     // `^(?:break|case|catch)$`: the subject is one of the texts or there is no match. A match needs no machine: a text is found by its length, its first unit and its last.
@@ -484,6 +484,46 @@ public:
     mutable unsigned startOfLastAttempt { 0 };
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
+
+    // The program gives a search up after a number of steps that grows with the length of the subject, so a loop over all matches of one subject would take time that grows with its square if each search
+    // took them. So behind a search that did, the next ones of subjects of the same length begin with the table, until that has done about as much work as the program has done in vain. Then the program has
+    // another turn. Whatever the subjects are, this takes no more than about twice the time that it takes to begin with the table. YarrCodeBlock::startsInInterpreter() does the same for compiled code.
+    struct SearchesWithTableFirst {
+        int64_t workLeft { 0 };
+        unsigned subjectLength { 0 };
+        uint8_t stepsPerCharacterBeforeStopping { 0 };
+        bool isEnteredOutOfLine { false };
+        bool areMade { false };
+        bool hasLeftOutProgram { false };
+        // Only for a pattern's first program, where the table has finished every search that began with it.
+        bool mayBeMade { false };
+    };
+    mutable SearchesWithTableFirst searchesWithTableFirst;
+    static constexpr unsigned workOfEachStep = 8;
+    // A table of so many entries is made of pages. The system takes about as long to hand them out and to take them back as a search takes for this work.
+    static constexpr uint64_t leastMemoEntriesInPages = 64 * KB / sizeof(uint32_t);
+    static constexpr uint64_t workOfReservingPages = 16 * KB;
+
+    // So that match() asks nothing more: it finds no number of steps, and goes out of line.
+    void didTakeStepsInVain(unsigned steps, unsigned subjectLength) const
+    {
+        auto& searches = searchesWithTableFirst;
+        if (searches.areMade || !searches.mayBeMade)
+            return;
+        searches.workLeft = static_cast<int64_t>(workOfEachStep) * steps;
+        searches.subjectLength = subjectLength;
+        searches.stepsPerCharacterBeforeStopping = std::exchange(stepsPerCharacterBeforeStopping, 0);
+        searches.isEnteredOutOfLine = std::exchange(isEnteredOutOfLine, true);
+        searches.areMade = true;
+    }
+    void beginSearchesWithProgram() const
+    {
+        auto& searches = searchesWithTableFirst;
+        stepsPerCharacterBeforeStopping = searches.stepsPerCharacterBeforeStopping;
+        isEnteredOutOfLine = searches.isEnteredOutOfLine;
+        searches.areMade = false;
+    }
+
     // Null: nothing ends a search.
     InterruptionCheck* interruptionCheck { nullptr };
     void setInterruptionCheck(InterruptionCheck* check)

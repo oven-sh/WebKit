@@ -3495,6 +3495,7 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
         }
         return bytecode;
     }
+    (*flatProgram)->searchesWithTableFirst.mayBeMade = (*flatProgram)->memoRows;
     if ((*flatProgram)->needsNoMatchLimit) {
         (*flatProgram)->leavesLongSearches = true;
         (*flatProgram)->textsForLongSearches = requiredTexts;
@@ -3820,6 +3821,8 @@ static NEVER_INLINE std::optional<unsigned> matchLongSearch(BytecodePattern* byt
     return matchRememberingFailedSearches(program, input, start, output);
 }
 
+static unsigned interpretFlatProgram(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+
 static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
@@ -3827,8 +3830,25 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (!hasGivenUp(flatResult))
             return flatResult == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
+    auto& searchesWithTableFirst = program.searchesWithTableFirst;
+    bool hasLeftOutProgram = std::exchange(searchesWithTableFirst.hasLeftOutProgram, false);
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.mayHaveStopped()) [[unlikely]]
         return offsetInterrupted;
+    if (hasLeftOutProgram) {
+        uint64_t work { 0 };
+        if (auto matchStart = interpretBehindReadLimit(bytecode, input, start, output, work)) {
+            if (static_cast<uint64_t>(program.memoRows) * input.length() >= FlatProgram::leastMemoEntriesInPages)
+                work += FlatProgram::workOfReservingPages;
+            searchesWithTableFirst.workLeft -= static_cast<int64_t>(work);
+            if (searchesWithTableFirst.workLeft <= 0)
+                program.beginSearchesWithProgram();
+            return *matchStart;
+        }
+        // The table has given up. So everything is as if it had not been asked.
+        searchesWithTableFirst.mayBeMade = false;
+        program.beginSearchesWithProgram();
+        return interpretFlatProgram(bytecode, input, start, output);
+    }
     bool needsFewerFrames = flatResult == JSRegExpResult::ErrorNoMemory;
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.leavesLongSearches) {
         if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
