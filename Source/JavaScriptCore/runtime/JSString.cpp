@@ -30,6 +30,7 @@
 #include "JSGlobalObjectInlines.h"
 #include "JSObjectInlines.h"
 #include "JSStringVisitInlines.h"
+#include "KeyAtomStringCacheInlines.h"
 #include "StringObject.h"
 #include "StrongInlines.h"
 #include "StructureCreateInlines.h"
@@ -288,9 +289,25 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
 
 JSString* JSRopeString::createCopyOfSubstring(VM& vm, GCDeferralContext* deferralContext, const String& base, unsigned offset, unsigned length)
 {
-    // Not StringImpl::createSubstringSharingImpl(): what it makes of more than a few code units holds on to the buffer of the base.
-    Ref<StringImpl> characters = base.is8Bit() ? StringImpl::create(base.span8().subspan(offset, length)) : StringImpl::create(base.span16().subspan(offset, length));
-    return JSString::create(vm, deferralContext, WTF::move(characters));
+    ASSERT(length > 1 && length < minLengthOfSubstringOfLongBase);
+    static_assert(minLengthOfSubstringOfLongBase <= KeyAtomStringCache::maxStringLengthForCache);
+    // A text has the same short substrings many times over (its names, its keywords): each is copied once between two collections.
+    auto copyOnce = [&]<typename CharacterType>(std::span<const CharacterType> characters) {
+        WTF::HashTranslatorCharBuffer<CharacterType> buffer { characters };
+        return vm.shortSubstringCache.make(vm, buffer, [&](VM& vm, auto& buffer) {
+            return JSString::create(vm, deferralContext, StringImpl::create(buffer.characters));
+        });
+    };
+    if (base.is8Bit())
+        return copyOnce(base.span8().subspan(offset, length));
+    std::span<const char16_t> wide = base.span16().subspan(offset, length);
+    if (!WTF::charactersAreAllLatin1(wide))
+        return copyOnce(wide);
+    // As a substring rope that is resolved: StringImpl::createSubstringSharingImpl() makes these characters narrow.
+    std::array<Latin1Character, minLengthOfSubstringOfLongBase> narrow;
+    for (unsigned i = 0; i < length; ++i)
+        narrow[i] = static_cast<Latin1Character>(wide[i]);
+    return copyOnce(std::span<const Latin1Character> { narrow }.first(length));
 }
 
 GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const

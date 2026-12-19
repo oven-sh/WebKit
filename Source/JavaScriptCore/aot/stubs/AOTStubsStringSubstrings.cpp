@@ -24,16 +24,17 @@ static constexpr int32_t emptyPairBits = static_cast<int32_t>(0xff80ff80);
 static_assert(JSRopeString::offsetOfFiber0() == sizeof(EncodedJSValue) && JSRopeString::offsetOfLength() == 2 * sizeof(EncodedJSValue));
 static_assert(maxSingleCharacterString == 0xff);
 
-// The half of JSRopeString::shouldMakeSubstringRope() that is about the base, for a substring that is shorter than
-// JSRopeString::minLengthOfSubstringOfLongBase. `impl` is the StringImpl of the base.
-static JumpList branchIfShortSubstringIsNoRope(StubAssembler& jit, GPRReg impl, GPRReg scratch)
+// For a substring that is shorter than JSRopeString::minLengthOfSubstringOfLongBase: jumps unless the base is short and in a
+// buffer of its own, which makes the substring a rope. JSRopeString::shouldMakeSubstringRope() says what the rest is, and an
+// operation asks it. `impl` is the StringImpl of the base.
+static JumpList branchIfShortSubstringIsLeftToOperation(StubAssembler& jit, GPRReg impl, GPRReg scratch)
 {
-    JumpList isNoRope;
-    isNoRope.append(jit.branch32(CCallHelpers::Above, Address(impl, StringImpl::lengthMemoryOffset()), TrustedImm32(JSRopeString::maxBaseLengthForShortSubstring)));
+    JumpList isLeftToOperation;
+    isLeftToOperation.append(jit.branch32(CCallHelpers::Above, Address(impl, StringImpl::lengthMemoryOffset()), TrustedImm32(JSRopeString::maxBaseLengthForShortSubstring)));
     jit.load32(Address(impl, StringImpl::flagsOffset()), scratch);
     jit.and32(TrustedImm32(StringImpl::maskBufferOwnership()), scratch);
-    isNoRope.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(StringImpl::BufferSubstring)));
-    return isNoRope;
+    isLeftToOperation.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(StringImpl::BufferSubstring)));
+    return isLeftToOperation;
 }
 
 AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, const FlatSubstringRegisters& registers, JumpList& fails)
@@ -114,12 +115,12 @@ AssemblyHelpers::FreeListRefill makeSubstringOfFlatString(StubAssembler& jit, co
         part.loadPtr(BaseIndex(characters, codeUnit, CCallHelpers::TimesEight), result);
         part.jump().linkTo(isMade, &part);
 
-        // JSRopeString::shouldMakeSubstringRope(). The caller's operation copies what is no rope.
+        // The caller's operation makes what this stub does not know to be a rope.
         isShortOfBase.link(&part);
         part.loadPtr(Address(string, JSString::offsetOfValue()), characters);
         isShort.link(&part);
         isShortOfLoadedBase.link(&part);
-        branchIfShortSubstringIsNoRope(part, characters, codeUnit).linkTo(isLeftToCaller, &part);
+        branchIfShortSubstringIsLeftToOperation(part, characters, codeUnit).linkTo(isLeftToCaller, &part);
         part.jump().linkTo(makesRope, &part);
     });
     return refill;
@@ -217,7 +218,7 @@ void generateSubstring(StubAssembler& jit)
     isWhole.link(&jit);
     returnResult(jit, string);
 
-    // A short substring of a substring: JSRopeString::shouldMakeSubstringRope() of the base of that one. `span` is computed again.
+    // A short substring of a substring is one of the base of that one. `span` is computed again.
     isAtMostTwoOfRope.link(&jit);
     Jump isNotTwoOfRope = jit.branch64(CCallHelpers::NotEqual, span, TrustedImm32(2));
     Jump isTwoNarrowOfRope = jit.branchTestPtr(CCallHelpers::NonZero, fiber, TrustedImm32(JSRopeString::is8BitInPointer));
@@ -227,7 +228,7 @@ void generateSubstring(StubAssembler& jit)
     jit.add64(from, start);
     jit.loadPtr(Address(base, JSString::offsetOfValue()), fiber);
     fails.append(jit.branchTest32(CCallHelpers::NonZero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
-    fails.append(branchIfShortSubstringIsNoRope(jit, fiber, span));
+    fails.append(branchIfShortSubstringIsLeftToOperation(jit, fiber, span));
     jit.loadPtr(Address(fiber, StringImpl::dataOffset()), fiber);
     jit.load32(BaseIndex(fiber, start, CCallHelpers::TimesTwo), span);
     jit.branchTest32(CCallHelpers::NonZero, span, TrustedImm32(emptyPairBits)).linkTo(isReady, &jit);
@@ -239,7 +240,7 @@ void generateSubstring(StubAssembler& jit)
     loadSubstringBaseAndOffset(jit, string, base, start);
     jit.add64(from, start);
     jit.loadPtr(Address(base, JSString::offsetOfValue()), fiber);
-    fails.append(branchIfShortSubstringIsNoRope(jit, fiber, span));
+    fails.append(branchIfShortSubstringIsLeftToOperation(jit, fiber, span));
     jit.jump().linkTo(isReady, &jit);
     isNotTwoOfRope.link(&jit);
     Jump isSingleRopeCharacter = jit.branch64(CCallHelpers::Equal, span, TrustedImm32(1));
@@ -254,10 +255,10 @@ void generateSubstring(StubAssembler& jit)
     jit.loadPtr(Address(fiber, StringImpl::dataOffset()), base);
     jit.load32(BaseIndex(base, from, CCallHelpers::TimesTwo), span);
     fails.append(jit.branchTest32(CCallHelpers::Zero, span, TrustedImm32(emptyPairBits)));
-    // JSRopeString::shouldMakeSubstringRope(). The operation copies what is no rope.
+    // The operation makes what this stub does not know to be a rope.
     isTwoNarrow.link(&jit);
     isShort.link(&jit);
-    fails.append(branchIfShortSubstringIsNoRope(jit, fiber, flags));
+    fails.append(branchIfShortSubstringIsLeftToOperation(jit, fiber, flags));
     jit.jump().linkTo(makesRope, &jit);
 
     isSingleRopeCharacter.link(&jit);

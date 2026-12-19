@@ -22126,6 +22126,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock multiCharCase = m_out.newBlock();
         LBasicBlock notLengthTwoCase = m_out.newBlock();
         LBasicBlock shortSpanCase = m_out.newBlock();
+        LBasicBlock shortSpanOfShortBaseCase = m_out.newBlock();
         LBasicBlock substringRopeAllocCase = m_out.newBlock();
         LBasicBlock substringRopeSlowAlloc = m_out.newBlock();
         LBasicBlock ropeSlowCase = m_out.newBlock();
@@ -22199,15 +22200,17 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(notLengthTwoCase, shortSpanCase);
         m_out.branch(m_out.below(span, m_out.constInt32(JSRopeString::minLengthOfSubstringOfLongBase)), unsure(shortSpanCase), unsure(substringRopeAllocCase));
 
-        // JSRopeString::shouldMakeSubstringRope(). The operation looks two code units up in a cache and copies the rest.
-        m_out.appendTo(shortSpanCase, substringRopeAllocCase);
-        LValue baseBufferOwnership = m_out.bitAnd(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::maskBufferOwnership()));
-        LValue isNotRope = m_out.bitOr(
+        // JSRopeString::shouldMakeSubstringRope() of a base in a buffer of its own. The operation looks two code units up in
+        // a cache, copies a short substring of a long base, and asks how long the buffer of another string is.
+        m_out.appendTo(shortSpanCase, shortSpanOfShortBaseCase);
+        LValue isTwoOrOfLongBase = m_out.bitOr(
             m_out.equal(span, m_out.constInt32(2)),
-            m_out.bitOr(
-                m_out.above(length, m_out.constInt32(JSRopeString::maxBaseLengthForShortSubstring)),
-                m_out.equal(baseBufferOwnership, m_out.constInt32(StringImpl::BufferSubstring))));
-        m_out.branch(isNotRope, unsure(substringRopeSlowAlloc), unsure(substringRopeAllocCase));
+            m_out.above(length, m_out.constInt32(JSRopeString::maxBaseLengthForShortSubstring)));
+        m_out.branch(isTwoOrOfLongBase, unsure(substringRopeSlowAlloc), unsure(shortSpanOfShortBaseCase));
+
+        m_out.appendTo(shortSpanOfShortBaseCase, substringRopeAllocCase);
+        LValue baseBufferOwnership = m_out.bitAnd(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::maskBufferOwnership()));
+        m_out.branch(m_out.equal(baseBufferOwnership, m_out.constInt32(StringImpl::BufferSubstring)), rarely(substringRopeSlowAlloc), usually(substringRopeAllocCase));
 
         m_out.appendTo(substringRopeAllocCase, substringRopeSlowAlloc);
         Allocator allocator = allocatorForConcurrently<JSRopeString>(vm(), sizeof(JSRopeString), AllocatorForMode::AllocatorIfExists);

@@ -708,6 +708,8 @@ public:
     Ref<StringImpl> lastAtomizedIdentifierStringImpl { *StringImpl::empty() };
     Ref<AtomStringImpl> lastAtomizedIdentifierAtomStringImpl { *static_cast<AtomStringImpl*>(StringImpl::empty()) };
     KeyAtomStringCache keyAtomStringCache;
+    // The strings in it are no atoms: the copies that JSRopeString::createCopyOfSubstring() made since the last collection.
+    KeyAtomStringCache shortSubstringCache;
     NonLatin1SingleCharacterStringCache nonLatin1SingleCharacterStringCache;
     // Bytecode-cache decode: one lazy [class(c0)<<6|class(c1)] -> atom table for the bulk of minified identifiers, shared by every Decoder. The 64 classes are the ASCII identifier characters (Decoder::atomForInlineString).
     static constexpr unsigned cachedBytecodeTwoCharacterAtomsSize = 64 * 64;

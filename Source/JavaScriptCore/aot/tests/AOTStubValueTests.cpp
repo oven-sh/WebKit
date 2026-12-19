@@ -49,6 +49,7 @@ struct alignas(16) FakeFlatString {
     }
 
     uint64_t address() const { return std::bit_cast<uintptr_t>(this); }
+    bool is8Bit() const { return std::bit_cast<StringImpl*>(fiber)->is8Bit(); }
 
     uint32_t structureID { 0 };
     uint8_t indexingTypeAndMisc { 0 };
@@ -168,19 +169,29 @@ static void testShortSubstringsOfEveryKindOfBase()
     FakeFlatString shortWideBase(shortWideText.get());
     FakeFlatString longWideBase(longWideText.get());
 
-    auto makesRope = [&](uint64_t string, uint64_t length) {
+    // Whether the stub makes `length` code units from the second of `string` on: in the cell at `index`, a substring of `base` from `offset` on.
+    auto makesRope = [&](uint64_t string, uint64_t length, unsigned index, const FakeFlatString& base, uint64_t offset) {
+        using CompactFibers = JSRopeString::CompactFibers;
         StubRun run = ropes.runner.run(substring(), { string, 1, 1 + length });
-        return !run.calledOperation && (run.result == ropes.room.address() || run.result == ropes.room.address() + sizeOfRope);
+        if (run.calledOperation)
+            return false;
+        uint64_t flags = JSString::isRopeInPointer | JSRopeString::isSubstringInPointer | (base.is8Bit() ? JSRopeString::is8BitInPointer : 0);
+        AOT_TEST_CHECK(run.result == ropes.room.address() + index * sizeOfRope);
+        AOT_TEST_CHECK(ropes.word(4 * index) == stringHeader && ropes.word(4 * index + 1) == flags);
+        AOT_TEST_CHECK(ropes.word(4 * index + 2) == (base.address() << CompactFibers::shiftOfFiber1LowerInLengthWord | length));
+        AOT_TEST_CHECK(ropes.word(4 * index + 3) == (base.address() >> CompactFibers::widthOfFiber1LowerInLengthWord | offset << CompactFibers::shiftOfFiber2InUpperWord));
+        return true;
     };
     auto makesRopeOfFlat = [&](const FakeFlatString& base, uint64_t length) {
         ropes.allocator.makeRoomAt(ropes.room.address(), ropes.room.bytes.size());
-        return makesRope(base.address(), length);
+        return makesRope(base.address(), length, 0, base, 1);
     };
     auto makesRopeOfSubstring = [&](const FakeFlatString& base, uint64_t length) {
+        constexpr uint64_t offsetOfOuter = 3;
         ropes.allocator.makeRoomAt(ropes.room.address(), ropes.room.bytes.size());
-        StubRun outer = ropes.runner.run(substring(), { base.address(), 0, 2 * minLength });
+        StubRun outer = ropes.runner.run(substring(), { base.address(), offsetOfOuter, offsetOfOuter + 2 * minLength });
         AOT_TEST_CHECK(!outer.calledOperation && outer.result == ropes.room.address());
-        return makesRope(outer.result, length);
+        return makesRope(outer.result, length, 1, base, offsetOfOuter + 1);
     };
 
     for (uint64_t length : { uint64_t { 2 }, uint64_t { 3 }, minLength - 1 }) {

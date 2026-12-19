@@ -409,15 +409,17 @@ public:
     static constexpr uintptr_t stringMask = ~(isRopeInPointer | is8BitInPointer | isSubstringInPointer);
 
     // A substring rope keeps its base alive, and the base keeps its characters alive. So a substring of fewer than
-    // minLengthOfSubstringOfLongBase code units is a rope only of a base that holds little: one of at most
-    // maxBaseLengthForShortSubstring code units in a buffer of its own. jsSubstringOfResolved() copies every other short
-    // substring. The FTL (compileStringSliceOrSubstring) and the AOT stubs (AOTStubsStringSubstrings.cpp) make
-    // substring ropes themselves: they test the same constants and leave what is to be copied to an operation.
+    // minLengthOfSubstringOfLongBase code units is a rope only of a base that holds little: at most
+    // maxBaseLengthForShortSubstring code units, its own or those of the string whose buffer it shares.
+    // jsSubstringOfResolved() copies every other short substring. The FTL (compileStringSliceOrSubstring) and the AOT
+    // stubs (AOTStubsStringSubstrings.cpp) make substring ropes themselves: they test the same constants, and leave a
+    // short substring of a long base, or of a base in the buffer of another string, to an operation that asks here.
+    // StringImpl::createSubstringSharingImpl() shares a buffer from the same length on.
     static constexpr unsigned minLengthOfSubstringOfLongBase = 13;
     static constexpr unsigned maxBaseLengthForShortSubstring = 128;
     static ALWAYS_INLINE bool shouldMakeSubstringRope(const StringImpl& base, unsigned length)
     {
-        return length >= minLengthOfSubstringOfLongBase || (base.length() <= maxBaseLengthForShortSubstring && !base.isSubString());
+        return length >= minLengthOfSubstringOfLongBase || base.lengthOfBufferOwner() <= maxBaseLengthForShortSubstring;
     }
 
 #if CPU(ADDRESS64)
@@ -765,7 +767,8 @@ private:
         return newString;
     }
 
-    // What jsSubstringOfResolved() makes where shouldMakeSubstringRope() says no: a string with a buffer of its own.
+    // What jsSubstringOfResolved() makes where shouldMakeSubstringRope() says no: a string with a buffer of its own,
+    // or the one that VM::shortSubstringCache has of these characters.
     JS_EXPORT_PRIVATE static JSString* createCopyOfSubstring(VM&, GCDeferralContext*, const String& base, unsigned offset, unsigned length);
 
     friend JSValue jsStringFromRegisterArray(JSGlobalObject*, Register*, unsigned);
