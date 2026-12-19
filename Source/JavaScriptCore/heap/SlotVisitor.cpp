@@ -122,6 +122,7 @@ void SlotVisitor::reset()
     RELEASE_ASSERT(!m_extraMemoryInHeap.hasOverflowed() && !m_extraMemoryInHeap);
     m_bytesMarkedHeap = nullptr;
     m_flushedBytesMarked = 0;
+    m_visitCountAtLastHelperRequest = 0;
     m_extraMemoryHeap = nullptr;
     m_validatesCellVisits = false;
     RELEASE_ASSERT(!m_currentCell);
@@ -526,8 +527,10 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     if (from.size() < 2)
         return;
 
-    constexpr size_t minCellsPerHelper = 512;
-    if (from.size() < minCellsPerHelper && !collector().hasStartedHelpers())
+    // Bun: the cells that this visitor has marked since it last got the collection a helper. The helpers of
+    // heapHelperPool() do not come by this.
+    bool hasMarkedEnoughForAHelper = !Collector::usesHeapHelperPool() && m_visitCount - m_visitCountAtLastHelperRequest >= Collector::minCellsMarkedPerHelper;
+    if (from.size() < Collector::minCellsPerHelper && !collector().hasStartedHelpers() && !hasMarkedEnoughForAHelper)
         return;
 
     // If there's already some shared work queued up, be conservative and assume
@@ -544,7 +547,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     // Otherwise, assume that a thread will go idle soon, and donate.
     from.donateSomeCellsTo(to);
 
-    collector().didShareCells(locker);
+    if (collector().didShareCells(locker, hasMarkedEnoughForAHelper))
+        m_visitCountAtLastHelperRequest = m_visitCount;
 }
 
 void SlotVisitor::donateKnownParallel()
@@ -820,6 +824,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
     ASSERT(Options::numberOfGCMarkers());
 
     bool isActive = false;
+    bool isCounted = false;
     while (true) {
         RefPtr<SharedTask<void(SlotVisitor&)>> bonusTask;
         std::optional<DeferredRootRegion> rootRegion;
@@ -854,9 +859,16 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 }
             } else {
                 ASSERT(sharedDrainMode == HelperDrain);
+                if (!std::exchange(isCounted, true))
+                    collector().m_numberOfHelpersInCollection++;
+                auto leave = [&](SharedDrainResult result) {
+                    locker.assertIsHolding(collector().m_markingMutex);
+                    collector().m_numberOfHelpersInCollection--;
+                    return result;
+                };
 
                 if (hasElapsed(timeout))
-                    return SharedDrainResult::TimedOut;
+                    return leave(SharedDrainResult::TimedOut);
                 
                 if (didReachTermination(locker)) {
                     // This is necessary to wake up MainDrain side.
@@ -901,7 +913,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 auto canLeave = [&] () -> bool {
                     locker.assertIsHolding(collector().m_markingMutex);
                     return Options::gcHelpersLeaveWhenConductorIsAway()
-                        && !Collector::startsHelpersLazily()
+                        && !Collector::usesHeapHelperPool()
                         && !collector().m_numberOfActiveParallelMarkers
                         && collector().waitsForMutatorToPoll();
                 };
@@ -921,12 +933,12 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                     // and has given no work yet.
                     if (canLeave()) {
                         collector().helperWillLeave(locker);
-                        return SharedDrainResult::Left;
+                        return leave(SharedDrainResult::Left);
                     }
                 }
 
                 if (collector().m_parallelMarkersShouldExit)
-                    return SharedDrainResult::Done;
+                    return leave(SharedDrainResult::Done);
 
                 if (!hasWork(locker) && collector().m_bonusVisitorTask) {
                     bonusTask = collector().m_bonusVisitorTask;
@@ -938,9 +950,10 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 forEachMarkStack(
                     [&] (MarkStackArray& stack) -> IterationStatus {
                         locker.assertIsHolding(collector().m_markingMutex);
+                        // Bun: a helper that the collection asked for and that has not come takes a share too.
                         stack.stealSomeCellsFrom(
                             correspondingGlobalStack(stack),
-                            collector().m_numberOfWaitingParallelMarkers);
+                            collector().m_numberOfWaitingParallelMarkers + collector().numberOfHelpersOnTheirWay(locker));
                         return IterationStatus::Continue;
                     });
                 if (isEmpty() && !collector().m_deferredRootRegions.isEmpty())

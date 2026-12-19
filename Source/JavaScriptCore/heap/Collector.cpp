@@ -174,10 +174,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Collector);
 
 auto Collector::createHelperClient(Collector& collector) -> HelperClient
 {
-    // Helpers that start lazily are threads of heapHelperPool(): a thread of it that the system refuses is left out
-    // (ParallelHelperPool::Thread::isOptional()), and a worker of the shared HelperThreadPool is not. Every other collector
-    // has its helpers on the shared pool.
-    if (!startsHelpersLazily())
+    // The helpers of a process that runs a compiled image are threads of heapHelperPool(): a thread of it that the system
+    // refuses is left out (ParallelHelperPool::Thread::isOptional()), and a worker of the shared HelperThreadPool is not.
+    // Every other collector has its helpers on the shared pool.
+    if (!usesHeapHelperPool())
         return HelperClient(WTF::InPlaceType<std::unique_ptr<ParallelMarkingClient>>, makeUnique<ParallelMarkingClient>(collector));
     return HelperClient(WTF::InPlaceType<ParallelHelperClient>, &heapHelperPool());
 }
@@ -530,21 +530,19 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     m_parallelMarkersShouldExit = false;
 
     m_hasStartedHelpers.store(false, std::memory_order_relaxed);
-    if (startsHelpersLazily()) {
-        if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1) {
-            constexpr size_t bytesPerHelper = 16 * MB;
-            size_t allocated = totalBytesAllocatedThisCycle();
-            size_t bytesToVisit = allocated / 2;
-            if (scope == CollectionScope::Full) {
-                bytesToVisit = allocated;
-                forEachHeap([&](Heap& heap) {
-                    bytesToVisit += heap.m_sizeAfterLastCollect;
-                });
-            }
-            std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
-        }
-    } else
-        startHelpers();
+    if (usesHeapHelperPool()) {
+        if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1)
+            std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit(scope) / bytesPerHelper, 1, maxHelpers));
+    } else {
+        // Bun: a collection that expects less than bytesPerHelper to visit starts with no helper, and has none until a
+        // marker shares cells (didShareCells). A helper that joins at the start of a collection waits for the first
+        // cells, and at the end of a collection that had none for it, the conductor waits for the helper. The collection
+        // of a small heap is short, so that was most of what it did.
+        Locker locker { m_markingMutex };
+        m_helperDemand = 0;
+        size_t count = helpersJoinWhenWorkIsShared() ? bytesToVisit(scope) / bytesPerHelper : m_parallelSlotVisitors.size();
+        askForHelpers(locker, static_cast<unsigned>(std::min<size_t>(count, m_parallelSlotVisitors.size())));
+    }
 
     m_constraintSet->didStartMarking();
 
@@ -613,7 +611,7 @@ void Collector::createParallelSlotVisitors()
 
 void Collector::setUpVisitors(CollectionScope scope)
 {
-    if (m_parallelSlotVisitors.isEmpty() && !(startsHelpersLazily() && hasAddressSpaceLimit()))
+    if (m_parallelSlotVisitors.isEmpty() && !(usesHeapHelperPool() && hasAddressSpaceLimit()))
         createParallelSlotVisitors();
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     bool isAnalyzingHeap = false;
@@ -650,28 +648,49 @@ bool Collector::canSkipMarking()
     return result;
 }
 
-void Collector::startHelpers()
+size_t Collector::bytesToVisit(CollectionScope scope)
 {
+    size_t allocated = totalBytesAllocatedThisCycle();
+    if (scope != CollectionScope::Full)
+        return allocated / 2;
+    size_t result = allocated;
+    forEachHeap([&](Heap& heap) {
+        result += heap.m_sizeAfterLastCollect;
+    });
+    return result;
+}
+
+void Collector::askForHelpers(const AbstractLocker& locker, unsigned count)
+{
+    if (!count)
+        return;
+    // The helpers that the collection has had are asked for again wherever it has work for a helper.
+    recallHelpers(locker);
 #if ENABLE(AOT)
     if (AOT::RuntimeHooks::isInNoHelperThreadsScope())
         return;
 #endif
-    if (startsHelpersLazily() && (hasAddressSpaceLimit() || m_parallelSlotVisitors.isEmpty() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed)))
+    if (auto* client = std::get_if<ParallelHelperClient>(&m_helperClient)) {
+        if (hasAddressSpaceLimit() || m_parallelSlotVisitors.isEmpty() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed))
+            return;
+        if (m_hasStartedHelpers.exchange(true))
+            return;
+        RELEASE_ASSERT(!m_parallelMarkersShouldExit);
+        // How many come is up to the pool, which has the threads that the Begin phase asked for.
+        client->setFunction([this] {
+            // A helper of this pool does not leave: SlotVisitor::drainFromShared.
+            runParallelMarkingHelper();
+        });
         return;
-    if (m_hasStartedHelpers.exchange(true))
+    }
+    count = std::min<unsigned>(count, m_parallelSlotVisitors.size());
+    if (count <= m_helperDemand)
         return;
     RELEASE_ASSERT(!m_parallelMarkersShouldExit);
-
-    WTF::switchOn(m_helperClient,
-        [&](ParallelHelperClient& client) {
-            client.setFunction([this] {
-                // A helper of this pool does not leave: SlotVisitor::drainFromShared.
-                runParallelMarkingHelper();
-            });
-        },
-        [&](std::unique_ptr<ParallelMarkingClient>& client) {
-            HelperThreadPool::singleton().setDemand(*client, m_parallelSlotVisitors.size());
-        });
+    m_helperDemand = count;
+    m_hasStartedHelpers.store(true, std::memory_order_relaxed);
+    // The lock order is m_markingMutex, then the lock of the pool, which is a leaf.
+    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), count);
 }
 
 bool Collector::waitsForMutatorToPoll() const
@@ -692,8 +711,7 @@ void Collector::helperWillLeave(const AbstractLocker& locker)
     // away, so that the pool sends no thread here in place of one that left.
     if (std::exchange(m_helpersHaveLeft, true))
         return;
-    // The lock order is m_markingMutex, then the lock of the pool, which is a leaf: as in startHelpers() under
-    // SlotVisitor::donateAll().
+    // The lock order is m_markingMutex, then the lock of the pool, which is a leaf: as in askForHelpers().
     HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), 0);
     // And it tells the others, which no event has woken: the helper that stops with nothing left to mark wakes the
     // conductor alone (didReachTerminationInHelper). They leave without a wait of their own.
@@ -703,7 +721,8 @@ void Collector::helperWillLeave(const AbstractLocker& locker)
 void Collector::recallHelpersSlow()
 {
     m_helpersHaveLeft = false;
-    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), m_parallelSlotVisitors.size());
+    // As many as the collection had asked for when they left.
+    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), m_helperDemand);
 }
 
 void Collector::wakeHelpers(const AbstractLocker&, unsigned count)
@@ -756,12 +775,15 @@ void Collector::wakeMarkersForSharedWork(const AbstractLocker& locker, bool self
     wakeHelpers(locker, static_cast<unsigned>(std::min<size_t>(work, std::numeric_limits<unsigned>::max())));
 }
 
-void Collector::didShareCells(const AbstractLocker& locker)
+bool Collector::didShareCells(const AbstractLocker& locker, bool sharerHasMarkedEnoughForAHelper)
 {
-    if (!hasStartedHelpers())
-        startHelpers();
-    recallHelpers(locker);
+    unsigned helpers = std::max(m_helperDemand, 1u);
+    if (m_helperDemand && sharerHasMarkedEnoughForAHelper && !m_markerWaits.numberOfParkedHelpers && !numberOfHelpersOnTheirWay(locker))
+        helpers = std::min<unsigned>(m_helperDemand + 1, m_parallelSlotVisitors.size());
+    bool asksForOneMore = helpers > m_helperDemand;
+    askForHelpers(locker, helpers);
     wakeMarkersForSharedWork(locker, false);
+    return asksForOneMore;
 }
 
 void Collector::didTakeSharedWork(const AbstractLocker& locker)
@@ -771,6 +793,7 @@ void Collector::didTakeSharedWork(const AbstractLocker& locker)
 
 void Collector::didSetBonusTask(const AbstractLocker& locker)
 {
+    // The helpers that the collection has: a task says nothing about how much work it is, so it asks for no helper.
     recallHelpers(locker);
     // One helper, and each helper that takes the task wakes the next (didTakeBonusTask).
     wakeHelpers(locker, 1);
@@ -859,7 +882,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         if (Options::runsCompiledImage()) {
             Locker locker { m_markingMutex };
             if (!m_deferredRootRegions.isEmpty()) {
-                startHelpers();
+                askForHelpers(locker, 1);
                 wakeMarkersForSharedWork(locker, false);
             }
         }
@@ -939,8 +962,8 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
         bool mutatorIsRunningWithHeapAccess = (worldState & Heap::hasAccessBit) && !(worldState & Heap::mutatorWaitingBit);
         {
             ParallelModeEnabler enabler(visitor);
-            // If the mutator is running, don't compete for a core. Helpers that start lazily may never start: this thread marks then.
-            if (Options::numberOfGCMarkers() > 1 && !startsHelpersLazily() && mutatorIsRunningWithHeapAccess)
+            // If the mutator is running, don't compete for a core. Helpers of heapHelperPool() may never start: this thread marks then.
+            if (Options::numberOfGCMarkers() > 1 && !usesHeapHelperPool() && mutatorIsRunningWithHeapAccess)
                 visitor.drainInParallelPassively(m_scheduler->timeToStop());
             else
                 visitor.drainInParallel(m_scheduler->timeToStop());
@@ -971,24 +994,31 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     m_scheduler->endCollection();
 
     unsigned numberOfHelperWakeups;
+    unsigned helperDemand;
+    // Bun: a collection on the shared pool that asked for no helper has none to send away and none to wait for. The
+    // pool gave this client its last thread before the End phase of the collection before.
+    bool hasHelpersToDismiss = usesHeapHelperPool() || hasStartedHelpers();
     {
         Locker locker { m_markingMutex };
         numberOfHelperWakeups = m_numberOfHelperWakeups;
+        helperDemand = m_helperDemand;
         // Stop dispatching helpers first, so that one which returns below is not handed this client again.
-        // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
-        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
+        // Bun: with the lock, as every change of the demand behind askForHelpers(). This one is the last of the collection.
+        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient); parallelMarkingClient && hasHelpersToDismiss) {
             m_helpersHaveLeft = false;
             HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
         }
         dismissHelpers(locker);
     }
-    WTF::switchOn(m_helperClient,
-        [](ParallelHelperClient& client) {
-            client.finish();
-        },
-        [](std::unique_ptr<ParallelMarkingClient>& client) {
-            HelperThreadPool::singleton().waitUntilIdle(*client);
-        });
+    if (hasHelpersToDismiss) {
+        WTF::switchOn(m_helperClient,
+            [](ParallelHelperClient& client) {
+                client.finish();
+            },
+            [](std::unique_ptr<ParallelMarkingClient>& client) {
+                HelperThreadPool::singleton().waitUntilIdle(*client);
+            });
+    }
 
     assertMarkStacksEmpty();
     RELEASE_ASSERT(m_raceMarkStack->isEmpty());
@@ -1015,7 +1045,7 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (m_afterGC - m_stopTime).milliseconds();
-        dataLog("mw=", numberOfHelperWakeups, " p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), "), cycle ", (m_afterGC - m_beforeGC).milliseconds(), "ms END]\n");
+        dataLog("hd=", helperDemand, " mw=", numberOfHelperWakeups, " p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), "), cycle ", (m_afterGC - m_beforeGC).milliseconds(), "ms END]\n");
     }
 
     {

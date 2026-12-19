@@ -243,11 +243,35 @@ private:
     void beginCollectionInEachHeap(GCConductor, CollectionScope, MonotonicTime startTime) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void setUpVisitors(CollectionScope) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void createParallelSlotVisitors();
-    static bool startsHelpersLazily() { return Options::runsCompiledImage(); }
-    // Nothing else may give m_helperClient its task, or its first demand on the shared pool: the guards and hasStartedHelpers()
-    // are here for both. Behind it the demand changes with m_markingMutex held: a helper that leaves takes it away
-    // (helperWillLeave), recallHelpers() gives it back, and the End phase takes it away for the last time.
-    void startHelpers();
+    // The helpers are threads of heapHelperPool(), as in a process that runs a compiled image (createHelperClient). Such a
+    // helper does not leave its collection, and a collection can get none.
+    static bool usesHeapHelperPool() { return Options::runsCompiledImage(); }
+    // Bun: no helper is in a collection until a marker asks for one (didShareCells). Upstream has every helper in every
+    // collection from its start: each waits for the first cells, and at the end the conductor waits for each. In the
+    // collection of a small heap that was most of what the collection did.
+    static bool helpersJoinWhenWorkIsShared() { return usesHeapHelperPool() || (Options::gcHelpersJoinWhenWorkIsShared() && !Options::collectContinuously()); }
+    // In a collection that has no helper yet, a marker keeps its cells until it has this many on a mark stack (a segment
+    // and more), or has marked minCellsMarkedPerHelper.
+    static constexpr size_t minCellsPerHelper = 512;
+    // What a marker marks before it asks the shared pool for one more helper: about a millisecond of marking, where a
+    // thread of the pool takes about a tenth of that to come. So the number of markers can double with each
+    // millisecond, and a collection that is over before that has one helper.
+    static constexpr size_t minCellsMarkedPerHelper = 32 * minCellsPerHelper;
+    // What a collection expects to visit for each helper that it has from its start.
+    static constexpr size_t bytesPerHelper = 16 * MB;
+    // What was allocated since the last collection, and for a full one the heap that the last one left.
+    size_t bytesToVisit(CollectionScope) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    // Nothing else gives m_helperClient its task, or its demand on the shared pool: the guards and hasStartedHelpers() are
+    // here for both. On the shared pool the collection asks for count helpers, and only for more than it has asked for
+    // before: m_helperDemand. A helper that leaves takes the demand of the pool away (helperWillLeave), recallHelpers()
+    // gives it back, and the End phase takes it away for the last time.
+    void askForHelpers(const AbstractLocker&, unsigned count) WTF_REQUIRES_LOCK(m_markingMutex);
+    // The helpers that were asked for and have not come: each takes a share of what is on the shared mark stacks.
+    unsigned numberOfHelpersOnTheirWay(const AbstractLocker&) const WTF_REQUIRES_LOCK(m_markingMutex)
+    {
+        unsigned demand = m_helpersHaveLeft ? 0 : m_helperDemand;
+        return demand > m_numberOfHelpersInCollection ? demand - m_numberOfHelpersInCollection : 0;
+    }
 
     // Whether the collection goes on when a mutator polls (Heap::stopIfNecessary), and not before: the concurrent phase
     // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with
@@ -272,9 +296,12 @@ private:
     // notifyAll() at each of these events: every helper then takes m_markingMutex to find out that the event was for
     // another thread, and a helper that stops with nothing to do wakes all the others.
     //
-    // Cells are on the shared mark stacks. Every site that puts cells there calls this. It also asks for the helpers
-    // that are not in the collection (recallHelpers(), startHelpers() where the helpers start lazily).
-    void didShareCells(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    // Cells are on the shared mark stacks. Every site that puts cells there calls this. It also asks for the helpers:
+    // for the first one, or for the ones that left (recallHelpers). And for one more if the sharer has marked
+    // minCellsMarkedPerHelper since it last got one, every helper that the collection asked for has come, and none of
+    // them waits: the helpers have work, and the sharer has more. Returns true if it asked for a helper that the
+    // collection did not have.
+    bool didShareCells(const AbstractLocker&, bool sharerHasMarkedEnoughForAHelper = false) WTF_REQUIRES_LOCK(m_markingMutex);
     // A marker in SlotVisitor::drainFromShared has taken its share and leaves the rest to the others.
     void didTakeSharedWork(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
     void didSetBonusTask(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
@@ -366,6 +393,9 @@ private:
     bool m_parallelMarkersShouldExit { false };
     // A helper left, and nothing has asked for the helpers since: the demand on the shared pool is 0.
     bool m_helpersHaveLeft WTF_GUARDED_BY_LOCK(m_markingMutex) { false };
+    // The helpers of the shared pool that this collection has asked for, and the ones in SlotVisitor::drainFromShared.
+    unsigned m_helperDemand WTF_GUARDED_BY_LOCK(m_markingMutex) { 0 };
+    unsigned m_numberOfHelpersInCollection WTF_GUARDED_BY_LOCK(m_markingMutex) { 0 };
     Lock m_parallelSlotVisitorLock;
     Lock m_raceMarkStackLock;
     std::atomic<bool> m_hasStartedHelpers { false };

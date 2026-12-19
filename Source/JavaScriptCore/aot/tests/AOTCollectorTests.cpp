@@ -301,26 +301,43 @@ static void checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers()
     ensureStillAliveHere(array);
 }
 
-static void testHelpersStartEagerlyWithoutCompiledCode()
+// Without compiled code the helpers are workers of the shared pool of helper threads. A collection asks the pool for none
+// of them until a marker has shared a mark stack segment of cells.
+static void testHelpersJoinWhenWorkIsSharedWithoutCompiledCode()
 {
-    if (Options::useAOT())
+    if (Options::useAOT() || Options::numberOfGCMarkers() < 2 || !Options::gcHelpersJoinWhenWorkIsShared() || Options::collectContinuously())
         return;
-    unsigned numberOfHelpers = Options::numberOfGCMarkers() - 1;
+    auto demandOfPool = [] {
+        return HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand;
+    };
     std::atomic<unsigned> demandWhileMarking { 0 };
     TestVM test;
-    test.createRealm();
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
     test.heap().addMarkingConstraint(makeUnique<SimpleMarkingConstraint>(
         "Hd"_s, "Helper Demand of a Test"_s,
         MarkingConstraintExecutorPair([](AbstractSlotVisitor&) { }, [&](SlotVisitor&) {
             // The greatest: helpers that left the collection in a concurrent phase come back with the next work, which can be behind this.
-            demandWhileMarking = std::max(demandWhileMarking.load(), HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand);
+            demandWhileMarking = std::max(demandWhileMarking.load(), demandOfPool());
         }),
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,
         ConstraintParallelism::Sequential));
     test.heap().collectSync(CollectionScope::Full);
+    AOT_TEST_CHECK(!test.heap().collector().hasStartedHelpers());
+    AOT_TEST_CHECK(!demandWhileMarking);
+
+    // The array gives its elements to one mark stack: 390 segments.
+    constexpr unsigned length = 200000;
+    JSArray* array = JSArray::tryCreate(vm, realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), length);
+    AOT_TEST_CHECK(array);
+    for (unsigned index = 0; index < length; ++index)
+        array->putDirectIndex(realm, index, constructEmptyObject(realm));
+    test.heap().collectSync(CollectionScope::Full);
     AOT_TEST_CHECK(test.heap().collector().hasStartedHelpers());
-    AOT_TEST_CHECK(demandWhileMarking >= numberOfHelpers);
+    AOT_TEST_CHECK(demandWhileMarking);
+    AOT_TEST_CHECK(!demandOfPool());
+    ensureStillAliveHere(array);
 }
 
 static void checkEdenCollectionWithEmptyEdenSkipsMarking()
@@ -670,7 +687,7 @@ std::span<const NativeTest> collectorTests()
         { "collector/helpers/small-heap-starts-none"_s, withCompiledCodeOptions<checkSmallHeapStartsNoHelper> },
         { "collector/helpers/wide-heap-starts-them"_s, withCompiledCodeOptions<checkWideHeapStartsHelpers> },
         { "collector/helpers/collector-thread-marks-without-them"_s, withConcurrentMarking<checkCollectorThreadMarksWithoutHelpers> },
-        { "collector/helpers/eager-without-compiled-code"_s, testHelpersStartEagerlyWithoutCompiledCode },
+        { "collector/helpers/join-when-work-is-shared-without-compiled-code"_s, testHelpersJoinWhenWorkIsSharedWithoutCompiledCode },
         { "collector/helpers/collector-thread-marks-beside-a-running-mutator-without-them"_s, withCompiledCodeOptionsCollectingContinuously<checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers> },
         { "collector/roots/full-collection-defers-regions"_s, withCompiledCodeOptions<checkFullCollectionDefersRegionsOfRoots> },
         { "collector/roots/store-after-deferral-is-seen"_s, withCompiledCodeOptions<checkStoreAfterDeferralIsSeen> },
