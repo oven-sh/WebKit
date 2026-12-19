@@ -294,7 +294,7 @@ private:
     bool takeCodeFromImage(VM&);
     int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
     int matchInStateBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
-    std::optional<int> interpretBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
+    std::optional<int> interpretBehindLimitOfImageCode(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt = 0);
     int interpretWithoutLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;

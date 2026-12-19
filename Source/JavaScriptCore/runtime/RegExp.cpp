@@ -557,11 +557,24 @@ bool RegExp::takeCodeFromImage(VM& vm)
     return true;
 }
 
-std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+std::optional<int> RegExp::interpretBehindLimitOfImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt)
 {
+    PaceOfCode pace;
+    if (startOfLastAttempt) {
+        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt, pace))
+            return static_cast<int>(result->start);
+    }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
+    std::optional<unsigned> startForCode;
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, pace.turnsForEachPlace(), startForCode);
+    if (startForCode) {
+        // Every attempt in front of this one has failed.
+        startOffset = *startForCode;
+        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector, pace))
+            return static_cast<int>(result->start);
+        start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work);
+    }
     if (m_state == ImageCodeBehindLimit)
         m_regExpJITCode->didInterpret(work);
     else
@@ -605,10 +618,14 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
     if (startOffset > s.length())
         return -1;
 
+    unsigned startOfLastAttempt = 0; // Where the code has come to its limit, if the code can go on with this subject.
     auto execute = [&](auto subject) -> int {
         Yarr::ExecutingRegExpScope<Yarr::MatchFrom::VMThread> executing(vm, this);
         Yarr::MatchingContext regExpContext(vm, Yarr::MatchFrom::VMThread);
-        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext).start;
+        MatchResult result = m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
+        if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure) && (s.is8Bit() || m_regExpJITCode->has16BitCode()))
+            startOfLastAttempt = static_cast<unsigned>(result.end);
+        return result.start;
     };
 
     // To narrow a subject costs its length, and the match may be decided after one unit.
@@ -657,7 +674,7 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         return -1;
     }
     if (isLongSearch && !isTooLongToNarrow) {
-        if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector))
+        if (auto start = interpretBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt))
             return *start;
     }
     if (isLongSearch)
@@ -885,9 +902,9 @@ NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nu
         }
         if (static_cast<int>(result.start) >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch))
             return result;
-        // 0 if the code does not know it, as where every match has the same size.
+        // 0 if the code does not know it, as where every match has the same size, or if it has ended for another reason than its limit.
         unsigned startOfLastAttempt = static_cast<unsigned>(result.end);
-        if (static_cast<int>(result.start) != static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit) || startOfLastAttempt <= startOffset)
+        if (startOfLastAttempt <= startOffset)
             return std::nullopt;
         unsigned places = startOfLastAttempt - std::exchange(startOffset, startOfLastAttempt);
         pace.turns += turnsOfSlice;

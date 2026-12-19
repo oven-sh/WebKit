@@ -3795,6 +3795,7 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
             return offsetInterrupted;
         return std::nullopt;
     }
+    ++program.searchesLeftToTable;
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
 }
 

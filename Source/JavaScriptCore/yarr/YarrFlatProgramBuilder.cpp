@@ -3473,7 +3473,12 @@ bool canInterpretBehindReadLimit(const YarrPattern& analyzed)
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView patternString)
 {
     auto fast = compileFlatProgram(analyzed);
-    if (!fast || !(*fast)->jitCountsTurns)
+    if (!fast)
+        return false;
+    // These need no form that counts turns. interpretBehindReadLimit() finishes their searches.
+    if ((*fast)->needsNoMatchLimit)
+        return (*fast)->memoRows;
+    if (!(*fast)->jitCountsTurns)
         return false;
     // The form that counts turns keeps no table for these. Its place is taken by a search that begins at a line: see interpretBehindFlatProgram().
     if ((*fast)->beginsLine && (*fast)->memoRows)

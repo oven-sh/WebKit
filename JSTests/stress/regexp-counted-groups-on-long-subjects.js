@@ -77,3 +77,23 @@ for (const unit of ["a", "ab"]) {
     check("(?:a|b|ab){1,200}(?:a|aa){1,200}!", subject, "none");
     check("(?:a|b|ab){1,200}(?:a|aa){1,200}!", subject + part.slice(0, -1) + "!", `${subject.length + length + 1},121,`);
 }
+
+// The work at each place is limited here. The table saves most of it, some of it or nothing.
+for (const [source, unit, end, index, found] of [
+    ["b?(?:x?a){1,500}?$", "xa", "", 2 * length - 1000, 1000],
+    ["(?:ab?){1,90}$", "a", "", length - 90, 90],
+    ["a(?:\\w{1,3} ?){2,5}$", "a", "", length - 16, 16],
+    ["((?:\\\\{2}){0,64})(\\\\?)\\|", "\\", "|", length - 129, 130],
+    ["(?:\\w|\\s){0,90}(?:b|ba){2,90}c", "ab ", "bbac", 3 * length - 90, 94],
+]) {
+    const subject = unit.repeat(length);
+    for (const flags of ["", "g"]) {
+        const regExp = new RegExp(source, flags);
+        const match = regExp.exec(subject + end);
+        shouldBe(match?.index, index, `index of /${source}/${flags}`);
+        shouldBe(match[0].length, found, `length of /${source}/${flags}`);
+        regExp.lastIndex = 0;
+        shouldBe(regExp.exec(subject + "#"), null, `/${source}/${flags} without a match`);
+        shouldBe(regExp.exec("\u0436" + subject + end)?.index, index + 1, `index of /${source}/${flags} on wide characters`);
+    }
+}

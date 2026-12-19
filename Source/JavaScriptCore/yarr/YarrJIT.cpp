@@ -2966,7 +2966,14 @@ class YarrGenerator final : public YarrJITInfo {
 
     // A search that does only a limited work at each place ends by itself, however many turns that takes on a long subject. So it only stops now and then to let the VM handle its traps, and
     // goes on at the place where its last attempt began: see RegExp::continueInterruptedSearch(). Where that place is not kept, the interpreter finishes the search.
-    bool isInterruptible() const { return !interpreterCanSaveSteps() && !m_pattern.m_body->m_hasFixedSize; }
+    bool isInterruptible() const
+    {
+#if defined(YARR_FOR_IMAGE)
+        if (m_handsLongSearchesOver)
+            return false;
+#endif
+        return !interpreterCanSaveSteps() && !m_pattern.m_body->m_hasFixedSize;
+    }
 
     bool interpreterCanSaveSteps() const
     {
@@ -3384,7 +3391,12 @@ class YarrGenerator final : public YarrJITInfo {
             if (saysWhereLastAttemptBegan)
                 generateReturn();
 #else
+            const bool saysWhereLastAttemptBegan = m_handsLongSearchesOver && !m_pattern.m_body->m_hasFixedSize;
+            if (saysWhereLastAttemptBegan)
+                getMatchStart(m_regs.returnRegister2);
             moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver || !interpreterCanSaveSteps() ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
+            if (saysWhereLastAttemptBegan)
+                generateReturn();
 #endif
         }
 
@@ -14002,7 +14014,7 @@ public:
             // ordinary search does not come near, nine a unit and 65,537, and whoever called it makes the match again as for a pattern made at run time. However long the subject is, it makes no
             // more than matchLimit: see generateTurnsOfLongSubject(). The count is a word of 32 bits, which the sum fits up to that length.
             m_handsLongSearchesOver = remembersFailedSearches();
-            if (m_handsLongSearchesOver && interpreterCanSaveSteps()) {
+            if (m_handsLongSearchesOver) {
                 static_assert(static_cast<uint64_t>(greatestLengthWithFewerTurnsThanMatchLimit) * 9 + turnsBeforeHandingOver <= matchLimit);
                 m_subjectIsLong = m_jit.branch32(MacroAssembler::Above, m_regs.length, MacroAssembler::TrustedImm32(greatestLengthWithFewerTurnsThanMatchLimit));
                 m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.length, m_regs.length, MacroAssembler::TimesEight, turnsBeforeHandingOver), m_regs.remainingMatchCount);
