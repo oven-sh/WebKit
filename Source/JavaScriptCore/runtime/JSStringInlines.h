@@ -408,7 +408,7 @@ ALWAYS_INLINE void JSRopeString::resolveTo(VM& vm, Ref<StringImpl>&& impl) const
     ASSERT(impl->length() == length());
     ASSERT(!impl->isSubString());
     ASSERT(impl->is8Bit());
-    size_t cost = Heap::shouldReportExtraMemory(impl->length()) ? impl->costForHolder() : 0;
+    size_t cost = Heap::shouldReportExtraMemory(impl->length()) ? impl->costForHolderIf(Heap::shouldReportExtraMemory) : 0;
     convertToNonRope(String { WTF::move(impl) });
     vm.heap.reportExtraMemoryAllocated(this, cost);
 }

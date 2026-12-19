@@ -2381,6 +2381,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionEvaluateWithScopeExtension);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapExtraMemorySize);
 #if USE(BUN_JSC_ADDITIONS)
 static JSC_DECLARE_HOST_FUNCTION(functionHeapTotalBytesAllocated);
+static JSC_DECLARE_HOST_FUNCTION(functionStringCost);
 #endif
 static JSC_DECLARE_HOST_FUNCTION(functionCodeBlockCensus);
 #if ENABLE(JIT)
@@ -5519,6 +5520,20 @@ JSC_DEFINE_HOST_FUNCTION(functionHeapTotalBytesAllocated, (JSGlobalObject* globa
     DollarVMAssertScope assertScope;
     return JSValue::encode(jsNumber(globalObject->vm().heap.totalBytesAllocated()));
 }
+
+// StringImpl::cost() of a string that is not a rope: the bytes of its characters, or 0 if the characters are marked as reported.
+// It marks them, as every call of cost() does.
+JSC_DEFINE_HOST_FUNCTION(functionStringCost, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    JSValue value = callFrame->argument(0);
+    if (!value.isString())
+        return JSValue::encode(jsUndefined());
+    auto* impl = asString(value)->tryGetValueImpl();
+    if (!impl)
+        return JSValue::encode(jsUndefined());
+    return JSValue::encode(jsNumber(impl->cost()));
+}
 #endif
 
 #if ENABLE(JIT)
@@ -6711,6 +6726,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "heapExtraMemorySize"_s, functionHeapExtraMemorySize, 0);
 #if USE(BUN_JSC_ADDITIONS)
     addFunction(vm, alwaysAllow, "heapTotalBytesAllocated"_s, functionHeapTotalBytesAllocated, 0);
+    addFunction(vm, alwaysAllow, "stringCost"_s, functionStringCost, 1);
 #endif
     addFunction(vm, alwaysAllow, "codeBlockCensus"_s, functionCodeBlockCensus, 0);
 

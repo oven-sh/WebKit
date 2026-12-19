@@ -396,7 +396,7 @@ ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomS
         }
     }
 
-    size_t sizeToReport = atomString.impl()->hasOneRef() || threadsEnabled() ? atomString.impl()->cost() : 0;
+    size_t sizeToReport = atomString.impl()->hasOneRef() || threadsEnabled() ? atomString.impl()->costIf(Heap::shouldReportExtraMemory) : 0;
     convertToNonRope(String { atomString.releaseImpl() });
     // If we resolved a string that didn't previously exist, notify the heap that we've grown.
     vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
@@ -505,7 +505,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
             return nullString();
         }
 
-        size_t sizeToReport = newImpl->costForHolder();
+        size_t sizeToReport = newImpl->costForHolderIf(Heap::shouldReportExtraMemory);
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
@@ -520,7 +520,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         return nullString();
     }
 
-    size_t sizeToReport = newImpl->costForHolder();
+    size_t sizeToReport = newImpl->costForHolderIf(Heap::shouldReportExtraMemory);
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)

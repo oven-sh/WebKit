@@ -2278,7 +2278,7 @@ static ALWAYS_INLINE void tryResolveKeyByCopy(VM& vm, JSRopeString* rope, std::s
             StringImpl::copyCharacters(copy, text);
     }
     if (impl) {
-        size_t cost = impl->cost();
+        size_t cost = impl->costForHolderIf(Heap::shouldReportExtraMemory);
         rope->resolveBySharing(*impl);
         vm.heap.reportExtraMemoryAllocated(rope, cost);
     }
