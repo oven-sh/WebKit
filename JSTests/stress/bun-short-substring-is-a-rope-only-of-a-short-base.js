@@ -21,6 +21,9 @@ function resolve(rope) {
     shouldBe(isRope(rope), false, "isRope of a resolved rope");
 }
 
+// codeUnitsKeptAliveByString() is the length of the buffer that a string keeps alive: the one of its own characters, the
+// one of a longer string that it shares, or the one of the base of a substring rope.
+
 const widths = [
     { name: "8-bit", firstCodeUnit: 0x61, filler: "x", pairIsInCache: true, pieceIs8Bit: true, bytesPerCodeUnit: 1 },
     { name: "16-bit", firstCodeUnit: 0x430, filler: "\u0416", pairIsInCache: false, pieceIs8Bit: false, bytesPerCodeUnit: 2 },
@@ -98,6 +101,8 @@ function check(maker, name, { width, base, piece, lengthOfBufferOwner }) {
     // Before the comparison, which may look at the characters.
     const isRopeOfMade = isRope(made);
     shouldBe(isRopeOfMade, isRopeExpected(width, lengthOfBufferOwner, piece.length), `isRope of ${message}`);
+    // A rope keeps alive what its base does, and a copy its own characters alone.
+    shouldBe(codeUnitsKeptAliveByString(made), isRopeOfMade ? lengthOfBufferOwner : piece.length, `codeUnitsKeptAliveByString of ${message}`);
     // A copy of Latin-1 characters of a 16-bit base is 8-bit, as those characters are once a rope of them is resolved.
     if (!isRopeOfMade)
         shouldBe(is8BitString(made), width.pieceIs8Bit, `is8BitString of ${message}`);
@@ -143,76 +148,37 @@ for (let i = 0; i < testLoopCount; ++i) {
     const outer = base.substring(1, offsetOfPiece + piece.length + 20);
     shouldBe(isRope(outer), true, "isRope of a long substring");
     const inner = outer.substring(offsetOfPiece - 1, offsetOfPiece - 1 + piece.length);
-    shouldBe(isRope(inner), isRopeExpected(width, lengthOfBufferOwner, piece.length), `isRope of ${piece.length} of a substring of ${base.length} ${width.name} code units in a buffer of ${lengthOfBufferOwner}`);
+    const isRopeOfInner = isRope(inner);
+    shouldBe(isRopeOfInner, isRopeExpected(width, lengthOfBufferOwner, piece.length), `isRope of ${piece.length} of a substring of ${base.length} ${width.name} code units in a buffer of ${lengthOfBufferOwner}`);
+    shouldBe(codeUnitsKeptAliveByString(inner), isRopeOfInner ? lengthOfBufferOwner : piece.length, "codeUnitsKeptAliveByString of a substring of a substring");
     shouldBe(inner, piece, "substring of a substring");
 }
 
-// What the rule is for: a kept piece of fewer than 13 code units keeps no long text alive, whoever made it. trim() and a
-// replacement by nothing are here and not above: they make a rope in some tiers and share the buffer of the text in others.
-const lengthOfText = 8192;
-const numberOfTexts = 100;
-const sliceOfText = (text, length) => text.slice(2, 2 + length);
-const makersOfKeptPieces = {
-    "slice": sliceOfText,
-    "slice, compiled": sliceOfText,
-    "exec, group": text => /,([^, ]+) *,/.exec(text)[1],
-    "split": text => text.split(/ *,/, 2)[1],
-    "trim": text => text.slice(2, lengthOfText - 1).trim(),
-    "trimEnd": text => text.slice(2, lengthOfText - 1).trimEnd(),
-    "replacement of the spaces at the end by nothing": text => text.slice(2, lengthOfText - 1).replace(/\s+$/, ""),
+// trim() and a replacement by nothing make a substring rope in some tiers, and in others a string that shares the buffer of
+// the text. In none does what they make of fewer than 13 code units keep the text alive.
+const spaces = " ".repeat(4096);
+const makersOfTrimmedPieces = {
+    "trim": { textOf: piece => spaces + piece + spaces, make: text => text.trim() },
+    "trimStart": { textOf: piece => spaces + piece, make: text => text.trimStart() },
+    "trimEnd": { textOf: piece => piece + spaces, make: text => text.trimEnd() },
+    "replacement of the spaces at the start by nothing": { textOf: piece => spaces + piece, make: text => text.replace(/^\s+/, "") },
+    "replacement of the spaces at the end by nothing": { textOf: piece => piece + spaces, make: text => text.replace(/\s+$/, "") },
 };
-
-// A first code unit of the width, ",", the piece, spaces in place of a filler, and ",". No two texts have the same piece.
-function textOf(width, lengthOfPiece, index) {
-    let number = String(index);
-    if (!width.pieceIs8Bit)
-        number = number.replace(/\d/g, digit => String.fromCharCode(0x660 + Number(digit)));
-    const piece = pieceOf(width, lengthOfPiece - number.length) + number;
-    const head = width.filler + "," + piece;
-    const text = flat(head + " ".repeat(lengthOfText - head.length - 1) + ",");
-    shouldBe(text.length, lengthOfText, "length of a text");
-    return { text, piece };
-}
-
-// The pieces are the elements of an array that stays, and of nothing else: a register of a frame may still hold the last ones.
-const keptPieces = [];
-function keepPieces(width, make, lengthOfPiece) {
-    for (let i = 0; i < numberOfTexts; ++i) {
-        const { text, piece } = textOf(width, lengthOfPiece, i);
-        const made = make(text, lengthOfPiece);
-        keptPieces.push(made);
-        shouldBe(made.length, lengthOfPiece, "length of a kept piece");
-        if (i === numberOfTexts - 1)
-            shouldBe(made, piece, "the last kept piece");
-    }
-}
-noInline(keepPieces);
-
-// Of the bytes of the texts, the part that is alive for the pieces alone.
-function partOfTextsKeptAlive(width, make, lengthOfPiece) {
-    keepPieces(width, make, lengthOfPiece);
-    fullGC();
-    const withPieces = memoryUsageStatistics().extraMemorySize;
-    keptPieces.length = 0;
-    fullGC();
-    return (withPieces - memoryUsageStatistics().extraMemorySize) / (numberOfTexts * lengthOfText * width.bytesPerCodeUnit);
-}
-
+const trimmedCases = [];
 for (const width of widths) {
-    for (const [name, make] of Object.entries(makersOfKeptPieces)) {
-        if (name.endsWith(", compiled")) {
-            const { text } = textOf(width, 7, 0);
-            for (let i = 0; i < testLoopCount; ++i)
-                make(text, 3 + i % 12);
-        }
-        for (const lengthOfPiece of [3, 7, 12]) {
-            const part = partOfTextsKeptAlive(width, make, lengthOfPiece);
-            if (!(part < 0.05))
-                throw new Error(`${name} of ${lengthOfPiece} of ${width.name} code units keeps ${part} of the texts alive`);
-        }
+    // A piece of Latin-1 characters alone makes no 16-bit text.
+    if (width.pieceIs8Bit !== (width.bytesPerCodeUnit === 1))
+        continue;
+    for (const lengthOfPiece of [3, 6, 7, 12, 13, 20]) {
+        const piece = pieceOf(width, lengthOfPiece);
+        for (const [name, { textOf, make }] of Object.entries(makersOfTrimmedPieces))
+            trimmedCases.push({ name, make, text: flat(textOf(piece)), piece, width });
     }
-    // That the number is one of kept texts: a slice of 13 code units is a rope.
-    const part = partOfTextsKeptAlive(width, sliceOfText, 13);
-    if (!(part > 0.9))
-        throw new Error(`slice of 13 of ${width.name} code units keeps ${part} of the texts alive`);
+}
+for (let i = 0; i < Math.max(testLoopCount, trimmedCases.length); ++i) {
+    const { name, make, text, piece, width } = trimmedCases[i % trimmedCases.length];
+    const made = make(text);
+    const message = `${name} of ${piece.length} ${width.name} code units`;
+    shouldBe(codeUnitsKeptAliveByString(made), piece.length < minLengthOfSubstringOfLongBase ? piece.length : text.length, `codeUnitsKeptAliveByString of ${message}`);
+    shouldBe(made, piece, message);
 }
