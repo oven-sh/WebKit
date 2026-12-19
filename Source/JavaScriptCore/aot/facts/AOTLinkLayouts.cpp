@@ -2823,10 +2823,13 @@ private:
         const LinkFlow::CalleesOfCall& callees = m_flow.calleesOfCallsAsSettled()[m_flow.firstCallOfFunction[caller.index()] + (call - summary.calls.begin())];
         if (m_flow.entersBuiltinBesidesCallAndApply(callees) || callees.mayEnterUnseen || callees.mayEnterLost || !callees.shared().isEmpty() || callees.listed().size() > 1)
             return { };
+        LinkType receiver = m_flow.typeAt(m_flow.nodeOf(caller, call->receiver));
+        // The callees do not name a built-in that call() or apply() enters.
+        if (receiver.builtin)
+            return { };
         isUnknownYet = callees.listed().isEmpty();
         if (isUnknownYet || callees.builtins().isEmpty())
             return { };
-        LinkType receiver = m_flow.typeAt(m_flow.nodeOf(caller, call->receiver));
         receiver.primitives = 0;
         FunctionID entered = callees.listed()[0];
         return receiver == typeOfClosuresInLinkLayouts(entered) && !m_flow.mayBeOnClosuresOf(entered, call->key) ? entered : FunctionID();
