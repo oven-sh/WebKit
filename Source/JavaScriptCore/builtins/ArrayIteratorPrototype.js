@@ -36,9 +36,6 @@ function next()
         return { value: @undefined, done: true };
 
     var array = @getArrayIteratorInternalField(this, @arrayIteratorFieldIteratedObject);
-    if (@isTypedArrayView(array) && @isDetached(array))
-        @throwTypeError("Underlying ArrayBuffer has been detached from the view or out-of-bounds");
-
     var kind = @getArrayIteratorInternalField(this, @arrayIteratorFieldKind);
     return @arrayIteratorNextHelper.@call(this, array, kind, index);
 }
@@ -52,6 +49,7 @@ function arrayIteratorNextHelper(array, kind, index)
     var done = true;
     var value;
 
+    // @typedArrayLength throws a TypeError for a typed array that is detached or out of bounds.
     var length = @isTypedArrayView(array) ? @typedArrayLength(array) : @toLength(array.length);
     if (index < length) {
         if (@getArrayIteratorInternalField(this, @arrayIteratorFieldIndex) !== -1)
