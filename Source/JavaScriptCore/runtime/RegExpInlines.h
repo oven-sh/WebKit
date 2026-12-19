@@ -231,7 +231,7 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
             if (hasHitMatchLimit)
                 result = m_regExpJITCode->countsReads() ? matchBehindReadLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector) : matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector);
             else {
-                Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+                Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
                 result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
             }
             if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) {
@@ -265,7 +265,7 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
             countInterpretedMatch(vm);
 #endif
         {
-            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+            Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
             result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
         }
         if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) [[unlikely]] {
@@ -449,7 +449,7 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
             countInterpretedMatch(vm);
 #endif
         {
-            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+            Yarr::ExecutingRegExpScope<matchFrom> executing(vm, this);
             result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
         }
         if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted)) [[unlikely]] {
