@@ -391,6 +391,9 @@ public:
     template<IsStringStorageCharacter CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
 
     size_t cost() const;
+    // cost() for a caller that drops the cost unless shouldReport(cost) is true, as Heap::reportExtraMemoryAllocated() does.
+    // Such a cost is 0 and does not mark the string as reported, so a string that is too small to report is never written.
+    template<typename ShouldReport> size_t costIf(const ShouldReport&) const;
     size_t costDuringGC();
 
     NODELETE WTF_EXPORT_PRIVATE size_t sizeInBytes() const;
@@ -1219,6 +1222,28 @@ inline size_t StringImpl::cost() const
     size_t result = m_length;
     if (!is8Bit())
         result <<= 1;
+    return result;
+}
+
+template<typename ShouldReport>
+inline size_t StringImpl::costIf(const ShouldReport& shouldReport) const
+{
+    // A substring costs what its base string costs, however short the substring is.
+    if (bufferOwnership() == BufferSubstring)
+        return substringBuffer()->costIf(shouldReport);
+
+    // Before the size, as in cost(): a StaticStringImpl has this flag, and that is what keeps it from being written.
+    if (mutableFlags() & s_hashFlagDidReportCost)
+        return 0;
+
+    size_t result = m_length;
+    if (!is8Bit())
+        result <<= 1;
+    if (!shouldReport(result))
+        return 0;
+
+    if (setMutableFlags(s_hashFlagDidReportCost) & s_hashFlagDidReportCost)
+        return 0;
     return result;
 }
 

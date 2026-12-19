@@ -904,6 +904,88 @@ TEST(WTF, CreateSubstringSharingImpl)
     ASSERT_TRUE(equal(small16Bit.ptr(), String::fromUTF8("日本語").impl()));
 }
 
+TEST(WTF, StringImplCostIf)
+{
+    auto make8Bit = [](unsigned length) {
+        std::span<Latin1Character> characters;
+        auto string = StringImpl::createUninitialized(length, characters);
+        std::ranges::fill(characters, 'a');
+        return string;
+    };
+    auto make16Bit = [](unsigned length) {
+        std::span<char16_t> characters;
+        auto string = StringImpl::createUninitialized(length, characters);
+        std::ranges::fill(characters, u'\u3042');
+        return string;
+    };
+    auto isOver256 = [](size_t cost) {
+        return cost > 256;
+    };
+
+    // A cost that the caller would drop is 0, and the string is not marked: cost() still has it to report.
+    auto small8Bit = make8Bit(256);
+    EXPECT_EQ(0U, small8Bit->costIf(isOver256));
+    EXPECT_EQ(0U, small8Bit->costIf(isOver256));
+    EXPECT_EQ(256U, small8Bit->cost());
+    EXPECT_EQ(0U, small8Bit->cost());
+    EXPECT_EQ(0U, small8Bit->costIf(isOver256));
+
+    // A cost that the caller takes is given once, by either function.
+    auto large8Bit = make8Bit(257);
+    EXPECT_EQ(257U, large8Bit->costIf(isOver256));
+    EXPECT_EQ(0U, large8Bit->costIf(isOver256));
+    EXPECT_EQ(0U, large8Bit->cost());
+
+    // The caller is asked about bytes, not about characters.
+    auto small16Bit = make16Bit(128);
+    EXPECT_EQ(0U, small16Bit->costIf(isOver256));
+    EXPECT_EQ(256U, small16Bit->cost());
+    auto large16Bit = make16Bit(129);
+    EXPECT_EQ(258U, large16Bit->costIf(isOver256));
+    EXPECT_EQ(0U, large16Bit->cost());
+
+    // The same for a string with a second reference, which is marked by an atomic operation.
+    {
+        auto small = make8Bit(256);
+        Ref secondReferenceToSmall = small;
+        EXPECT_EQ(0U, small->costIf(isOver256));
+        EXPECT_EQ(256U, small->cost());
+        auto large = make8Bit(257);
+        Ref secondReferenceToLarge = large;
+        EXPECT_EQ(257U, large->costIf(isOver256));
+        EXPECT_EQ(0U, large->cost());
+    }
+
+    // A substring costs what its base string costs, however short the substring is.
+    auto largeBase = make8Bit(1000);
+    auto ofLargeBase = StringImpl::createSubstringSharingImpl(largeBase, 10, 32);
+    ASSERT_TRUE(ofLargeBase->isSubString());
+    EXPECT_EQ(1000U, ofLargeBase->costIf(isOver256));
+    EXPECT_EQ(0U, ofLargeBase->costIf(isOver256));
+    EXPECT_EQ(0U, largeBase->cost());
+
+    auto smallBase = make8Bit(200);
+    auto ofSmallBase = StringImpl::createSubstringSharingImpl(smallBase, 10, 32);
+    ASSERT_TRUE(ofSmallBase->isSubString());
+    EXPECT_EQ(0U, ofSmallBase->costIf(isOver256));
+    EXPECT_EQ(200U, smallBase->cost());
+
+    // A string that is marked does not get as far as the caller's question. A static string is made marked, and that
+    // is what keeps it from being written.
+    unsigned timesAsked = 0;
+    auto countingAndTakingAll = [&](size_t) {
+        ++timesAsked;
+        return true;
+    };
+    String staticString(MAKE_STATIC_STRING_IMPL("static"));
+    EXPECT_EQ(0U, staticString.impl()->costIf(countingAndTakingAll));
+    EXPECT_EQ(0U, large8Bit->costIf(countingAndTakingAll));
+    EXPECT_EQ(0U, timesAsked);
+    auto unmarked = make8Bit(4);
+    EXPECT_EQ(4U, unmarked->costIf(countingAndTakingAll));
+    EXPECT_EQ(1U, timesAsked);
+}
+
 TEST(WTF, StringImplCodePointAtASCII)
 {
     auto string = StringImpl::create("Hello"_s);
