@@ -75,6 +75,7 @@ static constexpr ASCIILiteral callsAreCountedTest = "runtime-operations/calls-ar
 static constexpr ASCIILiteral callsAreNotCountedTest = "runtime-operations/calls-are-not-counted-by-default"_s;
 static constexpr ASCIILiteral staticStringsInReplaceCacheTest = "runtime-operations/replace-cache-holds-static-strings"_s;
 static constexpr ASCIILiteral searchGoesOnTest = "runtime-operations/regexp-search-goes-on-where-image-code-has-stopped"_s;
+static constexpr ASCIILiteral searchForWholeLineTest = "runtime-operations/regexp-search-for-whole-line-begins-again-where-it-began"_s;
 static constexpr ASCIILiteral countsAtExitTest = "runtime-operations/counts-are-written-once-when-the-process-exits"_s;
 static constexpr ASCIILiteral countsPathNamesProcessTest = "runtime-operations/counts-path-names-the-process"_s;
 static constexpr ASCIILiteral vmWithoutImageCountsTest = "runtime-operations/a-vm-without-an-image-counts-what-it-interprets"_s;
@@ -1116,6 +1117,34 @@ static void testSearchGoesOnWhereImageCodeHasStopped()
     vm = nullptr;
 }
 
+// A match of such a pattern begins where its line begins, so the search is made again from its own start.
+static void testSearchForWholeLineBeginsAgainWhereItBegan()
+{
+    RefPtr<VM> vm = VM::create();
+    JSLockHolder locker(*vm);
+    SetForScope usesImageMode(Options::useRegExpImageMode(), true);
+    JSGlobalObject* realm = JSGlobalObject::create(*vm, JSGlobalObject::createStructure(*vm, jsNull()));
+    StringBuilder line;
+    for (unsigned i = 0; i < 10000; ++i)
+        line.append("ab"_s);
+    line.append("abc"_s);
+    String subject = line.toString();
+    for (ASCIILiteral pattern : { "^.*(?:a|ab){1,40}c.*$"_s, ".*(?:a|ab){1,40}c.*"_s }) {
+        RegExp* regExp = RegExp::create(*vm, pattern, { });
+        AOT_TEST_CHECK(!regExp->match(realm, "abc"_s, 0, regExp->ovectorSpan()));
+        AOT_TEST_CHECK(regExp->hasImageCodeFor(true));
+        unsigned start = 0;
+        {
+            Yarr::MatchingContextHolder context(*vm, regExp, Yarr::MatchFrom::VMThread);
+            AOT_TEST_CHECK(regExp->executeImageCode(subject.span8(), start, context) < -1);
+        }
+        AOT_TEST_CHECK(!start);
+        AOT_TEST_CHECK(!regExp->match(realm, subject, start, regExp->ovectorSpan()));
+        AOT_TEST_CHECK(regExp->ovectorSpan()[1] == static_cast<int>(subject.length()));
+    }
+    vm = nullptr;
+}
+
 static String textOfCounts(const String& path)
 {
     auto bytes = FileSystem::readEntireFile(path);
@@ -1342,6 +1371,7 @@ std::span<const NativeTest> runtimeOperationTests()
         { callsAreNotCountedTest, callsAreNotCountedByDefault },
         { staticStringsInReplaceCacheTest, testStaticStringsInReplaceCache },
         { searchGoesOnTest, testSearchGoesOnWhereImageCodeHasStopped },
+        { searchForWholeLineTest, testSearchForWholeLineBeginsAgainWhereItBegan },
         { countsAtExitTest, countsAreWrittenOnceWhenProcessExits },
         { countsPathNamesProcessTest, countsPathNamesProcess },
         { vmWithoutImageCountsTest, vmWithoutImageCountsWhatItInterprets },

@@ -3346,6 +3346,10 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
     }
 
+    // Whether a search may be finished from where its last attempt began. A match of a pattern like /^.*a.*$/ reaches back to the start of its line, but not past the place that the search is given. So such
+    // a search is only made from its own start: see YarrPatternConstructor::optimizeDotStarWrappedExpressions(). The start of an attempt isn't kept where every match has the same size.
+    bool canSearchBeginFurtherOn() const { return !m_pattern.m_body->m_hasFixedSize && !m_pattern.m_saveInitialStartValue; }
+
     void generateJITFailReturn()
     {
         generateReadLimitChecks();
@@ -3384,14 +3388,14 @@ class YarrGenerator final : public YarrJITInfo {
             m_hitMatchLimit.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
             // Where the table of the interpreter doesn't help, this code goes on from there: see RegExp::matchInSlices().
-            const bool saysWhereLastAttemptBegan = m_leavesLongSearches && m_executionMode != ExecutionMode::InlineTest && !m_pattern.m_body->m_hasFixedSize;
+            const bool saysWhereLastAttemptBegan = m_leavesLongSearches && m_executionMode != ExecutionMode::InlineTest && canSearchBeginFurtherOn();
             if (saysWhereLastAttemptBegan)
                 getMatchStart(m_regs.returnRegister2);
             m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
             if (saysWhereLastAttemptBegan)
                 generateReturn();
 #else
-            const bool saysWhereLastAttemptBegan = m_handsLongSearchesOver && !m_pattern.m_body->m_hasFixedSize;
+            const bool saysWhereLastAttemptBegan = m_handsLongSearchesOver && canSearchBeginFurtherOn();
             if (saysWhereLastAttemptBegan)
                 getMatchStart(m_regs.returnRegister2);
             moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver || !interpreterCanSaveSteps() ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
