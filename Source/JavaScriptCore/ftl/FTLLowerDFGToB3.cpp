@@ -17408,10 +17408,21 @@ IGNORE_CLANG_WARNINGS_END
         TypedPointer entryKeySlot = m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.zeroExt(entryKeyIndex, Int64));
         LValue entryKey = m_out.load64(entryKeySlot);
 
-        // Two resolved strings are equal if they share a StringImpl, and two distinct atoms are never equal.
+        // Two resolved strings are equal if they share a StringImpl, and they differ if their hashes do. `hash` is the
+        // hash of the key. A StringImpl whose hash is 0 has not computed it yet.
         auto compareStrings = [&](LValue keyString, LValue entryString) {
             LBasicBlock bothResolved = m_out.newBlock();
             LBasicBlock implsDiffer = m_out.newBlock();
+            LBasicBlock entryHashIsKnown = m_out.newBlock();
+            LBasicBlock compareCharacters = m_out.newBlock();
+            LBasicBlock sameLength = m_out.newBlock();
+            LBasicBlock bothAre8Bit = m_out.newBlock();
+            LBasicBlock fourToSixteen = m_out.newBlock();
+            LBasicBlock eightOrMore = m_out.newBlock();
+            LBasicBlock lessThanEight = m_out.newBlock();
+            LBasicBlock callThunk = m_out.newBlock();
+            LBasicBlock notKnownEqual = m_out.newBlock();
+
             LValue keyImpl = m_out.loadPtr(keyString, m_heaps.JSString_value);
             LValue entryImpl = m_out.loadPtr(entryString, m_heaps.JSString_value);
             m_out.branch(m_out.testNonZeroPtr(m_out.bitOr(keyImpl, entryImpl), m_out.constIntPtr(JSString::isRopeInPointer)), rarely(slowPath), usually(bothResolved));
@@ -17420,8 +17431,57 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(m_out.equal(keyImpl, entryImpl), unsure(presentInTable), unsure(implsDiffer));
 
             m_out.appendTo(implsDiffer);
-            LValue flags = m_out.bitAnd(m_out.load32(keyImpl, m_heaps.StringImpl_hashAndFlags), m_out.load32(entryImpl, m_heaps.StringImpl_hashAndFlags));
-            m_out.branch(m_out.testNonZero32(flags, m_out.constInt32(StringImpl::flagIsAtom())), unsure(loopAround), unsure(slowPath));
+            LValue entryHashAndFlags = m_out.load32(entryImpl, m_heaps.StringImpl_hashAndFlags);
+            LValue entryHash = m_out.lShr(entryHashAndFlags, m_out.constInt32(StringImpl::s_flagCount));
+            m_out.branch(m_out.isZero32(entryHash), rarely(compareCharacters), usually(entryHashIsKnown));
+
+            m_out.appendTo(entryHashIsKnown);
+            m_out.branch(m_out.equal(entryHash, hash), unsure(compareCharacters), unsure(loopAround));
+
+            // Most keys are 8-bit strings of 4 to 16 characters. Two of them are compared here, as their first and
+            // their last 4 or 8 characters, which may overlap. The thunk compares the characters of the rest.
+            m_out.appendTo(compareCharacters);
+            LValue length = m_out.load32NonNegative(keyImpl, m_heaps.StringImpl_length);
+            m_out.branch(m_out.equal(length, m_out.load32NonNegative(entryImpl, m_heaps.StringImpl_length)), unsure(sameLength), unsure(loopAround));
+
+            m_out.appendTo(sameLength);
+            LValue flagsOfBoth = m_out.bitAnd(m_out.load32(keyImpl, m_heaps.StringImpl_hashAndFlags), entryHashAndFlags);
+            m_out.branch(m_out.testNonZero32(flagsOfBoth, m_out.constInt32(StringImpl::flagIs8Bit())), usually(bothAre8Bit), rarely(callThunk));
+
+            m_out.appendTo(bothAre8Bit);
+            m_out.branch(m_out.belowOrEqual(m_out.sub(length, m_out.constInt32(4)), m_out.constInt32(12)), usually(fourToSixteen), rarely(callThunk));
+
+            m_out.appendTo(fourToSixteen);
+            LValue keyCharacters = m_out.loadPtr(keyImpl, m_heaps.StringImpl_data);
+            LValue entryCharacters = m_out.loadPtr(entryImpl, m_heaps.StringImpl_data);
+            auto characters = [&](LValue base, LValue offset) {
+                return TypedPointer(m_heaps.characters8.atAnyIndex(), m_out.add(base, offset));
+            };
+            m_out.branch(m_out.below(length, m_out.constInt32(8)), unsure(lessThanEight), unsure(eightOrMore));
+
+            m_out.appendTo(eightOrMore);
+            {
+                LValue last = m_out.sub(m_out.zeroExtPtr(length), m_out.constIntPtr(8));
+                LValue firstDiffers = m_out.bitXor(m_out.load64(characters(keyCharacters, m_out.intPtrZero)), m_out.load64(characters(entryCharacters, m_out.intPtrZero)));
+                LValue lastDiffers = m_out.bitXor(m_out.load64(characters(keyCharacters, last)), m_out.load64(characters(entryCharacters, last)));
+                m_out.branch(m_out.isZero64(m_out.bitOr(firstDiffers, lastDiffers)), unsure(presentInTable), unsure(loopAround));
+            }
+
+            m_out.appendTo(lessThanEight);
+            {
+                LValue last = m_out.sub(m_out.zeroExtPtr(length), m_out.constIntPtr(4));
+                LValue firstDiffers = m_out.bitXor(m_out.load32(characters(keyCharacters, m_out.intPtrZero)), m_out.load32(characters(entryCharacters, m_out.intPtrZero)));
+                LValue lastDiffers = m_out.bitXor(m_out.load32(characters(keyCharacters, last)), m_out.load32(characters(entryCharacters, last)));
+                m_out.branch(m_out.isZero32(m_out.bitOr(firstDiffers, lastDiffers)), unsure(presentInTable), unsure(loopAround));
+            }
+
+            m_out.appendTo(callThunk);
+            LValue answer = callStringImplEqualThunk(keyImpl, entryImpl);
+            m_out.branch(m_out.equal(answer, m_out.constInt32(static_cast<int32_t>(StringImplEqualThunkAnswer::Equal))), unsure(presentInTable), unsure(notKnownEqual));
+
+            m_out.appendTo(notKnownEqual);
+            static_assert(!static_cast<int32_t>(StringImplEqualThunkAnswer::NotEqual));
+            m_out.branch(m_out.isZero32(answer), usually(loopAround), rarely(slowPath));
         };
 
         // A deleted entry holds a VM-private symbol, which is never a key and is neither a string
@@ -24266,6 +24326,29 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
         return m_out.phi(Int32, trueResult, falseResult, slowResult);
+    }
+
+    // The result is a StringImplEqualThunkAnswer.
+    LValue callStringImplEqualThunk(LValue leftImpl, LValue rightImpl)
+    {
+        VM* vmPtr = &vm();
+        PatchpointValue* thunkCall = m_out.patchpoint(Int64);
+        thunkCall->appendSomeRegister(leftImpl);
+        thunkCall->appendSomeRegister(rightImpl);
+        thunkCall->numGPScratchRegisters = 1;
+        // The thunk changes no register, so this is no call for the register allocator: nothing is saved around it.
+        thunkCall->clobber(RegisterSet::macroClobberedGPRs());
+        thunkCall->effects = Effects::none();
+        thunkCall->effects.reads = HeapRange::top();
+        thunkCall->effects.controlDependent = true;
+        thunkCall->setGenerator(
+            [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                jit.pushPair(params[1].gpr(), params[2].gpr());
+                jit.nearCallThunk(CodeLocationLabel<JITThunkPtrTag>(vmPtr->getCTIStub(stringImplEqualThunkGenerator).code()));
+                jit.popPair(params[0].gpr(), params.gpScratch(0));
+            });
+        return m_out.castToInt32(thunkCall);
     }
 
     LValue callStringEqualThunk(LValue leftJSString, LValue rightJSString)

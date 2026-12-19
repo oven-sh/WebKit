@@ -81,6 +81,10 @@ MacroAssemblerCodeRef<JITThunkPtrTag> unreachableGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> stringGetByValGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> stringEqualThunkGenerator(VM&);
 
+// What the thunk of stringImplEqualThunkGenerator answers. Unknown: it did not compare the characters, ask WTF::equal.
+enum class StringImplEqualThunkAnswer : uint8_t { NotEqual, Equal, Unknown };
+MacroAssemblerCodeRef<JITThunkPtrTag> stringImplEqualThunkGenerator(VM&);
+
 MacroAssemblerCodeRef<JITThunkPtrTag> charCodeAtThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> charAtThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> stringAtThunkGenerator(VM&);

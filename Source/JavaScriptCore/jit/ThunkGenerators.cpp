@@ -753,6 +753,167 @@ MacroAssemblerCodeRef<JITThunkPtrTag> stringEqualThunkGenerator(VM& vm)
     return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "StringEqual"_s, "String equal stub");
 }
 
+MacroAssemblerCodeRef<JITThunkPtrTag> stringImplEqualThunkGenerator(VM&)
+{
+    // Says whether two StringImpls have the same characters. The MapGet of DFG and of FTL call it for a string key
+    // and the string key of an entry, in the middle of their walk of a chain.
+    //
+    // The caller does pushPair(left StringImpl*, right StringImpl*), calls, and then pops the pair. Both slots hold
+    // the answer, a StringImplEqualThunkAnswer. Which slot pushPair() gives to which register depends on the CPU,
+    // so the answer is in both.
+    //
+    // No register changes but the ones a MacroAssembler instruction may use for itself. The walk has values in
+    // registers that a silent spill of DFG does not know, and nothing is saved around the call.
+
+    CCallHelpers jit;
+    jit.tagReturnAddress();
+
+    using JIT = CCallHelpers;
+    constexpr GPRReg leftGPR = GPRInfo::regT0;
+    constexpr GPRReg rightGPR = GPRInfo::regT1;
+    constexpr GPRReg lengthGPR = GPRInfo::regT2;
+    constexpr GPRReg leftCharsGPR = GPRInfo::regT3;
+    constexpr GPRReg rightCharsGPR = GPRInfo::regT4;
+    constexpr GPRReg scratchGPR = GPRInfo::regT5;
+
+    // No frame: a sampling profiler that stops the thread here still finds the frame of the caller.
+    jit.pushPair(leftGPR, rightGPR);
+    jit.pushPair(lengthGPR, leftCharsGPR);
+    jit.pushPair(rightCharsGPR, scratchGPR);
+
+#if CPU(X86_64)
+    constexpr unsigned bytesOfReturnAddress = sizeof(CPURegister);
+#else
+    constexpr unsigned bytesOfReturnAddress = 0;
+#endif
+    constexpr unsigned bytesOfSavedRegisters = 6 * sizeof(CPURegister);
+    JIT::Address firstSlot(JIT::stackPointerRegister, bytesOfSavedRegisters + bytesOfReturnAddress);
+    JIT::Address secondSlot(JIT::stackPointerRegister, bytesOfSavedRegisters + bytesOfReturnAddress + sizeof(CPURegister));
+
+    JIT::JumpList equal;
+    JIT::JumpList notEqual;
+
+    jit.loadPtr(firstSlot, leftGPR);
+    jit.loadPtr(secondSlot, rightGPR);
+
+    jit.load32(JIT::Address(leftGPR, StringImpl::lengthMemoryOffset()), lengthGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, JIT::Address(rightGPR, StringImpl::lengthMemoryOffset()), lengthGPR));
+    equal.append(jit.branchTest32(JIT::Zero, lengthGPR));
+
+    jit.load32(JIT::Address(leftGPR, StringImpl::flagsOffset()), leftCharsGPR);
+    jit.load32(JIT::Address(rightGPR, StringImpl::flagsOffset()), rightCharsGPR);
+    jit.loadPtr(JIT::Address(leftGPR, StringImpl::dataOffset()), leftGPR);
+    jit.loadPtr(JIT::Address(rightGPR, StringImpl::dataOffset()), rightGPR);
+    jit.xor32(leftCharsGPR, rightCharsGPR);
+    auto differentWidths = jit.branchTest32(JIT::NonZero, rightCharsGPR, JIT::TrustedImm32(StringImpl::flagIs8Bit()));
+
+    // The same width. lengthGPR becomes the number of bytes, which is at least 1.
+    auto is8Bit = jit.branchTest32(JIT::NonZero, leftCharsGPR, JIT::TrustedImm32(StringImpl::flagIs8Bit()));
+    jit.lshift32(JIT::TrustedImm32(1), lengthGPR);
+    is8Bit.link(&jit);
+
+    // A string of less than 16 bytes is compared as its first and its last 8, 4, 2 or 1 bytes, which may overlap:
+    // a loop over the bytes would leave at a place the processor cannot predict.
+    auto atLeast16 = jit.branch32(JIT::AboveOrEqual, lengthGPR, JIT::TrustedImm32(16));
+    auto lessThan8 = jit.branch32(JIT::Below, lengthGPR, JIT::TrustedImm32(8));
+
+    jit.load64(JIT::Address(leftGPR), leftCharsGPR);
+    jit.load64(JIT::Address(rightGPR), rightCharsGPR);
+    notEqual.append(jit.branch64(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    jit.load64(JIT::BaseIndex(leftGPR, lengthGPR, JIT::TimesOne, -8), leftCharsGPR);
+    jit.load64(JIT::BaseIndex(rightGPR, lengthGPR, JIT::TimesOne, -8), rightCharsGPR);
+    notEqual.append(jit.branch64(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    equal.append(jit.jump());
+
+    lessThan8.link(&jit);
+    auto lessThan4 = jit.branch32(JIT::Below, lengthGPR, JIT::TrustedImm32(4));
+    jit.load32(JIT::Address(leftGPR), leftCharsGPR);
+    jit.load32(JIT::Address(rightGPR), rightCharsGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    jit.load32(JIT::BaseIndex(leftGPR, lengthGPR, JIT::TimesOne, -4), leftCharsGPR);
+    jit.load32(JIT::BaseIndex(rightGPR, lengthGPR, JIT::TimesOne, -4), rightCharsGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    equal.append(jit.jump());
+
+    lessThan4.link(&jit);
+    auto oneByte = jit.branch32(JIT::Below, lengthGPR, JIT::TrustedImm32(2));
+    jit.load16(JIT::Address(leftGPR), leftCharsGPR);
+    jit.load16(JIT::Address(rightGPR), rightCharsGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    jit.load16(JIT::BaseIndex(leftGPR, lengthGPR, JIT::TimesOne, -2), leftCharsGPR);
+    jit.load16(JIT::BaseIndex(rightGPR, lengthGPR, JIT::TimesOne, -2), rightCharsGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    equal.append(jit.jump());
+
+    oneByte.link(&jit);
+    jit.load8(JIT::Address(leftGPR), leftCharsGPR);
+    jit.load8(JIT::Address(rightGPR), rightCharsGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    equal.append(jit.jump());
+
+    // 16 bytes or more: two words at a time from the end, and then the first two words, which cover what is left.
+    auto compareTwoWords = [&](auto left, auto right) {
+        jit.load64(left, leftCharsGPR);
+        jit.load64(right, rightCharsGPR);
+        jit.xor64(rightCharsGPR, leftCharsGPR);
+        jit.load64(left.withOffset(sizeof(uint64_t)), rightCharsGPR);
+        jit.load64(right.withOffset(sizeof(uint64_t)), scratchGPR);
+        jit.xor64(scratchGPR, rightCharsGPR);
+        jit.or64(rightCharsGPR, leftCharsGPR);
+        notEqual.append(jit.branchTest64(JIT::NonZero, leftCharsGPR));
+    };
+    atLeast16.link(&jit);
+    auto twoWordLoop = jit.label();
+    jit.sub32(JIT::TrustedImm32(16), lengthGPR);
+    compareTwoWords(JIT::BaseIndex(leftGPR, lengthGPR, JIT::TimesOne), JIT::BaseIndex(rightGPR, lengthGPR, JIT::TimesOne));
+    jit.branch32(JIT::AboveOrEqual, lengthGPR, JIT::TrustedImm32(16)).linkTo(twoWordLoop, &jit);
+    equal.append(jit.branchTest32(JIT::Zero, lengthGPR));
+    compareTwoWords(JIT::Address(leftGPR), JIT::Address(rightGPR));
+    equal.append(jit.jump());
+
+    // One string has 8-bit characters and the other has 16-bit ones.
+    differentWidths.link(&jit);
+#if CPU(X86_64)
+    // WTF::equal compares such a pair one character at a time on this CPU, and so does this loop.
+    // leftCharsGPR still holds the flags of left.
+    auto leftIs8Bit = jit.branchTest32(JIT::NonZero, leftCharsGPR, JIT::TrustedImm32(StringImpl::flagIs8Bit()));
+    jit.swap(leftGPR, rightGPR);
+    leftIs8Bit.link(&jit);
+    auto characterLoop = jit.label();
+    jit.sub32(JIT::TrustedImm32(1), lengthGPR);
+    jit.load8(JIT::BaseIndex(leftGPR, lengthGPR, JIT::TimesOne), leftCharsGPR);
+    jit.load16(JIT::BaseIndex(rightGPR, lengthGPR, JIT::TimesTwo), rightCharsGPR);
+    notEqual.append(jit.branch32(JIT::NotEqual, leftCharsGPR, rightCharsGPR));
+    jit.branchTest32(JIT::NonZero, lengthGPR).linkTo(characterLoop, &jit);
+#else
+    // WTF::equal compares such a pair with vector instructions on ARM64: the caller asks the operation.
+    jit.move(JIT::TrustedImm32(static_cast<int32_t>(StringImplEqualThunkAnswer::Unknown)), lengthGPR);
+    auto unknown = jit.jump();
+#endif
+
+    equal.link(&jit);
+    jit.move(JIT::TrustedImm32(static_cast<int32_t>(StringImplEqualThunkAnswer::Equal)), lengthGPR);
+    auto haveAnswer = jit.jump();
+
+    notEqual.link(&jit);
+    jit.move(JIT::TrustedImm32(static_cast<int32_t>(StringImplEqualThunkAnswer::NotEqual)), lengthGPR);
+
+    haveAnswer.link(&jit);
+#if !CPU(X86_64)
+    unknown.link(&jit);
+#endif
+    jit.storePtr(lengthGPR, firstSlot);
+    jit.storePtr(lengthGPR, secondSlot);
+
+    jit.popPair(rightCharsGPR, scratchGPR);
+    jit.popPair(lengthGPR, leftCharsGPR);
+    jit.popPair(leftGPR, rightGPR);
+    jit.ret();
+
+    LinkBuffer patchBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::Thunk);
+    return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "StringImplEqual"_s, "StringImpl equal stub");
+}
+
 enum class RelativeNegativeIndex : bool { No, Yes };
 template <RelativeNegativeIndex relativeNegativeIndex>
 static void stringCharLoad(SpecializedThunkJIT& jit)
