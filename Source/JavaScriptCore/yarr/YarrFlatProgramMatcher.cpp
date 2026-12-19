@@ -3463,9 +3463,12 @@ template<typename CharType>
 static NEVER_INLINE JSRegExpResult finishLongSearch(const FlatProgram& program, const CharType* input, const Enclosure<CharType>& unfinished, unsigned startOfLastAttempt, unsigned* output)
 {
     ASSERT(!program.countsTurns);
-    if (program.leavesLongSearches)
-        return JSRegExpResult::ErrorHitLimit; // Another program goes on with it: see matchLongSearch().
     unsigned start = canSearchFromFurtherOn(program) ? startOfLastAttempt : unfinished.startOffset();
+    if (program.leavesLongSearches) {
+        // Another program goes on with it: see matchLongSearch().
+        program.startForLongSearch = start;
+        return JSRegExpResult::ErrorHitLimit;
+    }
     Enclosure<CharType> enclosure { { start, { }, { }, unfinished.startSearch.skipsStarts }, unfinished.length, unfinished.steps };
     return runFullMachine(program, input, enclosure, output, nullptr, nullptr);
 }

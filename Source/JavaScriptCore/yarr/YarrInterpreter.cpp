@@ -3571,10 +3571,12 @@ static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program,
 {
     unsigned remainingTurns = program.remainingTurns;
     JSRegExpResult result = matchFlatProgram(program, input, start, output, policy);
-    if (result != JSRegExpResult::JITCodeFailure)
-        return result;
-    program.remainingTurns = remainingTurns;
-    return matchFlatProgramBehindSurrogate(program, input, start, output, policy);
+    if (result == JSRegExpResult::JITCodeFailure) {
+        program.remainingTurns = remainingTurns;
+        result = matchFlatProgramBehindSurrogate(program, input, start, output, policy);
+    }
+    program.startForLongSearch = std::nullopt; // Only interpretBehindFlatProgram() goes on from there, with the same subject.
+    return result;
 }
 
 // Null where the pattern has none.
@@ -3898,6 +3900,7 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (!hasGivenUp(flatResult))
             return flatResult == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
+    const auto startForLongSearch = std::exchange(program.startForLongSearch, std::nullopt);
     auto& searchesWithTableFirst = program.searchesWithTableFirst;
     bool hasLeftOutProgram = std::exchange(searchesWithTableFirst.hasLeftOutProgram, false);
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.mayHaveStopped()) [[unlikely]]
@@ -3921,7 +3924,7 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         return interpretFlatProgram(bytecode, input, start, output);
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit)
-        start = firstStartBehindLimit(*bytecode, input, start);
+        start = firstStartBehindLimit(*bytecode, input, startForLongSearch.value_or(start));
     bool needsFewerFrames = flatResult == JSRegExpResult::ErrorNoMemory;
     if (flatResult == JSRegExpResult::ErrorHitLimit && program.leavesLongSearches) {
         if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
