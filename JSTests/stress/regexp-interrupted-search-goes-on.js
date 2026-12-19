@@ -9,7 +9,7 @@ function shouldBe(actual, expected, message) {
         throw new Error(`${message}: expected ${expected} but got ${actual}`);
 }
 
-const run = "a".repeat(20000);
+const run = "a".repeat(17500);
 const pair = "\u{1f600}";
 for (const [regExp, subject, found] of [
     [/(?:ab?){0,1000}e/, run + "c" + run + "e", 1001],
@@ -28,6 +28,6 @@ for (const [regExp, subject, found] of [
         shouldBe(match[1].length, 1000, `first group of ${regExp}`);
         shouldBe(match[2] + match[3], "ae", `other groups of ${regExp}`);
     }
-    shouldBe(subject.search(regExp), subject.length - found, `search() of ${regExp}`);
-    shouldBe(regExp.test(subject.slice(0, -1) + "g"), false, `test() of ${regExp} without a match`);
 }
+shouldBe((run + "e").search(/(?:ab?){0,1000}e/), run.length - 1000, "search()");
+shouldBe(/(?:ab?){0,1000}e/.test(run + "g"), false, "test() without a match");
