@@ -630,7 +630,7 @@ static bool kernelPreservesProtectionKeyRights()
         if (++index == version.size())
             break;
     }
-    return version >= Version { 5, 13, 0 }
+    return version >= Version { 5, 14, 0 }
         || (version >= Version { 5, 10, 103 } && version < Version { 5, 11, 0 })
         || (version >= Version { 5, 4, 182 } && version < Version { 5, 5, 0 });
 }
@@ -711,7 +711,7 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
 #if ENABLE(JIT_PROTECTION_KEY)
         if (Options::useJITProtectionKey()) {
             g_jscConfig.jitProtectionKey = tryProtectWithKey(reservation.base, reservation.size);
-            dataLogLnIf(Options::verboseExecutablePoolAllocation(), getpid(), ": Executable pool is ", g_jscConfig.jitProtectionKey ? "" : "not ", "protected with a key");
+            dataLogLnIf(!g_jscConfig.jitProtectionKey || Options::verboseExecutablePoolAllocation(), getpid(), ": Executable pool is ", g_jscConfig.jitProtectionKey ? "" : "not ", "protected with a key");
         }
 #endif
         g_jscConfig.useFastJITPermissions = threadSelfRestrictSupported<MemoryRestriction::kRwxToRw>();

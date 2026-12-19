@@ -580,7 +580,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, fireExecutableAllocationFuzzRandomly, false, Normal, nullptr) \
     v(Double, fireExecutableAllocationFuzzRandomlyProbability, 0.1, Normal, nullptr) \
     v(Bool, verboseExecutableAllocationFuzz, false, Normal, nullptr) \
-    v(Bool, useJITProtectionKey, false, Normal, "Write-protect JIT memory with a memory protection key, where there is one to be had (Linux on x86-64). A seccomp filter has to allow pkey_alloc and pkey_mprotect, and signal handlers cannot read JIT memory."_s) \
+    v(Bool, useJITProtectionKey, false, Normal, "Write-protect JIT memory with a memory protection key, where there is one to be had (Linux on x86-64; other platforms ignore this silently). A seccomp filter has to allow pkey_alloc and pkey_mprotect, and signal handlers cannot read JIT memory. Nor can other threads that were running before JSC::initialize(), or threads they start, until they take a JSLock."_s) \
     v(Bool, zeroExecutableMemoryOnFree, false, Normal, "0 out instructions when freeing JIT memory."_s) \
     \
     v(Bool, useOSRExitFuzz, false, Normal, nullptr) \
