@@ -3532,18 +3532,19 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     }
 
     dataLogLnIf(Options::dumpCompiledRegExpPatterns() || Options::verboseRegExpCompilation(), "Runs on a flat program");
+    unsigned turnsOfInterruptibleCode = (*flatProgram)->needsNoMatchLimit ? turnsOfInterruptibleImageCode(pattern) : turnsBetweenInterruptions;
     if (Options::validateRegExpFlatProgram()) [[unlikely]] {
         ErrorCode ignoredErrorCode { ErrorCode::NoError };
         bool needsNoMatchLimit = !canTableSaveSteps(pattern, source);
         if (auto bytecode = ByteCompiler(pattern, ByteCompiler::Counts::WhatJITCounts).compile(allocator, lock, ignoredErrorCode)) {
             bytecode->m_needsNoMatchLimit = needsNoMatchLimit;
+            bytecode->m_turnsOfInterruptibleImageCode = turnsOfInterruptibleCode;
             bytecode->m_flatProgram = WTF::move(*flatProgram);
             bytecode->m_source = source;
             bytecode->m_requiredTexts = WTF::move(requiredTexts);
             return bytecode;
         }
     }
-    unsigned turnsOfInterruptibleCode = (*flatProgram)->needsNoMatchLimit ? turnsOfInterruptibleImageCode(pattern) : turnsBetweenInterruptions;
     auto bytecode = makeUnique<BytecodePattern>(WTF::move(*flatProgram), pattern, allocator, lock, source);
     bytecode->m_turnsOfInterruptibleImageCode = turnsOfInterruptibleCode;
     bytecode->m_requiredTexts = WTF::move(requiredTexts);
