@@ -728,8 +728,11 @@ static bool defineDescriptorAccessorInLinkLayouts(LinkFlow& flow, const Observed
     bool setterIsFoundUnseen = false;
     forEachLayoutInType(flow, change.subject, [&](LayoutID layout) {
         std::optional<FieldReference> listed = findField(flow.program, layout, change.key);
-        // A store under a computed name finds a setter that the layout does not list, and does not tell its value to the link.
-        setterIsFoundUnseen |= !listed && change.setterInSight;
+        // A setter that the layout does not list also takes what is stored under computed names, and what copies leave to unseen code.
+        if (!listed && change.setterInSight) {
+            setterIsFoundUnseen = true;
+            flow.addEdge(flow.extraPropertyStoreNode(layout), flow.appendedField(layout, change.key));
+        }
         areLaid &= defineAccessorHalvesInLinkLayouts(flow, change, layout);
         if (areLaid)
             flow.arrive(listed ? flow.field(*listed) : flow.appendedField(layout, change.key), flow.fromTypeID(TypeTable::undefined));
@@ -822,6 +825,7 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
                 flow.noteFieldGivenAccessorByDescriptorInSight(*field);
                 if (!accessorIsKnown)
                     flow.noteFieldWithUnseenAccessor(*field);
+                flow.noteHalvesThatDefinitionMayReplace(*field, flow.summaries.at(change.function).changes[change.record]);
             } else if (!change.descriptorLaysNoAccessor && !flow.layoutsGivenAccessorsByDescriptorsInSight.get(layout.index()))
                 flow.note(LinkFlow::Note::LayoutGivenAccessorByDescriptorInSight, layout.index());
             if (!flow.layoutsDefinedOnUnderWrittenKeys.get(layout.index()))
@@ -3558,6 +3562,18 @@ void LinkFlow::noteFieldWithUnseenAccessor(FieldReference reference)
     uint32_t cell = m_firstFieldOfLayout[reference.layout.index()] + reference.field;
     if (!fieldsWithUnseenAccessors.get(cell))
         note(Note::FieldWithUnseenAccessor, cell);
+}
+
+void LinkFlow::noteHalvesThatDefinitionMayReplace(FieldReference reference, const SummaryChange& definition)
+{
+    if (definition.fillsObjectBeingMade)
+        return;
+    uint32_t cell = m_firstFieldOfLayout[reference.layout.index()] + reference.field;
+    LockerOfWhatIsShared locker(*this);
+    if (definition.getterInSight != noSummaryNode || definition.descriptorRemovesMissingHalf)
+        gettersThatMayBeAbsentOrReplaced.set(cell);
+    if (definition.setterInSight != noSummaryNode || definition.descriptorRemovesMissingHalf)
+        settersThatMayBeAbsentOrReplaced.set(cell);
 }
 
 void LinkFlow::noteDeletion(LayoutID layout, PropertyKeyID key)
