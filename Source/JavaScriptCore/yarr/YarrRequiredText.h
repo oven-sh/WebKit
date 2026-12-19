@@ -98,5 +98,8 @@ ALWAYS_INLINE bool canBeginByKnownPlaces(const RequiredTexts& texts, unsigned le
 // The first place from `start` on where a match can begin. Past the end: none.
 unsigned nextStartWithRequiredTexts(const RequiredTexts&, std::span<const Latin1Character> subject, unsigned start, RequiredTextPlaces&);
 unsigned nextStartWithRequiredTexts(const RequiredTexts&, std::span<const char16_t> subject, unsigned start, RequiredTextPlaces&);
+// The same for a search whose attempts in front of `start` have been made without the texts, and have failed.
+unsigned nextStartBehindFailedAttempts(const RequiredTexts&, std::span<const Latin1Character> subject, unsigned start, RequiredTextPlaces&);
+unsigned nextStartBehindFailedAttempts(const RequiredTexts&, std::span<const char16_t> subject, unsigned start, RequiredTextPlaces&);
 
 } } // namespace JSC::Yarr

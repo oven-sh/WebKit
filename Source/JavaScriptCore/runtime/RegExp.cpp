@@ -703,7 +703,13 @@ MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject
             // One attempt takes all that time, and would begin anew each time.
             return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         }
-        startOffset = startOfLastAttempt;
+        // By now a search for the texts that every match holds is worth its time. The code looks only for those that a short search gains by.
+        byteCodeCompileIfNecessary(&vm, BytecodeIsFor::LongSearch);
+        if (m_state == ParseError)
+            return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+        startOffset = Yarr::nextStartBehindFailedAttempts(*m_regExpBytecode, s, startOfLastAttempt);
+        if (startOffset > s.length())
+            return MatchResult::failed();
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         if (offsetVector)
             interrupted = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);

@@ -636,6 +636,15 @@ ALWAYS_INLINE unsigned nextStart(const RequiredTexts& texts, std::span<const Cha
     return start;
 }
 
+template<typename CharType>
+ALWAYS_INLINE unsigned nextStartBehindFailed(const RequiredTexts& texts, std::span<const CharType> subject, unsigned start, RequiredTextPlaces& places)
+{
+    if (texts.isEmpty())
+        return start;
+    places = { texts[0].isAllThatMatchesAtEndHold ? walkFromEndIsDue : 1, 0 };
+    return nextStartOfRepeatedAlternatives(texts, subject, start, places);
+}
+
 RequiredTexts find(const YarrPattern& pattern, Covers covers)
 {
 
@@ -779,6 +788,16 @@ unsigned nextStartWithRequiredTexts(const RequiredTexts& texts, std::span<const 
 unsigned nextStartWithRequiredTexts(const RequiredTexts& texts, std::span<const char16_t> subject, unsigned start, RequiredTextPlaces& places)
 {
     return nextStart(texts, subject, start, places);
+}
+
+unsigned nextStartBehindFailedAttempts(const RequiredTexts& texts, std::span<const Latin1Character> subject, unsigned start, RequiredTextPlaces& places)
+{
+    return nextStartBehindFailed(texts, subject, start, places);
+}
+
+unsigned nextStartBehindFailedAttempts(const RequiredTexts& texts, std::span<const char16_t> subject, unsigned start, RequiredTextPlaces& places)
+{
+    return nextStartBehindFailed(texts, subject, start, places);
 }
 
 } } // namespace JSC::Yarr

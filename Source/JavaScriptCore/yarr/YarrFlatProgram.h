@@ -309,6 +309,8 @@ public:
     // A subject of middling length whose first unit fits is looked through for the text first: the run alone costs more. Any other when the attempt has gone back this often,
     // and then the attempt begins anew: a short attempt pays nothing, or a bounded look, however long the subject is.
     std::optional<RequiredText> textOfEveryMatch;
+    // With needsNoMatchLimit: all the texts that every match holds. A short search may be over sooner than a search for them, but a long one asks: see finishLongSearch().
+    RequiredTexts textsForLongSearches;
     static constexpr unsigned leastLengthLookedThroughFirst = 256;
     static constexpr unsigned greatestLengthLookedThroughFirst = 4096;
     // A step may walk a run again, so the number does not grow with the subject.
@@ -359,6 +361,8 @@ public:
     // Whether the JIT takes turns off matchLimit for this pattern, and so can give a match up.
     bool jitCountsTurns { false };
     bool countsTurns { false };
+    // The JIT would take turns, but a search does only a limited work at each place: see canTableSaveSteps(). Then jitCountsTurns is false.
+    bool needsNoMatchLimit { false };
     // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see FlatMatchPolicy.
     // What counts turns takes longer over a step, so it pays later. 0: it does not stop early.
     uint8_t stepsPerCharacterBeforeStopping { 0 };

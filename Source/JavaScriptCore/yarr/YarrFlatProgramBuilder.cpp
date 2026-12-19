@@ -319,8 +319,10 @@ public:
         if (!program->captureKeyedMemoRows)
             removeUnneededLogging(*program);
         bool canSaveSteps = !program->jitCountsTurns || canTableSaveSteps(m_pattern, { });
-        if (!canSaveSteps)
+        if (!canSaveSteps) {
             program->jitCountsTurns = false;
+            program->needsNoMatchLimit = true;
+        }
         if (!m_countsTurns)
             program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns ? 32 : program->memoRows && canSaveSteps ? 8 : 0;
         program->needsFullMachine = std::ranges::any_of(program->ops, isStepBackward);
@@ -3357,7 +3359,7 @@ size_t FlatProgram::estimatedSizeInBytes() const
         + dispatchClasses.capacity() * sizeof(uint16_t) + dispatchEntries.capacity() * sizeof(uint32_t)
         + wideRanges.capacity() * sizeof(CharacterRange) + text.capacity() + wideText.capacity() * sizeof(char16_t) + wholeTextSlots.capacity() * sizeof(WholeTextSlot)
         + turnsThatMayTakeNothing.capacity() * sizeof(TurnThatMayTakeNothing) + loopsThatCountTurns.capacity() * sizeof(LoopThatCountsTurns) + aroundMemoRow.capacity() * sizeof(AroundMemoRow)
-        + referencedGroups.capacity() * sizeof(uint32_t)
+        + referencedGroups.capacity() * sizeof(uint32_t) + textsForLongSearches.capacity() * sizeof(RequiredText)
         + (programThatStepsBackwardByCharacter ? sizeof(FlatProgram) + programThatStepsBackwardByCharacter->estimatedSizeInBytes() : 0)
         + (programThatFindsEndsOfRuns ? sizeof(FlatProgram) + programThatFindsEndsOfRuns->estimatedSizeInBytes() : 0);
 }

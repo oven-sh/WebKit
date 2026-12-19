@@ -3486,6 +3486,8 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
         }
         return bytecode;
     }
+    if ((*flatProgram)->needsNoMatchLimit)
+        (*flatProgram)->textsForLongSearches = requiredTexts;
     if (!requiredTexts.isEmpty()) {
         bool hasSelectiveStartScan = (*flatProgram)->hasSelectiveStartScan();
         RequiredTexts textsBehindRuns;
@@ -3705,6 +3707,13 @@ static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& p
     if (hasGivenUp(result) && shouldStopSearch(program.vm)) [[unlikely]]
         return offsetInterrupted;
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+}
+
+unsigned nextStartBehindFailedAttempts(const BytecodePattern& bytecode, StringView input, unsigned start)
+{
+    const RequiredTexts& texts = bytecode.m_flatProgram ? bytecode.m_flatProgram->textsForLongSearches : bytecode.m_requiredTexts;
+    RequiredTextPlaces places { };
+    return input.is8Bit() ? nextStartBehindFailedAttempts(texts, input.span8(), start, places) : nextStartBehindFailedAttempts(texts, input.span16(), start, places);
 }
 
 bool remembersFailedSearches(const BytecodePattern& bytecode)

@@ -3385,6 +3385,13 @@ static NEVER_INLINE JSRegExpResult finishLongSearch(const FlatProgram& program, 
     if (program.countsTurns)
         program.remainingTurns = matchLimit;
     unsigned start = canBeginFurtherOn(program) ? startOfLastAttempt : unfinished.startOffset();
+    if (start > unfinished.startOffset()) {
+        // By now a search for the texts that every match holds is worth its time.
+        RequiredTextPlaces places { };
+        start = nextStartBehindFailedAttempts(program.textsForLongSearches, std::span { input, unfinished.length }, start, places);
+        if (start > unfinished.length)
+            return JSRegExpResult::NoMatch;
+    }
     Enclosure<CharType> enclosure { { start, { }, { }, unfinished.startSearch.skipsStarts }, unfinished.length, unfinished.steps };
     return runFullMachine(program, input, enclosure, output, nullptr, nullptr);
 }
