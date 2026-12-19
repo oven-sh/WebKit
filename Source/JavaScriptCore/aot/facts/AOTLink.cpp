@@ -3260,10 +3260,10 @@ void WriterOfLink::writeReceiversThatStayAsMade()
         return { type, isPlain, isPlain && holdsNothingUnder(type, SlotOfContents::mayHaveNumberNames()) };
     };
     auto isView = [&](const Receiver& receiver) {
-        return m_program.builtins().typedArrayTypeOf(m_flow.classOf(receiver.type.site)) != NotTypedArray;
+        return m_program.builtins().typedArrayTypeOf(receiver.type.builtinClass) != NotTypedArray;
     };
     auto isPlainList = [&](const Receiver& receiver) {
-        return receiver.isPlain && m_flow.classOf(receiver.type.site) == BuiltinClasses::Array;
+        return receiver.isPlain && receiver.type.builtinClass == BuiltinClasses::Array;
     };
     PropertyKeyID keyOfIterators = m_program.keyOf(m_program.builtins().nameOf(WellKnownSymbol::Iterator));
     PropertyKeyID keyOfApply = m_program.keyOf(m_program.builtins().nameOf(byteCast<uint8_t>("apply"_span)));
@@ -3275,10 +3275,10 @@ void WriterOfLink::writeReceiversThatStayAsMade()
     Vector<Vector<LinkedReceiverAsMade>> listsWithoutHolesOfChunks(division.size());
     Vector<Vector<LinkedReceiverAsMade>> iterablesWithoutHolesOfChunks(division.size());
     auto isChangedByNobody = [&](const Receiver& receiver) {
-        return m_flow.classOf(receiver.type.site) == BuiltinClasses::Array && holdsNothingUnder(receiver.type, SlotOfContents::isChanged());
+        return receiver.type.builtinClass == BuiltinClasses::Array && holdsNothingUnder(receiver.type, SlotOfContents::isChanged());
     };
     auto isListWithoutHoles = [&](const Receiver& receiver) {
-        return m_flow.classOf(receiver.type.site) == BuiltinClasses::Array && m_flow.hasNoHoles(receiver.type);
+        return receiver.type.builtinClass == BuiltinClasses::Array && m_flow.hasNoHoles(receiver.type);
     };
     forEachIndexInParallel(loops(), division.size(), [&](unsigned chunk) {
         Vector<LinkedReceiverAsMade>& receivers = receiversOfChunks[chunk];
@@ -3308,7 +3308,7 @@ void WriterOfLink::writeReceiversThatStayAsMade()
             sitesOfIterablesWithHoles.shrink(0);
             auto note = [&](ValueID site, const Receiver& receiver, bool isCall = false) {
                 if (receiver.staysAsMade && (isCall || !isView(receiver))) {
-                    receivers.append(LinkedReceiverAsMade { function, site });
+                    receivers.append(LinkedReceiverAsMade { function, site, receiver.type.builtinClass == BuiltinClasses::Buffer });
                     if (!isCall && isListWithoutHoles(receiver))
                         listsRead.append(LinkedReceiverAsMade { function, site });
                     else if (!isCall)
