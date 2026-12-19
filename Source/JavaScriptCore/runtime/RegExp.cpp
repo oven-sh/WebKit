@@ -38,6 +38,7 @@
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
 #include "AOTRegExpInProcessLoader.h"
@@ -904,7 +905,8 @@ NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nu
             return MatchResult::failed();
         MatchResult result;
         {
-            Yarr::ExecutingRegExpScope<Yarr::MatchFrom::VMThread> executing(vm, this);
+            // The caller may have said so already, and goes on executing it.
+            SetForScope executing(vm.m_executingRegExp, this);
             Yarr::MatchingContext regExpContext(vm, Yarr::MatchFrom::VMThread);
             if (offsetVector)
                 result = s.is8Bit() ? m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext) : m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext);
