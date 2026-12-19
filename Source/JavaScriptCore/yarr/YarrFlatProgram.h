@@ -484,8 +484,9 @@ public:
     mutable unsigned startOfLastAttempt { 0 };
     // How many searches have stopped after stepsPerCharacterBeforeStopping, for another to finish them with a table of failed searches. Tests ask.
     mutable unsigned searchesLeftToTable { 0 };
-    // For a search behind the read limit of compiled code, which is faster wherever the table answers nothing: see MemoTableParts::isOnTrial.
-    mutable bool mayLeaveSearchToCode { false };
+    // For a search behind the read limit of compiled code, which can go on with it: how many turns the code has made for each place that its attempts have passed. 0: not known.
+    // See MemoTableParts::isOnTrial().
+    mutable uint64_t turnsOfCodeForEachPlace { 0 };
     // Where the last attempt of such a search began. Every attempt in front of it has failed.
     mutable std::optional<unsigned> startForCode;
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.

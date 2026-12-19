@@ -636,8 +636,10 @@ unsigned nextStartBehindReadLimit(const BytecodePattern&, StringView input, unsi
 uint64_t turnsInTimeOfMakingTable(const BytecodePattern&, unsigned subjectLength);
 // With a table of the searches that have failed from the start. Answers nothing where the pattern or the subject's length has no table, or where it doesn't keep the search short.
 // work: how much it has read, for YarrCodeBlock::didInterpret().
-// startForCode: where it isn't null, compiled code can go on with the search. Then this answers nothing too if the table doesn't help, and says where the last attempt began.
-std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, std::optional<unsigned>* startForCode = nullptr);
+// turnsOfCodeForEachPlace: how fast compiled code gets on with the search, 0 if that isn't known or if it can't go on. Where the table is slower this answers nothing too, and startForCode says where the
+// last attempt began.
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode);
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 } // namespace JSC::Yarr

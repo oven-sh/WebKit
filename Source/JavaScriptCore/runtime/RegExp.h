@@ -334,8 +334,15 @@ private:
     // startOfLastAttempt: of the search that has come to the limit, 0 if the code does not know it.
     int matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt = 0);
     MatchResult matchBehindReadLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, unsigned startOfLastAttempt = 0);
-    std::optional<MatchResult> matchInSlices(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, std::optional<uint64_t> mostTurns = std::nullopt, unsigned placesTriedBefore = 0);
-    std::optional<MatchResult> matchBeforeTableIsMade(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt);
+    // Of a search that compiled code makes in slices.
+    struct PaceOfCode {
+        uint64_t turnsForEachPlace() const { return places ? turns / places : 0; }
+
+        uint64_t turns { 0 };
+        uint64_t places { 0 };
+    };
+    std::optional<MatchResult> matchInSlices(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, PaceOfCode&, std::optional<uint64_t> mostTurns = std::nullopt);
+    std::optional<MatchResult> matchBeforeTableIsMade(JSGlobalObject*, VM&, StringView, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt, PaceOfCode&);
     int matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     MatchResult matchInStateBehindLimit(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     void didInterpretBehindReadLimit(unsigned subjectLength, uint64_t work);

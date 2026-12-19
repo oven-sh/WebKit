@@ -1281,15 +1281,18 @@ struct MemoTableParts {
     bool hasPassedLastTablePosition { false };
     // Then, or where the trial has failed: where the last attempt began.
     unsigned startOfLastAttempt { 0 };
-    // A table only saves steps where a search comes again to a place and a count where another has failed. /(?:a|ab){1,500}$/ never does in a long run of one letter. So a search that compiled code
-    // can finish is on trial: it ends if the table has answered nothing in a stretch of steps that began behind the first attempt.
-    static constexpr uint64_t stepsOnTrial = 4096;
-    uint64_t endOfStretch { stepsOnTrial };
-    bool isOnTrial { false };
+    // A table only saves steps where a search comes again to a place and a count where another has failed. /(?:a|ab){1,500}$/ never does in a long run of one letter. So where it is known how fast
+    // compiled code gets on with the search, the table is on trial: the search ends if it has passed the places more slowly in a stretch of steps and attempts that began behind the first attempt.
+    static constexpr uint64_t leastStepsOnTrial = 4096;
+    static constexpr unsigned leastPlacesOnTrial = 2;
+    static constexpr uint64_t turnsInTimeOfStep = 2;
+    uint64_t turnsOfCodeForEachPlace { 0 }; // 0: not known, or the trial is over.
+    uint64_t beginOfStretch { 0 };
     bool hasFailedTrial { false };
     bool isStretchBehindFirstAttempt { false };
     std::optional<unsigned> attemptAtLastCheck;
-    bool hasAnswered { false };
+
+    bool isOnTrial() const { return turnsOfCodeForEachPlace; }
     // The searches whose frames lie below this depth have read a back reference, or have left out a search that may have.
     uint32_t depthOfReferenceReads { 0 };
     // The limit on steps is one on time, so a long read does not give back what it takes. See Machine::lendSteps().
@@ -1408,8 +1411,8 @@ struct Machine {
     {
         ASSERT(isFull || remembers == !!memo);
         if constexpr (remembers) {
-            if (memo && memoTableParts->isOnTrial) [[unlikely]]
-                remainingSteps = std::min(remainingSteps, MemoTableParts::stepsOnTrial);
+            if (memo && memoTableParts->isOnTrial()) [[unlikely]]
+                remainingSteps = std::min(remainingSteps, MemoTableParts::leastStepsOnTrial);
             if (!goesOnBehindLimit(program, enclosure.steps))
                 stepsLent = enclosure.steps - remainingSteps;
             if (memo && memoTableParts->lastTablePosition != MemoTableParts::noLastTablePosition) [[unlikely]]
@@ -1449,12 +1452,12 @@ struct Machine {
             if (!canFinishWithin(mostTurnsOfLongSearch, stepsTaken, matchStart - enclosure.startOffset(), placesLeft))
                 return 0;
         }
-        if (parts && parts->isOnTrial && !staysOnTrial(*parts, stepsTaken, matchStart)) {
+        if (parts && parts->isOnTrial() && !staysOnTrial(*parts, stepsTaken, matchStart)) {
             parts->startOfLastAttempt = matchStart;
             return 0;
         }
         if (!parts || parts->lastTablePosition == MemoTableParts::noLastTablePosition) {
-            uint64_t stepsAtOnce = parts && parts->isOnTrial ? MemoTableParts::stepsOnTrial : stepsBetweenInterruptions;
+            uint64_t stepsAtOnce = parts && parts->isOnTrial() ? MemoTableParts::leastStepsOnTrial : stepsBetweenInterruptions;
             uint64_t steps = goesOnBehindLimit(program, enclosure.steps) ? stepsAtOnce : std::min(stepsLent, stepsAtOnce);
             return steps && program.shouldStop() ? 0 : steps;
         }
@@ -1466,20 +1469,22 @@ struct Machine {
         return program.shouldStop() ? 0 : stepsBetweenPositionChecks;
     }
 
-    // Whether the search may go on: the trial is not over, or the table has answered.
+    // Whether the search may go on: the trial is not over, or the table has passed it.
     static bool staysOnTrial(MemoTableParts& parts, uint64_t stepsTaken, unsigned matchStart)
     {
-        if (stepsTaken < parts.endOfStretch)
+        uint64_t steps = stepsTaken - parts.beginOfStretch;
+        if (steps < MemoTableParts::leastStepsOnTrial)
             return true;
         if (parts.isStretchBehindFirstAttempt) {
-            parts.isOnTrial = false;
-            parts.hasFailedTrial = !parts.hasAnswered;
-            return parts.hasAnswered;
+            uint64_t places = matchStart - *parts.attemptAtLastCheck;
+            if (places < MemoTableParts::leastPlacesOnTrial)
+                return true;
+            parts.hasFailedTrial = steps * MemoTableParts::turnsInTimeOfStep > places * std::exchange(parts.turnsOfCodeForEachPlace, 0);
+            return !parts.hasFailedTrial;
         }
         parts.isStretchBehindFirstAttempt = parts.attemptAtLastCheck && matchStart > *parts.attemptAtLastCheck;
         parts.attemptAtLastCheck = matchStart;
-        parts.hasAnswered = false;
-        parts.endOfStretch = stepsTaken + MemoTableParts::stepsOnTrial;
+        parts.beginOfStretch = stepsTaken;
         return true;
     }
 
@@ -1814,8 +1819,6 @@ struct Machine {
 
     ALWAYS_INLINE bool takeTurnsOfFailedSearch(uint32_t entry)
     {
-        if constexpr (remembers)
-            memoTableParts->hasAnswered = true;
         uint32_t turns = entry - 1;
         if (!turns)
             return true;
@@ -3533,7 +3536,8 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
         Enclosure<CharType> enclosure { { start }, length, steps };
         MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
         memoTableParts.readsTakeSteps = policy == FlatMatchPolicy::RemembersWhereTableFits && steps != matchLimit;
-        memoTableParts.isOnTrial = std::exchange(program.mayLeaveSearchToCode, false) && !program.triesOnlyOnce && canSearchFromFurtherOn(program);
+        if (uint64_t turns = std::exchange(program.turnsOfCodeForEachPlace, 0); turns && !program.triesOnlyOnce && canSearchFromFurtherOn(program))
+            memoTableParts.turnsOfCodeForEachPlace = turns;
         unsigned remainingTurns = program.remainingTurns;
         JSRegExpResult result;
         if constexpr (isFull)

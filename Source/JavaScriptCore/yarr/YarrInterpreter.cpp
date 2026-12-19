@@ -3772,7 +3772,7 @@ uint64_t turnsInTimeOfMakingTable(const BytecodePattern& bytecode, unsigned subj
     return rows * subjectLength >= FlatProgram::leastMemoEntriesInPages ? rows * turnsInTimeOfRow : 0;
 }
 
-NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, std::optional<unsigned>* startForCode)
+NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode)
 {
     if (!canFinishSearchBehindReadLimit(*bytecode))
         return std::nullopt;
@@ -3783,11 +3783,11 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     // What stands around a search, in operations. A table adds to it.
     constexpr uint64_t workAroundSearch = 256;
     program.workBehindReadLimit = workAroundSearch;
-    program.mayLeaveSearchToCode = startForCode && policy == FlatMatchPolicy::RemembersWhereTableFits;
+    program.turnsOfCodeForEachPlace = policy == FlatMatchPolicy::RemembersWhereTableFits ? turnsOfCodeForEachPlace : 0;
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, policy);
-    program.mayLeaveSearchToCode = false;
+    program.turnsOfCodeForEachPlace = 0;
     if (auto startOfLastAttempt = std::exchange(program.startForCode, std::nullopt); startOfLastAttempt && hasGivenUp(result))
-        *startForCode = startOfLastAttempt;
+        startForCode = startOfLastAttempt;
     // Nothing counts the other searches. Each goes through the subject once.
     work = policy == FlatMatchPolicy::RemembersWhereTableFits ? program.workBehindReadLimit : workAroundSearch + input.length() - start;
     if (hasGivenUp(result)) {
@@ -3796,6 +3796,12 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
         return std::nullopt;
     }
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+}
+
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work)
+{
+    std::optional<unsigned> startForCode;
+    return interpretBehindReadLimit(bytecode, input, start, output, work, 0, startForCode);
 }
 
 NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)

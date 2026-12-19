@@ -843,25 +843,31 @@ NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrG
     return matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset);
 }
 
+// The turns that compiled code makes before its read limit: see YarrGenerator::planReadLimit().
+static uint64_t turnsOfSliceOfCode(unsigned subjectLength)
+{
+    return Yarr::YarrCodeBlock::leastReadsBeforeHandingOver + 9 * static_cast<uint64_t>(subjectLength);
+}
+
 // Where the table of the interpreter answers nothing, this code is several times as fast. It goes on from slice to slice, each as long as its read limit, for as long as each gets on. Where one doesn't,
 // the table may help: then this answers nothing, and every attempt in front of startOffset has failed. With mostTurns it does so too where the search can't be expected to end within these.
-// placesTriedBefore: by the search that has come to the limit, 0 if that isn't known.
-NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, std::optional<uint64_t> mostTurns, unsigned placesTriedBefore)
+NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, PaceOfCode& pace, std::optional<uint64_t> mostTurns)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchInSlices);
     ASSERT(offsetVector ? (s.is8Bit() ? m_regExpJITCode->has8BitCode() : m_regExpJITCode->has16BitCode()) : (s.is8Bit() ? m_regExpJITCode->has8BitCodeMatchOnly() : m_regExpJITCode->has16BitCodeMatchOnly()));
-    const unsigned leastPlacesOfSlice = s.length() / 1024 + 1;
-    const uint64_t turnsOfSlice = Yarr::YarrCodeBlock::leastReadsBeforeHandingOver + 9 * static_cast<uint64_t>(s.length());
-    uint64_t turnsTaken = turnsOfSlice;
-    uint64_t turnsInVain = placesTriedBefore ? 0 : turnsOfSlice;
-    uint64_t placesTried = placesTriedBefore;
+    const uint64_t turnsOfSlice = turnsOfSliceOfCode(s.length());
+    unsigned leastPlacesOfSlice = s.length() / 1024 + 1;
+    // The table has been slower than code of this pace, so half of it will do.
+    if (!mostTurns && pace.places)
+        leastPlacesOfSlice = std::min<uint64_t>(leastPlacesOfSlice, turnsOfSlice * pace.places / pace.turns / 2);
+    uint64_t turnsTaken = turnsOfSlice; // By the search that has come to the limit.
     auto canEndInTime = [&] {
         if (!mostTurns)
             return true;
         if (turnsTaken > *mostTurns)
             return false;
         // Before its pace is known, it needs one slice more.
-        return placesTried ? (turnsTaken - turnsInVain) * (s.length() - startOffset) <= (*mostTurns - turnsTaken) * placesTried : turnsTaken + turnsOfSlice <= *mostTurns;
+        return pace.places ? pace.turns * (s.length() - startOffset) <= (*mostTurns - turnsTaken) * pace.places : turnsTaken + turnsOfSlice <= *mostTurns;
     };
     if (!canEndInTime())
         return std::nullopt;
@@ -884,17 +890,18 @@ NEVER_INLINE std::optional<MatchResult> RegExp::matchInSlices(JSGlobalObject* nu
         if (static_cast<int>(result.start) != static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit) || startOfLastAttempt <= startOffset)
             return std::nullopt;
         unsigned places = startOfLastAttempt - std::exchange(startOffset, startOfLastAttempt);
+        pace.turns += turnsOfSlice;
+        pace.places += places;
         if (places < leastPlacesOfSlice)
             return std::nullopt;
         turnsTaken += turnsOfSlice;
-        placesTried += places;
         if (!canEndInTime())
             return std::nullopt;
     }
 }
 
 // The code has just come to its limit. It may be through before the interpreter has made its table.
-NEVER_INLINE std::optional<MatchResult> RegExp::matchBeforeTableIsMade(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt)
+NEVER_INLINE std::optional<MatchResult> RegExp::matchBeforeTableIsMade(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned& startOffset, int* offsetVector, unsigned startOfLastAttempt, PaceOfCode& pace)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchBeforeTableIsMade);
     const unsigned firstStart = startOffset;
@@ -903,28 +910,29 @@ NEVER_INLINE std::optional<MatchResult> RegExp::matchBeforeTableIsMade(JSGlobalO
     if (nextStart >= s.length())
         return std::nullopt;
     startOffset = nextStart;
-    bool isPaceKnown = startOfLastAttempt > firstStart && startOffset >= startOfLastAttempt;
-    return matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector, Yarr::turnsInTimeOfMakingTable(*m_regExpBytecode, s.length()), isPaceKnown ? startOfLastAttempt - firstStart : 0);
+    if (startOfLastAttempt > firstStart && startOffset >= startOfLastAttempt)
+        pace = { turnsOfSliceOfCode(s.length()), startOfLastAttempt - firstStart };
+    return matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector, pace, Yarr::turnsInTimeOfMakingTable(*m_regExpBytecode, s.length()));
 }
 
 NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt)
 {
+    // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
+    PaceOfCode pace;
     if (m_state == JITCode) {
-        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt))
+        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt, pace))
             return static_cast<int>(result->start);
     }
     m_regExpJITCode->didMatchBehindReadLimit();
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
-    // In the other states the search has begun here, and there may be no code for the size of these characters and for what is asked.
-    const bool mayGoOnWithCode = m_state == JITCode;
     std::optional<unsigned> startForCode;
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, mayGoOnWithCode ? &startForCode : nullptr);
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), work, pace.turnsForEachPlace(), startForCode);
     didInterpretBehindReadLimit(s.length(), work);
     if (startForCode) {
         // Every attempt in front of this one has failed.
         startOffset = *startForCode;
-        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector)) {
+        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, offsetVector, pace)) {
             setIsBehindLimit(false);
             m_regExpJITCode->clearWorkForInterpreter();
             return static_cast<int>(result->start);
@@ -959,8 +967,10 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
 
 NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, unsigned startOfLastAttempt)
 {
+    // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
+    PaceOfCode pace;
     if (m_state == JITCode) {
-        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, nullptr, startOfLastAttempt))
+        if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, nullptr, startOfLastAttempt, pace))
             return *result;
     }
     m_regExpJITCode->didMatchBehindReadLimit();
@@ -972,15 +982,13 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
     };
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     uint64_t work { 0 };
-    // In the other states the search has begun here, and there may be no code for the size of these characters and for what is asked.
-    const bool mayGoOnWithCode = m_state == JITCode;
     std::optional<unsigned> startForCode;
-    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work, mayGoOnWithCode ? &startForCode : nullptr);
+    auto start = Yarr::interpretBehindReadLimit(m_regExpBytecode.get(), s, startOffset, offsets, work, pace.turnsForEachPlace(), startForCode);
     didInterpretBehindReadLimit(s.length(), work);
     if (startForCode) {
         // Every attempt in front of this one has failed.
         startOffset = *startForCode;
-        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, nullptr)) {
+        if (auto result = matchInSlices(nullOrGlobalObject, vm, s, startOffset, nullptr, pace)) {
             setIsBehindLimit(false);
             m_regExpJITCode->clearWorkForInterpreter();
             return *result;
