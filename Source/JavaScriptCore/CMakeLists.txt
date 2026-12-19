@@ -1781,6 +1781,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ShadowRealmObjectInlines.h
     runtime/ShadowRealmPrototype.h
     runtime/ShadowRealmPrototypeInlines.h
+    runtime/ShortSubstringCache.h
     runtime/SideDataRepository.h
     runtime/SimpleTypedArrayController.h
     runtime/SlowPathFunction.h

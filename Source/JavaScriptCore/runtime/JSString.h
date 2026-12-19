@@ -768,7 +768,7 @@ private:
     }
 
     // What jsSubstringOfResolved() makes where shouldMakeSubstringRope() says no: a string with a buffer of its own,
-    // or the one that VM::shortSubstringCache has of these characters.
+    // which is the one that VM::shortSubstringCache has of these characters if it has one.
     JS_EXPORT_PRIVATE static JSString* createCopyOfSubstring(VM&, GCDeferralContext*, const String& base, unsigned offset, unsigned length);
 
     friend JSValue jsStringFromRegisterArray(JSGlobalObject*, Register*, unsigned);
