@@ -1166,6 +1166,7 @@ private:
     }
 
     JS_EXPORT_PRIVATE void allocateRareData(VM&);
+    WatchpointSet* propertyReplacementWatchpointSetToFire(VM&, PropertyOffset);
 
     template<typename DetailsFunc>
     void checkOffsetConsistency(PropertyTable*, NOESCAPE const DetailsFunc&) const;

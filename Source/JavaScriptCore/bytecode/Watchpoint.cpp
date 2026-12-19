@@ -118,7 +118,9 @@ WatchpointSet::~WatchpointSet()
 void WatchpointSet::add(Watchpoint* watchpoint)
 {
     ASSERT(!isCompilationThread());
-    ASSERT(state() != IsInvalidated);
+    // A release assertion: VM::invalidatedPropertyReplacementWatchpointSet() is one set for many properties,
+    // and the store below would make all of them watchable again.
+    RELEASE_ASSERT(state() != IsInvalidated);
     if (!watchpoint)
         return;
     m_set.push(watchpoint);

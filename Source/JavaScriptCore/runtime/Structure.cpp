@@ -1979,7 +1979,12 @@ WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, Propert
     ConcurrentJSLocker locker(m_lock);
     Structure* structure = this;
     StructureRareData* rareData = structure->rareData();
-    auto result = rareData->m_replacementWatchpointSets.add(offset, nullptr);
+    auto& watchpoints = rareData->ensureReplacementWatchpoints();
+    if (watchpoints.firedOffsets.get(offset)) {
+        ASSERT(!watchpoints.sets.contains(offset));
+        return &vm.invalidatedPropertyReplacementWatchpointSet();
+    }
+    auto result = watchpoints.sets.add(offset, nullptr);
     if (result.isNewEntry) {
         result.iterator->value = WatchpointSet::create(IsWatched);
         rareData->incrementActiveReplacementWatchpointSet();
@@ -1992,11 +1997,33 @@ WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, Propert
     return result.iterator->value.get();
 }
 
+// The set that firePropertyReplacementWatchpointSet() has to fire. An offset that nothing watches has none:
+// it gets its bit, which makes ensurePropertyReplacementWatchpointSet() refuse a later watch of it.
+WatchpointSet* Structure::propertyReplacementWatchpointSetToFire(VM& vm, PropertyOffset offset)
+{
+    ASSERT(!isUncacheableDictionary());
+
+    // In some places it's convenient to call this with an invalid offset. So, we do the check here.
+    if (!isValidOffset(offset))
+        return nullptr;
+
+    if (!hasRareData())
+        allocateRareData(vm);
+    ConcurrentJSLocker locker(m_lock);
+    auto& watchpoints = rareData()->ensureReplacementWatchpoints();
+    if (WatchpointSet* watchpointSet = watchpoints.sets.get(offset)) {
+        ASSERT(!watchpoints.firedOffsets.get(offset));
+        return watchpointSet;
+    }
+    watchpoints.setFired(offset);
+    return &vm.invalidatedPropertyReplacementWatchpointSet();
+}
+
 WatchpointSet* Structure::firePropertyReplacementWatchpointSet(VM& vm, PropertyOffset offset, const char* reason)
 {
     ASSERT(!isCompilationThread());
     auto* structure = this;
-    auto* watchpointSet = structure->ensurePropertyReplacementWatchpointSet(vm, offset);
+    auto* watchpointSet = structure->propertyReplacementWatchpointSetToFire(vm, offset);
     if (watchpointSet && watchpointSet->state() == IsWatched) {
         StructureRareData* rareData = structure->rareData();
         watchpointSet->fireAll(vm, reason);
