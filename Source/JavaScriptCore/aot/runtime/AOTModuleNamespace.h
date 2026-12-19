@@ -58,6 +58,7 @@ public:
     bool isReleasedLoad() const { return m_isReleasedLoad; }
     void setLoadWord() { m_isLoadWord = m_isMockWord = true; }
     void releaseLoad(VM&, JSObject* emptyTable);
+    void bringBackLoad(VM&);
     bool isFilled() const { return m_isFilled; }
     void setFilled() { m_isFilled = true; }
     JSObject* linkedExports() const

@@ -1761,7 +1761,13 @@ auto Modules::replaceExport(ModuleID module, UniquedStringImpl* name, JSValue va
                 if (!mocked.variablesBeforeMock)
                     mocked.variablesBeforeMock.set(*this, createTableOfExports());
                 JSValue replaced = readField(instance, field.slot);
-                mocked.fieldsBeforeMock.add({ instance, field.slot.encoded() }, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get()));
+                std::pair place { instance, field.slot.encoded() };
+                bool isPatchedByOtherMock = std::ranges::any_of(m_modulesWithFieldsBeforeMock, [&](uint32_t other) { return ensureLoaded(ModuleID(other)).fieldsBeforeMock.contains(place); });
+                m_modulesWithFieldsBeforeMock.add(m_moduleBeingPatched->index());
+                if (mocked.fieldsBeforeMock.add(place, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get())).isNewEntry && isPatchedByOtherMock)
+                    mocked.fieldsPatchedOverOtherMock.add(place, ++m_numberOfPatchesOverOtherMocks);
+                if (ModuleID declaring = fileOf(m_table.exportedField(moduleExport).declaringModule()); declaring != fileOf(*m_moduleBeingPatched))
+                    m_modulesPatchedThroughOthers.set(declaring.index());
                 m_storedReferences.recordAll();
             }
             writeField(instance, field.slot, value);
@@ -6416,14 +6422,18 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         return promiseForCaller();
     if (m_loadsModulesIndividually) [[unlikely]]
         m_loadRoots.set(module.index());
-    if (m_loadsModulesIndividually) [[unlikely]]
+    if (m_loadsModulesIndividually) [[unlikely]] {
         recordVariantRequest(module);
+        noteRequestByCall(module);
+    }
     if (!m_momentsOfImportersOfMockedForms.isEmpty()) [[unlikely]]
         tellOfKeptImportersOfMockedForms(module);
     if (m_loadsModulesIndividually) [[unlikely]]
         willFetchESModules(module);
     if (m_mocks) [[unlikely]]
         recordEntryRequest(module, m_currentImportCallerModule, LoadKind::Import);
+    if (m_hasTestFileMocked && m_currentImportCallerModule) [[unlikely]]
+        noteRequestUnderMocks(module, m_currentImportCallerModule);
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
         tellIfFactoryImportsAbsentExport(module);
     if (!m_modulesWithRunningFactory.isEmpty() && text == ImportSourceState::MayArriveLater) [[unlikely]]
@@ -8677,6 +8687,7 @@ void didDeleteDisplacedModuleEntry(JSGlobalObject* realm, ModuleID module)
     Modules* modules = modulesOf(realm);
     if (!modules)
         return;
+    modules->willDeleteFileUnderMocks(module);
     modules->didDeleteEntry(module);
     if (modules->activeMock(module) && !modules->hasRemovedMock(module)) {
         modules->didRemoveActiveMockEntry(module);
@@ -8690,14 +8701,19 @@ void didDeleteRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
     Modules* modules = modulesOf(realm);
-    if (modules)
+    if (modules) {
+        modules->willDeleteFileUnderMocks(module);
         modules->didDeleteEntry(module);
+    }
     if (modules && !modules->activeMock(module) && (modules->isMocked(module) || modules->hasPendingMock(module)))
         didDeletePendingMockEntry(realm, module);
     else if (modules && modules->activeMock(module) && !modules->hasRemovedMock(module))
         modules->didRemoveActiveMockEntry(module);
     RETURN_IF_EXCEPTION(scope, void());
-    RELEASE_AND_RETURN(scope, evictModule(realm, module, TakenOutBy::Deletion));
+    scope.release();
+    evictModule(realm, module, TakenOutBy::Deletion);
+    if (modules)
+        modules->didDeleteFileUnderMocks(module);
 }
 
 void didDeletePendingMockEntry(JSGlobalObject* realm, ModuleID module)
@@ -9119,6 +9135,14 @@ BitVector Modules::evaluatingModuleDependencies(Vector<ModuleID>& topmost) const
 void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&)>& isKept)
 {
     m_momentOfModuleReset = ++m_instance.vm->aotState().momentOfLoads;
+    m_modulesFromBeforeMocks.clearAll();
+    for (ModuleID module : copyToVector(m_releasedRunsFromBeforeMocks.keys()))
+        forgetRunFromBeforeMocks(module);
+    m_requirersOfDeletedFiles.clear();
+    m_modulesToReleaseAfterMocks.clearAll();
+    m_runsHeldByTestFile.clearAll();
+    m_walkOfHeldRuns = { };
+    m_requestsUnderMocks.clear();
     for (size_t index : std::exchange(m_libraryModulesWithStoresShown, BitVector())) {
         if (ModuleID module(index); !isMocked(module) && !activeMock(module))
             hideStoresFromReloadedImporters(module);
@@ -12706,6 +12730,15 @@ void ModuleNamespace::releaseLoad(VM& vm, JSObject* emptyTable)
     m_isReleasedLoad = true;
     m_belongsToInstance = true;
     m_keepsToModule = true;
+    leaveStructureThatCachesKnow(vm);
+    didChangeMock();
+}
+
+void ModuleNamespace::bringBackLoad(VM& vm)
+{
+    m_isReleasedLoad = false;
+    m_belongsToInstance = false;
+    m_keepsToModule = false;
     leaveStructureThatCachesKnow(vm);
     didChangeMock();
 }

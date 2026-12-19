@@ -74,6 +74,7 @@ static bool givesOriginalToPackages(JSGlobalObject*, const String&, const String
 static constexpr ModuleHost testModuleHost {
     .createModuleObject = failOnModuleHostCall,
     .createRequirer = failOnModuleHostCall,
+    .bindExportsVariable = failOnModuleHostCall,
     .requireSpecifier = failOnModuleHostCall,
     .resolveSpecifier = failOnModuleHostCall,
     .captureSyntheticExports = captureSyntheticExports,
