@@ -294,6 +294,9 @@ void Modules::noteRequestUnderMocks(ModuleID target, ModuleID referrer)
     // The body of its replacement asks. Later, a function of the run that comes back can ask too.
     if (ModuleStatus current = status(asker); m_releasedRunsFromBeforeMocks.contains(asker) && (current == ModuleStatus::Evaluating || current == ModuleStatus::EvaluatingAsync))
         return;
+    // A function that had required the file before its mock released the asker asks each time. `bun test` counts the first request only.
+    if (auto released = m_releasedRunsFromBeforeMocks.find(asker); released != m_releasedRunsFromBeforeMocks.end() && released->value.filesRequired.contains(file.index()))
+        return;
     bool isReplaced = activeMock(file) || isMockPending(file);
     // What required the file before the mock goes on with the same exports, which the mock has patched.
     if (!isReplaced && isPatchedByMock(file)) {
