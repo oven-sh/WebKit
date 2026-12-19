@@ -621,27 +621,23 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
     if (startOffset > s.length())
         return -1;
 
-    unsigned startOfLastAttempt = 0; // Where the code has come to its limit, if the code can go on with this subject.
-    auto execute = [&](auto subject) -> int {
+    auto execute = [&](auto subject) -> MatchResult {
         Yarr::ExecutingRegExpScope<Yarr::MatchFrom::VMThread> executing(vm, this);
         Yarr::MatchingContext regExpContext(vm, Yarr::MatchFrom::VMThread);
-        MatchResult result = m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
-        if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure) && (s.is8Bit() || m_regExpJITCode->has16BitCode()))
-            startOfLastAttempt = static_cast<unsigned>(result.end);
-        return result.start;
+        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
     };
 
     // To narrow a subject costs its length, and the match may be decided after one unit.
     constexpr unsigned maxLengthNarrowed = 1024;
     const bool isTooLongToNarrow = !s.is8Bit() && !m_regExpJITCode->has16BitCode() && s.length() > maxLengthNarrowed;
 
-    int result;
+    MatchResult resultOfCode;
     if (s.is8Bit())
-        result = execute(s.span8());
+        resultOfCode = execute(s.span8());
     else if (m_regExpJITCode->has16BitCode())
-        result = execute(s.span16());
+        resultOfCode = execute(s.span16());
     else if (isTooLongToNarrow)
-        result = static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
+        resultOfCode = MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
     else {
         RELEASE_ASSERT(imageRecord()->hasCodeFor8BitSubjectsAlone);
         std::span<const char16_t> wide = s.span16();
@@ -652,10 +648,14 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpSubjectsNarrowed);
         Vector<Latin1Character, 256> narrow(wide.size());
         StringImpl::copyCharacters(narrow.mutableSpan(), wide);
-        result = execute(narrow.span());
+        resultOfCode = execute(narrow.span());
     }
+    int result = static_cast<int>(resultOfCode.start);
     if (result >= static_cast<int>(Yarr::JSRegExpResult::ErrorNoMatch)) [[likely]]
         return result;
+    // Where the code has come to its limit, if the code can go on with this subject.
+    const bool isLimitOfCode = result == static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure) && (s.is8Bit() || m_regExpJITCode->has16BitCode());
+    const unsigned startOfLastAttempt = isLimitOfCode ? static_cast<unsigned>(resultOfCode.end) : 0;
     // The interpreter finishes the search of a subject that was narrowed.
     if (result == static_cast<int>(Yarr::JSRegExpResult::Interrupted) && (s.is8Bit() || m_regExpJITCode->has16BitCode())) {
         result = static_cast<int>(continueInterruptedSearch(nullOrGlobalObject, vm, s, startOffset, offsetVector, interruptedResult(offsetVector)).start);
