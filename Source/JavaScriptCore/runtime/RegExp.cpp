@@ -324,6 +324,11 @@ size_t RegExp::estimatedSize(JSCell* cell, VM& vm)
     return Base::estimatedSize(cell, vm) + regexDataSize;
 }
 
+unsigned RegExp::searchesLeftToTable() const
+{
+    return m_regExpBytecode && m_regExpBytecode->m_flatProgram ? m_regExpBytecode->m_flatProgram->searchesLeftToTable : 0;
+}
+
 template<typename Visitor>
 void RegExp::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {

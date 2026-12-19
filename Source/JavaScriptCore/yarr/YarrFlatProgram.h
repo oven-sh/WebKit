@@ -482,6 +482,8 @@ public:
     mutable unsigned remainingTurns { 0 };
     // And where the attempt began in which they ran out, if the search kept no table.
     mutable unsigned startOfLastAttempt { 0 };
+    // How many searches have stopped after stepsPerCharacterBeforeStopping, for another to finish them with a table of failed searches. Tests ask.
+    mutable unsigned searchesLeftToTable { 0 };
     // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
     mutable uint64_t workBehindReadLimit { 0 };
 

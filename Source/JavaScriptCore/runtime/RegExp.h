@@ -88,6 +88,8 @@ public:
 
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(RegExp, m_flags); }
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }
+    // For tests: how many searches the interpreter has finished with a table of failed searches, because they took too many steps without one.
+    unsigned searchesLeftToTable() const;
 #if ENABLE(YARR_JIT)
     // For tests: how many matches the JIT's code has left because it had read too much.
     unsigned matchesBehindReadLimit() const { return m_regExpJITCode ? m_regExpJITCode->matchesBehindReadLimit() : 0; }

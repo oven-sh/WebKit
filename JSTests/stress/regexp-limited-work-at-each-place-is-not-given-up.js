@@ -13,6 +13,8 @@ function shouldBe(actual, expected, message) {
 for (const [regExp, unit, length, found] of [
     [/(?:ab?){0,1000}e/, "a", 102000, 1001],
     [/(?:ab?){0,1000}e/y, "a", 900, 901],
+    // It has too many states for a table of failed searches.
+    [/(?:ab?){0,3000}e/, "a", 40000, 3001],
 ]) {
     const subject = unit.repeat(length) + "e";
     const match = regExp.exec(subject);

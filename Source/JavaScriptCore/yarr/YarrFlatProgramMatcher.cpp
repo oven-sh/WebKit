@@ -3539,6 +3539,7 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
     program.didTakeStepsInVain(enclosure.steps, enclosure.length);
     if (program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
+    ++program.searchesLeftToTable;
     if (program.programThatStepsBackwardByCharacter)
         return matchRemembering<CharType, true>(*program.programThatStepsBackwardByCharacter, input, enclosure.length, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     if (program.programThatFindsEndsOfRuns)

@@ -2251,6 +2251,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionVMTaintedState);
 static JSC_DECLARE_HOST_FUNCTION(functionHaveABadTime);
 static JSC_DECLARE_HOST_FUNCTION(functionIsHavingABadTime);
 static JSC_DECLARE_HOST_FUNCTION(functionRegExpMatchesBehindReadLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionRegExpSearchesLeftToTable);
 static JSC_DECLARE_HOST_FUNCTION(functionCheckTimeLimitAndGoOn);
 static JSC_DECLARE_HOST_FUNCTION(functionMakePropertiesImmutable);
 static JSC_DECLARE_HOST_FUNCTION(functionHasImmutableProperties);
@@ -3432,6 +3433,15 @@ JSC_DEFINE_HOST_FUNCTION(functionCheckTimeLimitAndGoOn, (JSGlobalObject* globalO
     if (isMadeInsideVM)
         watchdog->enteredVM();
     return JSValue::encode(jsUndefined());
+}
+
+// Returns how many searches with a regular expression the interpreter has finished with a table of failed searches, because they took too many steps without one.
+// Usage: $vm.regExpSearchesLeftToTable(regExp)
+JSC_DEFINE_HOST_FUNCTION(functionRegExpSearchesLeftToTable, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* object = dynamicDowncast<RegExpObject>(callFrame->argument(0));
+    return JSValue::encode(object ? jsNumber(object->regExp()->searchesLeftToTable()) : jsUndefined());
 }
 
 // Returns how many matches of a regular expression its JIT code has left to the interpreter because it had read too much, or undefined where that code never counts.
@@ -6455,6 +6465,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "haveABadTime"_s, functionHaveABadTime, 1);
     addFunction(vm, alwaysAllow, "isHavingABadTime"_s, functionIsHavingABadTime, 1);
     addFunction(vm, alwaysAllow, "regExpMatchesBehindReadLimit"_s, functionRegExpMatchesBehindReadLimit, 1);
+    addFunction(vm, alwaysAllow, "regExpSearchesLeftToTable"_s, functionRegExpSearchesLeftToTable, 1);
     addFunction(vm, alwaysAllow, "checkTimeLimitAndGoOn"_s, functionCheckTimeLimitAndGoOn, 1);
     addFunction(vm, alwaysAllow, "makePropertiesImmutable"_s, functionMakePropertiesImmutable, 1);
     addFunction(vm, alwaysAllow, "hasImmutableProperties"_s, functionHasImmutableProperties, 1);

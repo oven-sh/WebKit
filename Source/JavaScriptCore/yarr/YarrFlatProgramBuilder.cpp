@@ -318,13 +318,12 @@ public:
         // Machine::popChoice() can leave a RecordFailure frame behind. A capture-keyed entry needs the captures restored by the time that frame resumes.
         if (!program->captureKeyedMemoRows)
             removeUnneededLogging(*program);
-        bool canSaveSteps = !program->jitCountsTurns || canTableSaveSteps(m_pattern, { });
-        if (!canSaveSteps) {
+        if (program->jitCountsTurns && !canTableSaveSteps(m_pattern, { })) {
             program->jitCountsTurns = false;
             program->needsNoMatchLimit = true;
         }
         if (!m_countsTurns)
-            program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns ? 32 : program->memoRows && canSaveSteps ? 8 : 0;
+            program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns || (program->needsNoMatchLimit && program->memoRows) ? 32 : program->memoRows ? 8 : 0;
         program->needsFullMachine = std::ranges::any_of(program->ops, isStepBackward);
         const auto& ops = program->ops;
         bool isOneRun = ops[0].kind == Kind::PossessiveRun && ops[0].target == 1 && ops[0].argument == quantifyInfinite;
