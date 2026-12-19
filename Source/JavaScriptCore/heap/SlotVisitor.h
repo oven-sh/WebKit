@@ -153,6 +153,7 @@ public:
     // wake-up: Options::minimumBytesMarkedBeforeGCHelpersStart. The work is the bytes that it marked and the bytes that
     // it visited again. The conductor's visitor is asked, before a helper has come.
     bool hasWorkForHelpers() const;
+    size_t workForHelpers() const { return bytesMarked() + m_bytesVisitedAgain; }
     // A visit of a cell that is marked marks nothing, and is work all the same: a cell that the mutator stored into, its
     // butterfly, the cells of a block that a parallel constraint task walks. The task tells here, and a collection that
     // waits for work starts its helpers from inside the task: they take the task where this thread is in it.
@@ -242,7 +243,7 @@ private:
 
     template<bool drainsCollectorStack, bool mutatorsAreStopped, typename Budget> void drainStackWithAppender(MarkStackArray&, unsigned countdown, Budget&);
     template<typename Budget> void drainStack(MarkStackArray&, unsigned countdown, Budget&);
-    void drainMutatorStackBeforeHelpersStart(unsigned countdown);
+    void drainMutatorStack(unsigned countdown);
 
     void propagateExternalMemoryVisitedIfNecessary();
     void noteBytesMarked(JSC::Heap&, size_t);

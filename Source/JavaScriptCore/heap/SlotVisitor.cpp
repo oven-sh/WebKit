@@ -566,7 +566,7 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 bool SlotVisitor::hasWorkForHelpers() const
 {
     // Below this volume one thread is through before a helper has woken and taken the lock.
-    return bytesMarked() + m_bytesVisitedAgain >= Options::minimumBytesMarkedBeforeGCHelpersStart();
+    return workForHelpers() >= Options::minimumBytesMarkedBeforeGCHelpersStart();
 }
 
 void SlotVisitor::noteBytesVisitedAgain(size_t bytes)
@@ -577,16 +577,32 @@ void SlotVisitor::noteBytesVisitedAgain(size_t bytes)
 }
 
 // The cells that the mutator stored into are marked, so their visits mark no byte where their children are marked too.
-// Until the helpers have started, each one counts by its size, and the drain stops at the one that makes the work
-// enough: one cell can be an array of any length, and what is behind it on the stack is for the helpers.
-void SlotVisitor::drainMutatorStackBeforeHelpersStart(unsigned countdown)
+// Each one counts by its size. Until the helpers have started, the drain stops at the one that makes the work enough: one
+// cell can be an array of any length, and what is behind it on the stack is for the helpers.
+void SlotVisitor::drainMutatorStack(unsigned countdown)
 {
-    for (; countdown && m_mutatorStack.canRemoveLast(); --countdown) {
-        const JSCell* cell = m_mutatorStack.removeLast();
+    if (collector().waitsForWorkToStartHelpers()) [[unlikely]] {
+        for (; countdown && m_mutatorStack.canRemoveLast(); --countdown) {
+            const JSCell* cell = m_mutatorStack.removeLast();
+            m_bytesVisitedAgain += cell->cellSize();
+            visitChildren(cell);
+            if (hasWorkForHelpers())
+                return;
+        }
+        return;
+    }
+
+    auto popAndPrefetch = [&] ALWAYS_INLINE_LAMBDA -> const JSCell* {
+        if (!countdown || !m_mutatorStack.canRemoveLast())
+            return nullptr;
+        --countdown;
+        return m_mutatorStack.popAndPrefetch();
+    };
+    for (const JSCell* next = popAndPrefetch(); next;) {
+        const JSCell* cell = next;
+        next = popAndPrefetch();
         m_bytesVisitedAgain += cell->cellSize();
         visitChildren(cell);
-        if (hasWorkForHelpers())
-            return;
     }
 }
 
@@ -729,8 +745,8 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
                 }
-                if (!m_isFirstVisit && collector().waitsForWorkToStartHelpers()) [[unlikely]] {
-                    drainMutatorStackBeforeHelpersStart(countdown);
+                if (!m_isFirstVisit) {
+                    drainMutatorStack(countdown);
                     return IterationStatus::Done;
                 }
                 auto popAndPrefetch = [&] ALWAYS_INLINE_LAMBDA -> const JSCell* {

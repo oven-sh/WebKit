@@ -30,6 +30,7 @@
 #include <JavaScriptCore/MachineStackMarker.h>
 #include <JavaScriptCore/Options.h>
 #include <JavaScriptCore/SlotVisitor.h>
+#include <array>
 #include <wtf/AutomaticThread.h>
 #include <wtf/Box.h>
 #include <wtf/ConcurrentPtrHashSet.h>
@@ -318,6 +319,10 @@ private:
     Lock m_parallelSlotVisitorLock;
     Lock m_raceMarkStackLock;
     std::atomic<bool> m_hasStartedHelpers { false };
+    // Whether the last collection of each scope had the work that starts the helpers (SlotVisitor::hasWorkForHelpers). The
+    // next one of that scope then starts them in its Begin phase, as a collection with that work always did: what a
+    // program keeps changes little from one collection to the next.
+    std::array<bool, 2> m_lastCollectionHadWorkForHelpers { };
     std::atomic<unsigned> m_collectionsWithoutHelpers { 0 };
     RefPtr<SharedTask<void(SlotVisitor&)>> m_bonusVisitorTask WTF_GUARDED_BY_LOCK(m_markingMutex);
     std::unique_ptr<MarkStackArray> m_sharedCollectorMarkStack;

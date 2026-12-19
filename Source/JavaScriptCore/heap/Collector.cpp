@@ -543,7 +543,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
             }
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
         }
-    } else if (!startsHelpersLazily())
+    } else if (!startsHelpersLazily() || m_lastCollectionHadWorkForHelpers[static_cast<unsigned>(scope)])
         startHelpers();
 
     m_constraintSet->didStartMarking();
@@ -931,11 +931,14 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     RELEASE_ASSERT(m_raceMarkStack->isEmpty());
 
     // Each heap's End step reads these counts, so flush them now.
+    size_t workForHelpers = 0;
     forEachSlotVisitor(
         [&](SlotVisitor& visitor) {
             visitor.flushBytesMarked();
             visitor.flushExtraMemoryVisited();
+            workForHelpers += visitor.workForHelpers();
         });
+    m_lastCollectionHadWorkForHelpers[static_cast<unsigned>(*heap().collectionScope())] = workForHelpers >= Options::minimumBytesMarkedBeforeGCHelpersStart();
 
     endCollectionInEachHeap(conn);
 
