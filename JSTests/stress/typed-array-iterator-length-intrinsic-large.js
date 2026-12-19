@@ -1,4 +1,5 @@
-//@ skip if $memoryLimited or $addressBits <= 32
+//@ memoryHog!
+//@ skip if $addressBits <= 32
 // The length doesn't fit in an int32.
 
 function sumOfFirst(array, count) {
