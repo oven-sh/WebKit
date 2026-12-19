@@ -170,6 +170,9 @@ ALWAYS_INLINE bool ThreadCarrier::tryStart(JSThread* thread)
     if (m_pool.m_areAllDormant.load()) [[unlikely]]
         m_pool.keepRootAliveAgain();
     m_unstarted.add(thread, m_index);
+    // The monitor may be about to stop looking at this carrier.
+    if (m_isStuck || (m_inbox.load(std::memory_order_relaxed) & isInEventLoopBit)) [[unlikely]]
+        WTF::storeLoadFence();
     m_pool.ensureLookout();
     return true;
 }

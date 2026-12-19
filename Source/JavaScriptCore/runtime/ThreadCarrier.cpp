@@ -1379,6 +1379,7 @@ void ThreadCarrier::startRequestedThreads()
             return checkTimersBy(MonotonicTime::now() + 10_ms);
         }
         makeReady(createFiber(Job::CallFunction, thread));
+        WTF::storeLoadFence();
         m_pool.wakeMonitorIfAsleep();
     }
 }
@@ -2539,6 +2540,7 @@ NEVER_INLINE void ThreadCarrier::finishTurnOfNested(JSThread* thread)
     willLeaveFiberThatStays();
     if ((m_preparedStack = tryChooseStack(fiber, false))) [[likely]] {
         makeReady(*m_current);
+        m_pool.wakeMonitorIfAsleep();
         return switchTo(fiber, &m_current->stackPointer);
     }
     SetForScope job { m_current->job, Job::FinishTurn };
