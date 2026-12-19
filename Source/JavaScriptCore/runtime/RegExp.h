@@ -203,9 +203,17 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // Runs a global search for a pattern that is one character class, or a repetition of one, in a single pass. Returns false if the caller has to search match by match.
     bool collectMatchesOfOneSetOrRun(VM&, StringView, Vector<unsigned, 128>& matches);
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
-    // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure, in which case the caller falls back to match().
+    // Returns the start of the match, -1, or less than that. Then the caller falls back to match(), and sets start to where that has to begin: every attempt in front of the last one has failed.
     template<typename CharacterType>
-    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContext& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
+    int executeImageCode(std::span<const CharacterType> subject, unsigned& start, Yarr::MatchingContext& context)
+    {
+        MatchResult result = m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context);
+        int found = static_cast<int>(result.start);
+        // The end is 0 where the code doesn't say it.
+        if (found < -1) [[unlikely]]
+            start = std::max(start, static_cast<unsigned>(result.end));
+        return found;
+    }
 #endif
 
 #if ENABLE(AOT)

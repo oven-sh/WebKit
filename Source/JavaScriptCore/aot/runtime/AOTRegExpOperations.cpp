@@ -165,15 +165,9 @@ static JSValue createMatchValue(Instance* instance, RegExpMatchForm form, RegExp
     return createRegExpMatchesArrayForPlainRegExp(vm, globalObject, subject, result, offsets, numSubpatterns);
 }
 
-static ALWAYS_INLINE void findNextMatch(JSGlobalObject* globalObject, RegExp* regExp, JSString* string, StringView source, MatchResult& match)
+static ALWAYS_INLINE uint64_t startOfNextSearch(RegExp* regExp, StringView source, MatchResult match)
 {
-    uint64_t start = match.empty() ? advanceStringIndex(source, source.length(), match.end, regExp->eitherUnicode()) : match.end;
-    if (start > source.length()) {
-        match = MatchResult::failed();
-        return;
-    }
-    int* offsets;
-    match = globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, static_cast<int>(start), &offsets);
+    return match.empty() ? advanceStringIndex(source, source.length(), match.end, regExp->eitherUnicode()) : match.end;
 }
 
 class RunOfMatches {
@@ -200,13 +194,14 @@ public:
 
     ALWAYS_INLINE void findNext(MatchResult& match)
     {
+        uint64_t next = startOfNextSearch(m_regExp, m_source, match);
+        if (next > m_source.length()) {
+            match = MatchResult::failed();
+            return;
+        }
+        unsigned start = static_cast<unsigned>(next);
         if (m_context) [[likely]] {
-            uint64_t start = match.empty() ? advanceStringIndex(m_source, m_source.length(), match.end, m_regExp->eitherUnicode()) : match.end;
-            if (start > m_source.length()) {
-                match = MatchResult::failed();
-                return;
-            }
-            int found = m_source.is8Bit() ? m_regExp->executeImageCode(m_source.span8(), static_cast<unsigned>(start), *m_context) : m_regExp->executeImageCode(m_source.span16(), static_cast<unsigned>(start), *m_context);
+            int found = m_source.is8Bit() ? m_regExp->executeImageCode(m_source.span8(), start, *m_context) : m_regExp->executeImageCode(m_source.span16(), start, *m_context);
             if (found >= 0) [[likely]] {
                 match = MatchResult(found, m_regExp->ovectorSpan()[1]);
                 m_last = match;
@@ -221,7 +216,8 @@ public:
                 m_globalObject->regExpGlobalData().recordMatch(m_vm, m_globalObject, m_regExp, m_string, m_last, false);
             m_last = MatchResult::failed();
         }
-        findNextMatch(m_globalObject, m_regExp, m_string, m_source, match);
+        int* offsets;
+        match = m_globalObject->regExpGlobalData().performMatch(m_globalObject, m_regExp, m_string, m_source, static_cast<int>(start), &offsets);
     }
 
 private:
