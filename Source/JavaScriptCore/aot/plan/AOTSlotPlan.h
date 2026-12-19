@@ -449,6 +449,12 @@ public:
             return std::nullopt;
         return findFieldOfPlannedLayout(program, layout(id), id, key);
     }
+    // An appended name for which the extension has no room is a field without a slot. Objects hold it as an extra property.
+    std::optional<FieldIndex> findFieldWithSlot(const Program& program, LayoutID id, PropertyKeyID key) const
+    {
+        std::optional<FieldIndex> field = findField(program, id, key);
+        return field && slot(id, *field).hasStorage() ? field : std::nullopt;
+    }
     JS_EXPORT_PRIVATE PropertyKeyID keyOf(const Program&, FieldReference) const;
     const PlacedSlot& extensionWord(LayoutID id) const { return slot(id, layout(id).extensionWordIndex()); }
     const PlacedSlot& extraPropertiesWord(LayoutID id) const { return slot(id, layout(id).extraPropertiesWordIndex()); }
