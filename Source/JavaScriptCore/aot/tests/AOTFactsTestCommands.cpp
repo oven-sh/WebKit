@@ -1746,6 +1746,7 @@ static void printLookupsInFactsText(IRPrinter& printer, const LookupsPastProgram
     printBuiltins("read"_s, lookups.builtinsRead);
     printBuiltins("called"_s, lookups.builtinsCalled);
     printBuiltins("let-go"_s, lookups.builtinsLetGo);
+    printBuiltins("read-by-name-off-holder"_s, lookups.membersReadByNameOffHolders);
     printBuiltins("called-out-of-sight"_s, lookups.builtinsCalledOutOfSight);
     printBuiltins("taken-for-constant"_s, lookups.membersTakenForConstants);
     printBuiltins("written"_s, lookups.membersWritten);

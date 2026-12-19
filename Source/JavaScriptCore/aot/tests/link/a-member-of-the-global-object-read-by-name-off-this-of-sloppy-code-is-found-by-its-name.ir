@@ -1,0 +1,52 @@
+# `this` of sloppy code is the global object or an object nobody knows. Where what a read of a name off it answers goes nowhere but to reads of names, the member is found as a name read off a value nobody knows finds it, and Link lets nothing go.
+# An answer that is handed on, a member that is the global object again, and a read off the global object alone stay with Link.
+# function hop() { return this.process.argv; }  function handsOn() { return this.console; }  function again() { return this.globalThis.namespace; }  function alone() { return globalThis.navigator.userAgent; }  sink(hop, handsOn, again, alone);
+# RUN: link lookups mechanisms=all
+# CHECK: lookup read-by-name-off-holder Process
+# RUN(KEPT): link lookups mechanisms=all
+# KEPT-NOT: lookup let-go Process
+# KEPT-NOT: lookup read-by-name-off-holder Console
+# KEPT-NOT: lookup read-by-name-off-holder GlobalThis
+# KEPT-NOT: lookup read-by-name-off-holder Navigator
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = NewClosure function=f2
+    v4 = NewClosure function=f3
+    v5 = NewClosure function=f4
+    v6 = Call v1, -, v2, v3, v4, v5
+    v7 = Undefined
+    Return v7
+}
+function f1 name="hop" module=m0 flags=[IsSloppy, HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = ToThis v0
+    v2 = PropGet v1 key="process"
+    v3 = PropGet v2 key="argv"
+    Return v3
+}
+function f2 name="handsOn" module=m0 flags=[IsSloppy, HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = ToThis v0
+    v2 = PropGet v1 key="console"
+    Return v2
+}
+function f3 name="again" module=m0 flags=[IsSloppy, HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = ToThis v0
+    v2 = PropGet v1 key="globalThis"
+    v3 = PropGet v2 key="namespace"
+    Return v3
+}
+function f4 name="alone" module=m0 flags=[IsSloppy, HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="navigator"
+    v3 = PropGet v2 key="userAgent"
+    Return v3
+}

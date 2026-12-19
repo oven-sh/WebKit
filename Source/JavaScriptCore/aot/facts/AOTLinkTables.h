@@ -527,6 +527,7 @@ struct LookupsPastProgramObjects {
     BitVector builtinsCalledWithOperandsNobodyRead;
     BitVector holdersReadUnderKeysNobodyKnows;
     BitVector prototypesAboveOtherObjects;
+    BitVector membersReadByNameOffHolders;
     BitVector rowsApplied;
     BitVector builtinsWithCallsLeftToUnseen;
     BitVector builtinsWithCallsThatMayRunCode;

@@ -151,6 +151,7 @@ namespace JSC { namespace AOT { namespace Typed {
     v(LookupBuiltinUnusedByFlow, builtinsUsedViaFlow, false) \
     v(BuiltinTakenForConstant, membersTakenForConstants, true) \
     v(BuiltinNotLost, lostBuiltins, false) \
+    v(LookupMemberUnreadByNameOffHolder, membersReadByNameOffHolders, false) \
     v(LostBuiltinNameUnread, namesReadThroughLostBuiltins, false) \
     v(UnseenNameUnwrittenByProgram, namesWrittenThroughUnseenByProgram, false) \
     v(UnseenNameUnwrittenByLibrary, namesWrittenThroughUnseenByLibrary, false)
@@ -1155,7 +1156,7 @@ void FactMisstater::misstateLinkTables(TypeArena& types, const ThinSummaries& su
     });
 
     LookupsPastProgramObjects& lookups = linked.lookups;
-    for (const BitVector* builtins : { &lookups.builtinsRead, &lookups.builtinsCalled, &lookups.builtinsConstructed, &lookups.builtinsLetGo, &lookups.builtinsUsedViaFlow, &lookups.builtinsCalledOutOfSight, &lookups.membersTakenForConstants, &lookups.membersWritten, &lookups.lostBuiltins, &lookups.builtinsAtUnseen })
+    for (const BitVector* builtins : { &lookups.builtinsRead, &lookups.builtinsCalled, &lookups.builtinsConstructed, &lookups.builtinsLetGo, &lookups.builtinsUsedViaFlow, &lookups.builtinsCalledOutOfSight, &lookups.membersTakenForConstants, &lookups.membersWritten, &lookups.lostBuiltins, &lookups.builtinsAtUnseen, &lookups.membersReadByNameOffHolders })
         m_builtinsInUse.merge(*builtins);
 #define AOT_SET_OF_LOOKUPS(name, set, claimed) \
     misstateSet(Fact::name, lookups.set, claimed, std::string_view(#set).starts_with("names") ? PlaceKind::Keys : std::string_view(#set).starts_with("classes") || std::string_view(#set).starts_with("staticallyInstantiated") ? PlaceKind::Classes : PlaceKind::Builtins);
