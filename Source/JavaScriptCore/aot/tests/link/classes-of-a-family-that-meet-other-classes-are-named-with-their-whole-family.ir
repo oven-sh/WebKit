@@ -1,0 +1,96 @@
+# Jar and Tin, two of the three classes below Base, come to one parameter with Cup and Mug, which have no class above them. A set can't say "the constructors of the family of Base, and Cup", so it names every constructor of that family: Pot too, which comes nowhere.
+# Which classes come first decides nothing, and nobody is lost.
+# RUN: link held functions mechanisms=all
+# CHECK: function f1 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f2 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f3 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f4 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f5 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f6 
+# CHECK-NOT: in-queue-from-start
+
+layout L0 kind=Instance name="Base" module=m0 constructor=f1 fields=[]
+layout L1 kind=Instance name="Jar" module=m0 base=L0 constructor=f2 fields=[] supertypes=[L0] flags=[HasHeritage]
+layout L2 kind=Instance name="Tin" module=m0 base=L0 constructor=f3 fields=[] supertypes=[L0] flags=[HasHeritage]
+layout L3 kind=Instance name="Pot" module=m0 base=L0 constructor=f4 fields=[] supertypes=[L0] flags=[HasHeritage]
+layout L4 kind=Instance name="Cup" module=m0 constructor=f5 fields=[]
+layout L5 kind=Instance name="Mug" module=m0 constructor=f6 fields=[]
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    v2 = FinishClass v1 layout=L0
+    v3 = ResolveHeritage v2
+    v4 = NewClosure function=f2
+    v5 = NewClass v4, v2, v3 layout=L1
+    v6 = FinishClass v5 layout=L1
+    v7 = ResolveHeritage v2
+    v8 = NewClosure function=f3
+    v9 = NewClass v8, v2, v7 layout=L2
+    v10 = FinishClass v9 layout=L2
+    v11 = ResolveHeritage v2
+    v12 = NewClosure function=f4
+    v13 = NewClass v12, v2, v11 layout=L3
+    v14 = FinishClass v13 layout=L3
+    v15 = NewClosure function=f5
+    v16 = NewClass v15 layout=L4
+    v17 = FinishClass v16 layout=L4
+    v18 = NewClosure function=f6
+    v19 = NewClass v18 layout=L5
+    v20 = FinishClass v19 layout=L5
+    v21 = NewClosure function=f7
+    v22 = Call v21, -, v6 calleeName="look"
+    v23 = Call v21, -, v10 calleeName="look"
+    v24 = Call v21, -, v17 calleeName="look"
+    v25 = Call v21, -, v20 calleeName="look"
+    v26 = Undefined
+    Return v26
+}
+function f1 name="Base" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    Return v2
+}
+function f2 name="Jar" module=m0 kind=DerivedConstructor flags=[HasNewTarget, TakesCallee, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L1 {
+  b0(v0: function, v1: anything):
+    v2 = GetSuperBase v0
+    v3 = SuperConstruct v2, v1 layout=L1
+    Return v3
+}
+function f3 name="Tin" module=m0 kind=DerivedConstructor flags=[HasNewTarget, TakesCallee, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L2 {
+  b0(v0: function, v1: anything):
+    v2 = GetSuperBase v0
+    v3 = SuperConstruct v2, v1 layout=L2
+    Return v3
+}
+function f4 name="Pot" module=m0 kind=DerivedConstructor flags=[HasNewTarget, TakesCallee, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L3 {
+  b0(v0: function, v1: anything):
+    v2 = GetSuperBase v0
+    v3 = SuperConstruct v2, v1 layout=L3
+    Return v3
+}
+function f5 name="Cup" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L4 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L4
+    v2 = NewObject v1 layout=L4
+    Return v2
+}
+function f6 name="Mug" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L5 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L5
+    v2 = NewObject v1 layout=L5
+    Return v2
+}
+function f7 name="look" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeOf v0
+    Return v1
+}
