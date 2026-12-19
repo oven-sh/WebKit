@@ -37,13 +37,16 @@ function baseOf(width, length, piece) {
     return base;
 }
 
-// As long as `base`, in the buffer of a longer string: trim() shares the buffer of what it trims.
+// The characters of `base`, in the buffer of a longer string: a substring rope that is resolved shares the buffer of its base.
+// Symbol() asks for the characters of its description, in every tier.
 function baseInBufferOfAnother(base) {
     const spaces = " ".repeat(4096);
-    const trimmed = flat(spaces + base + spaces).trim();
-    shouldBe(isRope(trimmed), false, "isRope of a trimmed string");
-    shouldBe(trimmed.length, base.length, "length of a trimmed string");
-    return trimmed;
+    const part = flat(spaces + base + spaces).substring(spaces.length, spaces.length + base.length);
+    shouldBe(isRope(part), true, "isRope of a long substring");
+    Symbol(part);
+    shouldBe(isRope(part), false, "isRope of a resolved substring");
+    shouldBe(part, base, "a resolved substring");
+    return part;
 }
 
 const makersByPosition = {
