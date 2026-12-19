@@ -436,6 +436,11 @@ struct LinkedReadOffViews {
     friend auto operator<=>(const LinkedReadOffViews&, const LinkedReadOffViews&) = default;
 };
 
+struct LinkedImportOfBuiltin {
+    VariableID variable;
+    BuiltinID member;
+};
+
 struct LinkedVariableStoredFirst {
     FunctionID body;
     FunctionID functionWhoseUseCounts;
@@ -672,6 +677,13 @@ struct LinkTables : LinkedFirstStores {
 
     std::unique_ptr<Families> familiesBehindFlow;
     BitVector exportsThatStayIn;
+    // Sorted by variable.
+    Vector<LinkedImportOfBuiltin> importsOfBuiltins;
+    BuiltinID memberImportedInto(VariableID variable) const
+    {
+        auto found = std::ranges::lower_bound(importsOfBuiltins, variable, { }, &LinkedImportOfBuiltin::variable);
+        return found != importsOfBuiltins.end() && found->variable == variable ? found->member : BuiltinID();
+    }
     Vector<std::pair<VariableID, FunctionID>> functionsTakenOutOfRequiredFiles;
     Vector<LinkedGlobalStore> globalStores;
     bool listsGlobalStores { false };
