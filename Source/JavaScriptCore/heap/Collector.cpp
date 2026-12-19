@@ -174,10 +174,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Collector);
 
 auto Collector::createHelperClient(Collector& collector) -> HelperClient
 {
-    // Helpers that start lazily are threads of heapHelperPool(): a thread of it that the system refuses is left out
-    // (ParallelHelperPool::Thread::isOptional()), and a worker of the shared HelperThreadPool is not. Every other collector
-    // has its helpers on the shared pool.
-    if (!startsHelpersLazily())
+    // The helpers of a process that runs a compiled image are threads of heapHelperPool(): a thread of it that the system
+    // refuses is left out (ParallelHelperPool::Thread::isOptional()), and a worker of the shared HelperThreadPool is not.
+    // Every other collector has its helpers on the shared pool.
+    if (!usesHeapHelperPool())
         return HelperClient(WTF::InPlaceType<std::unique_ptr<ParallelMarkingClient>>, makeUnique<ParallelMarkingClient>(collector));
     return HelperClient(WTF::InPlaceType<ParallelHelperClient>, &heapHelperPool());
 }
@@ -530,7 +530,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     m_parallelMarkersShouldExit = false;
 
     m_hasStartedHelpers.store(false, std::memory_order_relaxed);
-    if (startsHelpersLazily()) {
+    if (usesHeapHelperPool()) {
         if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1) {
             constexpr size_t bytesPerHelper = 16 * MB;
             size_t allocated = totalBytesAllocatedThisCycle();
@@ -543,7 +543,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
             }
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
         }
-    } else
+    } else if (!startsHelpersLazily())
         startHelpers();
 
     m_constraintSet->didStartMarking();
@@ -613,7 +613,7 @@ void Collector::createParallelSlotVisitors()
 
 void Collector::setUpVisitors(CollectionScope scope)
 {
-    if (m_parallelSlotVisitors.isEmpty() && !(startsHelpersLazily() && hasAddressSpaceLimit()))
+    if (m_parallelSlotVisitors.isEmpty() && !(usesHeapHelperPool() && hasAddressSpaceLimit()))
         createParallelSlotVisitors();
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     bool isAnalyzingHeap = false;
@@ -656,7 +656,7 @@ void Collector::startHelpers()
     if (AOT::RuntimeHooks::isInNoHelperThreadsScope())
         return;
 #endif
-    if (startsHelpersLazily() && (hasAddressSpaceLimit() || m_parallelSlotVisitors.isEmpty() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed)))
+    if (usesHeapHelperPool() && (hasAddressSpaceLimit() || m_parallelSlotVisitors.isEmpty() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed)))
         return;
     if (m_hasStartedHelpers.exchange(true))
         return;
@@ -782,7 +782,14 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     {
         ParallelModeEnabler enabler(visitor);
-        visitor.drainInParallel(m_scheduler->timeToResume());
+        SlotVisitor::SharedDrainResult result = visitor.drainInParallel(m_scheduler->timeToResume());
+        // Bun: a collection that has not shown work for its helpers stays in this pause. A resume leaves the marking to the
+        // helpers: that is a wake-up of each of them for less than one thread marks in the time of the wake-up. What the
+        // pause can grow by is the volume that starts the helpers, whatever the time it takes: the interval says only how
+        // often this thread looks. A drain that cannot donate (a chain of cells) starts no helper, so it has to look.
+        constexpr Seconds intervalBetweenLooks = 100_us;
+        while (result == SlotVisitor::SharedDrainResult::TimedOut && waitsForWorkToStartHelpers() && !visitor.hasWorkForHelpers())
+            result = visitor.drainInParallel(MonotonicTime::now() + intervalBetweenLooks);
     }
 
     m_scheduler->synchronousDrainingDidStall();
@@ -814,6 +821,10 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
     forEachHeap([](Heap& heap) {
         heap.m_incrementBalance = 0;
     });
+
+    // Bun: beside a mutator that runs, the helpers mark. A drain that could not donate has not asked for them.
+    if (waitsForWorkToStartHelpers())
+        startHelpers();
 
     return changePhase(conn, CollectorPhase::Concurrent);
 }
@@ -852,8 +863,10 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
         bool mutatorIsRunningWithHeapAccess = (worldState & Heap::hasAccessBit) && !(worldState & Heap::mutatorWaitingBit);
         {
             ParallelModeEnabler enabler(visitor);
-            // If the mutator is running, don't compete for a core. Helpers that start lazily may never start: this thread marks then.
-            if (Options::numberOfGCMarkers() > 1 && !startsHelpersLazily() && mutatorIsRunningWithHeapAccess)
+            // If the mutator is running, don't compete for a core. Helpers of heapHelperPool() may never start, and a
+            // collection on the shared pool can be here with none (AOT::RuntimeHooks::NoHelperThreadsScope): this thread
+            // marks then.
+            if (Options::numberOfGCMarkers() > 1 && !usesHeapHelperPool() && hasStartedHelpers() && mutatorIsRunningWithHeapAccess)
                 visitor.drainInParallelPassively(m_scheduler->timeToStop());
             else
                 visitor.drainInParallel(m_scheduler->timeToStop());
@@ -887,7 +900,8 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
         Locker locker { m_markingMutex };
         // Stop dispatching helpers first, so that one which returns below is not handed this client again.
         // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
-        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
+        // A collection that asked for no helper has no demand to take away and no helper to wait for.
+        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient); parallelMarkingClient && hasStartedHelpers()) {
             m_helpersHaveLeft = false;
             HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
         }
@@ -898,8 +912,9 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
         [](ParallelHelperClient& client) {
             client.finish();
         },
-        [](std::unique_ptr<ParallelMarkingClient>& client) {
-            HelperThreadPool::singleton().waitUntilIdle(*client);
+        [&](std::unique_ptr<ParallelMarkingClient>& client) {
+            if (hasStartedHelpers())
+                HelperThreadPool::singleton().waitUntilIdle(*client);
         });
 
     assertMarkStacksEmpty();

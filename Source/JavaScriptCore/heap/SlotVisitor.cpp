@@ -55,6 +55,9 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SlotVisitor);
 
+// What a collection that starts its helpers lazily takes as work for a helper: this many cells on one mark stack.
+static constexpr size_t minCellsPerHelper = 512;
+
 #if ENABLE(GC_VALIDATION)
 static void validate(JSCell* cell)
 {
@@ -526,9 +529,11 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     if (from.size() < 2)
         return;
 
-    constexpr size_t minCellsPerHelper = 512;
-    if (from.size() < minCellsPerHelper && !collector().hasStartedHelpers())
-        return;
+    // A collection that starts its helpers lazily shares nothing until it has work for them (Collector::startsHelpersLazily).
+    if (!collector().hasStartedHelpers()) {
+        if (Collector::usesHeapHelperPool() ? from.size() < minCellsPerHelper : !hasWorkForHelpers())
+            return;
+    }
 
     // If there's already some shared work queued up, be conservative and assume
     // that donating more is not profitable.
@@ -545,12 +550,22 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     from.donateSomeCellsTo(to);
 
     collector().recallHelpers(locker);
-    if (Collector::startsHelpersLazily()) {
+    if (Collector::usesHeapHelperPool()) {
         collector().startHelpers();
         collector().m_markingConditionVariable.notifyOne();
         return;
     }
+    if (!collector().hasStartedHelpers())
+        collector().startHelpers();
     collector().m_markingConditionVariable.notifyAll();
+}
+
+bool SlotVisitor::hasWorkForHelpers() const
+{
+    // Below this volume one thread has marked everything before a helper has woken and taken the lock. Cells that the
+    // mutator has stored into count apart: the visit of one marks no byte when its children are marked, and a large
+    // remembered set is work for every helper.
+    return bytesMarked() >= Options::minimumBytesMarkedBeforeGCHelpersStart() || m_mutatorStack.size() >= minCellsPerHelper;
 }
 
 void SlotVisitor::donateKnownParallel()
@@ -904,7 +919,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 auto canLeave = [&] () -> bool {
                     locker.assertIsHolding(collector().m_markingMutex);
                     return Options::gcHelpersLeaveWhenConductorIsAway()
-                        && !Collector::startsHelpersLazily()
+                        && !Collector::usesHeapHelperPool()
                         && !collector().m_numberOfActiveParallelMarkers
                         && collector().waitsForMutatorToPoll();
                 };
@@ -944,7 +959,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                     });
                 if (isEmpty() && !collector().m_deferredRootRegions.isEmpty())
                     rootRegion = collector().m_deferredRootRegions.takeLast();
-                if (Collector::startsHelpersLazily() && hasWork(locker))
+                if (Collector::usesHeapHelperPool() && hasWork(locker))
                     collector().m_markingConditionVariable.notifyOne();
             }
 

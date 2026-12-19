@@ -149,6 +149,9 @@ public:
     void clearMarkStacks();
 
     size_t bytesMarked() const { return m_flushedBytesMarked + m_bytesMarkedInHeap; }
+    // Whether this visitor has enough to mark for the helpers of a collection on the shared pool to be worth their
+    // wake-up: Options::minimumBytesMarkedBeforeGCHelpersStart. The conductor's visitor is asked, before a helper has come.
+    bool hasWorkForHelpers() const;
     void flushBytesMarked();
     JS_EXPORT_PRIVATE void flushExtraMemoryVisited();
 
