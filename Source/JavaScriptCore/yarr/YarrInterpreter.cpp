@@ -3776,8 +3776,9 @@ uint64_t turnsInTimeOfMakingTable(const BytecodePattern& bytecode, unsigned subj
     return rows * subjectLength >= FlatProgram::leastMemoEntriesInPages ? rows * turnsInTimeOfRow : 0;
 }
 
-NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode)
+NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode)
 {
+    hasUsedUpSteps = false;
     if (!canFinishSearchBehindReadLimit(*bytecode))
         return std::nullopt;
     const FlatProgram& program = *bytecode->m_flatProgram;
@@ -3797,16 +3798,18 @@ NEVER_INLINE std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* b
     if (hasGivenUp(result)) {
         if (program.mayHaveStopped()) [[unlikely]]
             return offsetInterrupted;
+        // Where only the trial of the table is over, it has steps left.
+        hasUsedUpSteps = policy == FlatMatchPolicy::RemembersWhereTableFits && result == JSRegExpResult::ErrorHitLimit && !startForCode;
         return std::nullopt;
     }
     ++program.searchesLeftToTable;
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
 }
 
-std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work)
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps)
 {
     std::optional<unsigned> startForCode;
-    return interpretBehindReadLimit(bytecode, input, start, output, work, 0, startForCode);
+    return interpretBehindReadLimit(bytecode, input, start, output, work, hasUsedUpSteps, 0, startForCode);
 }
 
 NEVER_INLINE unsigned interpretBehindMatchLimit(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
@@ -3863,9 +3866,12 @@ static NEVER_INLINE std::optional<unsigned> matchLongSearch(BytecodePattern* byt
     return matchRememberingFailedSearches(program, input, start, output);
 }
 
+enum class HasSearchedWithTable : bool { No, Yes };
+template<HasSearchedWithTable = HasSearchedWithTable::No>
 static unsigned interpretFlatProgram(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 
-static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
+// hasSearchedWithTable: whether FlatMatchPolicy::RemembersWhereTableFits has used up its steps from this start.
+static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult, HasSearchedWithTable hasSearchedWithTable)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
         flatResult = matchFlatProgramBehindSurrogate(program, input, start, output);
@@ -3878,7 +3884,8 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         return offsetInterrupted;
     if (hasLeftOutProgram) {
         uint64_t work { 0 };
-        if (auto matchStart = interpretBehindReadLimit(bytecode, input, start, output, work)) {
+        bool hasUsedUpSteps { false };
+        if (auto matchStart = interpretBehindReadLimit(bytecode, input, start, output, work, hasUsedUpSteps)) {
             if (static_cast<uint64_t>(program.memoRows) * input.length() >= FlatProgram::leastMemoEntriesInPages)
                 work += FlatProgram::workOfReservingPages;
             searchesWithTableFirst.workLeft -= static_cast<int64_t>(work);
@@ -3889,6 +3896,8 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         // The table has given up. So everything is as if it had not been asked.
         searchesWithTableFirst.mayBeMade = false;
         program.beginSearchesWithProgram();
+        if (hasUsedUpSteps)
+            return interpretFlatProgram<HasSearchedWithTable::Yes>(bytecode, input, start, output);
         return interpretFlatProgram(bytecode, input, start, output);
     }
     bool needsFewerFrames = flatResult == JSRegExpResult::ErrorNoMemory;
@@ -3896,19 +3905,27 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (auto matchStart = matchLongSearch(bytecode, program, input, start, output, needsFewerFrames))
             return *matchStart;
     }
-    if (flatResult == JSRegExpResult::ErrorHitLimit && program.memoRows && (program.remembersEveryChoice || program.beginsLine || program.captureKeyedMemoRows || program.needsMemoTableInParts(input.length()))) {
+    if (hasSearchedWithTable == HasSearchedWithTable::No && flatResult == JSRegExpResult::ErrorHitLimit && program.memoRows && (program.remembersEveryChoice || program.beginsLine || program.captureKeyedMemoRows || program.needsMemoTableInParts(input.length()))) {
         // The form that counts turns would spend every turn first where the table of the whole subject is too large, and it keeps none for a program that begins a line.
         JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersWhereTableFits);
         if (!hasGivenUp(result)) {
             ++program.searchesLeftToTable;
             return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
         }
+        if (result == JSRegExpResult::ErrorHitLimit)
+            hasSearchedWithTable = HasSearchedWithTable::Yes;
     }
+    auto searchBehindMatchLimit = [&] {
+        // That has the same steps and passes fewer places, so it would end in the same way. Only where rows depend on captures does it have more steps.
+        if (hasSearchedWithTable == HasSearchedWithTable::Yes && !program.captureKeyedMemoRows)
+            return program.mayHaveStopped() ? offsetInterrupted : offsetNoMatch;
+        return matchRememberingFailedSearches(program, input, start, output);
+    };
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
         if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns)) {
             if (*result == JSRegExpResult::ErrorHitLimit)
-                return matchRememberingFailedSearches(program, input, start, output);
+                return searchBehindMatchLimit();
             return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
         }
     }
@@ -3941,10 +3958,12 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     unsigned remainingTurns { 0 };
     unsigned matchStart = interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
     if (result == JSRegExpResult::ErrorHitLimit)
-        return matchRememberingFailedSearches(program, input, start, output);
+        return searchBehindMatchLimit();
     return matchStart;
 }
 
+// Every search comes through here, so this has no parameter for what only a search that has been given up asks.
+template<HasSearchedWithTable hasSearchedWithTable>
 static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output);
@@ -3953,8 +3972,18 @@ static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, Str
     if (flatResult == JSRegExpResult::Match)
         return output[0];
     if (hasGivenUp(flatResult)) [[unlikely]]
-        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult);
+        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult, hasSearchedWithTable);
     return offsetNoMatch;
+}
+
+NEVER_INLINE unsigned interpretBehindSearchWithTable(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, interpretBehindSearchWithTable);
+    const FlatProgram& program = *bytecode->m_flatProgram;
+    program.searchesWithTableFirst.mayBeMade = false;
+    if (program.searchesWithTableFirst.areMade)
+        program.beginSearchesWithProgram();
+    return interpretFlatProgram<HasSearchedWithTable::Yes>(bytecode, input, start, output);
 }
 
 // The bytecode's answer without the attempts that the texts rule out, and with them.
