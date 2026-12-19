@@ -584,7 +584,8 @@ private:
     {
         uint32_t frameSize = m_procedure.frame().frameSize();
         size_t rowSize = 1 + divideRoundedUp<size_t>(frameSize, 32 * StaticFrameLiveness::wordSize);
-        if (m_calls.isEmpty() || rowSize * std::max<size_t>(m_calls.size(), m_procedure.numberOfBlocks()) >= 1 << 23)
+        // The collector leaves larger frames alone.
+        if (m_calls.isEmpty() || frameSize >= 8 * KB || rowSize * std::max<size_t>(m_calls.size(), m_procedure.numberOfBlocks()) >= 1 << 23)
             return { };
         Vector<uint32_t> result { frameSize };
         HashMap<const Machine::Operation*, size_t> rows;

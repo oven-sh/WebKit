@@ -42,6 +42,9 @@ public:
                 changed |= m_liveAtHeads[block->index()].setAndCheck(m_live);
             }
         }
+        m_checksLists = true;
+        for (const Machine::Block* block : procedure.order().blocksInOrder())
+            walkBack(block, [](const Machine::Step&) { });
     }
 
     // The place of a saved register stands for what this function has in the register.
@@ -96,6 +99,16 @@ private:
             fill(m_live, address->slot()->offsetFromFP(), address->slot()->byteSize(), reads);
     }
 
+    void storeToList(const Machine::Operation* store)
+    {
+        const Machine::Operation* address = store->lastChild();
+        if (!store->offset())
+            return accessList(address, false);
+        // What is filled in another order is no list.
+        if (m_checksLists && address->opcode() == Machine::SlotBase && !m_live[-address->slot()->offsetFromFP() / wordSize - 1])
+            m_escapedSlots.set(address->slot()->index());
+    }
+
     unsigned sizeOf(Machine::SpillIndex spill) const { return bytesForWidth(m_allocation.spills()[spill].width); }
 
     void read(Machine::Location location)
@@ -124,8 +137,8 @@ private:
                 read(step.destination);
             for (Machine::Location source : step.sources)
                 read(source);
-            if (executes && step.operation->opcode() == Machine::Store && !step.operation->offset())
-                accessList(step.operation->lastChild(), false);
+            if (executes && step.operation->opcode() == Machine::Store)
+                storeToList(step.operation);
             if (!executes || step.patchAssignment == UINT32_MAX)
                 continue;
             for (const Machine::Operation* child : step.operation->children())
@@ -161,6 +174,7 @@ private:
     const Machine::Allocation& m_allocation;
     const Machine::Frame& m_frame;
     BitVector m_escapedSlots;
+    bool m_checksLists { false };
     FastBitVector m_live;
     Vector<FastBitVector> m_liveAtHeads;
 };
