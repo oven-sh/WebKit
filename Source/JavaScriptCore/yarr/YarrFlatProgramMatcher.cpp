@@ -2163,8 +2163,12 @@ struct Machine {
         const unsigned begin = position;
         // The loops stand here and are no functions of their own: one that is called takes the machine's address. See FrameStorage.
         if constexpr (!remembers) {
-            while (position < end && contains(set, input[position]))
-                ++position;
+            // Read by address. With an index the compiler runs out of registers and loads the address of the text again for every character.
+            const CharType* at = input + position;
+            const CharType* const stop = input + end;
+            while (at < stop && contains(set, *at))
+                ++at;
+            position = at - input;
             didRead(position - begin);
             return;
         }
