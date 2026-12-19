@@ -134,6 +134,33 @@ static ALWAYS_INLINE void threadSelfRestrict()
 }
 
 #endif
+#elif ENABLE(JIT_PROTECTION_KEY)
+
+#include "JSCConfig.h"
+
+namespace JSC {
+JS_EXPORT_PRIVATE void makeJITMemoryReadOnlyForThread();
+JS_EXPORT_PRIVATE void writeProtectedJITMemory(void* dst, const void* src, size_t);
+}
+
+template <MemoryRestriction restriction>
+static ALWAYS_INLINE bool threadSelfRestrictSupported()
+{
+    if constexpr ((restriction == MemoryRestriction::kRwxToRw)
+        || (restriction == MemoryRestriction::kRwxToRx)) {
+        return !!g_jscConfig.jitProtectionKey;
+    }
+    return false;
+}
+
+template <MemoryRestriction restriction>
+static ALWAYS_INLINE void threadSelfRestrict()
+{
+    static_assert(restriction == MemoryRestriction::kRwxToRx, "Use writeProtectedJITMemory()");
+    ASSERT(g_jscConfig.useFastJITPermissions);
+    JSC::makeJITMemoryReadOnlyForThread();
+}
+
 #else // Not OS(DARWIN) && CPU(ARM64)
 #if defined(OS_THREAD_SELF_RESTRICT) || defined(OS_THREAD_SELF_RESTRICT_SUPPORTED)
 #error OS_THREAD_SELF_RESTRICT and OS_THREAD_SELF_RESTRICT_SUPPORTED are only used on ARM64+Darwin-only systems
