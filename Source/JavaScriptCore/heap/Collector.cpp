@@ -530,6 +530,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     m_parallelMarkersShouldExit = false;
 
     m_hasStartedHelpers.store(false, std::memory_order_relaxed);
+    m_pauseBeforeHelpersStart = 0_s;
     if (usesHeapHelperPool()) {
         if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1) {
             constexpr size_t bytesPerHelper = 16 * MB;
@@ -648,6 +649,15 @@ bool Collector::canSkipMarking()
         result &= heap.canSkipMarking();
     });
     return result;
+}
+
+bool Collector::canStartHelpersOnWork() const
+{
+#if ENABLE(AOT)
+    if (AOT::RuntimeHooks::isInNoHelperThreadsScope())
+        return false;
+#endif
+    return !usesHeapHelperPool() && startsHelpersLazily() && !m_parallelSlotVisitors.isEmpty();
 }
 
 void Collector::startHelpers()
@@ -787,20 +797,24 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         // helpers: that is a wake-up of each of them for less than one thread does in the time of the wake-up. The pause
         // grows by the work that starts the helpers (SlotVisitor::hasWorkForHelpers), and this thread looks at each
         // interval: a drain that cannot donate, as that of a chain of cells, starts no helper. The limit is for work that
-        // the volume does not measure, and for a thread that the system gives no processor.
+        // the volume does not measure, and for a thread that the system gives no processor. It is for the whole
+        // collection: this phase runs once for each pass over the constraints.
         if (result == SlotVisitor::SharedDrainResult::TimedOut && waitsForWorkToStartHelpers() && !visitor.hasWorkForHelpers()) {
             constexpr Seconds intervalBetweenLooks = 100_us;
-            MonotonicTime limit = MonotonicTime::now() + Seconds::fromMilliseconds(Options::maximumGCPauseBeforeHelpersStartMS());
+            MonotonicTime start = MonotonicTime::now();
+            MonotonicTime limit = start + Seconds::fromMilliseconds(Options::maximumGCPauseBeforeHelpersStartMS()) - m_pauseBeforeHelpersStart;
+            MonotonicTime now = start;
             for (;;) {
-                MonotonicTime now = MonotonicTime::now();
                 if (now >= limit) {
                     startHelpers();
                     break;
                 }
                 result = visitor.drainInParallel(std::min(now + intervalBetweenLooks, limit));
+                now = MonotonicTime::now();
                 if (result != SlotVisitor::SharedDrainResult::TimedOut || !waitsForWorkToStartHelpers() || visitor.hasWorkForHelpers())
                     break;
             }
+            m_pauseBeforeHelpersStart += now - start;
         }
     }
 

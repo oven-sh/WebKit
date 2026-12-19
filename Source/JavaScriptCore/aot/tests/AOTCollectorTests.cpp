@@ -105,6 +105,36 @@ static void runInProcessWithCompiledCodeOptions()
     }
 }
 
+// Without compiled code a collection starts its helpers when it has had the work for them, or when it has kept its
+// mutators stopped for Options::maximumGCPauseBeforeHelpersStartMS. A test of the first takes the second away: a machine
+// that is slow gives a collection no work.
+static constexpr double pauseBeforeHelpersStartOfTestMS = 1000000000;
+
+template<void (*body)()>
+static void runInProcessThatWaitsForWorkToStartHelpers()
+{
+    if (Options::useAOT() || Options::maximumGCPauseBeforeHelpersStartMS() == pauseBeforeHelpersStartOfTestMS) {
+        body();
+        return;
+    }
+
+    ASCIILiteral name;
+    for (const NativeTest& test : collectorTests()) {
+        if (test.run == &runInProcessThatWaitsForWorkToStartHelpers<body>)
+            name = test.name;
+    }
+    AOT_TEST_CHECK(!name.isNull());
+
+    ChildProcessLauncher launcher(String(programPath()), { });
+    Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(name), "--maximumGCPauseBeforeHelpersStartMS=1000000000"_s, "--numberOfGCMarkers=4"_s };
+    ChildProcessResult result = launcher.run(arguments.span());
+    if (!result.exitedWith(0)) {
+        dataLogLn(result.output);
+        dataLogLn("The process that waits for work to start its helpers ", result.description());
+        failNativeTest(__FILE__, __LINE__, name.characters());
+    }
+}
+
 static size_t sizeClassOf(size_t size)
 {
     return MarkedSpace::s_sizeClassForSizeStep[MarkedSpace::sizeClassToIndex(size)];
@@ -685,7 +715,7 @@ std::span<const NativeTest> collectorTests()
         { "collector/helpers/small-heap-starts-none"_s, withCompiledCodeOptions<checkSmallHeapStartsNoHelper> },
         { "collector/helpers/wide-heap-starts-them"_s, withCompiledCodeOptions<checkWideHeapStartsHelpers> },
         { "collector/helpers/collector-thread-marks-without-them"_s, withConcurrentMarking<checkCollectorThreadMarksWithoutHelpers> },
-        { "collector/helpers/start-on-work-without-compiled-code"_s, testHelpersStartOnWorkWithoutCompiledCode },
+        { "collector/helpers/start-on-work-without-compiled-code"_s, runInProcessThatWaitsForWorkToStartHelpers<testHelpersStartOnWorkWithoutCompiledCode> },
         { "collector/helpers/collector-thread-marks-beside-a-running-mutator-without-them"_s, withCompiledCodeOptionsCollectingContinuously<checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers> },
         { "collector/roots/full-collection-defers-regions"_s, withCompiledCodeOptions<checkFullCollectionDefersRegionsOfRoots> },
         { "collector/roots/store-after-deferral-is-seen"_s, withCompiledCodeOptions<checkStoreAfterDeferralIsSeen> },

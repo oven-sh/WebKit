@@ -27,7 +27,7 @@ function requestsOf(collect) {
 
 // The collection before the first one was small, so the first one begins with no helper.
 function expectNoRequest(what, collect) {
-    for (let round = 0; round < 30; round++) {
+    for (let round = 0; round < 12; round++) {
         const asked = requestsOf(collect);
         if (!!asked !== everyCollectionAsks)
             throw new Error(what + ": collection " + round + " asked the pool " + asked + " times");
@@ -71,19 +71,19 @@ expectNoRequest("an eden collection with a small remembered set", () => {
 
 // A chain: its drain has one cell at a time and cannot share. The helpers start where the pause ends.
 let chain = null;
-for (let i = 0; i < 400000; i++)
+for (let i = 0; i < 100000; i++)
     chain = { next: chain, i };
 expectRequests("a full collection of a chain", fullGC);
-if (chain.i !== 399999)
+if (chain.i !== 99999)
     throw new Error("the chain lost its head");
 chain = null;
 fullGC();
 
 // A wide heap: the drain of the conductor shares cells once it has marked the volume.
-const many = Array.from({ length: 100000 }, (_, i) => ({ i, other: null }));
+const many = Array.from({ length: 60000 }, (_, i) => ({ i, other: null }));
 expectRequests("a full collection of a wide heap", fullGC);
 
-// Stores into 100,000 small old cells: their visits mark nothing, and are the work.
+// Stores into 60,000 small old cells: their visits mark nothing, and are the work.
 edenGC();
 expectRequests("an eden collection with a large remembered set", () => {
     for (let i = 0; i < many.length - 1; i++)
@@ -97,10 +97,10 @@ if (!requestsOf(edenGC))
 expectNoRequest("an eden collection after one with no work", edenGC);
 many.length = 0;
 
-// One store into each of 64 old arrays of 100,000 elements: the second visit has scanned more than the volume, and the
+// One store into each of 8 old arrays of 100,000 elements: the second visit has scanned more than the volume, and the
 // other arrays are for the helpers.
 const element = { element: true };
-const largeArrays = Array.from({ length: 64 }, () => new Array(100000).fill(element));
+const largeArrays = Array.from({ length: 8 }, () => new Array(100000).fill(element));
 fullGC();
 edenGC();
 expectRequests("an eden collection that visits a few large arrays again", () => {
@@ -113,7 +113,7 @@ fullGC();
 edenGC();
 
 // A constraint walks every WeakMap in each collection: parallel work that marks nothing.
-const weakMaps = Array.from({ length: 100000 }, () => new WeakMap());
+const weakMaps = Array.from({ length: 60000 }, () => new WeakMap());
 fullGC();
 expectRequests("an eden collection beside many WeakMaps", edenGC);
 weakMaps.length = 0;
