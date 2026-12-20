@@ -3661,9 +3661,28 @@ static NEVER_INLINE JSRegExpResult matchKnowingLastRuns(const FlatProgram& progr
     return runFullMachine(program, input.data(), enclosure, output, nullptr, &memoTableParts);
 }
 
+// No entry of the table says that a run of a lookbehind has failed where it is read at once, so it would be read again at each place.
+template<typename CharType>
+static NEVER_INLINE JSRegExpResult matchSteppingBackwardByCharacter(const FlatProgram& program, const FlatProgram& second, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+{
+    ASSERT(!second.programThatStepsBackwardByCharacter);
+    SetForScope placesPassed(second.placesPassedBefore, program.placesPassedBefore);
+    SetForScope beginsWithTable(second.searchBeginsWithTable, program.searchBeginsWithTable);
+    second.turnsOfCodeForEachPlace = std::exchange(program.turnsOfCodeForEachPlace, 0);
+    second.workBehindReadLimit = program.workBehindReadLimit;
+    JSRegExpResult result = matchByPolicy<CharType, true>(second, input, start, output, policy);
+    program.workBehindReadLimit = second.workBehindReadLimit;
+    program.startForCode = std::exchange(second.startForCode, std::nullopt);
+    return result;
+}
+
 template<typename CharType, bool isFull>
 static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
 {
+    if (policy == FlatMatchPolicy::RemembersBehindMatchLimit || policy == FlatMatchPolicy::RemembersWhereTableFits) [[unlikely]] {
+        if (const auto& second = program.programThatStepsBackwardByCharacter)
+            return matchSteppingBackwardByCharacter(program, *second, input, start, output, policy);
+    }
     unsigned length = input.size();
     unsigned stepsPerCharacter = isFull ? program.stepsPerCharacterBeforeStoppingOnFullMachine : program.stepsPerCharacterBeforeStopping;
     if (policy == FlatMatchPolicy::HandsOverEarly && stepsPerCharacter)
