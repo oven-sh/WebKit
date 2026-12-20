@@ -56,7 +56,7 @@ enum class EvalBindingForm : uint8_t { ModuleVariable, EnvironmentSlot, MappedAr
 
 static EvalBindingKind kindOf(const EvalBindingData& binding)
 {
-    RELEASE_ASSERT(binding.kind <= static_cast<uint32_t>(EvalBindingKind::PrivateAccessorPair));
+    RELEASE_ASSERT(binding.kind <= static_cast<uint32_t>(EvalBindingKind::ImportedName));
     return static_cast<EvalBindingKind>(binding.kind);
 }
 
@@ -130,7 +130,7 @@ static const EvalBindingData* findBinding(std::span<const EvalBindingData> bindi
 static bool isNamedBinding(EvalBindingKind kind)
 {
     return isAssignableBinding(kind) || kind == EvalBindingKind::Constant || kind == EvalBindingKind::FunctionName
-        || kind == EvalBindingKind::PrivateName || kind == EvalBindingKind::PrivateMethod || kind == EvalBindingKind::PrivateAccessor;
+        || kind == EvalBindingKind::ImportedName || kind == EvalBindingKind::PrivateName || kind == EvalBindingKind::PrivateMethod || kind == EvalBindingKind::PrivateAccessor;
 }
 
 static unsigned attributesOf(EvalBindingKind kind)
@@ -172,6 +172,7 @@ static std::optional<PrivateNameEntry> privateNameEntryOf(const EvalBindingData&
     case EvalBindingKind::SimpleCatchParameter:
     case EvalBindingKind::PrivateFunction:
     case EvalBindingKind::PrivateAccessorPair:
+    case EvalBindingKind::ImportedName:
         return std::nullopt;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -292,6 +293,7 @@ private:
     JSCell* createPrivateValue(VM&, const EvalBindingData&);
     JSValue readWhatBindingHolds(uint32_t index) const;
     JSValue readAccessorPair(JSGlobalObject*, const EvalBindingData&);
+    JSValue readImportedName(JSGlobalObject*, const EvalBindingData&) const;
     JSObject* createStaticFieldAccessors(VM&, const EvalBindingData&);
     JSValue readStaticField(JSGlobalObject*, const EvalBindingData&) const;
     void storeStaticField(JSGlobalObject*, const EvalBindingData&, JSValue);
@@ -347,6 +349,22 @@ JSValue EvalBindings::readAccessorPair(JSGlobalObject* globalObject, const EvalB
     if (getterIsMade && setterIsMade)
         m_operands->setIndex(vm, indexOfPair, pair);
     return pair;
+}
+
+JSValue EvalBindings::readImportedName(JSGlobalObject* globalObject, const EvalBindingData& binding) const
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue holder = operandOrEmpty(m_operands.get(), binding.operand);
+    JSValue name = operandOrEmpty(m_operands.get(), binding.function);
+    RELEASE_ASSERT(name && name.isString());
+    if (!holder)
+        return JSValue();
+    if (!holder.isObject())
+        return jsUndefined();
+    Identifier nameInHolder = asString(name)->toIdentifier(globalObject);
+    RETURN_IF_EXCEPTION(scope, JSValue());
+    RELEASE_AND_RETURN(scope, asObject(holder)->get(globalObject, nameInHolder));
 }
 
 JSObject* EvalBindings::createStaticFieldAccessors(VM& vm, const EvalBindingData& binding)
@@ -443,6 +461,8 @@ JSValue EvalBindings::read(JSGlobalObject* globalObject, const EvalBindingData& 
         return m_operands->get(privateValueIndexOf(binding));
     if (kind == EvalBindingKind::PrivateAccessor)
         return readAccessorPair(globalObject, binding);
+    if (kind == EvalBindingKind::ImportedName)
+        return readImportedName(globalObject, binding);
     if (kind == EvalBindingKind::PrivateMethod)
         return readWhatBindingHolds(binding.function);
     JSValue value = readBinding(m_instance, m_operands.get(), binding);
