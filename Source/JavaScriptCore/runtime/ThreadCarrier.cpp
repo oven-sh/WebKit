@@ -708,6 +708,7 @@ ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
 {
     if (!modules.marksOfThread.isEmpty() && thread != m_member->thread) [[unlikely]]
         clearModuleMarksOfThread();
+    ASSERT(!thread || isRoot() || m_mayHaveThreads);
     // Also for the same thread, which may have been on another carrier since.
     m_member->recentThreadLocals.clear();
     m_member->thread = thread;
@@ -1488,8 +1489,12 @@ ALWAYS_INLINE JSThread* ThreadCarrier::acceptInvitation()
     if (!m_fibers.isEmpty() && m_fibers.size() > inviter.m_fibersOfLastHelper)
         return nullptr;
     m_isHelping = true;
-    // The joiner is then woken once, and not for each Thread.
-    JSThread* thread = stealUpTo(inviter, SIZE_MAX, m_wasLastBatchShort);
+    JSThread* thread = nullptr;
+    if (inviter.m_unstarted.size()) {
+        m_mayHaveThreads = true;
+        // The joiner is then woken once, and not for each Thread.
+        thread = stealUpTo(inviter, SIZE_MAX, m_wasLastBatchShort);
+    }
     if (m_unstarted.size()) {
         m_startOfBatch = MonotonicTime::now();
         m_pool.ensureLookout();
@@ -1531,7 +1536,8 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
         lookAtHost();
     if (!takesThreads())
         return nullptr;
-    m_mayHaveThreads = true;
+    if (victim || m_unstarted.size())
+        m_mayHaveThreads = true;
     if (JSThread* thread = acceptInvitation())
         return fiberForNewThread(thread);
     // The next invitation usually comes sooner than a survey would end.
@@ -1556,6 +1562,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     if (!survey.victim || survey.numberOfRunning > m_pool.m_numberOfCores)
         return nullptr;
     bool isExtra = m_pool.m_isAnyEngrossed && survey.numberOfRunning + m_isStuck > m_pool.width();
+    m_mayHaveThreads = true;
     return fiberForNewThread(steal(*survey.victim, isExtra ? Share::One : Share::Many));
 }
 
@@ -2419,6 +2426,9 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
         m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion());
     m_promises.didEndTurn(thread);
     setCurrentThread(nullptr);
+    // Before a joiner can terminate the Threads, which would retire this carrier for nothing.
+    if (!thread->m_isOnVMOfJoiner && !m_unstarted.size() && numberOfFibers() == 1)
+        m_mayHaveThreads = false;
     thread->didFinish(vm, m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
     if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
         wakeWhatWasPutOff();

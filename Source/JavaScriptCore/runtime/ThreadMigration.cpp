@@ -515,8 +515,8 @@ NEVER_INLINE bool ThreadCarrier::tryOffer(ThreadFiber& fiber, ThreadCarrier* wak
     if (!fiber.isReleased)
         return false;
     bool isOfPool = waker && waker->m_poolForWakers == &pool;
-    // If it has to wait anyway, it does so where its data are.
-    if (isOfPool && m_released.numberOfOffers > waker->m_released.numberOfOffers + 1 && pool.m_group.isRunning(*waker->m_vm) && mayMoveTo(*waker) && !pool.isTerminating()) {
+    // If it has to wait anyway, it does so where its data are. On the way there, only the waker's flag shows it to a termination.
+    if (isOfPool && waker->m_mayHaveThreads && m_released.numberOfOffers > waker->m_released.numberOfOffers + 1 && pool.m_group.isRunning(*waker->m_vm) && mayMoveTo(*waker) && !pool.isTerminating()) {
         m_released.remove(fiber);
         locker.unlockEarly();
         fiber.isWoken = true;
