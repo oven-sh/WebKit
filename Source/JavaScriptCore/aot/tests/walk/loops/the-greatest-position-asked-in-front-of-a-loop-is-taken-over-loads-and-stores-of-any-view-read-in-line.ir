@@ -1,0 +1,173 @@
+# function bytes(table: Uint8Array, other: Uint8Array, seed: number): number { let sum = 0;
+#   for (let i = 0; i < 5; i++) { sum = (sum + table[(seed & 15) + 16] + table[32 | (seed >>> 28)]) | 0; table[8 + (sum & 7)] = sum; sum ^= other[seed]; seed = (seed * 31 + sum) | 0; } return sum; }
+# function doubles(table: Float64Array, seed: number): number { let sum = 0;
+#   for (let i = 0; i < 5; i++) { sum += table[4 + (seed & 3)] * table[seed >>> 30]; seed = (seed * 31 + i) | 0; } return sum; }
+# The greatest position asked in front of a loop is taken over loads and stores, for any view whose elements are read in line, and for a key spelled `mask + c`, `c | shift` or `c + mask`.
+# `bytes` asks `63 < length` once, because the walk holds `32 | shift` to six bits: both loads and the store under a ranged key lie inside. The load `other[seed]` has a key of no written range: it keeps its own test, and what
+# `table` passed says nothing of `other`. `doubles` asks `7 < length` once.
+# RUN: walk f1 mechanisms=all
+# CHECK-LABEL: code f1:Body
+# CHECK: [[greatest]]: 63 @Int64 = Integer integer=63
+# CHECK: boolean @Boolean = Less [[greatest]], {{*}}form=Integers
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK-COUNT-2: int[0, 255] @Int32 = GetTypedArrayElement {{*}}isInsideView
+# CHECK: = PutTypedArrayElement {{*}}isInsideView
+# CHECK: undefined|int[0, 255] @OptionalInt64 = GetTypedArrayElement
+# RUN(DOUBLES): walk f2 mechanisms=all
+# DOUBLES-LABEL: code f2:Body
+# DOUBLES: [[greatest]]: 7 @Int32 = Integer integer=7
+# DOUBLES: boolean @Boolean = Less [[greatest]], {{*}}form=Integers
+# DOUBLES: isInLoop=true isLoopHead=true
+# DOUBLES: = Less
+# DOUBLES-NOT: = Less
+# DOUBLES-COUNT-2: number @Double = GetTypedArrayElement {{*}}isInsideView
+# DOUBLES: Return
+# RUN(SHELL): run-in-shell let asked = 0; const all = [Uint8Array.from({ length: 64 }, (_, at) => at * 5), Uint8Array.from({ length: 63 }, (_, at) => at * 5), Uint8Array.from({ length: 4 }, (_, at) => at + 1), Float64Array.from({ length: 8 }, (_, at) => at + 0.5), Float64Array.from({ length: 7 }, (_, at) => at + 0.5)]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
+# SHELL: 1411 1411 58 14.75 NaN
+# SHELL: exited with 0
+# RUN(CHECKED): run-in-shell testing=CheckBoundsAtRunTime let asked = 0; const all = [Uint8Array.from({ length: 64 }, (_, at) => at * 5), Uint8Array.from({ length: 63 }, (_, at) => at * 5), Uint8Array.from({ length: 4 }, (_, at) => at + 1), Float64Array.from({ length: 8 }, (_, at) => at + 0.5), Float64Array.from({ length: 7 }, (_, at) => at + 0.5)]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
+# CHECKED: 1411 1411 58 14.75 NaN
+# CHECKED: exited with 0
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f2 @0
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]} @0
+    v4 = Builtin builtin=GlobalThis @626
+    v5 = PropGet v4 key="hidden" [isFreeName] @626
+    v6 = Call v5 calleeName="hidden" @626
+    v7 = Convert v6 declared={type=undefined|null|Uint8Array flags=[OmitsNull, OmitsUndefined]} @626
+    v8 = Builtin builtin=GlobalThis @662
+    v9 = PropGet v8 key="hidden" [isFreeName] @662
+    v10 = Call v9 calleeName="hidden" @662
+    v11 = Convert v10 declared={type=undefined|null|Uint8Array flags=[OmitsNull, OmitsUndefined]} @662
+    v12 = Builtin builtin=GlobalThis @698
+    v13 = PropGet v12 key="hidden" [isFreeName] @698
+    v14 = Call v13 calleeName="hidden" @698
+    v15 = Convert v14 declared={type=undefined|null|Uint8Array flags=[OmitsNull, OmitsUndefined]} @698
+    v16 = Builtin builtin=GlobalThis @738
+    v17 = PropGet v16 key="hidden" [isFreeName] @738
+    v18 = Call v17 calleeName="hidden" @738
+    v19 = Convert v18 declared={type=undefined|null|Float64Array flags=[OmitsNull, OmitsUndefined]} @738
+    v20 = Builtin builtin=GlobalThis @774
+    v21 = PropGet v20 key="hidden" [isFreeName] @774
+    v22 = Call v21 calleeName="hidden" @774
+    v23 = Convert v22 declared={type=undefined|null|Float64Array flags=[OmitsNull, OmitsUndefined]} @774
+    v24 = Builtin builtin=GlobalThis @784
+    v25 = PropGet v24 key="sink" [isFreeName] @784
+    v26 = Integer integer=3 @809
+    v27 = Call v1, -, v7, v15, v26 calleeName="bytes" @789
+    v28 = String string=" " @814
+    v29 = Add v27, v28 @789
+    v30 = Integer integer=3 @840
+    v31 = Call v1, -, v11, v15, v30 calleeName="bytes" @820
+    v32 = Add v29, v31 @789
+    v33 = String string=" " @845
+    v34 = Add v32, v33 @789
+    v35 = Integer integer=10 @851
+    v36 = ElemGet v7, v35 @851
+    v37 = Add v34, v36 @789
+    v38 = String string=" " @863
+    v39 = Add v37, v38 @789
+    v40 = Integer integer=7 @886
+    v41 = Call v3, -, v19, v40 calleeName="doubles" @869
+    v42 = Add v39, v41 @789
+    v43 = String string=" " @891
+    v44 = Add v42, v43 @789
+    v45 = Integer integer=7 @910
+    v46 = Call v3, -, v23, v45 calleeName="doubles" @897
+    v47 = Add v44, v46 @789
+    v48 = Call v25, -, v47 calleeName="sink" @784
+    v49 = Undefined @784
+    Return v49 @784
+}
+function f1 name="bytes" module=m0 position=75 flags=[IsChecked, HasExplicitName] length=3 thisType={type=anything} parameters=[{type=undefined|null|Uint8Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Uint8Array flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Uint8Array, v1: undefined|null|Uint8Array, v2: number):
+    v3 = Integer @164
+    v4 = Convert v3 declared={type=number} @164
+    v5 = Integer @182
+    v6 = Convert v5 declared={type=number} @182
+    Jump -> next b1(v2, v4, v6) @178
+  b1(v7: number, v8: number, v9: number):
+    LoopHint @178
+    v11 = Integer integer=5 @189
+    v12 = Less v9, v11 @185
+    Branch v12 -> taken b2(), notTaken b3() @185
+  b2():
+    v13 = Integer integer=15 @230
+    v14 = BitAnd v7, v13 @223
+    v15 = Integer integer=16 @236
+    v16 = Add v14, v15 @222
+    v17 = ElemGet v0, v16 @216
+    v18 = Add v8, v17 @210
+    v19 = Integer integer=32 @248
+    v20 = Integer integer=28 @263
+    v21 = URShift v7, v20 @254
+    v22 = BitOr v19, v21 @248
+    v23 = ElemGet v0, v22 @242
+    v24 = Add v18, v23 @210
+    v25 = Integer @271
+    v26 = BitOr v24, v25 @209
+    v27 = Convert v26 declared={type=number} @203
+    v28 = Integer integer=8 @284
+    v29 = Integer integer=7 @295
+    v30 = BitAnd v27, v29 @289
+    v31 = Add v28, v30 @284
+    ElemSet v0, v31, v27 @278
+    v33 = ElemGet v1, v7 @317
+    v34 = BitXor v27, v33 @317
+    v35 = Convert v34 declared={type=number} @310
+    v36 = Integer integer=31 @349
+    v37 = Mul v7, v36 @342
+    v38 = Add v37, v35 @342
+    v39 = Integer @361
+    v40 = BitOr v38, v39 @341
+    v41 = Convert v40 declared={type=number} @334
+    v42 = Increment v9 @192
+    v43 = Convert v42 declared={type=number} @192
+    Jump -> next b1(v41, v35, v43) @192
+  b3():
+    v44 = Convert v8 declared={type=number} @377
+    Return v44 @377
+}
+function f2 name="doubles" module=m0 position=384 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Float64Array flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Float64Array, v1: number):
+    v2 = Integer @458
+    v3 = Convert v2 declared={type=number} @458
+    v4 = Integer @476
+    v5 = Convert v4 declared={type=number} @476
+    Jump -> next b1(v1, v3, v5) @472
+  b1(v6: number, v7: number, v8: number):
+    LoopHint @472
+    v10 = Integer integer=5 @483
+    v11 = Less v8, v10 @479
+    Branch v11 -> taken b2(), notTaken b3() @479
+  b2():
+    v12 = Integer integer=4 @510
+    v13 = Integer integer=3 @522
+    v14 = BitAnd v6, v13 @515
+    v15 = Add v12, v14 @510
+    v16 = ElemGet v0, v15 @504
+    v17 = Integer integer=30 @543
+    v18 = URShift v6, v17 @534
+    v19 = ElemGet v0, v18 @528
+    v20 = Mul v16, v19 @504
+    v21 = Add v7, v20 @504
+    v22 = Convert v21 declared={type=number} @497
+    v23 = Integer integer=31 @567
+    v24 = Mul v6, v23 @560
+    v25 = Add v24, v8 @560
+    v26 = Integer @577
+    v27 = BitOr v25, v26 @559
+    v28 = Convert v27 declared={type=number} @552
+    v29 = Increment v8 @486
+    v30 = Convert v29 declared={type=number} @486
+    Jump -> next b1(v28, v22, v30) @486
+  b3():
+    v31 = Convert v7 declared={type=number} @593
+    Return v31 @593
+}

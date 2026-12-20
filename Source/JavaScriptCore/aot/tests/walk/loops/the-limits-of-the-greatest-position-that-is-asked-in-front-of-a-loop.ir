@@ -1,0 +1,473 @@
+# function proven(table: Int32Array, seed: number, count: number): number { let sum = 0;
+#   for (let i = 0; i < count; i++) { sum = (sum + table[8 + (seed & 7)]) | 0; seed = (seed * 31 + i) | 0; } return sum; }       called with `new Int32Array(64)` alone
+# function lengths(table, seed, count) { .. if (i < table.length) sum = (sum + table[8 + (seed & 7)]) | 0; sum = (sum + table[16 + (seed >>> 29)]) | 0; .. }
+# function stores(table, seed, count) { .. sum = (sum + table[8 + (seed & 7)]) | 0; table[i] = sum; .. }
+# function nested(table, seed, outer, inner) { for (let i = 0; i < outer; i++) { for (let j = 0; j < inner; j++) { sum = (sum + table[8 + (seed & 7)]) | 0; .. } .. } }
+# function bounded(table, seed) { for (let i = 0; i < table.length; i++) { sum = (sum + table[8 + (seed & 7)]) | 0; .. } }
+# function beyond(table, seed) { for (let i = 0; i < 12; i += 2) { sum = (sum + table[2 + (seed & 3)]) | 0; table[i] = sum; table[i + 1] = seed; .. } }
+# function updated(table, seed, count) { for (let i = 0; i < count; i++) { table[16 + (seed & 7)] ^= seed; .. } return table[16] ^ table[23]; }
+# The limits of the test of the greatest position in front of a loop.
+# `proven`: Link holds every view read there to its written length of 64. The load is proven by that, and no test is built.
+# `lengths`: the turn reads the length of the view itself, in front of a load. That read is no new word of the length: what is noted of the view names the same length behind the test
+# that it passed in front (`23 < length`), and stays. The load behind the read lies inside without a test of its own, as the load beside it does.
+# `stores`: the store under the counter is none of the keys of a written range. The counter is held below the length by its own test in front, as before.
+# `nested`: the key stands in an inner loop, which may take no turn. Nothing is asked in front of the outer loop.
+# `bounded`: the head of the loop reads the length. Such a loop is asked nothing here, and the load keeps its own test.
+# `beyond`: the stores under the counter reach further (11) than the keys of a written range (5). The view is asked for 5, the load lies inside, and each store keeps its own test.
+# `updated`: the key of `^=` is read and written through one name. It is asked once (23), and the load and the store lie inside.
+# RUN: walk f1 f2 f3 f4 f5 f6 f7 mechanisms=all
+# CHECK-LABEL: code f1:Body
+# CHECK-NOT: Integer integer=15
+# CHECK-LABEL: code f2:Body
+# CHECK: [[greatest]]: 23 @Int32 = Integer integer=23
+# CHECK: boolean @Boolean = Less [[greatest]], {{*}}form=Integers
+# CHECK: int[0, 2147483647] @Int32) isInLoop=true isLoopHead=true
+# The counter against its bound, twice, and the comparison with the length that the turn writes. No load has a test.
+# CHECK-COUNT-3: = Less
+# CHECK-NOT: = Less
+# CHECK: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
+# CHECK-NOT: = Less
+# CHECK: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
+# CHECK-LABEL: code f3:Body
+# CHECK: [[most]]: 15 @Int32 = Integer integer=15
+# CHECK: boolean @Boolean = Less [[most]], {{*}}form=Integers
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
+# CHECK: = PutTypedArrayElement {{*}}isInsideView
+# CHECK-LABEL: code f4:Body
+# CHECK-NOT: Integer integer=15
+# CHECK-LABEL: code f5:Body
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: = Less
+# CHECK: = Less
+# CHECK: = GetTypedArrayElement
+# CHECK-LABEL: code f6:Body
+# CHECK: [[reach]]: 5 @Int32 = Integer integer=5
+# CHECK: boolean @Boolean = Less [[reach]], {{*}}form=Integers
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
+# CHECK-NOT: = PutTypedArrayElement {{*}}isInsideView
+# CHECK: Return
+# CHECK-LABEL: code f7:Body
+# CHECK: [[last]]: 23 @Int32 = Integer integer=23
+# CHECK: boolean @Boolean = Less [[last]], {{*}}form=Integers
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
+# CHECK: = PutTypedArrayElement {{*}}isInsideView
+# STATISTIC: TypedArrayBoundsChecksHoisted = 4
+# RUN(SHELL): run-in-shell let asked = 0; const fill = count => Int32Array.from({ length: count }, (_, at) => at * 7 + 2); const all = [fill(40), fill(12), 20]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
+# SHELL: 722 4196 0 26257 0 230200 0 154804 137 6591 5117 -1009159283 0
+# SHELL: exited with 0
+# RUN(CHECKED): run-in-shell testing=CheckBoundsAtRunTime let asked = 0; const fill = count => Int32Array.from({ length: count }, (_, at) => at * 7 + 2); const all = [fill(40), fill(12), 20]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
+# CHECKED: 722 4196 0 26257 0 230200 0 154804 137 6591 5117 -1009159283 0
+# CHECKED: exited with 0
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f2 @0
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]} @0
+    v4 = NewClosure function=f3 @0
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]} @0
+    v6 = NewClosure function=f4 @0
+    v7 = Convert v6 declared={type=f4 flags=[IsFromCompiler]} @0
+    v8 = NewClosure function=f5 @0
+    v9 = Convert v8 declared={type=f5 flags=[IsFromCompiler]} @0
+    v10 = NewClosure function=f6 @0
+    v11 = Convert v10 declared={type=f6 flags=[IsFromCompiler]} @0
+    v12 = NewClosure function=f7 @0
+    v13 = Convert v12 declared={type=f7 flags=[IsFromCompiler]} @0
+    v14 = Builtin builtin=Int32Array @1846
+    v15 = Integer integer=64 @1857
+    v16 = Construct v14, -, v15 calleeName="Int32Array" @1846 @1842
+    v17 = Convert v16 declared={type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]} illTypedCause=DeclarationWithoutBody @1842
+    v18 = Integer @1876
+    v19 = Convert v18 declared={type=number} @1876
+    Jump -> next b1(v19) @1871
+  b1(v20: number):
+    LoopHint @1871
+    v22 = Integer integer=64 @1884
+    v23 = Less v20, v22 @1879
+    Branch v23 -> taken b2(), notTaken b3() @1879
+  b2():
+    v24 = Integer integer=3 @1910
+    v25 = Mul v20, v24 @1905
+    v26 = Integer integer=1 @1914
+    v27 = Add v25, v26 @1905
+    ElemSet v17, v20, v27 @1894
+    v29 = Increment v20 @1888
+    v30 = Convert v29 declared={type=number} @1888
+    Jump -> next b1(v30) @1888
+  b3():
+    v31 = Builtin builtin=GlobalThis @1942
+    v32 = PropGet v31 key="hidden" [isFreeName] @1942
+    v33 = Call v32 calleeName="hidden" @1942
+    v34 = Convert v33 declared={type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]} @1942
+    v35 = Builtin builtin=GlobalThis @1978
+    v36 = PropGet v35 key="hidden" [isFreeName] @1978
+    v37 = Call v36 calleeName="hidden" @1978
+    v38 = Convert v37 declared={type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]} @1978
+    v39 = Builtin builtin=GlobalThis @2010
+    v40 = PropGet v39 key="hidden" [isFreeName] @2010
+    v41 = Call v40 calleeName="hidden" @2010
+    v42 = Convert v41 declared={type=number} @2010
+    v43 = Builtin builtin=GlobalThis @2020
+    v44 = PropGet v43 key="sink" [isFreeName] @2020
+    v45 = Integer integer=5 @2038
+    v46 = Call v1, -, v17, v45, v42 calleeName="proven" @2025
+    v47 = String string=" " @2050
+    v48 = Add v46, v47 @2025
+    v49 = Integer integer=5 @2070
+    v50 = Call v3, -, v34, v49, v42 calleeName="lengths" @2056
+    v51 = Add v48, v50 @2025
+    v52 = String string=" " @2082
+    v53 = Add v51, v52 @2025
+    v54 = Integer integer=5 @2103
+    v55 = Call v3, -, v38, v54, v42 calleeName="lengths" @2088
+    v56 = Add v53, v55 @2025
+    v57 = String string=" " @2115
+    v58 = Add v56, v57 @2025
+    v59 = Integer integer=5 @2134
+    v60 = Call v5, -, v34, v59, v42 calleeName="stores" @2121
+    v61 = Add v58, v60 @2025
+    v62 = String string=" " @2146
+    v63 = Add v61, v62 @2025
+    v64 = Integer integer=5 @2166
+    v65 = Call v5, -, v38, v64, v42 calleeName="stores" @2152
+    v66 = Add v63, v65 @2025
+    v67 = String string=" " @2178
+    v68 = Add v66, v67 @2025
+    v69 = Integer integer=5 @2197
+    v70 = Integer integer=3 @2207
+    v71 = Call v7, -, v34, v69, v42, v70 calleeName="nested" @2184
+    v72 = Add v68, v71 @2025
+    v73 = String string=" " @2212
+    v74 = Add v72, v73 @2025
+    v75 = Integer integer=5 @2232
+    v76 = Integer @2242
+    v77 = Call v7, -, v38, v75, v42, v76 calleeName="nested" @2218
+    v78 = Add v74, v77 @2025
+    v79 = String string=" " @2247
+    v80 = Add v78, v79 @2025
+    v81 = Integer integer=5 @2267
+    v82 = Call v9, -, v34, v81 calleeName="bounded" @2253
+    v83 = Add v80, v82 @2025
+    v84 = String string=" " @2272
+    v85 = Add v83, v84 @2025
+    v86 = Integer integer=5 @2293
+    v87 = Call v9, -, v38, v86 calleeName="bounded" @2278
+    v88 = Add v85, v87 @2025
+    v89 = String string=" " @2298
+    v90 = Add v88, v89 @2025
+    v91 = Integer integer=5 @2317
+    v92 = Call v11, -, v34, v91 calleeName="beyond" @2304
+    v93 = Add v90, v92 @2025
+    v94 = String string=" " @2322
+    v95 = Add v93, v94 @2025
+    v96 = Integer integer=5 @2342
+    v97 = Call v11, -, v38, v96 calleeName="beyond" @2328
+    v98 = Add v95, v97 @2025
+    v99 = String string=" " @2347
+    v100 = Add v98, v99 @2025
+    v101 = Integer integer=5 @2367
+    v102 = Call v13, -, v34, v101, v42 calleeName="updated" @2353
+    v103 = Add v100, v102 @2025
+    v104 = String string=" " @2379
+    v105 = Add v103, v104 @2025
+    v106 = Integer integer=5 @2400
+    v107 = Call v13, -, v38, v106, v42 calleeName="updated" @2385
+    v108 = Add v105, v107 @2025
+    v109 = Call v44, -, v108 calleeName="sink" @2020
+    v110 = Undefined @2020
+    Return v110 @2020
+}
+function f1 name="proven" module=m0 position=75 flags=[IsChecked, HasExplicitName] length=3 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number, v2: number):
+    v3 = Integer @161
+    v4 = Convert v3 declared={type=number} @161
+    v5 = Integer @179
+    v6 = Convert v5 declared={type=number} @179
+    Jump -> next b1(v1, v4, v6) @175
+  b1(v7: number, v8: number, v9: number):
+    LoopHint @175
+    v11 = Less v9, v2 @182
+    Branch v11 -> taken b2(), notTaken b3() @182
+  b2():
+    v12 = Integer integer=8 @223
+    v13 = Integer integer=7 @235
+    v14 = BitAnd v7, v13 @228
+    v15 = Add v12, v14 @223
+    v16 = ElemGet v0, v15 @217
+    v17 = Add v8, v16 @211
+    v18 = Integer @242
+    v19 = BitOr v17, v18 @210
+    v20 = Convert v19 declared={type=number} @204
+    v21 = Integer integer=31 @264
+    v22 = Mul v7, v21 @257
+    v23 = Add v22, v9 @257
+    v24 = Integer @274
+    v25 = BitOr v23, v24 @256
+    v26 = Convert v25 declared={type=number} @249
+    v27 = Increment v9 @193
+    v28 = Convert v27 declared={type=number} @193
+    Jump -> next b1(v26, v20, v28) @193
+  b3():
+    v29 = Convert v8 declared={type=number} @290
+    Return v29 @290
+}
+function f2 name="lengths" module=m0 position=297 flags=[IsChecked, HasExplicitName] length=3 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number, v2: number):
+    v3 = Integer @384
+    v4 = Convert v3 declared={type=number} @384
+    v5 = Integer @402
+    v6 = Convert v5 declared={type=number} @402
+    Jump -> next b1(v1, v4, v6) @398
+  b1(v7: number, v8: number, v9: number):
+    LoopHint @398
+    v11 = Less v9, v2 @405
+    Branch v11 -> taken b2(), notTaken b5() @405
+  b2():
+    v12 = PropGet v0 key="length" @435
+    v13 = Less v9, v12 @431
+    Branch v13 -> taken b3(), notTaken b4(v8) @431
+  b3():
+    v14 = Integer integer=8 @468
+    v15 = Integer integer=7 @480
+    v16 = BitAnd v7, v15 @473
+    v17 = Add v14, v16 @468
+    v18 = ElemGet v0, v17 @462
+    v19 = Add v8, v18 @456
+    v20 = Integer @487
+    v21 = BitOr v19, v20 @455
+    v22 = Convert v21 declared={type=number} @449
+    Jump -> next b4(v22) @449
+  b4(v23: number):
+    v24 = Integer integer=16 @513
+    v25 = Integer integer=29 @528
+    v26 = URShift v7, v25 @519
+    v27 = Add v24, v26 @513
+    v28 = ElemGet v0, v27 @507
+    v29 = Add v23, v28 @501
+    v30 = Integer @536
+    v31 = BitOr v29, v30 @500
+    v32 = Convert v31 declared={type=number} @494
+    v33 = Integer integer=31 @558
+    v34 = Mul v7, v33 @551
+    v35 = Add v34, v9 @551
+    v36 = Integer @568
+    v37 = BitOr v35, v36 @550
+    v38 = Convert v37 declared={type=number} @543
+    v39 = Increment v9 @416
+    v40 = Convert v39 declared={type=number} @416
+    Jump -> next b1(v38, v32, v40) @416
+  b5():
+    v41 = Convert v8 declared={type=number} @584
+    Return v41 @584
+}
+function f3 name="stores" module=m0 position=591 flags=[IsChecked, HasExplicitName] length=3 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number, v2: number):
+    v3 = Integer @677
+    v4 = Convert v3 declared={type=number} @677
+    v5 = Integer @695
+    v6 = Convert v5 declared={type=number} @695
+    Jump -> next b1(v1, v4, v6) @691
+  b1(v7: number, v8: number, v9: number):
+    LoopHint @691
+    v11 = Less v9, v2 @698
+    Branch v11 -> taken b2(), notTaken b3() @698
+  b2():
+    v12 = Integer integer=8 @739
+    v13 = Integer integer=7 @751
+    v14 = BitAnd v7, v13 @744
+    v15 = Add v12, v14 @739
+    v16 = ElemGet v0, v15 @733
+    v17 = Add v8, v16 @727
+    v18 = Integer @758
+    v19 = BitOr v17, v18 @726
+    v20 = Convert v19 declared={type=number} @720
+    ElemSet v0, v9, v20 @765
+    v22 = Integer integer=31 @800
+    v23 = Mul v7, v22 @793
+    v24 = Add v23, v9 @793
+    v25 = Integer @810
+    v26 = BitOr v24, v25 @792
+    v27 = Convert v26 declared={type=number} @785
+    v28 = Increment v9 @709
+    v29 = Convert v28 declared={type=number} @709
+    Jump -> next b1(v27, v20, v29) @709
+  b3():
+    v30 = Convert v8 declared={type=number} @826
+    Return v30 @826
+}
+function f4 name="nested" module=m0 position=833 flags=[IsChecked, HasExplicitName] length=4 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}, {type=number}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number, v2: number, v3: number):
+    v4 = Integer @934
+    v5 = Convert v4 declared={type=number} @934
+    v6 = Integer @952
+    v7 = Convert v6 declared={type=number} @952
+    Jump -> next b1(v1, v5, v7) @948
+  b1(v8: number, v9: number, v10: number):
+    LoopHint @948
+    v12 = Less v10, v2 @955
+    Branch v12 -> taken b2(), notTaken b6() @955
+  b2():
+    v13 = Integer @990
+    v14 = Convert v13 declared={type=number} @990
+    Jump -> next b3(v8, v9, v14) @986
+  b3(v15: number, v16: number, v17: number):
+    LoopHint @986
+    v19 = Less v17, v3 @993
+    Branch v19 -> taken b4(), notTaken b5() @993
+  b4():
+    v20 = Integer integer=8 @1036
+    v21 = Integer integer=7 @1048
+    v22 = BitAnd v15, v21 @1041
+    v23 = Add v20, v22 @1036
+    v24 = ElemGet v0, v23 @1030
+    v25 = Add v16, v24 @1024
+    v26 = Integer @1055
+    v27 = BitOr v25, v26 @1023
+    v28 = Convert v27 declared={type=number} @1017
+    v29 = Integer integer=31 @1079
+    v30 = Mul v15, v29 @1072
+    v31 = Add v30, v17 @1072
+    v32 = Integer @1089
+    v33 = BitOr v31, v32 @1071
+    v34 = Convert v33 declared={type=number} @1064
+    v35 = Increment v17 @1004
+    v36 = Convert v35 declared={type=number} @1004
+    Jump -> next b3(v34, v28, v36) @1004
+  b5():
+    v37 = Add v15, v10 @1110
+    v38 = Integer @1122
+    v39 = BitOr v37, v38 @1109
+    v40 = Convert v39 declared={type=number} @1102
+    v41 = Increment v10 @966
+    v42 = Convert v41 declared={type=number} @966
+    Jump -> next b1(v40, v16, v42) @966
+  b6():
+    v43 = Convert v9 declared={type=number} @1138
+    Return v43 @1138
+}
+function f5 name="bounded" module=m0 position=1145 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number):
+    v2 = Integer @1217
+    v3 = Convert v2 declared={type=number} @1217
+    v4 = Integer @1235
+    v5 = Convert v4 declared={type=number} @1235
+    Jump -> next b1(v1, v3, v5) @1231
+  b1(v6: number, v7: number, v8: number):
+    LoopHint @1231
+    v10 = PropGet v0 key="length" @1242
+    v11 = Less v8, v10 @1238
+    Branch v11 -> taken b2(), notTaken b3() @1238
+  b2():
+    v12 = Integer integer=8 @1286
+    v13 = Integer integer=7 @1298
+    v14 = BitAnd v6, v13 @1291
+    v15 = Add v12, v14 @1286
+    v16 = ElemGet v0, v15 @1280
+    v17 = Add v7, v16 @1274
+    v18 = Integer @1305
+    v19 = BitOr v17, v18 @1273
+    v20 = Convert v19 declared={type=number} @1267
+    v21 = Integer integer=31 @1327
+    v22 = Mul v6, v21 @1320
+    v23 = Add v22, v8 @1320
+    v24 = Integer @1337
+    v25 = BitOr v23, v24 @1319
+    v26 = Convert v25 declared={type=number} @1312
+    v27 = Increment v8 @1256
+    v28 = Convert v27 declared={type=number} @1256
+    Jump -> next b1(v26, v20, v28) @1256
+  b3():
+    v29 = Convert v7 declared={type=number} @1353
+    Return v29 @1353
+}
+function f6 name="beyond" module=m0 position=1360 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number):
+    v2 = Integer @1431
+    v3 = Convert v2 declared={type=number} @1431
+    v4 = Integer @1449
+    v5 = Convert v4 declared={type=number} @1449
+    Jump -> next b1(v1, v3, v5) @1445
+  b1(v6: number, v7: number, v8: number):
+    LoopHint @1445
+    v10 = Integer integer=12 @1456
+    v11 = Less v8, v10 @1452
+    Branch v11 -> taken b2(), notTaken b3() @1452
+  b2():
+    v12 = Integer integer=2 @1493
+    v13 = Integer integer=3 @1505
+    v14 = BitAnd v6, v13 @1498
+    v15 = Add v12, v14 @1493
+    v16 = ElemGet v0, v15 @1487
+    v17 = Add v7, v16 @1481
+    v18 = Integer @1512
+    v19 = BitOr v17, v18 @1480
+    v20 = Convert v19 declared={type=number} @1474
+    ElemSet v0, v8, v20 @1519
+    v22 = Integer integer=1 @1549
+    v23 = Add v8, v22 @1545
+    ElemSet v0, v23, v6 @1539
+    v25 = Integer integer=31 @1579
+    v26 = Mul v6, v25 @1572
+    v27 = Add v26, v8 @1572
+    v28 = Integer @1589
+    v29 = BitOr v27, v28 @1571
+    v30 = Convert v29 declared={type=number} @1564
+    v31 = Integer integer=2 @1465
+    v32 = Add v8, v31 @1465
+    v33 = Convert v32 declared={type=number} @1460
+    Jump -> next b1(v30, v20, v33) @1460
+  b3():
+    v34 = Convert v7 declared={type=number} @1605
+    Return v34 @1605
+}
+function f7 name="updated" module=m0 position=1612 flags=[IsChecked, HasExplicitName] length=3 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=number}, {type=number}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: number, v2: number):
+    v3 = Integer @1702
+    v4 = Convert v3 declared={type=number} @1702
+    Jump -> next b1(v1, v4) @1698
+  b1(v5: number, v6: number):
+    LoopHint @1698
+    v8 = Less v6, v2 @1705
+    Branch v8 -> taken b2(), notTaken b6() @1705
+  b2():
+    v9 = Integer integer=16 @1733
+    v10 = Integer integer=7 @1746
+    v11 = BitAnd v5, v10 @1739
+    v12 = Add v9, v11 @1733
+    v13 = RequireObjectCoercible v0 nullishAccess=Update @1727
+    v14 = TypeTest v12 testedType=object @1727
+    Branch v14 -> taken b3(| 0), notTaken b4(| 0) @1727
+  b3(v15):
+    v16 = ToPropertyKey v15 @1727
+    Jump -> next b5(v16) @1727
+  b4(v17):
+    Jump -> next b5(v17) @1727
+  b5(v18):
+    v19 = ElemGet v0, v18 @1727
+    v20 = BitXor v19, v5 @1753
+    ElemSet v0, v18, v20 @1727
+    v22 = Integer integer=31 @1778
+    v23 = Mul v5, v22 @1771
+    v24 = Add v23, v6 @1771
+    v25 = Integer @1788
+    v26 = BitOr v24, v25 @1770
+    v27 = Convert v26 declared={type=number} @1763
+    v28 = Increment v6 @1716
+    v29 = Convert v28 declared={type=number} @1716
+    Jump -> next b1(v27, v29) @1716
+  b6():
+    v30 = Integer integer=16 @1804
+    v31 = ElemGet v0, v30 @1804
+    v32 = Integer integer=23 @1816
+    v33 = ElemGet v0, v32 @1816
+    v34 = BitXor v31, v33 @1804
+    v35 = Convert v34 declared={type=number} @1804
+    Return v35 @1804
+}

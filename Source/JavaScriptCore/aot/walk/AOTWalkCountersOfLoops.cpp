@@ -21,6 +21,7 @@
 #include "AOTWalkNumberForms.h"
 #include <limits>
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <wtf/HashSet.h>
 
@@ -1164,6 +1165,93 @@ static ValueID findViewWhoseLengthIsRead(Walker& walker, const BodyIndex& index,
     if (view.index() >= firstValueOfLoop)
         view = index.stripCasts(view);
     return view.index() < firstValueOfLoop && isViewOfNumbersReadInLine(walker, typeInFront(view)) ? view : ValueID();
+}
+
+static constexpr int64_t widestRangeOfKeyAskedInFront = 255;
+
+static std::optional<Range> rangeOfWrittenKeyInCountersOfLoops(const BodyIndex& index, ValueID written, unsigned operatorsLeft = 4)
+{
+    static constexpr Range positionsAskedInFront { 0, std::numeric_limits<uint16_t>::max() };
+    ValueID key = index.stripCasts(written);
+    if (!key || index.isParameter(key))
+        return std::nullopt;
+    auto writtenInteger = [&](ValueID operand) -> std::optional<int64_t> {
+        operand = index.stripCasts(operand);
+        if (!operand || index.isParameter(operand) || index.opcodeOf(operand) != Opcode::Integer)
+            return std::nullopt;
+        return index.value(operand).as<Opcode::Integer>().integer();
+    };
+    auto ifAskedInFront = [](Range range) {
+        return range.isSubsetOf(positionsAskedInFront) ? std::optional(range) : std::nullopt;
+    };
+    BodyValue made = index.value(key);
+    Opcode opcode = made.opcode();
+    if (opcode == Opcode::Integer)
+        return ifAskedInFront(Range::one(*writtenInteger(key)));
+    if (opcode == Opcode::BitAnd) {
+        for (uint32_t side : { 0u, 1u }) {
+            if (std::optional<int64_t> mask = writtenInteger(made.operand(side)); mask && *mask >= 0)
+                return ifAskedInFront({ 0, *mask });
+        }
+        return std::nullopt;
+    }
+    if (opcode == Opcode::URShift) {
+        std::optional<int64_t> shift = writtenInteger(made.operand(1));
+        return shift ? ifAskedInFront({ 0, static_cast<int64_t>(UINT32_MAX >> (*shift & 31)) }) : std::nullopt;
+    }
+    if ((opcode != Opcode::Add && opcode != Opcode::BitOr) || !operatorsLeft)
+        return std::nullopt;
+    std::optional<Range> left = rangeOfWrittenKeyInCountersOfLoops(index, made.operand(0), operatorsLeft - 1);
+    std::optional<Range> right = left ? rangeOfWrittenKeyInCountersOfLoops(index, made.operand(1), operatorsLeft - 1) : std::nullopt;
+    if (!right)
+        return std::nullopt;
+    if (opcode == Opcode::Add)
+        return ifAskedInFront({ left->minimum + right->minimum, left->maximum + right->maximum });
+    uint64_t bitsOfEither = std::bit_ceil(static_cast<uint64_t>(std::max(left->maximum, right->maximum)) + 1) - 1;
+    return ifAskedInFront({ std::max(left->minimum, right->minimum), static_cast<int64_t>(bitsOfEither) });
+}
+
+// for (..) { sum += table[18 + (x >>> 24)]; }: the text of the key shows its range, so one test of the greatest position in front of the loop stands for the test of every turn.
+// A view that fails the test leaves the typed copy, which costs more than a test of each key. So only what a view of the right length surely holds is asked:
+// a key that every turn of this loop takes, whose range is no wider than a byte. A view may well be shorter than a wider mask (`table[x & 1023]` with 600 elements), and such a key keeps its own test.
+// A written place (`table[2]`) counts only beside a ranged key of the same view: by itself it is asked where it is read, and fails to a copy that does not ask.
+// What Link holds below the written length of every view read there is proven without a test.
+// What is found only says what to ask. The types of the walk prove an access, against the length that passed.
+Vector<GreatestPositionInView, 4> findGreatestPositionsInViews(Walker& walker, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront)
+{
+    Vector<GreatestPositionInView, 4> found;
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (!index.holdsAnyOf(accessesUnderKeysInCountersOfLoops))
+        return found;
+    uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
+    LoopID loop = index.loopOf(inputHead);
+    BackEdgeDominators backEdgeDominators(index, loop);
+    for (BlockID member : index.membersOf(loop)) {
+        if (index.loopOf(member) != loop || !backEdgeDominators.contains(member))
+            continue;
+        for (BodyValue access : index.block(member).values()) {
+            if (!accessesUnderKeysInCountersOfLoops.contains(access.opcode()))
+                continue;
+            ValueID view = access.objectOperand().index() < firstValueOfLoop ? access.objectOperand() : index.stripCasts(access.objectOperand());
+            ValueID key = index.stripCasts(findUpdatedKey(walker, index, access.propertyOperand()));
+            std::optional<Range> positions = view && view.index() < firstValueOfLoop ? rangeOfWrittenKeyInCountersOfLoops(index, key) : std::nullopt;
+            if (!positions || positions->maximum - positions->minimum > widestRangeOfKeyAskedInFront)
+                continue;
+            if (walker.facts().linked().leastLengthOfViewsReadAt(walker.currentFunction(), access.id()) > positions->maximum)
+                continue;
+            size_t place = found.findIf([&](const GreatestPositionInView& known) { return known.view == view; });
+            if (place == notFound) {
+                if (!isViewOfNumbersReadInLine(walker, typeInFront(view)))
+                    continue;
+                place = found.size();
+                found.append({ view, positions->maximum });
+            }
+            found[place].greatest = std::max(found[place].greatest, positions->maximum);
+            found[place].hasRangedKey |= positions->minimum != positions->maximum;
+        }
+    }
+    found.removeAllMatching([](const GreatestPositionInView& known) { return !known.hasRangedKey; });
+    return found;
 }
 
 AccessesNearCounter findAccessesNearCounter(Walker& walker, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(uint32_t position)>& typeThatEnters, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront)

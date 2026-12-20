@@ -1376,6 +1376,20 @@ static bool hoistUpperBoundCheck(Walker& walker, Reference isBelow, Walker::Iter
     return isHoisted;
 }
 
+// `i < view.length` in a loop reads the length that a test in front of the loop has narrowed. What is noted of the view already names this length behind the tests that it passed, and says more.
+static bool isLengthNotedBehindTests(Walker& walker, Reference list, Reference length)
+{
+    std::optional<uint64_t> noted = walker.state().answers().isEmpty() ? std::nullopt : findKnown(walker, KnownNote::LengthOfList, list);
+    Reference held = noted ? Reference::fromBits(static_cast<uint32_t>(*noted)) : Reference();
+    if (!held || !held.isValue() || held == length)
+        return false;
+    const Code& code = walker.code();
+    ValueID name = held.id();
+    while (!code.isConstant(name) && code.at(name).opcode == Opcode::Narrowed)
+        name = code.at(name).valueOperand();
+    return name == length.id();
+}
+
 static bool isLengthHeldByCheck(Walker& walker, Reference list, Reference length, Reference isBelow)
 {
     std::optional<uint64_t> noted = findKnown(walker, KnownNote::LengthOfList, list);
@@ -6866,7 +6880,7 @@ static bool buildLengthOfTypedElements(Walker& walker, const BodyValue& value, c
         length.setTypedArrayType(classified.typedArrayType);
         Reference built = walker.build(WTF::move(length));
         walker.bind(value.id(), built);
-        if (built && built.isValue() && !walker.isUnreachable())
+        if (built && built.isValue() && !walker.isUnreachable() && !isLengthNotedBehindTests(walker, base, built))
             noteKnown(walker, KnownNote::LengthOfList, base, { }, 0, LocationMasks(AbstractHeapSet { AbstractHeap::TypedArrayStorage }), built.bits());
         return true;
     }
