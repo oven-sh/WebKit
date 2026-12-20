@@ -14,6 +14,7 @@
 #include "AOTErrorMessages.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
+#include "AOTModuleNamespace.h"
 #include "AOTModules.h"
 #include "AOTObjectModel.h"
 #include "AOTObjectModelCaches.h"
@@ -34,6 +35,7 @@
 #include "JSCellButterfly.h"
 #include "JSDestructibleObject.h"
 #include "JSLexicalEnvironmentInlines.h"
+#include "JSModuleNamespaceObject.h"
 #include "JSNativeStdFunction.h"
 #include "JSWithScope.h"
 #include "ObjectConstructor.h"
@@ -294,6 +296,7 @@ private:
     JSValue readWhatBindingHolds(uint32_t index) const;
     JSValue readAccessorPair(JSGlobalObject*, const EvalBindingData&);
     JSValue readImportedName(JSGlobalObject*, const EvalBindingData&) const;
+    bool mayImportedNameBeUninitialized(const EvalBindingData&) const;
     JSObject* createStaticFieldAccessors(VM&, const EvalBindingData&);
     JSValue readStaticField(JSGlobalObject*, const EvalBindingData&) const;
     void storeStaticField(JSGlobalObject*, const EvalBindingData&, JSValue);
@@ -365,6 +368,15 @@ JSValue EvalBindings::readImportedName(JSGlobalObject* globalObject, const EvalB
     Identifier nameInHolder = asString(name)->toIdentifier(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
     RELEASE_AND_RETURN(scope, asObject(holder)->get(globalObject, nameInHolder));
+}
+
+// The exports of a mock all have their values, and reading one of them may run a getter.
+bool EvalBindings::mayImportedNameBeUninitialized(const EvalBindingData& binding) const
+{
+    JSValue holder = operandOrEmpty(m_operands.get(), binding.operand);
+    if (!holder || holder.inherits<ModuleNamespace>() || holder.inherits<JSModuleNamespaceObject>())
+        return true;
+    return holder.isObject() && asObject(holder) == m_instance->state->modules->uninitializedMock();
 }
 
 JSObject* EvalBindings::createStaticFieldAccessors(VM& vm, const EvalBindingData& binding)
@@ -556,11 +568,13 @@ bool EvalBindings::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName 
         return true;
     }
     RELEASE_ASSERT(isNamedBinding(kind));
-    JSValue held = thisObject->read(globalObject, *binding);
-    RETURN_IF_EXCEPTION(scope, false);
-    if (!held) {
-        throwException(globalObject, scope, createTDZError(globalObject, StringView(name.uid())));
-        return false;
+    if (kind != EvalBindingKind::ImportedName || thisObject->mayImportedNameBeUninitialized(*binding)) {
+        JSValue held = thisObject->read(globalObject, *binding);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!held) {
+            throwException(globalObject, scope, createTDZError(globalObject, StringView(name.uid())));
+            return false;
+        }
     }
     if (isAssignableBinding(kind))
         RELEASE_AND_RETURN(scope, thisObject->storeVariable(globalObject, *binding, value));
