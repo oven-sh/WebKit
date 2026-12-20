@@ -1270,8 +1270,6 @@ struct KnownRun {
 struct MemoTableParts {
     CaptureKeyedMemoTable& captureKeyedTable;
     bool tracksRunSuffixes;
-    // Places that runs may still pass by because the search from there has failed. Without rows for run suffixes these grow with the square of the subject, and no step counts them.
-    uint64_t placesLeftToPass;
     // Whether a failed search of a capture-keyed row that has read no back reference is entered by its position alone.
     bool entersCaptureKeyedRowsByPosition;
     // For each character set the run that was read last. A search that comes to it again, or that ends in front of it, does not read it again.
@@ -1279,6 +1277,9 @@ struct MemoTableParts {
     // Set when a table for the whole subject would take too much memory. A search that goes past this position gives up.
     static constexpr unsigned noLastTablePosition = std::numeric_limits<unsigned>::max();
     unsigned lastTablePosition { noLastTablePosition };
+    // Places that runs may still pass by because the search from there has failed. Each is a turn of the JIT, and no step counts it. They may grow with the square of the subject without rows for run suffixes,
+    // and where rows depend on captures. Where the JIT has a limit on turns, a search that does not count them has one on these places, the same whichever way it begins.
+    uint64_t placesLeftToPass { std::numeric_limits<uint64_t>::max() };
     bool hasPassedLastTablePosition { false };
     // Then, or where the trial has failed: where the last attempt began.
     unsigned startOfLastAttempt { 0 };
@@ -3507,7 +3508,7 @@ static NEVER_INLINE std::optional<unsigned> findLineStart(const FlatProgram& pro
 }
 
 template<typename CharType, bool isFull = false>
-static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, FlatMatchPolicy policy, unsigned steps = matchLimit, uint64_t placesLeftToPass = std::numeric_limits<uint64_t>::max())
+static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, FlatMatchPolicy policy, unsigned steps = matchLimit)
 {
     ASSERT(isFull || !program.captureKeyedMemoRows);
     if (program.beginsLine) {
@@ -3544,8 +3545,6 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     CaptureKeyedMemoTable slots(2 * program.referencedGroups.size(), std::bit_floor(std::min(program.captureKeyedMemoRows * places * std::min(places, maxCaptureStartsPerPosition), (maxEntries - std::min(entries, maxEntries)) / program.captureKeyedSlotSize())));
     if (program.captureKeyedMemoRows)
         hasRoom = hasRoom && slots.maxSlotCount && program.memoRows * places < std::numeric_limits<uint32_t>::max() && slots.tryResize(std::min(slots.maxSlotCount, CaptureKeyedMemoTable::initialSlotCount));
-    if (program.captureKeyedMemoRows && (program.countsTurns || program.jitCountsTurns))
-        placesLeftToPass = std::min<uint64_t>(placesLeftToPass, 4ull * matchLimit);
     auto matchWithoutTable = [&] {
         // This would be the search that the JIT has given up.
         if (policy == FlatMatchPolicy::RemembersBehindMatchLimit || policy == FlatMatchPolicy::RemembersWhereTableFits)
@@ -3574,7 +3573,12 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
         // In operations: a large table asks the system for its pages and gives them back, and each row touches one of its own at least. A small one is cleared.
         program.workBehindReadLimit += memo.isMadeOfPages() ? 4096 + 512 * static_cast<uint64_t>(program.memoRows) : count / 32;
         Enclosure<CharType> enclosure { { start }, length, steps };
-        MemoTableParts memoTableParts { slots, tracksRunSuffixes, placesLeftToPass, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
+        MemoTableParts memoTableParts { slots, tracksRunSuffixes, entersCaptureKeyedRowsByPosition, Vector<KnownRun, 8>(program.characterSets.size()), lastTablePosition };
+        if (program.countsTurns) {
+            if (program.captureKeyedMemoRows)
+                memoTableParts.placesLeftToPass = 4ull * matchLimit;
+        } else if (program.jitCountsTurns && (program.captureKeyedMemoRows || !tracksRunSuffixes))
+            memoTableParts.placesLeftToPass = matchLimit / 4;
         memoTableParts.readsTakeSteps = policy == FlatMatchPolicy::RemembersWhereTableFits && steps != matchLimit;
         if (uint64_t turns = std::exchange(program.turnsOfCodeForEachPlace, 0); turns && !program.triesOnlyOnce && canSearchFromFurtherOn(program))
             memoTableParts.turnsOfCodeForEachPlace = turns;
@@ -3653,7 +3657,7 @@ static NEVER_INLINE JSRegExpResult matchKnowingLastRuns(const FlatProgram& progr
     ASSERT(program.readsEachRunOnce && !program.memoRows);
     Enclosure<CharType> enclosure { { start }, static_cast<unsigned>(input.size()), matchLimit };
     CaptureKeyedMemoTable slots(0, 0);
-    MemoTableParts memoTableParts { slots, false, std::numeric_limits<uint64_t>::max(), false, Vector<KnownRun, 8>(program.characterSets.size()) };
+    MemoTableParts memoTableParts { slots, false, false, Vector<KnownRun, 8>(program.characterSets.size()) };
     return runFullMachine(program, input.data(), enclosure, output, nullptr, &memoTableParts);
 }
 
@@ -3668,10 +3672,8 @@ static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const 
     if (policy == FlatMatchPolicy::RemembersWhereTableFits && !program.memoRows)
         return matchKnowingLastRuns(program, input, start, output);
     if (program.countsTurns || policy != FlatMatchPolicy::HandsOverEarly) {
-        uint64_t placesLeftToPass = std::numeric_limits<uint64_t>::max();
         unsigned steps = matchLimit;
         if (policy == FlatMatchPolicy::RemembersBehindMatchLimit) {
-            placesLeftToPass = matchLimit / 4;
             constexpr uint64_t stepsPerEntry = 16;
             if (program.captureKeyedMemoRows)
                 steps = static_cast<unsigned>(std::min<uint64_t>(matchLimit - 1, stepsPerEntry * program.memoRows * (static_cast<uint64_t>(length) + 32)));
@@ -3682,8 +3684,8 @@ static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const 
             steps = static_cast<unsigned>(std::min(mostSteps, program.memoRows * places * places));
         }
         if (isFull || program.captureKeyedMemoRows)
-            return matchRemembering<CharType, true>(program, input.data(), length, start, output, policy, steps, placesLeftToPass);
-        return matchRemembering(program, input.data(), length, start, output, policy, steps, placesLeftToPass);
+            return matchRemembering<CharType, true>(program, input.data(), length, start, output, policy, steps);
+        return matchRemembering(program, input.data(), length, start, output, policy, steps);
     }
     return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, matchLimit);
 }
