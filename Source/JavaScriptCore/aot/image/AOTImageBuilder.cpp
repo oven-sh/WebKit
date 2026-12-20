@@ -539,6 +539,40 @@ static Vector<uint8_t> encodeCodedTexts(const Typed::StringTable& strings, const
     return false;
 }
 
+// The first pages of the statics as every instance begins with them. It maps them from the executable, so that a page
+// only takes memory of its own once something is written to it.
+static Vector<uint8_t> encodeStaticsAtStart(const ProgramTables& tables)
+{
+#if OS(DARWIN) || OS(LINUX)
+    // Instances of smaller programs write to most of these pages.
+    static constexpr size_t smallestSize = 128 * KB;
+    size_t end = 0;
+    for (const StaticsRun& run : tables.staticsRuns()) {
+        size_t start = run.firstWord * sizeof(uint64_t);
+        if (start > end + imagePageSize)
+            break;
+        end = start + run.numberOfWords * sizeof(uint64_t);
+    }
+    // Pages that are cleared are given back to the system, which takes anonymous ones only.
+    for (const StaticsRange& range : tables.staticsClearedEachCollection())
+        end = std::min<size_t>(end, range.offset);
+    size_t size = end / imagePageSize * imagePageSize;
+    if (size < smallestSize)
+        return { };
+    Vector<uint64_t> words(FillWith { }, size / sizeof(uint64_t), 0);
+    for (const StaticsRun& run : tables.staticsRuns()) {
+        if (run.firstWord >= words.size())
+            break;
+        size_t numberOfWords = std::min<size_t>(run.numberOfWords, words.size() - run.firstWord);
+        std::ranges::fill(words.mutableSpan().subspan(run.firstWord, numberOfWords), run.bits());
+    }
+    return bytesOf(words);
+#else
+    UNUSED_PARAM(tables);
+    return { };
+#endif
+}
+
 static std::optional<ImageExtent> computeImageExtent(const ImageSections& sections, const StringHeaderNumbers& stringHeaders, uint64_t codeSize, BuildContext& context)
 {
     RELEASE_ASSERT(sections[ImageSection::StringHeaders].isEmpty());
@@ -554,7 +588,8 @@ static std::optional<ImageExtent> computeImageExtent(const ImageSections& sectio
             size = stringHeaders.sizeOfList();
         else if (static_cast<ImageSection>(index) == ImageSection::Identifiers)
             size = ImageOtherIdentifier::offsetFor(size / sizeof(ImageIdentifier)) + stringHeaders.otherIdentifiers.sizeInBytes();
-        bool isClonedByPages = static_cast<ImageSection>(index) == ImageSection::MethodTable && sections.programTables().instanceSizes.sizeOfMethodTable;
+        bool isClonedByPages = (static_cast<ImageSection>(index) == ImageSection::MethodTable && sections.programTables().instanceSizes.sizeOfMethodTable)
+            || (static_cast<ImageSection>(index) == ImageSection::StaticsAtStart && size);
         tablesEnd = isClonedByPages ? WTF::roundUpToMultipleOf<imagePageSize>(tablesEnd) : WTF::roundUpToMultipleOf<imageSectionAlignment>(tablesEnd);
         extent.sections[index] = { static_cast<uint32_t>(tablesEnd), static_cast<uint32_t>(size) };
         tablesEnd += size;
@@ -1168,6 +1203,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
     sections[ImageSection::StubAddresses] = encodeStubAddresses(stubs);
     sections[ImageSection::StubReturnSites] = bytesOf(stubs.returnSites);
     sections[ImageSection::SlotHandlers] = encodeSlotHandlers(stubs);
+    sections[ImageSection::StaticsAtStart] = encodeStaticsAtStart(sections.programTables());
     result.entriesUsed = inputs.entriesUsedByFunctions;
     result.entriesUsed.merge(stubs.entriesUsed);
     uint32_t numberOfRegExpsWithCode = compiledRegExps.numberWithForm(RegExpRecordForm::Code);

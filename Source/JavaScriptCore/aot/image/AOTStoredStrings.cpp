@@ -278,7 +278,7 @@ VerdictOnStoredStrings ReaderOfImage::reportSection(StringSection& section, std:
     return VerdictOnStoredStrings::BytesBesideStringsAreNotZero;
 }
 
-static_assert(imageFormatVersion == 9 && sizeof(ImageHeader) == 584 && sizeof(ProgramTables) == 900 && sizeof(FunctionSources) == 16 && sizeof(FunctionSourceEntry) == 11 && sizeof(QuotedSourceGroupData) == 16, "an image of another build is read by its format alone: whoever changes one of these raises imageFormatVersion");
+static_assert(imageFormatVersion == 10 && sizeof(ImageHeader) == 592 && sizeof(ProgramTables) == 900 && sizeof(FunctionSources) == 16 && sizeof(FunctionSourceEntry) == 11 && sizeof(QuotedSourceGroupData) == 16, "an image of another build is read by its format alone: whoever changes one of these raises imageFormatVersion");
 
 VerdictOnStoredStrings ReaderOfImage::read()
 {

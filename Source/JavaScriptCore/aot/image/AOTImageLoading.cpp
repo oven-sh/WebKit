@@ -595,8 +595,22 @@ static const void* mapCodeOfImage(std::span<const uint8_t> bytes, std::optional<
 #endif
 }
 
+#if OS(DARWIN) || OS(LINUX)
+// After a failure, what was at the target can be gone or read-only. The caller fills these pages itself.
+static bool mapEmptyPagesAfterFailure(void* target, size_t size)
+{
+    bool isMapped = mmap(target, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == target;
+#if OS(LINUX)
+    // At the limit of mappings, mmap() refuses before it touches what is at the target: empty pages that can be written. msync() fails if one is missing.
+    isMapped = isMapped || !msync(target, size, MS_ASYNC);
+#endif
+    RELEASE_ASSERT(isMapped);
+    return false;
+}
+#endif
+
 #if OS(DARWIN)
-bool mapPrivateCloneOfImagePages(const Image& image, std::span<const uint8_t> pages, void* target)
+bool mapPrivateCloneOfImagePages(const Image& image, std::span<const uint8_t> pages, void* target, ClonedPages clonedPages)
 {
     RELEASE_ASSERT(!(pages.size() % pageSize()) && !(reinterpret_cast<uintptr_t>(target) % pageSize()));
     RELEASE_ASSERT(pages.data() >= image.bytes().data() && pages.data() + pages.size() <= image.bytes().data() + image.bytes().size());
@@ -607,16 +621,16 @@ bool mapPrivateCloneOfImagePages(const Image& image, std::span<const uint8_t> pa
     vm_prot_t maxProtection;
     kern_return_t result = mach_vm_remap(mach_task_self(), &address, pages.size(), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
         reinterpret_cast<mach_vm_address_t>(pages.data()), true, &currentProtection, &maxProtection, VM_INHERIT_COPY);
-    if (result != KERN_SUCCESS)
-        return false;
-    RELEASE_ASSERT(mach_vm_protect(mach_task_self(), address, pages.size(), true, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) == KERN_SUCCESS);
-    RELEASE_ASSERT(mach_vm_protect(mach_task_self(), address, pages.size(), false, VM_PROT_READ) == KERN_SUCCESS);
-    return true;
+    if (result == KERN_SUCCESS)
+        result = mach_vm_protect(mach_task_self(), address, pages.size(), true, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (result == KERN_SUCCESS)
+        result = mach_vm_protect(mach_task_self(), address, pages.size(), false, clonedPages == ClonedPages::AreWritable ? VM_PROT_READ | VM_PROT_WRITE : VM_PROT_READ);
+    return result == KERN_SUCCESS || mapEmptyPagesAfterFailure(target, pages.size());
 }
 #endif
 
 #if OS(LINUX)
-bool mapPrivateCloneOfImagePages(const Image& image, std::span<const uint8_t> pages, void* target)
+bool mapPrivateCloneOfImagePages(const Image& image, std::span<const uint8_t> pages, void* target, ClonedPages clonedPages)
 {
     RELEASE_ASSERT(!(pages.size() % pageSize()) && !(reinterpret_cast<uintptr_t>(target) % pageSize()));
     RELEASE_ASSERT(pages.data() >= image.bytes().data() && pages.data() + pages.size() <= image.bytes().data() + image.bytes().size());
@@ -629,9 +643,10 @@ bool mapPrivateCloneOfImagePages(const Image& image, std::span<const uint8_t> pa
     int descriptor = openExecutableContaining(image);
     if (descriptor < 0)
         return false;
-    bool isMapped = mmap(target, pages.size(), PROT_READ, MAP_PRIVATE | MAP_FIXED, descriptor, offsetInFile) == target;
+    int protection = clonedPages == ClonedPages::AreWritable ? PROT_READ | PROT_WRITE : PROT_READ;
+    bool isMapped = mmap(target, pages.size(), protection, MAP_PRIVATE | MAP_FIXED, descriptor, offsetInFile) == target;
     close(descriptor);
-    return isMapped;
+    return isMapped || mapEmptyPagesAfterFailure(target, pages.size());
 }
 #endif
 

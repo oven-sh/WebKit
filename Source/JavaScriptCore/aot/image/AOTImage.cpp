@@ -216,6 +216,9 @@ static bool hasWellFormedTables(const ImageHeader& header, std::span<const uint8
         && tables.globalBindings().size() == tables.instanceSizes.numberOfGlobalBindings
         && tables.instanceSizes.sizeOfMethodTable <= rangeOf(ImageSection::MethodTable).size
         && (!tables.instanceSizes.sizeOfMethodTable || !(rangeOf(ImageSection::MethodTable).offset % imagePageSize))
+        && rangeOf(ImageSection::StaticsAtStart).size <= tables.instanceSizes.sizeOfStatics
+        && !(rangeOf(ImageSection::StaticsAtStart).size % imagePageSize)
+        && (!rangeOf(ImageSection::StaticsAtStart).size || !(rangeOf(ImageSection::StaticsAtStart).offset % imagePageSize))
         && header.numbers.endOfIdentifiers <= header.numbers.endOfStringHeaders
         && ImageOtherIdentifier::isSizeOfSection(numberOfElements(ImageSection::Identifiers), header.numbers.endOfIdentifiers)
         && numberOfElements(ImageSection::Strings) >= header.numbers.numberOfStringWords

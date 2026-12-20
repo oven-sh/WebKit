@@ -180,7 +180,7 @@ static void fillMethodTable(Instance& instance, const Image& image)
         return;
 #if OS(DARWIN) || OS(LINUX)
     std::span<const uint8_t> pagesOfImage { reinterpret_cast<const uint8_t*>(image.methodTable().data()), roundUpToMultipleOf(pageSize(), methodTable.size_bytes()) };
-    if (mapPrivateCloneOfImagePages(image, pagesOfImage, methodTable.data()))
+    if (mapPrivateCloneOfImagePages(image, pagesOfImage, methodTable.data(), ClonedPages::AreReadOnly))
         return;
 #endif
     volatile uint32_t* to = methodTable.data();
@@ -2009,8 +2009,20 @@ ProgramStatics::ProgramStatics(State& state)
     m_slots.setCardsAreWrittenWithoutRecord();
     uint8_t* statics = m_instance.statics();
     auto* words = reinterpret_cast<uint64_t*>(statics);
-    for (const StaticsRun& run : m_tables.staticsRuns())
-        std::ranges::fill(std::span { words + run.firstWord, run.numberOfWords }, run.bits());
+    uint32_t endOfMappedWords = 0;
+#if OS(DARWIN) || OS(LINUX)
+    std::span<const uint64_t> wordsOfImage = m_instance.program->staticsAtStart();
+    if (!wordsOfImage.empty() && mapPrivateCloneOfImagePages(*m_instance.program, asBytes(wordsOfImage), statics, ClonedPages::AreWritable)) {
+        endOfMappedWords = static_cast<uint32_t>(wordsOfImage.size());
+        countEvent(*m_instance.vm, RuntimeCounterID::VariableBytesMapped, wordsOfImage.size_bytes());
+    }
+#endif
+    for (const StaticsRun& run : m_tables.staticsRuns()) {
+        uint32_t end = run.firstWord + run.numberOfWords;
+        uint32_t first = std::max(run.firstWord, endOfMappedWords);
+        if (first < end)
+            std::ranges::fill(std::span { words + first, end - first }, run.bits());
+    }
     state.caches->add(CacheKind::StrongRoots, "statics"_s, *this, RootVolatility::GreyedByExecution);
     m_scopesOfClosures.vm = m_instance.vm;
     state.caches->add(CacheKind::ClearedEachCollection, "scopes of closures in a heap snapshot"_s, m_scopesOfClosures);
