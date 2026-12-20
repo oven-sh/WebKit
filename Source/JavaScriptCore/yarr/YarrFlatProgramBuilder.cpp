@@ -332,6 +332,9 @@ public:
             program->jitCountsTurns = false;
             program->needsNoMatchLimit = true;
         }
+        // With fewer rows the table holds a subject of 130,000 characters, and most patterns don't have to be asked.
+        constexpr unsigned manyRows = 64;
+        program->isFasterWithoutTableInParts = program->needsNoMatchLimit || (!program->jitCountsTurns && program->memoRows >= manyRows && !canTableSaveSteps(m_pattern, { }));
         if (!m_countsTurns)
             program->stepsPerCharacterBeforeStoppingOnFullMachine = program->jitCountsTurns || (program->needsNoMatchLimit && program->memoRows) ? 32 : program->memoRows ? 8 : 0;
         program->needsFullMachine = std::ranges::any_of(program->ops, isStepBackward);

@@ -385,7 +385,10 @@ public:
     bool countsTurns { false };
     // The JIT would take turns, but a search does only a limited work at each place: see canTableSaveSteps(). Then jitCountsTurns is false.
     bool needsNoMatchLimit { false };
-    // With that, for a pattern's first program: after turnsBetweenInterruptions steps another program goes on. See matchLongSearch().
+    // With rows for a table of failed searches: a search does only a limited work at each place, and the table would save little of it. Where the table would hold a part of the places and move along, the system would hand
+    // out its pages anew for each part, which takes longer than the search. So such a search goes on without a table: see matchBehindLimit().
+    bool isFasterWithoutTableInParts { false };
+    // With needsNoMatchLimit, for a pattern's first program: after turnsBetweenInterruptions steps another program goes on. See matchLongSearch().
     bool leavesLongSearches { false };
     // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see FlatMatchPolicy.
     // What counts turns takes longer over a step, so it pays later. 0: it does not stop early.

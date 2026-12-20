@@ -3633,6 +3633,8 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
         return matchIfSubjectHoldsText(program, std::span { input, enclosure.length }, enclosure.startOffset(), output);
     if (enclosure.steps == matchLimit)
         return JSRegExpResult::ErrorHitLimit;
+    if (program.isFasterWithoutTableInParts && program.needsMemoTableInParts(enclosure.length))
+        return matchForgetting<CharType, isFull>(program, input, enclosure.length, enclosure.startOffset(), output, matchLimit);
     program.didTakeStepsInVain(enclosure.steps, enclosure.length);
     if (program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
