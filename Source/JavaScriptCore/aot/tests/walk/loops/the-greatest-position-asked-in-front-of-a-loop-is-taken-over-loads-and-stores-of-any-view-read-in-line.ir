@@ -1,9 +1,9 @@
 # function bytes(table: Uint8Array, other: Uint8Array, seed: number): number { let sum = 0;
-#   for (let i = 0; i < 5; i++) { sum = (sum + table[(seed & 15) + 16] + table[32 | (seed >>> 28)]) | 0; table[8 + (sum & 7)] = sum; sum ^= other[seed]; seed = (seed * 31 + sum) | 0; } return sum; }
+#   for (let i = 0; i < 5; i++) { sum = (sum + table[(seed & 15) + 16] + table[32 | (seed >>> 27)]) | 0; table[8 + (sum & 7)] = sum; sum ^= other[seed]; seed = (seed * 31 + sum) | 0; } return sum; }
 # function doubles(table: Float64Array, seed: number): number { let sum = 0;
 #   for (let i = 0; i < 5; i++) { sum += table[4 + (seed & 3)] * table[seed >>> 30]; seed = (seed * 31 + i) | 0; } return sum; }
 # The greatest position asked in front of a loop is taken over loads and stores, for any view whose elements are read in line, and for a key spelled `mask + c`, `c | shift` or `c + mask`.
-# `bytes` asks `63 < length` once, because the walk holds `32 | shift` to six bits: both loads and the store under a ranged key lie inside. The load `other[seed]` has a key of no written range: it keeps its own test, and what
+# `bytes` asks `63 < length` once: both loads and the store under a ranged key lie inside. The load `other[seed]` has a key of no written range: it keeps its own test, and what
 # `table` passed says nothing of `other`. `doubles` asks `7 < length` once.
 # RUN: walk f1 mechanisms=all
 # CHECK-LABEL: code f1:Body
@@ -105,7 +105,7 @@ function f1 name="bytes" module=m0 position=75 flags=[IsChecked, HasExplicitName
     v17 = ElemGet v0, v16 @216
     v18 = Add v8, v17 @210
     v19 = Integer integer=32 @248
-    v20 = Integer integer=28 @263
+    v20 = Integer integer=27 @263
     v21 = URShift v7, v20 @254
     v22 = BitOr v19, v21 @248
     v23 = ElemGet v0, v22 @242

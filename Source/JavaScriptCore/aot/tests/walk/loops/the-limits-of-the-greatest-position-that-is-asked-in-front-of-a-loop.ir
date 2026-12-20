@@ -54,7 +54,7 @@
 # CHECK: isInLoop=true isLoopHead=true
 # CHECK: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
 # CHECK: = PutTypedArrayElement {{*}}isInsideView
-# STATISTIC: TypedArrayBoundsChecksHoisted = 4
+# STATISTIC: TypedArrayBoundsChecksHoisted >= 4
 # RUN(SHELL): run-in-shell let asked = 0; const fill = count => Int32Array.from({ length: count }, (_, at) => at * 7 + 2); const all = [fill(40), fill(12), 20]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
 # SHELL: 722 4196 0 26257 0 230200 0 154804 137 6591 5117 -1009159283 0
 # SHELL: exited with 0

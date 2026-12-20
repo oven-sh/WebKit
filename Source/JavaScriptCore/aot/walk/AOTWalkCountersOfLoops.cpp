@@ -1207,15 +1207,22 @@ static std::optional<Range> rangeOfWrittenKeyInCountersOfLoops(const BodyIndex& 
         return std::nullopt;
     if (opcode == Opcode::Add)
         return ifAskedInFront({ left->minimum + right->minimum, left->maximum + right->maximum });
-    uint64_t bitsOfEither = std::bit_ceil(static_cast<uint64_t>(std::max(left->maximum, right->maximum)) + 1) - 1;
-    return ifAskedInFront({ std::max(left->minimum, right->minimum), static_cast<int64_t>(bitsOfEither) });
+    // The type of `a | b` reaches every bit of the greater operand. Where no key does (`32 | (x >>> 28)` ends at 47, its type at 63), asking for the type's
+    // greatest position would send a view that holds every key to the other copy: such a key keeps its own test.
+    int64_t greater = std::max(left->maximum, right->maximum);
+    int64_t lesser = std::min(left->maximum, right->maximum);
+    int64_t bitsOfEither = static_cast<int64_t>(std::bit_ceil(static_cast<uint64_t>(greater) + 1) - 1);
+    if (bitsOfEither != (greater | static_cast<int64_t>(std::bit_ceil(static_cast<uint64_t>(lesser) + 1) - 1)))
+        return std::nullopt;
+    return ifAskedInFront({ std::max(left->minimum, right->minimum), bitsOfEither });
 }
 
 // for (..) { sum += table[18 + (x >>> 24)]; }: the text of the key shows its range, so one test of the greatest position in front of the loop stands for the test of every turn.
 // A view that fails the test leaves the typed copy, which costs more than a test of each key. So only what a view of the right length surely holds is asked:
 // a key that every turn of this loop takes, whose range is no wider than a byte. A view may well be shorter than a wider mask (`table[x & 1023]` with 600 elements), and such a key keeps its own test.
 // A written place (`table[2]`) counts only beside a ranged key of the same view: by itself it is asked where it is read, and fails to a copy that does not ask.
-// What Link holds below the written length of every view read there is proven without a test.
+// Where Link knows the least written length of the views read at an access, nothing is asked for it: a position below that length is proven without a test,
+// and for a position at or above it the test would fail for the shortest of those views.
 // What is found only says what to ask. The types of the walk prove an access, against the length that passed.
 Vector<GreatestPositionInView, 4> findGreatestPositionsInViews(Walker& walker, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront)
 {
@@ -1237,7 +1244,7 @@ Vector<GreatestPositionInView, 4> findGreatestPositionsInViews(Walker& walker, B
             std::optional<Range> positions = view && view.index() < firstValueOfLoop ? rangeOfWrittenKeyInCountersOfLoops(index, key) : std::nullopt;
             if (!positions || positions->maximum - positions->minimum > widestRangeOfKeyAskedInFront)
                 continue;
-            if (walker.facts().linked().leastLengthOfViewsReadAt(walker.currentFunction(), access.id()) > positions->maximum)
+            if (walker.facts().linked().leastLengthOfViewsReadAt(walker.currentFunction(), access.id()))
                 continue;
             size_t place = found.findIf([&](const GreatestPositionInView& known) { return known.view == view; });
             if (place == notFound) {
