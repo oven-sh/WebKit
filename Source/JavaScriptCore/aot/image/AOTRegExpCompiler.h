@@ -73,6 +73,7 @@ struct RegExpCode {
     bool hasElidedFrame { false };
     bool isBitParallel { false };
     bool handsLongSearchesOver { false };
+    bool searchesForStartWithVectors { false };
 };
 
 using RegExpCodeOrFailureReason = std::expected<std::unique_ptr<RegExpCode>, Yarr::JITFailureReason>;

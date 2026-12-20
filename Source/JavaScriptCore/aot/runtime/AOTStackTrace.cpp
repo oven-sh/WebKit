@@ -70,7 +70,7 @@ static constexpr FunctionTraceData traceOfCalledBuiltin(StackTraceBuiltinKind ki
         .rejectsOnThrow = false,
         .isStrict = true,
         .isConstructor = false,
-        .isAsync = false,
+        .hasTailCalls = false,
         .isNamedByOwner = false,
         .isNakedConstructor = false,
         .implementsBuiltin = false,
@@ -180,7 +180,7 @@ AOT_DEFINE_FLAG_OF_TRACE_RECORD(isStrict)
 AOT_DEFINE_FLAG_OF_TRACE_RECORD(isConstructor)
 AOT_DEFINE_FLAG_OF_TRACE_RECORD(isNakedConstructor)
 AOT_DEFINE_FLAG_OF_TRACE_RECORD(isNamedByComputedKey)
-AOT_DEFINE_FLAG_OF_TRACE_RECORD(isAsync)
+AOT_DEFINE_FLAG_OF_TRACE_RECORD(hasTailCalls)
 AOT_DEFINE_FLAG_OF_TRACE_RECORD(isNamedByOwner)
 AOT_DEFINE_FLAG_OF_TRACE_RECORD(rejectsOnThrow)
 AOT_DEFINE_FLAG_OF_TRACE_RECORD(makesPromiseOfCall)
@@ -189,6 +189,11 @@ AOT_DEFINE_FLAG_OF_TRACE_RECORD(makesPromiseOfCall)
 CodeType FunctionDescription::codeType() const
 {
     return m_record->codeType();
+}
+
+bool FunctionDescription::isAsync() const
+{
+    return !isOfCalledBuiltin() && functionKindData(m_function).isAsync;
 }
 
 bool FunctionDescription::isInRuntimeModule() const

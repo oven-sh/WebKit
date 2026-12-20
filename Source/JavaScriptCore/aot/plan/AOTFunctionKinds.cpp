@@ -425,7 +425,6 @@ FunctionTraceRecord functionTraceOf(const Program& program, const CallingConvent
     record.makesPromiseOfCall = record.rejectsOnThrow && unit.role == CodeRole::Body;
     record.isStrict = !function.has(FunctionFlags::IsSloppy);
     record.isConstructor = function.kind == FunctionKind::BaseConstructor || function.kind == FunctionKind::DerivedConstructor;
-    record.isAsync = function.has(FunctionFlags::IsAsync);
     record.isNamedByOwner = frameOfUnitIsNamedByOwner(function, unit.role);
     record.isNakedConstructor = function.has(FunctionFlags::IsNakedConstructor);
     record.isNamedByComputedKey = function.has(FunctionFlags::IsNamedByComputedKey);

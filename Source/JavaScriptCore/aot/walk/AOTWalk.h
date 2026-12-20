@@ -4828,6 +4828,8 @@ private:
     EndOfManualIteration* m_endOfManualIteration { nullptr };
     Vector<size_t, 1> m_resumptionsToLeave;
     uint32_t m_numberOfFramesOverHandlersOfCode { 0 };
+    BlockID m_headOfRestartedLoop;
+    size_t m_frameOfRestartedLoop { 0 };
     std::unique_ptr<KeptForBuild>& m_keptByGeneratorsInLoops;
     bool isTailDuplicatingBlock(size_t frameIndex) const;
     bool letReturnsOfCopyWalkEndOfBlockApart(ValueID call, std::span<Frame::ReturnOfCopy* const> passing, std::span<Frame::ReturnOfCopy* const> closed);

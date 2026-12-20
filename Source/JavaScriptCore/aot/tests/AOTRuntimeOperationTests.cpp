@@ -38,6 +38,7 @@
 #include "VMEntryScopeInlines.h"
 #include "VMTrapsInlines.h"
 #include "Watchdog.h"
+#include "YarrMatchingContextHolder.h"
 #include <setjmp.h>
 #include <stdlib.h>
 #include <type_traits>
@@ -73,6 +74,8 @@ static constexpr ASCIILiteral pollInCallStubTest = "runtime-operations/poll-in-c
 static constexpr ASCIILiteral callsAreCountedTest = "runtime-operations/calls-are-counted-under-a-counts-path"_s;
 static constexpr ASCIILiteral callsAreNotCountedTest = "runtime-operations/calls-are-not-counted-by-default"_s;
 static constexpr ASCIILiteral staticStringsInReplaceCacheTest = "runtime-operations/replace-cache-holds-static-strings"_s;
+static constexpr ASCIILiteral searchGoesOnTest = "runtime-operations/regexp-search-goes-on-where-image-code-has-stopped"_s;
+static constexpr ASCIILiteral searchForWholeLineTest = "runtime-operations/regexp-search-for-whole-line-begins-again-where-it-began"_s;
 static constexpr ASCIILiteral countsAtExitTest = "runtime-operations/counts-are-written-once-when-the-process-exits"_s;
 static constexpr ASCIILiteral countsPathNamesProcessTest = "runtime-operations/counts-path-names-the-process"_s;
 static constexpr ASCIILiteral vmWithoutImageCountsTest = "runtime-operations/a-vm-without-an-image-counts-what-it-interprets"_s;
@@ -1084,6 +1087,68 @@ static void testStaticStringsInReplaceCache()
     vm = nullptr;
 }
 
+// Every attempt in front of the last one has failed, so whoever finishes the search begins there.
+static void testSearchGoesOnWhereImageCodeHasStopped()
+{
+    RefPtr<VM> vm = VM::create();
+    JSLockHolder locker(*vm);
+    SetForScope usesImageMode(Options::useRegExpImageMode(), true);
+    JSGlobalObject* realm = JSGlobalObject::create(*vm, JSGlobalObject::createStructure(*vm, jsNull()));
+    Vector<Latin1Character> characters(FillWith { }, 20000, Latin1Character { 'a' });
+    characters.append('e');
+    String subject { characters.span() };
+    struct Search {
+        ASCIILiteral pattern;
+        int begin;
+    };
+    // The first is left to the table of failed searches. The second has no table, and stops to let the caller look at the traps of the VM.
+    for (auto& [pattern, begin] : { Search { "(?:a|aa|ab){0,8}e"_s, 19984 }, Search { "(?:ab?){0,3000}e"_s, 17000 } }) {
+        RegExp* regExp = RegExp::create(*vm, pattern, { });
+        AOT_TEST_CHECK(!regExp->match(realm, "e"_s, 0, regExp->ovectorSpan()));
+        AOT_TEST_CHECK(regExp->hasImageCodeFor(true));
+        unsigned start = 0;
+        {
+            Yarr::MatchingContextHolder context(*vm, regExp, Yarr::MatchFrom::VMThread);
+            MatchResult result = regExp->executeImageCode(subject.span8(), start, context);
+            AOT_TEST_CHECK(static_cast<int>(result.start) < -1);
+            start = RegExp::SearchBehindImageCode(regExp, start, result).start();
+        }
+        AOT_TEST_CHECK(start > 0 && static_cast<int>(start) <= begin);
+        AOT_TEST_CHECK(regExp->match(realm, subject, start, regExp->ovectorSpan()) == begin);
+    }
+    vm = nullptr;
+}
+
+// A match of such a pattern begins where its line begins, so the search is made again from its own start.
+static void testSearchForWholeLineBeginsAgainWhereItBegan()
+{
+    RefPtr<VM> vm = VM::create();
+    JSLockHolder locker(*vm);
+    SetForScope usesImageMode(Options::useRegExpImageMode(), true);
+    JSGlobalObject* realm = JSGlobalObject::create(*vm, JSGlobalObject::createStructure(*vm, jsNull()));
+    StringBuilder line;
+    for (unsigned i = 0; i < 10000; ++i)
+        line.append("ab"_s);
+    line.append("abc"_s);
+    String subject = line.toString();
+    for (ASCIILiteral pattern : { "^.*(?:a|ab){1,40}c.*$"_s, ".*(?:a|ab){1,40}c.*"_s }) {
+        RegExp* regExp = RegExp::create(*vm, pattern, { });
+        AOT_TEST_CHECK(!regExp->match(realm, "abc"_s, 0, regExp->ovectorSpan()));
+        AOT_TEST_CHECK(regExp->hasImageCodeFor(true));
+        unsigned start = 0;
+        {
+            Yarr::MatchingContextHolder context(*vm, regExp, Yarr::MatchFrom::VMThread);
+            MatchResult result = regExp->executeImageCode(subject.span8(), start, context);
+            AOT_TEST_CHECK(static_cast<int>(result.start) < -1);
+            start = RegExp::SearchBehindImageCode(regExp, start, result).start();
+        }
+        AOT_TEST_CHECK(!start);
+        AOT_TEST_CHECK(!regExp->match(realm, subject, start, regExp->ovectorSpan()));
+        AOT_TEST_CHECK(regExp->ovectorSpan()[1] == static_cast<int>(subject.length()));
+    }
+    vm = nullptr;
+}
+
 static String textOfCounts(const String& path)
 {
     auto bytes = FileSystem::readEntireFile(path);
@@ -1309,6 +1374,8 @@ std::span<const NativeTest> runtimeOperationTests()
         { callsAreCountedTest, callsAreCountedUnderCountsPath },
         { callsAreNotCountedTest, callsAreNotCountedByDefault },
         { staticStringsInReplaceCacheTest, testStaticStringsInReplaceCache },
+        { searchGoesOnTest, testSearchGoesOnWhereImageCodeHasStopped },
+        { searchForWholeLineTest, testSearchForWholeLineBeginsAgainWhereItBegan },
         { countsAtExitTest, countsAreWrittenOnceWhenProcessExits },
         { countsPathNamesProcessTest, countsPathNamesProcess },
         { vmWithoutImageCountsTest, vmWithoutImageCountsWhatItInterprets },

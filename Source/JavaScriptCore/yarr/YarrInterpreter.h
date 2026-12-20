@@ -593,6 +593,13 @@ public:
     static constexpr ptrdiff_t offsetOfFlatProgram() { return OBJECT_OFFSETOF(BytecodePattern, m_flatProgram); }
 
     std::unique_ptr<FlatProgram> m_flatProgram;
+    // See canTableSaveSteps().
+    bool m_needsNoMatchLimit { false };
+    unsigned m_turnsOfInterruptibleImageCode { turnsBetweenInterruptions };
+    InterruptionCheck m_ownInterruptionCheck;
+    // Bytecode that stands behind a flat program has that of its owner.
+    InterruptionCheck* m_interruptionCheck { &m_ownInterruptionCheck };
+    void setVM(VM*);
     std::optional<FlatProgramDecline> m_flatProgramDecline;
     RequiredTexts m_requiredTexts;
     // A pattern that has only a flat program gets its bytecode out of its text on the day the flat program runs out of frames.
@@ -614,9 +621,49 @@ private:
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { }, bool countsWhatJITCounts = true);
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+
+// A search may go on further behind than it has begun, as no match can begin in front. canFinishWithin() asks for the pace of the whole search, so it has to know of the places in front too. Else a stretch that
+// takes many steps counts as the pace of all that is left, and the search is given up.
+class PlacesPassedBefore {
+    WTF_MAKE_NONCOPYABLE(PlacesPassedBefore);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    PlacesPassedBefore(const BytecodePattern&, unsigned start, unsigned placesPassed = 0);
+    ~PlacesPassedBefore();
+    void goOnFrom(unsigned start);
+
+private:
+    const FlatProgram* m_program;
+    unsigned m_start;
+    unsigned m_placesInFrontOfStart { 0 };
+    unsigned m_placesOfCaller { 0 };
+};
+
+// This and the next two return JSRegExpResult::Interrupted, and nothing as an answer, where shouldStopSearch() has ended the search.
 // For a match that the JIT has given up at matchLimit. Without a table of failed searches there is no match, as there is none behind the limit of the interpreter.
 unsigned interpretBehindMatchLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// For a match that the JIT has given up later, since it would take too long: see canFinishWithin(). Every attempt in front of `start` has failed.
+unsigned interpretBehindLongSearch(const BytecodePattern&, StringView input, unsigned start, unsigned* output);
+// For a search that the JIT has interrupted, and whose attempts in front of `start` have failed: the first place from there on where a match can begin. Past the end: none.
+unsigned nextStartBehindFailedAttempts(const BytecodePattern&, StringView input, unsigned start);
 bool remembersFailedSearches(const BytecodePattern&);
+// Whether interpretBehindReadLimit() may answer.
+bool canFinishSearchBehindReadLimit(const BytecodePattern&);
+// For a search that compiled code has left at its read limit: the first place where a match can begin. Past the end: none. Every attempt in front of startOfLastAttempt has failed, or it is 0 and nothing is known.
+unsigned nextStartBehindReadLimit(const BytecodePattern&, StringView input, unsigned start, unsigned startOfLastAttempt);
+// How many turns compiled code makes in the time that it takes to make the table for that search. 0: the table takes next to nothing, or the code can't go on where its last attempt began.
+uint64_t turnsInTimeOfMakingTable(const BytecodePattern&, unsigned subjectLength);
+// With a table of the searches that have failed from the start. Answers nothing where the pattern or the subject's length has no table, or where it doesn't keep the search short.
+// work: how much it has read, for YarrCodeBlock::didInterpret().
+// turnsOfCodeForEachPlace: how fast compiled code gets on with the search, 0 if that isn't known or if it can't go on. Where the table is slower this answers nothing too, and startForCode says where the
+// last attempt began.
+// hasUsedUpSteps: whether it has answered nothing since the table did not keep the search short.
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps, uint64_t turnsOfCodeForEachPlace, std::optional<unsigned>& startForCode);
+std::optional<unsigned> interpretBehindReadLimit(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps);
+// The same for a search that nothing has been done for, because one before it has come to the limit.
+std::optional<unsigned> interpretBeginningWithTable(BytecodePattern*, StringView input, unsigned start, unsigned* output, uint64_t& work, bool& hasUsedUpSteps);
+// As interpret(), for a search in which interpretBehindReadLimit() has used up its steps. This does not make the same search with the table again.
+unsigned interpretBehindSearchWithTable(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 } // namespace JSC::Yarr

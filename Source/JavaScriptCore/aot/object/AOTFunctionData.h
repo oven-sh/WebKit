@@ -61,7 +61,8 @@ struct FunctionTraceData {
     uint16_t rejectsOnThrow : 1;
     uint16_t isStrict : 1;
     uint16_t isConstructor : 1;
-    uint16_t isAsync : 1;
+    // Of closures only: Error.captureStackTrace() asks it about the function that it was given.
+    uint16_t hasTailCalls : 1 { 0 };
     uint16_t isNamedByOwner : 1;
     uint16_t isNakedConstructor : 1;
     uint16_t implementsBuiltin : 1;

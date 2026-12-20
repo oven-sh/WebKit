@@ -38,11 +38,16 @@ struct ProgramSymbol {
 };
 
 struct ProgramSymbols {
+    // Symbols have numbers in a few long runs. Without the product, two runs could have the same places.
+    static constexpr uint32_t multiplierOfNumber = 0x61C88647;
+    static constexpr unsigned shiftOfProduct = 16;
+
     static constexpr uint32_t numberOfEntriesFor(uint32_t numberOfPlaces) { return numberOfPlaces + numberOfPlaces / 2 + 1; }
+    static constexpr uint32_t placeOf(uint32_t number, uint32_t mask) { return static_cast<uint32_t>(static_cast<uint64_t>(number) * multiplierOfNumber >> shiftOfProduct) & mask; }
 
     UniquedStringImpl* find(uint32_t number) const
     {
-        for (const ProgramSymbol* entry = &entries[number & mask]; entry->number; ++entry) {
+        for (const ProgramSymbol* entry = &entries[placeOf(number, mask)]; entry->number; ++entry) {
             if (entry->number == number)
                 return entry->uid;
         }

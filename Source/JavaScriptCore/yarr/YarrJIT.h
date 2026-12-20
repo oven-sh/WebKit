@@ -36,6 +36,7 @@
 #include "Yarr.h"
 #include "YarrPattern.h"
 #include <expected>
+#include <limits>
 #include <wtf/Atomics.h>
 #include <wtf/BitSet.h>
 #include <wtf/Function.h>
@@ -59,7 +60,7 @@ class ImageAssembler;
 namespace Yarr {
 
 class CodeAddressing;
-class MatchingContextHolder;
+class MatchingContext;
 class YarrCodeBlock;
 struct CodeGenerationPolicy;
 
@@ -216,7 +217,7 @@ private:
 };
 
 #if CPU(ARM64E)
-extern "C" UGPRPair vmEntryToYarrJIT(const void* input, UCPURegister start, UCPURegister length, int* output, MatchingContextHolder* matchingContext, const void* codePtr);
+extern "C" UGPRPair vmEntryToYarrJIT(const void* input, UCPURegister start, UCPURegister length, int* output, MatchingContext* matchingContext, const void* codePtr);
 extern "C" void vmEntryToYarrJITAfter(void);
 #endif
 
@@ -296,19 +297,66 @@ class YarrCodeBlock final : public YarrBoyerMooreData {
     WTF_MAKE_NONCOPYABLE(YarrCodeBlock);
 
 public:
-    using YarrJITCode8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, int* output, MatchingContextHolder*) YARR_CALL;
-    using YarrJITCode16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, int* output, MatchingContextHolder*) YARR_CALL;
-    using YarrJITCodeMatchOnly8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, void*, MatchingContextHolder*) YARR_CALL;
-    using YarrJITCodeMatchOnly16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, void*, MatchingContextHolder*) YARR_CALL;
+    using YarrJITCode8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, int* output, MatchingContext*) YARR_CALL;
+    using YarrJITCode16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, int* output, MatchingContext*) YARR_CALL;
+    using YarrJITCodeMatchOnly8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, void*, MatchingContext*) YARR_CALL;
+    using YarrJITCodeMatchOnly16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, void*, MatchingContext*) YARR_CALL;
 
     YarrCodeBlock(RegExp* regExp)
         : m_regExp(regExp)
     { }
 
+    // Its code counts the characters that it reads, and gives a match up with JSRegExpResult::ErrorHitLimit where it has read too many: see YarrGenerator::planReadLimit().
+    bool countsReads() const { return m_countsReads; }
+    void setCountsReads() { m_countsReads = true; }
+    // For tests.
+    unsigned matchesBehindReadLimit() const { return m_matchesBehindReadLimit; }
+    void didMatchBehindReadLimit() { ++m_matchesBehindReadLimit; }
+    // The same pattern without the count, for a match that the interpreter can't make in a time in proportion to the length.
+    YarrCodeBlock& ensureCodeWithoutReadLimit()
+    {
+        if (!m_codeWithoutReadLimit) {
+            auto code = makeUnique<YarrCodeBlock>(m_regExp);
+            code->m_mayCountReads = false;
+            // The collector asks for its size from another thread.
+            WTF::storeStoreFence();
+            m_codeWithoutReadLimit = WTF::move(code);
+        }
+        return *m_codeWithoutReadLimit;
+    }
+    bool mayCountReads() const { return m_mayCountReads; }
+
+    // The limit grows with the length of the subject, so a loop over all matches of one subject would take time that grows with its square if each search reached it.
+    // So behind a search that did, the interpreter makes the next ones of subjects of the same length, until it has done about as much as the code has done in vain. Then the code has another turn.
+    // Whatever the pattern and the subjects are, this takes no more than about twice the time that it takes to begin every search in the code.
+    bool startsInInterpreter(unsigned subjectLength) const { return m_workForInterpreter > 0 && subjectLength == m_lengthOfSubjectBehindLimit; }
+    void didInterpret(uint64_t work) { m_workForInterpreter -= static_cast<int64_t>(work); }
+    void didReachReadLimit(unsigned subjectLength)
+    {
+        // One operation of the interpreter takes about as long as it takes the code to read this many characters where it is fast.
+        constexpr int64_t readsInTimeOfOneOperation = 16;
+        m_lengthOfSubjectBehindLimit = subjectLength;
+        m_workForInterpreter = (leastReadsBeforeHandingOver + readsForEachCharacterBeforeHandingOver * static_cast<int64_t>(subjectLength)) / readsInTimeOfOneOperation;
+    }
+    void clearWorkForInterpreter() { m_workForInterpreter = 0; }
+    // The interpreter can finish no search for the pattern. So the code without the limit makes those of subjects of this length, and has no reason to hand them back.
+    void leavesSearchesToCodeWithoutReadLimit(unsigned subjectLength)
+    {
+        m_lengthOfSubjectBehindLimit = subjectLength;
+        m_workForInterpreter = std::numeric_limits<int64_t>::max();
+    }
+
+    // Those in front of the start that code from an image has passed before its caller has gone on with RegExp::match(). See RegExp::SearchBehindImageCode.
+    unsigned placesPassedByCaller() const { return m_placesPassedByCaller; }
+    void setPlacesPassedByCaller(unsigned places) { m_placesPassedByCaller = places; }
+
+    // See YarrGenerator::planReadLimit().
+    static constexpr int32_t leastReadsBeforeHandingOver = 65536;
+    static constexpr int32_t readsForEachCharacterBeforeHandingOver = 72;
+
     void setFallBackWithFailureReason(JITFailureReason failureReason) { m_failureReason = failureReason; }
     std::optional<JITFailureReason> failureReason() { return m_failureReason; }
 
-    size_t codeSize() const { return m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size(); }
     bool has8BitCode() { return !!m_ref8; }
     static constexpr ptrdiff_t offsetOf8BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref8); }
     static constexpr ptrdiff_t offsetOf16BitCode() { return OBJECT_OFFSETOF(YarrCodeBlock, m_ref16); }
@@ -386,7 +434,7 @@ public:
         return m_characterClassBitTables.last().get();
     }
 
-    MatchResult execute(std::span<const Latin1Character> input, unsigned start, int* output, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const Latin1Character> input, unsigned start, int* output, MatchingContext* matchingContext)
     {
         ASSERT(has8BitCode());
 #if CPU(ARM64E)
@@ -396,7 +444,7 @@ public:
         return MatchResult(untagCFunctionPtr<YarrJITCode8, Yarr8BitPtrTag>(m_ref8.code().taggedPtr())(input.data(), start, input.size(), output, matchingContext));
     }
 
-    MatchResult execute(std::span<const char16_t> input, unsigned start, int* output, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const char16_t> input, unsigned start, int* output, MatchingContext* matchingContext)
     {
         ASSERT(has16BitCode());
 #if CPU(ARM64E)
@@ -406,7 +454,7 @@ public:
         return MatchResult(untagCFunctionPtr<YarrJITCode16, Yarr16BitPtrTag>(m_ref16.code().taggedPtr())(input.data(), start, input.size(), output, matchingContext));
     }
 
-    MatchResult execute(std::span<const Latin1Character> input, unsigned start, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const Latin1Character> input, unsigned start, MatchingContext* matchingContext)
     {
         ASSERT(has8BitCodeMatchOnly());
 #if CPU(ARM64E)
@@ -416,7 +464,7 @@ public:
         return MatchResult(untagCFunctionPtr<YarrJITCodeMatchOnly8, YarrMatchOnly8BitPtrTag>(m_matchOnly8.code().taggedPtr())(input.data(), start, input.size(), nullptr, matchingContext));
     }
 
-    MatchResult execute(std::span<const char16_t> input, unsigned start, MatchingContextHolder* matchingContext)
+    MatchResult execute(std::span<const char16_t> input, unsigned start, MatchingContext* matchingContext)
     {
         ASSERT(has16BitCodeMatchOnly());
 #if CPU(ARM64E)
@@ -462,7 +510,10 @@ public:
 
     size_t size() const
     {
-        return m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size();
+        size_t size = m_ref8.size() + m_ref16.size() + m_matchOnly8.size() + m_matchOnly16.size();
+        if (auto* code = m_codeWithoutReadLimit.get())
+            size += code->size();
+        return size;
     }
 
     void clear(const AbstractLocker&)
@@ -478,6 +529,8 @@ public:
         m_vmEntryMatchOnly16 = { };
 #endif
         m_failureReason = std::nullopt;
+        m_codeWithoutReadLimit = nullptr;
+        m_countsReads = false;
         clearMaps();
         m_characterClassBitTables.clear();
     }
@@ -501,6 +554,13 @@ private:
     RegExp* m_regExp { nullptr };
 
     std::optional<JITFailureReason> m_failureReason;
+    std::unique_ptr<YarrCodeBlock> m_codeWithoutReadLimit;
+    unsigned m_matchesBehindReadLimit { 0 };
+    int64_t m_workForInterpreter { 0 };
+    unsigned m_lengthOfSubjectBehindLimit { 0 };
+    unsigned m_placesPassedByCaller { 0 };
+    bool m_countsReads { false };
+    bool m_mayCountReads { true };
 };
 
 void jitCompile(YarrPattern&, StringView patternString, CharSize, std::optional<StringView> sampleString, VM*, YarrCodeBlock& jitObject, ExecutionMode);
@@ -531,6 +591,7 @@ public:
     JS_EXPORT_PRIVATE CodeAddressing& addressing();
     JS_EXPORT_PRIVATE bool hasElidedFrame() const;
     JS_EXPORT_PRIVATE bool handsLongSearchesOver() const;
+    JS_EXPORT_PRIVATE bool searchesForStartWithVectors() const;
     JS_EXPORT_PRIVATE unsigned classTableLimitHits() const;
     CodeGenerationAttempt& attempt() { return *m_attempt; }
 

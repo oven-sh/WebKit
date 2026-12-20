@@ -1943,7 +1943,9 @@ public:
     JSValue callBodyOfModuleEnteredByLoader(ModuleID module) { return callBodyUnderOwnMark(module, false); }
     void evaluateModuleInRecord(ModuleID);
     bool beginModuleInRecord(ModuleID);
-    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, ModuleRecord* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate);
+    bool evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy = EagerLoadJobPolicy::KeepQueued, ErrorOfImportedFile = ErrorOfImportedFile::IsThrown, ModuleGraphLoadingState* = nullptr, ModuleRecord* = nullptr, PendingFactoryModules = PendingFactoryModules::Evaluate, bool* didLeaveFilesToLoader = nullptr);
+    void queueRemainingCommonJSModules(ModuleID root, uint32_t firstPlace = 0);
+    void evaluateRemainingCommonJSModules(ModuleID root, uint32_t firstPlace);
     bool wasRequestedByOuterLoad(ModuleID);
     struct FileOfSynchronousLoad {
         uint32_t place;
@@ -2039,6 +2041,8 @@ public:
     void evaluateLoadedCommonJSFile(ModuleID);
     void generateNativeModuleForLoader(ModuleID);
     void evaluateFilesOfLevel(ModuleID moduleOnWay, bool runsWhenLoaded);
+    void evaluateFilesInTheirTurn(ModuleID moduleOnWay);
+    bool m_runsFileInItsTurn { false };
     bool isCommonJSModuleOrFacade(ModuleID module) const
     {
         const ModuleData& moduleData = data(module);
@@ -3013,6 +3017,7 @@ private:
         ModuleRecord* record { nullptr };
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
+        bool runsFileInItsTurn { false };
         std::optional<ModuleID> transferredModule { };
         std::optional<ModuleID> runningRequestOfRoot { };
         mutable size_t numberOfEndedRequests { 0 };
@@ -4391,6 +4396,13 @@ private:
     bool hasKey(ModuleID file, const Identifier& key);
     std::optional<ModuleID> fileWithDeferredLoads(const Identifier& key);
     std::optional<ModuleID> m_rootAwaitingLoader;
+    // The CommonJS file that queued a job, so that the loader goes on with m_rootAwaitingLoader. The files that ran before it have ended.
+    std::optional<ModuleID> m_fileInFrontOfLoader;
+    void setRootAwaitingLoader(std::optional<ModuleID> root, std::optional<ModuleID> fileInFront = std::nullopt)
+    {
+        m_rootAwaitingLoader = root;
+        m_fileInFrontOfLoader = fileInFront;
+    }
     RefPtr<MicrotaskQueue> m_deferredJobs;
     VM::SynchronousModuleQueue* m_deferredLoaderSteps { nullptr };
     bool m_isStartingRuntimeModule { false };

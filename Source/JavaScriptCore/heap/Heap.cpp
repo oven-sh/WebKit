@@ -1254,7 +1254,10 @@ void Heap::deleteAllCodeBlocks(DeleteAllCodeEffort effort, bool keepWhatNeedsPar
     RELEASE_ASSERT(!vm.entryScope);
     RELEASE_ASSERT(!m_collectionScope);
 
-    completeAllJITPlans();
+#if ENABLE(JIT)
+    if (auto* worklist = JITWorklist::existingGlobalWorklistOrNull())
+        worklist->cancelAllPlansForVM(vm);
+#endif
 
     HashSet<SymbolTable*> unfinishedModuleScopes;
     if (!keepWhatNeedsParsing && m_jsModuleRecordSpace) {

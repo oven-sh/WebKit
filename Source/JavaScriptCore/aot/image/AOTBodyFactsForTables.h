@@ -40,6 +40,7 @@ struct ObjectOfKeyedLookup {
 
 struct BodyFactsForTables {
     BitVector functionsThatOnlyReturn;
+    BitVector closuresWithTailCalls;
     Vector<FieldReturnedByGetter> fieldsReturnedByGetters;
     Vector<CaptureReturnedByFunction> capturesReturnedByFunctions;
     Vector<ObjectOfKeyedLookup> objectsOfKeyedLookups;

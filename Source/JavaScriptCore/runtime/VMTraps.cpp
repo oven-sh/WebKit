@@ -269,6 +269,7 @@ public:
         if (m_scheduled)
             return;
         m_scheduled = true;
+        m_numberOfAttempts = 0;
         VMTraps::queue().dispatch([protectedThis = Ref { *this }] {
             protectedThis->work();
         });
@@ -337,7 +338,11 @@ private:
             ASSERT(m_scheduled);
         }
 
-        VMTraps::queue().dispatchAfter(1_ms, [protectedThis = Ref { *this }] {
+        // An attempt fails if it interrupts C++ code. A loop that spends nearly all its time there, such as one around Date.now(), takes
+        // hundreds of attempts, so a thread that has to end is interrupted more often at first.
+        constexpr unsigned maxFastAttempts = 500;
+        bool isFast = vm.traps().hasTrapBit(NeedTermination) && m_numberOfAttempts++ < maxFastAttempts;
+        VMTraps::queue().dispatchAfter(isFast ? 50_us : 1_ms, [protectedThis = Ref { *this }] {
             protectedThis->work();
         });
     }
@@ -346,6 +351,7 @@ private:
     Box<Lock> m_lock;
     Box<Condition> m_condition;
     bool m_scheduled { false };
+    unsigned m_numberOfAttempts { 0 };
 };
 
 #endif // ENABLE(SIGNAL_BASED_VM_TRAPS)

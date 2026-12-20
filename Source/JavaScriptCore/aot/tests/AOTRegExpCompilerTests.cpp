@@ -245,6 +245,30 @@ static void testOnlyARareFirstCharacterIsSearchedFor()
     AOT_TEST_CHECK(!searchesForOneOfAClass("//+"_s));
 }
 
+static void testALazyRunThatSkipsKeepsTheSearchForTheStart()
+{
+    CPUFeatureSet features = CPUFeatureSet::buildTarget();
+#if CPU(X86_64)
+    features = features.with(CPUFeature::AVX);
+#endif
+    AssemblerPolicy policy = AssemblerPolicy::forImage(features);
+    auto compileNarrow = [&](ASCIILiteral patternString) {
+        CompiledRegExp regExp = compileRegExp({ patternString, { }, summarizeRegExp(patternString, { }), policy, nullptr });
+        AOT_TEST_CHECK(regExp.form == Form::Code);
+        return WTF::move(regExp.code[0]);
+    };
+    auto hasSharedSearch = [](const RegExpCode& code) {
+        return std::ranges::any_of(code.symbols, [](const RegExpSymbol& symbol) {
+            return std::holds_alternative<Yarr::SharedRoutine>(symbol);
+        });
+    };
+
+    auto withoutRun = compileNarrow("[<{&]x"_s);
+    AOT_TEST_CHECK(withoutRun->searchesForStartWithVectors && !hasSharedSearch(*withoutRun));
+    auto withRun = compileNarrow("[<{&]x[^]*?\\*/"_s);
+    AOT_TEST_CHECK(withRun->searchesForStartWithVectors && hasSharedSearch(*withRun));
+}
+
 static std::optional<Yarr::SharedRoutine::FindFirstPairOfUnits> pairSearchedFor(ASCIILiteral patternString, OptionSet<Yarr::Flags> flags, size_t width)
 {
     CompiledRegExp regExp = compileToCode({ patternString, flags });
@@ -383,6 +407,7 @@ std::span<const NativeTest> regExpCompilerTests()
         { "regexp-compiler/compilation-is-thread-independent"_s, testCompilationIsThreadIndependent },
         { "regexp-compiler/one-pattern-serves-both-widths-and-retries"_s, testOnePatternServesBothWidthsAndRetries },
         { "regexp-compiler/only-a-rare-first-character-is-searched-for"_s, testOnlyARareFirstCharacterIsSearchedFor },
+        { "regexp-compiler/a-lazy-run-that-skips-keeps-the-search-for-the-start"_s, testALazyRunThatSkipsKeepsTheSearchForTheStart },
         { "regexp-compiler/two-places-of-one-unit-each-are-searched-for-at-once"_s, testTwoPlacesOfOneUnitEachAreSearchedForAtOnce },
 #if CPU(X86_64)
         { "regexp-compiler/two-prefixes-are-searched-for-at-once"_s, testTwoPrefixesAreSearchedTogether },

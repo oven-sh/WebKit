@@ -1755,9 +1755,18 @@ void loadProgramSymbol(StubAssembler& jit, GPRReg identifierNumber, GPRReg uid, 
     const GPRReg scratch = ownedScratch;
     RELEASE_ASSERT(noOverlap(identifierNumber, uid, scratch, instanceGPR));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.programSymbols)), uid);
-    jit.load32(Address(uid, OBJECT_OFFSETOF(ProgramSymbols, mask)), scratch);
+    jit.move(TrustedImm32(ProgramSymbols::multiplierOfNumber), scratch);
+    jit.mul64(identifierNumber, scratch);
+    jit.urshift64(TrustedImm32(ProgramSymbols::shiftOfProduct), scratch);
+#if CPU(ARM64)
+    // and32() of an address loads into the register that `scratch` is.
+    RELEASE_ASSERT(noOverlap(identifierNumber, uid, scratch, scratchImmediateGPR));
+    jit.load32(Address(uid, OBJECT_OFFSETOF(ProgramSymbols, mask)), scratchImmediateGPR);
+    jit.and32(scratchImmediateGPR, scratch);
+#else
+    jit.and32(Address(uid, OBJECT_OFFSETOF(ProgramSymbols, mask)), scratch);
+#endif
     jit.loadPtr(Address(uid, OBJECT_OFFSETOF(ProgramSymbols, entries)), uid);
-    jit.and32(identifierNumber, scratch);
     jit.lshift32(TrustedImm32(1), scratch);
     jit.getEffectiveAddress(BaseIndex(uid, scratch, CCallHelpers::TimesEight), uid);
     Label nextEntry = jit.label();

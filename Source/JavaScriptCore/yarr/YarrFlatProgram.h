@@ -40,7 +40,11 @@
 #include <wtf/Vector.h>
 #include <wtf/text/StringView.h>
 
-namespace JSC { namespace Yarr {
+namespace JSC {
+
+class VM;
+
+namespace Yarr {
 
 #define FOR_EACH_FLAT_OP_PUSHING_FRAME(macro) \
     macro(Choice) \
@@ -145,6 +149,28 @@ struct FlatFrame {
     uint32_t extra;
 };
 
+// Whether the VM is asked to terminate, or to check a time limit.
+bool shouldStopSearch(VM*);
+bool isAskedToTerminate(VM*);
+
+// A long search asks this now and then.
+struct InterruptionCheck {
+    // Null: nothing ends a search.
+    VM* vm { nullptr };
+    // This many times the search does not look whether a time limit is to be checked: see RegExp::interpretInterruptedSearch().
+    unsigned timesLeftOut { 0 };
+
+    bool shouldStop()
+    {
+        if (timesLeftOut) {
+            --timesLeftOut;
+            return isAskedToTerminate(vm);
+        }
+        return shouldStopSearch(vm);
+    }
+    bool mayHaveStopped() const { return timesLeftOut ? isAskedToTerminate(vm) : shouldStopSearch(vm); }
+};
+
 enum class FlatStartScan : uint8_t { None, OneCharacter, Table, TableBehindPair, RequiredTextsAlone, PrecedingUnitOnly };
 
 class FlatProgram {
@@ -202,6 +228,20 @@ public:
             firstStartFoundByTablesAlone = 0;
     }
 
+    // Whether this search reads no character too often where compiled code may, and so can finish a search that the code has given up.
+    bool canFinishSearchBehindReadLimit() const
+    {
+        // With back references a step may compare text of any length, which nothing limits here.
+        if (captureKeyedMemoRows)
+            return false;
+        // A pattern like /\s+$/ makes no choice, so there is nothing to remember. But this search goes past the starts in a run that has failed, and those too far from a text that every match holds. The JIT tries each.
+        return memoRows || skipsStartsBehindFailedRuns || readsEachRunOnce || !requiredTexts.isEmpty();
+    }
+
+    // Rows that are keyed by positions alone have an entry for each place. Where they are too many for a subject, the table holds a part of it at a time.
+    static constexpr uint64_t maxMemoEntries = 32 * MB / sizeof(uint32_t);
+    bool needsMemoTableInParts(unsigned length) const { return !captureKeyedMemoRows && positionKeyedMemoRows * (static_cast<uint64_t>(length) + 1) > maxMemoEntries; }
+
     void setRequiredTextsAskedLate(const RequiredTexts& texts)
     {
         requiredTexts = texts;
@@ -233,6 +273,10 @@ public:
     // In front of this place there is more to ask than the tables. 1: mayMatchOnlyAtInputStart. The greatest number: skipsStartsBehindFailedRuns.
     unsigned firstStartFoundByTablesAlone { 0 };
     bool skipsStartsBehindFailedRuns { false };
+    // A pattern like /^.*a.*/m: every match begins a line. A search that keeps a table begins at the first that does. From there on a search that fails depends on its position alone.
+    bool beginsLine { false };
+    // Every op that reads an unbounded number of characters is a run that the machine does not read again from each of its places. See matchKnowingLastRuns().
+    bool readsEachRunOnce { false };
     // How every match begins: steps of one unit and runs without an upper bound. Only the last, a run, may have a choice of where to end. See findStartBehindFailedRun().
     struct StepOrRun {
         uint16_t set { 0 };
@@ -287,6 +331,8 @@ public:
     // A subject of middling length whose first unit fits is looked through for the text first: the run alone costs more. Any other when the attempt has gone back this often,
     // and then the attempt begins anew: a short attempt pays nothing, or a bounded look, however long the subject is.
     std::optional<RequiredText> textOfEveryMatch;
+    // With needsNoMatchLimit: all the texts that every match holds. A short search may be over sooner than a search for them, but a long one asks: see matchLongSearch().
+    RequiredTexts textsForLongSearches;
     static constexpr unsigned leastLengthLookedThroughFirst = 256;
     static constexpr unsigned greatestLengthLookedThroughFirst = 4096;
     // A step may walk a run again, so the number does not grow with the subject.
@@ -337,9 +383,16 @@ public:
     // Whether the JIT takes turns off matchLimit for this pattern, and so can give a match up.
     bool jitCountsTurns { false };
     bool countsTurns { false };
+    // The JIT would take turns, but a search does only a limited work at each place: see canTableSaveSteps(). Then jitCountsTurns is false.
+    bool needsNoMatchLimit { false };
+    // With rows for a table of failed searches: a search does only a limited work at each place, and the table would save little of it. Where the table would hold a part of the places and move along, the system would hand
+    // out its pages anew for each part, which takes longer than the search. So such a search goes on without a table: see matchBehindLimit().
+    bool isFasterWithoutTableInParts { false };
+    // With needsNoMatchLimit, for a pattern's first program: after turnsBetweenInterruptions steps another program goes on. See matchLongSearch().
+    bool leavesLongSearches { false };
     // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see FlatMatchPolicy.
     // What counts turns takes longer over a step, so it pays later. 0: it does not stop early.
-    uint8_t stepsPerCharacterBeforeStopping { 0 };
+    mutable uint8_t stepsPerCharacterBeforeStopping { 0 };
     // A lookbehind with a group, a run or a reference is read backward, a surrogate pair is taken as one character, and the table is kept beside references, by a machine of its own,
     // so that the machines for everything else stay small. needsFullMachine: from the start, and then stepsPerCharacterBeforeStopping is 0.
     uint8_t stepsPerCharacterBeforeStoppingOnFullMachine { 0 };
@@ -353,7 +406,7 @@ public:
     bool hasShorterLookbehinds { false };
     std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
     bool needsFullMachine { false };
-    bool isEnteredOutOfLine { false };
+    mutable bool isEnteredOutOfLine { false };
     // The pattern is one set, or a run of at least one of its members: [aeiou], \d+. A match needs no machine.
     bool isOneSetOrRun { false };
     // `^(?:break|case|catch)$`: the subject is one of the texts or there is no match. A match needs no machine: a text is found by its length, its first unit and its last.
@@ -391,6 +444,8 @@ public:
     unsigned runSuffixMemoRows { 0 };
     // Rows whose search also depends on capture bounds that a backreference can still read. See AroundMemoRow::liveCaptureBounds.
     unsigned captureKeyedMemoRows { 0 };
+    // Whether the rows stand for every choice that a search may come to twice in the same state. Then a search with the table takes time that grows with the size of the table.
+    bool remembersEveryChoice { false };
     // The output index of the start of each group that has live bounds.
     Vector<uint32_t> referencedGroups;
     static constexpr unsigned maxReferencedGroups = 8;
@@ -430,6 +485,78 @@ public:
     static constexpr uint32_t enclosureDotMatchesAll = 8;
     // FlatProgramForm::CountsTurns: whoever starts a match sets this to matchLimit, and keeps every other thread from starting one.
     mutable unsigned remainingTurns { 0 };
+    // And where the attempt began in which they ran out, if the search kept no table.
+    mutable unsigned startOfLastAttempt { 0 };
+    // Where the other program goes on with a long search that this one has left: see leavesLongSearches. Every attempt in front of it has failed.
+    mutable std::optional<unsigned> startForLongSearch;
+    // How many places in front of where this search begins have been passed or ruled out before. See PlacesPassedBefore.
+    mutable unsigned placesPassedBefore { 0 };
+    // How many searches have stopped after stepsPerCharacterBeforeStopping and were left to a search with a table of failed searches. Tests ask.
+    mutable unsigned searchesLeftToTable { 0 };
+    // For a search behind the read limit of compiled code, which can go on with it: how many turns the code has made for each place that its attempts have passed. 0: not known.
+    // See MemoTableParts::isOnTrial().
+    mutable uint64_t turnsOfCodeForEachPlace { 0 };
+    // Where the last attempt of such a search began. Every attempt in front of it has failed.
+    mutable std::optional<unsigned> startForCode;
+    // Nothing has been done for the search before it asks for its table. See FailedSearchTable.
+    mutable bool searchBeginsWithTable { false };
+    // About how many operations the last search with a table took, as in workBehindReadLimit. The next one may clear as many entries.
+    mutable uint64_t workOfLastSearchWithTable { 0 };
+    // About how many operations the last searches took and how many characters they have read. Machines that keep a table estimate it, and interpretBehindReadLimit() asks.
+    mutable uint64_t workBehindReadLimit { 0 };
+
+    // The program gives a search up after a number of steps that grows with the length of the subject, so a loop over all matches of one subject would take time that grows with its square if each search
+    // took them. So behind a search that did, the next ones of subjects of the same length begin with the table, until that has done about as much work as the program has done in vain. Then the program has
+    // another turn. Whatever the subjects are, this takes no more than about twice the time that it takes to begin with the table. YarrCodeBlock::startsInInterpreter() does the same for compiled code.
+    struct SearchesWithTableFirst {
+        int64_t workLeft { 0 };
+        unsigned subjectLength { 0 };
+        uint8_t stepsPerCharacterBeforeStopping { 0 };
+        bool isEnteredOutOfLine { false };
+        bool areMade { false };
+        bool hasLeftOutProgram { false };
+        // Only for a pattern's first program, where the table has finished every search that began with it.
+        bool mayBeMade { false };
+    };
+    mutable SearchesWithTableFirst searchesWithTableFirst;
+    static constexpr unsigned workOfEachStep = 8;
+    // A table of so many entries is made of pages. The system takes about as long to hand them out and to take them back as a search takes for this work.
+    static constexpr uint64_t leastMemoEntriesInPages = 64 * KB / sizeof(uint32_t);
+    static constexpr uint64_t workOfReservingPages = 16 * KB;
+
+    // So that match() asks nothing more: it finds no number of steps, and goes out of line.
+    void didTakeStepsInVain(unsigned steps, unsigned subjectLength) const
+    {
+        auto& searches = searchesWithTableFirst;
+        if (searches.areMade || !searches.mayBeMade)
+            return;
+        searches.workLeft = static_cast<int64_t>(workOfEachStep) * steps;
+        searches.subjectLength = subjectLength;
+        searches.stepsPerCharacterBeforeStopping = std::exchange(stepsPerCharacterBeforeStopping, 0);
+        searches.isEnteredOutOfLine = std::exchange(isEnteredOutOfLine, true);
+        searches.areMade = true;
+    }
+    void beginSearchesWithProgram() const
+    {
+        auto& searches = searchesWithTableFirst;
+        stepsPerCharacterBeforeStopping = searches.stepsPerCharacterBeforeStopping;
+        isEnteredOutOfLine = searches.isEnteredOutOfLine;
+        searches.areMade = false;
+    }
+
+    // Null: nothing ends a search.
+    InterruptionCheck* interruptionCheck { nullptr };
+    void setInterruptionCheck(InterruptionCheck* check)
+    {
+        interruptionCheck = check;
+        if (programThatFindsEndsOfRuns)
+            programThatFindsEndsOfRuns->setInterruptionCheck(check);
+        if (programThatStepsBackwardByCharacter)
+            programThatStepsBackwardByCharacter->setInterruptionCheck(check);
+    }
+    bool shouldStop() const { return interruptionCheck && interruptionCheck->shouldStop(); }
+    // Asked behind a search that has given up.
+    bool mayHaveStopped() const { return interruptionCheck && interruptionCheck->mayHaveStopped(); }
 };
 
 // Fast: leaves out every part of the search that it can tell will fail. Where the JIT counts turns it gives up at matchLimit steps, which says nothing about where the JIT gives up. Where the JIT counts none it goes on, as the JIT does.
@@ -446,7 +573,8 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Steps
 // HandsOverEarly. RemembersFromStart is for the checking mode.
 // Where the search goes on to a back reference it depends on the captures too, and its entry holds them. One that has failed before it read a back reference is entered by its position alone.
 // RemembersBehindMatchLimit: the JIT has given the match up, so this gives up soon where the table does not keep it in linear time.
-enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart, RemembersBehindMatchLimit };
+// RemembersWhereTableFits: the JIT has read the same characters again and again. With the table the time grows with the square of the subject at most, so this gives up only where it has none.
+enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart, RemembersBehindMatchLimit, RemembersWhereTableFits };
 
 enum class FlatProgramDecline : uint8_t {
     ClassWithStrings,
@@ -467,6 +595,25 @@ struct RegExpMatchOutcome {
 std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgram(const YarrPattern&, FlatProgramForm = FlatProgramForm::Fast);
 // Whether the pattern has a program of each form, and the one that counts turns keeps a table.
 bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, StringView);
+
+// For FlatProgramForm::CountsTurns: takes remainingTurns, and keeps no table.
+JSRegExpResult matchCountingTurnsWithoutTable(const FlatProgram&, StringView input, unsigned start, unsigned* output);
+// A search that begins further on finds the same match, unless it goes back to the start of the line or the program counts turns.
+bool canBeginFurtherOn(const FlatProgram&);
+
+// See YarrGenerator::planReadLimit().
+constexpr unsigned leastReadsBeforeHandingOver = 65536;
+// False: a search with the pattern does only a limited work at each place. So it ends in a time in proportion to the length of the subject, and needs neither a table of failed searches nor a limit.
+// The string is that of the pattern. It is only used for a pattern without the analysis, and may be null.
+bool canTableSaveSteps(const YarrPattern&, StringView patternString);
+// For a pattern whose searches need no limit: after how many turns its code in an image stops to let the caller look at the traps of the VM, and for the texts that every match holds. Every attempt takes fewer.
+unsigned turnsOfInterruptibleImageCode(const YarrPattern& analyzed);
+// Whether compileFlatProgram() declines the pattern for something that it holds. It takes one walk to say so. A pattern that is only too large is not found.
+bool holdsWhatFlatProgramsDecline(const YarrPattern&);
+// Whether interpretBehindReadLimit() will be able to finish a search for the pattern.
+bool canInterpretBehindReadLimit(const YarrPattern& analyzed);
+// Whether a lookbehind has a term with many turns.
+bool hasRunInLookbehind(const YarrPattern&);
 // Whether the JIT takes one off matchLimit for each turn that this repeated group begins: it does where it keeps a context for each turn (YarrGenerator::opCompileParenthesesSubpattern()).
 // It depends on whether the group has anything to go back into. What has been found out about a disjunction is kept, so that each is walked once however deep groups are nested.
 using KnownBacktrackableContent = HashMap<const PatternDisjunction*, bool>;

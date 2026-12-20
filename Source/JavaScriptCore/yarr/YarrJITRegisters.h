@@ -177,6 +177,9 @@ public:
     GPRReg matchingContext { InvalidGPRReg };
     GPRReg freelistRegister { InvalidGPRReg };
 
+    // What regT1 holds at the start is there again where the code has given the match up with JSRegExpResult::JITCodeFailure.
+    bool restoresT1WhenGivingUp { false };
+
     GPRReg returnRegister { InvalidGPRReg };
     GPRReg returnRegister2 { InvalidGPRReg };
 

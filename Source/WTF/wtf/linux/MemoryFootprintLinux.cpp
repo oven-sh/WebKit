@@ -26,12 +26,101 @@
 #include "config.h"
 #include <wtf/MemoryFootprint.h>
 
+#include <array>
+#include <fcntl.h>
+#include <mutex>
+#include <optional>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <wtf/ASCIICType.h>
+#include <wtf/PageBlock.h>
+#include <wtf/StdLibExtras.h>
 #include <wtf/linux/CurrentProcessMemoryStatus.h>
+#include <wtf/text/ParsingUtilities.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 namespace WTF {
 
+// The garbage collector asks for the footprint many times a second while a program allocates, so /proc/self/statm
+// stays open and each question is a single read.
+class OpenStatm {
+public:
+    static const OpenStatm& singleton()
+    {
+        static OpenStatm statm;
+        static std::once_flag onceFlag;
+        std::call_once(onceFlag, [] {
+            statm.open();
+            // The file stays that of the process that opened it, so a child of fork() would read the footprint of
+            // its parent. The number may belong to another file by now, and that one is the child's to keep.
+            pthread_atfork(nullptr, nullptr, [] {
+                if (statm.isStillOpen())
+                    close(statm.m_descriptor);
+                statm.m_descriptor = -1;
+            });
+        });
+        return statm;
+    }
+
+    std::optional<size_t> residentSize() const
+    {
+        if (!isStillOpen())
+            return std::nullopt;
+
+        std::array<char, 256> buffer;
+        ssize_t length = pread(m_descriptor, buffer.data(), buffer.size(), 0);
+        if (length <= 0)
+            return std::nullopt;
+
+        // The first field is the size of the address space and the second is the resident set, both in pages.
+        auto contents = spanReinterpretCast<const Latin1Character>(std::span<const char> { buffer }.first(static_cast<size_t>(length)));
+        skipWhile<isASCIIDigit>(contents);
+        if (auto pages = parseIntegerAllowingTrailingJunk<size_t>(contents))
+            return *pages * pageSize();
+        return std::nullopt;
+    }
+
+private:
+    void open()
+    {
+        int descriptor = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+        if (descriptor >= 0 && descriptor <= STDERR_FILENO) {
+            // The program was started without its standard streams. Leave their numbers free.
+            int duplicate = fcntl(descriptor, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+            close(descriptor);
+            descriptor = duplicate;
+        }
+        if (descriptor < 0)
+            return;
+        struct stat status;
+        if (fstat(descriptor, &status)) {
+            close(descriptor);
+            return;
+        }
+        m_device = status.st_dev;
+        m_inode = status.st_ino;
+        m_descriptor = descriptor;
+    }
+
+    // A program may close every descriptor it finds, for example to become a daemon, and then open another file
+    // under the same number.
+    bool isStillOpen() const
+    {
+        struct stat status;
+        return m_descriptor >= 0 && !fstat(m_descriptor, &status) && status.st_dev == m_device && status.st_ino == m_inode;
+    }
+
+    int m_descriptor { -1 };
+    dev_t m_device { 0 };
+    ino_t m_inode { 0 };
+};
+
 size_t memoryFootprint()
 {
+    if (auto residentSize = OpenStatm::singleton().residentSize())
+        return *residentSize;
+
     ProcessMemoryStatus memoryStatus;
     currentProcessMemoryStatus(memoryStatus);
     return memoryStatus.resident;

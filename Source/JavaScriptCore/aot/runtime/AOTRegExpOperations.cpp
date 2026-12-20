@@ -165,15 +165,9 @@ static JSValue createMatchValue(Instance* instance, RegExpMatchForm form, RegExp
     return createRegExpMatchesArrayForPlainRegExp(vm, globalObject, subject, result, offsets, numSubpatterns);
 }
 
-static ALWAYS_INLINE void findNextMatch(JSGlobalObject* globalObject, RegExp* regExp, JSString* string, StringView source, MatchResult& match)
+static ALWAYS_INLINE uint64_t startOfNextSearch(RegExp* regExp, StringView source, MatchResult match)
 {
-    uint64_t start = match.empty() ? advanceStringIndex(source, source.length(), match.end, regExp->eitherUnicode()) : match.end;
-    if (start > source.length()) {
-        match = MatchResult::failed();
-        return;
-    }
-    int* offsets;
-    match = globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, static_cast<int>(start), &offsets);
+    return match.empty() ? advanceStringIndex(source, source.length(), match.end, regExp->eitherUnicode()) : match.end;
 }
 
 class RunOfMatches {
@@ -200,13 +194,15 @@ public:
 
     ALWAYS_INLINE void findNext(MatchResult& match)
     {
+        uint64_t next = startOfNextSearch(m_regExp, m_source, match);
+        if (next > m_source.length()) {
+            match = MatchResult::failed();
+            return;
+        }
+        unsigned start = static_cast<unsigned>(next);
         if (m_context) [[likely]] {
-            uint64_t start = match.empty() ? advanceStringIndex(m_source, m_source.length(), match.end, m_regExp->eitherUnicode()) : match.end;
-            if (start > m_source.length()) {
-                match = MatchResult::failed();
-                return;
-            }
-            int found = m_source.is8Bit() ? m_regExp->executeImageCode(m_source.span8(), static_cast<unsigned>(start), *m_context) : m_regExp->executeImageCode(m_source.span16(), static_cast<unsigned>(start), *m_context);
+            MatchResult result = m_source.is8Bit() ? m_regExp->executeImageCode(m_source.span8(), start, *m_context) : m_regExp->executeImageCode(m_source.span16(), start, *m_context);
+            int found = static_cast<int>(result.start);
             if (found >= 0) [[likely]] {
                 match = MatchResult(found, m_regExp->ovectorSpan()[1]);
                 m_last = match;
@@ -216,15 +212,25 @@ public:
                 match = MatchResult::failed();
                 return;
             }
+            // Computed anew, so that no match that is found keeps it across the call.
+            RegExp::SearchBehindImageCode search(m_regExp, static_cast<unsigned>(startOfNextSearch(m_regExp, m_source, match)), result);
             m_context.reset();
             if (m_last)
                 m_globalObject->regExpGlobalData().recordMatch(m_vm, m_globalObject, m_regExp, m_string, m_last, false);
             m_last = MatchResult::failed();
+            match = performMatch(search.start());
+            return;
         }
-        findNextMatch(m_globalObject, m_regExp, m_string, m_source, match);
+        match = performMatch(start);
     }
 
 private:
+    MatchResult performMatch(unsigned start)
+    {
+        int* offsets;
+        return m_globalObject->regExpGlobalData().performMatch(m_globalObject, m_regExp, m_string, m_source, static_cast<int>(start), &offsets);
+    }
+
     JSGlobalObject* m_globalObject;
     VM& m_vm;
     RegExp* m_regExp;
@@ -244,7 +250,7 @@ static bool collectMatchesByImageCode(VM& vm, RegExp* regExp, std::span<const Ch
 {
     Yarr::MatchingContextHolder context(vm, regExp, Yarr::MatchFrom::VMThread);
     for (unsigned start = 0; start <= subject.size();) {
-        int found = regExp->executeImageCode(subject, start, context);
+        int found = static_cast<int>(regExp->executeImageCode(subject, start, context).start);
         if (found < 0)
             return found == -1;
         unsigned end = regExp->ovectorSpan()[1];
@@ -718,12 +724,14 @@ static constexpr unsigned replacerOperandsWithoutGroups = 3;
 
 static ALWAYS_INLINE MatchResult performMatchWithGroups(JSGlobalObject* globalObject, VM& vm, RegExp* regExp, JSString* string, StringView source, unsigned start)
 {
+    int* groups;
     if (regExp->hasImageCodeFor(source.is8Bit()) && (source.is8Bit() || !regExp->eitherUnicode())) [[likely]] {
-        int found;
+        MatchResult result;
         {
             Yarr::MatchingContextHolder context(vm, regExp, Yarr::MatchFrom::VMThread);
-            found = source.is8Bit() ? regExp->executeImageCode(source.span8(), start, context) : regExp->executeImageCode(source.span16(), start, context);
+            result = source.is8Bit() ? regExp->executeImageCode(source.span8(), start, context) : regExp->executeImageCode(source.span16(), start, context);
         }
+        int found = static_cast<int>(result.start);
         if (found >= 0) {
             MatchResult match(found, regExp->ovectorSpan()[1]);
             globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, match, false);
@@ -731,8 +739,9 @@ static ALWAYS_INLINE MatchResult performMatchWithGroups(JSGlobalObject* globalOb
         }
         if (found == -1)
             return MatchResult::failed();
+        RegExp::SearchBehindImageCode search(regExp, start, result);
+        return globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, search.start(), &groups);
     }
-    int* groups;
     return globalObject->regExpGlobalData().performMatch(globalObject, regExp, string, source, start, &groups);
 }
 
