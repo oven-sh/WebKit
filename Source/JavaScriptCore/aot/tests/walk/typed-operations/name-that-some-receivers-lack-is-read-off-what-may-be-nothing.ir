@@ -1,0 +1,155 @@
+# a hammer has nicknames and a mark and a saw has neither, and what arrives may also be undefined or null. Off those two the read throws. Off the objects it is the one operation on the slot
+# of ./name-that-some-receivers-lack-is-read-by-one-operation.ir: the check of the receiver stands first, and behind it the read is that of the objects. Under a symbol as under a name
+# function nicknamesOf(t) { if (t is nothing, a Hammer or a Saw) return t.nicknames; return 0; }  function markOf(t) { the same with t[MARK] }  function sealOf(t) { the same with t[SEAL], a symbol that the module makes }
+# the functions are handed to sink, so only the test gives a type
+# RUN: walk f1 f2 f4 mechanisms=none+TypedOperations
+# CHECK-LABEL: code f1:Body
+# CHECK: = RequireObjectCoercible
+# CHECK: = GetSlotOrUndefined {{*}}key="nicknames" receivers=[L1, L2] level=Proven
+# CHECK-NOT: = PropGet
+# CHECK-LABEL: code f2:Body
+# CHECK: = RequireObjectCoercible
+# CHECK: = GetSlotOrUndefined {{*}}key=Symbol.for("mark") receivers=[L1, L2] level=Proven
+# CHECK-NOT: = PropGet
+# CHECK-LABEL: code f4:Body
+# CHECK: = RequireObjectCoercible
+# CHECK: = GetSlotOrUndefined {{*}}key=symbol("seal")@m0:1 receivers=[L1, L2] level=Proven
+# CHECK-NOT: = PropGet
+# the read comes last. Where a guess tells the one layout that has the name by its shape, as it does off a receiver that is an object for certain, the guess stands and the check stays in its failing arm
+# RUN(ALL): walk f1 f2 mechanisms=all
+# ALL-LABEL: code f1:Body
+# ALL: = ShapeTest {{*}}layouts=[L1]
+# ALL: = GetSlot {{*}}key="nicknames" receivers=[L1] level=Proven
+# ALL-NOT: GetSlotOrUndefined
+# ALL-NOT: = PropGet
+# ALL-LABEL: code f2:Body
+# ALL: = ShapeTest {{*}}layouts=[L1]
+# ALL: = GetSlot {{*}}key=Symbol.for("mark") receivers=[L1] level=Proven
+# ALL-NOT: GetSlotOrUndefined
+# ALL-NOT: = PropGet
+# function both(t) { if (t is nothing, a Hammer or a Saw) return [t.nicknames, t.blade]; return 0; }: no layout has both names, so no test of one shape serves both reads, and each is the one operation
+# RUN(BOTH): walk f5 mechanisms=all
+# BOTH-LABEL: code f5:Body
+# BOTH: = RequireObjectCoercible
+# BOTH: = GetSlotOrUndefined {{*}}key="nicknames" receivers=[L1, L2] level=Proven
+# BOTH: = GetSlotOrUndefined {{*}}key="blade" receivers=[L1, L2] level=Proven
+# BOTH-NOT: = PropGet
+# a rasp is handed to code that nobody sees, which may lay anything into it: the read stays a read by name, and no check stands in front of it that the read does not make itself
+# RUN(GAINS): walk f3 mechanisms=none+TypedOperations
+# GAINS-LABEL: code f3:Body
+# GAINS: = PropGet {{*}}key="nicknames"
+# GAINS-NOT: GetSlotOrUndefined
+# GAINS-NOT: RequireObjectCoercible
+# RUN(ANSWER): run-in-shell globalThis.sink = (nicknamesOf, markOf, outOfSight, sealOf, both, ...answers) => { if (!markOf) return; const tell = deed => { try { print(String(deed())); } catch (error) { print(error.constructor.name + ": " + error.message); } }; print(answers.join()); for (const read of [nicknamesOf, markOf, outOfSight, sealOf, both]) for (const nothing of [undefined, null, 7]) tell(() => read(nothing)); };
+# ANSWER: a,,b,,a,c,,a,,,a
+# ANSWER-NEXT: TypeError: undefined is not an object (evaluating 'undefined.nicknames')
+# ANSWER-NEXT: TypeError: null is not an object (evaluating 'null.nicknames')
+# ANSWER-NEXT: 0
+# ANSWER-NEXT: TypeError: undefined is not an object
+# ANSWER-NEXT: TypeError: null is not an object
+# ANSWER-NEXT: 0
+# ANSWER-NEXT: TypeError: undefined is not an object (evaluating 'undefined.nicknames')
+# ANSWER-NEXT: TypeError: null is not an object (evaluating 'null.nicknames')
+# ANSWER-NEXT: 0
+# ANSWER-NEXT: TypeError: undefined is not an object
+# ANSWER-NEXT: TypeError: null is not an object
+# ANSWER-NEXT: 0
+# ANSWER-NEXT: TypeError: undefined is not an object (evaluating 'undefined.nicknames')
+# ANSWER-NEXT: TypeError: null is not an object (evaluating 'null.nicknames')
+# ANSWER-NEXT: 0
+# ANSWER-NEXT: exited with 0
+
+layout L0 name="Tool" module=m0 flags=[IsNeverAllocated]
+layout L1 name="Hammer" module=m0 fields=[{key="name" declared={type=anything} flags=[IsRequired]}, {key="nicknames" declared={type=anything} flags=[IsRequired]}, {key=Symbol.for("mark") declared={type=anything} flags=[IsRequired]}, {key=symbol("seal")@m0:1 declared={type=anything} flags=[IsRequired]}] supertypes=[L0]
+layout L2 name="Saw" module=m0 fields=[{key="name" declared={type=anything} flags=[IsRequired]}, {key="blade" declared={type=anything} flags=[IsRequired]}] supertypes=[L0]
+layout L3 name="Rasp" module=m0 fields=[{key="name" declared={type=anything} flags=[IsRequired]}, {key="grit" declared={type=anything} flags=[IsRequired]}] supertypes=[L0]
+module m0 path="main.ts" displayPath="main.ts" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = NewClosure function=f2
+    v4 = NewClosure function=f3
+    v5 = String string="a"
+    v6 = String string="b"
+    v7 = Builtin builtin=Symbol
+    v8 = String string="seal"
+    v9 = Call v7, -, v8 calleeName="Symbol" callNumber=1
+    v10 = String string="c"
+    v11 = NewObject -, v5, v5, v6, v10 layout=L1 fields=[0, 1, 2, 3]
+    v12 = NewObject -, v5, v5 layout=L2 fields=[0, 1]
+    v13 = NewClosure function=f4
+    v14 = NewClosure function=f5
+    v15 = Call v2, -, v11
+    v16 = Call v2, -, v12
+    v17 = Call v3, -, v11
+    v18 = Call v3, -, v12
+    v19 = Call v4, -, v11
+    v20 = Call v13, -, v11
+    v21 = Call v13, -, v12
+    v22 = Call v14, -, v11
+    v23 = Call v14, -, v12
+    v24 = Call v1, -, v2, v3, v4, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23
+    v25 = NewObject -, v5, v5 layout=L3 fields=[0, 1]
+    v26 = Call v1, -, v25
+    Return v24
+}
+function f1 name="nicknamesOf" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeTest v0 testedType=undefined|null|L1|L2
+    Branch v1 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v2):
+    v3 = PropGet v2 key="nicknames"
+    Return v3
+  b2(v4):
+    v5 = Integer
+    Return v5
+}
+function f2 name="markOf" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeTest v0 testedType=undefined|null|L1|L2
+    Branch v1 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v2):
+    v3 = PropGet v2 key=Symbol.for("mark")
+    Return v3
+  b2(v4):
+    v5 = Integer
+    Return v5
+}
+function f3 name="nicknamesOfWhatIsOutOfSight" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeTest v0 testedType=undefined|null|L1|L3
+    Branch v1 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v2):
+    v3 = PropGet v2 key="nicknames"
+    Return v3
+  b2(v4):
+    v5 = Integer
+    Return v5
+}
+function f4 name="sealOf" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeTest v0 testedType=undefined|null|L1|L2
+    Branch v1 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v2):
+    v3 = PropGet v2 key=symbol("seal")@m0:1
+    Return v3
+  b2(v4):
+    v5 = Integer
+    Return v5
+}
+function f5 name="both" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeTest v0 testedType=undefined|null|L1|L2
+    Branch v1 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v2):
+    v3 = PropGet v2 key="nicknames"
+    v4 = PropGet v2 key="blade"
+    v5 = NewArray v3, v4 contents=anything
+    Return v5
+  b2(v6):
+    v7 = Integer
+    Return v7
+}
