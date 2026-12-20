@@ -2236,11 +2236,21 @@ add_custom_command(
     COMMAND ${PYTHON_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/yarr/generateYarrCanonicalizeUnicode ${JAVASCRIPTCORE_DIR}/ucd/CaseFolding.txt ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrCanonicalizeUnicode.cpp
     VERBATIM)
 
+# YarrCanonicalizeUCS2.cpp is checked in, and it is what YarrCanonicalizeUCS2.js writes from ucd/. The build fails when it is not,
+# so no lane has a table of another version of Unicode than the one that YarrUnicodeDataVersion.h names.
+add_custom_command(
+    OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrCanonicalizeUCS2.checked
+    MAIN_DEPENDENCY ${TOOLS_DIR}/Scripts/check-yarr-canonicalize-ucs2.ts
+    DEPENDS ${JAVASCRIPTCORE_DIR}/yarr/YarrCanonicalizeUCS2.js ${JAVASCRIPTCORE_DIR}/yarr/YarrCanonicalizeUCS2.cpp ${JAVASCRIPTCORE_DIR}/ucd/UnicodeData.txt ${JAVASCRIPTCORE_DIR}/ucd/CaseFolding.txt
+    COMMAND ${BUN_EXECUTABLE} ${TOOLS_DIR}/Scripts/check-yarr-canonicalize-ucs2.ts
+    COMMAND ${CMAKE_COMMAND} -E touch ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrCanonicalizeUCS2.checked
+    VERBATIM)
+
 # The version of Unicode of ucd/, for whoever links JavaScriptCore with an ICU: jsc.cpp here, and Bun.
 add_custom_command(
     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrUnicodeDataVersion.h
     MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/yarr/generateYarrUnicodeDataVersion.py
-    DEPENDS ${JavaScriptCore_UCD_FILES}
+    DEPENDS ${JavaScriptCore_UCD_FILES} ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrCanonicalizeUCS2.checked
     COMMAND ${PYTHON_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/yarr/generateYarrUnicodeDataVersion.py ${JAVASCRIPTCORE_DIR}/ucd ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrUnicodeDataVersion.h
     VERBATIM)
 list(APPEND JavaScriptCore_HEADERS ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrUnicodeDataVersion.h)

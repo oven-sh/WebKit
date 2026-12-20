@@ -3,7 +3,7 @@
 // Source/JavaScriptCore/yarr/YarrCanonicalizeUCS2.cpp is checked in, and it is what YarrCanonicalizeUCS2.js writes from
 // Source/JavaScriptCore/ucd. Fails when the two differ, which is what an update of ucd/ alone leaves behind: the tables
 // of /iu and of \p{...} are made from ucd/ by the build, and this one is not. --write: writes the file.
-// Needs no build: the generator reads ucd/ and nothing of the engine that runs it.
+// The build of JavaScriptCore runs this (CMakeLists.txt). The generator reads ucd/ and nothing of the engine that runs it.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
