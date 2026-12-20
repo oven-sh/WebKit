@@ -3732,17 +3732,35 @@ void WriterOfLink::writeCopiesOfRecords()
 {
     if (writesWhatIsExpected())
         return;
-    m_tables.copiesOfRecords = collectInParallel<LinkedCopyOfRecord>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<LinkedCopyOfRecord>& copies) {
+    struct Copy {
+        FunctionID function;
+        ValueID site;
+        FlowNodeID records;
+    };
+    Vector<Copy> found = collectInParallel<Copy>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<Copy>& copies) {
         if (!m_flow.reached.get(index))
             return;
         FunctionID function(index);
-        size_t first = copies.size();
         for (const SummaryChange& change : m_flow.summaries.at(function).changes) {
             if (m_flow.copyKeepsLayouts(function, change))
-                copies.append(LinkedCopyOfRecord { function, change.site, typeIDOf(m_flow.typeAt(m_flow.nodeOf(function, change.subject))) });
+                copies.append(Copy { function, change.site, m_flow.nodeOf(function, change.subject) });
         }
-        std::ranges::sort(copies.mutableSpan().subspan(first), { }, &LinkedCopyOfRecord::site);
     });
+
+    Vector<LinkedCopyOfRecord> copies;
+    copies.reserveInitialCapacity(found.size());
+    for (const Copy& copy : found)
+        copies.append(LinkedCopyOfRecord { copy.function, copy.site, TypeID() });
+    writeTypedPositionsOnAllThreads(m_flow, m_flow.program.types, static_cast<unsigned>(found.size()), [](TypesOfThreadInLink types) {
+        s_typesOfThread = types;
+    }, [&](unsigned place) {
+        copies[place].records = typeIDOf(m_flow.typeAt(found[place].records));
+        return isOfProgramInLink(copies[place].records);
+    });
+    std::ranges::stable_sort(copies, { }, [](const LinkedCopyOfRecord& copy) {
+        return std::pair { copy.function.index(), copy.site.index() };
+    });
+    m_tables.copiesOfRecords = WTF::move(copies);
 }
 
 void WriterOfLink::writeContentsAtOperations()

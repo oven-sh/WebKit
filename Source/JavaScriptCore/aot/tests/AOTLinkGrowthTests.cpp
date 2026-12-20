@@ -188,6 +188,57 @@ static void testCalleesOfCallStayAsListedInRecordAndBeyondIt()
     }
 }
 
+static String functionsThatEachCopyRecordOfTheirOwnForLinkGrowthTests(unsigned numberOfFunctions)
+{
+    StringBuilder text;
+    for (unsigned index = 0; index < numberOfFunctions; ++index) {
+        for (auto [place, name] : { std::pair { 0u, "a"_s }, std::pair { 1u, "b"_s } })
+            text.append("layout L"_s, 2 * index + place, " module=m0 fields=[{key=\""_s, name, index, "\" declared={type=anything} flags=[IsRequired]}]\n"_s);
+    }
+    text.append("module m0 path=\"main.js\" displayPath=\"main.js\" body=f0\nentry module=m0\n"_s);
+    text.append("function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {\n  b0():\n    v0 = Builtin builtin=GlobalThis\n    v1 = PropGet v0 key=\"given\" [isFreeName]\n"_s);
+    for (unsigned index = 0; index < numberOfFunctions; ++index)
+        text.append("    v"_s, 2 * index + 2, " = NewClosure function=f"_s, index + 1, "\n    v"_s, 2 * index + 3, " = Call v"_s, 2 * index + 2, ", -, v1 calleeName=\"copy\"\n"_s);
+    text.append("    Return v1\n}\n"_s);
+    for (unsigned index = 0; index < numberOfFunctions; ++index) {
+        text.append("function f"_s, index + 1, " name=\"copy\" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {\n  b0(v0: anything):\n    Branch v0 -> taken b1(), notTaken b2()\n"_s);
+        text.append("  b1():\n    v1 = NewObject -, v0 layout=L"_s, 2 * index, " fields=[0]\n    v2 = FinishObject v1\n    Jump -> next b3(v2)\n"_s);
+        text.append("  b2():\n    v3 = NewObject -, v0 layout=L"_s, 2 * index + 1, " fields=[0]\n    v4 = FinishObject v3\n    Jump -> next b3(v4)\n"_s);
+        text.append("  b3(v5: anything):\n    v6 = CopyObject v5\n    Return v0\n}\n"_s);
+    }
+    return text.toString();
+}
+
+// No other table has the type of what is copied, so that it is made for the copy.
+static void testTypesOfCopiedRecordsHaveNumbersThatOneThreadGives()
+{
+    constexpr unsigned numberOfFunctions = 1000;
+    String text = functionsThatEachCopyRecordOfTheirOwnForLinkGrowthTests(numberOfFunctions);
+    Vector<std::pair<uint32_t, uint32_t>> ofOneThread;
+    for (unsigned numberOfThreads : { 1u, 2u, 8u, 8u, 8u, 8u, 16u, 16u }) {
+        runOnBuildThread([&] {
+            Wire::CompileOptions options = makeOptionsOfTestedProgram();
+            options.threadCount = numberOfThreads;
+            BuildContext build(options);
+            std::unique_ptr<Program> parsed = parseProgram(withStandInLibrary(text), build);
+            AOT_TEST_CHECK(parsed);
+            StagedBuild stages(WTF::move(parsed), build);
+            AOT_TEST_CHECK(stages.facts());
+            Vector<std::pair<uint32_t, uint32_t>> types;
+            for (const LinkedCopyOfRecord& copy : stages.facts()->linked().copiesOfRecords) {
+                if (copy.function.index() && copy.function.index() <= numberOfFunctions)
+                    types.append({ copy.function.index(), copy.records.bits() });
+            }
+            AOT_TEST_CHECK(types.size() == numberOfFunctions);
+            AOT_TEST_CHECK(std::ranges::none_of(types, [](const auto& type) { return !type.second; }));
+            if (numberOfThreads == 1)
+                ofOneThread = WTF::move(types);
+            else
+                AOT_TEST_CHECK(types == ofOneThread);
+        });
+    }
+}
+
 static void testTellingNameOfFunctionAgainDoesNothing()
 {
     runOnBuildThread([&] {
@@ -219,6 +270,7 @@ std::span<const NativeTest> linkGrowthTests()
         { "link-growth/callees-of-a-call-stay-as-listed-in-the-record-and-beyond-it"_s, testCalleesOfCallStayAsListedInRecordAndBeyondIt },
         { "link-growth/the-rehearsal-of-regexp-texts-opens-as-many-regions-as-a-number-says"_s, testRehearsalOpensAsManyRegionsAsNumberSays },
         { "link-growth/telling-the-name-of-a-function-again-does-nothing"_s, testTellingNameOfFunctionAgainDoesNothing },
+        { "link-growth/the-types-of-copied-records-have-the-numbers-that-one-thread-gives"_s, testTypesOfCopiedRecordsHaveNumbersThatOneThreadGives },
     };
     return tests;
 }
