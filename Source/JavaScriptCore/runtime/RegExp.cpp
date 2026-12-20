@@ -620,6 +620,7 @@ NEVER_INLINE int RegExp::matchInStateBehindLimitOfImageCode(JSGlobalObject* null
 
 int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchWithImageCode);
     ASSERT(m_state == ImageCode);
     if (startOffset > s.length())
         return -1;
@@ -726,6 +727,7 @@ void RegExp::countInterpretedMatch(VM& vm)
 #if ENABLE(YARR_JIT)
 MatchResult RegExp::continueInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, MatchResult interrupted)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::continueInterruptedSearch);
 #if ENABLE(AOT)
     const bool isCodeFromImage = isFromImage();
 #else
@@ -787,6 +789,7 @@ NEVER_INLINE MatchResult RegExp::matchBehindLongSearch(JSGlobalObject* nullOrGlo
 
 NEVER_INLINE int RegExp::matchBehindMatchLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, static_cast<int (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned, int*)>(&RegExp::matchBehindMatchLimit));
     // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
     if (Yarr::remembersFailedSearches(*m_regExpBytecode)) {
         Locker locker { cellLock() };
@@ -805,6 +808,7 @@ NEVER_INLINE int RegExp::matchBehindMatchLimit(JSGlobalObject* nullOrGlobalObjec
 
 NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, static_cast<MatchResult (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned)>(&RegExp::matchBehindMatchLimit));
     Vector<int, 32> offsetVector;
     offsetVector.grow(offsetVectorSize());
     int result = matchBehindMatchLimit(nullOrGlobalObject, vm, s, startOffset, offsetVector.mutableSpan().data());
@@ -870,6 +874,7 @@ std::optional<int> RegExp::interpretInStateBehindLimit(JSGlobalObject* nullOrGlo
 
 NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, static_cast<int (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned, std::span<int>)>(&RegExp::matchInStateBehindLimit));
 #if ENABLE(AOT)
     if (m_state == ImageCodeBehindLimit)
         return matchInStateBehindLimitOfImageCode(nullOrGlobalObject, vm, s, startOffset, ovector.data());
@@ -887,6 +892,7 @@ NEVER_INLINE int RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObj
 
 NEVER_INLINE MatchResult RegExp::matchInStateBehindLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, static_cast<MatchResult (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned)>(&RegExp::matchInStateBehindLimit));
 #if ENABLE(AOT)
     if (m_state == ImageCodeBehindLimit) {
         Vector<int, 32> offsetVector;
@@ -983,6 +989,7 @@ NEVER_INLINE std::optional<MatchResult> RegExp::matchBeforeTableIsMade(JSGlobalO
 
 NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned startOfLastAttempt)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, static_cast<int (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned, int*, unsigned)>(&RegExp::matchBehindReadLimit));
     // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
     PaceOfCode pace;
     Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
@@ -1038,6 +1045,7 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
 
 NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, unsigned startOfLastAttempt)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, static_cast<MatchResult (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned, unsigned)>(&RegExp::matchBehindReadLimit));
     // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
     PaceOfCode pace;
     Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
@@ -1227,6 +1235,7 @@ bool RegExp::terminateIfRequested(JSGlobalObject* nullOrGlobalObject, VM& vm)
 
 NEVER_INLINE int RegExp::interpretInterruptedSearch(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
 {
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::interpretInterruptedSearch);
     int result;
     unsigned timesLeftOut = 0;
     do {
