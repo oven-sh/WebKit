@@ -262,6 +262,80 @@ static void testSlowVersionComesBehindTheOtherUnitsOfItsCycle()
     });
 }
 
+static constexpr unsigned numberOfWeighedFeatures = 8;
+
+static Typed::CodeUnit callerOfWeighedFeature(unsigned feature)
+{
+    return { FunctionID(2 * feature + 2), Typed::CodeRole::Body };
+}
+
+static Typed::CodeUnit calleeOfWeighedFeature(unsigned feature)
+{
+    return { FunctionID(2 * feature + 1), Typed::CodeRole::Body };
+}
+
+static void withQueueOfWeighedFeatures(unsigned heavyFeature, std::span<const Typed::CodeUnit> seeds, NOESCAPE const Invocable<void(UnitQueue&)> auto& functor)
+{
+    withProgramOfQueueTests(featuresUnderOneNameForQueueTests(numberOfWeighedFeatures), [&](const ProgramOfQueueTests& program) {
+        FunctionID heavy = calleeOfWeighedFeature(heavyFeature).function;
+        AOT_TEST_CHECK(program.arrivals.takesWhatWasLeft(heavy));
+        UnitQueue queue(program.program, program.conventions, program.linked, program.arrivals, 2);
+        Vector<uint32_t> weights(program.conventions.numberOfFunctions(), [&](size_t function) {
+            if (function == heavy.index())
+                return UINT32_MAX;
+            return function == calleeOfWeighedFeature((heavyFeature + 1) % numberOfWeighedFeatures).function.index() ? UINT32_MAX / 2 : 1u;
+        });
+        queue.putLongChainsFirst(weights.span());
+        ParallelLoops loops(1);
+        queue.addSeeds(seeds, loops);
+        functor(queue);
+    });
+}
+
+static void testLongestChainIsTakenFirstAndInOrder()
+{
+    Vector<Typed::CodeUnit> seeds(numberOfWeighedFeatures, callerOfWeighedFeature);
+    for (unsigned heavy = 0; heavy < numberOfWeighedFeatures; ++heavy) {
+        withQueueOfWeighedFeatures(heavy, seeds.span(), [&](UnitQueue& queue) {
+            AOT_TEST_CHECK(queue.take(0) == callerOfWeighedFeature(heavy));
+            queue.mention(0, calleeOfWeighedFeature(heavy));
+
+            std::optional<Typed::CodeUnit> takenWhileCallerIsOpen = queue.take(1);
+            AOT_TEST_CHECK(takenWhileCallerIsOpen == callerOfWeighedFeature((heavy + 1) % numberOfWeighedFeatures));
+            queue.didFinish(1);
+
+            queue.didFinish(0);
+            AOT_TEST_CHECK(queue.take(1) == calleeOfWeighedFeature(heavy));
+            queue.didFinish(1);
+
+            unsigned numberLeft = 0;
+            for (; queue.take(0); queue.didFinish(0))
+                ++numberLeft;
+            AOT_TEST_CHECK(numberLeft == numberOfWeighedFeatures - 2);
+        });
+    }
+}
+
+static void testWaitingThreadGetsUrgentUnit()
+{
+    Typed::CodeUnit caller = callerOfWeighedFeature(0);
+    // The other thread has not begun, is looking, or sleeps.
+    for (Seconds delay : { 0_us, 20_us, 20_ms }) {
+        withQueueOfWeighedFeatures(0, singleElementSpan(caller), [&](UnitQueue& queue) {
+            AOT_TEST_CHECK(queue.take(0) == caller);
+            std::optional<Typed::CodeUnit> taken;
+            Ref other = Thread::create("AOT queue test"_s, [&] {
+                taken = queue.take(1);
+            });
+            WTF::sleep(delay);
+            queue.mention(0, calleeOfWeighedFeature(0));
+            queue.didFinish(0);
+            other->waitForCompletion();
+            AOT_TEST_CHECK(taken == calleeOfWeighedFeature(0));
+        });
+    }
+}
+
 static void testSeedIsMentionedByWhoeverDoesNotLeadToIt()
 {
     withMethodWithAGuard([](const PreparedProgram& prepared, std::span<const Typed::CodeUnit> seeds) {
@@ -297,6 +371,8 @@ std::span<const NativeTest> unitQueueTests()
         { "unit-queue/who-may-name-a-function-grows-with-the-program"_s, testWhoMayNameAFunctionGrowsWithTheProgram },
         { "unit-queue/readers-of-a-table-under-unknown-keys-name-one-group"_s, testReadersOfATableUnderUnknownKeysNameOneGroup },
         { "unit-queue/a-slow-version-comes-behind-the-other-units-of-its-cycle"_s, testSlowVersionComesBehindTheOtherUnitsOfItsCycle },
+        { "unit-queue/the-longest-chain-is-taken-first-and-in-order"_s, testLongestChainIsTakenFirstAndInOrder },
+        { "unit-queue/a-waiting-thread-gets-an-urgent-unit"_s, testWaitingThreadGetsUrgentUnit },
         { "unit-queue/a-seed-is-mentioned-by-whoever-does-not-lead-to-it"_s, testSeedIsMentionedByWhoeverDoesNotLeadToIt },
     };
     return tests;

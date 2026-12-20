@@ -2112,6 +2112,19 @@ static NEVER_INLINE Vector<LinkedGetterAtRead> findGettersReadOffTablesWhileWays
         uint32_t target;
         uint32_t table;
     };
+    struct SourceOfField {
+        std::pair<uint32_t, uint32_t> field;
+        uint32_t node;
+    };
+    auto listSourcesOfFields = [](const ThinSummary& summary) {
+        Vector<SourceOfField> sources;
+        for (const SummaryEdge& edge : summary.edges) {
+            if (const SummaryNode& to = summary.nodes[edge.to]; to.kind == SummaryNode::Kind::Field)
+                sources.append({ { static_cast<uint32_t>(to.first), static_cast<uint32_t>(to.second) }, edge.from });
+        }
+        AOT::sort(sources, { }, &SourceOfField::field);
+        return sources;
+    };
     Vector<Helper> helpers;
     for (size_t index : flow.reached) {
         FunctionID function(static_cast<uint32_t>(index));
@@ -2132,6 +2145,7 @@ static NEVER_INLINE Vector<LinkedGetterAtRead> findGettersReadOffTablesWhileWays
         }
         if (summary.inspections.isEmpty() || !std::ranges::contains(summary.inspections, ThinSummary::Inspection::Kind::ListsKeys, &ThinSummary::Inspection::kind))
             continue;
+        std::optional<Vector<SourceOfField>> sourcesOfFields;
         for (const SummaryCall& call : summary.calls) {
             if (call.isConstruction || call.passesList || call.numberOfArguments < 3 || (call.callee != SummaryCall::Callee::Value && call.callee != SummaryCall::Callee::Builtin))
                 continue;
@@ -2146,18 +2160,16 @@ static NEVER_INLINE Vector<LinkedGetterAtRead> findGettersReadOffTablesWhileWays
             std::optional<uint32_t> fieldOfGetter = program.at(LayoutID(descriptor.first)).findField(get);
             if (!fieldOfGetter)
                 continue;
+            if (!sourcesOfFields)
+                sourcesOfFields = listSourcesOfFields(summary);
+            auto sources = std::ranges::equal_range(*sourcesOfFields, std::pair<uint32_t, uint32_t>(descriptor.first, *fieldOfGetter), { }, &SourceOfField::field);
+            if (sources.size() != 1)
+                continue;
             uint32_t table = noSummaryNode;
-            unsigned numberOfSources = 0;
-            for (const SummaryEdge& edge : summary.edges) {
-                const SummaryNode& to = summary.nodes[edge.to];
-                if (to.kind != SummaryNode::Kind::Field || to.first != descriptor.first || to.second != *fieldOfGetter)
-                    continue;
-                ++numberOfSources;
-                const SummaryNode& from = summary.nodes[edge.from];
-                if (from.kind == SummaryNode::Kind::ResultOfAccess && summary.accesses[from.first].kind == SummaryAccess::Kind::Read && !summary.accesses[from.first].key && summary.accesses[from.first].keyNode != noSummaryNode)
-                    table = summary.accesses[from.first].subject;
-            }
-            if (numberOfSources != 1 || table == noSummaryNode)
+            const SummaryNode& from = summary.nodes[sources.front().node];
+            if (from.kind == SummaryNode::Kind::ResultOfAccess && summary.accesses[from.first].kind == SummaryAccess::Kind::Read && !summary.accesses[from.first].key && summary.accesses[from.first].keyNode != noSummaryNode)
+                table = summary.accesses[from.first].subject;
+            if (table == noSummaryNode)
                 continue;
             bool listsKeysOfTable = std::ranges::any_of(summary.inspections, [&](const ThinSummary::Inspection& inspection) {
                 return inspection.kind == ThinSummary::Inspection::Kind::ListsKeys && inspection.subject == table;
@@ -4859,7 +4871,9 @@ void WriterOfLink::forEachArmMethod(const ThinSummary& caller, const SummaryCall
     Vector<FunctionID, maxMethods> methods;
     auto append = [&](std::span<const FunctionID> listed) {
         for (FunctionID method : listed) {
-            if (methods.size() <= maxMethods && !methods.contains(method))
+            if (methods.size() > maxMethods)
+                return;
+            if (!methods.contains(method))
                 methods.append(method);
         }
     };
