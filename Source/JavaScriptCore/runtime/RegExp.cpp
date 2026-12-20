@@ -1228,7 +1228,17 @@ bool RegExp::terminateIfRequested(JSGlobalObject* nullOrGlobalObject, VM& vm)
         return false;
     // This looks for the exception itself, and may be called again before the caller has looked.
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    // That may search with this RegExp again. Such a search has passed no places yet.
+    const Yarr::FlatProgram* program = m_regExpBytecode ? m_regExpBytecode->m_flatProgram.get() : nullptr;
+    unsigned placesPassed = program ? std::exchange(program->placesPassedBefore, 0) : 0;
+    unsigned placesPassedByCaller = m_regExpJITCode ? m_regExpJITCode->placesPassedByCaller() : 0;
+    if (placesPassedByCaller)
+        m_regExpJITCode->setPlacesPassedByCaller(0);
     vm.traps().handleTraps(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck);
+    if (program)
+        program->placesPassedBefore = placesPassed;
+    if (placesPassedByCaller)
+        m_regExpJITCode->setPlacesPassedByCaller(placesPassedByCaller);
     RETURN_IF_EXCEPTION(scope, true);
     return false;
 }

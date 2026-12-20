@@ -337,7 +337,7 @@ private:
 
     void byteCodeCompileIfNecessary(VM*, BytecodeIsFor = BytecodeIsFor::Interpreter);
     // For a search that has stopped with JSRegExpResult::Interrupted. Where the VM terminates, the exception is thrown and there is no match. Else these go on with the search.
-    static bool terminateIfRequested(JSGlobalObject*, VM&);
+    bool terminateIfRequested(JSGlobalObject*, VM&);
     int interpretInterruptedSearch(JSGlobalObject*, VM&, StringView, unsigned startOffset, int* offsetVector);
 #if ENABLE(YARR_JIT)
     // May return JSRegExpResult::JITCodeFailure. The offsets are null for code that only matches.
