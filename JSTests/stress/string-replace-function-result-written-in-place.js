@@ -165,6 +165,8 @@ shouldBe("a-b".replace(/-/g, (match, offset, string) => string), "aa-bb");
 
 // Which results are still ropes after the call. A rope that is made for a match is written from its strings and
 // stays a rope. A rope that is likely to be copied again is made flat when it is returned.
+// A collection that sees a rope between its making and its return makes it one of the second kind. So a replacer
+// here allocates nothing after its result, and a check asks for some rope among the results, not for a rope each.
 {
     const loops = [
         (replacer) => "a-b-c-d-e-f".replace(/-/g, replacer),
@@ -180,21 +182,41 @@ shouldBe("a-b".replace(/-/g, (match, offset, string) => string), "aa-bb");
             result = rope(result, String(i % 10));
         return result;
     };
+    // The results of the five calls of one replace().
+    const results = ["", "", "", "", ""];
+    let count = 0;
+    const keeping = (make) => {
+        count = 0;
+        return (match, offset) => results[count++] = make(match, offset);
+    };
+    const ropesAmongResults = () => {
+        shouldBe(count, 5);
+        return results.filter(isRope).length;
+    };
     for (const loop of loops) {
         // Made for the match: of two strings, around the match, and of as many strings as are walked (8 strings and
         // the 7 ropes that join them).
-        let results = [];
-        loop((match, offset) => (results.push(rope("<" + offset, ">")), results.at(-1)));
-        shouldBe(results.every(isRope), true);
-        results = [];
-        loop((match) => (results.push("<" + match + ">"), results.at(-1)));
-        shouldBe(results.every(isRope), true);
-        results = [];
-        loop(() => (results.push(chain(7)), results.at(-1)));
-        shouldBe(results.every(isRope), true);
+        loop(keeping((match, offset) => rope("<" + offset, ">")));
+        shouldBe(ropesAmongResults() > 0, true);
+        loop(keeping((match) => "<" + match + ">"));
+        shouldBe(ropesAmongResults() > 0, true);
+        loop(keeping(() => chain(7)));
+        shouldBe(ropesAmongResults() > 0, true);
+
+        // A rope of more strings than that.
+        loop(keeping(() => chain(8)));
+        shouldBe(ropesAmongResults(), 0);
+        loop(keeping(() => chain(40)));
+        shouldBe(ropesAmongResults(), 0);
+
+        // A rope that the result before it is a part of: not every result stays a rope.
+        let last = "x";
+        loop(keeping((match) => last = rope(last, match)));
+        shouldBe(ropesAmongResults() > 0, true);
+        shouldBe(ropesAmongResults() < 5, true);
 
         // The same rope again, and three ropes in turn for five matches. The third one is returned once: it stays a
-        // rope unless a collection ran since it was made, so nothing is said about it.
+        // rope unless a collection saw it, so nothing is said about it.
         const same = rope("<", "same>");
         loop(() => same);
         shouldBe(isRope(same), false);
@@ -215,19 +237,5 @@ shouldBe("a-b".replace(/-/g, (match, offset, string) => string), "aa-bb");
         let calls = 0;
         shouldBe(loop(() => ++calls === 1 ? old : "").includes("<old>"), true);
         shouldBe(isRope(old), false);
-
-        // A rope of more strings than that.
-        results = [];
-        loop(() => (results.push(chain(8)), results.at(-1)));
-        shouldBe(results.some(isRope), false);
-        results = [];
-        loop(() => (results.push(chain(40)), results.at(-1)));
-        shouldBe(results.some(isRope), false);
-
-        // A rope that the result before it is a part of: one result in two stays a rope.
-        let last = "x";
-        results = [];
-        loop((match) => (results.push(last = rope(last, match)), last));
-        shouldBe(results.map(isRope).join(), "true,false,true,false,true");
     }
 }
