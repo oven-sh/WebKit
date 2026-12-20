@@ -4047,8 +4047,9 @@ static bool isOnlyReadFromByNameInLinkAccesses(const BodyIndex& index, ValueID i
                     ValueID callee = value.as<Opcode::Call>().calleeOperand();
                     isReceiverOfWhatNameFound = callee && !index.isParameter(callee) && index.opcodeOf(callee) == Opcode::PropGet && index.value(callee).as<Opcode::PropGet>().objectOperand() == id;
                 }
-                bool isOnlyLookedAt = (value.operandUses(operandIndex) - OperandUses { OperandUse::Inspects }).isEmpty();
-                goesElsewhere |= !readsName && !isReceiverOfWhatNameFound && !isOnlyLookedAt;
+                // A store on it, or a built-in that writes on what it is handed, is followed where the member is named.
+                bool isOnlyTested = opcode == Opcode::TypeOf || opcode == Opcode::ToBoolean || allEqualities.contains(opcode);
+                goesElsewhere |= !readsName && !isReceiverOfWhatNameFound && !isOnlyTested;
             });
         }
         BodyTerminator terminator = block.terminator();

@@ -1,0 +1,32 @@
+# `this` of a sloppy function that unseen code may call is the global object or an object that nobody knows. A store on what a read of a name off it answers is a store on the member of the global object, so the lock of what it writes is open
+# sink(function () { this.Date.now = one; })  Date.now();
+# RUN: locks open
+# CHECK: open DateNow
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Date" [isFreeName]
+    v2 = PropGet v1 key="now"
+    v3 = Call v2, v1
+    v4 = PropGet v0 key="sink" [isFreeName]
+    v5 = NewClosure function=f1
+    v6 = Call v4, -, v5
+    Return v3
+}
+function f1 name="patch" module=m0 flags=[IsSloppy, HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = ToThis v0
+    v2 = PropGet v1 key="Date"
+    v3 = NewClosure function=f2
+    PropSet v2, v3 key="now"
+    v5 = Undefined
+    Return v5
+}
+function f2 name="one" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Integer integer=1
+    Return v0
+}
