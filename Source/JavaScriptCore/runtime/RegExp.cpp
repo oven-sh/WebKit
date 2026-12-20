@@ -1172,6 +1172,11 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
     dataLogLnIf(Options::dumpCompiledRegExpPatterns(), "Can't JIT this regular expression: \"/", m_patternString, "/\"");
 
     m_state = ByteCode;
+    // It depends on the pattern and its flags alone. Compiled code may have left a search to the interpreter before.
+    if (m_regExpBytecode) {
+        m_minimumSize = pattern.m_body->m_minimumSize;
+        return;
+    }
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
@@ -1311,6 +1316,11 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
     dataLogLnIf(Options::dumpCompiledRegExpPatterns(), "Can't JIT this regular expression: \"/", m_patternString, "/\"");
 
     m_state = ByteCode;
+    // It depends on the pattern and its flags alone. Compiled code may have left a search to the interpreter before.
+    if (m_regExpBytecode) {
+        m_minimumSize = pattern.m_body->m_minimumSize;
+        return;
+    }
     // m_regExpBytecode is shared with capture-observing operations (exec/match) and the Yarr
     // interpreter has no StringList fast path, so compile it from a capture-complete pattern rather
     // than the match-only one above, whose capturing fixed-string alternations may have been
