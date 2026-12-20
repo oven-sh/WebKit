@@ -1,0 +1,323 @@
+# Nothing is read off `o` by a written name in `bySymbols`, `one` and `stored`: every access is `o[KEY]`, and Link has chosen one symbol for each. Those keys stand for names used:
+# of the two literals that arrive one alone has them, so that one is expected and told by its shape, as `byNames` tells the other by `schema`, `isAlias` and `name`.
+# The walk may still find another key at such an access, so what comes of the keys is an expectation, behind a test, and never a proof. `both` reads by a written name too and stays as it is.
+# Of `byAny` Link has chosen no key, and nothing is expected.
+# -- source: main.ts
+# declare function sink(...values: unknown[]): void;
+# const NAME = Symbol.for("name");
+# const SCHEMA = Symbol.for("schema");
+# const ALIAS = Symbol("alias");
+# type Keyed = Record<PropertyKey, unknown>;
+# const underSymbols = (i: number) => {
+#   const o: Keyed = { [NAME]: `t${i}`, [SCHEMA]: i % 2 ? "public" : undefined, [ALIAS]: i % 3 === 0 };
+#   if (i % 4 === 0) o.extra = i;
+#   return o;
+# };
+# const underNames = (i: number) => {
+#   const o: Keyed = { name: `t${i}`, schema: i % 2 ? "public" : undefined, isAlias: i % 3 === 0 };
+#   if (i % 4 === 0) o.extra = i;
+#   return o;
+# };
+# function bySymbols(o: Keyed) { return o[SCHEMA] === undefined || o[ALIAS] ? o[NAME] : `${o[SCHEMA]}.${o[NAME]}`; }
+# function byNames(o: Keyed) { return o.schema === undefined || o.isAlias ? o.name : `${o.schema}.${o.name}`; }
+# function both(o: Keyed) { return `${o[NAME]}.${o.name}`; }
+# function one(o: Keyed) { return o[ALIAS]; }
+# function stored(o: Keyed) { o[ALIAS] = 1; return o[ALIAS]; }
+# function byAny(o: Keyed, key: PropertyKey) { return o[key]; }
+# function each(read: (o: Keyed) => unknown) { return [read(underSymbols(0)), read(underSymbols(1)), read(underNames(0)), read(underNames(1))]; }
+# sink(each(bySymbols), each(byNames), each(both), each(one), each(stored), byAny(underSymbols(2), "extra"), byAny(underNames(2), "name"));
+# -- end of source
+# RUN: walk f1 f4 f5 mechanisms=none+TypedOperations+Guesses
+# CHECK-LABEL: code f1:Body
+# CHECK: = ShapeTest {{*}}layouts=[L1]
+# CHECK: = GetSlotOrUndefined {{*}}key=Symbol.for("schema") receivers=[L1]
+# CHECK: = GetSlotOrUndefined {{*}}key=symbol("alias")@m0:2 receivers=[L1]
+# CHECK: = GetSlotOrUndefined {{*}}key=Symbol.for("name") receivers=[L1]
+# CHECK-LABEL: code f4:Body
+# CHECK: = ShapeTest {{*}}layouts=[L1]
+# CHECK: = GetSlotOrUndefined {{*}}key=symbol("alias")@m0:2 receivers=[L1]
+# CHECK-LABEL: code f5:Body
+# CHECK: = ShapeTest {{*}}layouts=[L1]
+# CHECK: PutSlotOrAdd {{*}}key=symbol("alias")@m0:2 receivers=[L1]
+# CHECK: = GetSlot {{*}}key=symbol("alias")@m0:2 receivers=[L1]
+# RUN(WRITTEN): walk f3 mechanisms=none+TypedOperations+Guesses
+# WRITTEN: = ShapeTest {{*}}layouts=[L0]
+# WRITTEN-NOT: layouts=[L1]
+# RUN(NOTHING): walk f6 mechanisms=none+TypedOperations+Guesses
+# NOTHING-NOT: ShapeTest
+# NOTHING-NOT: GetSlot
+# RUN(ANSWER): run-in-shell globalThis.sink = (...answers) => { for (const answer of answers) print(String(answer)); };
+# ANSWER: t0,public.t1,,
+# ANSWER-NEXT: ,,t0,public.t1
+# ANSWER-NEXT: t0.undefined,t1.undefined,undefined.t0,undefined.t1
+# ANSWER-NEXT: true,false,,
+# ANSWER-NEXT: 1,1,1,1
+# ANSWER-NEXT: undefined
+# ANSWER-NEXT: t2
+# ANSWER-NEXT: exited with 0
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=437 fields=[{key="isAlias" declared={type=boolean flags=[IsFromCompiler, IsExpected]} flags=[IsRequired]}, {key="name" declared={type=undefined|null|string flags=[IsFromCompiler, IsExpected, OmitsNull, OmitsUndefined]} flags=[IsRequired]}, {key="schema" declared={type=undefined|null|string flags=[IsFromCompiler, IsExpected, OmitsNull]} flags=[IsRequired]}] flags=[IsWrittenUnderDictionaryType] declaredOrder=[1, 2, 0] place=437 ownFieldCount=3
+layout L1 module=m0 position=252 fields=[{key=symbol("alias")@m0:2 declared={type=boolean flags=[IsFromCompiler, IsExpected]} flags=[IsRequired]}, {key=Symbol.for("name") declared={type=undefined|null|string flags=[IsFromCompiler, IsExpected, OmitsNull, OmitsUndefined]} flags=[IsRequired]}, {key=Symbol.for("schema") declared={type=undefined|null|string flags=[IsFromCompiler, IsExpected, OmitsNull]} flags=[IsRequired]}] declaredOrder=[1, 2, 0] place=252 ownFieldCount=3
+variable g0 name="NAME" module=m0 declared={type=undefined|null|symbol|absent flags=[IsExpected, OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=9
+variable g1 name="SCHEMA" module=m0 declared={type=undefined|null|symbol|absent flags=[IsExpected, OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=10
+variable g2 name="ALIAS" module=m0 declared={type=undefined|null|symbol|absent flags=[IsExpected, OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=11
+variable g3 name="underSymbols" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=13
+variable g4 name="underNames" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=18
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f2 @0
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]} @0
+    v4 = NewClosure function=f3 @0
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]} @0
+    v6 = NewClosure function=f4 @0
+    v7 = Convert v6 declared={type=f4 flags=[IsFromCompiler]} @0
+    v8 = NewClosure function=f5 @0
+    v9 = Convert v8 declared={type=f5 flags=[IsFromCompiler]} @0
+    v10 = NewClosure function=f6 @0
+    v11 = Convert v10 declared={type=f6 flags=[IsFromCompiler]} @0
+    v12 = NewClosure function=f7 @0
+    v13 = Convert v12 declared={type=f7 flags=[IsFromCompiler]} @0
+    v14 = Builtin builtin=Symbol @64
+    v15 = Builtin builtin=SymbolFor @64
+    v16 = String string="name" @75
+    v17 = Call v15, v14, v16 calleeName="Symbol.for" @71
+    v18 = Convert v17 declared={type=undefined|null|symbol flags=[OmitsNull, OmitsUndefined]} illTypedCause=DeclarationWithoutBody @64
+    PutModuleVariable v18 variable=g0 @57
+    v20 = Builtin builtin=Symbol @99
+    v21 = Builtin builtin=SymbolFor @99
+    v22 = String string="schema" @110
+    v23 = Call v21, v20, v22 calleeName="Symbol.for" @106
+    v24 = Convert v23 declared={type=undefined|null|symbol flags=[OmitsNull, OmitsUndefined]} illTypedCause=DeclarationWithoutBody @99
+    PutModuleVariable v24 variable=g1 @90
+    v26 = Builtin builtin=Symbol @135
+    v27 = String string="alias" @142
+    v28 = Call v26, -, v27 calleeName="Symbol" callNumber=2 @135
+    v29 = Convert v28 declared={type=undefined|null|symbol flags=[OmitsNull, OmitsUndefined]} illTypedCause=DeclarationWithoutBody @135
+    PutModuleVariable v29 variable=g2 @127
+    v31 = NewClosure function=f8 @216
+    PutModuleVariable v31 variable=g3 @201
+    v33 = NewClosure function=f9 @401
+    PutModuleVariable v33 variable=g4 @388
+    v35 = Builtin builtin=GlobalThis @1158
+    v36 = PropGet v35 key="sink" [isFreeName] @1158
+    v37 = Call v13, -, v1 calleeName="each" @1163
+    v38 = Call v13, -, v3 calleeName="each" @1180
+    v39 = Call v13, -, v5 calleeName="each" @1195
+    v40 = Call v13, -, v7 calleeName="each" @1207
+    v41 = Call v13, -, v9 calleeName="each" @1218
+    v42 = Integer integer=2 @1251
+    v43 = Call v31, -, v42 calleeName="underSymbols" @1238
+    v44 = String string="extra" @1255
+    v45 = Call v11, -, v43, v44 calleeName="byAny" @1232
+    v46 = Integer integer=2 @1282
+    v47 = Call v33, -, v46 calleeName="underNames" @1271
+    v48 = String string="name" @1286
+    v49 = Call v11, -, v47, v48 calleeName="byAny" @1265
+    v50 = Call v36, -, v37, v38, v39, v40, v41, v45, v49 calleeName="sink" @1158
+    v51 = Undefined @1158
+    Return v51 @1158
+}
+function f1 name="bySymbols" module=m0 position=563 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|object flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|object):
+    v1 = GetModuleVariable variable=g1 @603
+    v2 = CheckInitialized v1 name="SCHEMA" @603
+    v3 = ElemGet v0, v2 @601
+    v4 = TypeTest v3 testedType=undefined @601
+    Branch v4 -> taken b2(), notTaken b1(| 0) @601
+  b1(v5):
+    v6 = GetModuleVariable variable=g2 @630
+    v7 = CheckInitialized v6 name="ALIAS" @630
+    v8 = ElemGet v0, v7 @628
+    v9 = ToBoolean v8 @628
+    Branch v9 -> taken b2(), notTaken b3(| 0) @628
+  b2():
+    v10 = GetModuleVariable variable=g0 @641
+    v11 = CheckInitialized v10 name="NAME" @641
+    v12 = ElemGet v0, v11 @639
+    Jump -> next b4(v12) @639
+  b3(v13):
+    v14 = GetModuleVariable variable=g1 @654
+    v15 = CheckInitialized v14 name="SCHEMA" @654
+    v16 = ElemGet v0, v15 @652
+    v17 = ToString v16 @652
+    v18 = String string="." @652
+    v19 = GetModuleVariable variable=g0 @667
+    v20 = CheckInitialized v19 name="NAME" @667
+    v21 = ElemGet v0, v20 @665
+    v22 = ToString v21 @665
+    v23 = Strcat v17, v18, v22 @649
+    Jump -> next b4(v23) @649
+  b4(v24):
+    Return v24 @649
+}
+function f2 name="byNames" module=m0 position=678 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|object flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|object):
+    v1 = PropGet v0 key="schema" @714
+    v2 = TypeTest v1 testedType=undefined @714
+    Branch v2 -> taken b2(), notTaken b1(| 0) @714
+  b1(v3):
+    v4 = PropGet v0 key="isAlias" @740
+    v5 = ToBoolean v4 @740
+    Branch v5 -> taken b2(), notTaken b3(| 0) @740
+  b2():
+    v6 = PropGet v0 key="name" @752
+    Jump -> next b4(v6) @752
+  b3(v7):
+    v8 = PropGet v0 key="schema" @764
+    v9 = ToString v8 @764
+    v10 = String string="." @764
+    v11 = PropGet v0 key="name" @776
+    v12 = ToString v11 @776
+    v13 = Strcat v9, v10, v12 @761
+    Jump -> next b4(v13) @761
+  b4(v14):
+    Return v14 @761
+}
+function f3 name="both" module=m0 position=788 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|object flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|object):
+    v1 = GetModuleVariable variable=g0 @826
+    v2 = CheckInitialized v1 name="NAME" @826
+    v3 = ElemGet v0, v2 @824
+    v4 = ToString v3 @824
+    v5 = String string="." @824
+    v6 = PropGet v0 key="name" @835
+    v7 = ToString v6 @835
+    v8 = Strcat v4, v5, v7 @821
+    Return v8 @821
+}
+function f4 name="one" module=m0 position=847 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|object flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|object):
+    v1 = GetModuleVariable variable=g2 @881
+    v2 = CheckInitialized v1 name="ALIAS" @881
+    v3 = ElemGet v0, v2 @879
+    Return v3 @879
+}
+function f5 name="stored" module=m0 position=891 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|object flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|object):
+    v1 = GetModuleVariable variable=g2 @921
+    v2 = CheckInitialized v1 name="ALIAS" @921
+    v3 = Integer integer=1 @930
+    ElemSet v0, v2, v3 @919
+    v5 = GetModuleVariable variable=g2 @942
+    v6 = CheckInitialized v5 name="ALIAS" @942
+    v7 = ElemGet v0, v6 @940
+    Return v7 @940
+}
+function f6 name="byAny" module=m0 position=952 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|object flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|number|string|symbol flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|object, v1: undefined|null|number|string|symbol):
+    v2 = ElemGet v0, v1 @1004
+    Return v2 @1004
+}
+function f7 name="each" module=m0 position=1014 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|function flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|function):
+    v1 = GetModuleVariable variable=g3 @1072
+    v2 = CheckInitialized v1 name="underSymbols" @1072
+    v3 = Integer @1085
+    v4 = Call v2, -, v3 calleeName="underSymbols" @1072
+    v5 = Call v0, -, v4 calleeName="read" @1067
+    v6 = GetModuleVariable variable=g3 @1095
+    v7 = CheckInitialized v6 name="underSymbols" @1095
+    v8 = Integer integer=1 @1108
+    v9 = Call v7, -, v8 calleeName="underSymbols" @1095
+    v10 = Call v0, -, v9 calleeName="read" @1090
+    v11 = GetModuleVariable variable=g4 @1118
+    v12 = CheckInitialized v11 name="underNames" @1118
+    v13 = Integer @1129
+    v14 = Call v12, -, v13 calleeName="underNames" @1118
+    v15 = Call v0, -, v14 calleeName="read" @1113
+    v16 = GetModuleVariable variable=g4 @1139
+    v17 = CheckInitialized v16 name="underNames" @1139
+    v18 = Integer integer=1 @1150
+    v19 = Call v17, -, v18 calleeName="underNames" @1139
+    v20 = Call v0, -, v19 calleeName="read" @1134
+    v21 = NewArray v5, v10, v15, v20 contents=anything @1066
+    Return v21 @1066
+}
+function f8 name="underSymbols" module=m0 position=216 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: number):
+    v1 = GetModuleVariable variable=g0 @255
+    v2 = CheckInitialized v1 name="NAME" @255
+    v3 = ToPropertyKey v2 @255
+    v4 = String string="t" @262
+    v5 = ToString v0 @266
+    v6 = Strcat v4, v5 @262
+    v7 = NewObject layout=L1 @254
+    ElemDefine v7, v3, v6 @254
+    v9 = GetModuleVariable variable=g1 @272
+    v10 = CheckInitialized v9 name="SCHEMA" @272
+    v11 = ToPropertyKey v10 @272
+    v12 = Integer integer=2 @285
+    v13 = Mod v0, v12 @281
+    v14 = ToBoolean v13 @281
+    Branch v14 -> taken b1(| 0), notTaken b2(| 0) @281
+  b1(v15):
+    v16 = String string="public" @289
+    Jump -> next b3(v16) @289
+  b2(v17):
+    v18 = Undefined @300
+    Jump -> next b3(v18) @300
+  b3(v19):
+    ElemDefine v7, v11, v19 @271
+    v21 = GetModuleVariable variable=g2 @312
+    v22 = CheckInitialized v21 name="ALIAS" @312
+    v23 = ToPropertyKey v22 @312
+    v24 = Integer integer=3 @324
+    v25 = Mod v0, v24 @320
+    v26 = Integer @330
+    v27 = StrictEq v25, v26 @320
+    ElemDefine v7, v23, v27 @311
+    v29 = FinishObject v7 @252
+    v30 = Convert v29 declared={type=undefined|null|object flags=[OmitsNull, OmitsUndefined]} @252
+    v31 = Integer integer=4 @345
+    v32 = Mod v0, v31 @341
+    v33 = Integer @351
+    v34 = StrictEq v32, v33 @341
+    Branch v34 -> taken b4(), notTaken b5() @341
+  b4():
+    PropSet v30, v0 key="extra" @354
+    Jump -> next b5() @354
+  b5():
+    Return v30 @376
+}
+function f9 name="underNames" module=m0 position=401 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: number):
+    v1 = NewObject layout=L0 @437
+    v2 = String string="t" @445
+    v3 = ToString v0 @449
+    v4 = Strcat v2, v3 @445
+    PropDefine v1, v4 key="name" @439
+    v6 = Integer integer=2 @466
+    v7 = Mod v0, v6 @462
+    v8 = ToBoolean v7 @462
+    Branch v8 -> taken b1(| 0), notTaken b2(| 0) @462
+  b1(v9):
+    v10 = String string="public" @470
+    Jump -> next b3(v10) @470
+  b2(v11):
+    v12 = Undefined @481
+    Jump -> next b3(v12) @481
+  b3(v13):
+    PropDefine v1, v13 key="schema" @454
+    v15 = Integer integer=3 @505
+    v16 = Mod v0, v15 @501
+    v17 = Integer @511
+    v18 = StrictEq v16, v17 @501
+    PropDefine v1, v18 key="isAlias" @492
+    v20 = FinishObject v1 @437
+    v21 = Convert v20 declared={type=undefined|null|object flags=[OmitsNull, OmitsUndefined]} @437
+    v22 = Integer integer=4 @526
+    v23 = Mod v0, v22 @522
+    v24 = Integer @532
+    v25 = StrictEq v23, v24 @522
+    Branch v25 -> taken b4(), notTaken b5() @522
+  b4():
+    PropSet v21, v0 key="extra" @535
+    Jump -> next b5() @535
+  b5():
+    Return v21 @557
+}
+function f10 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]

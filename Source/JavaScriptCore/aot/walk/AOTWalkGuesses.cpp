@@ -903,6 +903,13 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
     Vector<uint32_t> rootsOfValuesWithMarks;
     Vector<uint32_t> rootsAskedForNames;
     Vector<PropertyKeyID> namesUsedOffValues;
+    Vector<uint32_t> valuesWithNamesThatLinkChose;
+    Vector<PropertyKeyID> namesThatLinkChoseOffValues;
+    ALWAYS_INLINE std::span<const PropertyKeyID> namesThatLinkChoseOff(uint32_t value) const
+    {
+        auto listed = std::ranges::equal_range(valuesWithNamesThatLinkChose, value);
+        return namesThatLinkChoseOffValues.span().subspan(listed.begin() - valuesWithNamesThatLinkChose.begin(), listed.size());
+    }
     Vector<uint64_t> joinsThatHandNamesBack;
     ALWAYS_INLINE std::span<const PropertyKeyID> ownNamesOf(uint32_t root) const
     {
@@ -1312,11 +1319,36 @@ static void collectNamesOfRowsInLoops(const BodyIndex& index, BodySpeculationCac
     }
 }
 
+static constexpr OpcodeSet accessesThatUseNameThatLinkChose { Opcode::ElemGet, Opcode::ElemSet };
+
+/** `o[key]` where Link chose one key for the access, listed for every value that shares the root of `o`. The walk may find another key there. */
+static void listNamesThatLinkChose(const BodyIndex& index, std::span<const LinkedAccess> chosen, std::span<const uint32_t> roots, BodySpeculationCache& kept)
+{
+    Vector<uint64_t, 16> namesOfRoots;
+    for (const LinkedAccess& access : chosen) {
+        if (access.site.index() >= roots.size() || index.isParameter(access.site) || !accessesThatUseNameThatLinkChose.contains(index.opcodeOf(access.site)) || !index.isReachable(index.blockOf(access.site)))
+            continue;
+        namesOfRoots.append(static_cast<uint64_t>(roots[index.value(access.site).operand(0).index()]) << 32 | access.key.index());
+    }
+    if (namesOfRoots.isEmpty())
+        return;
+    std::ranges::sort(namesOfRoots);
+    namesOfRoots.shrink(std::ranges::unique(namesOfRoots).begin() - namesOfRoots.begin());
+    for (uint32_t value = 0; value < roots.size(); ++value) {
+        for (uint64_t name : std::ranges::equal_range(namesOfRoots, static_cast<uint64_t>(roots[value]), { }, [](uint64_t listed) { return listed >> 32; })) {
+            kept.valuesWithNamesThatLinkChose.append(value);
+            kept.namesThatLinkChoseOffValues.append(PropertyKeyID(static_cast<uint32_t>(name)));
+        }
+    }
+}
+
 template<bool hasLoops>
 static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodySpeculationCache& kept)
 {
     static constexpr OpcodeSet operationsThatAskForNamesOrCast { Opcode::PropGet, Opcode::PropSet, Opcode::Call, Opcode::Convert };
-    if (!index.holdsAnyOf(operationsThatAskForNamesOrCast | numberProducingOperators | allBitwiseOperators))
+    std::span<const LinkedAccess> keysThatLinkChose = index.holdsAnyOf(accessesThatUseNameThatLinkChose) ? walker.facts().linked().accessesUnderOneKeyIn(walker.currentFunction()) : std::span<const LinkedAccess>();
+    const bool listsOnlyNamesThatLinkChose = !index.holdsAnyOf(operationsThatAskForNamesOrCast | numberProducingOperators | allBitwiseOperators);
+    if (listsOnlyNamesThatLinkChose && keysThatLinkChose.empty())
         return;
     uint32_t numberOfValues = index.numberOfValues();
     Vector<uint32_t> roots;
@@ -1457,7 +1489,7 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
         uint32_t numberOfValuesOfBlock = block.numberOfValues();
         for (uint32_t place = 0; place < numberOfValuesOfBlock; ++place) {
             Opcode opcode = index.opcodeOf(ValueID(firstValue + place));
-            if (!(hasLoops ? relevantOpcodesWithLoops : relevantOpcodesWithoutLoops).contains(opcode))
+            if (!(hasLoops && !listsOnlyNamesThatLinkChose ? relevantOpcodesWithLoops : relevantOpcodesWithoutLoops).contains(opcode))
                 continue;
             BodyValue operation = index.value(ValueID(firstValue + place));
             switch (opcode) {
@@ -1664,6 +1696,10 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
             }
         }
     }
+    if (!keysThatLinkChose.empty())
+        listNamesThatLinkChose(index, keysThatLinkChose, roots.span(), kept);
+    if (listsOnlyNamesThatLinkChose)
+        return;
     auto sortWithoutRepeats = [](auto& list) {
         std::ranges::sort(list);
         list.shrink(std::ranges::unique(list).begin() - list.begin());
@@ -3934,6 +3970,8 @@ static ALWAYS_INLINE TypeID narrowedByNamesUsedForGuesses(Walker& walker, ValueI
     if (layouts.size() < 2)
         return expected;
     std::span<const PropertyKeyID> names = walker.namesUsedOff(input);
+    if (names.empty())
+        names = usesOfValues(walker, walker.currentBodyIndex()).namesThatLinkChoseOff(input.index());
     if (names.empty())
         return expected;
     auto narrowedTo = [&](LayoutID only) {

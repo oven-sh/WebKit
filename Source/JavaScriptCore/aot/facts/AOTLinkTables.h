@@ -1107,6 +1107,11 @@ struct LinkTables : LinkedFirstStores {
         });
         return found ? found->key : PropertyKeyID();
     }
+    std::span<const LinkedAccess> accessesUnderOneKeyIn(FunctionID function) const LIFETIME_BOUND
+    {
+        auto listed = std::ranges::equal_range(accessesUnderOneKey, function.index(), { }, [](const LinkedAccess& access) { return access.function.index(); });
+        return accessesUnderOneKey.span().subspan(listed.begin() - accessesUnderOneKey.begin(), listed.size());
+    }
     TypeID nativeCallResult(FunctionID function, ValueID site) const
     {
         if (!nativeFunctionCallers.get(function.index()))
