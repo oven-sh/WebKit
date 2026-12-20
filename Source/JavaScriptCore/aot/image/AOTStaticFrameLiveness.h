@@ -23,6 +23,7 @@ public:
     static constexpr int32_t wordSize = sizeof(uint32_t);
 
     // A list is a slot that is filled from its start, for calls that are given its address and do not keep it.
+    // They may also find that address in a global variable, but no other call may.
     StaticFrameLiveness(const Machine::Procedure& procedure, const BitVector& slotsOfLists)
         : m_procedure(procedure)
         , m_allocation(procedure.allocation())
@@ -87,7 +88,7 @@ private:
                 findEscapedSlots(child, slotsOfLists);
             if (child->opcode() != Machine::SlotBase || Machine::isComparison(user->opcode()))
                 continue;
-            bool usesAsList = user->opcode() == Machine::Patch || (user->opcode() == Machine::Store && index);
+            bool usesAsList = user->opcode() == Machine::Patch || (user->opcode() == Machine::Store && (index || user->child(1)->opcode() == Machine::Const64));
             if (!usesAsList || !slotsOfLists.get(child->slot()->index()))
                 m_escapedSlots.set(child->slot()->index());
         }
@@ -179,7 +180,7 @@ private:
     Vector<FastBitVector> m_liveAtHeads;
 };
 
-// For each call in a loop, the saved registers that may have been dead since the head of a loop, and have not been cleared.
+// For each call in a loop, and for the first one behind it, the saved registers that may have been dead since the head of a loop, and have not been cleared.
 // The collector cannot do that once a C function has saved them, since it does not know where.
 inline HashMap<const Machine::Operation*, Machine::RegisterMask> findStaleRegisters(const Machine::Procedure& procedure)
 {
@@ -209,7 +210,7 @@ inline HashMap<const Machine::Operation*, Machine::RegisterMask> findStaleRegist
                         old &= ~Machine::maskOf(step.destination.reg());
                     }
                     auto* call = step.kind == Machine::StepKind::Execute ? step.operation->as<Machine::PatchOperation>() : nullptr;
-                    if (!call || !call->needsFrameRecord() || place.loop == Machine::noLoop)
+                    if (!call || !call->needsFrameRecord() || (place.loop == Machine::noLoop && place.isRare()))
                         continue;
                     Machine::RegisterMask stale = old & ~allocation.patchAssignment(step.patchAssignment).usedRegisters;
                     if (stale)
@@ -224,9 +225,11 @@ inline HashMap<const Machine::Operation*, Machine::RegisterMask> findStaleRegist
             walk(steps.terminator, steps.terminator + 1);
             for (const Machine::Edge& edge : block->successors()) {
                 State& next = atHeads[edge.block()->index()];
-                changed |= (written & ~next.written) || (old & ~next.old);
+                bool leavesLoops = place.loop != Machine::noLoop && procedure.order().of(edge.block()).loop == Machine::noLoop;
+                Machine::RegisterMask oldOnEdge = leavesLoops ? written : old;
+                changed |= (written & ~next.written) || (oldOnEdge & ~next.old);
                 next.written |= written;
-                next.old |= old;
+                next.old |= oldOnEdge;
             }
         }
     }
