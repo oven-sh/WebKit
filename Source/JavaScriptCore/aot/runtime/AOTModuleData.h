@@ -685,6 +685,7 @@ private:
     v(modulesWithReadOnlyBuiltins, uint32_t) \
     v(importedModuleAliases, uint32_t) \
     v(modulesThatDependOnMoreThanSource, uint32_t) \
+    v(modulesThatLeaveOutExports, uint32_t) \
     v(asyncFunctionsWithoutAwait, uint32_t) \
     v(functionsImportingOwnOriginal, uint32_t) \
     v(requestedOriginals, RequestedOriginalData) \

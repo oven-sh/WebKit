@@ -139,6 +139,7 @@ public:
     const ReexportedFieldData* findReexportedField(ModuleID, unsigned exportIndex) const;
     std::span<const SyntheticExportData> syntheticExports(ModuleID module) const { return listOf(m_tables->syntheticExports(), module, &ModuleData::firstSyntheticExport); }
     bool dependsOnMoreThanSource(ModuleID module) const { return std::ranges::binary_search(m_tables->modulesThatDependOnMoreThanSource(), module.index()); }
+    bool leavesOutExports(ModuleID module) const { return std::ranges::binary_search(m_tables->modulesThatLeaveOutExports(), module.index()); }
     std::span<const RequiredNameData> requiredNames(ModuleID module) const { return listOf(m_tables->requiredNames(), module, &ModuleData::firstRequiredName); }
     const ExportStatementData* findExportStatement(const RequiredNameData&) const;
     std::span<const AmbiguousExportData> ambiguousExports(ModuleID) const;

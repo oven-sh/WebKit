@@ -323,6 +323,7 @@ static std::optional<InternalErrorKind> findModuleError(const Program& program, 
     bool hasValidImportOnlyFlag = !module.flags.contains(ModuleFlags::IsLoadedByImportOnly) || module.runtimeModule;
     bool hasValidFlagsOfFiles = !module.flags.containsAny({ ModuleFlags::HasNoSideEffects, ModuleFlags::CachesEvaluationError, ModuleFlags::ReachesModuleObjects }) || isFileOfProgram(module);
     hasValidFlagsOfFiles &= !module.exposesGlobalObject || isFileOfProgram(module);
+    hasValidFlagsOfFiles &= !module.flags.contains(ModuleFlags::LeavesOutExports) || module.kind == ModuleKind::SourceText;
     bool hasValidRuntimeModule = module.runtimeModule
         ? rules.hasRuntimeModule && program.builtins().contains(module.runtimeModule)
         : !rules.hasRuntimeModule || isLibrary;
