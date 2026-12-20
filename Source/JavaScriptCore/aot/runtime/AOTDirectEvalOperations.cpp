@@ -29,6 +29,7 @@
 #include "DirectArguments.h"
 #include "DirectEvalCodeCache.h"
 #include "Error.h"
+#include "ErrorInstance.h"
 #include "ExceptionHelpers.h"
 #include "Interpreter.h"
 #include "JSCInlines.h"
@@ -49,6 +50,7 @@
 #include <optional>
 #include <span>
 #include <wtf/HashMap.h>
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -354,6 +356,13 @@ JSValue EvalBindings::readAccessorPair(JSGlobalObject* globalObject, const EvalB
     return pair;
 }
 
+static bool isErrorOfUninitializedName(JSGlobalObject* globalObject, JSValue value, const Identifier& name)
+{
+    auto* error = dynamicDowncast<ErrorInstance>(value);
+    return error && error->errorType() == ErrorType::ReferenceError
+        && error->sanitizedMessageString(globalObject) == makeString("Cannot access '"_s, name.string(), "' before initialization."_s);
+}
+
 JSValue EvalBindings::readImportedName(JSGlobalObject* globalObject, const EvalBindingData& binding) const
 {
     VM& vm = globalObject->vm();
@@ -367,15 +376,29 @@ JSValue EvalBindings::readImportedName(JSGlobalObject* globalObject, const EvalB
         return jsUndefined();
     Identifier nameInHolder = asString(name)->toIdentifier(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
-    RELEASE_AND_RETURN(scope, asObject(holder)->get(globalObject, nameInHolder));
+    JSValue value = asObject(holder)->get(globalObject, nameInHolder);
+    Exception* exception = scope.exception();
+    if (!exception) [[likely]]
+        return value;
+    if (!mayImportedNameBeUninitialized(binding))
+        return JSValue();
+    TRY_CLEAR_EXCEPTION(scope, JSValue());
+    // The error names the export. Whoever reads the binding throws one with the name that the import has in this file.
+    bool isUninitialized = isErrorOfUninitializedName(globalObject, exception->value(), nameInHolder);
+    RETURN_IF_EXCEPTION(scope, JSValue());
+    if (!isUninitialized)
+        throwException(globalObject, scope, exception);
+    return JSValue();
 }
 
 // The exports of a mock all have their values, and reading one of them may run a getter.
 bool EvalBindings::mayImportedNameBeUninitialized(const EvalBindingData& binding) const
 {
     JSValue holder = operandOrEmpty(m_operands.get(), binding.operand);
-    if (!holder || holder.inherits<ModuleNamespace>() || holder.inherits<JSModuleNamespaceObject>())
+    if (!holder || holder.inherits<JSModuleNamespaceObject>())
         return true;
+    if (auto* namespaceObject = dynamicDowncast<ModuleNamespace>(holder))
+        return !namespaceObject->activeMock();
     return holder.isObject() && asObject(holder) == m_instance->state->modules->uninitializedMock();
 }
 
