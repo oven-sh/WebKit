@@ -3725,8 +3725,11 @@ static bool hasGivenUp(JSRegExpResult flatResult)
     return flatResult == JSRegExpResult::ErrorNoMemory || flatResult == JSRegExpResult::ErrorHitLimit || flatResult == JSRegExpResult::JITCodeFailure;
 }
 
+// Whether FlatMatchPolicy::RemembersWhereTableFits has used up its steps from this start.
+enum class HasSearchedWithTable : bool { No, Yes };
+
 // The steps of a program that keeps a table are no measure of those of the JIT, so they are not counted against its limit.
-static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output)
+static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& program, StringView input, unsigned start, unsigned* output, HasSearchedWithTable hasSearchedWithTable = HasSearchedWithTable::No)
 {
     if (program.mayHaveStopped()) [[unlikely]]
         return offsetInterrupted;
@@ -3735,6 +3738,12 @@ static NEVER_INLINE unsigned matchRememberingFailedSearches(const FlatProgram& p
     JSRegExpResult result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersBehindMatchLimit);
     if (hasGivenUp(result) && program.mayHaveStopped()) [[unlikely]]
         return offsetInterrupted;
+    // Where rows depend on captures, each of the two has more steps than the other for some subjects. A search that begins in the interpreter asks both, so every other one does too.
+    if (result == JSRegExpResult::ErrorHitLimit && program.captureKeyedMemoRows && hasSearchedWithTable == HasSearchedWithTable::No) {
+        result = matchFlatProgramWithSurrogates(program, input, start, output, FlatMatchPolicy::RemembersWhereTableFits);
+        if (hasGivenUp(result) && program.mayHaveStopped()) [[unlikely]]
+            return offsetInterrupted;
+    }
     return result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
 }
 
@@ -3919,11 +3928,9 @@ static NEVER_INLINE std::optional<unsigned> matchLongSearch(BytecodePattern* byt
     return matchRememberingFailedSearches(program, input, start, output);
 }
 
-enum class HasSearchedWithTable : bool { No, Yes };
 template<HasSearchedWithTable = HasSearchedWithTable::No>
 static unsigned interpretFlatProgram(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 
-// hasSearchedWithTable: whether FlatMatchPolicy::RemembersWhereTableFits has used up its steps from this start.
 static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult, HasSearchedWithTable hasSearchedWithTable)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
@@ -3975,10 +3982,10 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
             hasSearchedWithTable = HasSearchedWithTable::Yes;
     }
     auto searchBehindMatchLimit = [&] {
-        // That has the same steps and passes fewer places, so it would end in the same way. Only where rows depend on captures does it have more steps.
+        // That has the same limits, so it would end in the same way. Only where rows depend on captures are they others.
         if (hasSearchedWithTable == HasSearchedWithTable::Yes && !program.captureKeyedMemoRows)
             return program.mayHaveStopped() ? offsetInterrupted : offsetNoMatch;
-        return matchRememberingFailedSearches(program, input, start, output);
+        return matchRememberingFailedSearches(program, input, start, output, hasSearchedWithTable);
     };
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };

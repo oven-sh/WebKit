@@ -992,6 +992,7 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
     JSC_REMOVABLE_DEFINITION(RegExp, static_cast<int (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned, int*, unsigned)>(&RegExp::matchBehindReadLimit));
     // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
     PaceOfCode pace;
+    const unsigned firstStart = startOffset;
     Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
     if (m_state == JITCode) {
         if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, offsetVector, startOfLastAttempt, pace))
@@ -1026,8 +1027,12 @@ NEVER_INLINE int RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlobalObject
     setIsBehindLimit(!canInterpreterFinish);
     if (canInterpreterFinish)
         m_regExpJITCode->clearWorkForInterpreter();
-    else
+    else {
         m_regExpJITCode->leavesSearchesToCodeWithoutReadLimit(s.length());
+        // That code has a limit too, and makes the next searches of this subject from their start. This one has their answer if it begins there as well.
+        startOffset = firstStart;
+        placesPassed.goOnFrom(startOffset);
+    }
 
     // Without its table the interpreter would only be slower.
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::IncludeSubpatterns)) {
@@ -1048,6 +1053,7 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
     JSC_REMOVABLE_DEFINITION(RegExp, static_cast<MatchResult (RegExp::*)(JSGlobalObject*, VM&, StringView, unsigned, unsigned)>(&RegExp::matchBehindReadLimit));
     // Only known where code for the size of these characters and for what is asked has just run. Else the table is not given up for that code.
     PaceOfCode pace;
+    const unsigned firstStart = startOffset;
     Yarr::PlacesPassedBefore placesPassed(*m_regExpBytecode, startOffset);
     if (m_state == JITCode) {
         if (auto result = matchBeforeTableIsMade(nullOrGlobalObject, vm, s, startOffset, nullptr, startOfLastAttempt, pace))
@@ -1088,8 +1094,12 @@ NEVER_INLINE MatchResult RegExp::matchBehindReadLimit(JSGlobalObject* nullOrGlob
     setIsBehindLimit(!canInterpreterFinish);
     if (canInterpreterFinish)
         m_regExpJITCode->clearWorkForInterpreter();
-    else
+    else {
         m_regExpJITCode->leavesSearchesToCodeWithoutReadLimit(s.length());
+        // That code has a limit too, and makes the next searches of this subject from their start. This one has their answer if it begins there as well.
+        startOffset = firstStart;
+        placesPassed.goOnFrom(startOffset);
+    }
 
     // Code that records the subpatterns needs more stack, and may run out of it where this doesn't.
     if (auto* code = codeWithoutReadLimit(vm, s, Yarr::ExecutionMode::MatchOnly)) {
