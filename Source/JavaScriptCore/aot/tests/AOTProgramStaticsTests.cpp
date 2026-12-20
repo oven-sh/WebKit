@@ -15,8 +15,6 @@
 #include "AOTDriver.h"
 #include "AOTEffectsNet.h"
 #include "AOTIRParser.h"
-#include "AOTImage.h"
-#include "AOTImageFormat.h"
 #include "AOTLoadedProgramTestSupport.h"
 #include "AOTProgramFile.h"
 #include "AOTProgramStatics.h"
@@ -42,9 +40,8 @@ namespace JSC::AOT {
 std::span<const NativeTest> programStaticsTests();
 
 static constexpr unsigned numberOfVariables = 600;
-static constexpr unsigned numberOfVariablesThatFillPages = 20000;
 
-static String makeProgramText(unsigned numberOfVariables)
+static String makeProgramText()
 {
     StringBuilder text;
     text.append("module m0 path=\"/main.js\" displayPath=\"main.js\" body=f0\nentry module=m0\n"_s);
@@ -60,13 +57,13 @@ static String makeProgramText(unsigned numberOfVariables)
     return text.toString();
 }
 
-static Vector<uint8_t> compileProgramWithVariables(unsigned numberOfVariables)
+static Vector<uint8_t> compileProgramWithVariables()
 {
     Vector<uint8_t> image;
     runOnBuildThread([&] {
         Wire::CompileOptions options = makeOptionsOfTestedProgram();
         BuildContext build(options);
-        std::unique_ptr<Typed::Program> program = Typed::parseProgram(Typed::withStandInLibrary(makeProgramText(numberOfVariables)), build);
+        std::unique_ptr<Typed::Program> program = Typed::parseProgram(Typed::withStandInLibrary(makeProgramText()), build);
         AOT_TEST_CHECK(program);
         std::unique_ptr<CompileOutput> output = Typed::compileWithMechanisms(WTF::move(program), build, Typed::mechanismsOfProcess());
         if (!output->hasImage())
@@ -77,14 +74,14 @@ static Vector<uint8_t> compileProgramWithVariables(unsigned numberOfVariables)
     return image;
 }
 
-static void runWithVariables(ASCIILiteral testName, unsigned numberOfVariables, LoadedProgramTest body)
+static void runWithVariables(ASCIILiteral testName, LoadedProgramTest body)
 {
     if (Options::aotImagePath()) {
         runWithLoadedProgram(testName, ""_s, body);
         return;
     }
 
-    TemporaryFile image(".image"_s, compileProgramWithVariables(numberOfVariables).span());
+    TemporaryFile image(".image"_s, compileProgramWithVariables().span());
     ChildProcessLauncher launcher(String(programPath()), { });
     Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(testName), makeString("--aotImagePath="_s, image.path()) };
     ChildProcessResult result = launcher.run(arguments.span());
@@ -209,40 +206,12 @@ static void testOnlyFirstNameAddedAboveInstancesIsCounted(LoadedProgram& program
     AOT_TEST_CHECK(count == behindFirst);
 }
 
-#if OS(DARWIN) || OS(LINUX)
-static void testPagesOfVariablesBeginAsInImage(LoadedProgram& program)
-{
-    std::span<const uint64_t> wordsOfImage = program.instance().program->staticsAtStart();
-    AOT_TEST_CHECK(!wordsOfImage.empty() && !(wordsOfImage.size_bytes() % imagePageSize));
-
-    const ProgramTables& tables = program.state().tables;
-    Vector<uint64_t> expected(FillWith { }, wordsOfImage.size(), 0);
-    for (const StaticsRun& run : tables.staticsRuns()) {
-        for (size_t word = run.firstWord; word < std::min<size_t>(run.firstWord + run.numberOfWords, expected.size()); ++word)
-            expected[word] = run.bits();
-    }
-    std::span wordsOfInstance { reinterpret_cast<const uint64_t*>(program.instance().statics()), wordsOfImage.size() };
-    AOT_TEST_CHECK(std::ranges::equal(wordsOfImage, expected));
-    AOT_TEST_CHECK(std::ranges::equal(wordsOfInstance, expected));
-
-    SlotData firstSlot = SlotData::create(tables.staticsRuns()[0].firstWord * sizeof(EncodedJSValue), SlotRepresentation::JSValue);
-    ProgramStatics::writeVariable(program.instance(), firstSlot, jsNumber(5));
-    AOT_TEST_CHECK(!std::ranges::equal(wordsOfInstance, expected));
-    AOT_TEST_CHECK(std::ranges::equal(wordsOfImage, expected));
-}
-#endif
-
-static void testFewVariablesAreNotInImage(LoadedProgram& program)
-{
-    AOT_TEST_CHECK(program.instance().program->staticsAtStart().empty());
-}
-
-template<LoadedProgramTest body, unsigned numberOfVariablesOfProgram = numberOfVariables>
+template<LoadedProgramTest body>
 static void runNativeTestWithVariables()
 {
     for (const NativeTest& test : programStaticsTests()) {
-        if (test.run == &runNativeTestWithVariables<body, numberOfVariablesOfProgram>) {
-            runWithVariables(test.name, numberOfVariablesOfProgram, body);
+        if (test.run == &runNativeTestWithVariables<body>) {
+            runWithVariables(test.name, body);
             return;
         }
     }
@@ -255,10 +224,6 @@ std::span<const NativeTest> programStaticsTests()
         { "program-statics/number-in-written-card-is-no-cell"_s, runNativeTestWithVariables<testNumberInWrittenCardIsNoCell> },
         { "program-statics/only-a-write-of-another-value-is-counted-for-the-net-of-effects"_s, runNativeTestWithVariables<testOnlyWriteOfAnotherValueIsCounted> },
         { "program-statics/only-the-first-name-added-above-instances-is-counted-for-the-net-of-effects"_s, runNativeTestWithVariables<testOnlyFirstNameAddedAboveInstancesIsCounted> },
-#if OS(DARWIN) || OS(LINUX)
-        { "program-statics/pages-of-variables-begin-as-in-the-image"_s, runNativeTestWithVariables<testPagesOfVariablesBeginAsInImage, numberOfVariablesThatFillPages> },
-#endif
-        { "program-statics/few-variables-are-not-in-the-image"_s, runNativeTestWithVariables<testFewVariablesAreNotInImage> },
     };
     return tests;
 }

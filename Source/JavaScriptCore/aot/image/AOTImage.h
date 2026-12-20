@@ -174,7 +174,6 @@ public:
     std::span<const StubReturnSite> stubReturnSites() const;
     std::span<const uint32_t> sharedCodeCopies() const { return section<uint32_t>(ImageSection::SharedCodeCopies); }
     std::span<const uint32_t> slotHandlerOffsets() const { return section<uint32_t>(ImageSection::SlotHandlers); }
-    std::span<const uint64_t> staticsAtStart() const { return section<uint64_t>(ImageSection::StaticsAtStart); }
     std::span<const uint32_t> methodTable() const { return section<uint32_t>(ImageSection::MethodTable).first(programTables().instanceSizes.sizeOfMethodTable / sizeof(uint32_t)); }
     std::span<const uint32_t> methodLookups() const { return section<uint32_t>(ImageSection::MethodTable).subspan(programTables().instanceSizes.sizeOfMethodTable / sizeof(uint32_t)); }
     const uint8_t* sharedCodeCopy(unsigned index) const;

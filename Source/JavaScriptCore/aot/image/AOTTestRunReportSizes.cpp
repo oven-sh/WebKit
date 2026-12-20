@@ -100,7 +100,6 @@ static CellOfTablesInSizesReport cellOfSectionInSizesReport(ImageSection section
     case ImageSection::MethodTable:
     case ImageSection::SlotHandlers:
     case ImageSection::InlinedStrings:
-    case ImageSection::StaticsAtStart:
         return Cell::Other;
     }
     RELEASE_ASSERT_NOT_REACHED();
