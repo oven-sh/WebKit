@@ -101,27 +101,55 @@ SharedTableID bmpCanonicalFormsTable(CanonicalMode canonicalMode)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static std::optional<Vector<CanonicalizationRange>> computeRangeHiEntriesAboveBMP()
+static bool isOnlyMemberAboveBMP(const char32_t* set)
+{
+    unsigned membersAboveBMP = 0;
+    for (; *set; ++set)
+        membersAboveBMP += *set >= 0x10000;
+    return membersAboveBMP == 1;
+}
+
+// Nullopt: the table has something above the BMP that generateCanonicalEquivalence() has no code for.
+static std::optional<Vector<CanonicalizationRange>> computeRangesWithCanonicalFormAboveBMP()
 {
     Vector<CanonicalizationRange> result;
     for (size_t i = 0; i < UNICODE_CANONICALIZATION_RANGES; ++i) {
         auto& range = unicodeRangeInfo[i];
         if (range.end < 0x10000)
             continue;
-        if (range.type == CanonicalizeRangeHi && range.begin >= 0x10000 + range.value)
-            result.append(range);
-        else if (range.type != CanonicalizeUnique && (range.type != CanonicalizeRangeLo || range.begin < 0x10000))
-            return std::nullopt;
+        switch (range.type) {
+        case CanonicalizeUnique:
+            continue;
+        case CanonicalizeSet:
+            // The other members are in the BMP, and areCanonicallyEquivalent() has no character of one code unit the same as one of two.
+            if (range.begin < 0x10000 || !isOnlyMemberAboveBMP(canonicalCharacterSetInfo(range.value, CanonicalMode::Unicode)))
+                return std::nullopt;
+            continue;
+        case CanonicalizeRangeLo:
+            if (range.begin < 0x10000)
+                return std::nullopt;
+            continue;
+        case CanonicalizeRangeHi:
+            if (range.begin < 0x10000 + range.value)
+                return std::nullopt;
+            break;
+        case CanonicalizeAlternatingAligned:
+        case CanonicalizeAlternatingUnaligned:
+            if (range.begin < 0x10000)
+                return std::nullopt;
+            break;
+        }
+        result.append(range);
     }
     return result;
 }
 
-const std::optional<Vector<CanonicalizationRange>>& rangeHiEntriesAboveBMP()
+const std::optional<Vector<CanonicalizationRange>>& rangesWithCanonicalFormAboveBMP()
 {
     static LazyNeverDestroyed<std::optional<Vector<CanonicalizationRange>>> ranges;
     static std::once_flag once;
     std::call_once(once, [] {
-        ranges.construct(computeRangeHiEntriesAboveBMP());
+        ranges.construct(computeRangesWithCanonicalFormAboveBMP());
     });
     return ranges.get();
 }

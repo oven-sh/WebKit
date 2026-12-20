@@ -107,7 +107,7 @@ bool canGenerateSharedRoutine(const SharedRoutine& routine)
         [](const SharedRoutine::FindFirstOfTwoUnits&) { return isSupportedCPU; },
         [](const SharedRoutine::FindFirstPairOfUnits&) { return isSupportedCPU; },
         [](const SharedRoutine::FindEitherPrefix&) { return isSupportedCPU; },
-        [](const SharedRoutine::CanonicalEquivalence&) { return comparesWideBackreferences && rangeHiEntriesAboveBMP().has_value(); });
+        [](const SharedRoutine::CanonicalEquivalence&) { return comparesWideBackreferences && rangesWithCanonicalFormAboveBMP().has_value(); });
 }
 
 static void generateMatchSet(CCallHelpers& jit, const SharedRoutine::MatchSet& payload)
@@ -1330,11 +1330,24 @@ static void generateCanonicalEquivalence(CCallHelpers& jit, const SharedRoutine:
     areNotEquivalent.append(jit.branch32(MacroAssembler::Below, second, MacroAssembler::TrustedImm32(0x10000)));
     if (payload.mode == CanonicalMode::Unicode) {
         for (auto character : { first, second }) {
-            for (auto& range : *rangeHiEntriesAboveBMP()) {
+            for (auto& range : *rangesWithCanonicalFormAboveBMP()) {
                 jit.move(character, scratch);
                 jit.sub32(MacroAssembler::TrustedImm32(range.begin), scratch);
                 MacroAssembler::Jump isOutside = jit.branch32(MacroAssembler::Above, scratch, MacroAssembler::TrustedImm32(range.end - range.begin));
-                jit.sub32(MacroAssembler::TrustedImm32(range.value), character);
+                switch (range.type) {
+                case CanonicalizeRangeHi:
+                    jit.sub32(MacroAssembler::TrustedImm32(range.value), character);
+                    break;
+                case CanonicalizeAlternatingAligned:
+                    jit.and32(MacroAssembler::TrustedImm32(~1), character);
+                    break;
+                case CanonicalizeAlternatingUnaligned:
+                    jit.sub32(MacroAssembler::TrustedImm32(1), character);
+                    jit.or32(MacroAssembler::TrustedImm32(1), character);
+                    break;
+                default:
+                    RELEASE_ASSERT_NOT_REACHED();
+                }
                 isOutside.link(&jit);
             }
         }

@@ -81,6 +81,7 @@ function hex(x)
 
 // The case mappings are those of ../ucd, as in generateYarrCanonicalizeUnicode. toUpperCase() follows the version of Unicode that ICU has, which can be a later one.
 // Run in this directory: jsc YarrCanonicalizeUCS2.js > YarrCanonicalizeUCS2.cpp
+// Tools/Scripts/check-yarr-canonicalize-ucs2.ts does that without a build, and CI fails with it when ../ucd has changed and YarrCanonicalizeUCS2.cpp has not.
 function readUCD(name)
 {
     return readFile("../ucd/" + name).split("\n").map(line => line.split("#")[0].split(";").map(field => field.trim())).filter(fields => fields.length > 1);

@@ -82,7 +82,7 @@ constinit const char32_t* const ucs2CharacterSetInfo[ucs2CanonicalizationSets] =
     ucs2CharacterSet22,
 };
 
-constinit const size_t ucs2CanonicalizationRanges = 460;
+constinit const size_t ucs2CanonicalizationRanges = 470;
 constinit const CanonicalizationRange ucs2RangeInfo[ucs2CanonicalizationRanges] = {
     { 0x0000, 0x0040, 0x0000, CanonicalizeUnique },
     { 0x0041, 0x005a, 0x0020, CanonicalizeRangeLo },
@@ -209,7 +209,10 @@ constinit const CanonicalizationRange ucs2RangeInfo[ucs2CanonicalizationRanges] 
     { 0x0272, 0x0272, 0x00d5, CanonicalizeRangeHi },
     { 0x0273, 0x0274, 0x0000, CanonicalizeUnique },
     { 0x0275, 0x0275, 0x00d6, CanonicalizeRangeHi },
-    { 0x0276, 0x027c, 0x0000, CanonicalizeUnique },
+    { 0x0276, 0x0276, 0x0000, CanonicalizeUnique },
+    { 0x0277, 0x0277, 0xa566, CanonicalizeRangeLo },
+    { 0x0278, 0x027b, 0x0000, CanonicalizeUnique },
+    { 0x027c, 0x027c, 0xa566, CanonicalizeRangeLo },
     { 0x027d, 0x027d, 0x29e7, CanonicalizeRangeLo },
     { 0x027e, 0x027f, 0x0000, CanonicalizeUnique },
     { 0x0280, 0x0280, 0x00da, CanonicalizeRangeHi },
@@ -533,11 +536,18 @@ constinit const CanonicalizationRange ucs2RangeInfo[ucs2CanonicalizationRanges] 
     { 0xa7cb, 0xa7cb, 0xa567, CanonicalizeRangeHi },
     { 0xa7cc, 0xa7db, 0x0000, CanonicalizeAlternatingAligned },
     { 0xa7dc, 0xa7dc, 0xa641, CanonicalizeRangeHi },
-    { 0xa7dd, 0xa7f4, 0x0000, CanonicalizeUnique },
+    { 0xa7dd, 0xa7dd, 0xa566, CanonicalizeRangeHi },
+    { 0xa7de, 0xa7e1, 0x0000, CanonicalizeUnique },
+    { 0xa7e2, 0xa7e2, 0xa566, CanonicalizeRangeHi },
+    { 0xa7e3, 0xa7f4, 0x0000, CanonicalizeUnique },
     { 0xa7f5, 0xa7f6, 0x0000, CanonicalizeAlternatingUnaligned },
-    { 0xa7f7, 0xab52, 0x0000, CanonicalizeUnique },
+    { 0xa7f7, 0xab4a, 0x0000, CanonicalizeUnique },
+    { 0xab4b, 0xab4c, 0x0021, CanonicalizeRangeLo },
+    { 0xab4d, 0xab52, 0x0000, CanonicalizeUnique },
     { 0xab53, 0xab53, 0x03a0, CanonicalizeRangeHi },
-    { 0xab54, 0xab6f, 0x0000, CanonicalizeUnique },
+    { 0xab54, 0xab6b, 0x0000, CanonicalizeUnique },
+    { 0xab6c, 0xab6d, 0x0021, CanonicalizeRangeHi },
+    { 0xab6e, 0xab6f, 0x0000, CanonicalizeUnique },
     { 0xab70, 0xabbf, 0x97d0, CanonicalizeRangeHi },
     { 0xabc0, 0xff20, 0x0000, CanonicalizeUnique },
     { 0xff21, 0xff3a, 0x0020, CanonicalizeRangeLo },

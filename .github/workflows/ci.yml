@@ -365,6 +365,8 @@ jobs:
       - run: bun Tools/Scripts/aot/test-offlineasm-signing.ts
       - run: bun Tools/Scripts/aot/test-offlineasm-bti.ts
       - run: bun Tools/Scripts/compare-jsc-generators.ts
+      # The one table of regular expressions that is checked in, not made by the build: an update of ucd/ has to write it again.
+      - run: bun Tools/Scripts/check-yarr-canonicalize-ucs2.ts
 
   # JavaScriptCore's own test suites (JSTests/, LayoutTests/js, the PerformanceTests collections), run by
   # Tools/Scripts/run-javascriptcore-tests with the jsc shell that a tested lane ships in its tarball's bin/, on a

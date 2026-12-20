@@ -2,7 +2,7 @@
 //@ runDefault("--useRegExpJIT=0")
 // Without the u and v flags, i compares characters by toUppercase() (Canonicalize of 22.2.2.7.3), so YarrCanonicalizeUCS2.cpp has to agree with String.prototype.toUpperCase().
 // That table and the one for the u and v flags are made from Source/JavaScriptCore/ucd, and toUpperCase() is ICU's, which can have a later version of Unicode. Characters that ucd doesn't have are
-// left out here. ICU 79, with Unicode 18, has four such pairs: U+0277 U+A7DD, U+027C U+A7E2, U+AB4B U+AB6C and U+AB4C U+AB6D.
+// left out here. ICU 79 and ucd are both of Unicode 18, so there is none.
 
 function shouldBe(actual, expected, message) {
     if (actual !== expected)
@@ -78,14 +78,10 @@ shouldBe(countMatches(/[\wĀ-Ȁ]/i), 345, "/[\\w\\u0100-\\u0200]/i");
 shouldBe(countMatches(/[\wĀ-Ȁ]/iu), 346, "/[\\w\\u0100-\\u0200]/iu");
 shouldBe(countMatches(/[\wĀ-Ȁ]/iv), 346, "/[\\w\\u0100-\\u0200]/iv");
 
-// The pairs that Unicode 16 and 17 added.
-for (const [lower, upper] of [["ƛ", "Ƛ"], ["ɤ", "Ɤ"], ["ᲊ", "Ᲊ"], ["ꟍ", "Ꟍ"], ["꟏", "꟎"], ["ꟓ", "꟒"], ["ꟕ", "꟔"], ["ꟛ", "Ꟛ"]]) {
+// The pairs that Unicode 16, 17 and 18 added.
+for (const [lower, upper] of [["ƛ", "Ƛ"], ["ɤ", "Ɤ"], ["ᲊ", "Ᲊ"], ["ꟍ", "Ꟍ"], ["꟏", "꟎"], ["ꟓ", "꟒"], ["ꟕ", "꟔"], ["ꟛ", "Ꟛ"], ["ɷ", "꟝"], ["ɼ", "꟢"], ["ꭋ", "꭬"], ["ꭌ", "꭭"]]) {
     for (const flags of ["i", "iu", "iv"]) {
         shouldBe(new RegExp(`^${lower}$`, flags).test(upper), true, `${lower} with ${flags}`);
         shouldBe(new RegExp(`^[${upper}]$`, flags).test(lower), true, `${upper} with ${flags}`);
     }
 }
-
-// Those that Unicode 18 adds: with and without the u flag alike.
-for (const [lower, upper] of [["ɷ", "꟝"], ["ɼ", "꟢"], ["ꭋ", "꭬"], ["ꭌ", "꭭"]])
-    shouldBe(new RegExp(`^${lower}$`, "i").test(upper), new RegExp(`^${lower}$`, "iu").test(upper), `${escaped(lower.charCodeAt(0))} with i and iu`);
