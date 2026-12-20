@@ -216,12 +216,17 @@ Rules for an edit to an upstream test:
   a back reference, and `generateCanonicalEquivalence()` (`yarr/YarrSharedRoutines.cpp`) for compiled programs.
 - Why: a back reference claims, takes and gives back as many code units as its group has captured. Unicode 18 has the first
   simple case folding between a character of one code unit and a character of two: U+1DF95 folds to U+00DF, as U+1E9E does.
-  Without the rule `/(\u00DF)\1/iu` matches `"\u00DF\u{1DF95}"` and ends between the two code units of U+1DF95.
+  Without the statement `/(\u00DF)\1/iu` matches `"\u00DF\u{1DF95}"` and ends between the two code units of U+1DF95. The
+  next search then begins in front of that end, so `"\u00DF\u{1DF95}\u{1DF95}".split(/(.)\1/iu)` fails
+  `ASSERTION FAILED: length <= s->length()` (`runtime/JSStringInlines.h`) in a build with assertions.
+- **Not to be dropped at a sync.** Upstream 521aae81f2c3 ("Split UCS2 and Unicode Yarr canonicalization functions by
+  character type") takes this function away. After it the statement belongs in `areUnicodeCanonicallyEquivalent()`, without
+  the test of the mode. That commit also has the `char32_t` of `putRange()` in `yarr/YarrPattern.cpp`.
 - How to recognize it: with `iu` or `iv`, a back reference to U+00DF or U+1E9E does not match U+1DF95, and one to U+1DF95
   matches neither. A character or a class does: `/\u00DF/iu` matches U+1DF95.
 - A known gap against the specification: `BackreferenceMatcher` (ECMA-262 22.2.2.9) compares characters, so it has the three
   the same. V8 compares as many code units as the capture has too (`CaseInsensitiveCompareUnicode` in
-  `src/regexp/regexp-macro-assembler.cc`). No upstream test expects otherwise yet.
+  `src/regexp/regexp-macro-assembler.cc`). Upstream has neither Unicode 18 (WebKit/WebKit#72297 is open) nor this statement.
 - Files: none of upstream's. The fork's `stress/regexp-unicode-18.js` holds every matcher to it.
 
 ---

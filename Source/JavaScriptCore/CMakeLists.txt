@@ -610,6 +610,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     ${JavaScriptCore_DERIVED_SOURCES_DIR}/JSCBuiltins.h
     ${JavaScriptCore_DERIVED_SOURCES_DIR}/JSCWebPreferenceOptions.h
     ${JavaScriptCore_DERIVED_SOURCES_DIR}/WasmOps.h
+    ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrUnicodeDataVersion.h
 
     ${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector/InspectorAlternateBackendDispatchers.h
     ${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector/InspectorBackendDispatchers.h
@@ -2215,10 +2216,14 @@ add_custom_command(
 list(APPEND JavaScriptCore_HEADERS ${JavaScriptCore_DERIVED_SOURCES_DIR}/LexerUnicodePropertyTables.h)
 WEBKIT_ADD_SOURCE_DEPENDENCIES(${CMAKE_CURRENT_SOURCE_DIR}/parser/Lexer.cpp ${JavaScriptCore_DERIVED_SOURCES_DIR}/LexerUnicodePropertyTables.h)
 
+# The files of ucd/. generateYarrUnicodeDataVersion.py fails for one that is not in its own list.
+set(JavaScriptCore_UCD_FILES CaseFolding.txt DerivedBinaryProperties.txt DerivedCoreProperties.txt DerivedNormalizationProps.txt PropList.txt PropertyAliases.txt PropertyValueAliases.txt ScriptExtensions.txt Scripts.txt UnicodeData.txt emoji-data.txt emoji-sequences.txt emoji-zwj-sequences.txt)
+list(TRANSFORM JavaScriptCore_UCD_FILES PREPEND ${JAVASCRIPTCORE_DIR}/ucd/)
+
 add_custom_command(
     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/UnicodePatternTables.h
     MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/yarr/generateYarrUnicodePropertyTables.py
-    DEPENDS ${JAVASCRIPTCORE_DIR}/yarr/hasher.py ${JAVASCRIPTCORE_DIR}/ucd/DerivedBinaryProperties.txt ${JAVASCRIPTCORE_DIR}/ucd/DerivedCoreProperties.txt ${JAVASCRIPTCORE_DIR}/ucd/DerivedNormalizationProps.txt ${JAVASCRIPTCORE_DIR}/ucd/PropList.txt ${JAVASCRIPTCORE_DIR}/ucd/PropertyAliases.txt ${JAVASCRIPTCORE_DIR}/ucd/PropertyValueAliases.txt ${JAVASCRIPTCORE_DIR}/ucd/ScriptExtensions.txt ${JAVASCRIPTCORE_DIR}/ucd/Scripts.txt ${JAVASCRIPTCORE_DIR}/ucd/UnicodeData.txt ${JAVASCRIPTCORE_DIR}/ucd/emoji-data.txt ${JAVASCRIPTCORE_DIR}/ucd/emoji-sequences.txt ${JAVASCRIPTCORE_DIR}/ucd/emoji-zwj-sequences.txt
+    DEPENDS ${JAVASCRIPTCORE_DIR}/yarr/hasher.py ${JavaScriptCore_UCD_FILES}
     COMMAND ${PYTHON_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/yarr/generateYarrUnicodePropertyTables.py ${JAVASCRIPTCORE_DIR}/ucd ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/UnicodePatternTables.h
     VERBATIM)
 list(APPEND JavaScriptCore_HEADERS ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/UnicodePatternTables.h)
@@ -2231,9 +2236,7 @@ add_custom_command(
     COMMAND ${PYTHON_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/yarr/generateYarrCanonicalizeUnicode ${JAVASCRIPTCORE_DIR}/ucd/CaseFolding.txt ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrCanonicalizeUnicode.cpp
     VERBATIM)
 
-# The version of Unicode of ucd/, for whoever links JavaScriptCore with an ICU of another version than the one it was built with.
-set(JavaScriptCore_UCD_FILES CaseFolding.txt DerivedBinaryProperties.txt DerivedCoreProperties.txt DerivedNormalizationProps.txt PropList.txt PropertyAliases.txt PropertyValueAliases.txt ScriptExtensions.txt Scripts.txt UnicodeData.txt emoji-data.txt emoji-sequences.txt emoji-zwj-sequences.txt)
-list(TRANSFORM JavaScriptCore_UCD_FILES PREPEND ${JAVASCRIPTCORE_DIR}/ucd/)
+# The version of Unicode of ucd/, for whoever links JavaScriptCore with an ICU: jsc.cpp here, and Bun.
 add_custom_command(
     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/yarr/YarrUnicodeDataVersion.h
     MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/yarr/generateYarrUnicodeDataVersion.py

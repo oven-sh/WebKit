@@ -121,7 +121,8 @@ inline bool isCanonicallyUnique(char32_t ch, CanonicalMode canonicalMode = Canon
 // code units as the capture has, so two characters of different widths are never the same here. By the specification (BackreferenceMatcher,
 // ECMA-262 22.2.2.9) they are if their case folding is: U+00DF and U+1E9E with U+1DF95, the one such folding, of Unicode 18. V8 has them
 // apart too: https://github.com/v8/v8/blob/1abfef6957faed81e9ffba8af922eaeef5f5b715/src/regexp/regexp-macro-assembler.cc#L109-L119
-inline bool areCanonicallyEquivalent(char32_t a, char32_t b, CanonicalMode canonicalMode = CanonicalMode::UCS2)
+// Without this test a match ends between the two code units of U+1DF95, and split() and replace() then read past the end of the subject.
+ALWAYS_INLINE bool areCanonicallyEquivalent(char32_t a, char32_t b, CanonicalMode canonicalMode = CanonicalMode::UCS2)
 {
     if (canonicalMode == CanonicalMode::Unicode && U16_LENGTH(a) != U16_LENGTH(b))
         return false;

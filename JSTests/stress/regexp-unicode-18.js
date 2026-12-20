@@ -157,6 +157,10 @@ shouldBe(/^[\u00DE-\u00E0]+$/i.test("\u{1DF95}"), false, "a range with U+00DF an
 // specification all three are the same there (BackreferenceMatcher compares characters, not code units). V8 compares as
 // many code units as the capture has too (RegExpMacroAssembler::CaseInsensitiveCompareUnicode). BUN-TEST-DIFFERENCES.md, A16.
 for (const flags of ["iu", "iv"]) {
+    // First, what reads past the end of the subject if a match ends between the two code units of U+1DF95: the next
+    // search begins in front of that end, at the start of the character.
+    shouldBe("\u00DF\u{1DF95}\u{1DF95}".split(new RegExp("(.)\\1", flags)).join("|"), "\u00DF|\u{1DF95}|", `split of U+00DF U+1DF95 U+1DF95 with ${flags}`);
+    shouldBe("\u00DF\u{1DF95}\u{1DF95}".replace(new RegExp("(.)\\1", "g" + flags), "-"), "\u00DF-", `replace in U+00DF U+1DF95 U+1DF95 with ${flags}`);
     shouldBe(new RegExp("^(.)\\1$", flags).test("\u00DF\u1E9E"), true, `a back reference to U+00DF on U+1E9E with ${flags}`);
     shouldBe(new RegExp("^(.)\\1$", flags).test("\u1E9E\u00DF"), true, `a back reference to U+1E9E on U+00DF with ${flags}`);
     shouldBe(new RegExp("^(.)\\1$", flags).test("\u{1DF95}\u{1DF95}"), true, `a back reference to U+1DF95 on itself with ${flags}`);
