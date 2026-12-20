@@ -543,7 +543,7 @@ String callOfBuiltinChangedBeforeFirstUseMessage(const String& property)
 String assignmentThatBuildDidNotSeeMessage(const String& property)
 {
     if (const Image* image = Image::current(); image && image->loadsCodeOutsideImage())
-        return withAOTErrorNote(makeString("Cannot assign to "_s, property, " because built-in objects are read-only in a compiled executable, and the build saw no assignment to this one. Code that is loaded from disk can replace it only where the executable's own code assigns to it too, spelled out as in "_s, property, " = value"_s));
+        return withAOTErrorNote(makeString("Cannot assign to "_s, property, " because built-in objects are read-only in a compiled executable, and the build saw no assignment to this one. Code that is loaded from disk can replace it only where the executable's own code assigns to it too, spelled out as in "_s, property, " = value. A package may replace more than one, see https://bun.com/docs/compiler/libraries#packages-that-dont-work"_s));
     return withAOTErrorNote(makeString("Cannot assign to "_s, property, " because built-in objects are read-only in a compiled executable, and the build didn't see your code assign to this one. Spell out the object and the name where it does, as in "_s, property, " = value"_s));
 }
 
