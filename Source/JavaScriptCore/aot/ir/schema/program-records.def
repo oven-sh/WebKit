@@ -72,7 +72,8 @@ enum ImportPhase { Evaluation Defer }
 enum ModuleRequestKind { Import Require }
 enum ModuleExportKind { Variable Namespace Indirect Field }
 flags ModuleFlags {
-    HasTopLevelAwait IsLibrary IsLoadedByImportOnly HasNoSideEffects CachesEvaluationError IsBundlerHelper ReachesModuleObjects HasInstalledPositions IsLoadedByLoader IsRequiredDuringLoad IsImportableDuringEvaluation IsImportedAsNamespace IsFoundByName MayBeMocked MayBeEvicted IsListedInCache MayBeReevaluated LoaderReturnsNamespace RejectsRequireCacheOverride IsChangedOnDiskByRun IsExposedByRequireCache RejectsUncompiledCode HasReadOnlyBuiltins IsExposedByTestRunner IsImportedWithoutExtension IsImportedWithOtherExtension IsImportedAsDirectory ThrowsAtLoad IsImportedAsESModule DependsOnMoreThanSource IsReloadable LeavesOutExports
+    HasTopLevelAwait IsLibrary IsLoadedByImportOnly HasNoSideEffects CachesEvaluationError IsBundlerHelper ReachesModuleObjects HasInstalledPositions IsLoadedByLoader IsRequiredDuringLoad IsImportableDuringEvaluation IsImportedAsNamespace IsFoundByName MayBeMocked MayBeEvicted IsListedInCache MayBeReevaluated LoaderReturnsNamespace RejectsRequireCacheOverride IsChangedOnDiskByRun IsExposedByRequireCache RejectsUncompiledCode HasReadOnlyBuiltins IsExposedByTestRunner IsImportedWithoutExtension IsImportedWithOtherExtension IsImportedAsDirectory ThrowsAtLoad IsImportedAsESModule DependsOnMoreThanSource IsReloadable
+    | engine EvaluatesItself
 }
 record ColumnAdjustment wire { offset: UInt32 line: UInt32 column: UInt32 }
 record QuotedSource wire { position: UInt32 start: UInt32 end: UInt32 }

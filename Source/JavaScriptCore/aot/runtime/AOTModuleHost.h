@@ -181,7 +181,6 @@ JS_EXPORT_PRIVATE bool hasPendingMockAfterReset(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isPatchedLibraryModule(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isNativeModule(ModuleID);
 JS_EXPORT_PRIVATE bool isOfLibrary(ModuleID);
-JS_EXPORT_PRIVATE bool leavesOutExports(ModuleID);
 JS_EXPORT_PRIVATE bool mayHaveProgramCacheEntry(ModuleID);
 JS_EXPORT_PRIVATE bool isReplacedByHost(JSGlobalObject*, ModuleID, LoadKind);
 JS_EXPORT_PRIVATE bool isInRequireCache(JSGlobalObject*, ModuleID);

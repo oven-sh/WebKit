@@ -8596,12 +8596,6 @@ bool isOfLibrary(ModuleID module)
     return table && table->data(module).isOfLibrary();
 }
 
-bool leavesOutExports(ModuleID module)
-{
-    std::optional<ModuleTable> table = currentModuleTable();
-    return table && table->leavesOutExports(module);
-}
-
 bool mayHaveProgramCacheEntry(ModuleID module)
 {
     std::optional<ModuleTable> table = currentModuleTable();
