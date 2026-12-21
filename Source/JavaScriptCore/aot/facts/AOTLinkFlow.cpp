@@ -3441,11 +3441,24 @@ void LinkFlow::tellNameThatBecomesText(FunctionID id)
 
 void LinkFlow::noteNamesOfLostFunctionsBecomeTexts()
 {
-    if (m_namesOfLostFunctionsAreTold.at(0) || isInLibraryCode())
+    if (m_namesOfLostFunctionsAreAsked.at(0) || isInLibraryCode())
         return;
-    m_namesOfLostFunctionsAreTold.set(0, nothingIsLeftToTell);
-    for (uint32_t index = 0; index < program.functions.size(); ++index)
-        noteNameBecomesText(FunctionID(index));
+    m_namesOfLostFunctionsAreAsked.set(0, 1);
+}
+
+// Tells the names of the functions that are lost or have escaped, once the program has read `name` off lost functions. Both sets grow while Link runs, so each round tells the ones that came since.
+void LinkFlow::tellNamesOfLostFunctionsThatWereAsked()
+{
+    if (!m_namesOfLostFunctionsAreAsked.at(0))
+        return;
+    size_t numberOfFunctions = lostFunctions.bitCount() + escapedFunctions.bitCount();
+    if (numberOfFunctions == m_numberOfLostAndEscapedFunctionsToldByName)
+        return;
+    m_numberOfLostAndEscapedFunctionsToldByName = numberOfFunctions;
+    for (size_t index : lostFunctions)
+        noteNameBecomesText(FunctionID(static_cast<uint32_t>(index)));
+    for (size_t index : escapedFunctions)
+        noteNameBecomesText(FunctionID(static_cast<uint32_t>(index)));
 }
 
 const LinkType& LinkFlow::typeObservedBefore() const
