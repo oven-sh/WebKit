@@ -116,6 +116,9 @@ public:
         uint64_t tasks { 0 };
         uint64_t tasksWithNoWork { 0 };
         uint64_t migrations { 0 };
+        // Bun: how often a client of the class raised its demand (setDemand). A task is counted when a thread takes it,
+        // which is later and can be never: a test of whether a client asked reads this.
+        uint64_t requests { 0 };
     };
 
     struct Statistics {
@@ -149,6 +152,7 @@ private:
         uint64_t tasks { 0 };
         uint64_t tasksWithNoWork { 0 };
         uint64_t migrations { 0 };
+        uint64_t requests { 0 };
     };
 
     HelperThreadPool();
