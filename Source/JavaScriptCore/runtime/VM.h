@@ -1194,6 +1194,10 @@ public:
     void didEnterFromOutside() { ++m_entryCountFromOutside; }
 
     WatchpointSet* ensureWatchpointSetForImpureProperty(UniquedStringImpl*);
+
+    // What a Structure answers with for a property offset whose replacement was cached or seen while
+    // nothing watched it. It is created invalidated and WatchpointSet::add() refuses it, so it never changes.
+    WatchpointSet& invalidatedPropertyReplacementWatchpointSet() LIFETIME_BOUND { return m_invalidatedPropertyReplacementWatchpointSet.get(); }
     
     // FIXME: Use AtomString once it got merged with Identifier.
     JS_EXPORT_PRIVATE void addImpureProperty(UniquedStringImpl*);
@@ -1526,6 +1530,7 @@ private:
     std::unique_ptr<IntlCache> m_intlCache;
     std::unique_ptr<BuiltinExecutables> m_builtinExecutables;
     HashMap<RefPtr<UniquedStringImpl>, RefPtr<WatchpointSet>> m_impurePropertyWatchpointSets;
+    const Ref<WatchpointSet> m_invalidatedPropertyReplacementWatchpointSet;
     std::unique_ptr<TypeProfiler> m_typeProfiler;
     std::unique_ptr<TypeProfilerLog> m_typeProfilerLog;
     unsigned m_typeProfilerEnabledCount { 0 };

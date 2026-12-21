@@ -30,6 +30,7 @@
 #include "JSTypeInfo.h"
 #include "PropertyOffset.h"
 #include "PropertySlot.h"
+#include <wtf/BitVector.h>
 #include <wtf/FixedVector.h>
 
 namespace JSC {
@@ -173,12 +174,38 @@ private:
     FixedVector<StructureChainInvalidationWatchpoint> m_cachedPropertyNameEnumeratorWatchpoints;
     WriteBarrier<JSCellButterfly> m_cachedPropertyNames[numberOfCachedPropertyNames] { };
 
-    using PropertyWatchpointMap = HashMap<PropertyOffset, RefPtr<WatchpointSet>>;
-#ifdef NDEBUG
-    static_assert(sizeof(PropertyWatchpointMap) == sizeof(void*), "StructureRareData should remain small");
-#endif
+    // An offset has a WatchpointSet only when something asked to watch it. An offset whose replacement
+    // was cached or seen while nothing watched it is a bit in firedOffsets instead, and
+    // VM::invalidatedPropertyReplacementWatchpointSet() answers for it. An offset is never in both.
+    struct ReplacementWatchpoints {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ReplacementWatchpoints);
 
-    PropertyWatchpointMap m_replacementWatchpointSets;
+        void setFired(PropertyOffset offset)
+        {
+            ASSERT(isValidOffset(offset));
+            ASSERT(!sets.contains(offset));
+            // BitVector::set() grows to exactly the bit it sets. An object whose properties are replaced in
+            // order would reallocate for every 64 of them.
+            size_t bit = offset;
+            if (bit >= firedOffsets.size())
+                firedOffsets.ensureSize(std::max(bit + 1, 2 * firedOffsets.size()));
+            firedOffsets.quickSet(bit);
+        }
+
+        HashMap<PropertyOffset, RefPtr<WatchpointSet>> sets;
+        BitVector firedOffsets;
+    };
+
+    ReplacementWatchpoints& ensureReplacementWatchpoints()
+    {
+        if (!m_replacementWatchpoints)
+            m_replacementWatchpoints = makeUnique<ReplacementWatchpoints>();
+        return *m_replacementWatchpoints;
+    }
+
+    static_assert(sizeof(std::unique_ptr<ReplacementWatchpoints>) == sizeof(void*), "StructureRareData should remain small");
+
+    std::unique_ptr<ReplacementWatchpoints> m_replacementWatchpoints;
     std::unique_ptr<SpecialPropertyCache> m_specialPropertyCache;
     Box<InlineWatchpointSet> m_polyProtoWatchpoint;
 
