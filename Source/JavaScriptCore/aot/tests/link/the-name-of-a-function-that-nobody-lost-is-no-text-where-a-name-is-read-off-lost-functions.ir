@@ -1,0 +1,41 @@
+# const held = function Function() {}; held(); let slot = function made0() {}; slot = function made1() {}; .. slot = function made11() {}; sink(slot.name);
+# Twelve closures in one variable are more than a set names, so they are lost and `name` is read off lost functions. `held` is only called: it is not among them, and no read makes the text "Function".
+# The controls: the-name-of-a-lost-function-becomes-a-text-where-a-name-is-read-off-lost-functions.ir and the-name-of-a-function-that-has-escaped-becomes-a-text-where-a-name-is-read-off-lost-functions.ir.
+# RUN(QUIET): link lookups mechanisms=all
+# QUIET-NOT: lookup name-read "Function"
+# RUN(OLDEST): link lookups oldest-first mechanisms=all
+# OLDEST-NOT: lookup name-read "Function"
+# RUN(SCATTERED): link lookups scattered mechanisms=all
+# SCATTERED-NOT: lookup name-read "Function"
+
+variable g0 name="slot" module=m0 declared={type=anything} initialization=Undefined place=1
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v2, -
+# REPEAT: i = 0..11
+    v%(i*2+4) = NewClosure function=f%(i+2)
+    PutModuleVariable v%(i*2+4) variable=g0
+# END REPEAT
+    v28 = GetModuleVariable variable=g0
+    v29 = PropGet v28 key="name"
+    v30 = Call v1, -, v29
+    v31 = Undefined
+    Return v31
+}
+function f1 name="Function" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+# REPEAT: i = 0..11
+function f%(i+2) name="made%(i)" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+# END REPEAT

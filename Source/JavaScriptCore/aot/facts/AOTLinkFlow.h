@@ -1569,6 +1569,7 @@ public:
             tellNameThatBecomesText(function);
     }
     void noteNamesOfLostFunctionsBecomeTexts();
+    void tellNamesOfLostFunctionsThatWereAsked();
     void noteLossOfLightFormAmong(const LinkType& type) const
     {
         if (type.builtin && lightFormOf(type.builtin))
@@ -2372,7 +2373,8 @@ public:
     BytesSharedByThreads m_keysOfLostLayoutsBecomeTexts { 2 };
     BytesSharedByThreads m_nameOfFunctionIsTold;
     BytesSharedByThreads m_functionsThatReadOffViewsMadeAtSites;
-    BytesSharedByThreads m_namesOfLostFunctionsAreTold { 1 };
+    BytesSharedByThreads m_namesOfLostFunctionsAreAsked { 1 };
+    size_t m_numberOfLostAndEscapedFunctionsToldByName { 0 };
     BitVector m_keysThatNameEvents;
     BitVector m_textsThatNameEvents;
 private:
