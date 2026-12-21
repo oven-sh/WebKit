@@ -1735,6 +1735,10 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
 #endif
 
     auto sourceCode = JSSourceCode::create(vm, jscSource(stringFromUTF(buffer), SourceOrigin { moduleURL }, WTF::move(moduleKey), TextPosition(), SourceProviderSourceType::Module));
+#if USE(BUN_JSC_ADDITIONS)
+    if (moduleURL.string().endsWith(".by-host.js"_s))
+        sourceCode->sourceCode().provider()->setModuleMayCallImportStatement();
+#endif
     scope.release();
     promise->resolve(globalObject, vm, sourceCode);
     return promise;

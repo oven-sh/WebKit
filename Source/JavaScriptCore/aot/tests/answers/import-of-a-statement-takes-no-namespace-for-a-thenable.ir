@@ -1,0 +1,55 @@
+# main.js: print(typeof (await import.statement("./thenable.js")).then); print(await import("./thenable.js")); print(typeof (await import.statement("./thenable.js")).then);
+# And the two forms again by name. It is the key of the module: on Windows the shell resolves no relative name against a path without a drive.
+# thenable.js: export const then = resolve => resolve("import() has called then");
+# RUN(NONE): run-in-shell mechanisms=none globalThis.callsBack = resolve => resolve("import() has called then");
+# NONE: function
+# NONE-NEXT: import() has called then
+# NONE-NEXT: function
+# NONE-NEXT: import() has called then
+# NONE-NEXT: function
+# NONE-NEXT: exited with 0
+# RUN(ALL): run-in-shell mechanisms=all globalThis.callsBack = resolve => resolve("import() has called then");
+# ALL: function
+# ALL-NEXT: import() has called then
+# ALL-NEXT: function
+# ALL-NEXT: import() has called then
+# ALL-NEXT: function
+# ALL-NEXT: exited with 0
+
+module m0 path="/main.js" displayPath="main.js" flags=[HasTopLevelAwait] body=f0
+module m1 path="/thenable.js" displayPath="thenable.js" flags=[IsFoundByName] body=f1 exports=[{name="then" variable=g0}]
+entry module=m0
+variable g0 name="then" module=m1 declared={type=anything} initialization=Undefined
+function f0 name="main" module=m0 kind=Module flags=[IsAsync] results=[{type=anything}] {
+    v0 = ImportModule module=m1 referrer=m0 [isOfStatement]
+    v1 = Await v0
+    v2 = PropGet v1 key="then"
+    v3 = TypeOf v2
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="print" [isFreeName]
+    v6 = Call v5, -, v3
+    v7 = ImportModule module=m1 referrer=m0
+    v8 = Await v7
+    v9 = Call v5, -, v8
+    v10 = ImportModule module=m1 referrer=m0 [isOfStatement]
+    v11 = Await v10
+    v12 = PropGet v11 key="then"
+    v13 = TypeOf v12
+    v14 = Call v5, -, v13
+    v15 = String string="/thenable.js"
+    v16 = ImportDynamic v15 referrer=m0 [allNamesAreKnown]
+    v17 = Await v16
+    v18 = Call v5, -, v17
+    v19 = ImportDynamic v15 referrer=m0 [allNamesAreKnown, isOfStatement]
+    v20 = Await v19
+    v21 = PropGet v20 key="then"
+    v22 = TypeOf v21
+    v23 = Call v5, -, v22
+    Return
+}
+function f1 name="thenable" module=m1 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="callsBack" [isFreeName]
+    PutModuleVariable v1 variable=g0
+    Return
+}

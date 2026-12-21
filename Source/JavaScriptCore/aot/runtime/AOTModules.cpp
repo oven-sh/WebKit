@@ -5140,9 +5140,17 @@ static void settleAsLoaderDoes(JSGlobalObject* realm, JSPromise* promiseOfProgra
         promiseOfProgram->resolve(realm, vm, loaded);
 }
 
+JSPromise* Modules::createPromiseOfImport()
+{
+    JSPromise* promise = JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure());
+    if (m_isImportOfStatement) [[unlikely]]
+        promise->markAsOfImportStatement();
+    return promise;
+}
+
 static JSPromise* createPromiseOfProgram(JSGlobalObject* realm, JSPromise* loaded)
 {
-    JSPromise* promise = JSPromise::create(realm->vm(), realm->promiseStructure());
+    JSPromise* promise = modulesOf(realm)->createPromiseOfImport();
     settleAsLoaderDoes(realm, promise, loaded);
     return promise;
 }
@@ -5222,9 +5230,10 @@ void Modules::resumeDelayedImport(JSArray* deferredCall)
     m_isDelayedImportFromDependency = deferredCall->getIndexQuickly(5).asBoolean();
     m_delayedImportTargets.removeFirst(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()));
     JSValue referrer = deferredCall->getIndexQuickly(2);
-    JSPromise* loaded = import(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()), referrer.isUndefined() ? ModuleID() : ModuleID(referrer.asUInt32()));
+    auto* promise = uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(3));
+    JSPromise* loaded = importFor(promise->isOfImportStatement(), [&] { return import(ModuleID(deferredCall->getIndexQuickly(1).asUInt32()), referrer.isUndefined() ? ModuleID() : ModuleID(referrer.asUInt32())); });
     RETURN_IF_EXCEPTION(scope, void());
-    uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(3))->pipeFrom(vm, loaded);
+    promise->pipeFrom(vm, loaded);
 }
 
 std::optional<JSPromise*> Modules::importOriginalUnderPatch(ModuleID module, ModuleID referrer, const RefPtr<ScriptFetchParameters>& fetchParameters)
@@ -5352,7 +5361,8 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         ModuleID file = fileOf(started);
         if (isFromOwnFactory || importsOriginalDespiteMock(started, referrer, OriginalRequester::ImportCall)) [[unlikely]] {
             VM& vm = *m_instance.vm;
-            JSPromise* ofModuleItself = JSPromise::create(vm, realm->promiseStructure());
+            JSPromise* ofModuleItself = createPromiseOfImport();
+            ofModuleItself->passMarkOfImportStatementTo(promise);
             JSFunction* goOn = JSFunction::create(vm, realm, 2, String(), continueImportWithModuleItself, ImplementationVisibility::Private);
             if (vm.m_synchronousModuleQueue && promise->status() != JSPromise::Status::Rejected) [[unlikely]] {
                 JSValue context = jsNumber(started.index());
@@ -5517,13 +5527,14 @@ JSPromise* Modules::deferFactoryChainImport(ModuleID module, ModuleID referrer)
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    JSPromise* answer = JSPromise::create(vm, realm->promiseStructure());
     MarkedArgumentBuffer call;
     call.append(jsNumber(module.index()));
     call.append(jsNumber(referrer.index()));
+    call.append(answer);
     JSArray* deferredCall = constructArray(realm, static_cast<JSC::ArrayAllocationProfile*>(nullptr), call);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     JSPromise* sourceArrival = JSPromise::create(vm, realm->promiseStructure());
-    JSPromise* answer = JSPromise::create(vm, realm->promiseStructure());
     JSFunction* goOn = JSFunction::create(vm, realm, 2, String(), didFetchFactoryChainImport, ImplementationVisibility::Private);
     sourceArrival->performPromiseThenWithContext(vm, realm, goOn, jsUndefined(), answer, deferredCall);
     enqueueFetch(sourceArrival, module, ensureRecord(module), std::nullopt, m_sourceArrivalCount);
@@ -6321,6 +6332,7 @@ void Modules::startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID mod
     m_modulesOfQueuedImports.clear(module.index());
     bool wasHeldBeforeWalk = holdsLinksOfLoadThatMayFail(module);
     bool wasHandled = importPromise->isHandled();
+    auto isImportOfStatement = resumeImportOf(importPromise);
     JSPromise* loaded = startImport(module, referrerAsyncOrder, ImportCaller::Host, ImportSourceState::Arrived, loaderPromise);
     if (!wasHandled && loaderPromise == importPromise)
         importPromise->setFlags(importPromise->flags() & ~JSPromise::isHandledFlag);
@@ -6395,6 +6407,8 @@ JSPromise* Modules::ensureActualKeyLoad(ModuleID file)
     }
     JSPromise* actualKeyLoad = loader()->requestImportModule(realm, actualKey(file), moduleKey(file), nullptr, nullptr);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    // Calls share it. The promise of an import() adopts it, and then looks for `then` by itself.
+    actualKeyLoad->markAsOfImportStatement();
     m_pendingActualKeyLoads.append({ file, Strong<JSPromise>(vm, actualKeyLoad) });
     return actualKeyLoad;
 }
@@ -6404,7 +6418,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     auto promiseForCaller = [&] {
-        return promiseOfCaller ? promiseOfCaller : JSPromise::create(*m_instance.vm, realm->promiseStructure());
+        return promiseOfCaller ? promiseOfCaller : createPromiseOfImport();
     };
     bool hadWaited = !!importWaitState;
     bool hasAwaitedSource = std::exchange(m_isResumingImportAwaitingSource, false);
@@ -6527,6 +6541,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         auto* isAwaitingOriginalBody = host().isAwaitingOriginalBody;
         bool isHeldForBody = hadWaited ? wasHeldForBody : isAwaitingOriginalBody && isAwaitingOriginalBody(realm, module);
         call.append(jsBoolean(isHeldForBody));
+        call.append(promise);
         JSArray* deferredCall = constructArray(realm, static_cast<JSC::ArrayAllocationProfile*>(nullptr), call);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         JSValue reject = isHeldForBody ? JSValue(JSFunction::create(vm, realm, 2, String(), rejectImportAfterBody, ImplementationVisibility::Private)) : jsUndefined();
@@ -6935,6 +6950,7 @@ void Modules::settleInLine(JSArray* line, JSPromise* promise, JSPromise* loaded,
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
     DeferTerminationForAWhile deferTermination(vm);
+    promise->passMarkOfImportStatementTo(loaded);
     MarkedArgumentBuffer parts;
     parts.append(promise);
     parts.append(loaded);
@@ -6954,6 +6970,7 @@ void Modules::settleRefetchingImport(JSPromise* promise, JSPromise* loaded, Modu
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    promise->passMarkOfImportStatementTo(loaded);
     MarkedArgumentBuffer parts;
     parts.append(promise);
     parts.append(loaded);
@@ -7072,6 +7089,7 @@ void Modules::finishImportOfEvaluatedModule(JSPromise* importPromise, ModuleID m
     }
     JSPromise* loaded = JSPromise::create(vm, m_instance.globalObject->promiseStructure());
     loaded->markAsHandled();
+    importPromise->passMarkOfImportStatementTo(loaded);
     scope.release();
     if (error) [[unlikely]]
         loaded->reject(vm, error);
@@ -7278,6 +7296,7 @@ JSPromise* Modules::importUncompiled(const Identifier& key, ModuleID referrer, R
             call.append(jsString(vm, key.string()));
             call.append(jsNumber(referrer.index()));
             call.append(importWaitState);
+            call.append(promise);
             JSArray* deferredCall = constructArray(realm, static_cast<JSC::ArrayAllocationProfile*>(nullptr), call);
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
             factories->performPromiseThenWithContext(vm, realm, goOn, jsUndefined(), promise, deferredCall);
@@ -7980,10 +7999,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsNamespaceOfModule, size_t, (JSCe
     return moduleNamespace && moduleNamespace->hasNamespaceLayoutOf(ModuleID(module));
 }
 
+// The options are empty where the call stands for an import statement.
+template<typename Function> static JSPromise* importForCompiledCode(Instance& instance, JSValue options, const Function& start)
+{
+    return modulesOf(instance).importFor(!options, [&] { return start(options ? options : jsUndefined()); });
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTImportModule, EncodedJSValue, (Instance* instance, uint32_t module, EncodedJSValue options, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTImportModule);
-    OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).import(ModuleID(module), ModuleID(referrer), JSValue::decode(options))));
+    OPERATION_RETURN(scope, JSValue::encode(importForCompiledCode(*instance, JSValue::decode(options), [&](JSValue written) { return modulesOf(*instance).import(ModuleID(module), ModuleID(referrer), written); })));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
@@ -8261,7 +8286,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTResumeLoadAfterThrow, size_t, (Instance* in
 JSC_DEFINE_JIT_OPERATION(operationAOTImportDynamic, EncodedJSValue, (Instance* instance, EncodedJSValue specifier, EncodedJSValue options, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTImportDynamic);
-    OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).importDynamic(JSValue::decode(specifier), JSValue::decode(options), ModuleID(referrer))));
+    OPERATION_RETURN(scope, JSValue::encode(importForCompiledCode(*instance, JSValue::decode(options), [&](JSValue written) { return modulesOf(*instance).importDynamic(JSValue::decode(specifier), written, ModuleID(referrer)); })));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireDynamic, EncodedJSValue, (Instance* instance, EncodedJSValue specifier, uint32_t referrer))
@@ -9926,6 +9951,7 @@ JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFram
     std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
     auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
     SetForScope wasHeldForBody(modulesOf(realm)->m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
+    auto isImportOfStatement = modulesOf(realm)->resumeImportOf(deferredCall->getIndexQuickly(7));
     return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
 }
 
@@ -9944,12 +9970,14 @@ JSC_DEFINE_HOST_FUNCTION(importByKeyBehindFactories, (JSGlobalObject* realm, Cal
     JSArray* deferredCall = asArray(callFrame->argument(1));
     ModuleID referrer(deferredCall->getIndexQuickly(1).asUInt32());
     Identifier key = Identifier::fromString(realm->vm(), asString(deferredCall->getIndexQuickly(0))->tryGetValue());
+    auto isImportOfStatement = modulesOf(realm)->resumeImportOf(deferredCall->getIndexQuickly(3));
     return JSValue::encode(modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->getIndexQuickly(2)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(didFetchFactoryChainImport, (JSGlobalObject* realm, CallFrame* callFrame))
 {
     JSArray* deferredCall = asArray(callFrame->argument(1));
+    auto isImportOfStatement = modulesOf(realm)->resumeImportOf(deferredCall->getIndexQuickly(2));
     return JSValue::encode(modulesOf(realm)->resumeFactoryChainImport(ModuleID(deferredCall->getIndexQuickly(0).asUInt32()), ModuleID(deferredCall->getIndexQuickly(1).asUInt32())));
 }
 
@@ -9976,7 +10004,7 @@ JSPromise* importModule(JSGlobalObject* realm, ModuleID module, std::optional<in
     if (JSValue error = modules->mockLoadError(module)) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSPromise::rejectedPromise(realm, error));
     modules->clearCachedMockError(module);
-    RELEASE_AND_RETURN(scope, modules->startImport(module, referrerAsyncOrder, Modules::ImportCaller::Host));
+    RELEASE_AND_RETURN(scope, modules->importFor(false, [&] { return modules->startImport(module, referrerAsyncOrder, Modules::ImportCaller::Host); }));
 }
 
 void evaluateModuleSynchronously(JSGlobalObject* realm, ModuleID module)

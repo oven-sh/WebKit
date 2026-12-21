@@ -881,6 +881,11 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
     auto phase = ModulePhase::Evaluation;
     if (JSValue phaseValue = callFrame->argument(2); phaseValue.isInt32())
         phase = static_cast<ModulePhase>(phaseValue.asInt32());
+#if USE(BUN_JSC_ADDITIONS)
+    bool isOfStatement = phase == ModulePhase::Statement;
+    if (isOfStatement) [[unlikely]]
+        phase = ModulePhase::Evaluation;
+#endif
     auto* loader = uncheckedDowncast<JSModuleLoader>(callFrame->argument(3));
     auto* importPromise = loader->importModule(globalObject, specifier, parameters, sourceOrigin, phase);
     if (scope.exception()) [[unlikely]]
@@ -889,6 +894,8 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
 #if USE(BUN_JSC_ADDITIONS)
     scope.release();
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    if (isOfStatement) [[unlikely]]
+        promise->markAsOfImportStatement();
 
     if (importPromise->status() == JSPromise::Status::Fulfilled) {
         auto result = importPromise->result();
