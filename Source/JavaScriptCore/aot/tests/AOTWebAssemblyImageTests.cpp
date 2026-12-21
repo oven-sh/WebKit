@@ -58,6 +58,14 @@ constexpr uint8_t memoryModule[] = {
     0x0a, 0x15, 0x03, 0x07, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x0b, 0x04, 0x00, 0x41, 0x07, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b,
 };
 
+// A struct of one field, a function that reads the field of a reference that may be null, and a function that calls it.
+constexpr uint8_t structModule[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0b, 0x02, 0x5f, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x63, 0x00, 0x01, 0x7f,
+    0x03, 0x03, 0x02, 0x01, 0x01,
+    0x0a, 0x11, 0x02, 0x08, 0x00, 0x20, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b,
+};
+
 constexpr uint8_t catchModule[] = {
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
     0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7f,
@@ -132,9 +140,11 @@ static WasmModuleOrDecline compileModule(std::span<const uint8_t> source, BuildC
     return module;
 }
 
-static Wasm::ModuleForImage compileModuleWithCode(std::span<const uint8_t> source)
+static Wasm::ModuleForImage compileModuleWithCode(std::span<const uint8_t> source, Wire::OutputOptions output = { })
 {
-    BuildContext context(makeDefaultCompileOptions());
+    Wire::CompileOptions options = makeDefaultCompileOptions();
+    options.output = output;
+    BuildContext context(options);
     WasmModuleOrDecline module = compileModule(source, context);
     if (!module) {
         context.diagnostics().finish(nullptr);
@@ -274,6 +284,52 @@ static void testMemoryModuleHasCopyPerFlavor()
     AOT_TEST_CHECK(module.functions[trapping][0].size < module.functions[checking][0].size);
     AOT_TEST_CHECK(module.functions[trapping][1].entry != module.functions[checking][1].entry);
     AOT_TEST_CHECK(module.functions[trapping][2].entry != module.functions[checking][2].entry);
+}
+
+static void testMemoryModuleWithOneCopyHasOneFlavor()
+{
+    Wasm::ModuleForImage module = compileModuleWithCode(memoryModule, Wire::OutputOptions::KeepsOneWasmCopy);
+    AOT_TEST_CHECK(module.functions[trapping].size() == 3 && module.functions[checking].isEmpty());
+    checkFunctionsLieInCode(module, module.functions[trapping]);
+
+    // The one copy of the function that loads has the check, which the copy for a signaling memory of the usual module lacks.
+    Wasm::ModuleForImage usual = compileModuleWithCode(memoryModule);
+    AOT_TEST_CHECK(module.functions[trapping][0].size > usual.functions[trapping][0].size);
+    AOT_TEST_CHECK(module.code.size() < usual.code.size());
+
+    Wire::CompileOptions options = makeDefaultCompileOptions();
+    options.output = Wire::OutputOptions::KeepsOneWasmCopy;
+    BuildContext context(options);
+    AOT_TEST_CHECK(compileModule(memoryModule, context));
+    Vector<uint64_t> statistics = context.statistics().values();
+    AOT_TEST_CHECK(statistics[static_cast<unsigned>(StatisticID::WasmOptimizedCopies)] == 3);
+    AOT_TEST_CHECK(!statistics[static_cast<unsigned>(StatisticID::WasmBaselineCopies)]);
+    AOT_TEST_CHECK(!statistics[static_cast<unsigned>(StatisticID::WasmOptimizedCheckingCopies)]);
+    AOT_TEST_CHECK(!statistics[static_cast<unsigned>(StatisticID::WasmBaselineCheckingCopies)]);
+}
+
+static void testOneCopyLeavesModuleWithoutMemoryAsItIs()
+{
+    Wasm::ModuleForImage module = compileModuleWithCode(callModule, Wire::OutputOptions::KeepsOneWasmCopy);
+    Wasm::ModuleForImage usual = compileModuleWithCode(callModule);
+    AOT_TEST_CHECK(module.code == usual.code);
+    AOT_TEST_CHECK(equalSpans(asBytes(module.functions[trapping].span()), asBytes(usual.functions[trapping].span())));
+    AOT_TEST_CHECK(module.functions[checking].isEmpty());
+}
+
+static void testStructModuleWithOneCopyHasOneFlavor()
+{
+    // The copy for a process with the fault handler leaves a null reference to it. The other tests the reference, and the caller has a copy for each.
+    Wasm::ModuleForImage usual = compileModuleWithCode(structModule);
+    AOT_TEST_CHECK(usual.functions[trapping].size() == 2 && usual.functions[checking].size() == 2);
+    AOT_TEST_CHECK(usual.functions[trapping][0].size < usual.functions[checking][0].size);
+    AOT_TEST_CHECK(usual.functions[trapping][1].entry != usual.functions[checking][1].entry);
+
+    Wasm::ModuleForImage module = compileModuleWithCode(structModule, Wire::OutputOptions::KeepsOneWasmCopy);
+    AOT_TEST_CHECK(module.functions[trapping].size() == 2 && module.functions[checking].isEmpty());
+    checkFunctionsLieInCode(module, module.functions[trapping]);
+    AOT_TEST_CHECK(module.functions[trapping][0].size == usual.functions[checking][0].size);
+    AOT_TEST_CHECK(module.code.size() < usual.code.size());
 }
 
 static void testHandlersLieInTheirFunction()
@@ -504,6 +560,9 @@ std::span<const NativeTest> webAssemblyImageTests()
         { "webassembly-image/indirect-call-with-six-arguments-has-code"_s, testIndirectCallWithSixArgumentsHasCode },
         { "webassembly-image/module-without-memory-has-one-flavor"_s, testModuleWithoutMemoryHasOneFlavor },
         { "webassembly-image/memory-module-has-copy-per-flavor"_s, testMemoryModuleHasCopyPerFlavor },
+        { "webassembly-image/memory-module-with-one-copy-has-one-flavor"_s, testMemoryModuleWithOneCopyHasOneFlavor },
+        { "webassembly-image/one-copy-leaves-module-without-memory-as-it-is"_s, testOneCopyLeavesModuleWithoutMemoryAsItIs },
+        { "webassembly-image/struct-module-with-one-copy-has-one-flavor"_s, testStructModuleWithOneCopyHasOneFlavor },
         { "webassembly-image/handlers-lie-in-their-function"_s, testHandlersLieInTheirFunction },
         { "webassembly-image/same-bytes-each-time"_s, testSameBytesEachTime },
         { "webassembly-image/dump-leaves-code-as-it-is"_s, testDumpLeavesCodeAsItIs },
