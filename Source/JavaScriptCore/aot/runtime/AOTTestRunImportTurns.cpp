@@ -110,7 +110,7 @@ bool Modules::textOfImportComesInLaterTurn(ModuleID module, AskedBy askedBy)
         return false;
     if (askedBy == AskedBy::Import) {
         for (ModuleID moduleOrFacade : { module, file }) {
-            if (loader()->registryEntry(moduleKey(moduleOrFacade)))
+            if (loader()->getRegisteredMayBeNull(moduleKey(moduleOrFacade), ScriptFetchParameters::Type::JavaScript))
                 return false;
         }
     }

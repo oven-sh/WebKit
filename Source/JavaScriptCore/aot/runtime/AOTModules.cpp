@@ -7464,8 +7464,9 @@ static ModuleMapKey placeInLoader(const Identifier& key, const ScriptFetchParame
 
 ModuleRegistryEntry* Modules::registryEntry(const Identifier& key, const ScriptFetchParameters* fetchParameters)
 {
+    // JSModuleLoader::registryEntry(key) also answers with what an import of the key with a type registered.
     if (!fetchParameters)
-        return loader()->registryEntry(key);
+        return loader()->getRegisteredMayBeNull(key, ScriptFetchParameters::Type::JavaScript);
     return loader()->moduleMap().get(placeInLoader(key, fetchParameters)).get();
 }
 
