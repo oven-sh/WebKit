@@ -1339,10 +1339,11 @@ static NEVER_INLINE void resolvePromiseWithObject(JSPromise* promiseToResolve, J
     if (!then.isCallable()) [[likely]]
         return promiseToResolve->fulfillPromise(vm, resolutionObject);
 
+    // |globalObject| can be the realm of a thenable, whose microtask queue and async context need not be this promise's.
 #if USE(BUN_JSC_ADDITIONS)
-    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve, AsyncContextSwapScope::current(vm, globalObject));
+    return promiseToResolve->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve, AsyncContextSwapScope::current(vm, promiseToResolve->realm()));
 #else
-    return globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve);
+    return promiseToResolve->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJob, 0, resolutionObject, then, promiseToResolve);
 #endif
 }
 
