@@ -340,7 +340,14 @@ void RegExp::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thisObject = uncheckedDowncast<RegExp>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
-    {
+    if (threadsEnabled()) [[unlikely]] {
+        // A thread holds the lock while it compiles, and the others would wait for that along with the marker.
+        // What setBytecode() does not count instead is left out until the next full collection.
+        [](RegExp* regExp, Visitor& visitor) JSC_THREADS_CALL {
+            if (auto locker = Locker<JSCellLock>::tryLock(regExp->cellLock()); locker && regExp->m_regExpBytecode)
+                visitor.reportExtraMemoryVisited(regExp->m_regExpBytecode->m_extraMemorySize);
+        }(thisObject, visitor);
+    } else {
         // The mutator can replace the bytecode while this runs.
         Locker locker { thisObject->cellLock() };
         if (thisObject->m_regExpBytecode)
