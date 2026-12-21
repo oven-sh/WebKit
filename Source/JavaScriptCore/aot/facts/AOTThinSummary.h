@@ -1069,14 +1069,20 @@ public:
         m_literalsStoredByElement = WTF::move(literals);
     }
 
-private:
     class NamesInBodies {
     public:
         void append(const ThinSummary& summary)
         {
+            append(summary, [](VariableID variable, Vector<VariableID>& variables, Vector<FunctionID>&) {
+                variables.append(variable);
+            });
+        }
+
+        void append(const ThinSummary& summary, NOESCAPE const Invocable<void(VariableID, Vector<VariableID>&, Vector<FunctionID>&)> auto& appendNamesOfVariable)
+        {
             for (const SummaryNode& node : summary.nodes) {
                 if (node.kind == SummaryNode::Kind::Variable)
-                    m_variables.append(VariableID(node.first));
+                    appendNamesOfVariable(VariableID(node.first), m_variables, m_functions);
                 else if (node.kind == SummaryNode::Kind::Closure)
                     m_functions.append(FunctionID(node.first));
             }
@@ -1086,6 +1092,8 @@ private:
             }
             m_ends.append({ static_cast<uint32_t>(m_variables.size()), static_cast<uint32_t>(m_functions.size()) });
         }
+
+        void appendEmpty() { m_ends.append({ static_cast<uint32_t>(m_variables.size()), static_cast<uint32_t>(m_functions.size()) }); }
 
         NamesInBody at(size_t index) const LIFETIME_BOUND
         {
@@ -1105,6 +1113,7 @@ private:
         Vector<Ends> m_ends;
     };
 
+private:
     LargeList<ThinSummary> m_summaries;
     Vector<NamesInBodies> m_namesInBodies;
     BitVector m_textsSpelledThatNameFieldsNeverWritten;

@@ -14,6 +14,7 @@
 #include "AOTSchemaEnums.h"
 #include "AOTShapeTest.h"
 #include "AOTSlotRepresentation.h"
+#include "AOTThreads.h"
 #include "AOTTypeIDs.h"
 #include "AOTVector.h"
 #include "JSExportMacros.h"
@@ -348,9 +349,9 @@ struct PlacedAllocation {
 };
 
 struct MentionedKeys {
-    bool isSpelled(PropertyKeyID key) const { return key.index() >= isMentioned.size() || isMentioned[key.index()] || isSpelledAsText.get(key.index()); }
+    bool isSpelled(PropertyKeyID key) const { return key.index() >= isMentioned.size() || isMentioned.at(key.index()) || isSpelledAsText.get(key.index()); }
 
-    Vector<uint8_t> isMentioned;
+    BytesSharedByThreads isMentioned;
     BitVector isSpelledAsText;
 };
 
