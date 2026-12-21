@@ -384,6 +384,7 @@ struct SummaryChange {
     bool descriptorIsInSight { false };
     bool descriptorLaysNoAccessor { false };
     bool descriptorSetsFlagsAlone { false };
+    bool descriptorRemovesMissingHalf { false };
     bool isEntryWrittenInMap { false };
     bool laysAccessorAsWritten { false };
     bool definesDecoratorSetter { false };
