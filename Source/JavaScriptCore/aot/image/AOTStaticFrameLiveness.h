@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTMachineAllocation.h"
+#include "AOTMachineChecker.h"
 #include "AOTMachineFrame.h"
 #include "AOTMachineLiveness.h"
 #include "AOTMachineOrder.h"
@@ -180,56 +181,141 @@ private:
     Vector<FastBitVector> m_liveAtHeads;
 };
 
-// For each call in a loop, and for the first one behind it, the saved registers that may have been dead since the head of a loop, and have not been cleared.
+inline Machine::RegisterMask savedRegistersOfValues(const Machine::Procedure& procedure)
+{
+    Machine::RegisterMask saved = procedure.frame().calleeSavesMask() & Machine::maskOf(RegisterSet::allGPRs());
+    if (Reg base = procedure.allocation().baseOfFarWords())
+        saved &= ~Machine::maskOf(base);
+    return saved;
+}
+
+inline const Machine::PatchOperation* callOf(const Machine::Step& step)
+{
+    auto* patch = step.kind == Machine::StepKind::Execute ? step.operation->as<Machine::PatchOperation>() : nullptr;
+    return patch && patch->needsFrameRecord() ? patch : nullptr;
+}
+
+// The allocator may leave a value in its register past its last use on a path. This takes such registers out of those that a call must preserve.
+inline void forgetDeadRegisters(Machine::Procedure& procedure)
+{
+    auto& allocation = const_cast<Machine::Allocation&>(procedure.allocation());
+    Machine::RegisterMask saved = savedRegistersOfValues(procedure);
+    if (!saved)
+        return;
+
+    Vector<Machine::RegisterMask> liveAtHeads(FillWith { }, procedure.numberOfBlocks(), 0);
+    Vector<Machine::RegisterMask> deadAtCalls(FillWith { }, allocation.numberOfPatchAssignments(), 0);
+    for (bool changed = true; std::exchange(changed, false);) {
+        for (const Machine::Block* block : procedure.order().blocksInOrder() | std::views::reverse) {
+            Machine::RegisterMask live = 0;
+            auto read = [&](Machine::Location location) {
+                if (location.isRegister())
+                    live |= Machine::maskOf(location.reg());
+            };
+            auto define = [&](const Machine::Operation* value) {
+                if (allocation.isStoredBehindDefinition(value))
+                    live |= Machine::maskOf(allocation.registerAtDefinitionOf(value));
+            };
+            auto walkBack = [&](uint32_t begin, uint32_t end) NEVER_INLINE {
+                for (const Machine::Step& step : allocation.steps().subspan(begin, end - begin) | std::views::reverse) {
+                    bool executes = step.kind == Machine::StepKind::Execute;
+                    if (executes)
+                        define(step.operation);
+                    if (step.kind == Machine::StepKind::Swap || step.kind == Machine::StepKind::KeepPointer)
+                        read(step.destination);
+                    else if (step.destination.isRegister())
+                        live &= ~Machine::maskOf(step.destination.reg());
+                    for (Machine::Location source : step.sources)
+                        read(source);
+                    if (!executes || step.patchAssignment == UINT32_MAX)
+                        continue;
+                    for (Machine::Location location : allocation.patchAssignment(step.patchAssignment).locations)
+                        read(location);
+                    if (callOf(step))
+                        deadAtCalls[step.patchAssignment] = saved & ~live;
+                }
+            };
+            for (const Machine::Edge& edge : block->successors())
+                live |= liveAtHeads[edge.block()->index()];
+            const Machine::BlockSteps& steps = allocation.stepsOf(block);
+            walkBack(steps.terminator, steps.terminator + 1);
+            walkBack(steps.beginOfEdgeMoves, steps.endOfEdgeMoves);
+            walkBack(steps.begin, steps.end);
+            for (const Machine::Operation* phi : block->phis()) {
+                if (!procedure.liveness().isDropped(phi))
+                    define(phi);
+            }
+            if (allocation.hasFramedPart() && allocation.isHeadOfFramedPart(block))
+                walkBack(allocation.headOfFramedPartAbove(block).beginOfSteps, allocation.headOfFramedPartAbove(block).endOfSteps);
+            live &= saved;
+            changed |= std::exchange(liveAtHeads[block->index()], live) != live;
+        }
+    }
+    for (uint32_t index = 0; index < deadAtCalls.size(); ++index)
+        allocation.forgetRegistersAtPatch(index, deadAtCalls[index]);
+    if (!procedure.traits().checksAllocation)
+        return;
+    for (const Machine::Block* block : procedure.order().blocksInOrder())
+        allocation.forgetRegistersAtHeadOf(procedure.arena(), block, saved & ~liveAtHeads[block->index()]);
+    // The checker takes every register that a call does not preserve for overwritten.
+    Machine::checkAllocation(procedure);
+}
+
+// A wrong answer only keeps garbage.
+inline bool mayBeReference(const Machine::Operation* value)
+{
+    if (!value)
+        return true;
+    switch (value->opcode()) {
+    case Machine::Load8Z:
+    case Machine::Load16Z:
+    case Machine::SShr:
+    case Machine::ZShr:
+        return false;
+    default:
+        return !value->hasNoPosition() && !Machine::isComparison(value->opcode());
+    }
+}
+
+// For each call, the saved registers that may have a dead reference, and have not been cleared.
 // The collector cannot do that once a C function has saved them, since it does not know where.
 inline HashMap<const Machine::Operation*, Machine::RegisterMask> findStaleRegisters(const Machine::Procedure& procedure)
 {
     const Machine::Allocation& allocation = procedure.allocation();
-    Machine::RegisterMask saved = procedure.frame().calleeSavesMask() & Machine::maskOf(RegisterSet::allGPRs());
-    if (Reg base = allocation.baseOfFarWords())
-        saved &= ~Machine::maskOf(base);
-    if (!saved || procedure.order().loops().empty())
+    Machine::RegisterMask saved = savedRegistersOfValues(procedure);
+    if (!saved)
         return { };
 
-    struct State {
-        Machine::RegisterMask written { 0 };
-        Machine::RegisterMask old { 0 };
-    };
-    Vector<State> atHeads(procedure.numberOfBlocks());
+    Vector<Machine::RegisterMask> writtenAtHeads(FillWith { }, procedure.numberOfBlocks(), 0);
     HashMap<const Machine::Operation*, Machine::RegisterMask> result;
     for (bool changed = true; std::exchange(changed, false);) {
         for (const Machine::Block* block : procedure.order().blocksInOrder()) {
-            const Machine::BlockPlace& place = procedure.order().of(block);
-            auto [written, old] = atHeads[block->index()];
-            if (place.isLoopHead)
-                old = written;
-            auto walk = [&](uint32_t begin, uint32_t end) {
-                for (const Machine::Step& step : allocation.steps().subspan(begin, end - begin)) {
-                    if (step.destination.isRegister()) {
-                        written |= saved & Machine::maskOf(step.destination.reg());
-                        old &= ~Machine::maskOf(step.destination.reg());
-                    }
-                    auto* call = step.kind == Machine::StepKind::Execute ? step.operation->as<Machine::PatchOperation>() : nullptr;
-                    if (!call || !call->needsFrameRecord() || (place.loop == Machine::noLoop && place.isRare()))
-                        continue;
-                    Machine::RegisterMask stale = old & ~allocation.patchAssignment(step.patchAssignment).usedRegisters;
-                    if (stale)
-                        result.set(call, stale);
-                    written &= ~stale;
-                    old = 0;
-                }
-            };
+            Machine::RegisterMask written = writtenAtHeads[block->index()];
             const Machine::BlockSteps& steps = allocation.stepsOf(block);
-            walk(steps.begin, steps.end);
-            walk(steps.beginOfEdgeMoves, steps.endOfEdgeMoves);
-            walk(steps.terminator, steps.terminator + 1);
+            for (auto [begin, end] : { std::pair(steps.begin, steps.end), std::pair(steps.beginOfEdgeMoves, steps.endOfEdgeMoves), std::pair(steps.terminator, steps.terminator + 1) }) {
+                for (uint32_t index = begin; index < end; ++index) {
+                    const Machine::Step& step = allocation.step(index);
+                    if (step.destination.isRegister()) {
+                        Machine::RegisterMask destination = saved & Machine::maskOf(step.destination.reg());
+                        if (step.kind == Machine::StepKind::Swap)
+                            written |= destination | (saved & Machine::maskOf(step.sources[0].reg()));
+                        else
+                            written = mayBeReference(step.operation) ? written | destination : written & ~destination;
+                    }
+                    auto* call = callOf(step);
+                    // One that only reads or only throws allocates little.
+                    if (!call || call->effects.writes.isEmpty() || (index + 1 == steps.end && block->last()->opcode() == Machine::Oops))
+                        continue;
+                    if (Machine::RegisterMask stale = written & ~allocation.patchAssignment(step.patchAssignment).usedRegisters) {
+                        result.set(call, stale);
+                        written &= ~stale;
+                    }
+                }
+            }
             for (const Machine::Edge& edge : block->successors()) {
-                State& next = atHeads[edge.block()->index()];
-                bool leavesLoops = place.loop != Machine::noLoop && procedure.order().of(edge.block()).loop == Machine::noLoop;
-                Machine::RegisterMask oldOnEdge = leavesLoops ? written : old;
-                changed |= (written & ~next.written) || (oldOnEdge & ~next.old);
-                next.written |= written;
-                next.old |= oldOnEdge;
+                Machine::RegisterMask& next = writtenAtHeads[edge.block()->index()];
+                changed |= !!(written & ~next);
+                next |= written;
             }
         }
     }

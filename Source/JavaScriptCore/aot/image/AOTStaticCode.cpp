@@ -77,6 +77,8 @@ public:
         Machine::prepareForGeneration(m_procedure);
         stopAtFailure();
 
+        forgetDeadRegisters(m_procedure);
+        stopAtFailure();
         m_staleRegisters = findStaleRegisters(m_procedure);
         ImageAssembler jit;
         AssemblerPolicy policy = AssemblerPolicy::forImage(CPUFeatureSet::buildTarget());
