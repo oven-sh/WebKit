@@ -4725,6 +4725,7 @@ public:
         m_holdersToLookThrough.append(canonicalHolder);
     }
     void notePrototypeAboveOtherObjects(BuiltinID canonicalPrototype) { lookThrough(canonicalPrototype); }
+    void noteReadByNameOffHolder(BuiltinID member) { m_isReadByNameOffHolder.quickSet(member.index()); }
     void noteReadUnderNameThatLoopGave() { m_readsUnderNamesThatLoopsGave = true; }
     void noteReadOffFunctionUnderKeyNobodyKnows() { m_readsOffFunctionsUnderKeysNobodyKnows = true; }
     void noteInstancesAnswerEveryNameWithObjects() { m_objectsMayHaveMethodCalledWithStartupLoads = true; }
@@ -4905,6 +4906,15 @@ private:
     void lookThrough(BuiltinID canonicalHolder);
     void spreadBelow(BuiltinID canonicalHolder);
     void findMembersOffUnknownValues(BuiltinID canonicalHolder);
+    struct HolderOfMembersOffUnknownValues {
+        BuiltinID canonical;
+        Witness whereNameOfRunIsCalled;
+        bool defersMembers { false };
+        bool isOfClassThatRowsOfHostName { false };
+    };
+    HolderOfMembersOffUnknownValues holderOfMembersOffUnknownValues(BuiltinID canonicalHolder) const;
+    void findMemberOffUnknownValues(const HolderOfMembersOffUnknownValues&, BuiltinID member);
+    void findMembersReadByNameOffHolders();
     void noteWhereNameOfRunIsCalled(const Finding&);
     bool formatterWalksPrototype(BuiltinID canonicalHolder) const;
     bool formatterMayComeByWhatStandsBelow(BuiltinID canonicalHolder) const;
@@ -5043,6 +5053,7 @@ private:
     Vector<BuiltinID> m_holdersToLookThrough;
     BitVector m_isFoundByName;
     BitVector m_isFoundOffValuesNobodyKnows;
+    BitVector m_isReadByNameOffHolder;
     BitVector m_isReadWhereLinkSees;
     BitVector m_isFoundByWhatCodeWrote;
     BitVector m_isCalledByCodeInSight;
@@ -5148,6 +5159,7 @@ BuilderOfProgramFacts::BuilderOfProgramFacts(const InputsOfProgramFacts& inputs,
     , m_mayBePassedOptionThatRunsCode(m_builtins.builtinCount())
     , m_isFoundByName(m_builtins.builtinCount())
     , m_isFoundOffValuesNobodyKnows(m_builtins.builtinCount())
+    , m_isReadByNameOffHolder(m_builtins.builtinCount())
     , m_isReadWhereLinkSees(m_builtins.builtinCount())
     , m_isFoundByWhatCodeWrote(m_builtins.builtinCount())
     , m_isCalledByCodeInSight(m_builtins.builtinCount())
@@ -5957,6 +5969,8 @@ void BuilderOfProgramFacts::take(const LookupsPastProgramObjects& lookups)
         noteReadUnderKeyNobodyKnowsOff(BuiltinID(static_cast<uint32_t>(index)));
     for (size_t index : lookups.prototypesAboveOtherObjects)
         notePrototypeAboveOtherObjects(BuiltinID(static_cast<uint32_t>(index)));
+    for (size_t index : lookups.membersReadByNameOffHolders)
+        noteReadByNameOffHolder(BuiltinID(static_cast<uint32_t>(index)));
     for (size_t index : lookups.builtinsCalledWithoutRow)
         noteCallWithoutRow(BuiltinID(static_cast<uint32_t>(index)));
     m_rowsThatLinkApplies.merge(lookups.rowsApplied);
@@ -6219,80 +6233,101 @@ void BuilderOfProgramFacts::noteWhereNameOfRunIsCalled(const Finding& call)
     }
 }
 
+auto BuilderOfProgramFacts::holderOfMembersOffUnknownValues(BuiltinID canonicalHolder) const -> HolderOfMembersOffUnknownValues
+{
+    HolderOfMembersOffUnknownValues holder { canonicalHolder, m_whereNameOfRunIsCalled };
+    for (const auto& [written, witness] : m_whereNameOfRunIsCalledOffWrittenPrimitives) {
+        if (written == canonicalHolder)
+            keepLowerWitnessInProgramFacts(holder.whereNameOfRunIsCalled, witness);
+    }
+    BuiltinClassID classOfHolder = m_classOfPrototype[canonicalHolder.index()];
+    holder.defersMembers = defersMembersOf(canonicalHolder);
+    holder.isOfClassThatRowsOfHostName = classOfHolder && m_classesThatRowsOfHostName.get(classOfHolder.index());
+    return holder;
+}
+
 void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolder)
 {
-    Witness whereNameOfRunIsCalled = m_whereNameOfRunIsCalled;
-    for (const auto& [holder, witness] : m_whereNameOfRunIsCalledOffWrittenPrimitives) {
-        if (holder == canonicalHolder)
-            keepLowerWitnessInProgramFacts(whereNameOfRunIsCalled, witness);
-    }
+    HolderOfMembersOffUnknownValues holder = holderOfMembersOffUnknownValues(canonicalHolder);
     if (formatterWalksPrototype(canonicalHolder))
         noteGettersThatFormatterRuns(canonicalHolder);
     bool onlyAnswersWhatTableDescribes = m_builtins.exposesOnlyDescribedObjects(canonicalHolder) || (m_builtins.at(canonicalHolder).origin == BuiltinOrigin::Engine && !standsForObjectInProgramFacts(m_builtins, canonicalHolder));
     if (!onlyAnswersWhatTableDescribes && mayHoldObjectInProgramFacts(m_builtins, canonicalHolder) && !m_builtins.at(objectAnsweredByBindingInProgramFacts(m_builtins, canonicalHolder)).flags.containsAny({ BuiltinFlag::ListsAllMembers, BuiltinFlag::IsGlobalObject }) && !liesInModuleThatProgramHolds(canonicalHolder) && (m_readsUnderComputedKeys || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index()) || m_readsUnderNamesThatLoopsGave || !m_namesRead.isEmpty()))
         m_objectsMayHaveMethodCalledWithStartupLoads = true;
-    BuiltinClassID classOfHolder = m_classOfPrototype[canonicalHolder.index()];
-    bool defersMembers = defersMembersOf(canonicalHolder);
-    if (defersMembers && (m_readsUnderComputedKeys || m_readsUnderNamesThatLoopsGave || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index())))
+    if (holder.defersMembers && (m_readsUnderComputedKeys || m_readsUnderNamesThatLoopsGave || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index())))
         m_hasDeferredMembers = true;
-    bool isOfClassThatRowsOfHostName = classOfHolder && m_classesThatRowsOfHostName.get(classOfHolder.index());
-    for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
-        BuiltinName name = m_builtins.at(member).name;
-        if (!name)
-            continue;
-        PropertyKeyID key = m_source.keyOf(name);
-        bool isRead = key && m_namesRead.get(key.index());
-        bool isNamedByCode = isRead || (key && m_namesCalled.get(key.index()));
-        bool isKeyThatFormattersAloneLookUnder = std::ranges::contains(m_builtins.namesOfHostMethodsCallingStartupLoads(), name);
-        bool isSymbolThatNativeCodeMayLookUnder = m_builtins.isSymbolName(name) && (isKeyThatFormattersAloneLookUnder ? m_formattersMayCallMethodsOfInstances && formatterMayComeByWhatStandsBelow(canonicalHolder) : !m_keysReadOnlyByRowsThatNameThem.get(name.index()) || m_keysNamedByRowsThatMayRun.get(name.index()));
-        bool isCalledOffWhatRowsOfHostName = key && isOfClassThatRowsOfHostName && m_namesCalledByNativeCodeOffUnseenObjects.get(key.index());
-        bool isNamed = isNamedByCode || isCalledOffWhatRowsOfHostName || (m_nativeCodeMayHoldObjects && (isSymbolThatNativeCodeMayLookUnder || m_namesOfProtocols.get(name.index())));
-        bool canBeListed = m_builtins.at(member).canBeListed && !m_builtins.isSymbolName(name);
-        bool isReadUnderComputedKeys = !defersMembers && (m_readsUnderComputedKeys || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index()));
-        bool isValueReadProgramWide = isRead || (!defersMembers && (m_readsUnderComputedKeys || (m_readsUnderNamesThatLoopsGave && (canBeListed || m_loopsMayGiveAnyName))));
-        bool isValueRead = isValueReadProgramWide || isReadUnderComputedKeys;
-        if (!isNamed && !isValueRead)
-            continue;
-        BuiltinID canonical = m_builtins.canonicalID(member);
-        if (m_rows.areEvents.quickGet(canonical.index()) && !(m_eventsAreWithheld ? key && m_namesSpelledByProgram.get(key.index()) : isNamedByCode))
-            continue;
-        m_uses[member.index()].add(BuiltinUse::Read);
-        if (!isNamedByCode)
-            keepLowerWitnessInProgramFacts(m_witnesses[member.index()], whereNameOfRunIsCalled);
-        if (isNamedByCode) {
-            m_isFoundByName.quickSet(member.index());
-            m_isFoundOffValuesNobodyKnows.quickSet(member.index());
-        }
-        std::span<const BuiltinName> keysOfSpecies = m_builtins.keysReadBy(Protocol::Species);
-        if (!isNamedByCode && !isValueRead && name == keysOfSpecies[0] && m_builtins.findMember(canonical, keysOfSpecies[1]).outcome == BuiltinMemberLookup::Outcome::Absent)
-            continue;
-        m_isOutOfSight.quickSet(canonical.index());
-        bool nativeCodeMayNameIt = isCalledOffWhatRowsOfHostName || (m_nativeCodeMayHoldObjects && (isSymbolThatNativeCodeMayLookUnder || m_namesOfProtocols.get(name.index())));
-        if (isValueRead || nativeCodeMayNameIt || !key || unseenCodeCanRun() || m_namesCalledWithOperands.get(key.index()))
-            m_mayBeHandedOperandsNobodyKnows.quickSet(canonical.index());
-        if ((isNamedByCode || isReadUnderComputedKeys) && m_builtins.at(canonical).origin == BuiltinOrigin::Engine)
-            m_isFoundByWhatCodeWrote.quickSet(canonical.index());
-        if (isNamed)
-            m_uses[canonical.index()].add(callingUsesOf(m_builtins.at(canonical).kind));
-        if (isValueRead && standsForObjectInProgramFacts(m_builtins, canonical)) {
-            BuiltinKind kind = m_builtins.at(canonical).kind;
-            if (!isValueReadProgramWide && kind != BuiltinKind::Function && kind != BuiltinKind::Method)
-                lookThrough(canonical);
-            else
-                letGo(canonical, noWitness);
-        }
-        for (const BuiltinOverload& row : m_builtins.overloadsOf(canonical)) {
-            if (!isValueRead || row.mode != BuiltinCallMode::Get || !row.result.type)
-                continue;
-            for (const BuiltinTypePart& part : m_builtins.at(row.result.type).parts) {
-                if (part.kind == BuiltinTypePartKind::Builtin)
-                    noteLossOf(part.builtin);
-            }
-        }
-    }
+    for (BuiltinID member : m_builtins.membersOf(canonicalHolder))
+        findMemberOffUnknownValues(holder, member);
     const Builtin& object = m_builtins.at(canonicalHolder);
     if (object.prototypeLink == BuiltinPrototypeLink::Builtin)
         lookThrough(m_builtins.canonicalID(object.inheritsFrom));
+}
+
+void BuilderOfProgramFacts::findMemberOffUnknownValues(const HolderOfMembersOffUnknownValues& holder, BuiltinID member)
+{
+    BuiltinID canonicalHolder = holder.canonical;
+    bool defersMembers = holder.defersMembers;
+    BuiltinName name = m_builtins.at(member).name;
+    if (!name)
+        return;
+    PropertyKeyID key = m_source.keyOf(name);
+    bool isRead = (key && m_namesRead.get(key.index())) || m_isReadByNameOffHolder.quickGet(member.index());
+    bool isNamedByCode = isRead || (key && m_namesCalled.get(key.index()));
+    bool isKeyThatFormattersAloneLookUnder = std::ranges::contains(m_builtins.namesOfHostMethodsCallingStartupLoads(), name);
+    bool isSymbolThatNativeCodeMayLookUnder = m_builtins.isSymbolName(name) && (isKeyThatFormattersAloneLookUnder ? m_formattersMayCallMethodsOfInstances && formatterMayComeByWhatStandsBelow(canonicalHolder) : !m_keysReadOnlyByRowsThatNameThem.get(name.index()) || m_keysNamedByRowsThatMayRun.get(name.index()));
+    bool isCalledOffWhatRowsOfHostName = key && holder.isOfClassThatRowsOfHostName && m_namesCalledByNativeCodeOffUnseenObjects.get(key.index());
+    bool isNamed = isNamedByCode || isCalledOffWhatRowsOfHostName || (m_nativeCodeMayHoldObjects && (isSymbolThatNativeCodeMayLookUnder || m_namesOfProtocols.get(name.index())));
+    bool canBeListed = m_builtins.at(member).canBeListed && !m_builtins.isSymbolName(name);
+    bool isReadUnderComputedKeys = !defersMembers && (m_readsUnderComputedKeys || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index()));
+    bool isValueReadProgramWide = isRead || (!defersMembers && (m_readsUnderComputedKeys || (m_readsUnderNamesThatLoopsGave && (canBeListed || m_loopsMayGiveAnyName))));
+    bool isValueRead = isValueReadProgramWide || isReadUnderComputedKeys;
+    if (!isNamed && !isValueRead)
+        return;
+    BuiltinID canonical = m_builtins.canonicalID(member);
+    if (m_rows.areEvents.quickGet(canonical.index()) && !(m_eventsAreWithheld ? key && m_namesSpelledByProgram.get(key.index()) : isNamedByCode))
+        return;
+    m_uses[member.index()].add(BuiltinUse::Read);
+    if (!isNamedByCode)
+        keepLowerWitnessInProgramFacts(m_witnesses[member.index()], holder.whereNameOfRunIsCalled);
+    if (isNamedByCode) {
+        m_isFoundByName.quickSet(member.index());
+        m_isFoundOffValuesNobodyKnows.quickSet(member.index());
+    }
+    std::span<const BuiltinName> keysOfSpecies = m_builtins.keysReadBy(Protocol::Species);
+    if (!isNamedByCode && !isValueRead && name == keysOfSpecies[0] && m_builtins.findMember(canonical, keysOfSpecies[1]).outcome == BuiltinMemberLookup::Outcome::Absent)
+        return;
+    m_isOutOfSight.quickSet(canonical.index());
+    bool nativeCodeMayNameIt = isCalledOffWhatRowsOfHostName || (m_nativeCodeMayHoldObjects && (isSymbolThatNativeCodeMayLookUnder || m_namesOfProtocols.get(name.index())));
+    if (isValueRead || nativeCodeMayNameIt || !key || unseenCodeCanRun() || m_namesCalledWithOperands.get(key.index()))
+        m_mayBeHandedOperandsNobodyKnows.quickSet(canonical.index());
+    if ((isNamedByCode || isReadUnderComputedKeys) && m_builtins.at(canonical).origin == BuiltinOrigin::Engine)
+        m_isFoundByWhatCodeWrote.quickSet(canonical.index());
+    if (isNamed)
+        m_uses[canonical.index()].add(callingUsesOf(m_builtins.at(canonical).kind));
+    if (isValueRead && standsForObjectInProgramFacts(m_builtins, canonical)) {
+        BuiltinKind kind = m_builtins.at(canonical).kind;
+        if (!isValueReadProgramWide && kind != BuiltinKind::Function && kind != BuiltinKind::Method)
+            lookThrough(canonical);
+        else
+            letGo(canonical, noWitness);
+    }
+    for (const BuiltinOverload& row : m_builtins.overloadsOf(canonical)) {
+        if (!isValueRead || row.mode != BuiltinCallMode::Get || !row.result.type)
+            continue;
+        for (const BuiltinTypePart& part : m_builtins.at(row.result.type).parts) {
+            if (part.kind == BuiltinTypePartKind::Builtin)
+                noteLossOf(part.builtin);
+        }
+    }
+}
+
+// Link read each of these by name off a value that is its holder or an object nobody knows. The member is found as one off a value nobody knows, and the holder stays in sight.
+void BuilderOfProgramFacts::findMembersReadByNameOffHolders()
+{
+    for (size_t index : m_isReadByNameOffHolder) {
+        BuiltinID member(static_cast<uint32_t>(index));
+        findMemberOffUnknownValues(holderOfMembersOffUnknownValues(m_builtins.canonicalID(m_builtins.at(member).holder)), member);
+    }
 }
 
 void BuilderOfProgramFacts::noteStoreUnderKeyNobodyKnowsOn(BuiltinID canonicalHolder)
@@ -6335,6 +6370,7 @@ void BuilderOfProgramFacts::noteLossOf(BuiltinID builtin, const Witness& witness
 
 void BuilderOfProgramFacts::followWhatIsLetGo()
 {
+    findMembersReadByNameOffHolders();
     while (!m_holdersToSpreadBelow.isEmpty() || !m_holdersToLookThrough.isEmpty()) {
         if (!m_holdersToSpreadBelow.isEmpty())
             spreadBelow(m_holdersToSpreadBelow.takeLast());
@@ -8690,6 +8726,14 @@ void BuiltinsInReach::notePrototypeAboveOtherObjects(BuiltinID canonicalPrototyp
         return;
     m_wasToldSomethingNew = true;
     m_builder->notePrototypeAboveOtherObjects(canonicalPrototype);
+}
+
+void BuiltinsInReach::noteReadByNameOffHolder(BuiltinID member)
+{
+    if (m_linked->lookups.membersReadByNameOffHolders.set(member.index()))
+        return;
+    m_wasToldSomethingNew = true;
+    m_builder->noteReadByNameOffHolder(member);
 }
 
 void BuiltinsInReach::noteReadUnderKeyNobodyKnows()

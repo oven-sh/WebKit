@@ -95,6 +95,7 @@ public:
     void noteReadUnderKeyNobodyKnows();
     void noteReadUnderKeyNobodyKnowsOff(BuiltinID canonicalHolder);
     void notePrototypeAboveOtherObjects(BuiltinID canonicalPrototype);
+    void noteReadByNameOffHolder(BuiltinID member);
     void noteReadUnderNameThatLoopGave();
     void noteReadOffFunctionUnderKeyNobodyKnows();
     void noteReadOfProgramUnderKeyNobodyKnows(FunctionID, ValueID);

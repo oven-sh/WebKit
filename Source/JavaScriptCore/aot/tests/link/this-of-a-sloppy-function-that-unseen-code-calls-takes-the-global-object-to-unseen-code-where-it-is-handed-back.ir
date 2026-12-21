@@ -1,0 +1,21 @@
+# `this` of a sloppy function that unseen code may call is the global object or an object that nobody knows. The function hands it back, so the global object reaches unseen code: any member of it may be used
+# seed(function () { return this })
+# RUN: link lookups
+# CHECK: lookup let-go GlobalThis
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="seed" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2 calleeName="seed"
+    v4 = Undefined
+    Return v4
+}
+function f1 module=m0 flags=[IsSloppy, HasThis] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = ToThis v0
+    Return v1
+}
