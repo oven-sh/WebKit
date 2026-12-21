@@ -213,8 +213,9 @@ private:
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->cost();
         JSString* newString = new (NotNull, allocateCell<JSString>(vm)) JSString(vm, WTF::move(value));
+        // The heap drops the cost of a small string, so a small string is not asked for it: the answer would mark the string.
+        size_t cost = newString->valueInternal().impl()->costIf(Heap::shouldReportExtraMemory);
         newString->finishCreation(vm, length, cost);
         return newString;
     }
@@ -223,8 +224,8 @@ private:
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->cost();
         JSString* newString = new (NotNull, allocateCell<JSString>(vm, deferralContext)) JSString(vm, WTF::move(value));
+        size_t cost = newString->valueInternal().impl()->costIf(Heap::shouldReportExtraMemory);
         newString->finishCreation(vm, deferralContext, length, cost);
         return newString;
     }

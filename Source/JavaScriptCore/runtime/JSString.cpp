@@ -413,7 +413,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
             return nullString();
         }
 
-        size_t sizeToReport = newImpl->cost();
+        size_t sizeToReport = newImpl->costIf(Heap::shouldReportExtraMemory);
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
@@ -428,7 +428,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         return nullString();
     }
 
-    size_t sizeToReport = newImpl->cost();
+    size_t sizeToReport = newImpl->costIf(Heap::shouldReportExtraMemory);
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)
