@@ -255,6 +255,61 @@ TEST(WTF_Condition, TimeoutTimesOut)
     EXPECT_FALSE(result);
 }
 
+TEST(WTF_Condition, NotifySome)
+{
+    Lock lock;
+    Condition condition;
+    constexpr unsigned numberOfWaiters = 8;
+    unsigned numberOfWaitersThatCame = 0;
+    unsigned numberOfWaitersThatWoke = 0;
+
+    EXPECT_EQ(0u, condition.notifySome(1));
+
+    Vector<Ref<Thread>> threads;
+    for (unsigned i = 0; i < numberOfWaiters; ++i) {
+        threads.append(Thread::create("Condition NotifySome"_s, [&] {
+            Locker locker { lock };
+            numberOfWaitersThatCame++;
+            condition.wait(lock);
+            numberOfWaitersThatWoke++;
+        }));
+    }
+
+    auto waitUntil = [&](NOESCAPE const auto& predicate) {
+        for (;;) {
+            {
+                Locker locker { lock };
+                if (predicate())
+                    return;
+            }
+            Thread::yield();
+        }
+    };
+
+    // A waiter lets go of the lock when it is in the queue of the condition. So with the lock held, every waiter that
+    // came is in the queue.
+    waitUntil([&] {
+        return numberOfWaitersThatCame == numberOfWaiters;
+    });
+    {
+        Locker locker { lock };
+        EXPECT_EQ(0u, condition.notifySome(0));
+        EXPECT_EQ(3u, condition.notifySome(3));
+    }
+    waitUntil([&] {
+        return numberOfWaitersThatWoke == 3;
+    });
+    {
+        Locker locker { lock };
+        // The five that are left, which shows that the call before took three and no more.
+        EXPECT_EQ(5u, condition.notifySome(100));
+        EXPECT_EQ(0u, condition.notifySome(1));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+    EXPECT_EQ(numberOfWaiters, numberOfWaitersThatWoke);
+}
+
 TEST(WTF_Condition, Basic)
 {
     Lock lock;

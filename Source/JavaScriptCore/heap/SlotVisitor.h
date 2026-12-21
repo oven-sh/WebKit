@@ -258,6 +258,9 @@ private:
     size_t m_bytesMarkedInHeap { 0 };
     SUPPRESS_FORWARD_DECL_MEMBER JSC::Heap* m_bytesMarkedHeap { nullptr }; // Heap is not refcounted.
     size_t m_flushedBytesMarked { 0 }; // What this visitor has added to the heaps' counts, for bytesMarked().
+    // Bun: the cells that drain() has visited since this visitor last got its collection one more helper
+    // (Collector::didShareCells). A cell of the remembered set counts: its visit marks nothing where its children are marked.
+    size_t m_cellsVisitedSinceHelperRequest { 0 };
 
     size_t m_nonCellVisitCount { 0 }; // Used for incremental draining, ignored otherwise.
 
