@@ -10,6 +10,8 @@
 
 namespace JSC {
 
+class IntlMathematicalValue;
+
 // An object with the [[DecimalData]] internal slot of https://tc39.es/proposal-decimal/.
 class DecimalObject final : public JSNonFinalObject {
 public:
@@ -49,6 +51,7 @@ public:
     // For compiled code, which writes into an object that only it has.
     void stripTrailingZeros() { m_value = m_value.withoutTrailingZeros(); }
 
+    IntlMathematicalValue toIntlMathematicalValue() const;
     // What Number(decimal) is.
     double toNumberValue() const;
     // What BigInt(decimal) is. Throws a RangeError if the value is not an integer.

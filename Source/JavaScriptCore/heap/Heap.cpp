@@ -3630,8 +3630,8 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                         && codeBlock->cellState() == CellState::PossiblyBlack) {
                         visitor.visitAsConstraint(codeBlock);
 #if ENABLE(FTL_JIT)
-                        if (CodeBlock* replacement = Options::useDecimal() ? codeBlock->replacement() : nullptr)
-                            visitor.appendUnbarriered(replacement->wayBackIntoLoops());
+                        if (Options::useDecimal())
+                            codeBlock->visitWayBackIntoLoopsOfReplacement(visitor);
 #endif
                     }
                 });

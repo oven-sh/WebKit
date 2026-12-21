@@ -504,7 +504,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToString, (JSGlobalObject* globalObject
 // https://tc39.es/proposal-decimal/#sec-decimal.prototype.tolocalestring
 //
 // The steps read [[Decimal128Data]], a slot that nothing has, and do not convert its value. It is [[DecimalData]], as everywhere else.
-JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToLocaleString, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(decimalProtoFuncToLocaleString, __attribute__((minsize)), (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSC_REMOVABLE_HOST_FUNCTION_DEFINITION(IntlNumberFormat, decimalProtoFuncToLocaleString);
     REQUIRE_DECIMAL(decimal, callFrame->thisValue(), receiverMessage);
@@ -524,8 +524,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToLocaleString, (JSGlobalObject* global
     }
     RETURN_IF_EXCEPTION(scope, { });
 
-    auto value = toIntlMathematicalValue(globalObject, decimal);
-    RETURN_IF_EXCEPTION(scope, { });
+    auto value = decimal->toIntlMathematicalValue();
     if (auto number = value.tryGetDouble())
         RELEASE_AND_RETURN(scope, JSValue::encode(numberFormat->format(globalObject, *number)));
     RELEASE_AND_RETURN(scope, JSValue::encode(numberFormat->format(globalObject, WTF::move(value))));

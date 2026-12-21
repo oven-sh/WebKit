@@ -1931,12 +1931,7 @@ NEVER_INLINE bool Lexer<T>::parseDecimalSuffix(JSToken* tokenRecord)
     if (isIdentStart(currentCodePoint()))
         return false;
 
-    m_buffer8.shrink(0);
-    for (T character : number) {
-        if (character != '_')
-            record8(character);
-    }
-    tokenRecord->m_data.ident = makeIdentifier(m_buffer8.span());
+    tokenRecord->m_data.ident = m_arena->makeDecimalIdentifier(m_vm, number, false);
     m_buffer8.shrink(0);
     return true;
 }

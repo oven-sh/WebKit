@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/AOTRemovableFeature.h>
 #include <JavaScriptCore/Decimal128.h>
 #include <JavaScriptCore/JSString.h>
 #include <wtf/TZoneMalloc.h>
@@ -26,8 +27,9 @@ public:
     void clearOnGarbageCollection() { m_sets.fill({ }); }
 
     template<typename Visitor>
-    void visitAggregate(Visitor& visitor)
+    NEVER_INLINE void visitAggregate(Visitor& visitor)
     {
+        JSC_REMOVABLE_DEFINITION(Decimal, &DecimalStringCache::visitAggregate<Visitor>);
         for (auto& set : m_sets) {
             for (auto& entry : set)
                 visitor.appendUnbarriered(entry.string);
