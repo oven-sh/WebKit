@@ -7224,6 +7224,10 @@ JSPromise* Modules::importDynamic(JSValue specifier, JSValue options, ModuleID r
     if (!found && !*fetchParameters)
         found = originalThatOwnFactoryAsksFor(key);
     if (found) {
+        if (JSValue error = host().findErrorOfLoadByName ? host().findErrorOfLoadByName(realm, *found) : JSValue()) [[unlikely]] {
+            throwException(realm, scope, error);
+            return importPromiseRejectedByLoader(realm, scope);
+        }
         runDataFileAgainForImport(*found, ImportResolver::Loader);
         RETURN_IF_EXCEPTION(scope, importPromiseRejectedByLoader(realm, scope));
         checkModuleAccess(realm, *found, LoadKind::Import);
