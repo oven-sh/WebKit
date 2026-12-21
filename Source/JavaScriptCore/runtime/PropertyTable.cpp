@@ -82,7 +82,9 @@ PropertyTable::PropertyTable(VM& vm, const PropertyTable& other)
 {
     ASSERT(isPowerOfTwo(m_indexSize));
     ASSERT(isCompact() == other.isCompact());
-    memcpy(std::bit_cast<void*>(m_indexVector & indexVectorMask), std::bit_cast<void*>(other.m_indexVector & indexVectorMask), dataSize(isCompact()));
+    // The entries behind the used ones are zeros on both sides. A copy of them would read pages that nothing wrote.
+    size_t usedEntriesSize = usedCount() * (isCompact() ? sizeof(CompactPropertyTableEntry) : sizeof(PropertyTableEntry));
+    memcpy(std::bit_cast<void*>(m_indexVector & indexVectorMask), std::bit_cast<void*>(other.m_indexVector & indexVectorMask), indexDataSize(isCompact(), m_indexSize) + usedEntriesSize);
 
     forEachProperty([&](auto& entry) {
         entry.key()->ref();
