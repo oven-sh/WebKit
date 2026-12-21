@@ -76,7 +76,14 @@ const HARDENED_MALLOC = " -DBUN_HARDENED_MALLOC=1";
 
 // Which ICU every platform but macOS (which uses the system's) builds and bundles: icu/source.json, and nowhere else.
 const icu = JSON.parse(readFileSync(join(root, "icu/source.json"), "utf8"));
-const ICU = { ICU_VERSION: icu.version, ICU_SHA256: icu.sha256 };
+// Only zoneinfo64.res changed between ICU 79.1 and tzdb 2026f. Never overwrite a new ICU's rules silently.
+if (icu.zoneinfo64.forICU !== icu.version) throw new Error("Recheck the time zone override for ICU " + icu.version);
+const ICU = {
+  ICU_VERSION: icu.version,
+  ICU_SHA256: icu.sha256,
+  ICU_ZONEINFO_URL: icu.zoneinfo64.url,
+  ICU_ZONEINFO_SHA256: icu.zoneinfo64.sha256,
+};
 
 // The code generation floor. There is one per architecture: WebKit used to ship a haswell x64 build next to a nehalem
 // "baseline" one, which meant every x64 consumer had to pick, and a consumer that picked wrong either raised its CPU
