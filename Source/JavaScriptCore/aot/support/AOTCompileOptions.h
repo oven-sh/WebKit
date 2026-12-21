@@ -141,6 +141,7 @@ struct CompileOptions {
     bool hidesFunctionNames() const { return obfuscates() && !hasFlag(output, OutputOptions::KeepsFunctionNames); }
     bool runsInSeveralRealms() const { return hasFlag(output, OutputOptions::RunsInSeveralRealms); }
     bool recordsOrder() const { return hasFlag(output, OutputOptions::RecordsOrder); }
+    bool keepsOneWasmCopy() const { return hasFlag(output, OutputOptions::KeepsOneWasmCopy); }
 
     JS_EXPORT_PRIVATE static CompileOptions fromWire(const Wire::CompileOptions&, Diagnostics&);
 };

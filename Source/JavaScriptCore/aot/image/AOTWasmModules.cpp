@@ -334,16 +334,17 @@ private:
     bool m_isOutOfReach { false };
 };
 
-// Such a memory is never a signaling one, so each function has the code that checks and no other.
-static bool hasOnlyCheckingCode(const Wasm::ModuleInformation& info)
+// A memory64 is never a signaling one, so each function has the code that checks and no other. With one copy, so has each function of every module:
+// that code tests a null reference itself and checks the bounds of each access, so it runs with every memory and with or without the fault handler.
+static bool hasOnlyCheckingCode(const Wasm::ModuleInformation& info, bool keepsOneCopy)
 {
-    return info.memoryCount() && info.memory(0).isMemory64();
+    return keepsOneCopy || (info.memoryCount() && info.memory(0).isMemory64());
 }
 
-static std::optional<uint32_t> findGlobalToPass(const Wasm::ModuleInformation& info)
+static std::optional<uint32_t> findGlobalToPass(const Wasm::ModuleInformation& info, bool keepsOneCopy)
 {
     bool mayUseBaselineTier = info.m_usesTailCalls.loadRelaxed() || info.m_usesLegacyExceptions.loadRelaxed() || info.m_usesModernExceptions.loadRelaxed();
-    if (!info.memoryCount() || hasOnlyCheckingCode(info) || mayUseBaselineTier)
+    if (!info.memoryCount() || hasOnlyCheckingCode(info, keepsOneCopy) || mayUseBaselineTier)
         return std::nullopt;
     for (uint32_t index = 0; index < info.globals.size(); ++index) {
         const Wasm::GlobalInformation& global = info.globals[index];
@@ -359,8 +360,9 @@ static std::optional<uint32_t> findGlobalToPass(const Wasm::ModuleInformation& i
 struct WasmModuleCompiler {
     Ref<Wasm::Module> module;
     Ref<Wasm::CalleeGroup> group;
+    bool keepsOneCopy;
     const Wasm::ModuleInformation& info { module->moduleInformation() };
-    std::optional<uint32_t> passedGlobal { findGlobalToPass(info) };
+    std::optional<uint32_t> passedGlobal { findGlobalToPass(info, keepsOneCopy) };
     Vector<uint32_t> jsEntrypointTypes { };
     Wasm::ImagePointerTable pointers { };
     HashMap<const Wasm::RTT*, uint32_t> typeIndices { };
@@ -467,6 +469,7 @@ struct WasmModuleCompiler {
         policy.targetFeatures = assemblerPolicy.features;
         Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit, recorder, flavor };
         codeForImage.dependsOnFlavor = true;
+        codeForImage.meetsSignalingMemory = !usesTraps && info.memoryCount() && !info.memory(0).isMemory64();
         codeForImage.policy = &policy;
         codeForImage.pointerSpace = static_cast<uint32_t>(WasmRelocationSpace::Pointers);
         if (usesTraps) {
@@ -517,12 +520,13 @@ struct WasmModuleCompiler {
 
     WasmFunctionFailure compileFunction(Wasm::FunctionCodeIndex functionIndex, Wasm::ImageCodeFlavor flavor, BuildContext& buildContext, WasmFunctionCode& result) const
     {
-        if (flavor == Wasm::ImageCodeFlavor::Trapping && hasOnlyCheckingCode(info)) {
+        if (flavor == Wasm::ImageCodeFlavor::Trapping && hasOnlyCheckingCode(info, keepsOneCopy)) {
             WasmFunctionFailure failure = compileFunction(functionIndex, Wasm::ImageCodeFlavor::Checking, buildContext, result);
             result.dependsOnFlavor = false;
             return failure;
         }
-        bool usesOptimizingTier = flavor == Wasm::ImageCodeFlavor::Trapping || !info.memoryCount();
+        // The code that checks is a second copy that few processes run, and the optimizing tier makes it no smaller. Where it is the one copy for a memory of 32 bits, every process runs it.
+        bool usesOptimizingTier = flavor == Wasm::ImageCodeFlavor::Trapping || !info.memoryCount() || (keepsOneCopy && !info.memory(0).isMemory64());
         if (usesOptimizingTier && !usesGCTypes && !info.usesSIMD(functionIndex)) {
             WasmFunctionCode optimized;
             if (!compileWithOptimizingTier(functionIndex, flavor, buildContext, optimized).isSet()) {
@@ -715,7 +719,7 @@ struct WasmFunctionTask {
 
 }
 
-static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> prepareWasmModule(VM& vm, std::span<const uint8_t> source, SourceLocation location)
+static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> prepareWasmModule(VM& vm, std::span<const uint8_t> source, SourceLocation location, bool keepsOneCopy)
 {
     if (source.size() > Wasm::maxModuleSize)
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
@@ -731,7 +735,7 @@ static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReaso
     if (!group->runnable())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
 
-    std::unique_ptr<PendingWasmModule> module { new PendingWasmModule { { WTF::move(validated), WTF::move(group) } } };
+    std::unique_ptr<PendingWasmModule> module { new PendingWasmModule { { WTF::move(validated), WTF::move(group), keepsOneCopy } } };
     module->compiler.numberTypes();
     module->location = location;
     module->code.digest = Wasm::CodeInImage::digestOf(source);
@@ -759,7 +763,7 @@ static void compileFunctions(std::span<const std::unique_ptr<PendingWasmModule>>
             auto& body = module->compiler.info.functions[Wasm::FunctionCodeIndex(function)];
             uint32_t bodySize = safeCast<uint32_t>(body.end - body.start);
             tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Trapping });
-            if (!hasOnlyCheckingCode(module->compiler.info))
+            if (!hasOnlyCheckingCode(module->compiler.info, module->compiler.keepsOneCopy))
                 tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Checking });
         }
     }
@@ -841,7 +845,7 @@ static WasmModuleOrDecline finishWasmModule(PendingWasmModule& module, const Cod
 
 WasmModuleOrDecline compileWasmModule(VM& vm, std::span<const uint8_t> source, const CodeTemplates& templates, BuildContext& context, SourceLocation location)
 {
-    auto module = prepareWasmModule(vm, source, location);
+    auto module = prepareWasmModule(vm, source, location, context.options().keepsOneWasmCopy());
     if (!module)
         return makeUnexpected(module.error());
     compileFunctions(std::span<const std::unique_ptr<PendingWasmModule>>(&*module, 1), context);
@@ -1271,6 +1275,11 @@ struct WasmModuleSet final : EarlyWasmModules {
         bool isBase64;
     };
 
+    explicit WasmModuleSet(bool keepsOneCopy)
+        : keepsOneCopy(keepsOneCopy)
+    {
+    }
+
     ~WasmModuleSet() final
     {
         JSLockHolder locker(*vm);
@@ -1286,7 +1295,7 @@ struct WasmModuleSet final : EarlyWasmModules {
         });
         if (index == notFound) {
             index = modules.size();
-            auto module = prepareWasmModule(*vm, bytes, location);
+            auto module = prepareWasmModule(*vm, bytes, location, keepsOneCopy);
             modules.append(KnownModule { digest, bytes.size(), module ? Wasm::ImageDeclineReason::None : module.error() });
             pendingModules.append(module ? WTF::move(*module) : nullptr);
             finishedModules.append(std::nullopt);
@@ -1310,6 +1319,7 @@ struct WasmModuleSet final : EarlyWasmModules {
         numberCompiled = pendingModules.size();
     }
 
+    const bool keepsOneCopy;
     RefPtr<VM> vm { VM::create(HeapType::Small) };
     Vector<KnownModule> modules;
     Vector<std::unique_ptr<PendingWasmModule>> pendingModules;
@@ -1322,7 +1332,7 @@ struct WasmModuleSet final : EarlyWasmModules {
 
 static std::unique_ptr<WasmModuleSet> compileFileModules(const Typed::Program& program, const CodeTemplates& templates, BuildContext& context)
 {
-    auto set = makeUniqueWithoutFastMallocCheck<WasmModuleSet>();
+    auto set = makeUniqueWithoutFastMallocCheck<WasmModuleSet>(context.options().keepsOneWasmCopy());
     JSLockHolder locker(*set->vm);
     for (auto& entry : program.webAssemblyModules)
         set->add(entry.bytes, SourceLocation { entry.module.index(), 0 }, false);
