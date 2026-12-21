@@ -5670,7 +5670,7 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
                 ASSERT(!hasAwaitUsingDeclaration());
                 RefPtr<RegisterID> newResolvedPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::newResolvedPromise);
                 CallArguments resolveArgs(generator, nullptr, 1);
-                generator.emitLoad(resolveArgs.thisRegister(), jsUndefined());
+                generator.move(resolveArgs.thisRegister(), generator.promiseRegister());
                 generator.emitLoad(resolveArgs.argumentRegister(0), jsUndefined());
                 RefPtr<RegisterID> result = generator.newTemporary();
                 generator.emitCall(result.get(), newResolvedPromise.get(), NoExpectedFunction, resolveArgs, divot, divot, divot, DebuggableCall::No);
@@ -5718,7 +5718,7 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
                 {
                     RefPtr<RegisterID> newRejectedPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::newRejectedPromise);
                     CallArguments rejectArgs(generator, nullptr, 1);
-                    generator.emitLoad(rejectArgs.thisRegister(), jsUndefined());
+                    generator.move(rejectArgs.thisRegister(), generator.promiseRegister());
                     generator.move(rejectArgs.argumentRegister(0), finallyContext.completionValueRegister());
                     RefPtr<RegisterID> result = generator.newTemporary();
                     generator.emitCall(result.get(), newRejectedPromise.get(), NoExpectedFunction, rejectArgs, divot, divot, divot, DebuggableCall::No);
@@ -5730,7 +5730,7 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
                 {
                     RefPtr<RegisterID> newResolvedPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::newResolvedPromise);
                     CallArguments resolveArgs(generator, nullptr, 1);
-                    generator.emitLoad(resolveArgs.thisRegister(), jsUndefined());
+                    generator.move(resolveArgs.thisRegister(), generator.promiseRegister());
                     generator.move(resolveArgs.argumentRegister(0), finallyContext.completionValueRegister());
                     RefPtr<RegisterID> result = generator.newTemporary();
                     generator.emitCall(result.get(), newResolvedPromise.get(), NoExpectedFunction, resolveArgs, divot, divot, divot, DebuggableCall::No);
@@ -6201,10 +6201,22 @@ void ExportNamedDeclarationNode::emitBytecode(BytecodeGenerator&, RegisterID*)
 }
 
 // ------------------------------ DestructuringAssignmentNode -----------------
+static String v8ExpressionName(ExpressionNode* node)
+{
+    String path = emptyString();
+    for (; node->isDotAccessorNode() && !node->isPrivateLocation() && path.length() < 256; node = static_cast<DotAccessorNode*>(node)->base())
+        path = tryMakeString('.', StringView { static_cast<DotAccessorNode*>(node)->ident() }, path);
+    if (node->isResolveNode())
+        return tryMakeString(StringView { static_cast<ResolveNode*>(node)->ident() }, path);
+    return tryMakeString(node->isNull() ? "null"_s : node->isThisNode() ? "this"_s : "(intermediate value)"_s, path);
+}
+
 RefPtr<RegisterID> DestructuringAssignmentNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
     RefPtr<RegisterID> initializer = generator.tempDestination(dst);
     generator.emitNode(initializer.get(), m_initializer);
+    if (Options::useV8ErrorMessages()) [[unlikely]]
+        generator.setDestructuredValueName(v8ExpressionName(m_initializer));
     m_bindings->bindValue(generator, initializer.get());
     return generator.move(dst, initializer.get());
 }
@@ -6221,6 +6233,7 @@ static void assignDefaultValueIfUndefined(BytecodeGenerator& generator, Register
 
 void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) const
 {
+    generator.setDestructuredValueName({ });
     if (!generator.vm().isSafeToRecurse()) [[unlikely]] {
         generator.emitThrowExpressionTooDeepException();
         return;

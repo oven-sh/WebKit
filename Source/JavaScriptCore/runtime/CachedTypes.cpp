@@ -5320,7 +5320,7 @@ private:
 class GenericCacheEntry {
 public:
     uint32_t* payloadSizeSlot() { return &m_payloadSize; }
-    bool headerMatches(size_t payloadSize, const SourceCodeKey&) const;
+    bool headerMatches(size_t payloadSize, bool isForThisProcess, const SourceCodeKey&) const;
     UnlinkedCodeBlock* decodeCodeBlock(Decoder&, const SourceCodeKey&) const;
     bool decode(Decoder&, SourceCodeKey&) const;
     bool isStillValid(Decoder&, const SourceCodeKey&, CachedCodeBlockTag) const;
@@ -5346,22 +5346,23 @@ protected:
     // are gone (opcode numbering), the opcodes that create a generator name its number of frame slots, and the two opcodes of 16
     // name slots of the generator. op_iterator_open says whether it is stepped at once (328716@main).
     // 18: the third argument of @importModule is the phase of the import (a ModulePhase), not whether it is deferred.
-    static constexpr uint32_t cachedTypesFormatRevision = 18;
-    static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
+    // 19: op_new_promise says whether it is only for the promise hooks.
+    static constexpr uint32_t cachedTypesFormatRevision = 19;
+    static uint32_t bytecodeAffectingOptionBits() { return !Options::useTailCalls() | Options::useV8StackTraces() << 1 | Options::keepModuleVariablesAcrossAwait() << 2 | Options::useV8ErrorMessages() << 3; }
+    static uint32_t currentCacheVersion(bool isForThisProcess) { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ (isForThisProcess ? bytecodeAffectingOptionBits() : 0); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
-        : m_cacheVersion(currentCacheVersion())
+        : m_cacheVersion(currentCacheVersion(encoder.vm().codeCache()->generatesForThisProcess()))
         , m_tag(tag)
         , m_reservedCalleeLocals(CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters())
     {
-        UNUSED_PARAM(encoder);
     }
 
     NODELETE CachedCodeBlockTag tag() const { return m_tag; }
 
-    bool isUpToDate(size_t payloadSize) const
+    bool isUpToDate(size_t payloadSize, bool isForThisProcess) const
     {
-        if (m_cacheVersion != currentCacheVersion())
+        if (m_cacheVersion != currentCacheVersion(isForThisProcess))
             return false;
         // A payload cut short (a partial write, a truncated file) is not this payload.
         if (!m_payloadSize || payloadSize < m_payloadSize)
@@ -5428,9 +5429,9 @@ private:
 static_assert(alignof(CacheEntry<UnlinkedProgramCodeBlock>) <= alignof(std::max_align_t));
 static_assert(alignof(CacheEntry<UnlinkedModuleProgramCodeBlock>) <= alignof(std::max_align_t));
 
-bool GenericCacheEntry::headerMatches(size_t payloadSize, const SourceCodeKey& key) const
+bool GenericCacheEntry::headerMatches(size_t payloadSize, bool isForThisProcess, const SourceCodeKey& key) const
 {
-    if (!isUpToDate(payloadSize))
+    if (!isUpToDate(payloadSize, isForThisProcess))
         return false;
 
     switch (m_tag) {
@@ -5448,7 +5449,7 @@ bool GenericCacheEntry::headerMatches(size_t payloadSize, const SourceCodeKey& k
 
 UnlinkedCodeBlock* GenericCacheEntry::decodeCodeBlock(Decoder& decoder, const SourceCodeKey& key) const
 {
-    if (!headerMatches(decoder.size(), key))
+    if (!headerMatches(decoder.size(), decoder.vm().codeCache()->generatesForThisProcess(), key))
         return nullptr;
 
     if (m_tag == CachedCodeBlockTag::CachedProgramCodeBlockTag)
@@ -5458,7 +5459,7 @@ UnlinkedCodeBlock* GenericCacheEntry::decodeCodeBlock(Decoder& decoder, const So
 
 bool GenericCacheEntry::decode(Decoder& decoder, SourceCodeKey& key) const
 {
-    if (!isUpToDate(decoder.size()))
+    if (!isUpToDate(decoder.size(), decoder.vm().codeCache()->generatesForThisProcess()))
         return false;
 
     switch (m_tag) {
@@ -5477,7 +5478,7 @@ bool GenericCacheEntry::decode(Decoder& decoder, SourceCodeKey& key) const
 
 bool GenericCacheEntry::isStillValid(Decoder& decoder, const SourceCodeKey& key, CachedCodeBlockTag tag) const
 {
-    if (!isUpToDate(decoder.size()))
+    if (!isUpToDate(decoder.size(), decoder.vm().codeCache()->generatesForThisProcess()))
         return false;
 
     switch (tag) {
@@ -5519,16 +5520,16 @@ public:
         m_lineStarts.encode(encoder, source.provider()->lineStartsForBytecode());
     }
 
-    bool headerMatches(size_t payloadSize, SourceProvider& provider, unsigned embedderStamp) const
+    bool headerMatches(size_t payloadSize, bool isForThisProcess, SourceProvider& provider, unsigned embedderStamp) const
     {
-        if (tag() != CachedCodeBlockTag::CachedBuiltinFunctionTag || !isUpToDate(payloadSize))
+        if (tag() != CachedCodeBlockTag::CachedBuiltinFunctionTag || !isUpToDate(payloadSize, isForThisProcess))
             return false;
         return m_sourceLength == provider.source().length() && m_embedderStamp == embedderStamp;
     }
 
     UnlinkedFunctionExecutable* decode(Decoder& decoder, SourceProvider& provider, unsigned embedderStamp) const
     {
-        if (!headerMatches(decoder.size(), provider, embedderStamp))
+        if (!headerMatches(decoder.size(), decoder.vm().codeCache()->generatesForThisProcess(), provider, embedderStamp))
             return nullptr;
         if (auto lineStarts = m_lineStarts.decode(decoder))
             provider.setLineStarts(WTF::move(lineStarts));
@@ -5575,7 +5576,7 @@ static const GenericCacheEntry* cacheEntryOf(const CachedBytecode& cachedBytecod
 UnlinkedFunctionExecutable* decodeBuiltinFunction(VM& vm, Ref<CachedBytecode> cachedBytecode, SourceProvider& provider, unsigned embedderStamp, Decoder::RecoverableCode recoverableCode)
 {
     auto* entry = cacheEntryOf<BuiltinFunctionCacheEntry>(cachedBytecode.get());
-    if (!entry || !entry->headerMatches(cachedBytecode->size(), provider, embedderStamp) || !cachedBytecode->tryCopyPayloadIfBorrowed())
+    if (!entry || !entry->headerMatches(cachedBytecode->size(), vm.codeCache()->generatesForThisProcess(), provider, embedderStamp) || !cachedBytecode->tryCopyPayloadIfBorrowed())
         return nullptr;
     entry = cacheEntryOf<BuiltinFunctionCacheEntry>(cachedBytecode.get());
     Ref decoder = Decoder::create(vm, WTF::move(cachedBytecode), &provider, recoverableCode);
@@ -5935,7 +5936,7 @@ UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<Cac
     auto rejected = []() -> UnlinkedCodeBlock* { return nullptr; };
 #endif
     auto* cachedEntry = cacheEntryOf(cachedBytecode.get());
-    if (!cachedEntry || !cachedEntry->headerMatches(cachedBytecodeSize, key) || !cachedBytecode->tryCopyPayloadIfBorrowed())
+    if (!cachedEntry || !cachedEntry->headerMatches(cachedBytecodeSize, vm.codeCache()->generatesForThisProcess(), key) || !cachedBytecode->tryCopyPayloadIfBorrowed())
         return rejected();
     cachedEntry = cacheEntryOf(cachedBytecode.get());
     // (A payload that turns out not to be for this key leaves nothing behind: its slot in VM::persistentBytecodePayloads()

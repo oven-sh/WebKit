@@ -34,9 +34,10 @@ namespace JSC {
 
 const ClassInfo ModuleGraphLoadingState::s_info = { "ModuleGraphLoadingState"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(ModuleGraphLoadingState) };
 
-ModuleGraphLoadingState::ModuleGraphLoadingState(VM& vm, Structure* structure, JSPromise* promise, RefPtr<ScriptFetcher> scriptFetcher)
+ModuleGraphLoadingState::ModuleGraphLoadingState(VM& vm, Structure* structure, JSPromise* promise, RefPtr<ScriptFetcher> scriptFetcher, JSValue asyncContext)
     : Base(vm, structure)
     , m_promise(promise, WriteBarrierEarlyInit)
+    , m_asyncContext(asyncContext, WriteBarrierEarlyInit)
     , m_scriptFetcher(WTF::move(scriptFetcher))
 {
 }
@@ -61,6 +62,7 @@ void ModuleGraphLoadingState::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(thisObject, visitor);
     visitor.append(thisObject->m_promise);
     visitor.append(thisObject->m_fulfillment);
+    visitor.append(thisObject->m_asyncContext);
 #if ENABLE(AOT)
     visitor.append(thisObject->m_rootState);
 #endif
@@ -70,9 +72,9 @@ void ModuleGraphLoadingState::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(ModuleGraphLoadingState);
 
-ModuleGraphLoadingState* ModuleGraphLoadingState::create(VM& vm, JSPromise* promise, RefPtr<ScriptFetcher> scriptFetcher)
+ModuleGraphLoadingState* ModuleGraphLoadingState::create(VM& vm, JSPromise* promise, RefPtr<ScriptFetcher> scriptFetcher, JSValue asyncContext)
 {
-    ModuleGraphLoadingState* instance = new (NotNull, allocateCell<ModuleGraphLoadingState>(vm)) ModuleGraphLoadingState(vm, vm.moduleGraphLoadingStateStructure.get(), promise, WTF::move(scriptFetcher));
+    ModuleGraphLoadingState* instance = new (NotNull, allocateCell<ModuleGraphLoadingState>(vm)) ModuleGraphLoadingState(vm, vm.moduleGraphLoadingStateStructure.get(), promise, WTF::move(scriptFetcher), asyncContext);
     instance->finishCreation(vm);
     return instance;
 }

@@ -29,6 +29,7 @@
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
 #include "SourceCharacters.h"
+#include "V8ErrorMessages.h"
 #include "WeakInlines.h"
 #include "YarrCharacterSetBits.h"
 #include "YarrJIT.h"
@@ -298,6 +299,13 @@ void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
         WTF::storeStoreFence();
         m_rareData = WTF::move(rareData);
     }
+}
+
+JSObject* RegExp::errorToThrow(JSGlobalObject* globalObject)
+{
+    if (usesV8ErrorMessages() && Yarr::hasHardError(m_constructionErrorCode))
+        return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, v8RegExpErrorMessage(errorMessage(), pattern(), Yarr::flagsString(flags()).span()));
+    return Yarr::errorToThrow(globalObject, m_constructionErrorCode);
 }
 
 NEVER_INLINE void RegExp::destroy(JSCell* cell)

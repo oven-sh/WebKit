@@ -153,6 +153,8 @@ FunctionExecutable* FunctionExecutable::fromGlobalCode(const Identifier& name, J
     }
 
     auto source = makeSource(WTF::move(program), sourceOrigin, taintedOrigin, sourceURL, position);
+    if (sourceURL.isEmpty())
+        source = globalObject->vm().interpreter.withEvalOrigin(globalObject, WTF::move(source));
     UnlinkedFunctionExecutable* unlinkedExecutable = 
         UnlinkedFunctionExecutable::fromGlobalCode(
             name, globalObject, source, lexicallyScopedFeatures, exception, overrideLineNumber, functionConstructorParametersEndPosition);

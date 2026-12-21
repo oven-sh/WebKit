@@ -9085,6 +9085,15 @@ void SpeculativeJIT::compileCreatePromise(Node* node)
     JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
 
     SpeculateCellOperand callee(this, node->child1());
+    if (!m_graph.isWatchingNoPromiseHooksWatchpoint(node->origin.semantic)) {
+        GPRReg calleeGPR = callee.gpr();
+        flushRegisters();
+        GPRFlushedCallResult result(this);
+        callOperation(operationCreatePromise, result.gpr(), LinkableConstant::globalObject(*this, node), calleeGPR);
+        cellResult(result.gpr(), node);
+        return;
+    }
+
     GPRTemporary result(this);
     GPRTemporary structure(this);
     GPRTemporary scratch1(this);

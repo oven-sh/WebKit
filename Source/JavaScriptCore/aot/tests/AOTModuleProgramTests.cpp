@@ -12,6 +12,7 @@
 #include "AOTDriver.h"
 #include "AOTIRParser.h"
 #include "AOTImageFormat.h"
+#include "AOTModules.h"
 #include "AOTNativeTest.h"
 #include "AOTNativeTestReasons.h"
 #include "AOTOptionWords.h"
@@ -22,6 +23,11 @@
 #include "AOTTestHarness.h"
 #include "AOTThreads.h"
 #include "AOTVector.h"
+#include "AsyncContextSwapScope.h"
+#include "JSCInlines.h"
+#include "JSLock.h"
+#include "JSModuleLoader.h"
+#include "Strong.h"
 #include <initializer_list>
 #include <stdlib.h>
 #include <wtf/DataLog.h>
@@ -866,6 +872,60 @@ function f5 name="requireLate" results=[{type=anything}] {
 }
 )IR"_s;
 
+static constexpr ASCIILiteral nestedImportInCommonJSProgram = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
+module m1 path="/graph.js" displayPath="graph.js" body=f1 requests=[{target=m4 completes=true}]
+module m2 path="/file.cjs" displayPath="file.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
+module m3 path="/inner.js" displayPath="inner.js" body=f3
+module m4 path="#4" displayPath="file.cjs" exportRule=CommonJs body=f4 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g1}]
+entry module=m0
+variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined
+variable g1 name="default" module=m4 declared={type=anything}
+function f0 name="main" kind=Module results=[{type=anything}] {
+    v0 = NewClosure function=f5
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="register" [isFreeName]
+    v3 = Call v2, -, v0
+    Return
+}
+function f1 name="graph" module=m1 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="runs"
+    v3 = String string="graph.js"
+    v4 = Call v1, -, v2, v3
+    Return
+}
+function f2 name="file" module=m2 kind=CommonJsModule flags=[IsSloppy] results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="file.cjs"
+    v3 = String string="begins"
+    v4 = Call v1, -, v3, v2
+    v5 = ImportModule module=m3 referrer=m2
+    v6 = String string="goes on behind import()"
+    v7 = Call v1, -, v6, v2
+    v8 = NewDictionary
+    PutModuleVariable v8 variable=g0
+    Return
+}
+function f3 name="inner" module=m3 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="runs"
+    v3 = String string="inner.js"
+    v4 = Call v1, -, v2, v3
+    Return
+}
+function f4 name="facadeOfFile" module=m2 kind=Module results=[{type=anything}] {
+    EvaluateModule module=m2 referrer=m4 [isBare]
+    Return
+}
+function f5 name="importGraph" results=[{type=anything}] {
+    v0 = ImportModule module=m1 referrer=m0
+    Return v0
+}
+)IR"_s;
+
 static constexpr ASCIILiteral scriptStart = R"js(
 globalThis.report = (label, value) => print(label + ": " + value);
 globalThis.id = value => value;
@@ -898,7 +958,7 @@ static std::unique_ptr<CompileOutput> compileOnThisThread(const String& programT
     return output;
 }
 
-static String runInShell(const String& programText, ASCIILiteral referencesWord, OptionWords optionWords, ASCIILiteral scriptAfterEntryPoint = scriptEnd)
+static String runInShell(const String& programText, ASCIILiteral referencesWord, OptionWords optionWords, const String& scriptAfterEntryPoint = scriptEnd, OptionWords shellOptions = { })
 {
     std::unique_ptr<CompileOutput> output;
     runOnBuildThread([&] {
@@ -912,17 +972,20 @@ static String runInShell(const String& programText, ASCIILiteral referencesWord,
     };
 
     String shell = shellPath();
-    ChildProcessResult result = ChildProcessLauncher(String(shell), { }).run(arguments.span());
+    Vector<String> sharedArguments;
+    for (ASCIILiteral option : shellOptions)
+        sharedArguments.append(String(option));
+    ChildProcessResult result = ChildProcessLauncher(String(shell), WTF::move(sharedArguments)).run(arguments.span());
     if (!result.exitedWith(EXIT_SUCCESS))
         dataLogLn(shell, " ", result.description(), "\n", result.output);
     checkThatChildSucceeded(__FILE__, __LINE__, optionWordsOfReason(referencesWord, optionWords), result, EXIT_SUCCESS);
     return makeStringByReplacingAll(result.output, "\r\n"_s, "\n"_s);
 }
 
-static void checkShellOutput(const String& programText, OptionWords optionWords, ASCIILiteral expectedOutput, ASCIILiteral scriptAfterEntryPoint = scriptEnd)
+static void checkShellOutput(const String& programText, OptionWords optionWords, ASCIILiteral expectedOutput, const String& scriptAfterEntryPoint = scriptEnd, OptionWords shellOptions = { })
 {
     for (ASCIILiteral referencesWord : { "references=wide"_s, "references=narrow"_s }) {
-        String output = runInShell(programText, referencesWord, optionWords, scriptAfterEntryPoint);
+        String output = runInShell(programText, referencesWord, optionWords, scriptAfterEntryPoint, shellOptions);
         checkPrintedLines(__FILE__, __LINE__, optionWordsOfReason(referencesWord, optionWords), output, expectedOutput);
     }
 }
@@ -1063,6 +1126,405 @@ runs: later.js
     report("the jobs behind it", "have run");
 }).catch(error => print("the script threw " + error));
 )js"_s);
+}
+
+// The jobs of other loads that run behind a file of an import() under an async context read no async context of that import().
+static void testNestedImportIsolatesAsyncContextFromPendingImports()
+{
+    auto moduleSource = [](ASCIILiteral name) {
+        return makeUTF8CString(makeString("report(\"runs\", \""_s, name, "\");\n"_s));
+    };
+    auto firstSource = moduleSource("first.js"_s);
+    auto secondSource = moduleSource("second.js"_s);
+    auto thirdSource = moduleSource("third.js"_s);
+    auto fourthSource = moduleSource("fourth.js"_s);
+    TemporaryFile first(".js"_s, byteCast<uint8_t>(firstSource.span()));
+    TemporaryFile second(".js"_s, byteCast<uint8_t>(secondSource.span()));
+    TemporaryFile third(".js"_s, byteCast<uint8_t>(thirdSource.span()));
+    TemporaryFile fourth(".js"_s, byteCast<uint8_t>(fourthSource.span()));
+    auto quoted = [](const TemporaryFile& file) {
+        return makeString('"', makeStringByReplacingAll(file.path(), "\\"_s, "\\\\"_s), '"');
+    };
+    String script = makeString(R"js(.catch(error => print("the script threw " + error));
+drainMicrotasks();
+globalThis.report = (label, value) => print(label + ": " + value + ", under " + $vm.asyncContext());
+(async () => {
+    const others = [import()js"_s, quoted(first), R"js()];
+    await null;
+    others.push(import()js"_s, quoted(second), R"js());
+    await null;
+    others.push(import()js"_s, quoted(third), R"js());
+    await null;
+    others.push(import()js"_s, quoted(fourth), R"js());
+    $vm.setAsyncContext("the context of the import");
+    const graph = registered();
+    $vm.setAsyncContext(undefined);
+    await graph;
+    await Promise.all(others);
+    report("every import", "is loaded");
+})().catch(error => print("the script threw " + error));
+drainMicrotasks();
+)js"_s);
+    checkShellOutput(nestedImportInCommonJSProgram, { }, R"(runs: first.js, under undefined
+runs: second.js, under undefined
+begins: file.cjs, under the context of the import
+runs: third.js, under undefined
+runs: fourth.js, under undefined
+goes on behind import(): file.cjs, under the context of the import
+runs: graph.js, under the context of the import
+every import: is loaded, under undefined
+runs: inner.js, under the context of the import
+)"_s, script, { "--useDollarVM=1"_s });
+}
+
+static constexpr ASCIILiteral twoCommonJSFilesProgram = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
+module m1 path="/graph.js" displayPath="graph.js" body=f1 requests=[{target=m4 completes=true}, {target=m5 completes=true}]
+module m2 path="/first.cjs" displayPath="first.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
+module m3 path="/second.cjs" displayPath="second.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f3 exportsVariable=g1
+module m4 path="#4" displayPath="first.cjs" exportRule=CommonJs body=f4 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g2}]
+module m5 path="#5" displayPath="second.cjs" exportRule=CommonJs body=f5 requests=[{target=m3 kind=Require completes=true}] syntheticExports=[{name="default" variable=g3}]
+entry module=m0
+variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined
+variable g1 name="exports" module=m3 declared={type=anything} initialization=Undefined
+variable g2 name="default" module=m4 declared={type=anything}
+variable g3 name="default" module=m5 declared={type=anything}
+function f0 name="main" kind=Module results=[{type=anything}] {
+    v0 = NewClosure function=f6
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="register" [isFreeName]
+    v3 = Call v2, -, v0
+    Return
+}
+function f1 name="graph" module=m1 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="graph.js"
+    v3 = Call v1, -, v2
+    Return
+}
+function f2 name="first" module=m2 kind=CommonJsModule flags=[IsSloppy] results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="first.cjs"
+    v3 = Call v1, -, v2
+    v4 = NewDictionary
+    PutModuleVariable v4 variable=g0
+    Return
+}
+function f3 name="second" module=m3 kind=CommonJsModule flags=[IsSloppy] results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="second.cjs"
+    v3 = Call v1, -, v2
+    v4 = NewDictionary
+    PutModuleVariable v4 variable=g1
+    Return
+}
+function f4 name="facadeOfFirst" module=m2 kind=Module results=[{type=anything}] {
+    EvaluateModule module=m2 referrer=m4 [isBare]
+    Return
+}
+function f5 name="facadeOfSecond" module=m3 kind=Module results=[{type=anything}] {
+    EvaluateModule module=m3 referrer=m5 [isBare]
+    Return
+}
+function f6 name="importGraph" results=[{type=anything}] {
+    v0 = ImportModule module=m1 referrer=m0
+    Return v0
+}
+)IR"_s;
+
+// The job that the first file queues hands the rest of the graph to the loader.
+static void testLaterImportedFileKeepsAsyncContext()
+{
+    for (ASCIILiteral otherImport : { ""_s, "$vm.setAsyncContext('another context'); registered();"_s }) {
+        checkShellOutput(twoCommonJSFilesProgram, { }, R"(first.cjs, under the context of the import
+second.cjs, under the context of the import
+graph.js, under the context of the import
+)"_s, makeString(R"js(.catch(error => print("the script threw " + error));
+drainMicrotasks();
+globalThis.report = name => {
+    print(name + ", under " + $vm.asyncContext());
+    Promise.resolve().then(() => { });
+};
+$vm.setAsyncContext("the context of the import");
+registered().catch(error => print("the script threw " + error));
+)js"_s, otherImport, R"js(
+$vm.setAsyncContext(undefined);
+drainMicrotasks();
+)js"_s), { "--useDollarVM=1"_s });
+    }
+}
+
+class RealmWithAsyncContext {
+    WTF_MAKE_NONCOPYABLE(RealmWithAsyncContext);
+public:
+    RealmWithAsyncContext()
+        : m_vm(VM::create())
+        , m_lock(*m_vm)
+    {
+        m_globalObject.set(vm(), JSGlobalObject::create(vm(), JSGlobalObject::createStructure(vm(), jsNull())));
+        vm().setAsyncContextTrackingEnabled();
+    }
+
+    ~RealmWithAsyncContext()
+    {
+        m_globalObject.clear();
+        m_vm = nullptr;
+    }
+
+    VM& vm() { return *m_vm; }
+    JSGlobalObject* globalObject() { return m_globalObject.get(); }
+    JSValue slot() { return AsyncContextSwapScope::current(vm(), globalObject()); }
+    void setSlot(JSValue value) { globalObject()->m_asyncContextData->putInternalField(vm(), 0, value); }
+    ModuleLoaderJobAsyncContextScope* innermostJob() { return vm().m_moduleLoaderJobAsyncContextScope; }
+
+private:
+    RefPtr<VM> m_vm;
+    JSLockHolder m_lock;
+    Strong<JSGlobalObject> m_globalObject;
+};
+
+// A job of a load that keeps no async context enters nothing: the VM does not have it, and steps inside it run under what the slot holds.
+static void testLoaderJobWithoutAsyncContext()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue queueContext = jsNumber(1);
+    const JSValue fileContext = jsNumber(3);
+    const JSValue leftBySteps = jsNumber(4);
+
+    realm.setSlot(queueContext);
+    {
+        ModuleLoaderJobAsyncContextScope job(vm, realm.globalObject(), jsUndefined());
+        AOT_TEST_CHECK(!job.didEnter());
+        AOT_TEST_CHECK(!realm.innermostJob());
+        AOT_TEST_CHECK(realm.slot() == queueContext);
+        realm.setSlot(fileContext);
+        {
+            SuspendModuleLoaderAsyncContextScope suspendJobs(vm, nullptr);
+            AOT_TEST_CHECK(realm.slot() == fileContext);
+            realm.setSlot(leftBySteps);
+        }
+        AOT_TEST_CHECK(realm.slot() == leftBySteps);
+    }
+    AOT_TEST_CHECK(realm.slot() == leftBySteps);
+    AOT_TEST_CHECK(!realm.innermostJob());
+}
+
+// Steps inside two jobs of the loader read what the outermost job inside `enclosingJob` found, and each job takes itself out of the VM at its end.
+static void testSuspendNestedLoaderJobs()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue queueContext = jsNumber(1);
+    const JSValue outerLoadContext = jsNumber(2);
+    const JSValue outerJobContext = jsNumber(3);
+    const JSValue innerLoadContext = jsNumber(4);
+    const JSValue innerJobContext = jsNumber(5);
+    const JSValue leftForInner = jsNumber(6);
+    const JSValue leftForOuter = jsNumber(7);
+
+    realm.setSlot(queueContext);
+    {
+        ModuleLoaderJobAsyncContextScope outer(vm, realm.globalObject(), outerLoadContext);
+        AOT_TEST_CHECK(realm.innermostJob() == &outer);
+        realm.setSlot(outerJobContext);
+        {
+            ModuleLoaderJobAsyncContextScope inner(vm, realm.globalObject(), innerLoadContext);
+            AOT_TEST_CHECK(realm.innermostJob() == &inner);
+            AOT_TEST_CHECK(inner.outerJob() == &outer);
+            AOT_TEST_CHECK(!outer.outerJob());
+            AOT_TEST_CHECK(realm.slot() == innerLoadContext);
+            realm.setSlot(innerJobContext);
+            {
+                SuspendModuleLoaderAsyncContextScope suspendNone(vm, &inner);
+                AOT_TEST_CHECK(realm.slot() == innerJobContext);
+            }
+            AOT_TEST_CHECK(realm.slot() == innerJobContext);
+            {
+                SuspendModuleLoaderAsyncContextScope suspendInner(vm, &outer);
+                AOT_TEST_CHECK(realm.slot() == outerJobContext);
+                realm.setSlot(leftForInner);
+            }
+            AOT_TEST_CHECK(realm.slot() == innerJobContext);
+            {
+                SuspendModuleLoaderAsyncContextScope suspendBoth(vm, nullptr);
+                AOT_TEST_CHECK(realm.slot() == queueContext);
+                realm.setSlot(leftForOuter);
+            }
+            AOT_TEST_CHECK(realm.slot() == innerJobContext);
+        }
+        AOT_TEST_CHECK(realm.slot() == leftForInner);
+        AOT_TEST_CHECK(realm.innermostJob() == &outer);
+    }
+    AOT_TEST_CHECK(realm.slot() == leftForOuter);
+    AOT_TEST_CHECK(!realm.innermostJob());
+}
+
+// Steps that run twice inside one job of the loader, one after the other: the second time they read what the first left, and the job puts back what the second left.
+static void testSuspendLoaderJobTwice()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue queueContext = jsNumber(1);
+    const JSValue loadContext = jsNumber(2);
+    const JSValue leftByFirst = jsNumber(3);
+    const JSValue leftBySecond = jsNumber(4);
+
+    realm.setSlot(queueContext);
+    {
+        ModuleLoaderJobAsyncContextScope job(vm, realm.globalObject(), loadContext);
+        {
+            SuspendModuleLoaderAsyncContextScope first(vm, nullptr);
+            AOT_TEST_CHECK(realm.slot() == queueContext);
+            realm.setSlot(leftByFirst);
+        }
+        AOT_TEST_CHECK(realm.slot() == loadContext);
+        {
+            SuspendModuleLoaderAsyncContextScope second(vm, nullptr);
+            AOT_TEST_CHECK(realm.slot() == leftByFirst);
+            realm.setSlot(leftBySecond);
+        }
+        AOT_TEST_CHECK(realm.slot() == loadContext);
+    }
+    AOT_TEST_CHECK(realm.slot() == leftBySecond);
+}
+
+// A call with no context goes on under none, over what the slot holds, and it is a job too: steps inside it read what the slot held before the call.
+static void testRestartedImportWithoutStoreIsLoaderJob()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue fileContext = jsNumber(1);
+    const JSValue leftBySteps = jsNumber(3);
+
+    realm.setSlot(fileContext);
+    {
+        ModuleEvaluationAsyncContextScope importJobScope(vm, realm.globalObject(), JSValue(), ModuleEvaluationAsyncContextScope::RestartedImport);
+        AOT_TEST_CHECK(importJobScope.didEnter());
+        AOT_TEST_CHECK(realm.slot().isUndefined());
+        AOT_TEST_CHECK(realm.innermostJob() == &importJobScope);
+        {
+            SuspendModuleLoaderAsyncContextScope suspendImportJob(vm, nullptr);
+            AOT_TEST_CHECK(realm.slot() == fileContext);
+            realm.setSlot(leftBySteps);
+        }
+        AOT_TEST_CHECK(realm.slot().isUndefined());
+    }
+    AOT_TEST_CHECK(realm.slot() == leftBySteps);
+    AOT_TEST_CHECK(!realm.innermostJob());
+}
+
+// In the drain of a synchronous load no job of the loader enters the context of its load. A call that is made again there still does. The steps of the synchronous load read what the caller of require() has, and a module that begins to evaluate among them hands on what is current there, and not the context of the call.
+static void testRestartedImportInSynchronousLoadIsLoaderJob()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue requireCallerContext = jsNumber(1);
+    const JSValue callContext = jsNumber(2);
+    const JSValue leftBySteps = jsNumber(3);
+
+    realm.setSlot(requireCallerContext);
+    {
+        VM::SynchronousModuleQueueScope synchronousLoad(vm);
+        {
+            ModuleEvaluationAsyncContextScope otherLoadScope(vm, realm.globalObject(), callContext);
+            AOT_TEST_CHECK(!otherLoadScope.didEnter());
+            AOT_TEST_CHECK(realm.slot() == requireCallerContext);
+            AOT_TEST_CHECK(JSModuleLoader::asyncContextForAsyncParentModules(vm, realm.globalObject()) == callContext);
+        }
+        ModuleEvaluationAsyncContextScope importJobScope(vm, realm.globalObject(), callContext, ModuleEvaluationAsyncContextScope::RestartedImport);
+        AOT_TEST_CHECK(importJobScope.didEnter());
+        AOT_TEST_CHECK(realm.slot() == callContext);
+        AOT_TEST_CHECK(realm.innermostJob() == &importJobScope);
+        AOT_TEST_CHECK(JSModuleLoader::asyncContextForAsyncParentModules(vm, realm.globalObject()) == callContext);
+        {
+            SuspendModuleLoaderAsyncContextScope suspendImportJob(vm, nullptr);
+            AOT_TEST_CHECK(realm.slot() == requireCallerContext);
+            AOT_TEST_CHECK(JSModuleLoader::asyncContextForAsyncParentModules(vm, realm.globalObject()) == requireCallerContext);
+            realm.setSlot(leftBySteps);
+        }
+        AOT_TEST_CHECK(realm.slot() == callContext);
+    }
+    AOT_TEST_CHECK(realm.slot() == leftBySteps);
+    AOT_TEST_CHECK(!realm.innermostJob());
+}
+
+// A synchronous load that a job of a load under a store began: a call is made again in its drain, and the steps of the synchronous load read what the file of that job has, and not what the queue had in front of the job.
+static void testRestartedImportInSynchronousLoadInLoaderJob()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue queueContext = jsNumber(1);
+    const JSValue loadContext = jsNumber(2);
+    const JSValue callContext = jsNumber(3);
+    const JSValue leftBySteps = jsNumber(4);
+
+    realm.setSlot(queueContext);
+    {
+        ModuleLoaderJobAsyncContextScope loadJobScope(vm, realm.globalObject(), loadContext);
+        ModuleLoaderJobAsyncContextScope* precedingStepsEnclosingJob = realm.innermostJob();
+        AOT_TEST_CHECK(precedingStepsEnclosingJob == &loadJobScope);
+        {
+            VM::SynchronousModuleQueueScope synchronousLoad(vm);
+            ModuleEvaluationAsyncContextScope importJobScope(vm, realm.globalObject(), callContext, ModuleEvaluationAsyncContextScope::RestartedImport);
+            AOT_TEST_CHECK(importJobScope.outerJob() == &loadJobScope);
+            {
+                SuspendModuleLoaderAsyncContextScope suspendImportJob(vm, precedingStepsEnclosingJob);
+                AOT_TEST_CHECK(realm.slot() == loadContext);
+                realm.setSlot(leftBySteps);
+            }
+            AOT_TEST_CHECK(realm.slot() == callContext);
+        }
+        AOT_TEST_CHECK(realm.slot() == leftBySteps);
+        AOT_TEST_CHECK(realm.innermostJob() == &loadJobScope);
+    }
+    AOT_TEST_CHECK(realm.slot() == queueContext);
+    AOT_TEST_CHECK(!realm.innermostJob());
+}
+
+// A file of a load under a store waits, and a call of import() is made again there. The load of the file goes on as inside its own job, and the steps in front of the file run as in front of that job: two scopes, one after the other, as in Modules::transferGraphToLoader().
+static void testLoadResumesInsideRestartedImport()
+{
+    RealmWithAsyncContext realm;
+    VM& vm = realm.vm();
+    const JSValue queueContext = jsNumber(1);
+    const JSValue loadContext = jsNumber(2);
+    const JSValue fileContext = jsNumber(3);
+    const JSValue callContext = jsNumber(4);
+    const JSValue leftByLoad = jsNumber(5);
+    const JSValue leftBySteps = jsNumber(6);
+
+    realm.setSlot(queueContext);
+    {
+        ModuleLoaderJobAsyncContextScope loadJobScope(vm, realm.globalObject(), loadContext);
+        ModuleLoaderJobAsyncContextScope* filesEnclosingJob = realm.innermostJob();
+        ModuleLoaderJobAsyncContextScope* precedingStepsEnclosingJob = filesEnclosingJob->outerJob();
+        AOT_TEST_CHECK(filesEnclosingJob == &loadJobScope);
+        realm.setSlot(fileContext);
+        {
+            ModuleEvaluationAsyncContextScope importJobScope(vm, realm.globalObject(), callContext, ModuleEvaluationAsyncContextScope::RestartedImport);
+            AOT_TEST_CHECK(realm.innermostJob() == &importJobScope);
+            AOT_TEST_CHECK(importJobScope.outerJob() == &loadJobScope);
+            {
+                SuspendModuleLoaderAsyncContextScope suspendLaterJobs(vm, filesEnclosingJob);
+                AOT_TEST_CHECK(realm.slot() == fileContext);
+                realm.setSlot(leftByLoad);
+            }
+            AOT_TEST_CHECK(realm.slot() == callContext);
+            {
+                SuspendModuleLoaderAsyncContextScope suspendJobs(vm, precedingStepsEnclosingJob);
+                AOT_TEST_CHECK(realm.slot() == queueContext);
+                realm.setSlot(leftBySteps);
+            }
+            AOT_TEST_CHECK(realm.slot() == callContext);
+        }
+        AOT_TEST_CHECK(realm.slot() == leftByLoad);
+        AOT_TEST_CHECK(realm.innermostJob() == &loadJobScope);
+    }
+    AOT_TEST_CHECK(realm.slot() == leftBySteps);
+    AOT_TEST_CHECK(!realm.innermostJob());
 }
 
 static constexpr ASCIILiteral outputOfTextsInTurns = R"(runs: asks.cjs
@@ -1223,6 +1685,15 @@ std::span<const NativeTest> moduleProgramTests()
         { "module-programs/module-builtins-in-every-position"_s, testModuleBuiltinsInEveryPosition },
         { "module-programs/termination-during-import-handoff"_s, testTerminationDuringImportHandoff },
         { "module-programs/import-called-during-load"_s, testImportCalledDuringLoad },
+        { "module-programs/later-imported-file-keeps-async-context"_s, testLaterImportedFileKeepsAsyncContext },
+        { "module-programs/nested-import-isolates-async-context-from-pending-imports"_s, testNestedImportIsolatesAsyncContextFromPendingImports },
+        { "module-programs/loader-job-without-async-context"_s, testLoaderJobWithoutAsyncContext },
+        { "module-programs/suspend-nested-loader-jobs"_s, testSuspendNestedLoaderJobs },
+        { "module-programs/suspend-loader-job-twice"_s, testSuspendLoaderJobTwice },
+        { "module-programs/restarted-import-without-store-is-loader-job"_s, testRestartedImportWithoutStoreIsLoaderJob },
+        { "module-programs/restarted-import-in-synchronous-load-is-loader-job"_s, testRestartedImportInSynchronousLoadIsLoaderJob },
+        { "module-programs/restarted-import-in-synchronous-load-in-loader-job"_s, testRestartedImportInSynchronousLoadInLoaderJob },
+        { "module-programs/load-resumes-inside-restarted-import"_s, testLoadResumesInsideRestartedImport },
         { "module-programs/texts-in-turns"_s, testTextsInTurns },
         { "module-programs/texts-in-turns-while-other-jobs-wait"_s, testTextsInTurnsWhileOtherJobsWait },
         { "module-programs/throw-through-start-of-module"_s, testThrowThroughStartOfModule },

@@ -1189,6 +1189,20 @@ public:
         return isWatchingGlobalObjectWatchpoint(globalObject, set, LinkerIR::Type::PromiseSpeciesWatchpointSet);
     }
 
+    bool isWatchingNoPromiseHooksWatchpoint(const CodeOrigin& semanticOrigin)
+    {
+        JSGlobalObject* globalObject = globalObjectFor(semanticOrigin);
+        InlineWatchpointSet& set = m_vm.noPromiseHooksWatchpointSet();
+        // An index that is newer than the set comes with a set that has been invalidated.
+        WTF::loadLoadFence();
+        if (m_vm.m_noPromiseHooksWatchpointSetIndex & 1) {
+            if (!m_plan.isUnlinked())
+                watchpoints().addLazily(set);
+            return false;
+        }
+        return isWatchingGlobalObjectWatchpoint(globalObject, set, LinkerIR::Type::NoPromiseHooksWatchpointSet);
+    }
+
 
     enum class ProtocolWatchResult : uint8_t {
         // Nothing can be proven about the relevant protocol for this value. We have to assume the

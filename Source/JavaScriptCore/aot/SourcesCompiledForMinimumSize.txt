@@ -34,6 +34,7 @@ aot/codegen/AOTOwnAccessEmitter.cpp
 aot/codegen/AOTPromiseBuiltinEmitter.cpp
 aot/codegen/AOTPromiseIntrinsicEmitter.cpp
 aot/codegen/AOTRegExpMatchEmitter.cpp
+aot/codegen/AOTRegExpMatchLiteral.cpp
 aot/codegen/AOTResolvedCallEmitter.cpp
 aot/codegen/AOTStraightAllocations.cpp
 aot/codegen/AOTStraightArrayIntrinsics.cpp
@@ -60,6 +61,7 @@ aot/driver/AOTDriver.cpp
 aot/driver/AOTExplainRecords.cpp
 aot/driver/AOTResultSections.cpp
 aot/facts/AOTFactFaults.cpp
+aot/facts/AOTFactsRegExpTexts.cpp
 aot/facts/AOTLinkTables.cpp
 aot/facts/AOTLinkTestRuns.cpp
 aot/facts/AOTTestRunsOfProgram.cpp
@@ -85,6 +87,7 @@ aot/ir/AOTTypeClosure.cpp
 aot/ir/AOTTypeText.cpp
 aot/ir/AOTTypeTextParser.cpp
 aot/machine/AOTMachinePrinter.cpp
+aot/plan/AOTHeldRegExps.cpp
 aot/plan/AOTNumberMethodSelectors.cpp
 aot/runtime/AOTOrderRecorder.cpp
 aot/stubs/AOTSavedCodeAddresses.cpp

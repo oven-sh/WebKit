@@ -37,7 +37,9 @@
 #include "FunctionCodeBlock.h"
 #include "FunctionExecutable.h"
 #include "GlobalObjectMethodTable.h"
+#include "JSAsyncFromSyncIterator.h"
 #include "JSAsyncFunctionGenerator.h"
+#include "JSAsyncGenerator.h"
 #include "JSCInlines.h"
 #include "JSFunction.h"
 #include "JSFunctionWithFields.h"
@@ -70,6 +72,8 @@ static ALWAYS_INLINE bool runsInSynchronousModuleQueue(VM& vm, InternalMicrotask
 {
     if (!vm.synchronousModuleQueue()) [[likely]]
         return false;
+    if (task == InternalMicrotask::PromiseHookAwaitJob) [[unlikely]]
+        task = JSPromise::unwrapHookedAwait(context).first;
 #if ENABLE(AOT)
     if (task == InternalMicrotask::CompiledAsyncFunctionResume)
         return AOT::isSuspendedModuleBody(vm, context);
@@ -80,12 +84,141 @@ static ALWAYS_INLINE bool runsInSynchronousModuleQueue(VM& vm, InternalMicrotask
 }
 #endif
 
-JSPromise* JSPromise::create(VM& vm, Structure* structure)
+// Link-time optimization leaves it a call otherwise.
+[[clang::always_inline]] JSPromise* JSPromise::createWithoutHooks(VM& vm, Structure* structure)
 {
     JSPromise* promise = new (NotNull, allocateCell<JSPromise>(vm)) JSPromise(vm, structure);
     promise->finishCreation(vm);
     return promise;
 }
+
+JSPromise* JSPromise::create(VM& vm, Structure* structure)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return createWithHooks(vm, structure, HookState::InitHookPending);
+#endif
+    return createWithoutHooks(vm, structure);
+}
+
+#if USE(BUN_JSC_ADDITIONS)
+#define JSC_COUNT_INTERNAL_MICROTASK(name) + 1
+static_assert(0 JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_COUNT_INTERNAL_MICROTASK) <= (JSPromise::inlineReactionMicrotaskMask >> JSPromise::inlineReactionMicrotaskShift) + 1);
+#undef JSC_COUNT_INTERNAL_MICROTASK
+
+NEVER_INLINE JSPromise* JSPromise::createWithHooks(VM& vm, Structure* structure, HookState state, JSPromise* parent)
+{
+    JSPromise* promise = createWithoutHooks(vm, structure);
+    promise->setHookState(HookState::InitHookPending);
+    if (state != HookState::InitHookPending)
+        promise->exposeToHooks(vm, state, parent);
+    return promise;
+}
+
+NEVER_INLINE void JSPromise::exposeToHooks(VM& vm, HookState state, JSPromise* parent)
+{
+    if (parent && parent->hookState() < HookState::DeferredSettledHook)
+        parent->exposeToHooks(vm, HookState::DeferredSettledHook);
+
+    HookState previous = hookState();
+    if (previous == HookState::ImmediateSettledHook)
+        return;
+    setHookState(state);
+    if (previous != HookState::InitHookPending)
+        return;
+    bool wasSettled = status() != Status::Pending;
+    runHook(vm, VM::PromiseHook::Init, parent);
+    if (wasSettled)
+        runHook(vm, VM::PromiseHook::Settled);
+}
+
+void JSPromise::willRunJobWithHooks(VM& vm)
+{
+    if (hookState() != HookState::ImmediateSettledHook)
+        exposeToHooks(vm, HookState::ImmediateSettledHook);
+    runHook(vm, VM::PromiseHook::Before);
+}
+
+NEVER_INLINE void JSPromise::settleWithHooks(VM& vm, Status newStatus, JSValue argument)
+{
+    HookState state = hookState();
+    if (state == HookState::ImmediateSettledHook) {
+        runHook(vm, VM::PromiseHook::Settled);
+        if (status() != Status::Pending) [[unlikely]]
+            return;
+    } else if (state == HookState::DeferredSettledHook && vm.promiseHook(VM::PromiseHook::Settled))
+        realm()->queueMicrotask(vm, InternalMicrotask::PromiseHookSettledJob, 0, this, AsyncContextSwapScope::current(vm, realm()), jsUndefined());
+
+    setHookState(HookState::Untracked);
+    if (newStatus == Status::Fulfilled)
+        fulfillPromise(vm, argument);
+    else
+        rejectPromise(vm, argument);
+    setHookState(state);
+}
+
+std::pair<InternalMicrotask, JSValue> JSPromise::unwrapHookedAwait(JSValue& context)
+{
+    JSValue task = AsyncContextSwapScope::unwrapContextTuple(context);
+    JSValue asyncContext = AsyncContextSwapScope::unwrapContextTuple(task);
+    return { static_cast<InternalMicrotask>(task.asInt32()), asyncContext };
+}
+
+JSValue JSPromise::combinatorResultPromise(const JSPromiseCombinatorsContext* element)
+{
+    JSValue promise = element->globalContext()->promise();
+    auto* resolve = dynamicDowncast<JSFunctionWithFields>(promise);
+    return resolve ? resolve->getField(JSFunctionWithFields::Field::FirstResolvingPromise) : promise;
+}
+
+static JSPromise* awaitingFunctionPromise(JSValue context)
+{
+    if (auto* generator = dynamicDowncast<JSAsyncGenerator>(context))
+        return dynamicDowncast<JSPromise>(generator->resumePromise());
+    if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(context))
+        return dynamicDowncast<JSPromise>(generator->context());
+    return nullptr;
+}
+
+// The promises that V8's Await makes while a context has promise hooks.
+NEVER_INLINE void JSPromise::awaitWithHooks(JSGlobalObject* globalObject, VM& vm, JSValue resolution, InternalMicrotask task, JSValue context, JSValue asyncContext)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    auto* awaited = dynamicDowncast<JSPromise>(resolution);
+    if (awaited && !(awaited->realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, awaited))) {
+        JSValue constructor = awaited->get(globalObject, vm.propertyNames->constructor);
+        if (auto* exception = scope.exception()) [[unlikely]] {
+            if (scope.clearExceptionExceptTermination()) {
+                runInternalMicrotask(globalObject, vm, task, static_cast<uint8_t>(Status::Rejected), jsUndefined(), exception->value(), context, asyncContext);
+                vm.didEnterVM = true;
+            }
+            return;
+        }
+        if (constructor != globalObject->promiseConstructor())
+            awaited = nullptr;
+    }
+
+    const VM::HookedAwait hookedAwait { dynamicDowncast<JSAsyncFunctionGenerator>(context), vm.topEntryFrame };
+    SetForScope hookedAwaitScope(vm.m_hookedAwait, hookedAwait.generator ? &hookedAwait : vm.m_hookedAwait);
+    if (!awaited) {
+        awaited = createToBeSettledByScript(vm, globalObject->promiseStructure(), awaitingFunctionPromise(context));
+        awaited->resolve(globalObject, vm, resolution);
+    }
+
+    JSPromise* jobPromise = nullptr;
+    if (auto* iterator = dynamicDowncast<JSAsyncFromSyncIterator>(context); iterator && iterator->target())
+        jobPromise = dynamicDowncast<JSPromise>(iterator->target());
+    if (!jobPromise)
+        jobPromise = createToBeSettledByScript(vm, globalObject->promiseStructure(), awaited);
+    if (scope.exception()) [[unlikely]]
+        return;
+
+    // What reads a reaction for an async stack trace takes the first field of a tuple.
+    JSValue taskAndAsyncContext = AsyncContextSwapScope::wrap(vm, globalObject, jsNumber(static_cast<uint8_t>(task)), asyncContext);
+    awaited->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseHookAwaitJob, jobPromise, InternalFieldTuple::create(vm, globalObject->internalFieldTupleStructure(), context, taskAndAsyncContext));
+}
+#endif
 
 JSPromise* JSPromise::createWithInitialValues(VM& vm, Structure* structure)
 {
@@ -138,7 +271,8 @@ std::tuple<JSObject*, JSObject*, JSObject*> JSPromise::newPromiseCapability(JSGl
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (constructor == globalObject->promiseConstructor()) {
-        auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+        auto* promise = createForScript(vm, globalObject->promiseStructure());
+        RETURN_IF_EXCEPTION(scope, { });
         auto [resolve, reject] = promise->createFirstResolvingFunctions(vm, globalObject);
         return { promise, resolve, reject };
     }
@@ -186,7 +320,7 @@ JSPromise::DeferredData JSPromise::createDeferredData(JSGlobalObject* globalObje
 
 JSPromise* JSPromise::resolvedPromise(JSGlobalObject* globalObject, JSValue value)
 {
-    return uncheckedDowncast<JSPromise>(promiseResolve(globalObject, globalObject->promiseConstructor(), value));
+    return uncheckedDowncast<JSPromise>(promiseResolve(globalObject, globalObject->promiseConstructor(), value, Caller::Native));
 }
 
 JSPromise* JSPromise::rejectedPromise(JSGlobalObject* globalObject, JSValue value)
@@ -357,6 +491,21 @@ JSValue JSPromise::asyncStackTraceContext() const
     switch (inlineReactionKind()) {
     case InlineReactionKind::None: {
         auto* head = uncheckedDowncast<JSPromiseReaction>(payloadCell());
+#if USE(BUN_JSC_ADDITIONS)
+        // With promise hooks a combinator calls then() with functions.
+        if (auto* full = head && vm().hasPromiseHooks() ? dynamicDowncast<JSFullPromiseReaction>(head) : nullptr; full && full->internalMicrotask() == InternalMicrotask::None) [[unlikely]] {
+            for (JSValue handler : { full->onRejected(), full->onFulfilled() }) {
+                auto* function = dynamicDowncast<JSFunctionWithFields>(handler);
+                if (!function)
+                    break;
+                JSValue field = function->getField(JSFunctionWithFields::Field::FirstResolvingPromise);
+                if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr)
+                    return combinatorResultPromise(element);
+                if (function->nativeFunction() == toTagged(promiseFirstResolvingFunctionResolve))
+                    return field;
+            }
+        }
+#endif
         return head ? JSPromiseReaction::tryGetContext(head) : JSValue();
     }
     case InlineReactionKind::InternalMicrotask: {
@@ -399,8 +548,10 @@ void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask
                 contextOrHandler = slim->handlerOrContext();
                 if (slim->promiseSlotIsAsyncContext())
                     promise = jsUndefined();
-            } else
-                contextOrHandler = uncheckedDowncast<JSFullPromiseReaction>(reaction)->context();
+            } else {
+                auto* full = uncheckedDowncast<JSFullPromiseReaction>(reaction);
+                contextOrHandler = full->internalMicrotask() == InternalMicrotask::None ? full->onFulfilled() : full->context();
+            }
             if (!callback(reaction->internalMicrotask(), promise, contextOrHandler))
                 return;
         }
@@ -425,6 +576,10 @@ bool JSPromise::hasUnhandledRejectionChain() const
     HashSet<const JSPromise*> visitedPromises;
 
     auto visit = [&](InternalMicrotask task, JSValue target, JSValue context) {
+#if USE(BUN_JSC_ADDITIONS)
+        if (task == InternalMicrotask::PromiseHookAwaitJob)
+            task = unwrapHookedAwait(context).first;
+#endif
         if (task == InternalMicrotask::PromiseAllResolveJob || task == InternalMicrotask::PromiseAnyResolveJob) {
             auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(target);
             if (!globalContext)
@@ -807,7 +962,7 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
 
 bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
 {
-    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
 
     auto* structure = object->structure();
@@ -923,21 +1078,30 @@ ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* global
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(newStatus), resultPromise, argument, jsUndefined());
 }
 
+static constexpr uint16_t reactionKindFlags(JSPromise::InlineReactionKind kind)
+{
+    return static_cast<uint16_t>(kind) << JSPromise::inlineReactionKindShift;
+}
+
 void JSPromise::rejectPromise(VM& vm, JSValue argument)
 {
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
     uint16_t currentFlags = flags();
-    auto kind = static_cast<InlineReactionKind>((currentFlags & inlineReactionKindMask) >> inlineReactionKindShift);
-    switch (kind) {
-    case InlineReactionKind::InternalMicrotask:
+    switch (currentFlags & (inlineReactionKindMask | hookStateMask)) {
+#if USE(BUN_JSC_ADDITIONS)
+    default:
+        return settleWithHooks(vm, Status::Rejected, argument);
+#endif
+
+    case reactionKindFlags(InlineReactionKind::InternalMicrotask):
         return settleInlineInternalMicrotask(vm, globalObject, Status::Rejected, argument, currentFlags);
 
-    case InlineReactionKind::FulfillHandler:
-    case InlineReactionKind::RejectHandler:
+    case reactionKindFlags(InlineReactionKind::FulfillHandler):
+    case reactionKindFlags(InlineReactionKind::RejectHandler):
         return settleInlineHandler(vm, globalObject, Status::Rejected, argument, currentFlags);
 
-    case InlineReactionKind::None: {
+    case reactionKindFlags(InlineReactionKind::None): {
         JSPromiseReaction* reactions = uncheckedDowncast<JSPromiseReaction>(payloadCell());
         uint16_t settledFlags = currentFlags | static_cast<uint16_t>(Status::Rejected);
         setSlot(vm, argument);
@@ -972,16 +1136,20 @@ ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
     uint16_t currentFlags = flags();
-    auto kind = static_cast<InlineReactionKind>((currentFlags & inlineReactionKindMask) >> inlineReactionKindShift);
-    switch (kind) {
-    case InlineReactionKind::InternalMicrotask:
+    switch (currentFlags & (inlineReactionKindMask | hookStateMask)) {
+#if USE(BUN_JSC_ADDITIONS)
+    default:
+        return settleWithHooks(vm, Status::Fulfilled, argument);
+#endif
+
+    case reactionKindFlags(InlineReactionKind::InternalMicrotask):
         return settleInlineInternalMicrotask(vm, globalObject, Status::Fulfilled, argument, currentFlags);
 
-    case InlineReactionKind::FulfillHandler:
-    case InlineReactionKind::RejectHandler:
+    case reactionKindFlags(InlineReactionKind::FulfillHandler):
+    case reactionKindFlags(InlineReactionKind::RejectHandler):
         return settleInlineHandler(vm, globalObject, Status::Fulfilled, argument, currentFlags);
 
-    case InlineReactionKind::None: {
+    case reactionKindFlags(InlineReactionKind::None): {
         JSPromiseReaction* reactions = uncheckedDowncast<JSPromiseReaction>(payloadCell());
         uint16_t settledFlags = currentFlags | static_cast<uint16_t>(Status::Fulfilled);
         setSlot(vm, argument);
@@ -1020,6 +1188,10 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
 
     if (isDefinitelyNonThenable(resolutionObject, globalObject))
         return fulfillPromise(vm, resolution);
+
+    // In a hook (VM::setPromiseHooks()).
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return;
 
     JSValue then;
     JSValue error;
@@ -1061,6 +1233,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionResolve, (JSGlobalObject* globa
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::ResolvingPromise));
     JSValue argument = callFrame->argument(0);
 
+    promise->willBeSettledByScript(vm);
     promise->resolvePromise(globalObject, vm, argument);
     return JSValue::encode(jsUndefined());
 }
@@ -1080,6 +1253,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionReject, (JSGlobalObject* global
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::ResolvingPromise));
     JSValue argument = callFrame->argument(0);
 
+    promise->willBeSettledByScript(vm);
     promise->rejectPromise(vm, argument);
     return JSValue::encode(jsUndefined());
 }
@@ -1090,7 +1264,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseFirstResolvingFunctionResolve, (JSGlobalObject* 
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::FirstResolvingPromise));
     JSValue argument = callFrame->argument(0);
 
-    promise->resolve(globalObject, globalObject->vm(), argument);
+    if (globalObject->vm().hasPromiseHooks()) [[unlikely]]
+        settleIfUnresolvedWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Fulfilled);
+    else
+        promise->resolve(globalObject, globalObject->vm(), argument);
     return JSValue::encode(jsUndefined());
 }
 
@@ -1100,7 +1277,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseFirstResolvingFunctionReject, (JSGlobalObject* g
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::FirstResolvingPromise));
     JSValue argument = callFrame->argument(0);
 
-    promise->reject(globalObject->vm(), argument);
+    if (globalObject->vm().hasPromiseHooks()) [[unlikely]]
+        settleIfUnresolvedWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Rejected);
+    else
+        promise->reject(globalObject->vm(), argument);
     return JSValue::encode(jsUndefined());
 }
 
@@ -1334,7 +1514,12 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
 {
 #if USE(BUN_JSC_ADDITIONS)
     // The continuation resumes under the async context active at the await.
-    JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+    JSValue asyncContext = jsUndefined();
+    if (vm.hasJobObservers()) {
+        asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+        if (vm.hasPromiseHooks()) [[unlikely]]
+            return awaitWithHooks(globalObject, vm, resolution, task, context, asyncContext);
+    }
 #define BUN_ASYNC_CONTEXT , asyncContext
 #else
 #define BUN_ASYNC_CONTEXT
@@ -1445,7 +1630,7 @@ bool JSPromise::isThenFastAndNonObservable()
 {
     JSGlobalObject* globalObject = this->realm();
     Structure* structure = this->structure();
-    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
 
     if (structure == globalObject->promiseStructure())
@@ -1515,18 +1700,25 @@ JSObject* JSPromise::then(JSGlobalObject* globalObject, JSValue onFulfilled, JSV
 
     JSObject* resultPromise;
     JSValue resultPromiseCapability;
-    if (realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, this)) [[likely]] {
-        resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
+    bool isSpeciesPristine = realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, this);
+    if (isSpeciesPristine && !vm.hasPromiseHooks()) [[likely]] {
+        resultPromise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
         resultPromiseCapability = resultPromise;
     } else {
-        auto* constructor = promiseSpeciesConstructor(globalObject, this);
+        JSObject* constructor = isSpeciesPristine ? globalObject->promiseConstructor() : promiseSpeciesConstructor(globalObject, this);
         RETURN_IF_EXCEPTION(scope, { });
 
-        auto [promise, resolve, reject] = JSPromise::newPromiseCapability(globalObject, constructor);
-        RETURN_IF_EXCEPTION(scope, { });
+        if (constructor == globalObject->promiseConstructor()) {
+            resultPromise = JSPromise::createForScript(vm, globalObject->promiseStructure(), this);
+            RETURN_IF_EXCEPTION(scope, { });
+            resultPromiseCapability = resultPromise;
+        } else {
+            auto [promise, resolve, reject] = JSPromise::newPromiseCapability(globalObject, constructor);
+            RETURN_IF_EXCEPTION(scope, { });
 
-        resultPromise = promise;
-        resultPromiseCapability = JSPromise::createPromiseCapability(vm, globalObject, promise, resolve, reject);
+            resultPromise = promise;
+            resultPromiseCapability = JSPromise::createPromiseCapability(vm, globalObject, promise, resolve, reject);
+        }
     }
 
     scope.release();
@@ -1534,7 +1726,7 @@ JSObject* JSPromise::then(JSGlobalObject* globalObject, JSValue onFulfilled, JSV
     return resultPromise;
 }
 
-JSObject* JSPromise::promiseResolve(JSGlobalObject* globalObject, JSObject* constructor, JSValue argument)
+JSObject* JSPromise::promiseResolve(JSGlobalObject* globalObject, JSObject* constructor, JSValue argument, Caller caller)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1554,8 +1746,8 @@ JSObject* JSPromise::promiseResolve(JSGlobalObject* globalObject, JSObject* cons
     }
 
     if (constructor == globalObject->promiseConstructor()) [[likely]] {
-        JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
         scope.release();
+        JSPromise* promise = caller == Caller::Script ? createToBeSettledByScript(vm, globalObject->promiseStructure()) : create(vm, globalObject->promiseStructure());
         promise->resolve(globalObject, vm, argument);
         return promise;
     }
@@ -1577,7 +1769,7 @@ JSObject* JSPromise::promiseReject(JSGlobalObject* globalObject, JSObject* const
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (constructor == globalObject->promiseConstructor()) [[likely]] {
-        JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+        JSPromise* promise = createToBeSettledByScript(vm, globalObject->promiseStructure());
         promise->reject(vm, argument);
         return promise;
     }

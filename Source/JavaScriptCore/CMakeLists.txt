@@ -1091,6 +1091,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     interpreter/CheckpointOSRExitSideState.h
     interpreter/CLoopStackInlines.h
     interpreter/EntryFrame.h
+    interpreter/EvalOrigin.h
     interpreter/FrameTracers.h
     interpreter/Interpreter.h
     interpreter/MicrotaskCall.h
@@ -1888,6 +1889,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/Uint32Array.h
     runtime/Uint8Array.h
     runtime/Uint8ClampedArray.h
+    runtime/V8ErrorMessages.h
     runtime/VM.h
     runtime/VMEntryScope.h
     runtime/VMEntryScopeInlines.h

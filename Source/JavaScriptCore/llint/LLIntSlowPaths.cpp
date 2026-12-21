@@ -80,6 +80,7 @@
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
 #include "SymbolTableInlines.h"
+#include "V8ErrorMessages.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/NeverDestroyed.h>
@@ -1605,7 +1606,7 @@ LLINT_SLOW_PATH_DECL(slow_path_del_by_id)
     bool couldDelete = JSCell::deleteProperty(baseObject, globalObject, codeBlock->identifier(bytecode.m_property));
     LLINT_CHECK_EXCEPTION();
     if (!couldDelete && bytecode.m_ecmaMode.isStrict())
-        LLINT_THROW(createTypeError(globalObject, UnableToDeletePropertyError));
+        LLINT_THROW(createRejectedPropertyError(globalObject, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, baseObject, codeBlock->identifier(bytecode.m_property)));
     LLINT_RETURN(jsBoolean(couldDelete));
 }
 
@@ -1666,7 +1667,7 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
         }
     }
 
-    baseValue.requireObjectCoercible(globalObject);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     RETURN_IF_EXCEPTION(scope, JSValue());
     auto property = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
@@ -1770,8 +1771,8 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
             LLINT_END();
     }
 #endif
-    baseValue.requireObjectCoercible(globalObject);
-    LLINT_CHECK_EXCEPTION();
+    if (baseValue.isUndefinedOrNull()) [[unlikely]]
+        LLINT_THROW(createNullishAccessError(globalObject, baseValue, NullishAccess::Write, subscript));
 
     auto property = subscript.toPropertyKey(globalObject);
     LLINT_CHECK_EXCEPTION();
@@ -2011,7 +2012,7 @@ LLINT_SLOW_PATH_DECL(slow_path_del_by_val)
     LLINT_CHECK_EXCEPTION();
 
     if (!couldDelete && bytecode.m_ecmaMode.isStrict())
-        LLINT_THROW(createTypeError(globalObject, UnableToDeletePropertyError));
+        LLINT_THROW(createRejectedPropertyError(globalObject, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, baseObject, subscript));
     
     LLINT_RETURN(jsBoolean(couldDelete));
 }
