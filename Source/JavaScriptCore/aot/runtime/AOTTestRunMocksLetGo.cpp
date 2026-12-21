@@ -774,47 +774,8 @@ void Modules::evictFailedRecords()
     }
 }
 
-void Modules::willFetchESModules(ModuleID root)
-{
-    if (m_fetchedESModules.get(root.index()))
-        return;
-    BitVector isSeen(m_table.size());
-    Vector<ModuleID, 16> fetched;
-    Vector<ModuleID, 4> failed;
-    Vector<ModuleID, 16> work { root };
-    while (!work.isEmpty()) {
-        ModuleID module = work.takeLast();
-        ModuleID file = fileOf(module);
-        if (isSeen.quickSet(file.index()))
-            continue;
-        if (data(file).kind == ModuleKind::CommonJs) {
-            if (data(file).runsAgainAfterThrow())
-                failed.append(file);
-            continue;
-        }
-        if (isMocked(module) || !data(module).isESModuleOfProgram() || status(module) > ModuleStatus::Linked)
-            continue;
-        fetched.append(module);
-        for (const ModuleRequestData& request : m_table.imports(module)) {
-            if (!request.isHoisted)
-                work.append(request.targetModule());
-        }
-    }
-    failed.removeAllMatching([&](ModuleID file) {
-        return m_timesMocked.isEmpty() || isMocked(file) || activeMock(file) || !forgetLoadThatFailed(file);
-    });
-    if (!failed.isEmpty()) [[unlikely]] {
-        BitVector evicted(m_table.size());
-        importersOfModules().addModulesAbove(Vector<ModuleID, 32>(failed.span()), evicted);
-        m_fetchedESModules.exclude(evicted);
-    }
-    for (ModuleID module : fetched)
-        m_fetchedESModules.set(module.index());
-}
-
 void Modules::clearFailedCommonJSFiles()
 {
-    m_fetchedESModules.clearAll();
     Vector<ModuleID, 4> failed;
     for (ModuleID module : modulesWithFailedRecords()) {
         ModuleID file = fileOf(module);
