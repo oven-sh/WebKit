@@ -180,9 +180,12 @@ NEVER_INLINE auto MarkedVectorBase::expandCapacity(unsigned newCapacity, Request
         WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
         auto* newJSValueBuffer = std::bit_cast<EncodedJSValue*>(newBuffer);
         const auto* oldJSValueBuffer = std::bit_cast<EncodedJSValue*>(m_buffer);
-        for (unsigned i = 0; i < m_size; ++i) {
-            newJSValueBuffer[i] = oldJSValueBuffer[i];
-            addMarkSet(JSValue::decode(oldJSValueBuffer[i]));
+        memcpy(newJSValueBuffer, oldJSValueBuffer, static_cast<size_t>(m_size) * sizeof(EncodedJSValue));
+        // The mark set is that of the heap of the first cell, so there is nothing to look for once it is known.
+        for (unsigned i = 0; !m_markSet && i < m_size; ++i) {
+            JSValue value = JSValue::decode(oldJSValueBuffer[i]);
+            if (value.isCell())
+                addMarkSet(value);
         }
         WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     }
