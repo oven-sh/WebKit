@@ -40,6 +40,12 @@ bool ArrayBufferViewWatchpointAdaptor::add(CodeBlock* codeBlock, JSArrayBufferVi
         if (hasBeenInvalidated(view, collector.concurrency()))
             return false;
 
+#if USE(BUN_JSC_ADDITIONS)
+        // This plan began before the first FFIContext was made. See Graph::tryGetFoldableView().
+        if (view->mode() == FastTypedArray && codeBlock->vm().nativeCodeMayKeepAddressesOfViews())
+            return false;
+#endif
+
         // view is already frozen. If it is deallocated, jettisoning happens.
         watchpoint.initialize(codeBlock);
         ArrayBuffer* arrayBuffer = view->possiblySharedBuffer();
