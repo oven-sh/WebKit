@@ -1,4 +1,4 @@
-//@ requireOptions("--useShadowRealm=1")
+//@ requireOptions("--useShadowRealm=1", "--useDollarVM=1")
 
 // https://tc39.es/ecma262/#sec-newpromiseresolvethenablejob
 function shouldBe(actual, expected, label) {
@@ -67,4 +67,40 @@ for (const target of [other.then, other.revoked(), new ShadowRealm().evaluate("(
         outcomeOf(consume({ then: new Proxy(target, { apply(target, receiver, [resolve]) { isOwn = resolve instanceof Function; } }) }));
         shouldBe(isOwn, true, `${consumerName} trap`);
     }
+}
+
+// Each global object has its own async context here. A nested thenable runs in that of the promise's realm.
+const resolvingWith = other.eval("value => ({ then(resolve) { resolve(value); } })");
+for (const [consumerName, consume] of Object.entries(consumers)) {
+    let context;
+    $vm.setAsyncContext(consumerName);
+    const promise = consume(resolvingWith({ then(resolve) { context = $vm.asyncContext(); resolve(); } }));
+    $vm.setAsyncContext(undefined);
+    shouldBe(outcomeOf(promise), "fulfilled", `${consumerName} async context`);
+    shouldBe(context, consumerName, `${consumerName} async context`);
+}
+
+// As in the specification, awaiting another realm's thenable takes as many jobs as Promise.resolve().then().
+{
+    const order = [];
+    Promise.resolve(resolvingWith(Promise.resolve())).then(() => order.push("before"));
+    (async () => { await resolvingWith(Promise.resolve()); order.push("await"); })();
+    Promise.resolve(resolvingWith(Promise.resolve())).then(() => order.push("after"));
+    drainMicrotasks();
+    shouldBe(order.join(), "before,await,after", "order");
+}
+
+// Resolved later, a nested thenable runs in the async context of that call, and the await continues in its own.
+{
+    const contexts = [];
+    const deferred = other.eval("({ then(resolve) { this.resolve = resolve; } })");
+    $vm.setAsyncContext("await");
+    (async () => { await deferred; contexts.push($vm.asyncContext()); })();
+    $vm.setAsyncContext(undefined);
+    drainMicrotasks();
+    $vm.setAsyncContext("resolve");
+    deferred.resolve({ then(resolve) { contexts.push($vm.asyncContext()); resolve(); } });
+    $vm.setAsyncContext(undefined);
+    drainMicrotasks();
+    shouldBe(contexts.join(), "resolve,await", "deferred");
 }
