@@ -1926,6 +1926,23 @@ void Modules::restoreCapturedExports(ModuleID holder)
     }
 }
 
+// To the next mock in the order of the patches. Those over it hold each other's values.
+bool Modules::handOriginalOn(const std::pair<Environment*, uint32_t>& field, JSValue original)
+{
+    LoadedModule* next = nullptr;
+    for (uint32_t module : m_modulesWithFieldsBeforeMock) {
+        LoadedModule& other = ensureLoaded(ModuleID(module));
+        if (other.fieldsBeforeMock.contains(field) && (!next || other.fieldsPatchedOverOtherMock.get(field) < next->fieldsPatchedOverOtherMock.get(field)))
+            next = &other;
+    }
+    if (!next)
+        return false;
+    next->fieldsBeforeMock.set(field, original ? original : JSValue(next->variablesBeforeMock.get()));
+    next->fieldsPatchedOverOtherMock.remove(field);
+    m_storedReferences.recordAll();
+    return true;
+}
+
 void Modules::restorePatchedExports(ModuleID file)
 {
     VM& vm = *m_instance.vm;
@@ -1952,8 +1969,13 @@ void Modules::restorePatchedExports(ModuleID file)
             if (std::optional<uint32_t> encoded = parseIndex(place); encoded && kept != JSValue(variables))
                 ProgramStatics::writeVariable(m_instance, SlotData::decode(*encoded), kept);
         }
+        m_modulesWithFieldsBeforeMock.remove(file.index());
+        auto patchedOverOtherMock = std::exchange(loaded.fieldsPatchedOverOtherMock, { });
         for (auto& [field, kept] : std::exchange(loaded.fieldsBeforeMock, { })) {
             loaded.holdsValueOfMockThatEnded |= kept == JSValue(variables);
+            // The mock that goes on has the original to put back.
+            if (!patchedOverOtherMock.contains(field) && handOriginalOn(field, kept == JSValue(variables) ? JSValue() : kept))
+                continue;
             if (kept != JSValue(variables))
                 writeField(field.first, SlotData::decode(field.second), kept);
         }

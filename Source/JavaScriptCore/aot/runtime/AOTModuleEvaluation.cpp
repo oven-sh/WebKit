@@ -5300,6 +5300,7 @@ JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, Require
     if (m_loadsModulesIndividually) [[unlikely]] {
         evictLoadedModules();
         recordVariantRequest(target);
+        noteRequestByCall(target);
     }
     SetForScope noCurrentImportCall(m_currentImportCallerModule, ModuleID());
     ModuleID prerecordedRequirer = m_prerecordedRequireTarget == target ? m_prerecordedRequirer : ModuleID();
@@ -5322,6 +5323,8 @@ JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, Require
     });
     if (m_mocks) [[unlikely]]
         recordEntryRequest(target, referrer, LoadKind::Require);
+    if (m_hasTestFileMocked && referrer) [[unlikely]]
+        noteRequestUnderMocks(target, referrer);
     if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules) [[unlikely]]
         noteRequestByTestFile(target);
     if (auto* willLoad = m_mocks || m_hasBegunTestFile ? host().willLoad : nullptr) [[unlikely]]
@@ -6624,6 +6627,7 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
     if constexpr (resolver == RequireResolver::CompiledCode) {
         if (m_loadsModulesIndividually) [[unlikely]] {
             recordVariantRequest(target);
+            noteRequestByCall(target);
             if (data(target).kind == ModuleKind::CommonJs && !m_modulesWithKnownParent.get(target.index()) && !isMockPending(target))
                 noteEntryParent(target, referrer);
         }
@@ -6635,6 +6639,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
             m_prerecordedRequireTarget = isAfterRequire ? ModuleID() : target;
             m_prerecordedRequirer = isAfterRequire ? ModuleID() : referrer;
         }
+        if (m_hasTestFileMocked && referrer) [[unlikely]]
+            noteRequestUnderMocks(target, referrer);
         if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules) [[unlikely]]
             noteRequestByTestFile(target);
         if (auto* willLoad = m_mocks || m_hasBegunTestFile ? host().willLoad : nullptr) [[unlikely]]
