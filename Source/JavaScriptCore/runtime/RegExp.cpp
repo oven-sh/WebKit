@@ -24,6 +24,7 @@
 #include "RegExp.h"
 
 #include "AOTRemovableFeature.h"
+#include "DeferGCInlines.h"
 #include "Lexer.h"
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
@@ -337,6 +338,12 @@ void RegExp::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thisObject = uncheckedDowncast<RegExp>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
+    {
+        // The mutator can replace the bytecode while this runs.
+        Locker locker { thisObject->cellLock() };
+        if (thisObject->m_regExpBytecode)
+            visitor.reportExtraMemoryVisited(thisObject->m_regExpBytecode->m_extraMemorySize);
+    }
 #if !USE(BUN_JSC_ADDITIONS)
     if (thisObject->m_rareData)
         visitor.append(thisObject->m_rareData->m_cachedGroupsStructureID);
@@ -505,6 +512,19 @@ void RegExp::countBytecodeCompilation(VM& vm, BytecodeIsFor purpose) const
 }
 #endif
 
+bool RegExp::setBytecode(VM& vm, std::unique_ptr<Yarr::BytecodePattern>&& bytecode)
+{
+    ASSERT(cellLock().isLocked());
+    m_regExpBytecode = WTF::move(bytecode);
+    if (!m_regExpBytecode)
+        return false;
+    m_regExpBytecode->m_extraMemorySize = m_regExpBytecode->estimatedSizeInBytes();
+    // A collection can call deleteCode(), which takes the lock and the bytecode away. So it has to wait until the match that asked for the bytecode is over: it starts at a later allocation.
+    DeferGCForAWhile deferGC(vm);
+    vm.heap.reportExtraMemoryAllocated(this, m_regExpBytecode->m_extraMemorySize);
+    return true;
+}
+
 void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::byteCodeCompileIfNecessary);
@@ -530,8 +550,7 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, purpose);
 #endif
-    m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
-    if (!m_regExpBytecode) {
+    if (!setBytecode(*vm, byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode))) {
         m_state = ParseError;
         return;
     }
@@ -730,11 +749,10 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
-    if (pattern.m_analysis == Yarr::PatternAnalysis::Performed)
-        m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
-    else
-        m_regExpBytecode = byteCodeCompileAnalyzedPattern(vm, m_patternString, m_flags, m_constructionErrorCode);
-    if (!m_regExpBytecode) {
+    auto bytecode = pattern.m_analysis == Yarr::PatternAnalysis::Performed
+        ? byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode)
+        : byteCodeCompileAnalyzedPattern(vm, m_patternString, m_flags, m_constructionErrorCode);
+    if (!setBytecode(*vm, WTF::move(bytecode))) {
         m_state = ParseError;
         return;
     }
@@ -841,8 +859,7 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
 #if ENABLE(AOT)
         countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
-        m_regExpBytecode = byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode);
-        if (!m_regExpBytecode) {
+        if (!setBytecode(*vm, byteCodeCompilePattern(vm, pattern, m_patternString, m_constructionErrorCode))) {
             m_state = ParseError;
             return;
         }
@@ -858,8 +875,7 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
 #if ENABLE(AOT)
     countBytecodeCompilation(*vm, BytecodeIsFor::Interpreter);
 #endif
-    m_regExpBytecode = byteCodeCompilePattern(vm, bytecodePattern, m_patternString, m_constructionErrorCode);
-    if (!m_regExpBytecode) {
+    if (!setBytecode(*vm, byteCodeCompilePattern(vm, bytecodePattern, m_patternString, m_constructionErrorCode))) {
         m_state = ParseError;
         return;
     }
