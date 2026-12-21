@@ -782,6 +782,7 @@ public:
     // has any. Their exits count together.
     CodeBlock* nextCodeBlockInLoops();
     CodeBlock* wayBackIntoLoops();
+    template<typename Visitor> void visitWayBackIntoLoopsOfReplacement(Visitor&);
     CodeBlock* codeBlockToEnterInLoop(BytecodeIndex);
     void forgetOSRExitsOfDFG();
     void giveUpAsWayBackIntoLoops();

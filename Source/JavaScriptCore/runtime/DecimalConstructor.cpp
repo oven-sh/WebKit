@@ -6,6 +6,7 @@
 #include "config.h"
 #include "DecimalConstructor.h"
 
+#include "AOTRemovableFeature.h"
 #include "DecimalObject.h"
 #include "DecimalPrototype.h"
 #include "JSBigInt.h"
@@ -35,6 +36,12 @@ __attribute__((minsize)) DecimalConstructor* DecimalConstructor::create(VM& vm, 
 Structure* DecimalConstructor::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
 {
     return Structure::create(vm, globalObject, prototype, TypeInfo(InternalFunctionType, StructureFlags), info());
+}
+
+__attribute__((minsize)) NEVER_INLINE void DecimalConstructor::expose(VM& vm, JSGlobalObject* globalObject)
+{
+    JSC_REMOVABLE_DEFINITION(Decimal, &DecimalConstructor::expose);
+    globalObject->putDirectWithoutTransition(vm, Identifier::fromString(vm, "Decimal"_s), globalObject->decimalConstructor(), static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 void DecimalConstructor::finishCreation(VM& vm, DecimalPrototype* prototype)

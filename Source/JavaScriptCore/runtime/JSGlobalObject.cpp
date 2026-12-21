@@ -1899,7 +1899,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             JSC_END_REMOVABLE_ENTRY_POINT
         });
     if (Options::useDecimal())
-        putDirectWithoutTransition(vm, Identifier::fromString(vm, "Decimal"_s), m_decimalStructure.constructor(this), static_cast<unsigned>(PropertyAttribute::DontEnum));
+        DecimalConstructor::expose(vm, this);
 
     if (Options::useTemporal()) {
         m_durationStructure.initLater(

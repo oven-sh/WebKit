@@ -3461,6 +3461,17 @@ CodeBlock* CodeBlock::wayBackIntoLoops()
     return entryBlock && !entryBlock->isJettisoned() ? replaced : nullptr;
 }
 
+template<typename Visitor>
+NEVER_INLINE void CodeBlock::visitWayBackIntoLoopsOfReplacement(Visitor& visitor)
+{
+    JSC_REMOVABLE_DEFINITION(Decimal, &CodeBlock::visitWayBackIntoLoopsOfReplacement<Visitor>);
+    if (CodeBlock* replacement = this->replacement())
+        visitor.appendUnbarriered(replacement->wayBackIntoLoops());
+}
+
+template void CodeBlock::visitWayBackIntoLoopsOfReplacement(AbstractSlotVisitor&);
+template void CodeBlock::visitWayBackIntoLoopsOfReplacement(SlotVisitor&);
+
 CodeBlock* CodeBlock::codeBlockToEnterInLoop(BytecodeIndex loop)
 {
 #if ENABLE(FTL_JIT)
@@ -3894,8 +3905,9 @@ static auto exitStubsThatCount(CodeBlock* codeBlock, DFG::JITData* jitData)
     return countsAll ? jitData->exitStubs().span() : newStubs;
 }
 
-void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
+NEVER_INLINE void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
 {
+    JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::tallyFrequentExitSites);
     ASSERT(JSC::JITCode::isOptimizingJIT(jitType()));
     ASSERT(JITCode::isBaselineCode(alternative()->jitType()));
     
@@ -3939,8 +3951,9 @@ void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
     }
 }
 
-bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits, bool sawExit)
+NEVER_INLINE bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits, bool sawExit)
 {
+    JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::hasOnlyExitedInOwnCode);
     // Exiting into an inlined callee does not necessarily refresh the predictions the next
     // compile reads from that callee, so such an exit keeps the reoptimization counted.
     auto considerExit = [&](const DFG::OSRExitBase& exit) {

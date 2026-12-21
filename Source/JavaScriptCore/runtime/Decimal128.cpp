@@ -1186,8 +1186,9 @@ double Decimal128::toDouble() const
     return m_isNegative ? -magnitude : magnitude;
 }
 
-auto Decimal128::roundingModeNamed(StringView name) -> std::optional<RoundingMode>
+NEVER_INLINE auto Decimal128::roundingModeNamed(StringView name) -> std::optional<RoundingMode>
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, &Decimal128::roundingModeNamed);
     if (name == "floor"_s)
         return RoundingMode::Floor;
     if (name == "halfExpand"_s)

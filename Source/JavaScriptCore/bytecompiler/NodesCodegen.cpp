@@ -208,8 +208,7 @@ __attribute__((minsize)) RefPtr<RegisterID> DecimalNode::emitBytecode(BytecodeGe
     RefPtr<RegisterID> function = generator.moveLinkTimeConstant(generator.newTemporary(), LinkTimeConstant::decimalLiteral);
     CallArguments arguments(generator, nullptr, 1);
     generator.emitLoad(arguments.thisRegister(), jsUndefined());
-    Identifier text = m_isNegative ? Identifier::fromString(generator.vm(), makeString('-', StringView { *m_value })) : Identifier::fromUid(generator.vm(), m_value);
-    generator.emitLoad(arguments.argumentRegister(0), text.impl());
+    generator.emitLoad(arguments.argumentRegister(0), m_isNegative ? generator.parserArena().identifierArena().makeDecimalIdentifier(generator.vm(), *m_value, true) : m_value);
     return generator.emitCall(result.get(), function.get(), NoExpectedFunction, arguments, divot(), divotStart(), divotEnd(), DebuggableCall::No);
 }
 

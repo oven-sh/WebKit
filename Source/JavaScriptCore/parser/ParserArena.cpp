@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ParserArena.h"
 
+#include "AOTRemovableFeature.h"
 #include "JSBigInt.h"
 #include "JSCInlines.h"
 #include "Nodes.h"
@@ -110,6 +111,19 @@ UniquedStringImpl* IdentifierArena::makeBigIntDecimalIdentifier(VM& vm, UniquedS
 
     m_identifiers.append(Identifier::fromString(vm, JSBigInt::tryGetString(vm, heapBigInt, 10)).releaseImpl().releaseNonNull());
     return m_identifiers.last().ptr();
+}
+
+NEVER_INLINE UniquedStringImpl* IdentifierArena::makeDecimalIdentifier(VM& vm, StringView unsignedNumber, bool isNegative)
+{
+    JSC_REMOVABLE_DEFINITION(Decimal, &IdentifierArena::makeDecimalIdentifier);
+    Vector<Latin1Character, 48> text;
+    if (isNegative)
+        text.append('-');
+    for (char16_t character : unsignedNumber.codeUnits()) {
+        if (character != '_')
+            text.append(static_cast<Latin1Character>(character));
+    }
+    return makeIdentifier(vm, text.span());
 }
 
 UniquedStringImpl* IdentifierArena::makePrivateIdentifier(VM& vm, ASCIILiteral prefix, unsigned identifier)

@@ -80,7 +80,7 @@ void IntlPluralRulesPrototype::finishCreation(VM& vm, JSGlobalObject* globalObje
 
 // https://tc39.es/proposal-decimal/#sec-resolveplural: the category of a Decimal is that of its Number value. The draft amends that
 // operation and ResolvePluralRange, but not the methods that call them. This is how they pass a Decimal on.
-static IntlMathematicalValue toPluralOperand(JSGlobalObject* globalObject, JSValue value)
+static NEVER_INLINE IntlMathematicalValue toPluralOperand(JSGlobalObject* globalObject, JSValue value)
 {
     if (auto* decimal = DecimalObject::tryCast(value)) [[unlikely]]
         return IntlMathematicalValue { decimal->toNumberValue() };

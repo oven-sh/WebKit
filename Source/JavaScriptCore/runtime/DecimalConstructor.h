@@ -23,6 +23,8 @@ public:
 
     static DecimalConstructor* create(VM&, Structure*, DecimalPrototype*);
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue prototype);
+    // Defines the global.
+    static void expose(VM&, JSGlobalObject*);
 
     DECLARE_INFO;
 

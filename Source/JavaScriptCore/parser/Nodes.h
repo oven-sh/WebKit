@@ -183,7 +183,6 @@ namespace JSC {
         virtual bool isNumber() const { return false; }
         virtual bool isString() const { return false; }
         virtual bool isBigInt() const { return false; }
-        virtual bool isDecimal() const { return false; }
         virtual bool isObjectLiteral() const { return false; }
         virtual bool isArrayLiteral() const { return false; }
         virtual bool isNull() const { return false; }
@@ -590,7 +589,6 @@ namespace JSC {
         bool isNegative() const { return m_isNegative; }
 
     private:
-        bool isDecimal() const final { return true; }
         RefPtr<RegisterID> emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
 
         SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* const m_value;
