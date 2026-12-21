@@ -5670,6 +5670,10 @@ void renameElementRead(Walker&, Reference array, Reference position, Reference n
 Reference buildRoomOfViewBesideAddend(Walker&, Reference view, Reference addend, Origin);
 Reference buildArrayLength(Walker&, Reference list, Origin);
 bool splitNullishOffReceiverOfAccess(Walker&, const BodyValue& access);
+/** What is left of the receiver of an access that throws off undefined and null, where the receiver may be one of them. */
+TypeID typeOfReceiverBehindNullishCheck(Walker&, const BodyValue& access);
+/** The check alone, for a caller that has found its form to stand on what is left. True where the walk does not go on behind it. */
+bool splitNullishOffReceiverOfAccessWhoseFormStands(Walker&, const BodyValue& access);
 void buildFirstReadOfNamedBuiltin(Walker&, const BodyValue& named);
 bool firstReadOfNamedBuiltinIsSeen(const Walker&, const BodyValue& named);
 bool buildInstanceOfBuiltin(Walker&, const BodyValue& test, const InputsOfTypedOperation&);

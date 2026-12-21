@@ -1455,14 +1455,19 @@ OptionSet<CellFact> knownCellFacts(const Walker& walker, Reference object)
     return facts;
 }
 
-static TypedForm buildReadWhereSomeReceiversLackFieldForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
+static bool readsSlotWhereSomeReceiversLackFieldForTypedAccess(const Walker& walker, const BodyValue& value, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
     if (!field.liesInOneSlotOfReceiversThatHaveIt || value.opcode() != Opcode::PropGet || slotHoldsMarkForTypedAccess(walker, receivers, key))
-        return TypedForm::None;
-    OptionSet<CellFact> knownOfCell = knownCellFacts(walker, operands.object);
+        return false;
+    OptionSet<CellFact> knownOfCell = knownCellFacts(walker, object);
     if (possibleChangesForbid(receivers.possibleChanges, TypedAccess::FindsNoProperty, knownOfCell))
-        return TypedForm::None;
-    if (!mayFindSlotEmptyBehindLooksInTypedRead(walker, receivers, field, key, knownOfCell, &walker.state()))
+        return false;
+    return mayFindSlotEmptyBehindLooksInTypedRead(walker, receivers, field, key, knownOfCell, &walker.state());
+}
+
+static TypedForm buildReadWhereSomeReceiversLackFieldForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
+{
+    if (!readsSlotWhereSomeReceiversLackFieldForTypedAccess(walker, value, operands.object, receivers, field, key))
         return TypedForm::None;
     askAgainGuardsAboveReceiversForTypedAccess(walker, receivers, key, false, walker.originOf(value));
     if (walker.isUnreachable())
@@ -2568,6 +2573,29 @@ bool buildReadWhereSomeReceiversLackField(Walker& walker, const BodyValue& value
         return false;
     FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
     return field.coverage == CoverageOfTypedAccess::SomeReceivers && buildReadWhereSomeReceiversLackFieldForTypedAccess(walker, value, operands, *receivers, field, key) == TypedForm::Built;
+}
+
+/** The same read off a receiver that may be undefined or null, where the read throws: the check comes first, and the read is that of the objects that are left. */
+bool buildReadWhereSomeReceiversLackFieldBehindNullishCheck(Walker& walker, const BodyValue& value)
+{
+    PropertyKeyID key = value.key();
+    if (value.opcode() != Opcode::PropGet || value.isFreeName() || !isLookedUpAsNameForTypedAccess(walker.program(), key))
+        return false;
+    TypeID behindCheck = typeOfReceiverBehindNullishCheck(walker, value);
+    std::optional<ReceiversOfTypedAccess> receivers = behindCheck ? findReceiversOfTypedAccess(walker, behindCheck) : std::nullopt;
+    if (!receivers)
+        return false;
+    FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
+    if (field.coverage != CoverageOfTypedAccess::SomeReceivers || !readsSlotWhereSomeReceiversLackFieldForTypedAccess(walker, value, walker.referenceOf(value.objectOperand()), *receivers, field, key))
+        return false;
+    if (splitNullishOffReceiverOfAccessWhoseFormStands(walker, value))
+        return true;
+    OperandsOfTypedAccess operands;
+    operands.object = walker.referenceOf(value.objectOperand());
+    operands.typeOfObject = operands.object ? walker.typeOf(operands.object) : TypeID();
+    if (!operands.typeOfObject || !walker.types().isSubset(operands.typeOfObject, behindCheck))
+        return false;
+    return buildReadWhereSomeReceiversLackFieldForTypedAccess(walker, value, operands, *receivers, field, key) == TypedForm::Built;
 }
 
 bool buildOwnPropertyTest(Walker& walker, const BodyValue& question, Reference object, PropertyKeyID key)

@@ -78,7 +78,9 @@ Reference tryHoistNullishCheck(Walker& walker, const BodyValue& access, Referenc
     return walker.build(WTF::move(rest));
 }
 
-static bool splitNullishOffReceiverInWalkTyped(Walker& walker, const BodyValue& access)
+enum class FormBehindNullishCheck : uint8_t { IsAsked, IsKnownToStand };
+
+static bool splitNullishOffReceiverInWalkTyped(Walker& walker, const BodyValue& access, FormBehindNullishCheck form = FormBehindNullishCheck::IsAsked)
 {
     ValueID input = access.objectOperand();
     Reference receiver = walker.referenceOf(input);
@@ -91,7 +93,7 @@ static bool splitNullishOffReceiverInWalkTyped(Walker& walker, const BodyValue& 
         Reference built = walker.referenceOf(operand);
         return built ? walker.typeOf(built) : TypeID(TypeTable::anything);
     };
-    if (!isNeverType(rest) && (!receiver.isValue() || (typedFormAsReceiverStands(walker, access, typeBehindCheck) == TypedForm::None && !tellsNumberFromUndefinedInKeyOfView(walker, access, typeBehindCheck))))
+    if (!isNeverType(rest) && (!receiver.isValue() || (form == FormBehindNullishCheck::IsAsked && typedFormAsReceiverStands(walker, access, typeBehindCheck) == TypedForm::None && !tellsNumberFromUndefinedInKeyOfView(walker, access, typeBehindCheck))))
         return false;
 
     Opcode opcode = access.opcode();
@@ -131,6 +133,18 @@ static bool splitNullishOffReceiverInWalkTyped(Walker& walker, const BodyValue& 
 bool splitNullishOffReceiverOfAccess(Walker& walker, const BodyValue& access)
 {
     return splitNullishOffReceiverInWalkTyped(walker, access);
+}
+
+TypeID typeOfReceiverBehindNullishCheck(Walker& walker, const BodyValue& access)
+{
+    Reference receiver = walker.referenceOf(access.objectOperand());
+    TypeID rest = receiver && receiver.isValue() ? typeOfReceiverBehindCheckInWalkTyped(walker, access, walker.typeOf(receiver)) : TypeID();
+    return rest && !isNeverType(rest) ? rest : TypeID();
+}
+
+bool splitNullishOffReceiverOfAccessWhoseFormStands(Walker& walker, const BodyValue& access)
+{
+    return splitNullishOffReceiverInWalkTyped(walker, access, FormBehindNullishCheck::IsKnownToStand);
 }
 
 template<Opcode opcode> static bool buildTypedOperationOf(Walker& walker, const BodyValue& walked)

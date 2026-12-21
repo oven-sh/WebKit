@@ -69,6 +69,7 @@ namespace JSC { namespace AOT { namespace Typed {
 
 bool accessArrayByKind(Walker&, const BodyValue&);
 bool buildReadWhereSomeReceiversLackField(Walker&, const BodyValue&);
+bool buildReadWhereSomeReceiversLackFieldBehindNullishCheck(Walker&, const BodyValue&);
 
 static constexpr OpcodeSet callsWithTailFormInWalk { Opcode::Call, Opcode::CallList, Opcode::CallDirect, Opcode::CallTable };
 
@@ -9499,6 +9500,8 @@ template<Opcode known> bool Walker::walkThroughChainOf(const BodyValue& walked)
             return true;
         isBuilt = opened == GuessOpened::AsOneOperation;
     }
+    if (!isBuilt && value.opcode() == Opcode::PropGet && has(Mechanism::TypedOperations))
+        isBuilt = buildReadWhereSomeReceiversLackFieldBehindNullishCheck(*this, value);
     if (!isBuilt && m_explainsClosedAccessesTo) [[unlikely]]
         explainClosedAccess(*this, value, *m_explainsClosedAccessesTo);
     if (effectRuleOf(known) == EffectRule::Operator && !isBuilt && (!m_versionedLoops.isEmpty() || walksSpecializedBody()) && askValueBesideNumberForNumber(value))
