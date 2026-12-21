@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "AOTRemovableFeature.h"
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
 #include "LinkTimeConstant.h"
@@ -24,8 +25,9 @@ struct DecimalOperatorPreamble {
     VirtualRegister right;
 
     // BytecodeOptimizer can have changed where the operands are read, and what follows the test of the result.
-    static std::optional<DecimalOperatorPreamble> tryAt(CodeBlock* codeBlock, JSInstructionStream::Ref instruction)
+    static NEVER_INLINE std::optional<DecimalOperatorPreamble> tryAt(CodeBlock* codeBlock, JSInstructionStream::Ref instruction)
     {
+        JSC_REMOVABLE_DEFINITION(Decimal, &DecimalOperatorPreamble::tryAt);
         auto targetOf = [&]<typename Op>() -> JSInstructionStream::Offset { return instruction.offset() + jumpTargetForInstruction<Op>(codeBlock, instruction); };
         DecimalOperatorPreamble result { instruction.offset(), 0, 0, 0, { }, { } };
         for (unsigned i = 0; i < 2 && instruction->is<OpIsObject>(); ++i) {

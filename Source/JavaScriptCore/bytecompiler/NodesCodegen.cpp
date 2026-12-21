@@ -2836,14 +2836,14 @@ RefPtr<RegisterID> ReflectConstructFunctionCallDotNode::emitBytecode(BytecodeGen
 
 // ------------------------------ PostfixNode ----------------------------------
 
-static RegisterID* emitIncOrDec(BytecodeGenerator& generator, RegisterID* srcDst, Operator oper)
+static NEVER_INLINE RegisterID* emitIncOrDec(BytecodeGenerator& generator, RegisterID* srcDst, Operator oper)
 {
     if (generator.usesDecimalOperators()) [[unlikely]]
         return generator.emitIncOrDecOrDecimal(srcDst, oper == Operator::PlusPlus);
     return (oper == Operator::PlusPlus) ? generator.emitInc(srcDst) : generator.emitDec(srcDst);
 }
 
-static RegisterID* emitToNumericForPostfix(BytecodeGenerator& generator, RegisterID* dst, RegisterID* src)
+static NEVER_INLINE RegisterID* emitToNumericForPostfix(BytecodeGenerator& generator, RegisterID* dst, RegisterID* src)
 {
     if (generator.usesDecimalOperators()) [[unlikely]]
         return generator.emitToNumericOrDecimal(dst, src);
