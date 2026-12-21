@@ -3728,10 +3728,10 @@ void WriterOfLink::writeNativeCallResults()
                 continue;
             ValueID site = summary.calls[result.first].site;
             const LinkType& given = m_flow.typeAt(m_flow.nodeOf(caller, node));
-            bool holdsObjects = given.objects != LinkType::Objects::None || given.functions != LinkType::Functions::None || given.classes != LinkType::Classes::None || given.builtin || given.hasUnknownObjects || given.holdsLostBuiltins;
-            if (given.isNever() || holdsObjects || std::ranges::equal_range(sites, site).size() != 1)
+            if (given.isNever() || !given.holdsPrimitivesAlone() || given.holdsLostBuiltins || std::ranges::equal_range(sites, site).size() != 1)
                 continue;
-            if (TypeID proven = typeIDOf(given); proven && holdsOnlyPrimitives(proven))
+            // What typeIDOf gives for primitives alone. Not typeIDOf: it reads the types of the reading, which the threads of this loop share.
+            if (TypeID proven = given.primitivesWithoutLiteralsAsType(); proven && holdsOnlyPrimitives(proven))
                 calls.append(LinkedNativeCallResult { caller, site, proven });
         }
         std::ranges::sort(calls.mutableSpan().subspan(first), { }, &LinkedNativeCallResult::site);
@@ -3744,17 +3744,32 @@ void WriterOfLink::writeCopiesOfRecords()
 {
     if (writesWhatIsExpected())
         return;
-    m_tables.copiesOfRecords = collectInParallel<LinkedCopyOfRecord>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<LinkedCopyOfRecord>& copies) {
+    struct Copy {
+        FunctionID function;
+        ValueID site;
+        FlowNodeID subject;
+    };
+    Vector<Copy> found = collectInParallel<Copy>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<Copy>& copiesOfChunk) {
         if (!m_flow.reached.get(index))
             return;
         FunctionID function(index);
-        size_t first = copies.size();
         for (const SummaryChange& change : m_flow.summaries.at(function).changes) {
             if (m_flow.copyKeepsLayouts(function, change))
-                copies.append(LinkedCopyOfRecord { function, change.site, typeIDOf(m_flow.typeAt(m_flow.nodeOf(function, change.subject))) });
+                copiesOfChunk.append(Copy { function, change.site, m_flow.nodeOf(function, change.subject) });
         }
-        std::ranges::sort(copies.mutableSpan().subspan(first), { }, &LinkedCopyOfRecord::site);
     });
+
+    // typeIDOf makes types of the reading, so it runs here and not on the threads of the loop above.
+    Vector<LinkedCopyOfRecord> copies;
+    copies.reserveInitialCapacity(found.size());
+    size_t endOfFunction = 0;
+    for (size_t firstOfFunction = 0; firstOfFunction < found.size(); firstOfFunction = endOfFunction) {
+        FunctionID function = found[firstOfFunction].function;
+        for (; endOfFunction < found.size() && found[endOfFunction].function == function; ++endOfFunction)
+            copies.append(LinkedCopyOfRecord { function, found[endOfFunction].site, typeIDOf(m_flow.typeAt(found[endOfFunction].subject)) });
+        std::ranges::sort(copies.mutableSpan().subspan(firstOfFunction), { }, &LinkedCopyOfRecord::site);
+    }
+    m_tables.copiesOfRecords = WTF::move(copies);
 }
 
 void WriterOfLink::writeContentsAtOperations()
