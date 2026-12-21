@@ -405,11 +405,9 @@ std::span<const StubAddressInImage> Image::stubAddressesOf(StubFamily family) co
     return { addresses.begin(), addresses.end() };
 }
 
-bool Image::usesCallConvention(uint32_t offsetInSharedCode) const
+bool Image::isStubThatMayJumpToFunction(uint32_t offsetInSharedCode) const
 {
-    return std::ranges::any_of(section<StubAddressInImage>(ImageSection::StubAddresses), [&](const StubAddressInImage& address) {
-        return address.offset == offsetInSharedCode && address.usesCallConvention;
-    });
+    return std::ranges::binary_search(section<uint32_t>(ImageSection::StubsThatMayJumpToFunction), offsetInSharedCode);
 }
 
 SideTableReader Image::sideTable(uint32_t function) const

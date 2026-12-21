@@ -146,10 +146,8 @@ static Vector<uint8_t> encodeStubAddresses(const StubBlob& blob)
 {
     Vector<StubAddressInImage> addresses;
     for (auto& placement : blob.placements) {
-        StubLinkage linkage = descriptorOf(placement.key.family()).linkage;
-        bool usesCallConvention = isX86_64() && linkage == StubLinkage::CalledByCode && signatureOf(placement.key).usesCallConvention;
-        if (usesCallConvention || hasAddressInImage(linkage))
-            addresses.append({ placement.key.bits(), placement.offset, usesCallConvention });
+        if (hasAddressInImage(descriptorOf(placement.key.family()).linkage))
+            addresses.append({ placement.key.bits(), placement.offset });
     }
     AOT::sortInLine(addresses, [](const StubAddressInImage& a, const StubAddressInImage& b) {
         bool isFirstPart = isFoundByKey(StubKey::fromBits(a.key).family());
@@ -158,6 +156,18 @@ static Vector<uint8_t> encodeStubAddresses(const StubBlob& blob)
         return a.key < b.key;
     });
     return bytesOf(addresses);
+}
+
+static Vector<uint8_t> encodeStubsThatMayJumpToFunction(const StubBlob& blob)
+{
+    Vector<uint32_t> offsets;
+    for (auto& placement : blob.placements) {
+        if (isX86_64() && mayJumpToFunction(placement.key))
+            offsets.append(placement.offset);
+    }
+    AOT::sortInLine(offsets);
+    removeRepeatedElements(offsets);
+    return bytesOf(offsets);
 }
 
 static Vector<uint8_t> encodeSlotHandlers(const StubBlob& blob)
@@ -1166,6 +1176,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
     sections[ImageSection::RegExpDetails] = WTF::move(regExps.details);
     sections[ImageSection::WebAssemblyDirectory] = WTF::move(webAssembly.directory);
     sections[ImageSection::StubAddresses] = encodeStubAddresses(stubs);
+    sections[ImageSection::StubsThatMayJumpToFunction] = encodeStubsThatMayJumpToFunction(stubs);
     sections[ImageSection::StubReturnSites] = bytesOf(stubs.returnSites);
     sections[ImageSection::SlotHandlers] = encodeSlotHandlers(stubs);
     result.entriesUsed = inputs.entriesUsedByFunctions;

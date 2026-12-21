@@ -23,6 +23,7 @@
 #include "AOTRuntimeDescription.h"
 #include "AOTStringTable.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCallAdapters.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTTextEncoder.h"
@@ -31,6 +32,7 @@
 #include "AOTVector.h"
 #include "CPUFeatureSet.h"
 #include "FFIStubs.h"
+#include "LLIntData.h"
 #include "MarkedBlockCage.h"
 #include "RegisterSet.h"
 #include <algorithm>
@@ -42,6 +44,7 @@
 #include <wtf/BitVector.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Threading.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -294,7 +297,7 @@ static void testSectionSizeNotWholeRecords()
     using enum ImageSection;
     static constexpr std::array sections {
         Functions, FunctionStarts, CodeGranules, InnerEntries, Frames, FrameMaps, ClosureWords, SharedCodeCopies,
-        Strings, LongStrings, Identifiers, StringConstants, NamesOfSites, RegExps, RegExpHashes, StubAddresses, StubReturnSites,
+        Strings, LongStrings, Identifiers, StringConstants, NamesOfSites, RegExps, RegExpHashes, StubAddresses, StubsThatMayJumpToFunction, StubReturnSites,
     };
     for (ImageSection section : sections) {
         checkHeaderChange(Verdict::MalformedTables, [&](ImageHeader& header) {
@@ -403,6 +406,43 @@ static void testStubReturnSites()
     }
 }
 
+static void testStubsThatMayJumpToFunction()
+{
+    constexpr StubKey sharesItsAddress = callMethodOfBuiltinClassByValue(BoxedCallForm::ArrayIsArray, 1);
+    TestBuild build(2);
+    CodeSketch sketch = framedSketch(1);
+    sketch.callStub(writeBarrier(), sketch.addSite());
+    sketch.callStub(sharesItsAddress, sketch.addSite());
+    sketch.end();
+    TestImage image = builtImage(build, bodies(sketch.take()));
+    const Image& loaded = *image.image;
+    const StubBlob& blob = image.built.sharedCode.blob;
+
+    BitVector offsets;
+    size_t numberOfAddresses = 0;
+    for (const StubPlacement& placement : blob.placements) {
+        if (isX86_64() && mayJumpToFunction(placement.key))
+            offsets.set(placement.offset);
+        StubLinkage linkage = descriptorOf(placement.key.family()).linkage;
+        bool isOnlyCalled = linkage == StubLinkage::CalledByCode || linkage == StubLinkage::InternalEntry;
+        numberOfAddresses += !isOnlyCalled;
+        AOT_TEST_CHECK(loaded.stubAddress(placement.key) == (isOnlyCalled ? nullptr : loaded.sharedCodeCopy(0) + placement.offset));
+    }
+    AOT_TEST_CHECK(!loaded.stubAddressesOf(StubFamily::CallBoxedBuiltin).empty());
+    AOT_TEST_CHECK(loaded.section<StubAddressInImage>(ImageSection::StubAddresses).size() == numberOfAddresses);
+    AOT_TEST_CHECK(loaded.section<uint32_t>(ImageSection::StubsThatMayJumpToFunction).size() == offsets.bitCount());
+    for (uint32_t offset = 0; offset <= loaded.header().code.sharedCodeSize; ++offset)
+        AOT_TEST_CHECK(loaded.isStubThatMayJumpToFunction(offset) == offsets.get(offset));
+
+    auto isListed = [&](StubKey key) {
+        return loaded.isStubThatMayJumpToFunction(blob.offsetOf(key).value());
+    };
+    AOT_TEST_CHECK(blob.offsetOf(sharesItsAddress) == blob.offsetOf(callMethodOfProvenBuiltinClassByValue(BoxedCallForm::ArrayIsArray, 1)));
+    AOT_TEST_CHECK(isListed(sharesItsAddress) == isX86_64());
+    AOT_TEST_CHECK(isListed(callBoxedBuiltin(BoxedCallForm::ArrayPush, 1)) == isX86_64());
+    AOT_TEST_CHECK(!isListed(writeBarrier()));
+}
+
 #if defined(BUN_HARDENED)
 static void testWordsInThePlaceOfAReturnAddress()
 {
@@ -448,6 +488,47 @@ static void testRegExpCodePart()
     checkCodePart(loaded, CodeKind::RegExp, loaded.regExpCode());
     if (ranges.ffiCodeOffset + ranges.ffiCodeSize < ranges.regExpCodeOffset)
         AOT_TEST_CHECK(loaded.locate(loaded.regExpCode().data() - 1).kind == CodeKind::NotInImage);
+}
+
+static SUPPRESS_ASAN void testSampleInRegExpWithoutFrame()
+{
+    if (!isX86_64())
+        return;
+
+    const Image& loaded = *imageWithEveryCodePart().image;
+    void* inRegExp = const_cast<uint8_t*>(&loaded.regExpCode().back());
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
+    // push rbp; sub rsp, 0x10; mov rbp, rsp; call rax; nop
+    alignas(4) std::array<uint8_t, 24> module {
+        0x55, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0xe5, 0xff, 0xd0, 0x90, 0x90,
+        0x01, 8, 3, 0x05, 8, 0x03, 5, 0x12, 1, 0x50, 0, 0,
+    };
+    const std::array sections { UnwindTable::Section { { }, module.size(), 0, { }, UnwindTable::Section::isReadable } };
+    const std::array functions { UnwindTable::Function { 0, 12, 12 } };
+    const std::array tables { UnwindTable { module, sections, functions } };
+
+    constexpr size_t variables = 4;
+    constexpr size_t frame = 12;
+    alignas(16) std::array<void*, 24> stack { };
+    stack[variables - 2] = inRegExp;
+    stack[variables - 1] = &module[10];
+    stack[variables + 2] = &stack[frame];
+    stack[variables + 3] = inInterpreter;
+    stack[frame] = &stack[frame + 4];
+    stack[frame + 1] = inInterpreter;
+    auto findNumberOfLocals = [](void*) {
+        return std::optional { 4u };
+    };
+    FindNumberOfLocals scopedFindNumberOfLocals { findNumberOfLocals };
+    auto findsFrame = [&](size_t stackPointer) {
+        std::optional<SampledTop> top = findSampledTop(loaded, { &stack[variables], inRegExp, nullptr, &stack[stackPointer] }, nullptr, std::bit_cast<EntryFrame*>(&stack.back()), Thread::currentSingleton().stack(), tables, &scopedFindNumberOfLocals);
+        return top && top->callFrame == std::bit_cast<CallFrame*>(&stack[frame]);
+    };
+    AOT_TEST_CHECK(findsFrame(variables - 1));
+    // In a routine that it has called.
+    AOT_TEST_CHECK(findsFrame(variables - 2));
+    stack[variables - 2] = nullptr;
+    AOT_TEST_CHECK(!findsFrame(variables - 2));
 }
 
 static void testConstantsAndFFICode()
@@ -921,10 +1002,12 @@ std::span<const NativeTest> imageTableTests()
         { "image/check/stubs-in-header"_s, testStubsInHeader },
         { "image/check/no-code"_s, testNoCode },
         { "image/locate/stub-return-sites"_s, testStubReturnSites },
+        { "image/locate/stubs-that-may-jump-to-function"_s, testStubsThatMayJumpToFunction },
 #if defined(BUN_HARDENED)
         { "image/locate/words-in-the-place-of-a-return-address"_s, testWordsInThePlaceOfAReturnAddress },
 #endif
         { "image/locate/regexp-code"_s, testRegExpCodePart },
+        { "image/locate/sample-in-regexp-without-frame"_s, testSampleInRegExpWithoutFrame },
         { "image/locate/constants-and-ffi-code"_s, testConstantsAndFFICode },
         { "image/stamp/stamp"_s, testStamp },
         { "image/stamp/runtime-description-names-format-version"_s, testRuntimeDescriptionNamesFormatVersion },

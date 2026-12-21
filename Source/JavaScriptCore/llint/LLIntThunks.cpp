@@ -138,6 +138,8 @@ static MacroAssemblerCodeRef<tag> generateThunkWithJumpToLLIntReturnPoint(LLIntC
 {
     JSInterfaceJIT jit;
     assertIsTaggedWith<OperationPtrTag>(target);
+    if (target != LLInt::getCodeFunctionPtr<OperationPtrTag>(normal_osr_exit_trampoline))
+        jit.move(CCallHelpers::TrustedImm64(-1), Registers::pcGPR); // See invalidatePC().
     jit.farJump(CCallHelpers::TrustedImmPtr(target), OperationPtrTag);
     LinkBuffer patchBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::LLIntThunk);
     return FINALIZE_THUNK(patchBuffer, tag, thunkKind, "LLInt %s return point thunk", thunkKind.characters());

@@ -134,10 +134,13 @@ std::optional<uint32_t> endOfLastReturnSite(const CompiledCode& code)
 {
     bool hasReturnSite = false;
     uint32_t end = 0;
-    forEachReturnAddress(code, [&](uint32_t returnOffset, OptionalIndex) ALWAYS_INLINE_LAMBDA {
+    auto add = [&](uint32_t returnOffset, OptionalIndex = { }) ALWAYS_INLINE_LAMBDA {
         hasReturnSite = true;
         end = std::max(end, returnOffset);
-    });
+    };
+    forEachReturnAddress(code, add);
+    if (!code.frame.prologueChecks.isEmpty())
+        add(code.frame.prologueChecks.last().callOffset + static_cast<uint32_t>(sizeOfNearCall));
     return hasReturnSite ? std::optional(end) : std::nullopt;
 }
 

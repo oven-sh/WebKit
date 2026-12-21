@@ -81,6 +81,7 @@ struct ClosureWord {
         return entry.distanceFromCode / offsetUnit | static_cast<uint64_t>(encodeUpperHalf(entry.numberOfParameters, function, flags)) << numberOfOffsetBits;
     }
 
+    static constexpr bool isClosureWord(uint64_t wordOrPointer) { return wordOrPointer >> isClosureWordBit & 1; }
     static constexpr uint32_t closureNumberOf(uint64_t word) { return word >> functionShift & functionMask; }
     static constexpr uintptr_t addressOf(uint64_t word, uintptr_t code) { return code + (word & offsetMask) * offsetUnit; }
     static constexpr unsigned numberOfParametersOf(uint64_t word) { return maxNumberOfParameters - (word >> numberOfParametersShift & maxNumberOfParameters); }

@@ -271,7 +271,7 @@ static constexpr NamedImageSection namedImageSections[] {
 
 static constexpr ImageSection imageSectionsOfWords[] {
     ImageSection::FunctionStarts, ImageSection::CodeGranules, ImageSection::FrameMaps, ImageSection::SharedCodeCopies,
-    ImageSection::LongStrings, ImageSection::StringConstants, ImageSection::SlotHandlers,
+    ImageSection::LongStrings, ImageSection::StringConstants, ImageSection::StubsThatMayJumpToFunction, ImageSection::SlotHandlers,
 };
 
 static constexpr NamedImageFunctionFlag namedImageFunctionFlags[] {
@@ -510,7 +510,7 @@ static void printTextOfImageSection(PrintStream& out, const TokensOfRuntimeFunct
     if (section == ImageSection::StubAddresses) {
         printElementsOfImageSection<StubAddressInImage>(out, bytes, [](PrintStream& line, const StubAddressInImage& stub) {
             line.printf("key=%016llx", static_cast<unsigned long long>(stub.key));
-            line.print(" offset=", stub.offset, stub.usesCallConvention ? " usesCallConvention"_s : ""_s);
+            line.print(" offset=", stub.offset);
         });
         return;
     }
