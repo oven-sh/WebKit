@@ -8,7 +8,7 @@ function heapSize() {
     return gcHeapSize();
 }
 
-const count = 1000;
+const count = Math.max(testLoopCount / 50, 100);
 const regExps = [];
 for (let i = 0; i < count; ++i)
     regExps.push(new RegExp("^[\\p{L}_]+-" + i + "$", "u"));

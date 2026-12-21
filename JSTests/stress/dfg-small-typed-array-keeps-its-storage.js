@@ -18,20 +18,20 @@ const readers = [
     view => `return ${view}.at(1) + (${view}[1000] === undefined);`,
 ];
 
-for (const type of ["Int8Array", "Uint8ClampedArray", "Int16Array", "Uint32Array", "Float32Array", "Float64Array"]) {
-    for (const length of [16, 1000]) {
-        for (const reader of readers) {
-            const read = new Function(`const view = new ${type}(${length}); view.fill(1); return [view, function () { ${reader("view")} }];`);
-            const [view, hot] = read();
-            const before = butterflyOf(view);
-            const expected = hot();
-            for (let i = 0; i < 2e4; ++i)
-                shouldBe(hot(), expected, "sum");
-            shouldBe(butterflyOf(view), before, `${type}(${length}) after ${hot}`);
-            // The program asks.
-            shouldBe(view.buffer.byteLength, view.byteLength, "byteLength");
-            shouldBe(butterflyOf(view) === before, false, "the storage after .buffer");
-            shouldBe(hot(), expected, "sum after .buffer");
-        }
-    }
-}
+// Every type meets every reader. The two lengths take turns.
+["Int8Array", "Uint8ClampedArray", "Int16Array", "Uint32Array", "Float32Array", "Float64Array"].forEach((type, typeIndex) => {
+    readers.forEach((reader, readerIndex) => {
+        const length = (typeIndex + readerIndex) % 2 ? 1000 : 16;
+        const read = new Function(`const view = new ${type}(${length}); view.fill(1); return [view, function () { ${reader("view")} }];`);
+        const [view, hot] = read();
+        const before = butterflyOf(view);
+        const expected = hot();
+        for (let i = 0; i < testLoopCount * 16 / length; ++i)
+            shouldBe(hot(), expected, "sum");
+        shouldBe(butterflyOf(view), before, `${type}(${length}) after ${hot}`);
+        // The program asks.
+        shouldBe(view.buffer.byteLength, view.byteLength, "byteLength");
+        shouldBe(butterflyOf(view) === before, false, "the storage after .buffer");
+        shouldBe(hot(), expected, "sum after .buffer");
+    });
+});

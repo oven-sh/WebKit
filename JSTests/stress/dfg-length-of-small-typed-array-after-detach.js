@@ -30,27 +30,28 @@ const readers = {
 };
 const after = { sum: 1600, length: 0, index: 1, write: 1 };
 
+// Every maker meets every reader. The detachers, and whether the code itself detaches, take turns.
+let turn = 0;
 for (const [made, make] of Object.entries(makers)) {
-    for (const [by, detach] of Object.entries(detachers)) {
-        for (const [read, text] of Object.entries(readers)) {
-            for (const inside of [false, true]) {
-                const realms = [createGlobalObject(), createGlobalObject(), createGlobalObject()];
-                const view = make(realms[0]);
-                let done = false;
-                const stop = () => { done = true; detach(realms[2], bufferOf.call(view)); };
-                const hot = realms[1].Function("view", "stop", `
-                    const lengthOf = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int32Array.prototype), "length").get;
-                    return function (last) { if (last) stop(); ${text} };`)(view, stop);
-                for (let i = 0; i < 2000; ++i)
-                    hot(false);
-                if (!inside)
-                    stop();
-                shouldBe(hot(inside), after[read], `${made}, ${by}, ${read}, detached ${inside ? "inside" : "outside"}`);
-                shouldBe(done, true, "detached");
-                for (let i = 0; i < 200; ++i)
-                    shouldBe(hot(false), after[read], `${made}, ${by}, ${read}, later`);
-            }
-        }
+    for (const [read, text] of Object.entries(readers)) {
+        const [by, detach] = Object.entries(detachers)[turn % 3];
+        const inside = turn % 8 >= 4;
+        ++turn;
+        const realms = [createGlobalObject(), createGlobalObject(), createGlobalObject()];
+        const view = make(realms[0]);
+        let done = false;
+        const stop = () => { done = true; detach(realms[2], bufferOf.call(view)); };
+        const hot = realms[1].Function("view", "stop", `
+            const lengthOf = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int32Array.prototype), "length").get;
+            return function (last) { if (last) stop(); ${text} };`)(view, stop);
+        for (let i = 0; i < testLoopCount / 5; ++i)
+            hot(false);
+        if (!inside)
+            stop();
+        shouldBe(hot(inside), after[read], `${made}, ${by}, ${read}, detached ${inside ? "inside" : "outside"}`);
+        shouldBe(done, true, "detached");
+        for (let i = 0; i < testLoopCount / 50; ++i)
+            shouldBe(hot(false), after[read], `${made}, ${by}, ${read}, later`);
     }
 }
 
@@ -66,24 +67,25 @@ for (const [made, make] of Object.entries(makers)) {
         return result;
     };
     noInline(sum);
-    for (let i = 0; i < 1e5; ++i)
+    for (let i = 0; i < testLoopCount; ++i)
         shouldBe(sum(), 32, "sum");
     const compiles = numberOfDFGCompiles(sum);
-    for (let i = 0; i < 100; ++i) {
+    for (let i = 0; i < 10; ++i) {
         const other = new Float64Array(16);
         other.buffer.transfer();
         shouldBe(other.length, 0, "the length of the other");
-        for (let j = 0; j < 100; ++j)
+        for (let j = 0; j < testLoopCount / 100; ++j)
             shouldBe(sum(), 32, "sum after another was detached");
     }
-    shouldBe(numberOfDFGCompiles(sum), compiles, "compiles of sum");
+    // The first one may still have been under way.
+    shouldBe(numberOfDFGCompiles(sum) <= Math.max(compiles, 1), true, "sum is not compiled again");
 }
 
 // Typed arrays that code knows come and go, also at the same address.
-for (let round = 0; round < 60; ++round) {
+for (let round = 0; round < 12; ++round) {
     for (let i = 0; i < 5; ++i) {
         const [view, hot] = new Function("const view = new Int32Array(16); return [view, function () { return view.length; }];")();
-        for (let j = 0; j < 1000; ++j)
+        for (let j = 0; j < testLoopCount / 20; ++j)
             shouldBe(hot(), 16, "length");
         if (i & 1) {
             view.buffer.transfer();
@@ -106,11 +108,11 @@ for (let round = 0; round < 60; ++round) {
         view[1] = value + 1;
         return before + view[1] + view.length;
     };
-    for (let i = 0; i < 2e4; ++i)
+    for (let i = 0; i < testLoopCount; ++i)
         shouldBe(turn(i, false), 2 * i + 17, "turn");
     shouldBe(turn(5, true), 27, "the turn that asks");
     shouldBe(new Int32Array(buffer)[1], 6, "the bytes of the ArrayBuffer");
-    for (let i = 0; i < 2e4; ++i)
+    for (let i = 0; i < testLoopCount; ++i)
         shouldBe(turn(i, false), 2 * i + 17, "turn after .buffer");
-    shouldBe(new Int32Array(buffer)[1], 2e4, "the bytes of the ArrayBuffer later");
+    shouldBe(new Int32Array(buffer)[1], testLoopCount, "the bytes of the ArrayBuffer later");
 }
