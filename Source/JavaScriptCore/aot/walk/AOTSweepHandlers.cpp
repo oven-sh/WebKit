@@ -90,7 +90,7 @@ static bool sweptOperationMayExitSidewaysOrCollect(const Code& code, const Opera
     return makingSweptConstantsMayExitSidewaysOrCollect(code, operation.operands());
 }
 
-static bool sweptTerminatorMayThrowToHandler(const Code& code, const Terminator& terminator)
+bool sweptTerminatorMayThrowToHandler(const Code& code, const Terminator& terminator)
 {
     if (sweptTerminatorsThatMayExitSidewaysOrCollect.contains(terminator.kind))
         return true;

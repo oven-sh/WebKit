@@ -311,7 +311,7 @@ static bool isEntryAllocatedArray(const Code& code, ValueID list)
     return !code.isConstant(list) && (code.at(list).opcode == Opcode::CreateRest || (code.at(list).opcode == Opcode::Parameter && code.at(list).block() == entryBlock));
 }
 
-static bool birthMayMoveInSweep(const Program& program, const Facts& facts, const Code& code, const Operation& made)
+bool birthMayMoveInSweep(const Program& program, const Facts& facts, const Code& code, const Operation& made)
 {
     if (!made.traits().isUnobservable() || (PayloadWord::storage(made.opcode) && made.storage() != AllocationStorage::Heap))
         return false;
@@ -386,6 +386,7 @@ SweepTotals Sweep::sweepAgainBehindMovedBirths(const SweepInputs& inputs, Code& 
     m_liveness = nullptr;
     Sweep again(m_rooms);
     again.m_sweepsAgainBehindMovedBirths = true;
+    again.m_totals.holdersOfDecimalsMadeBehindLoops = m_totals.holdersOfDecimalsMadeBehindLoops;
     again.m_overwrittenStores = WTF::move(m_overwrittenStores);
     std::ranges::sort(again.m_overwrittenStores, { }, &ValueID::index);
     SweepTotals totals = again.run(inputs, code);

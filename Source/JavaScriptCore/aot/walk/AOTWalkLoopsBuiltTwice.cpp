@@ -492,6 +492,7 @@ void Walker::markIterationRestartPoint(BlockID inputHead, const Effects& ofTurns
         return;
     versionedLoop.isLeftAtOtherCodeOnUsualWay = false;
     versionedLoop.isLeftAtAccessOnUsualWay = false;
+    versionedLoop.isLeftAtDecimalsOnUsualWay = false;
     BodyBlock head = currentBodyIndex().block(inputHead);
     std::span<const ValueID> taken = m_code.at(versionedLoop.entry).parameters();
     versionedLoop.valuesAtHeader.shrink(0);
@@ -5944,7 +5945,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     bool turnsAreQuietByRow = (unswitches && m_operationsThatRanOtherCodeOfRow.isEmpty()) || m_rowSaysTurnsAreQuietOutsideArms || everyOperationThatRanOtherCodeMayBeTyped(false) || m_firstOtherCodeRanInCopyOfRow;
     bool turnsAreQuietBehindListsFoundFromInFrontAlone = !turnsAreQuietByRow && everyOperationThatRanOtherCodeMayBeTyped(true);
     genericVersionSpeculates &= !checksMethodsInPreheader || turnsAreQuietBehindListsFoundFromInFrontAlone;
-    if (areIterationsRestartable(inputHead, preview) && (turnsAreQuietByRow || turnsAreQuietBehindListsFoundFromInFrontAlone)) {
+    if (!m_turnsOfRowComeToDecimals && areIterationsRestartable(inputHead, preview) && (turnsAreQuietByRow || turnsAreQuietBehindListsFoundFromInFrontAlone)) {
         specializedPreview = makeUniqueWithoutFastMallocCheck<LoopPreview>();
         specializedPreview->effects = m_effectsOutsideArmsOfRow;
         specializedPreview->typesOfParameters = preview.typesOfParameters;
@@ -7684,7 +7685,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             }
         }
         ++m_ordinalOfCopyOfLoop;
-        if (turnsThatRunOtherCodeComeRound)
+        if (turnsThatRunOtherCodeComeRound || m_turnsOfRowComeToDecimals)
             m_effectsSeededForNextRow = preview.effects;
         else if (hasSpecializedPreview || listsRead.areTested)
             m_effectsSeededForNextRow = specializedEffectsFromSummary;
@@ -7814,6 +7815,13 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 m_typedBuildIsLeftAtOtherCodeOnUsualWay = true;
                 m_everyTurnOfTypedBuildLeaves = false;
             }
+        }
+        // The copy that they leave for computes by calls.
+        if (genericVersionEntry && m_versionedLoops.last().isLeftAtDecimalsOnUsualWay) [[unlikely]] {
+            if (otherCodeMayStay && !turnsThatRunOtherCodeComeRound && !m_otherCodeStayedInVainOfRow)
+                m_typedBuildIsLeftAtOtherCodeOnUsualWay = true;
+            else
+                m_typedBuildEndedListsTestedInFront = m_turnsOfRowComeToDecimals = true;
         }
         copyBesideIsEntered = !isCopyBeside && genericVersionEntry && m_versionedLoops.last().guessOfSomeTurnsIsAskedInFront;
         copyBesideIsBoughtByItself = copyBesideIsEntered && m_versionedLoops.last().questionOfEveryTurnIsAskedInFront;

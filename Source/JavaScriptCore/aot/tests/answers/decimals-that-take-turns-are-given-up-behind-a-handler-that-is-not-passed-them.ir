@@ -1,0 +1,62 @@
+# What throws stands in front of the sum, so that the frame still names the object, with the zeros at its end.
+# function checked(total, list, check, take) { try { for (const x of list) { check(); total = total.add(x); } } catch { take(total); } take(total); } sink(checked, new Decimal(0));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 1
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, zero) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; const closing = list => ({ [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i == list.length, value: list[i++] }), return() { fullGC(); for (let k = 0; k < 3000; k++) fresh.push(new Decimal(fresh.length)); return { }; } }; } }); for (const list of [amounts, closing(amounts)]) await show(seen => { for (const last of [3, 5, 1, 9]) { let turns = 0; f(zero, list, () => { if (++turns == last) throw 1; }, value => { seen.push(value, value.equals(amounts[0].add(amounts[1])), value.toExponential()); }); } }); };
+# CHECK: 0:1 1:true 2:1e0 0:1 1:true 2:1e0 3:5 4:false 5:5e0 3:5 4:false 5:5e0 6:0 4:false 7:0e+0 6:0 4:false 7:0e+0 8:6 4:false 9:6e0 spoiled 0
+# CHECK-NEXT: 0:1 1:true 2:1e0 0:1 1:true 2:1e0 3:5 4:false 5:5e0 3:5 4:false 5:5e0 6:0 4:false 7:0e+0 6:0 4:false 7:0e+0 8:6 4:false 9:6e0 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer
+    v7 = Construct v5, -, v6 calleeName="Decimal"
+    v8 = Call v3, -, v1, v7 calleeName="sink"
+    v9 = Undefined
+    Return v9
+}
+function f1 name="checked" module=m0 flags=[HasExplicitName] length=4 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|string|Array, v2: undefined|null|function, v3: undefined|null|function):
+    Jump -> next b1()
+  b1() handler=b8(v0):
+    v4 = IteratorOpen v1
+    Jump -> next b2(v0)
+  b2(v5) handler=b8(v5):
+    LoopHint
+    v7 = IteratorResume v4
+    v8 = ResultAt v7
+    v9 = ResultAt v7 index=1
+    Branch v8 -> taken b3(), notTaken b4()
+  b3() handler=b8(v5):
+    Jump -> next b9(v5)
+  b4() handler=b8(v5):
+    Jump -> next b5()
+  b5() handler=b7(v5):
+    v10 = Call v2 calleeName="check"
+    v11 = PropGet v5 key="add"
+    v12 = Call v11, v5, v9 calleeKey="add" calleeName="total.add"
+    v13 = Convert v12 declared={type=anything flags=[IsExpected]}
+    Jump -> next b6()
+  b6() handler=b7(v13):
+    Jump -> next b2(v13)
+  b7(v14) role=IterationCleanup subject=v4 handler=b8(v14):
+    v15 = CatchException
+    IteratorClose v4 completion=Throw
+    Rethrow v15
+  b8(v17) role=CatchHandler:
+    v18 = CatchValue
+    v19 = Call v3, -, v17 calleeName="take"
+    Jump -> next b9(v17)
+  b9(v20):
+    v21 = Call v3, -, v20 calleeName="take"
+    v22 = Undefined
+    Return v22
+}

@@ -309,6 +309,8 @@ public:
     DFG::VariableEventStream variableEventStream;
     DFG::MinifiedGraph minifiedDFG;
     LinkerIR m_linkerIR;
+    Vector<std::pair<CodeBlock*, BytecodeIndex>> sitesLetOff; // Only to be compared.
+    unsigned forgottenExitStubs { 0 };
 
 #if ENABLE(FTL_JIT)
     // For osrEntrypoint that are in inner loop, this maps their bytecode to the bytecode
@@ -335,6 +337,11 @@ public:
     WriteBarrier<CodeBlock> m_osrEntryBlock;
     unsigned osrEntryRetry { 0 };
     bool abandonOSREntry { false };
+    bool isKeptForReplacement { false };
+    uint8_t osrEntryMoves { 0 };
+    int8_t checksInInlinedLoops { 0 }; // Less those in other loops.
+    BytecodeIndex loopEnteredForReplacement;
+    CallFrame* frameThatMissedOSREntry { nullptr }; // Only to be compared.
 #endif // ENABLE(FTL_JIT)
 };
 

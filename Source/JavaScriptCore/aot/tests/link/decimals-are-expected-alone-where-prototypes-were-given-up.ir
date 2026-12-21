@@ -1,0 +1,124 @@
+# The method returns one of two prototypes, of which the flow names neither.
+# class Vec { negate() { return sink.has ? Vec.prototype : Other.prototype; } } class Other {} const twice = x => x.negate().negate(); sink(new Vec(), () => typeof twice(new Decimal("1")), () => typeof twice(new Vec()));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f4 v2 may meet decimals
+# HELD-NEXT: call f4 v4 meets decimals alone
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f4 v2 may meet decimals
+# OLDEST-NEXT: call f4 v4 meets decimals alone
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f4 v2 may meet decimals
+# SCATTERED-NEXT: call f4 v4 meets decimals alone
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Vec" module=m0 constructor=f1 place=6
+layout L1 kind=Instance name="Other" module=m0 constructor=f3 place=84
+variable g0 name="Vec" module=m0 declared={type=absent|f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=1
+variable g1 name="Other" module=m0 declared={type=absent|f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=4
+variable g2 name="twice" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=6
+variable g3 name="Vec" module=m0 declared={type=absent|f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=7
+variable g4 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=29
+variable g5 module=m0 declared={type=f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=37
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g4
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="negate"
+    v5 = FinishClass v1 layout=L0
+    v6 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    PutModuleVariable v6 variable=g3
+    v8 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    PutModuleVariable v8 variable=g0
+    v10 = NewClosure function=f3
+    v11 = NewClass v10 layout=L1
+    PutModuleVariable v11 variable=g5
+    v13 = FinishClass v11 layout=L1
+    v14 = Convert v13 declared={type=f3 flags=[IsFromCompiler]}
+    v15 = Convert v13 declared={type=f3 flags=[IsFromCompiler]}
+    PutModuleVariable v15 variable=g1
+    v17 = NewClosure function=f4
+    PutModuleVariable v17 variable=g2
+    v19 = Builtin builtin=GlobalThis
+    v20 = PropGet v19 key="sink" [isFreeName]
+    v21 = Construct v8 calleeName="Vec"
+    v22 = NewClosure function=f5
+    v23 = NewClosure function=f6
+    v24 = Call v20, -, v21, v22, v23 calleeName="sink"
+    v25 = Undefined
+    Return v25
+}
+function f1 name="Vec" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    v3 = Convert v2 declared={type=L0}
+    Return v3
+}
+function f2 name="negate" module=m0 kind=Method flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = PropGet v1 key="has"
+    v3 = ToBoolean v2
+    Branch v3 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v4):
+    v5 = GetModuleVariable variable=g3
+    v6 = CheckInitialized v5 name="Vec"
+    v7 = PropGet v6 key="prototype"
+    Jump -> next b3(v7)
+  b2(v8):
+    v9 = GetModuleVariable variable=g1
+    v10 = CheckInitialized v9 name="Other"
+    v11 = PropGet v10 key="prototype"
+    Jump -> next b3(v11)
+  b3(v12):
+    Return v12
+}
+function f3 name="Other" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L1
+    v2 = NewObject v1 layout=L1
+    v3 = Convert v2 declared={type=L1}
+    Return v3
+}
+function f4 name="twice" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsFromCompiler, IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = PropGet v0 key="negate"
+    v2 = Call v1, v0 calleeKey="negate" calleeName="x.negate"
+    v3 = PropGet v2 key="negate"
+    v4 = Call v3, v2 calleeKey="negate" calleeName="negate"
+    ReturnCall v4
+}
+function f5 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g2
+    v1 = CheckInitialized v0 name="twice"
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="Decimal" [isFreeName]
+    v4 = String string="1"
+    v5 = Construct v3, -, v4 calleeName="Decimal"
+    v6 = Call v1, -, v5 calleeName="twice"
+    v7 = TypeOf v6
+    Return v7
+}
+function f6 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g2
+    v1 = CheckInitialized v0 name="twice"
+    v2 = GetModuleVariable variable=g0
+    v3 = CheckInitialized v2 name="Vec"
+    v4 = Construct v3 calleeName="Vec"
+    v5 = Call v1, -, v4 calleeName="twice"
+    v6 = TypeOf v5
+    Return v6
+}

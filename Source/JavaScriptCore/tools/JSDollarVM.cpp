@@ -93,6 +93,7 @@
 #include "VMInspector.h"
 #include "VMTrapsInlines.h"
 #include "WasmCapabilities.h"
+#include "Watchdog.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "BufferAccessorRegistry.h"
 #include "JSArrayBufferView.h"
@@ -2213,6 +2214,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
 static JSC_DECLARE_HOST_FUNCTION(functionGC);
 static JSC_DECLARE_HOST_FUNCTION(functionCallWithTimeLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionCallWithWatchdog);
 static JSC_DECLARE_HOST_FUNCTION(functionCancelTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
@@ -5371,6 +5373,30 @@ JSC_DEFINE_HOST_FUNCTION(functionHeapExtraMemorySize, (JSGlobalObject* globalObj
     return JSValue::encode(jsNumber(globalObject->vm().heap.extraMemorySize()));
 }
 
+// Usage: $vm.callWithWatchdog(function, ms, callback), with --watchdog and one at a time. When the time is up, what handles the trap calls
+// the callback, and the function goes on.
+JSC_DEFINE_HOST_FUNCTION(functionCallWithWatchdog, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue function = callFrame->argument(0);
+    JSValue callback = callFrame->argument(2);
+    if (!Options::watchdog() || !function.isCallable() || !callFrame->argument(1).isUInt32() || !callback.isCallable())
+        return throwVMTypeError(globalObject, scope, "expected --watchdog, a function, a number of milliseconds and a function"_s);
+
+    Ref watchdog = vm.ensureWatchdog();
+    watchdog->setTimeLimit(Seconds::fromMilliseconds(callFrame->argument(1).asUInt32()), [](JSGlobalObject* globalObject, void* callback, void*) {
+        SuspendExceptionScope suspendedException(globalObject->vm());
+        NakedPtr<Exception> exception;
+        call(globalObject, static_cast<JSObject*>(callback), JSC::getCallData(static_cast<JSObject*>(callback)), jsUndefined(), ArgList(), exception);
+        return !!exception;
+    }, asObject(callback));
+    JSValue result = call(globalObject, function, JSC::getCallData(function), jsUndefined(), ArgList());
+    watchdog->setTimeLimit(Seconds::fromMilliseconds(Options::watchdog()));
+    RELEASE_AND_RETURN(scope, JSValue::encode(result));
+}
+
 #if USE(BUN_JSC_ADDITIONS)
 // Everything the heap counted as allocated so far, cells and reported extra memory. Collections are paced on it.
 JSC_DEFINE_HOST_FUNCTION(functionHeapTotalBytesAllocated, (JSGlobalObject* globalObject, CallFrame*))
@@ -6340,6 +6366,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "abort"_s, functionCrash, 0);
     addFunction(vm, allowIfNotFuzz, "crash"_s, functionCrash, 0);
     addFunction(vm, allowIfNotFuzz, "callWithTimeLimit"_s, functionCallWithTimeLimit, 2);
+    addFunction(vm, allowIfNotFuzz, "callWithWatchdog"_s, functionCallWithWatchdog, 3);
     addFunction(vm, allowIfNotFuzz, "cancelTermination"_s, functionCancelTermination, 0);
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);

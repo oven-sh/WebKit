@@ -72,6 +72,8 @@
 
 namespace JSC {
 
+enum class DecimalOperation : uint8_t;
+
 namespace DOMJIT {
 class GetterSetter;
 class CallDOMGetterSnippet;
@@ -927,6 +929,64 @@ public:
         children.reset();
         m_opInfo = structure;
         m_opInfo2 = OpInfoWrapper();
+    }
+
+    void convertPhiToNewDecimal(RegisteredStructure structure, Node* low, Node* upper, Node* object)
+    {
+        ASSERT(m_op == Phi);
+        setOpAndDefaultFlags(NewDecimal);
+        m_opInfo = structure;
+        m_opInfo2 = OpInfoWrapper();
+        children = AdjacencyList(AdjacencyList::Fixed, Edge(low, KnownStorageUse), Edge(upper, KnownStorageUse), Edge(object));
+    }
+
+    // The object is empty where there is none yet.
+    void convertPhiToNewObject(RegisteredStructure structure, Node* object)
+    {
+        ASSERT(m_op == Phi);
+        setOpAndDefaultFlags(NewObject);
+        m_opInfo = structure;
+        m_opInfo2 = OpInfoWrapper();
+        children = AdjacencyList(AdjacencyList::Fixed, Edge(object));
+    }
+
+    bool isObjectMadeOfPhi() { return m_op == NewObject && child1(); }
+    bool mayBeObjectAtHand()
+    {
+        if (m_op == MaterializeNewObject)
+            return objectMaterializationData().m_properties.contains(PromotedLocationDescriptor(ObjectAtHandPLoc));
+        return isObjectMadeOfPhi() && !child1()->isConstant();
+    }
+
+    // From 1: a place in the frame for an object and its words. See DecimalReusePhase.
+    bool hasSlotOfReusedDecimal() { return m_op == NewDecimal || m_op == GetDecimalWord || m_op == ForgetReusedDecimal || m_op == MaterializeNewObject; }
+    unsigned slotOfReusedDecimal()
+    {
+        ASSERT(hasSlotOfReusedDecimal());
+        return m_op == MaterializeNewObject ? objectMaterializationData().m_slotOfReusedObject : m_opInfo2.as<unsigned>();
+    }
+    void setSlotOfReusedDecimal(unsigned slot)
+    {
+        ASSERT(hasSlotOfReusedDecimal());
+        if (m_op == MaterializeNewObject)
+            objectMaterializationData().m_slotOfReusedObject = slot;
+        else
+            m_opInfo2 = slot;
+    }
+    bool overwritesReusedDecimal() { return (m_op == NewDecimal || m_op == MaterializeNewObject) && (flags() & NodeMiscFlag1); }
+    void setOverwritesReusedDecimal()
+    {
+        ASSERT(m_op == NewDecimal || m_op == MaterializeNewObject);
+        mergeFlags(NodeMiscFlag1);
+    }
+
+    void convertToPhantomNewDecimal()
+    {
+        ASSERT(m_op == NewDecimal);
+        setOpAndDefaultFlags(PhantomNewDecimal);
+        m_opInfo = OpInfoWrapper();
+        m_opInfo2 = OpInfoWrapper();
+        children = AdjacencyList();
     }
 
     void convertToPhantomNewPromise()
@@ -1847,10 +1907,71 @@ public:
         return Edge(this, defaultUseKind());
     }
 
+    bool hasDecimalOperation() const
+    {
+        switch (op()) {
+        case DecimalArith:
+        case DecimalScale:
+        case DecimalTest:
+        case DecimalToNumber:
+        case DecimalToString:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    DecimalOperation decimalOperation() const
+    {
+        ASSERT(hasDecimalOperation());
+        return m_opInfo.as<DecimalOperation>();
+    }
+
+    // A Decimal128::RoundingMode.
+    unsigned decimalRoundingMode() const
+    {
+        ASSERT(op() == DecimalScale);
+        return m_opInfo2.as<unsigned>();
+    }
+
+    // A CheckStructure that has the origin of an instruction which has nothing to do with it.
+    void setIsCheckOfDecimalPhi() { mergeFlags(NodeMiscFlag1); }
+    bool isCheckOfDecimalPhi() { return flags() & NodeMiscFlag1; }
+
+    // What is no JSFunction gets a cell that is no executable.
+    bool getsExecutableOfAnyValue() const
+    {
+        ASSERT(op() == GetExecutable);
+        return m_opInfo.as<bool>();
+    }
+
+    // The node exits for values that it does not take, unless the edge rules them out.
+    Edge& argumentOfDecimalNode()
+    {
+        ASSERT(op() == ToDecimal || op() == DecimalScale);
+        return op() == ToDecimal ? child1() : child3();
+    }
+
+    uint64_t decimalWord() const
+    {
+        ASSERT(op() == DecimalWordConstant);
+        return m_opInfo.as<uint64_t>();
+    }
+
+    // 0 is the low one.
+    unsigned decimalWordIndex() const
+    {
+        ASSERT(op() == GetDecimalWord);
+        return m_opInfo.as<unsigned>();
+    }
+
     bool isTuple() const
     {
         switch (op()) {
         case EnumeratorNextUpdateIndexAndMode:
+        case ToDecimal:
+        case DecimalArith:
+        case DecimalScale:
         case StringIteratorNext:
         case StringIteratorNextWithUndefined:
         case MapIteratorNext:
@@ -1897,6 +2018,9 @@ public:
         ASSERT(isTuple());
         switch (op()) {
         case EnumeratorNextUpdateIndexAndMode:
+        case ToDecimal:
+        case DecimalArith:
+        case DecimalScale:
         case StringIteratorNext:
         case StringIteratorNextWithUndefined:
         case MapIteratorNext:
@@ -2227,6 +2351,7 @@ public:
         case StringReplaceRegExp:
         case StringReplaceString:
         case ToObject:
+        case DecimalToNumber:
         case CallNumberConstructor:
         case CallObjectConstructor:
         case MapGet:
@@ -2551,6 +2676,7 @@ public:
         case MaterializeNewInternalFieldObject:
         case NewObject:
         case NewInternalFieldObject:
+        case NewDecimal:
         case NewPromise:
         case NewStringObject:
         case NewRegExpUntyped:
@@ -2764,6 +2890,7 @@ public:
         case PhantomNewAsyncFunction:
         case PhantomNewAsyncGeneratorFunction:
         case PhantomNewInternalFieldObject:
+        case PhantomNewDecimal:
         case PhantomNewPromise:
         case PhantomCreateActivation:
         case PhantomNewRegExp:

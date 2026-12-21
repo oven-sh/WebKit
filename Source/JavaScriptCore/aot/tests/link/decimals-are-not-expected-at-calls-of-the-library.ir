@@ -1,0 +1,77 @@
+# Nor is a method of the library taken to take one. Here add() and the second arrow function stand in a module of the library.
+# const one = new Decimal("1"); class Bag { add(x) { return x; } } sink(new Bag(), x => x.add(one), x => x.add(x), x => x.unit);
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f3 v4 meets decimals alone
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f3 v4 meets decimals alone
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f3 v4 meets decimals alone
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+module m1 path="/$bun/js/library.ts" displayPath="/$bun/js/library.ts" flags=[IsLibrary]
+entry module=m0
+layout L0 kind=Instance name="Bag" module=m0 constructor=f1 place=36
+variable g0 name="one" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=1
+variable g1 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=26
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g1
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="add"
+    v5 = FinishClass v1 layout=L0
+    v6 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v7 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="Decimal" [isFreeName]
+    v10 = String string="1"
+    v11 = Construct v9, -, v10 calleeName="Decimal"
+    PutModuleVariable v11 variable=g0
+    v13 = Builtin builtin=GlobalThis
+    v14 = PropGet v13 key="sink" [isFreeName]
+    v15 = Construct v7 calleeName="Bag"
+    v16 = NewClosure function=f3
+    v17 = NewClosure function=f4
+    v18 = NewClosure function=f5
+    v19 = Call v14, -, v15, v16, v17, v18 calleeName="sink"
+    v20 = Undefined
+    Return v20
+}
+function f1 name="Bag" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    v3 = Convert v2 declared={type=L0}
+    Return v3
+}
+function f2 name="add" module=m1 kind=Method flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsFromCompiler, IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    Return v0
+}
+function f3 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = PropGet v0 key="add"
+    v2 = GetModuleVariable variable=g0
+    v3 = CheckInitialized v2 name="one"
+    v4 = Call v1, v0, v3 calleeKey="add" calleeName="x.add"
+    ReturnCall v4
+}
+function f4 module=m1 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = PropGet v0 key="add"
+    v2 = Call v1, v0, v0 calleeKey="add" calleeName="x.add"
+    ReturnCall v2
+}
+function f5 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="unit"
+    Return v1
+}

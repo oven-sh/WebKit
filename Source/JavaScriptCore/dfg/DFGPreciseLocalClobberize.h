@@ -103,6 +103,9 @@ private:
         functor(operand);
     }
     
+    // As in isAllowedReceiverFunctionForCallerAndArguments(): not arrow functions and methods.
+    static bool hasArgumentsProperty(InlineCallFrame* inlineCallFrame) { return inlineCallFrame->baselineCodeBlock->unlinkedCodeBlock()->parseMode() == SourceParseMode::NormalFunctionMode; }
+
     void readTop()
     {
         auto readWorld = [&] (Node* node) {
@@ -118,7 +121,7 @@ private:
 
             // Read all of the inline arguments and call frame headers that we didn't already capture.
             for (InlineCallFrame* inlineCallFrame = node->origin.semantic.inlineCallFrame(); inlineCallFrame; inlineCallFrame = inlineCallFrame->getCallerInlineFrameSkippingTailCalls()) {
-                if (!inlineCallFrame->isInStrictContext()) {
+                if (!inlineCallFrame->isInStrictContext() && (!m_graph.m_learnsFromExitSitesAlone || hasArgumentsProperty(inlineCallFrame))) {
                     for (unsigned i = inlineCallFrame->m_argumentsWithFixup.size(); i--;)
                         m_read(VirtualRegister(inlineCallFrame->stackOffset + virtualRegisterForArgumentIncludingThis(i).offset()));
                 }

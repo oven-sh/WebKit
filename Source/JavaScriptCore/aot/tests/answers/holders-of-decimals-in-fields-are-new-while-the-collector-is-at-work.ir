@@ -1,0 +1,12 @@
+# It may find the older one there at any time. One that only the frame names is colored before the program goes on.
+# PROGRAM-OF: holders-of-decimals-take-turns-in-fields-and-variables.ir
+# JSC-OPTIONS: --useDecimal=1
+# REQUIRES: x86_64
+# RUN: emit f2
+# CHECK: = Load8Z({{*}}collectorState
+# CHECK-NEXT: = Equal(
+# CHECK-NEXT: = Branch(
+# CHECK-NOT: = Patch(
+# CHECK: offset = 0, collectorState
+# CHECK: AOTObject_orderWord
+# CHECK: AOTObject_shapeWord

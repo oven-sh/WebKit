@@ -197,6 +197,21 @@ RegisterID* RegExpNode::emit(BytecodeGenerator& generator, RegisterID* dst, Uniq
     return generator.emitNewRegExp(dst, regExp);
 }
 
+// ------------------------------ DecimalNode ---------------------------------
+
+__attribute__((minsize)) RefPtr<RegisterID> DecimalNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
+{
+    if (dst == generator.ignoredResult())
+        return nullptr;
+
+    RefPtr<RegisterID> result = generator.finalDestination(dst);
+    RefPtr<RegisterID> function = generator.moveLinkTimeConstant(generator.newTemporary(), LinkTimeConstant::decimalLiteral);
+    CallArguments arguments(generator, nullptr, 1);
+    generator.emitLoad(arguments.thisRegister(), jsUndefined());
+    generator.emitLoad(arguments.argumentRegister(0), m_isNegative ? generator.parserArena().identifierArena().makeDecimalIdentifier(generator.vm(), *m_value, true) : m_value);
+    return generator.emitCall(result.get(), function.get(), NoExpectedFunction, arguments, divot(), divotStart(), divotEnd(), DebuggableCall::No);
+}
+
 // ------------------------------ ThisNode -------------------------------------
 
 RefPtr<RegisterID> ThisNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)

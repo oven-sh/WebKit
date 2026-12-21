@@ -957,6 +957,9 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
         uint32_t first = row ? endsOfNamesOfRows[row - 1] : 0;
         return namesOfRows.span().subspan(first, endsOfNamesOfRows[row] - first);
     }
+    Vector<uint32_t> rootsWhereDecimalsAloneArrive;
+    Vector<uint32_t> rootsHandedCallbacksWithDecimals;
+    Vector<uint32_t> callsThatHandCallbacksWithDecimals;
     Vector<uint32_t> rootsFromInFrontThatLoopsReckonWith;
     Vector<uint32_t> rootsMadeInTurnsThatLoopsReckonWith;
     Vector<uint32_t> rootsThatOperatorsOutsideLoopsReckonWith;
@@ -1955,12 +1958,110 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
     }
 }
 
+#if COMPILER(CLANG)
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
+
+static BodySpeculationCache& usesOfValues(Walker&, const BodyIndex&);
+
+void sayWhetherCallMeetsDecimals(Walker& walker, const BodyValue& call, Draft& draft)
+{
+    // What was taken for a list has failed the test.
+    if (draft.methodOfReceiverAsMade() && !draft.methodIsNamedByKeyAlone() && walker.code().at(walker.currentBlock()).keepsSitesThoughRare && std::ranges::binary_search(usesOfValues(walker, walker.currentBodyIndex()).callsThatHandCallbacksWithDecimals, call.id().index()))
+        draft.setMethodOfReceiverAsMade({ });
+    if (const LinkedCallOnDecimals* seen = walker.facts().held().findCallOnDecimals(walker.currentFunction(), call.id())) {
+        draft.setMeetsDecimalsAlone(!seen->mayMeetOtherObjects);
+        draft.setMayMeetDecimals(seen->mayMeetOtherObjects);
+    }
+}
+
+static NEVER_INLINE bool readsMethodForCallOnDecimals(const Walker& walker, ValueID read)
+{
+    ValueID call = walker.currentBodyIndex().opcodeOf(read) == Opcode::PropGet ? walker.currentBodyIndex().onlyUsingValue(read) : ValueID();
+    return call && walker.facts().held().findCallOnDecimals(walker.currentFunction(), call);
+}
+
+bool Walker::isPartOfCallOnDecimals(const Draft& draft) const
+{
+    if (!isWrittenInTopFrame(draft))
+        return false;
+    return draft.opcode == Opcode::PropGet ? readsMethodForCallOnDecimals(*this, draft.inputValueGiven) : draft.inputValueGiven && facts().held().findCallOnDecimals(currentFunction(), draft.inputValueGiven);
+}
+
+static bool holdsForCallbackOrWhatItCalls(const Walker& walker, FunctionID callback, NOESCAPE const ScopedLambda<bool(FunctionID)>& test)
+{
+    auto isSmall = [&](FunctionID function) {
+        static constexpr uint32_t mostOperations = 40;
+        const ThinSummary& summary = walker.facts().summaries().at(function);
+        return !summary.has(SummaryTrait::HasLoops) && summary.numberOfOperations <= mostOperations && !walker.program().at(function).isCoroutine();
+    };
+    return isSmall(callback) && (test(callback) || std::ranges::any_of(walker.facts().held().callsOf(callback), [&](const LinkedCall& call) { return isSmall(call.callee) && test(call.callee); }));
+}
+
+// The copy takes the callback in, so that a total stays in one object. No function is copied into its own copy, and the inner loop has more turns.
+static std::optional<bool> copyPaysForCallbackWithDecimals(const Walker& walker, FunctionID callback, PropertyKeyID method, FunctionID callee)
+{
+    const LinkTables& held = walker.facts().held();
+    auto computesWithDecimals = [&](FunctionID passed) {
+        return holdsForCallbackOrWhatItCalls(walker, passed, scopedLambda<bool(FunctionID)>([&](FunctionID function) { return !held.callsOnDecimalsIn(function).empty(); }));
+    };
+    bool callsItAgain = holdsForCallbackOrWhatItCalls(walker, callback, scopedLambda<bool(FunctionID)>([&](FunctionID function) {
+        return std::ranges::contains(held.callsOf(function), callee, &LinkedCall::callee)
+            || std::ranges::any_of(held.callbacksPassedIn(function), [&](const LinkedCallback& inner) { return inner.method == method && inner.callback != callback && computesWithDecimals(inner.callback); });
+    }));
+    if (callsItAgain)
+        return false;
+    return computesWithDecimals(callback) ? std::optional(true) : std::nullopt;
+}
+
+std::optional<bool> copyPaysForDecimals(const Walker& walker, Reference callback, PropertyKeyID method, FunctionID callee)
+{
+    TypeID type = callback ? walker.typeOf(callback) : TypeID();
+    FunctionID function = type && walker.types().at(type).isObject() ? singleFunctionOf(walker.types(), walker.types().at(type)) : FunctionID();
+    return function ? copyPaysForCallbackWithDecimals(walker, function, method, callee) : std::nullopt;
+}
+
+static NEVER_INLINE void collectRootsWhereDecimalsAloneArrive(const Walker& walker, const BodyIndex& index, BodySpeculationCache& kept)
+{
+    if (kept.rootsOfValuesWithMarks.isEmpty())
+        return;
+    for (const LinkedCallback& passed : walker.facts().held().callbacksPassedIn(walker.currentFunction())) {
+        if (index.opcodeOf(passed.site) != Opcode::Call || !copyPaysForCallbackWithDecimals(walker, passed.callback, passed.method, { }).value_or(false))
+            continue;
+        kept.rootsHandedCallbacksWithDecimals.append(kept.rootOf(index.value(passed.site).as<Opcode::Call>().thisValueOperand().index()));
+        kept.callsThatHandCallbacksWithDecimals.append(passed.site.index());
+    }
+    std::ranges::sort(kept.rootsHandedCallbacksWithDecimals);
+    std::ranges::sort(kept.callsThatHandCallbacksWithDecimals);
+    Vector<uint32_t>& roots = kept.rootsWhereDecimalsAloneArrive;
+    for (const LinkedCallOnDecimals& seen : walker.facts().held().callsOnDecimalsIn(walker.currentFunction())) {
+        if (!seen.mayMeetOtherObjects && index.opcodeOf(seen.site) == Opcode::Call)
+            roots.append(kept.rootOf(index.value(seen.site).as<Opcode::Call>().thisValueOperand().index()));
+    }
+    for (uint32_t number = 0; !roots.isEmpty() && index.opcodes().contains(Opcode::InstanceOf) && number < index.numberOfValues(); ++number) {
+        if (index.isParameter(ValueID(number)) || index.opcodeOf(ValueID(number)) != Opcode::InstanceOf)
+            continue;
+        auto test = index.value(ValueID(number)).as<Opcode::InstanceOf>();
+        ValueID constructor = index.stripCasts(test.constructorOperand());
+        bool asksForDecimal = !index.isParameter(constructor) && index.opcodeOf(constructor) == Opcode::PropGet && walker.program().namesDecimalConstructor(index.value(constructor).as<Opcode::PropGet>().key());
+        if (!asksForDecimal)
+            roots.removeAll(kept.rootOf(test.valueOperand().index()));
+    }
+    std::ranges::sort(roots);
+}
+
+#if COMPILER(CLANG)
+#pragma clang attribute pop
+#endif
+
 static void collectValueUses(Walker& walker, const BodyIndex& index, BodySpeculationCache& kept)
 {
     if (index.hasLoops())
         collectValueUsesOfBody<true>(walker, index, kept);
     else
         collectValueUsesOfBody<false>(walker, index, kept);
+    if (walker.program().expectsDecimals) [[unlikely]]
+        collectRootsWhereDecimalsAloneArrive(walker, index, kept);
 }
 
 static BodySpeculationCache& bodySpeculationCache(const BodyIndex& index)
@@ -3593,6 +3694,31 @@ static DetailedExpectation expectationOfListHandedFunctionWrittenInPlaceForGuess
     if (!std::ranges::binary_search(kept.rootsHandedFunctionsWrittenInPlace, kept.rootOf(input.index())))
         return { };
     return { walker.types().builtinClass(BuiltinClasses::Array), false };
+}
+
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static NEVER_INLINE bool isListHandedCallbackWithDecimals(Walker& walker, ValueID input)
+{
+    const BodySpeculationCache& kept = usesOfValues(walker, walker.currentBodyIndex());
+    const Program& program = walker.program();
+    if (kept.rootsHandedCallbacksWithDecimals.isEmpty() || !std::ranges::binary_search(kept.rootsHandedCallbacksWithDecimals, kept.rootOf(input.index())))
+        return false;
+    return std::ranges::all_of(walker.namesUsedOff(input), [&](PropertyKeyID key) {
+        BuiltinName name = liesInThread(key) ? BuiltinName() : program.builtinNameOf(key);
+        return name && std::ranges::contains(program.builtins().classesWithInstanceMember(name), BuiltinClassID(BuiltinClasses::Array));
+    });
+}
+
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static NEVER_INLINE bool readsMethodForCallbackWithDecimals(Walker& walker, const BodyValue& read)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID call = walker.facts().held().callbacksPassedIn(walker.currentFunction()).empty() ? ValueID() : index.onlyUsingValue(read.id());
+    return call && std::ranges::binary_search(usesOfValues(walker, index).callsThatHandCallbacksWithDecimals, call.index()) && index.value(call).calleeOperand() == read.id();
 }
 
 static bool turnsCallReaderOfCharactersForGuesses(const Walker& walker, const BodyIndex& index)
@@ -5996,6 +6122,8 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         return byName;
     if (DetailedExpectation ofList = firstUsed ? expectationOfListHandedFunctionWrittenInPlaceForGuesses(walker, input) : DetailedExpectation(); ofList.type)
         return ofList;
+    if (walker.program().expectsDecimals && firstUsed && isListHandedCallbackWithDecimals(walker, input)) [[unlikely]]
+        return { types.builtinClass(BuiltinClasses::Array), false };
     std::optional<BodyUser> firstUser = firstUsed || !index.hasLoops() ? std::nullopt : index.firstUser(input);
     bool isReadByKeyFirst = firstUser && firstUser->kind == BodyUseKind::Operand && index.opcodeOf(firstUser->value) == Opcode::ElemGet && index.value(firstUser->value).operand(0) == input;
     auto isUninformativeOrNumeric = [&](TypeID proven) {
@@ -6174,6 +6302,25 @@ static NEVER_INLINE void weighGuessByNames(Walker& walker, ValueID input, Detail
     }
 }
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static NEVER_INLINE void dropLayoutsExpectedWhereDecimalsAloneArrive(Walker& walker, ValueID input, DetailedExpectation& expectation)
+{
+    const BodySpeculationCache& kept = usesOfValues(walker, walker.currentBodyIndex());
+    if (kept.rootsWhereDecimalsAloneArrive.isEmpty() || !std::ranges::binary_search(kept.rootsWhereDecimalsAloneArrive, kept.rootOf(input.index())))
+        return;
+    TypeArena& types = walker.types();
+    if (!types.at(expectation.type).hasObjects())
+        return;
+    TypeID objects = types.withOnlyObjects(expectation.type);
+    if (!types.at(objects).hasOnlyLayouts() || types.at(objects).hasOnlyClosures())
+        return;
+    if (!std::ranges::all_of(walker.namesUsedOff(input), [&](PropertyKeyID name) { return walker.program().decimalsAnswerTo(name); }))
+        return;
+    expectation = { };
+}
+
 static NEVER_INLINE DetailedExpectation findAndRememberExpectationForGuesses(Walker& walker, ValueID input)
 {
     Walker::RememberedExpectation& remembered = walker.rememberedExpectationOf(input);
@@ -6191,6 +6338,8 @@ static NEVER_INLINE DetailedExpectation findAndRememberExpectationForGuesses(Wal
     if (expectation.type && walker.types().at(expectation.type).hasObjects() && isProvenDictionaryForGuesses(walker, input))
         expectation = { };
     refineExpectationOfValue(walker, input, expectation.type, expectation.isDeclared, expectation.restsOnNamesUsedAlone);
+    if (walker.program().expectsDecimals && expectation.type) [[unlikely]]
+        dropLayoutsExpectedWhereDecimalsAloneArrive(walker, input, expectation);
     if (walker.ignoresExpectedTypes() || walker.shufflesExpectedTypes()) [[unlikely]] {
         TypeID found = expectation.type;
         expectation = expectationTakenInPlaceOfWhatIsFoundForGuesses(walker, input, expectation);
@@ -9403,6 +9552,9 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
     if (!failureRestartsIteration && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing)
         callAfterEndedGuard = findCallAfterEndedGuard(walker, value, chosen, inputBlock, begin, end);
     failingWayLeavesCopy &= !callAfterEndedGuard;
+    // They fail the test.
+    if (walker.program().expectsDecimals && failingWayLeavesCopy) [[unlikely]]
+        failingWayLeavesCopy = !readsMethodForCallOnDecimals(walker, ValueID(first));
     BlockID closedArmOfRow = failureRestartsIteration || failingWayLeavesCopy ? BlockID() : walker.closedArmOfRowOfShapeTestsAt(ValueID(first));
     failingWayLeavesCopy |= !!closedArmOfRow;
     takesInBranch &= !failingWayLeavesCopy;
@@ -14168,7 +14320,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
     bool isInLoop = walker.isInLoop();
     if (isLeftWithoutGuessInLongBlock(walker, opcode))
         return GuessOpened::None;
-    if (noGuessIsOpenedWhereWalkStandsForGuesses(walker, isInLoop)) {
+    bool isForCallbackWithDecimals = walker.program().expectsDecimals && readsMethodForCallbackWithDecimals(walker, operation);
+    if (isForCallbackWithDecimals ? walker.isNestedTooDeeply() : noGuessIsOpenedWhereWalkStandsForGuesses(walker, isInLoop)) {
         bool readsStaticField = opcode == Opcode::PropGet && !walker.isNestedTooDeeply() && nameMayOpenGuessOfKeyOrdersForGuesses(walker, operation) && readDeclaredStaticField(walker, operation);
         return readsStaticField ? GuessOpened::WithArms : GuessOpened::None;
     }
@@ -14340,7 +14493,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         bool isCallbackOfSubclass = false;
         bool isOnlyExpected = expectation.type && !expectation.isDeclared && !expectation.isHeld;
         bool isCallbackPassedByName = false;
-        if (isCalleeRead && (expectation.isDeclared || isOnlyExpected) && walker.has(Mechanism::Guesses) && walker.has(Mechanism::Inlining) && hasKnownCallbackArgument(walker.program(), index, operation, isCallbackPassedByName)) {
+        bool isCallbackWithDecimals = isForCallbackWithDecimals && expectation.type;
+        if (isCalleeRead && (expectation.isDeclared || isOnlyExpected || isCallbackWithDecimals) && walker.has(Mechanism::Guesses) && walker.has(Mechanism::Inlining) && (hasKnownCallbackArgument(walker.program(), index, operation, isCallbackPassedByName) || isCallbackWithDecimals)) {
             const ClassPart* onlyClass = singleBuiltinClassOf(walker.types(), walker.types().at(walker.types().withoutNullish(expectation.type)));
             ValueID call = index.onlyUsingValue(operation.id());
             uint32_t firstValue = block.firstValue().index();
@@ -14352,7 +14506,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
             bool isDeclaredTable = expectation.isDeclared && onlyClass && (onlyClass->builtinClass == BuiltinClasses::Map || onlyClass->builtinClass == BuiltinClasses::Set || (isList && provenForm == TypedForm::BuiltOnObjectAsMade && isReadOutOfVariableOfFileThatStays(walker, operation.objectOperand())));
             bool isCopiedInLoop = isInLoop && isList && !isCallbackPassedByName && isExpectedToBeListOfNumbers(walker, walker.types().withoutNullish(expectation.type)) && passesClosureWithoutCalls(walker, index, index.value(call));
             isCallbackOfSubclass = stretchReachesCall && isOfSubclass;
-            isCallbackIteration = isCallbackOfSubclass || (stretchReachesCall && (isDeclaredTable || isCopiedInLoop || (isOnlyExpected && isList)));
+            isCallbackIteration = isCallbackOfSubclass || (stretchReachesCall && (isDeclaredTable || isCopiedInLoop || ((isOnlyExpected || isCallbackWithDecimals) && isList)));
             if (isCopiedInLoop && isCallbackIteration && !isDeclaredTable)
                 walker.count(StatisticID::NumberCallbacksCopiedInLoops);
         }
@@ -14472,6 +14626,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
             stretch.end = index.onlyUsingValue(operation.id()).index() + 1 - block.firstValue().index();
             stretch.numberOfTypedOperations = least;
         }
+        if (isCallbackIteration && isCallbackWithDecimals)
+            stretch.end = std::max(stretch.end, index.onlyUsingValue(operation.id()).index() + 1 - block.firstValue().index());
         if (proofOutlivesStretch && stretch.numberOfTypedOperations < least && (stretch.looksWhetherValueIsAsMade || !stretch.firstAccessesToSlots.isEmpty() || !stretch.storesThatLookAtCell.isEmpty()) && testAdmitsAllThatIsExpectedForGuesses(walker, operation, operand, operandIndex, expectation.type, chosen->tested)) {
             stretch.end = std::max(stretch.end, begin + 1);
             stretch.numberOfTypedOperations = least;
@@ -14491,6 +14647,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
             walker.count(StatisticID::ShadowedMethodsKeepingIterations);
         chosen->admitsAllThatIsExpected = !otherObjectsAnswerNameToo && !readsShadowedMethod && testAdmitsAllThatIsExpectedForGuesses(walker, operation, operand, operandIndex, expectation.type, chosen->tested);
         chosen->failingSideKeepsSites = isInLoop ? expectation.restsOnNamesUsedAlone : isReachedByLoops(walker) && (expectation.restsOnNamesUsedAlone || isParameterThatFrontEndGuessedByNamesAloneForGuesses(walker, operand) || isParameterInferredFromUse(walker, operand));
+        chosen->failingSideKeepsSites |= isCallbackWithDecimals && !expectation.isDeclared;
         chosen->failingSideIsAsLikely |= otherObjectsAnswerNameToo || readsShadowedMethod || (isParameterOfJoinForGuesses(index, index.stripCasts(operand)) && testedLayoutsAnswerNoNameUsedForGuesses(walker, operand, chosen->tested) && nothingIsKnownOfSomeWayIntoJoinForGuesses(walker, operand));
         chosen->failingSideGuessesAgain = isInLoop && opcode == Opcode::PropGet && operand == object && chosen->layouts && !walker.mayLeaveCopyForCall() && (walker.canRestartIteration() || !walker.isInSpecializedIteration()) && areExpectedOfParsers(walker, chosen->layouts);
         chosen->failingSideIsAsLikely |= chosen->failingSideGuessesAgain;

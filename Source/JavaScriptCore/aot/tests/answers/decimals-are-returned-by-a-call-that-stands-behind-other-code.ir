@@ -1,0 +1,48 @@
+# The read of the method is one run, and the call another. It is the method that was read that counts.
+# sink((a, row) => a.add(row.price), (a, row) => a.lessThan(row.price), (a, f) => a.multiply(f()));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalRuns = 6
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = (f, g, h) => { const D = text => new Decimal(text), show = f => { try { print(String(f())); } catch (error) { print(error.name); } }; show(() => f(D("1.5"), { price: D("2") })); show(() => g(D("1.5"), { price: D("2") })); show(() => h(D("1.5"), () => D("2"))); show(() => f(D("1.5"), { price: 2 })); show(() => f({ add: () => "record" }, { })); show(() => h(D("1.5"), () => { Decimal.prototype.multiply = () => "own"; return D("3"); })); show(() => h(D("1.5"), () => D("2"))); };
+# CHECK: 3.5
+# CHECK-NEXT: true
+# CHECK-NEXT: 3
+# CHECK-NEXT: TypeError
+# CHECK-NEXT: record
+# CHECK-NEXT: 4.5
+# CHECK-NEXT: own
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = NewClosure function=f2
+    v4 = NewClosure function=f3
+    v5 = Call v1, -, v2, v3, v4 calleeName="sink"
+    v6 = Undefined
+    Return v6
+}
+function f1 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add"
+    v3 = PropGet v1 key="price"
+    v4 = Call v2, v0, v3 calleeKey="add" calleeName="a.add"
+    ReturnCall v4
+}
+function f2 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="lessThan"
+    v3 = PropGet v1 key="price"
+    v4 = Call v2, v0, v3 calleeKey="lessThan" calleeName="a.lessThan"
+    ReturnCall v4
+}
+function f3 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function):
+    v2 = PropGet v0 key="multiply"
+    v3 = Call v1 calleeName="f"
+    v4 = Call v2, v0, v3 calleeKey="multiply" calleeName="a.multiply"
+    ReturnCall v4
+}

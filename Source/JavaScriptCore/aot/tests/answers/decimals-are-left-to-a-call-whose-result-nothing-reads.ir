@@ -1,0 +1,63 @@
+# The one run makes a Decimal.
+# class Vec { constructor(x) { this.x = x; } equals(o) { return this.x === o.x; } } sink(box => { box.a.equals(box.b); }, new Vec(1), new Decimal("1"));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(COUNT): compile DecimalRuns
+# COUNT: statistic DecimalRuns 1
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = (f, vec, decimal) => { const D = text => new Decimal(text), show = f => { try { print(String(f())); } catch (error) { print(error.name); } }; show(() => f({ a: vec, b: vec })); show(() => f({ a: decimal, b: decimal })); show(() => f({ a: decimal, b: vec })); };
+# CHECK: undefined
+# CHECK-NEXT: undefined
+# CHECK-NEXT: TypeError
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Vec" module=m0 constructor=f1 fields=[{key="x" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=1
+variable g0 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=27
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g0
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="equals"
+    v5 = FinishClass v1 layout=L0
+    v6 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v7 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="sink" [isFreeName]
+    v10 = NewClosure function=f3
+    v11 = Integer integer=1
+    v12 = Construct v7, -, v11 calleeName="Vec"
+    v13 = Builtin builtin=GlobalThis
+    v14 = PropGet v13 key="Decimal" [isFreeName]
+    v15 = String string="1"
+    v16 = Construct v14, -, v15 calleeName="Decimal"
+    v17 = Call v9, -, v10, v12, v16 calleeName="sink"
+    v18 = Undefined
+    Return v18
+}
+function f1 name="Vec" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    PropSet v4, v1 key="x"
+    v6 = Undefined
+    Return v4
+}
+function f2 name="equals" module=m0 kind=Method flags=[HasThis, HasExplicitName] length=1 thisType={type=L0 flags=[IsExpected]} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: anything):
+    v2 = PropGet v0 key="x"
+    v3 = PropGet v1 key="x"
+    v4 = StrictEq v2, v3
+    Return v4
+}
+function f3 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="a"
+    v2 = PropGet v1 key="equals"
+    v3 = PropGet v0 key="b"
+    v4 = Call v2, v1, v3 calleeKey="equals" calleeName="box.a.equals"
+    v5 = Undefined
+    Return v5
+}

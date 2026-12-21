@@ -939,6 +939,8 @@ void Options::notifyOptionsChanged()
 #if USE(BUN_JSC_ADDITIONS)
     if (isFeatureRemoved(RemovableFeature::JIT))
         Options::useJIT() = false;
+    if (isFeatureRemoved(RemovableFeature::Decimal))
+        Options::useDecimal() = false;
 #endif
     if (!Options::useJIT()) {
         disableAllJITOptions();

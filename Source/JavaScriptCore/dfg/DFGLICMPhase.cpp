@@ -251,7 +251,8 @@ private:
         m_state.initializeTo(data.preHeader);
         ASSERT(m_state.isValid());
         NodeOrigin originalOrigin = node->origin;
-        bool canSpeculateBlindly = !m_graph.hasGlobalExitSite(originalOrigin.semantic, HoistingFailed);
+        bool reliesOnTest = node->op() == CheckStructure && node->isCheckOfDecimalPhi() && node->child1()->prediction() != SpecObjectOther;
+        bool canSpeculateBlindly = !reliesOnTest && !m_graph.hasGlobalExitSite(originalOrigin.semantic, HoistingFailed);
 
         // NOTE: We could just use BackwardsDominators here directly, since we already know that the
         // preHeader dominates fromBlock. But we wouldn't get anything from being so clever, since
@@ -444,6 +445,8 @@ private:
 
         if (node->flags() & NodeHasVarArgs)
             nodeRef = m_graph.addNode(CheckVarargs, originalOrigin, m_graph.copyVarargChildren(node));
+        else if (node->op() == ExtractFromTuple)
+            nodeRef = m_graph.addNode(Check, originalOrigin); // Nothing else may use a tuple.
         else
             nodeRef = m_graph.addNode(Check, originalOrigin, node->children);
         

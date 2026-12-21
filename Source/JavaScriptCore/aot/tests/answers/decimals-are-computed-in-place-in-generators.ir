@@ -1,0 +1,234 @@
+# What is alive across a yield lies in the frame on the heap, whichever way it was made, and a collection finds it there.
+# function* totals(list) { let total = new Decimal(0); for (let i = 0; i < list.length; i++) { total = total.add(list[i]); yield total; } yield total.toString(); } function* kept(list, rate) { for (let i = 0; i < list.length; i++) { const gross = list[i].multiply(rate).round(1), isLarge = gross.greaterThan(rate), text = gross.toFixed({ digits: i }); yield i; yield gross; yield isLarge; yield text; } } function* caught(list, check) { let total = new Decimal(1); try { for (let i = 0; i < list.length; i++) { total = total.add(list[i]); yield i; check(i); } } catch { yield total; } yield total.negate(); } sink(totals, kept, caught, (steps, take) => { for (const value of steps) take(value); });
+# LIBRARY: own
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalRuns >= 9
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, g, h, each) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; const steps = it => show(seen => each(it, value => { seen.push(String(value)); fullGC(); for (let i = 0; i < 1000; i++) fresh.push(new Decimal(fresh.length)); })); class Other extends Decimal { add() { return new Decimal(9); } multiply() { return new Decimal(8); } } await steps(f(amounts)); await steps(f([amounts[0], new Other(2)])); await steps(g([amounts[1], new Other(1)], amounts[2])); await steps(h(amounts, i => { if (i) throw i; })); await steps(h([amounts[0]], () => { })); };
+# CHECK: 0:0.25 1:1 2:2.5 3:5 4:5.05 5:6 5:6 spoiled 0
+# CHECK-NEXT: 0:0.25 1:2.25 1:2.25 spoiled 0
+# CHECK-NEXT: 0:0 1:1.1 2:false 3:1 3:1 4:8 5:true 6:8.0 spoiled 0
+# CHECK-NEXT: 0:0 1:1 2:2 3:-2 spoiled 0
+# CHECK-NEXT: 0:0 1:-1.25 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 module=m0 fields=[{key="digits" declared={type=anything} flags=[IsRequired]}] place=334 ownFieldCount=1
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f2
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]}
+    v4 = NewClosure function=f3
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]}
+    v6 = Builtin builtin=GlobalThis
+    v7 = PropGet v6 key="sink" [isFreeName]
+    v8 = NewClosure function=f4
+    v9 = Call v7, -, v1, v3, v5, v8 calleeName="sink"
+    v10 = Undefined
+    Return v10
+}
+function f1 name="totals" module=m0 flags=[IsGenerator, HasThis, TakesCallee, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: function, v2: undefined|null|string|Array):
+    InitialYield v2, v0
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer
+    v7 = Construct v5, -, v6 calleeName="Decimal"
+    v8 = Convert v7 declared={type=anything flags=[IsExpected]}
+    v9 = Integer
+    v10 = Convert v9 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v8, v10)
+  b1(v11, v12):
+    LoopHint
+    v14 = PropGet v2 key="length"
+    v15 = Less v12, v14
+    Branch v15 -> taken b2(), notTaken b6()
+  b2():
+    v16 = PropGet v11 key="add"
+    v17 = ElemGet v2, v12
+    v18 = Call v16, v11, v17 calleeKey="add" calleeName="total.add"
+    v19 = Convert v18 declared={type=anything flags=[IsExpected]}
+    v20 = Yield v19, v2, v0
+    v21 = ResultAt v20
+    v22 = ResultAt v20 index=1
+    Switch v22 cases=[1, 2] -> case b3(), case b4(), otherwise b5()
+  b3():
+    Throw v21
+  b4():
+    Return v21
+  b5():
+    v23 = Increment v12
+    v24 = Convert v23 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v19, v24)
+  b6():
+    v25 = PropGet v11 key="toString"
+    v26 = Call v25, v11 calleeKey="toString" calleeName="total.toString"
+    v27 = Yield v26, v2, v0
+    v28 = ResultAt v27
+    v29 = ResultAt v27 index=1
+    Switch v29 cases=[1, 2] -> case b7(), case b8(), otherwise b9()
+  b7():
+    Throw v28
+  b8():
+    Return v28
+  b9():
+    v30 = Undefined
+    Return v30
+}
+function f2 name="kept" module=m0 flags=[IsGenerator, HasThis, TakesCallee, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: function, v2: undefined|null|Array, v3: anything):
+    InitialYield v2, v3, v0
+    v5 = Integer
+    v6 = Convert v5 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v6)
+  b1(v7):
+    LoopHint
+    v9 = PropGet v2 key="length"
+    v10 = Less v7, v9
+    Branch v10 -> taken b2(), notTaken b15()
+  b2():
+    v11 = ElemGet v2, v7
+    v12 = PropGet v11 key="multiply"
+    v13 = Call v12, v11, v3 calleeKey="multiply" calleeName="list[i].multiply"
+    v14 = PropGet v13 key="round"
+    v15 = Integer integer=1
+    v16 = Call v14, v13, v15 calleeKey="round" calleeName="round"
+    v17 = PropGet v16 key="greaterThan"
+    v18 = Call v17, v16, v3 calleeKey="greaterThan" calleeName="gross.greaterThan"
+    v19 = PropGet v16 key="toFixed"
+    v20 = NewObject -, v7 layout=L0 fields=[0]
+    v21 = FinishObject v20
+    v22 = Call v19, v16, v21 calleeKey="toFixed" calleeName="gross.toFixed"
+    v23 = Yield v7, v2, v3, v0
+    v24 = ResultAt v23
+    v25 = ResultAt v23 index=1
+    Switch v25 cases=[1, 2] -> case b3(), case b4(), otherwise b5()
+  b3():
+    Throw v24
+  b4():
+    Return v24
+  b5():
+    v26 = Yield v16, v2, v3, v0
+    v27 = ResultAt v26
+    v28 = ResultAt v26 index=1
+    Switch v28 cases=[1, 2] -> case b6(), case b7(), otherwise b8()
+  b6():
+    Throw v27
+  b7():
+    Return v27
+  b8():
+    v29 = Yield v18, v2, v3, v0
+    v30 = ResultAt v29
+    v31 = ResultAt v29 index=1
+    Switch v31 cases=[1, 2] -> case b9(), case b10(), otherwise b11()
+  b9():
+    Throw v30
+  b10():
+    Return v30
+  b11():
+    v32 = Yield v22, v2, v3, v0
+    v33 = ResultAt v32
+    v34 = ResultAt v32 index=1
+    Switch v34 cases=[1, 2] -> case b12(), case b13(), otherwise b14()
+  b12():
+    Throw v33
+  b13():
+    Return v33
+  b14():
+    v35 = Increment v7
+    v36 = Convert v35 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v36)
+  b15():
+    v37 = Undefined
+    Return v37
+}
+function f3 name="caught" module=m0 flags=[IsGenerator, HasThis, TakesCallee, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: function, v2: undefined|null|string|Array, v3: undefined|null|function):
+    InitialYield v2, v3, v0
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="Decimal" [isFreeName]
+    v7 = Integer integer=1
+    v8 = Construct v6, -, v7 calleeName="Decimal"
+    v9 = Convert v8 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1()
+  b1() handler=b9(v9):
+    v10 = Integer
+    v11 = Convert v10 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b2(v9, v11)
+  b2(v12, v13) handler=b9(v12):
+    LoopHint
+    v15 = PropGet v2 key="length"
+    v16 = Less v13, v15
+    Branch v16 -> taken b3(), notTaken b8()
+  b3() handler=b9(v12):
+    v17 = PropGet v12 key="add"
+    v18 = ElemGet v2, v13
+    v19 = Call v17, v12, v18 calleeKey="add" calleeName="total.add"
+    v20 = Convert v19 declared={type=anything flags=[IsExpected]}
+    Jump -> next b4()
+  b4() handler=b9(v20):
+    v21 = Yield v13, v2, v3, v0
+    v22 = ResultAt v21
+    v23 = ResultAt v21 index=1
+    Switch v23 cases=[1, 2] -> case b5(), case b6(), otherwise b7()
+  b5() handler=b9(v20):
+    Throw v22
+  b6() handler=b9(v20):
+    Return v22
+  b7() handler=b9(v20):
+    v24 = Call v3, -, v13 calleeName="check"
+    v25 = Increment v13
+    v26 = Convert v25 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b2(v20, v26)
+  b8() handler=b9(v12):
+    Jump -> next b12(v12)
+  b9(v27) role=CatchHandler:
+    v28 = CatchValue
+    v29 = Yield v27, v2, v3, v0
+    v30 = ResultAt v29
+    v31 = ResultAt v29 index=1
+    Switch v31 cases=[1, 2] -> case b10(), case b11(), otherwise b12(v27)
+  b10():
+    Throw v30
+  b11():
+    Return v30
+  b12(v32):
+    v33 = PropGet v32 key="negate"
+    v34 = Call v33, v32 calleeKey="negate" calleeName="total.negate"
+    v35 = Yield v34, v2, v3, v0
+    v36 = ResultAt v35
+    v37 = ResultAt v35 index=1
+    Switch v37 cases=[1, 2] -> case b13(), case b14(), otherwise b15()
+  b13():
+    Throw v36
+  b14():
+    Return v36
+  b15():
+    v38 = Undefined
+    Return v38
+}
+function f4 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|string|Array, v1: undefined|null|function):
+    v2 = IteratorOpen v0
+    Jump -> next b1()
+  b1():
+    LoopHint
+    v4 = IteratorResume v2
+    v5 = ResultAt v4
+    v6 = ResultAt v4 index=1
+    Branch v5 -> taken b2(), notTaken b3()
+  b2():
+    v7 = Undefined
+    Return v7
+  b3():
+    Jump -> next b4()
+  b4() handler=b5():
+    v8 = Call v1, -, v6 calleeName="take"
+    Jump -> next b1()
+  b5() role=IterationCleanup subject=v2:
+    v9 = CatchException
+    IteratorClose v2 completion=Throw
+    Rethrow v9
+}

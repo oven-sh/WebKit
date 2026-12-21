@@ -73,6 +73,8 @@ enum PromotedLocationKind {
     NewArrayBufferPLoc,
     RegExpObjectRegExpPLoc,
     RegExpObjectLastIndexPLoc,
+    DecimalWordPLoc,
+    ObjectAtHandPLoc,
 };
 
 class PromotedLocationDescriptor {

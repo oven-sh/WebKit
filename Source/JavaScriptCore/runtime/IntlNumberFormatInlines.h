@@ -26,6 +26,7 @@
 #pragma once
 
 #include "BuiltinNames.h"
+#include "DecimalObject.h"
 #include "IntlNumberFormat.h"
 #include "IntlObjectInlines.h"
 #include "IntlPluralRules.h"
@@ -364,6 +365,9 @@ inline IntlMathematicalValue toIntlMathematicalValue(JSGlobalObject* globalObjec
 
     if (auto number = JSBigInt::tryExtractDouble(value))
         return IntlMathematicalValue { number.value() };
+
+    if (auto* decimal = DecimalObject::tryCast(value)) [[unlikely]]
+        return decimal->toIntlMathematicalValue();
 
     JSValue primitive = value.toPrimitive(globalObject, PreferredPrimitiveType::PreferNumber);
     RETURN_IF_EXCEPTION(scope, { });

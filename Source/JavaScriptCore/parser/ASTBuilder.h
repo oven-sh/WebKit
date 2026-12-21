@@ -258,6 +258,13 @@ public:
         return new (m_parserArena) BigIntNode(location, bigInt, radix);
     }
 
+    NEVER_INLINE ExpressionNode* createDecimal(const JSTokenLocation& location, UniquedStringImpl* value, const JSTextPosition& start, const JSTextPosition& end, bool isNegative = false)
+    {
+        m_lastDecimal = new (m_parserArena) DecimalNode(location, value, isNegative);
+        setExceptionLocation(m_lastDecimal, start, end, end);
+        return m_lastDecimal;
+    }
+
     ExpressionNode* createString(const JSTokenLocation& location, UniquedStringImpl* string)
     {
         ASSERT(string);
@@ -1229,6 +1236,8 @@ private:
     Vector<std::pair<int, int>, 10, UnsafeVectorOverflow> m_binaryOperatorStack;
     Vector<std::pair<int, JSTextPosition>, 10, UnsafeVectorOverflow> m_unaryTokenStack;
     int m_evalCount;
+    // An operand that is a literal has just been parsed. So no node needs a virtual function to tell.
+    DecimalNode* m_lastDecimal { nullptr };
 };
 
 ExpressionNode* ASTBuilder::makeTypeOfNode(const JSTokenLocation& location, ExpressionNode* expr, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end)
@@ -1280,6 +1289,10 @@ ExpressionNode* ASTBuilder::makeNegateNode(const JSTokenLocation& location, Expr
         const BigIntNode& bigIntNode = static_cast<const BigIntNode&>(*n);
         return createBigIntFromUnaryOperation(location, !bigIntNode.sign(), bigIntNode);
     }
+
+    // The sign belongs to the literal.
+    if (n == m_lastDecimal) [[unlikely]]
+        return createDecimal(location, m_lastDecimal->value(), m_lastDecimal->divotStart(), m_lastDecimal->divotEnd(), !m_lastDecimal->isNegative());
 
     return new (m_parserArena) NegateNode(location, n);
 }

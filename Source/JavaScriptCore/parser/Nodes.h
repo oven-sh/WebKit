@@ -580,6 +580,21 @@ namespace JSC {
         SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* const m_flags;
     };
 
+    // 1.5m or -1.5m. Every evaluation makes a new Decimal object.
+    class DecimalNode final : public ExpressionNode, public ThrowableExpressionData {
+    public:
+        DecimalNode(const JSTokenLocation&, UniquedStringImpl* value, bool isNegative);
+
+        UniquedStringImpl* value() const { return m_value; }
+        bool isNegative() const { return m_isNegative; }
+
+    private:
+        RefPtr<RegisterID> emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
+
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* const m_value;
+        bool m_isNegative;
+    };
+
     class ThisNode final : public ExpressionNode {
     public:
         ThisNode(const JSTokenLocation&);

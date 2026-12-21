@@ -2248,6 +2248,13 @@ void CodeBlock::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
     }
 #endif // ENABLE(DFG_JIT)
 
+#if ENABLE(FTL_JIT)
+    if (jitType() == JITType::FTLJIT) {
+        if (auto& replaced = m_jitCode->ftl()->m_replacedCodeBlock; replaced && !vm.heap.isMarked(replaced.get()))
+            replaced.clear();
+    }
+#endif
+
     auto updateActivity = [&] {
         if (!VM::useUnlinkedCodeBlockJettisoning())
             return;
@@ -2420,6 +2427,10 @@ void CodeBlock::stronglyVisitStrongReferences(const ConcurrentJSLocker& locker, 
         for (auto& cache : dfgCommon->m_concatKeyAtomStringCaches)
             cache->visitAggregate(visitor);
         visitOSRExitTargets(locker, visitor);
+#endif
+#if ENABLE(FTL_JIT)
+        if (jitType() == JITType::FTLJIT)
+            visitor.append(m_jitCode->ftl()->m_enteringCodeBlock);
 #endif
     }
 #endif
@@ -2957,6 +2968,15 @@ void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mod
     if (DFG::shouldDumpDisassembly())
         dataLog("    Did invalidate ", *this, "\n");
 
+#if ENABLE(FTL_JIT)
+    // What is only kept as a way into loops is not compiled again, nor is an entry that has moved.
+    if (mode == CountReoptimization) {
+        CodeBlock* enteringCodeBlock = jitType() == JITType::FTLJIT ? m_jitCode->ftl()->m_enteringCodeBlock.get() : nullptr;
+        if (jitType() == JITType::DFGJIT ? m_jitCode->dfg()->isKeptForReplacement : enteringCodeBlock && enteringCodeBlock->nextCodeBlockInLoops() != this)
+            mode = DontCountReoptimization;
+    }
+#endif
+
     // Count the reoptimization if that's what the user wanted.
     if (mode == CountReoptimization) {
         // FIXME: Maybe this should call alternative().
@@ -3000,6 +3020,12 @@ void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mod
     }
 #endif // ENABLE(DFG_JIT)
 
+#if ENABLE(FTL_JIT)
+    // With those that were let off, like any code that exits too often.
+    if (reason == Profiler::JettisonDueToOSRExit && jitType() == JITType::FTLJIT && m_jitCode->ftl()->m_enteringCodeBlock)
+        tallyFrequentExitSites(reason);
+#endif
+
     // If this is not true, then this means that we were never the entrypoint. This can happen for OSR entry code blocks.
     if (this == replacement()) {
 #if ENABLE(DFG_JIT)
@@ -3007,7 +3033,7 @@ void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mod
             alternative()->optimizeAfterWarmUp();
 
         if (reason != Profiler::JettisonDueToOldAge && reason != Profiler::JettisonDueToVMTraps)
-            tallyFrequentExitSites();
+            tallyFrequentExitSites(reason);
 #endif // ENABLE(DFG_JIT)
 
         // Jettison can happen during GC. We don't want to install code to a dead executable
@@ -3278,6 +3304,13 @@ void CodeBlock::optimizeSoon()
 #endif
 }
 
+void CodeBlock::optimizeAfterTurns(int32_t turns)
+{
+    dataLogLnIf(Options::verboseOSR(), *this, ": Optimizing after ", turns, " turns.");
+    if (auto* jitData = baselineJITData())
+        jitData->executeCounter().setNewThreshold(turns, this);
+}
+
 void CodeBlock::forceOptimizationSlowPathConcurrently()
 {
     dataLogLnIf(Options::verboseOSR(), *this, ": Forcing slow path concurrently.");
@@ -3370,7 +3403,105 @@ bool CodeBlock::shouldReoptimizeNow()
 
 bool CodeBlock::shouldReoptimizeFromLoopNow()
 {
-    return osrExitCounter() >= exitCountThresholdForReoptimizationFromLoop();
+    uint32_t count = 0;
+    for (CodeBlock* codeBlock = this; codeBlock; codeBlock = codeBlock->nextCodeBlockInLoops())
+        count += codeBlock->osrExitCounter();
+    return count >= exitCountThresholdForReoptimizationFromLoop();
+}
+
+// The handlers that close an iterator throw again.
+bool CodeBlock::mayEndExceptions(std::optional<BytecodeIndex> throwSite) const
+{
+    return m_rareData && m_rareData->m_exceptionHandlers.containsIf([&](const HandlerInfo& handler) {
+        if (throwSite && (throwSite->offset() < handler.start || throwSite->offset() >= handler.end))
+            return false;
+        return handler.type() == HandlerType::Catch || handler.type() == HandlerType::Finally || (handler.type() == HandlerType::SynthesizedCatch && isAsyncFunctionParseMode(m_unlinkedCode->parseMode()));
+    });
+}
+
+bool CodeBlock::mayGetFTLCode() const
+{
+    return Options::useFTLJIT() && !m_didFailFTLCompilation && !ownerExecutable()->neverFTLOptimize();
+}
+
+bool CodeBlock::learnsFromExitSitesAlone()
+{
+#if ENABLE(DFG_JIT)
+    return JSC::JITCode::isOptimizingJIT(jitType()) && m_jitCode->dfgCommon()->m_learnsFromExitSitesAlone;
+#else
+    return false;
+#endif
+}
+
+CodeBlock* CodeBlock::nextCodeBlockInLoops()
+{
+#if ENABLE(FTL_JIT)
+    if (jitType() == JITType::FTLJIT)
+        return m_jitCode->ftl()->m_replacedCodeBlock.get();
+    if (CodeBlock* entryBlock = specialOSREntryBlockOrNull(); entryBlock && entryBlock->m_jitCode->ftl()->m_enteringCodeBlock)
+        return entryBlock;
+#endif
+    return nullptr;
+}
+
+CodeBlock* CodeBlock::wayBackIntoLoops()
+{
+    CodeBlock* replaced = jitType() == JITType::FTLJIT ? nextCodeBlockInLoops() : nullptr;
+    if (!replaced || replaced->isJettisoned())
+        return nullptr;
+    // Without an entry the way is long. To learn from an exit at once is better, until the waits in Baseline code have grown.
+    if (!replaced->specialOSREntryBlockOrNull())
+        return (osrExitCounter() && alternative()->reoptimizationRetryCounter() < 2) || alternative()->m_didFailFTLCompilation ? nullptr : replaced;
+    CodeBlock* entryBlock = replaced->nextCodeBlockInLoops();
+    return entryBlock && !entryBlock->isJettisoned() ? replaced : nullptr;
+}
+
+template<typename Visitor>
+NEVER_INLINE void CodeBlock::visitWayBackIntoLoopsOfReplacement(Visitor& visitor)
+{
+    JSC_REMOVABLE_DEFINITION(Decimal, &CodeBlock::visitWayBackIntoLoopsOfReplacement<Visitor>);
+    if (CodeBlock* replacement = this->replacement())
+        visitor.appendUnbarriered(replacement->wayBackIntoLoops());
+}
+
+template void CodeBlock::visitWayBackIntoLoopsOfReplacement(AbstractSlotVisitor&);
+template void CodeBlock::visitWayBackIntoLoopsOfReplacement(SlotVisitor&);
+
+CodeBlock* CodeBlock::codeBlockToEnterInLoop(BytecodeIndex loop)
+{
+#if ENABLE(FTL_JIT)
+    CodeBlock* replaced = wayBackIntoLoops();
+    if (!replaced || !replaced->m_jitCode->dfg()->tierUpEntryTriggers.contains(loop))
+        return this;
+
+    // The handler of a checkpoint goes by the inline cache, which learns if Baseline code stays to meet what comes again.
+    CodeBlock* entryBlock = replaced->nextCodeBlockInLoops();
+    if (entryBlock && entryBlock->m_jitCode->ftl()->m_hasExitedToCheckpoint && entryBlock->osrExitCounter())
+        return this;
+    return replaced;
+#else
+    UNUSED_PARAM(loop);
+    return this;
+#endif
+}
+
+void CodeBlock::forgetOSRExitsOfDFG()
+{
+#if ENABLE(FTL_JIT)
+    m_osrExitCounter = 0;
+    m_jitCode->dfg()->forgottenExitStubs = dfgJITData()->exitStubs().size();
+#endif
+}
+
+void CodeBlock::giveUpAsWayBackIntoLoops()
+{
+#if ENABLE(FTL_JIT)
+    if (CodeBlock* replacement = this->replacement(); replacement && replacement->nextCodeBlockInLoops() == this) {
+        replacement->m_jitCode->ftl()->m_replacedCodeBlock.clear();
+        alternative()->m_hasGivenUpWayBackIntoLoops = true;
+    }
+    jettison(Profiler::JettisonDueToBaselineLoopReoptimizationTriggerOnOSREntryFail);
+#endif
 }
 
 void CodeBlock::didInstallDFGCode()
@@ -3749,20 +3880,42 @@ bool CodeBlock::shouldOptimizeNowFromBaseline()
 }
 
 #if ENABLE(DFG_JIT)
-void CodeBlock::tallyFrequentExitSites()
+// Old exits count if the code goes as any other, or if nothing newer explains the counter.
+static auto exitStubsThatCount(CodeBlock* codeBlock, DFG::JITData* jitData)
 {
+    auto* jitCode = codeBlock->jitCode()->dfg();
+    auto newStubs = jitData->exitStubs().subspan(jitCode->forgottenExitStubs);
+    bool countsAll = (codeBlock->isJettisoned() && codeBlock == codeBlock->replacement())
+        || (codeBlock->osrExitCounter() && std::ranges::none_of(newStubs, [&](auto& stub) { return exitKindMayJettison(jitCode->m_osrExits.at(stub.exitIndex).m_kind); }));
+    return countsAll ? jitData->exitStubs().span() : newStubs;
+}
+
+NEVER_INLINE void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
+{
+    JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::tallyFrequentExitSites);
     ASSERT(JSC::JITCode::isOptimizingJIT(jitType()));
     ASSERT(JITCode::isBaselineCode(alternative()->jitType()));
     
     CodeBlock* profiledBlock = alternative();
+
+    CodeBlock* dfgCodeBlock = nullptr;
+    if ((reason == Profiler::JettisonDueToBaselineLoopReoptimizationTrigger || reason == Profiler::JettisonDueToBaselineLoopReoptimizationTriggerOnOSREntryFail) && learnsFromExitSitesAlone())
+        dfgCodeBlock = jitType() == JITType::DFGJIT ? this : nextCodeBlockInLoops();
+    auto tally = [&](auto&& exit) {
+        if (!dfgCodeBlock || !exit.isLetOff(profiledBlock, dfgCodeBlock, false))
+            exit.considerAddingAsFrequentExitSite(profiledBlock);
+    };
+    auto tallyExitsOfDFG = [&](CodeBlock* codeBlock) {
+        auto* jitCode = codeBlock->m_jitCode->dfg();
+        if (auto* jitData = codeBlock->dfgJITData()) {
+            for (auto& stub : exitStubsThatCount(codeBlock, jitData))
+                tally(jitCode->m_osrExits.at(stub.exitIndex));
+        }
+    };
     
     switch (jitType()) {
     case JITType::DFGJIT: {
-        auto* jitCode = m_jitCode->dfg();
-        if (auto* jitData = dfgJITData()) {
-            for (auto& stub : jitData->exitStubs())
-                jitCode->m_osrExits.at(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
-        }
+        tallyExitsOfDFG(this);
         break;
     }
 
@@ -3770,7 +3923,9 @@ void CodeBlock::tallyFrequentExitSites()
     case JITType::FTLJIT: {
         auto* jitCode = m_jitCode->ftl();
         for (auto& stub : jitCode->m_osrExitStubs)
-            jitCode->osrExit(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+            tally(jitCode->osrExit(stub.exitIndex));
+        if (dfgCodeBlock)
+            tallyExitsOfDFG(dfgCodeBlock);
         break;
     }
 #endif
@@ -3781,11 +3936,11 @@ void CodeBlock::tallyFrequentExitSites()
     }
 }
 
-bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
+NEVER_INLINE bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits, bool sawExit)
 {
+    JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::hasOnlyExitedInOwnCode);
     // Exiting into an inlined callee does not necessarily refresh the predictions the next
     // compile reads from that callee, so such an exit keeps the reoptimization counted.
-    bool sawExit = false;
     auto considerExit = [&](const DFG::OSRExitBase& exit) {
         if (!exitKindMayJettison(exit.m_kind))
             return true;
@@ -3794,11 +3949,11 @@ bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
             return false;
         return !exit.m_codeOriginForExitProfile.inlineCallFrame();
     };
-    switch (jitType()) {
+    switch (osrExitCounter() ? jitType() : JITType::None) {
     case JITType::DFGJIT: {
         auto* jitCode = m_jitCode->dfg();
         if (auto* jitData = dfgJITData()) {
-            for (auto& stub : jitData->exitStubs()) {
+            for (auto& stub : exitStubsThatCount(this, jitData)) {
                 if (!considerExit(jitCode->m_osrExits.at(stub.exitIndex)))
                     return false;
             }
@@ -3818,7 +3973,9 @@ bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
     default:
         break;
     }
-    return sawExit;
+    // shouldReoptimizeFromLoopNow() counts its exits too.
+    CodeBlock* next = nextCodeBlockInLoops();
+    return next ? next->hasOnlyExitedInOwnCode(onlyCoverageExits, sawExit) : sawExit;
 }
 #endif // ENABLE(DFG_JIT)
 

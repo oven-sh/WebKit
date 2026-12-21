@@ -54,6 +54,8 @@ namespace JSC {
 
         UniquedStringImpl* makeBigIntDecimalIdentifier(VM&, UniquedStringImpl*, uint8_t radix);
         UniquedStringImpl* makeNumericIdentifier(VM&, double number);
+        // The text of a Decimal literal, without separators.
+        UniquedStringImpl* makeDecimalIdentifier(VM&, StringView unsignedNumber, bool isNegative);
         UniquedStringImpl* makePrivateIdentifier(VM&, ASCIILiteral, unsigned);
 
     public:

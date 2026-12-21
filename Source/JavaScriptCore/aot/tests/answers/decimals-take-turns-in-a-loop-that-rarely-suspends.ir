@@ -1,0 +1,58 @@
+# Only the handler does.
+# sink(async (list, check, pause, seen) => { let total = new Decimal(0); for (let i = 0; i < list.length; i++) { total = total.add(list[i]); try { check(i); } catch { await pause(); } } seen.push(total); });
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 1
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; await show(seen => f(amounts, i => { if (i & 1) throw i; }, pause, seen)); };
+# CHECK: 0:6 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2 calleeName="sink"
+    v4 = Undefined
+    Return v4
+}
+function f1 module=m0 kind=Arrow flags=[IsAsync] length=4 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: undefined|null|string|Array, v1: undefined|null|function, v2: undefined|null|function, v3: anything):
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer
+    v7 = Construct v5, -, v6 calleeName="Decimal"
+    v8 = Convert v7 declared={type=anything flags=[IsExpected]}
+    v9 = Integer
+    v10 = Convert v9 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v8, v10)
+  b1(v11, v12):
+    LoopHint
+    v14 = PropGet v0 key="length"
+    v15 = Less v12, v14
+    Branch v15 -> taken b2(), notTaken b6()
+  b2():
+    v16 = PropGet v11 key="add"
+    v17 = ElemGet v0, v12
+    v18 = Call v16, v11, v17 calleeKey="add" calleeName="total.add"
+    v19 = Convert v18 declared={type=anything flags=[IsExpected]}
+    Jump -> next b3()
+  b3() handler=b4():
+    v20 = Call v1, -, v12 calleeName="check"
+    Jump -> next b5()
+  b4() role=CatchHandler:
+    v21 = CatchValue
+    v22 = Call v2 calleeName="pause"
+    v23 = Await v22, v0, v1, v2, v3
+    Jump -> next b5()
+  b5():
+    v24 = Increment v12
+    v25 = Convert v24 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v19, v25)
+  b6():
+    v26 = PropGet v3 key="push"
+    v27 = Call v26, v3, v11 calleeKey="push" calleeName="seen.push"
+    v28 = Undefined
+    Return v28
+}
