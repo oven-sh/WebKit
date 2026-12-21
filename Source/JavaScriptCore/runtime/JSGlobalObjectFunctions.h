@@ -24,6 +24,7 @@
 #pragma once
 
 #include "JSCJSValue.h"
+#include <span>
 #include <unicode/uchar.h>
 
 namespace JSC {
@@ -31,6 +32,7 @@ namespace JSC {
 class ArgList;
 class CallFrame;
 class JSObject;
+class JSString;
 
 // FIXME: These functions should really be in JSGlobalObject.cpp, but putting them there
 // is a 0.5% reduction.
@@ -69,5 +71,14 @@ JSC_DECLARE_HOST_FUNCTION(globalFuncToLength);
 JSC_DECLARE_HOST_FUNCTION(globalFuncSpeciesGetter);
 
 JS_EXPORT_PRIVATE double jsToNumber(StringView);
+
+enum class URIEncoding : bool { URI, URIComponent };
+
+// encodeURI() or encodeURIComponent() of a string that has these characters. Null where the function throws.
+JSString* tryEncodeURI(VM&, JSString*, StringView characters, URIEncoding);
+
+// What a URI function returns where it changes no character of its argument: the argument, or a copy where the argument
+// shares its characters with another string. Null without memory.
+JSString* tryUnchangedURIArgument(VM&, JSString*, std::span<const Latin1Character> characters);
 
 } // namespace JSC

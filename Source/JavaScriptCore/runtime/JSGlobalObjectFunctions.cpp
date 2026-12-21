@@ -47,7 +47,6 @@
 #include <wtf/ASCIICType.h>
 #include <wtf/Assertions.h>
 #include <wtf/FastFloat.h>
-#include <wtf/HexNumber.h>
 #include <wtf/dtoa.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/ParsingUtilities.h>
@@ -58,95 +57,200 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+// The number of code units that encodeURI(), encodeURIComponent() or escape() makes of each code unit below 0x100: one
+// where the function leaves it as it is.
+using EncodedLengths = std::array<uint8_t, 256>;
+
+static consteval EncodedLengths lengthsEncoded(std::string_view unescapedCharacters, uint8_t lengthBelow0x80, uint8_t lengthFrom0x80)
+{
+    EncodedLengths lengths { };
+    for (unsigned character = 0; character < lengths.size(); ++character)
+        lengths[character] = character < 0x80 ? lengthBelow0x80 : lengthFrom0x80;
+    for (char character : unescapedCharacters)
+        lengths[static_cast<uint8_t>(character)] = 1;
+    return lengths;
+}
+
+// Each octet of the UTF-8 transformation of a code unit that is escaped becomes the three code units "%XY".
+static constexpr auto lengthsEncodedAsURI = lengthsEncoded("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&'()*+,-./:;=?@_~", 3, 6);
+static constexpr auto lengthsEncodedAsURIComponent = lengthsEncoded("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!'()*-._~", 3, 6);
+// escape() makes "%XY" of a code unit below 0x100, and "%uWXYZ" of any other.
+static constexpr auto lengthsEscaped = lengthsEncoded("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*+-./@_", 3, 3);
+
+// The number of code units at the start that the function leaves as they are.
 template<typename CharacterType>
-static JSValue encode(JSGlobalObject* globalObject, const WTF::BitSet<256>& doNotEscape, std::span<const CharacterType> characters)
+static ALWAYS_INLINE size_t lengthOfUnchangedPrefix(std::span<const CharacterType> characters, const EncodedLengths& lengths)
+{
+    const CharacterType* data = characters.data();
+    size_t size = characters.size();
+    auto isUnchanged = [&](size_t index) ALWAYS_INLINE_LAMBDA {
+        char32_t character = data[index];
+        return character < lengths.size() && lengths[character] == 1;
+    };
+
+    // Most strings are short, or have their first escaped code unit near the start.
+    size_t index = 0;
+    size_t endOfStart = std::min<size_t>(size, 8);
+    while (index < endOfStart && isUnchanged(index))
+        ++index;
+    if (index < endOfStart || index == size)
+        return index;
+
+    // Behind that, sixteen code units that all stay make sixteen code units: the sum takes no branch for each of them.
+    constexpr size_t stride = 16;
+    for (; size - index >= stride; index += stride) {
+        unsigned total = 0;
+        for (size_t place = 0; place < stride; ++place) {
+            char32_t character = data[index + place];
+            total += character < lengths.size() ? lengths[character] : 2;
+        }
+        if (total != stride)
+            break;
+    }
+    while (index < size && isUnchanged(index))
+        ++index;
+    return index;
+}
+
+// Null without memory.
+template<typename CharacterType>
+static NEVER_INLINE JSString* tryCopyIn8Bits(VM& vm, std::span<const CharacterType> characters)
+{
+    if (characters.empty())
+        return jsEmptyString(vm);
+    if (characters.size() == 1)
+        return jsSingleCharacterString(vm, static_cast<Latin1Character>(characters[0]));
+    std::span<Latin1Character> copy;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(characters.size(), copy);
+    if (!impl) [[unlikely]]
+        return nullptr;
+    StringImpl::copyCharacters(copy, characters);
+    return jsNontrivialString(vm, String { impl.releaseNonNull() });
+}
+
+// characters are those of string, and all of them are below 0x100. Null without memory.
+template<typename CharacterType>
+static ALWAYS_INLINE JSString* tryUnchangedArgument(VM& vm, JSString* string, std::span<const CharacterType> characters)
+{
+    if constexpr (sizeof(CharacterType) == 1) {
+        // A substring and a string of the embedder's keep more alive than their own characters, and the caller may keep
+        // the result for longer than the argument. Every other rope is resolved by now.
+        if (!string->isRope()) [[likely]] {
+            if (auto* impl = string->tryGetValueImpl(); !impl->isSubString() && !impl->isExternal()) [[likely]]
+                return string;
+        }
+    } else
+        UNUSED_PARAM(string);
+    return tryCopyIn8Bits(vm, characters);
+}
+
+JSString* tryUnchangedURIArgument(VM& vm, JSString* string, std::span<const Latin1Character> characters)
+{
+    return tryUnchangedArgument(vm, string, characters);
+}
+
+enum class URIEncodingFailure : bool { LoneSurrogate, OutOfMemory };
+
+// 18.2.6.1.1 Runtime Semantics: Encode ( string, unescapedSet )
+// https://tc39.github.io/ecma262/#sec-encode
+// Null where Encode throws, and failure says what.
+template<typename CharacterType>
+static JSString* tryEncodeURI(VM& vm, JSString* string, std::span<const CharacterType> characters, const EncodedLengths& lengths, URIEncodingFailure& failure)
+{
+    failure = URIEncodingFailure::OutOfMemory;
+
+    // 4-c. A code unit in unescapedSet is one code unit of R. Where all are, R has the code units of the string.
+    size_t prefixLength = lengthOfUnchangedPrefix(characters, lengths);
+    if (prefixLength == characters.size())
+        return tryUnchangedArgument(vm, string, characters);
+
+    // The length of R, with the checks of step 4-d.
+    const CharacterType* end = std::to_address(characters.end());
+    const CharacterType* firstEscaped = characters.data() + prefixLength;
+    uint64_t length = prefixLength;
+    for (const CharacterType* cursor = firstEscaped; cursor != end; ++cursor) {
+        char32_t character = *cursor;
+        if (character < lengths.size())
+            length += lengths[character];
+        else if (character < 0x800)
+            length += 6;
+        else if (!U16_IS_SURROGATE(character))
+            length += 9;
+        else if (U16_IS_LEAD(character) && cursor + 1 != end && U16_IS_TRAIL(cursor[1])) {
+            length += 12;
+            ++cursor;
+        } else {
+            failure = URIEncodingFailure::LoneSurrogate;
+            return nullptr;
+        }
+    }
+    if (length > String::MaxLength) [[unlikely]]
+        return nullptr;
+
+    std::span<Latin1Character> encoded;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(static_cast<size_t>(length), encoded);
+    if (!impl) [[unlikely]]
+        return nullptr;
+
+    StringImpl::copyCharacters(encoded.first(prefixLength), characters.first(prefixLength));
+    Latin1Character* to = encoded.data() + prefixLength;
+    for (const CharacterType* cursor = firstEscaped; cursor != end; ++cursor) {
+        char32_t character = *cursor;
+        if (character < lengths.size() && lengths[character] == 1) {
+            *to++ = static_cast<Latin1Character>(character);
+            continue;
+        }
+        if (U16_IS_LEAD(character))
+            character = U16_GET_SUPPLEMENTARY(character, *++cursor);
+        std::array<uint8_t, U8_MAX_LENGTH> octets;
+        unsigned numberOfOctets = 0;
+        U8_APPEND_UNSAFE(octets, numberOfOctets, character);
+        for (unsigned place = 0; place < numberOfOctets; ++place) {
+            uint8_t octet = octets[place];
+            *to++ = '%';
+            *to++ = upperNibbleToASCIIHexDigit(octet);
+            *to++ = lowerNibbleToASCIIHexDigit(octet);
+        }
+    }
+    RELEASE_ASSERT(to == std::to_address(encoded.end()));
+    return jsNontrivialString(vm, String { impl.releaseNonNull() });
+}
+
+JSString* tryEncodeURI(VM& vm, JSString* string, StringView characters, URIEncoding encoding)
+{
+    const auto& lengths = encoding == URIEncoding::URI ? lengthsEncodedAsURI : lengthsEncodedAsURIComponent;
+    URIEncodingFailure failure;
+    return characters.is8Bit() ? tryEncodeURI(vm, string, characters.span8(), lengths, failure) : tryEncodeURI(vm, string, characters.span16(), lengths, failure);
+}
+
+// Reads the argument of encodeURI(), encodeURIComponent() or escape() as a string. The function gets the JSString beside
+// its characters, so that it can return the argument.
+static ALWAYS_INLINE JSValue withStringArgument(JSGlobalObject* globalObject, JSValue argument, const auto& function)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-
-    // 18.2.6.1.1 Runtime Semantics: Encode ( string, unescapedSet )
-    // https://tc39.github.io/ecma262/#sec-encode
-
-    auto throwException = [&scope, globalObject] {
-        return JSC::throwException(globalObject, scope, createURIError(globalObject, "String contained an illegal UTF-16 sequence."_s));
-    };
-
-    StringBuilder builder(OverflowPolicy::RecordOverflow);
-    builder.reserveCapacity(characters.size());
-
-    // 4. Repeat
-    auto* end = std::to_address(characters.end());
-    for (auto* cursor = characters.data(); cursor != end; ++cursor) {
-        auto character = *cursor;
-
-        // 4-c. If C is in unescapedSet, then
-        if (character < doNotEscape.size() && doNotEscape.get(character)) {
-            // 4-c-i. Let S be a String containing only the code unit C.
-            // 4-c-ii. Let R be a new String value computed by concatenating the previous value of R and S.
-            builder.append(static_cast<Latin1Character>(character));
-            continue;
-        }
-
-        // 4-d-i. If the code unit value of C is not less than 0xDC00 and not greater than 0xDFFF, throw a URIError exception.
-        if (U16_IS_TRAIL(character))
-            return throwException();
-
-        // 4-d-ii. If the code unit value of C is less than 0xD800 or greater than 0xDBFF, then
-        // 4-d-ii-1. Let V be the code unit value of C.
-        char32_t codePoint;
-        if (!U16_IS_LEAD(character))
-            codePoint = character;
-        else {
-            // 4-d-iii. Else,
-            // 4-d-iii-1. Increase k by 1.
-            ++cursor;
-
-            // 4-d-iii-2. If k equals strLen, throw a URIError exception.
-            if (cursor == end)
-                return throwException();
-
-            // 4-d-iii-3. Let kChar be the code unit value of the code unit at index k within string.
-            auto trail = *cursor;
-
-            // 4-d-iii-4. If kChar is less than 0xDC00 or greater than 0xDFFF, throw a URIError exception.
-            if (!U16_IS_TRAIL(trail))
-                return throwException();
-
-            // 4-d-iii-5. Let V be UTF16Decode(C, kChar).
-            codePoint = U16_GET_SUPPLEMENTARY(character, trail);
-        }
-
-        // 4-d-iv. Let Octets be the array of octets resulting by applying the UTF-8 transformation to V, and let L be the array size.
-        Latin1Character utf8OctetsBuffer[U8_MAX_LENGTH];
-        unsigned utf8Length = 0;
-        // We can use U8_APPEND_UNSAFE here since codePoint is either
-        // 1. non surrogate one, correct code point.
-        // 2. correct code point generated from validated lead and trail surrogates.
-        U8_APPEND_UNSAFE(utf8OctetsBuffer, utf8Length, codePoint);
-
-        // 4-d-v. Let j be 0.
-        // 4-d-vi. Repeat, while j < L
-        for (unsigned index = 0; index < utf8Length; ++index) {
-            // 4-d-vi-1. Let jOctet be the value at index j within Octets.
-            // 4-d-vi-2. Let S be a String containing three code units "%XY" where XY are two uppercase hexadecimal digits encoding the value of jOctet.
-            // 4-d-vi-3. Let R be a new String value computed by concatenating the previous value of R and S.
-            auto octet = utf8OctetsBuffer[index];
-            std::array<Latin1Character, 3> escaped { '%', static_cast<Latin1Character>(upperNibbleToASCIIHexDigit(octet)), static_cast<Latin1Character>(lowerNibbleToASCIIHexDigit(octet)) };
-            builder.append(std::span<const Latin1Character> { escaped });
-        }
-    }
-
-    if (builder.hasOverflowed()) [[unlikely]]
-        return throwOutOfMemoryError(globalObject, scope);
-    return jsString(vm, WTF::move(builder).toString());
+    JSString* string = argument.toStringOrNull(globalObject);
+    EXCEPTION_ASSERT(!!scope.exception() == !string);
+    if (!string) [[unlikely]]
+        return { };
+    auto view = string->view(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    if (view->is8Bit())
+        RELEASE_AND_RETURN(scope, function(string, view->span8()));
+    RELEASE_AND_RETURN(scope, function(string, view->span16()));
 }
 
-static JSValue encode(JSGlobalObject* globalObject, JSValue argument, const WTF::BitSet<256>& doNotEscape)
+static JSValue encode(JSGlobalObject* globalObject, JSValue argument, const EncodedLengths& lengths)
 {
-    return toStringView(globalObject, argument, [&] (StringView view) {
-        if (view.is8Bit())
-            return encode(globalObject, doNotEscape, view.span8());
-        return encode(globalObject, doNotEscape, view.span16());
+    return withStringArgument(globalObject, argument, [&](JSString* string, auto characters) -> JSValue {
+        VM& vm = globalObject->vm();
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        URIEncodingFailure failure;
+        if (JSString* encoded = tryEncodeURI(vm, string, characters, lengths, failure)) [[likely]]
+            return encoded;
+        if (failure == URIEncodingFailure::LoneSurrogate)
+            return throwException(globalObject, scope, createURIError(globalObject, "String contained an illegal UTF-16 sequence."_s));
+        return throwOutOfMemoryError(globalObject, scope);
     });
 }
 
@@ -642,63 +746,67 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncDecodeURIComponent, (JSGlobalObject* globalOb
 
 JSC_DEFINE_HOST_FUNCTION(globalFuncEncodeURI, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    static constexpr auto doNotEscapeWhenEncodingURI = makeLatin1CharacterBitSet(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "abcdefghijklmnopqrstuvwxyz"
-        "0123456789"
-        "!#$&'()*+,-./:;=?@_~"_s
-    );
-    return JSValue::encode(encode(globalObject, callFrame->argument(0), doNotEscapeWhenEncodingURI));
+    return JSValue::encode(encode(globalObject, callFrame->argument(0), lengthsEncodedAsURI));
 }
 
 JSC_DEFINE_HOST_FUNCTION(globalFuncEncodeURIComponent, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    static constexpr auto doNotEscapeWhenEncodingURIComponent = makeLatin1CharacterBitSet(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "abcdefghijklmnopqrstuvwxyz"
-        "0123456789"
-        "!'()*-._~"_s
-    );
-    return JSValue::encode(encode(globalObject, callFrame->argument(0), doNotEscapeWhenEncodingURIComponent));
+    return JSValue::encode(encode(globalObject, callFrame->argument(0), lengthsEncodedAsURIComponent));
+}
+
+// Null without memory.
+template<typename CharacterType>
+static JSString* tryEscape(VM& vm, JSString* string, std::span<const CharacterType> characters)
+{
+    const auto& lengths = lengthsEscaped;
+    size_t prefixLength = lengthOfUnchangedPrefix(characters, lengths);
+    if (prefixLength == characters.size())
+        return tryUnchangedArgument(vm, string, characters);
+
+    const CharacterType* end = std::to_address(characters.end());
+    const CharacterType* firstEscaped = characters.data() + prefixLength;
+    uint64_t length = prefixLength;
+    for (const CharacterType* cursor = firstEscaped; cursor != end; ++cursor) {
+        char32_t character = *cursor;
+        length += character < lengths.size() ? lengths[character] : 6;
+    }
+    if (length > String::MaxLength) [[unlikely]]
+        return nullptr;
+
+    std::span<Latin1Character> escaped;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(static_cast<size_t>(length), escaped);
+    if (!impl) [[unlikely]]
+        return nullptr;
+
+    StringImpl::copyCharacters(escaped.first(prefixLength), characters.first(prefixLength));
+    Latin1Character* to = escaped.data() + prefixLength;
+    for (const CharacterType* cursor = firstEscaped; cursor != end; ++cursor) {
+        char32_t character = *cursor;
+        if (character < lengths.size() && lengths[character] == 1) {
+            *to++ = static_cast<Latin1Character>(character);
+            continue;
+        }
+        *to++ = '%';
+        if (character >= 0x100) {
+            *to++ = 'u';
+            *to++ = upperNibbleToASCIIHexDigit(static_cast<uint8_t>(character >> 8));
+            *to++ = lowerNibbleToASCIIHexDigit(static_cast<uint8_t>(character >> 8));
+        }
+        *to++ = upperNibbleToASCIIHexDigit(static_cast<uint8_t>(character));
+        *to++ = lowerNibbleToASCIIHexDigit(static_cast<uint8_t>(character));
+    }
+    RELEASE_ASSERT(to == std::to_address(escaped.end()));
+    return jsNontrivialString(vm, String { impl.releaseNonNull() });
 }
 
 JSC_DEFINE_HOST_FUNCTION(globalFuncEscape, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    return JSValue::encode(toStringView(globalObject, callFrame->argument(0), [&] (StringView view) -> JSString* {
-        static constexpr auto doNotEscape = makeLatin1CharacterBitSet(
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            "abcdefghijklmnopqrstuvwxyz"
-            "0123456789"
-            "*+-./@_"_s
-        );
-
+    return JSValue::encode(withStringArgument(globalObject, callFrame->argument(0), [&](JSString* string, auto characters) -> JSValue {
         VM& vm = globalObject->vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
-
-        StringBuilder builder(OverflowPolicy::RecordOverflow);
-        if (view.is8Bit()) {
-            for (auto character : view.span8()) {
-                if (doNotEscape.get(character))
-                    builder.append(character);
-                else
-                    builder.append('%', hex(character, 2));
-            }
-        } else {
-            for (auto character : view.span16()) {
-                if (character >= doNotEscape.size())
-                    builder.append("%u"_s, hex(static_cast<uint8_t>(character >> 8), 2), hex(static_cast<uint8_t>(character), 2));
-                else if (doNotEscape.get(static_cast<Latin1Character>(character)))
-                    builder.append(character);
-                else
-                    builder.append('%', hex(character, 2));
-            }
-        }
-
-        if (builder.hasOverflowed()) [[unlikely]] {
-            throwOutOfMemoryError(globalObject, scope);
-            return { };
-        }
-        return jsString(vm, WTF::move(builder).toString());
+        if (JSString* escaped = tryEscape(vm, string, characters)) [[likely]]
+            return escaped;
+        return throwOutOfMemoryError(globalObject, scope);
     }));
 }
 
