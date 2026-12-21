@@ -324,6 +324,8 @@ private:
     };
 
     void byteCodeCompileIfNecessary(VM*, BytecodeIsFor = BytecodeIsFor::Interpreter);
+    // Every bytecode gets here, where the collector is told how much memory it takes. Returns false if there is none.
+    bool setBytecode(VM&, std::unique_ptr<Yarr::BytecodePattern>&&);
 #if ENABLE(YARR_JIT)
     // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
     int matchBehindMatchLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
