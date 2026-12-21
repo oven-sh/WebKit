@@ -17408,10 +17408,17 @@ IGNORE_CLANG_WARNINGS_END
         TypedPointer entryKeySlot = m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.zeroExt(entryKeyIndex, Int64));
         LValue entryKey = m_out.load64(entryKeySlot);
 
-        // Two resolved strings are equal if they share a StringImpl, and two distinct atoms are never equal.
+        // Two resolved strings are equal if they share a StringImpl, and they differ if their hashes do. `hash` is the
+        // hash of the key. Two strings with one hash are compared here if AssemblyHelpers has a comparison for them.
+        // The operation compares the rest. It also gets an entry key whose StringImpl has not computed its hash
+        // yet, which is 0 then: with two ways into the comparison, B3 would make two copies of it.
         auto compareStrings = [&](LValue keyString, LValue entryString) {
             LBasicBlock bothResolved = m_out.newBlock();
             LBasicBlock implsDiffer = m_out.newBlock();
+            LBasicBlock hashesDiffer = m_out.newBlock();
+            LBasicBlock compareCharacters = m_out.newBlock();
+            LBasicBlock notKnownEqual = m_out.newBlock();
+
             LValue keyImpl = m_out.loadPtr(keyString, m_heaps.JSString_value);
             LValue entryImpl = m_out.loadPtr(entryString, m_heaps.JSString_value);
             m_out.branch(m_out.testNonZeroPtr(m_out.bitOr(keyImpl, entryImpl), m_out.constIntPtr(JSString::isRopeInPointer)), rarely(slowPath), usually(bothResolved));
@@ -17420,8 +17427,19 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(m_out.equal(keyImpl, entryImpl), unsure(presentInTable), unsure(implsDiffer));
 
             m_out.appendTo(implsDiffer);
-            LValue flags = m_out.bitAnd(m_out.load32(keyImpl, m_heaps.StringImpl_hashAndFlags), m_out.load32(entryImpl, m_heaps.StringImpl_hashAndFlags));
-            m_out.branch(m_out.testNonZero32(flags, m_out.constInt32(StringImpl::flagIsAtom())), unsure(loopAround), unsure(slowPath));
+            LValue entryHash = m_out.lShr(m_out.load32(entryImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::s_flagCount));
+            m_out.branch(m_out.equal(entryHash, hash), unsure(compareCharacters), unsure(hashesDiffer));
+
+            m_out.appendTo(hashesDiffer);
+            m_out.branch(m_out.isZero32(entryHash), rarely(slowPath), usually(loopAround));
+
+            m_out.appendTo(compareCharacters);
+            LValue comparison = compareStringImpls(keyImpl, entryImpl);
+            m_out.branch(m_out.equal(comparison, m_out.constInt32(static_cast<int32_t>(StringImplComparison::Equal))), unsure(presentInTable), unsure(notKnownEqual));
+
+            m_out.appendTo(notKnownEqual);
+            static_assert(!static_cast<int32_t>(StringImplComparison::NotEqual));
+            m_out.branch(m_out.isZero32(comparison), unsure(loopAround), unsure(slowPath));
         };
 
         // A deleted entry holds a VM-private symbol, which is never a key and is neither a string
@@ -24266,6 +24284,66 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
         return m_out.phi(Int32, trueResult, falseResult, slowResult);
+    }
+
+    enum class StringImplComparison : uint8_t { NotEqual, Equal, NotCompared };
+
+    // The result is a StringImplComparison. See AssemblyHelpers::loadLengthOfStringImplsToCompare().
+    LValue compareStringImpls(LValue leftImpl, LValue rightImpl)
+    {
+        // The comparison needs five registers. Only three of them are values here, so that a function with a
+        // lookup saves no more registers at its entry than it did: the other two are saved around the characters.
+        PatchpointValue* patchpoint = m_out.patchpoint(Int32);
+        patchpoint->appendSomeRegisterWithClobber(leftImpl);
+        patchpoint->appendSomeRegisterWithClobber(rightImpl);
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+#if !CPU(X86_64)
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+#endif
+        patchpoint->effects = Effects::none();
+        patchpoint->effects.reads = HeapRange::top();
+        patchpoint->effects.controlDependent = true;
+        patchpoint->setGenerator(
+            [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
+#if !CPU(X86_64)
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+#endif
+                GPRReg resultGPR = params[0].gpr();
+                GPRReg leftGPR = params[1].gpr();
+                GPRReg rightGPR = params[2].gpr();
+                std::array<GPRReg, 2> temps;
+                unsigned numberOfTemps = 0;
+                for (GPRReg candidate : { GPRInfo::regT0, GPRInfo::regT1, GPRInfo::regT2, GPRInfo::regT3, GPRInfo::regT4 }) {
+                    if (candidate != resultGPR && candidate != leftGPR && candidate != rightGPR && numberOfTemps < temps.size())
+                        temps[numberOfTemps++] = candidate;
+                }
+
+                CCallHelpers::JumpList equal;
+                CCallHelpers::JumpList lengthsDiffer;
+                CCallHelpers::JumpList charactersDiffer;
+                CCallHelpers::JumpList notCompared;
+                jit.loadLengthOfStringImplsToCompare(leftGPR, rightGPR, resultGPR, lengthsDiffer, notCompared);
+                jit.pushPair(temps[0], temps[1]);
+                jit.compareCharactersOfStringImpls(leftGPR, rightGPR, resultGPR, temps[0], temps[1], equal, charactersDiffer);
+
+                equal.link(&jit);
+                jit.move(CCallHelpers::TrustedImm32(static_cast<int32_t>(StringImplComparison::Equal)), resultGPR);
+                auto restoreAfterEqual = jit.jump();
+                charactersDiffer.link(&jit);
+                jit.move(CCallHelpers::TrustedImm32(static_cast<int32_t>(StringImplComparison::NotEqual)), resultGPR);
+                restoreAfterEqual.link(&jit);
+                jit.popPair(temps[0], temps[1]);
+                auto done = jit.jump();
+
+                lengthsDiffer.link(&jit);
+                jit.move(CCallHelpers::TrustedImm32(static_cast<int32_t>(StringImplComparison::NotEqual)), resultGPR);
+                auto doneAfterLengths = jit.jump();
+                notCompared.link(&jit);
+                jit.move(CCallHelpers::TrustedImm32(static_cast<int32_t>(StringImplComparison::NotCompared)), resultGPR);
+                done.link(&jit);
+                doneAfterLengths.link(&jit);
+            });
+        return patchpoint;
     }
 
     LValue callStringEqualThunk(LValue leftJSString, LValue rightJSString)
