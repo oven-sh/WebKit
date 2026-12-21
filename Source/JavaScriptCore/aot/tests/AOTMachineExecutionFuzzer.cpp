@@ -1875,6 +1875,7 @@ static Outcome runProgram(const Program& program, unsigned inputs, int check, bo
         else
             left = true;
         alarm(0);
+        ensureJITMemoryIsReadable();
         currentRun.isRunning = false;
         ++outcome.runs;
         const Trace& trace = traces[i];

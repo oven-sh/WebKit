@@ -520,6 +520,7 @@ static const void* findFaultingInstruction(const Compilation& compilation, intpt
     s_faultingInstruction = nullptr;
     if (!sigsetjmp(s_stateBeforeFault, 1))
         invoke<int64_t>(compilation, base, static_cast<int64_t>(0));
+    ensureJITMemoryIsReadable();
 
     CHECK(!sigaction(SIGSEGV, &previousSegmentationAction, nullptr));
     CHECK(!sigaction(SIGBUS, &previousBusAction, nullptr));

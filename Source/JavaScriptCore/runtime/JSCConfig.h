@@ -77,6 +77,9 @@ struct Config {
     bool vmEntryDisallowed;
 
     bool useFastJITPermissions;
+#if ENABLE(JIT_PROTECTION_KEY)
+    uint8_t jitProtectionKey;
+#endif
 
     // The following HasBeenCalled flags are for auditing call_once initialization functions.
     bool initializeHasBeenCalled;
