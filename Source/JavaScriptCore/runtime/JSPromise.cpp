@@ -266,12 +266,28 @@ void JSPromise::rejectAsHandled(VM& vm, Exception* reason)
     rejectAsHandled(vm, reason->value());
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// The host decides whether the reason takes frames, and walks from the pending promise to the async functions
+// that await it. This definition is what a program links that has no other, such as the jsc shell.
+extern "C" __attribute__((weak)) void Bun__attachAsyncStackToEngineRejection(JSGlobalObject*, EncodedJSValue, JSPromise*)
+{
+}
+
+void JSPromise::attachAsyncStackTraceToReason(JSValue reason)
+{
+    Bun__attachAsyncStackToEngineRejection(realm(), JSValue::encode(reason), this);
+}
+#endif
+
 JSPromise* JSPromise::rejectWithCaughtException(VM& vm, ThrowScope& scope)
 {
     Exception* exception = scope.exception();
     ASSERT(exception);
     TRY_CLEAR_EXCEPTION(scope, nullptr);
     scope.release();
+#if USE(BUN_JSC_ADDITIONS)
+    attachAsyncStackTraceToReason(exception->value());
+#endif
     reject(vm, exception->value());
     return this;
 }
