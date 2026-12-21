@@ -317,7 +317,13 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
     if (!slot.type && slot.representation != SlotRepresentation::JSValue)
         return false;
     const TypeID held = slot.type ? types().withoutPrimitives(slot.type, Primitive::Absent) : TypeID(TypeTable::anything);
-    const TypeID accepted = slot.provenType ? types().intersectionOf(held, slot.provenType) : held;
+    TypeID accepted = slot.provenType ? types().intersectionOf(held, slot.provenType) : held;
+    // A guessed slot's type can name a function that this unit may not test for. Objects are then left to the call.
+    const bool namesWhatIsOutOfReach = m_facts.testMentionsWhatIsOutOfReach(types(), accepted, scopedLambda<bool(FunctionID)>([&](FunctionID named) {
+        return m_facts.linked().mayBeMentionedBy(generator().unit(), named);
+    }));
+    if (namesWhatIsOutOfReach)
+        accepted = types().withoutObjects(accepted);
     if (calculates && (!types().isSubset(TypeTable::number, accepted) || !(typeOf(arguments[2]).primitives & Primitive::Number)))
         return false;
     if (!calculates && operation != Load && !types().overlap(typeIDOf(arguments.back()), accepted))
