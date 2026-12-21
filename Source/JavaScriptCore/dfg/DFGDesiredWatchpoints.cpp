@@ -42,6 +42,11 @@ bool ArrayBufferViewWatchpointAdaptor::add(CodeBlock* codeBlock, JSArrayBufferVi
 
         // view is already frozen. If it is deallocated, jettisoning happens.
         watchpoint.initialize(codeBlock);
+        if (view->mode() == FastTypedArray) {
+            // It has no ArrayBuffer to watch, and making one would copy the elements.
+            codeBlock->vm().ensureDetachingWatchpointSet(view).add(&watchpoint);
+            return true;
+        }
         ArrayBuffer* arrayBuffer = view->possiblySharedBuffer();
         if (!arrayBuffer) {
             watchpoint.fire(codeBlock->vm(), StringFireDetail("ArrayBuffer could not be allocated, probably because of OOM."));
