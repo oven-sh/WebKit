@@ -387,6 +387,19 @@ JSPromise* JSPromise::promiseForReactionCell(JSCell* cell)
     return nullptr;
 }
 
+JSPromise* JSPromise::asyncStackTracePromiseForReactionCell(JSCell* cell)
+{
+    if (JSPromise* promise = promiseForReactionCell(cell))
+        return promise;
+    // The reaction of an element of Promise.all, allSettled or any has the context of the combinator as its cell.
+    if (auto* globalContext = cell ? dynamicDowncast<JSPromiseCombinatorsGlobalContext>(cell) : nullptr) {
+        // The context of a slow path holds a resolve function, or a promise of any class.
+        JSValue promise = globalContext->promise();
+        return promise ? dynamicDowncast<JSPromise>(promise) : nullptr;
+    }
+    return nullptr;
+}
+
 void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>& callback) const
 {
     ASSERT(status() == Status::Pending);
