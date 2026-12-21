@@ -63,16 +63,16 @@ StubSignature signatureOfRestoreFPRs(StubKey)
     return StubSignature::withoutResult({ });
 }
 
-static Address wordOfFPR(unsigned index)
+static Address slotOfSavedFPR(unsigned index)
 {
-    return Address(CCallHelpers::stackPointerRegister, (1 + index) * sizeof(CPURegister));
+    return Address(CCallHelpers::stackPointerRegister, (1 + index * wordsOfSavedFPR.onX86_64) * sizeof(CPURegister));
 }
 
 void generateSaveFPRs(StubAssembler& jit)
 {
     RELEASE_ASSERT(isX86_64());
     for (unsigned i = 0; i < 16; ++i)
-        jit.storeDouble(static_cast<FPRReg>(X86Registers::xmm0 + i), wordOfFPR(i));
+        jit.storeVector(static_cast<FPRReg>(X86Registers::xmm0 + i), slotOfSavedFPR(i));
     jit.returnToCaller();
 }
 
@@ -80,7 +80,7 @@ void generateRestoreFPRs(StubAssembler& jit)
 {
     RELEASE_ASSERT(isX86_64());
     for (unsigned i = 0; i < 16; ++i)
-        jit.loadDouble(wordOfFPR(i), static_cast<FPRReg>(X86Registers::xmm0 + i));
+        jit.loadVector(slotOfSavedFPR(i), static_cast<FPRReg>(X86Registers::xmm0 + i));
     jit.returnToCaller();
 }
 

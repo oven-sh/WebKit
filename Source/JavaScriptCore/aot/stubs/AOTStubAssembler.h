@@ -125,6 +125,9 @@ private:
 void readTagsFromInstance(CCallHelpers&);
 RegisterSet floatingPointRegistersLostToAccessors(StubCallee);
 
+// On x86-64 a vector may stay in its register across a call of a stub, unless the stub uses saveFPR(), which keeps only the lower half. On ARM64 none does: see checkVectorsAcrossCalls().
+inline constexpr PerCPU<unsigned> wordsOfSavedFPR { 2, 1 };
+
 enum class SavedRegistersAreRead : bool { ByCallerAlone, BeforeReturnToo };
 
 class StubAssembler final : public ImageAssembler {
