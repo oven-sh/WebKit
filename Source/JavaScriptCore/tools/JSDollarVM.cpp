@@ -6790,12 +6790,12 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "asyncContext"_s, functionAsyncContext, 0);
     addFunction(vm, alwaysAllow, "setAsyncContext"_s, functionSetAsyncContext, 1);
     addFunction(vm, alwaysAllow, "setPromiseHooks"_s, functionSetPromiseHooks, 4);
-    addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
+    addFunction(vm, allowIfNotFuzz, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
     addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
     addFunction(vm, alwaysAllow, "heapSizeLimitReachedCount"_s, functionHeapSizeLimitReachedCount, 0);
     addFunction(vm, alwaysAllow, "markingVersion"_s, functionMarkingVersion, 0);
     addFunction(vm, alwaysAllow, "requestSpecifiersWithAttributes"_s, functionRequestSpecifiersWithAttributes, 1);
-    addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
+    addFunction(vm, allowIfNotFuzz, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif
 #if ENABLE(FFI)
     addFunction(vm, allowIfNotFuzz, "ffiFunction"_s, functionFFIFunction, 4);
