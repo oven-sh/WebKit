@@ -124,6 +124,7 @@
 #include "WasmCallee.h"
 #include "WeakMapImplInlines.h"
 #include "WeakSetInlines.h"
+#include "YarrLinearFallback.h"
 #include <algorithm>
 #include <bmalloc/bmalloc.h>
 #include <wtf/AvailableMemory.h>
@@ -2508,6 +2509,9 @@ void Heap::sweepAndClearCachesInEpilogue()
         cache->clear();
     if (JSONCache* cache = vm().jsonCacheIfUsed())
         cache->clearJSStrings();
+    vm().m_runningMatch.setString(nullptr);
+    if (auto* client = vm().linearFallbackClient())
+        client->didCollectGarbage();
 
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
     // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.

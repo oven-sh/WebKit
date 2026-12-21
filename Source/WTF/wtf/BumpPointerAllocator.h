@@ -155,16 +155,29 @@ private:
 
     static void destroyChain(BumpPointerPool* pool)
     {
-        while (pool) {
-            BumpPointerPool* next = pool->m_next;
-            pool->destroy();
-            pool = next;
-        }
+        while (pool)
+            pool = pool->destroyWithAdjacentPools();
     }
 
-    void destroy()
+    // Returns the rest of the chain.
+    NEVER_INLINE BumpPointerPool* destroyWithAdjacentPools()
     {
-        m_allocation.deallocate();
+        char* base = static_cast<char*>(m_allocation.base());
+        size_t size = m_allocation.size();
+        BumpPointerPool* next = m_next;
+#if OS(UNIX)
+        // Each munmap() interrupts the processors that run other threads of the process, and one can release several reservations.
+        for (; next; next = next->m_next) {
+            char* nextBase = static_cast<char*>(next->m_allocation.base());
+            if (nextBase + next->m_allocation.size() == base)
+                base = nextBase;
+            else if (nextBase != base + size)
+                break;
+            size += next->m_allocation.size();
+        }
+#endif
+        OSAllocator::decommitAndRelease(base, size);
+        return next;
     }
 
     static BumpPointerPool* ensureCapacityCrossPool(BumpPointerPool* previousPool, size_t size)

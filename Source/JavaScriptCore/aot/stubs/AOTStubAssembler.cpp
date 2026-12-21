@@ -718,6 +718,12 @@ CCallHelpers::Label StubAssembler::bindReturnLabel(StubFrameKind kind)
     return location;
 }
 
+void StubAssembler::callRegExpCode(GPRReg code, SavedRegExpOperands operands)
+{
+    call(code, Yarr8BitPtrTag);
+    m_boundReturnLabels.append({ label(), StubFrameKind::Plain, operands });
+}
+
 void StubAssembler::loadCallerReturnAddress(unsigned bytesPushed, GPRReg result)
 {
 #if CPU(X86_64)

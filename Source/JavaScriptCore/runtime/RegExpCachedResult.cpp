@@ -29,6 +29,7 @@
 #include "AOTRemovableFeature.h"
 #include "RegExpCache.h"
 #include "RegExpMatchesArray.h"
+#include "YarrLinearFallback.h"
 
 namespace JSC {
 
@@ -87,6 +88,14 @@ void RegExpCachedResult::makeResultPrecise(StringView input)
     m_oneCharacterMatch = false;
 }
 
+// Backtracking has given up what the non-backtracking engine may have found in a race.
+static NEVER_INLINE JSArray* findMatchAgain(JSGlobalObject* globalObject, JSString* string, StringView input, RegExp* regExp, unsigned start)
+{
+    auto expectation = Yarr::LinearFallback::forCurrentThread().expectMatch();
+    MatchResult ignoreMatched;
+    return createRegExpMatchesArray(globalObject->vm(), globalObject, string, input, regExp, start, ignoreMatched);
+}
+
 NEVER_INLINE JSArray* RegExpCachedResult::lastResult(JSGlobalObject* globalObject, JSObject* owner)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExpCachedResult::lastResult);
@@ -114,6 +123,10 @@ NEVER_INLINE JSArray* RegExpCachedResult::lastResult(JSGlobalObject* globalObjec
             MatchResult ignoreMatched;
             result = createRegExpMatchesArray(vm, globalObject, string, input, m_lastRegExp.get(), m_result.start, ignoreMatched);
             RETURN_IF_EXCEPTION(scope, nullptr);
+            if (!result && Options::useRegExpLinearFallback()) [[unlikely]] {
+                result = findMatchAgain(globalObject, string, input, m_lastRegExp.get(), m_result.start);
+                RETURN_IF_EXCEPTION(scope, nullptr);
+            }
             if (!result) [[unlikely]] {
                 throwOutOfMemoryError(globalObject, scope);
                 return nullptr;

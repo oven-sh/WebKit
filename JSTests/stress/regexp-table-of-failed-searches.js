@@ -1,4 +1,5 @@
 //@ runDefault("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
 // Searches that would take more steps than Yarr::matchLimit, with the table of those that have failed. Without the JIT the table comes in after a few steps for each character, so nothing here spends the limit.
 
 function shouldBe(actual, expected, message) {

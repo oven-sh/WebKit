@@ -122,6 +122,11 @@ ThreadSuspendLocker::ThreadSuspendLocker()
     pas_thread_suspend_lock_lock();
 }
 
+ThreadSuspendLocker::ThreadSuspendLocker(std::try_to_lock_t)
+    : m_shouldUnlock(pas_thread_suspend_lock_try_lock())
+{
+}
+
 ThreadSuspendLocker::~ThreadSuspendLocker()
 {
     if (m_shouldUnlock)
@@ -133,6 +138,11 @@ static Lock globalSuspendLock;
 ThreadSuspendLocker::ThreadSuspendLocker()
 {
     globalSuspendLock.lock();
+}
+
+ThreadSuspendLocker::ThreadSuspendLocker(std::try_to_lock_t)
+    : m_shouldUnlock(globalSuspendLock.tryLock())
+{
 }
 
 ThreadSuspendLocker::~ThreadSuspendLocker()

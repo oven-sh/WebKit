@@ -13,7 +13,7 @@
 
 namespace JSC::AOT {
 
-inline constexpr uint32_t maxLengthSearchedByMatcher = 64;
+inline constexpr uint32_t maxLengthSearchedByMatcher = maxLengthSearchedByPlan;
 
 std::unique_ptr<RegExpCode> compileRegExpMatcher(const RegExpMatchPlan&, bool recordsMatches, const AssemblerPolicy&, BuildContext*);
 

@@ -1,4 +1,5 @@
 //@ runDefault("--useRegExpImageMode=1", "--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1", "--useRegExpJIT=0")
 
 // With 128 loops and this many units, the ends of runs do not fit by blocks of 16 units. They are kept by blocks of 64.
 function shouldMatch(pattern, subject, expected, lastIndex = 0) {

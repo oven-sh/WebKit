@@ -1,4 +1,6 @@
 //@ runDefault
+// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A16).
+//@ runRegExpBacktrackingOnly
 
 // A fixed-count parenthesis that takes the ParenContext path would hang when
 // its body itself contained another ParenContext-using term. restoreParenContext

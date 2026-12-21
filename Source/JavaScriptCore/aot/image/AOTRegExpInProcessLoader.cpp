@@ -9,6 +9,7 @@
 #if ENABLE(AOT) && ENABLE(YARR_JIT)
 
 #include "AOTCodeTemplates.h"
+#include "AOTInterruptedRegExpCode.h"
 #include "AOTRegExpRecords.h"
 #include "AOTRegExpSummary.h"
 #include "AssemblerPolicy.h"
@@ -53,6 +54,7 @@ const uint8_t* loadRegExpSection(const RegExpSection& section)
     performJITMemcpy<jitMemcpyRepatch>(start, bytes.data(), bytes.size());
     MacroAssembler::cacheFlush(start, bytes.size());
     UNUSED_VARIABLE(handle.leakRef());
+    InterruptedRegExpCode::addSection({ start, bytes.size() }, section.parts.span());
     return start;
 }
 

@@ -1,5 +1,7 @@
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly
 
 // The code of a pattern in an image stops after a number of turns of its groups that an ordinary search does not come near. The match is then made again as for a pattern made at run time:
 // with a table of the searches that have failed, which finds the match in a time in proportion to the length of the subject. The JIT stops after a hundred million turns, which nothing here takes:

@@ -1,6 +1,9 @@
 //@ runDefault
 //@ runDefault("--useRegExpJIT=0")
 //@ runDefault("--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--validateRegExpFlatProgram=1")
 
 // The JIT runs out of stack here, and what is run in its place has to find the match.
 

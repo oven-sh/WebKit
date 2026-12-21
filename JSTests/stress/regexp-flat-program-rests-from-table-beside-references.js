@@ -2,6 +2,10 @@
 //@ runDefault("--useRegExpJIT=0", "--useRegExpImageMode=1")
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly
 
 // A search for a partner that is not there. Each attempt has a group with bounds of its own, so the table of failed searches is asked again and again and never holds an answer. The flat program
 // then rests from the table, and goes back to it every so often. A search that began in a rest is not entered, and one that began before it is. Validation compares results and turns with the bytecode.

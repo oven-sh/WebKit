@@ -17,6 +17,7 @@
 #include <array>
 #include <limits>
 #include <wtf/ASCIICType.h>
+#include <wtf/Scope.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/StdLibExtras.h>
 
@@ -33,13 +34,19 @@ using TrustedImm32 = MacroAssembler::TrustedImm32;
 static constexpr unsigned maxCharactersUnrolled = 4;
 static constexpr unsigned maxLoadedTablePlanCost = 4;
 static constexpr std::array registersOfMatcher { gprOf(StubRegister::A0), gprOf(StubRegister::A3), gprOf(StubRegister::A4), gprOf(StubRegister::T9), gprOf(StubRegister::A5), gprOf(StubRegister::T13), gprOf(StubRegister::A1) };
+// A matcher that may have to be interrupted keeps the length of its subject for as long as it can.
+static constexpr std::array registersOfLongMatcher = [] {
+    std::array registers = registersOfMatcher;
+    std::ranges::fill(std::ranges::remove(registers, gprOf(registerOfMatcherLength)), gprOf(registerOfMatcherLength));
+    return registers;
+}();
 static constexpr std::array registersOfRecordingMatcher { gprOf(StubRegister::A0), gprOf(StubRegister::A3), gprOf(StubRegister::A4), gprOf(StubRegister::T9) };
 static constexpr GPRReg characterGPR = gprOf(StubRegister::Operation);
 static constexpr GPRReg endGPR = gprOf(registerOfMatcherEnd);
 static constexpr GPRReg startGPR = gprOf(registerOfMatcherCharacters);
 static constexpr GPRReg recordedStringGPR = gprOf(StubRegister::A2);
-static constexpr GPRReg recordedStartGPR = gprOf(StubRegister::A3);
-static constexpr GPRReg recordedEndGPR = gprOf(StubRegister::A4);
+static constexpr GPRReg recordedStartGPR = gprOf(registerOfMatchedStart);
+static constexpr GPRReg recordedEndGPR = gprOf(registerOfMatchedEnd);
 static constexpr GPRReg recordedCharactersGPR = gprOf(StubRegister::T9);
 static_assert(registerOfMatcherCharacters == StubRegister::A0 && registersOfMatcher[0] == startGPR && registersOfRecordingMatcher[0] == startGPR && registersOfRecordingMatcher[1] == recordedStartGPR);
 static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A3, StubRegister::A4, StubRegister::T9, registerOfMatcherEnd, registerOfMatcherString, registerOfMatcherRecorder, StubRegister::Operation));
@@ -60,7 +67,7 @@ public:
         : m_jit(jit)
         , m_addressing(addressing)
         , m_plan(plan)
-        , m_positionRegisters(recordsMatches ? std::span<const GPRReg>(registersOfRecordingMatcher) : std::span<const GPRReg>(registersOfMatcher))
+        , m_positionRegisters(recordsMatches ? std::span<const GPRReg>(registersOfRecordingMatcher) : std::span<const GPRReg>(plan.mayTakeLong ? registersOfLongMatcher : registersOfMatcher))
         , m_recordsMatches(recordsMatches)
         , m_keepsStart(keepsStart)
     {
@@ -73,6 +80,7 @@ public:
     }
 
     Outcome compile();
+    bool keepsLength() const { return m_keepsLength; }
 
 private:
     struct State {
@@ -94,8 +102,10 @@ private:
 
     GPRReg registerAt(unsigned number)
     {
-        if (number < m_positionRegisters.size())
+        if (number < m_positionRegisters.size()) {
+            m_keepsLength &= m_positionRegisters[number] != gprOf(registerOfMatcherLength);
             return m_positionRegisters[number];
+        }
         m_needsMoreRegisters = true;
         return m_positionRegisters[0];
     }
@@ -138,6 +148,7 @@ private:
     const bool m_keepsStart;
     bool m_needsStart { false };
     bool m_needsMoreRegisters { false };
+    bool m_keepsLength { true };
     std::optional<Label> m_isMatched;
     Latin1Set m_wordCharacters { };
     Latin1Set m_newlines { };
@@ -640,6 +651,8 @@ void MatcherCompiler::emitMatch(const State& state)
         return;
     }
     m_isMatched = m_jit.label();
+    m_addressing.setState(RegExpCodeState::ReturnOfMatch);
+    auto goesOn = makeScopeExit([&] { m_addressing.setState(RegExpCodeState::MatcherWithLength); });
     if (!m_recordsMatches) {
         m_jit.move(TrustedImm32(static_cast<int32_t>(JSValue::encode(jsBoolean(true)))), GPRInfo::returnValueGPR);
         m_jit.ret();
@@ -654,12 +667,14 @@ void MatcherCompiler::emitMatch(const State& state)
 
 void MatcherCompiler::emitMiss()
 {
+    m_addressing.setState(RegExpCodeState::Return);
     m_jit.move(TrustedImm32(static_cast<int32_t>(JSValue::encode(jsBoolean(false)))), GPRInfo::returnValueGPR);
     m_jit.ret();
 }
 
 auto MatcherCompiler::compile() -> Outcome
 {
+    m_addressing.setState(RegExpCodeState::MatcherWithLength);
     Exit misses { .numberOfRegistersRead = m_keepsStart ? 1u : 0u };
     State state { .isBaseAtStart = !m_plan.isSearched };
     auto matches = [&](State& state, Exit&) {
@@ -719,6 +734,9 @@ auto MatcherCompiler::compile() -> Outcome
 
     if (m_needsMoreRegisters)
         return Outcome::NeedsMoreRegisters;
+    // A search can do without it: the register has the start of what is left to search.
+    if (m_plan.mayTakeLong && !m_keepsLength && !m_plan.isSearched)
+        start();
     return m_needsStart ? Outcome::NeedsStart : Outcome::Done;
 }
 
@@ -735,14 +753,23 @@ std::unique_ptr<RegExpCode> compileRegExpMatcher(const RegExpMatchPlan& plan, bo
         jit.m_assembler.buffer().putInt(0);
         jit.emitIndirectCallTarget();
         jit.tagReturnAddress();
-        switch (MatcherCompiler(jit, addressing, plan, recordsMatches, keepsStart).compile()) {
+        MatcherCompiler compiler(jit, addressing, plan, recordsMatches, keepsStart);
+        switch (compiler.compile()) {
         case MatcherCompiler::Outcome::NeedsStart:
             continue;
         case MatcherCompiler::Outcome::NeedsMoreRegisters:
             return nullptr;
         case MatcherCompiler::Outcome::Done: {
             auto code = addressing.takeCode();
-            return code ? WTF::move(*code) : nullptr;
+            if (!code)
+                return nullptr;
+            if (!plan.mayTakeLong)
+                (*code)->parts.clear();
+            for (ImageRegExpCodePart& part : (*code)->parts) {
+                if (part.state() == RegExpCodeState::MatcherWithLength && (keepsStart || !compiler.keepsLength()))
+                    part = { part.offset(), RegExpCodeState::MatcherWithStart };
+            }
+            return WTF::move(*code);
         }
         }
     }
@@ -754,6 +781,7 @@ std::unique_ptr<RegExpCode> createRegExpMatcher(const RegExpCode& code, uint32_t
     auto matcher = makeUnique<RegExpCode>();
     matcher->body = code.body;
     matcher->symbols = code.symbols;
+    matcher->parts = code.parts;
     matcher->reach = code.reach;
     memcpySpan(matcher->body.bytes.mutableSpan().subspan(sizeOfMatcherHeader + offsetOfRecordOfMatcher), asByteSpan(record));
     return matcher;

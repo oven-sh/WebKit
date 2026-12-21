@@ -67,6 +67,39 @@ struct ImageRegExpHash {
 static_assert(sizeof(ImageRegExpHash) == 8);
 static_assert(std::has_unique_object_representations_v<ImageRegExpHash>);
 
+// What InterruptedRegExpCode needs to know of an instruction. Each body, routine and matcher begins with an Entry.
+enum class RegExpCodeState : uint8_t {
+    Entry,
+    Unknown,
+    Frame,
+    NoFrame,
+    Routine,
+    MatcherWithLength,
+    MatcherWithStart,
+    Return,
+    ReturnOfMatch,
+};
+
+// It reaches to the next one. ImageSection::RegExpDetails ends with all of them, and then their number.
+class ImageRegExpCodePart {
+public:
+    static constexpr unsigned bitsOfState = 4;
+    static constexpr uint32_t maxOffset = UINT32_MAX >> bitsOfState;
+
+    ImageRegExpCodePart(uint32_t offset, RegExpCodeState state)
+        : m_bits(offset << bitsOfState | static_cast<uint32_t>(state))
+    {
+        RELEASE_ASSERT(offset <= maxOffset);
+    }
+
+    uint32_t offset() const { return m_bits >> bitsOfState; }
+    RegExpCodeState state() const { return static_cast<RegExpCodeState>(m_bits & ((1 << bitsOfState) - 1)); }
+
+private:
+    uint32_t m_bits;
+};
+static_assert(std::has_unique_object_representations_v<ImageRegExpCodePart>);
+
 struct ImageRegExpCharacterSet {
     static constexpr size_t alignment = alignof(uint64_t);
 

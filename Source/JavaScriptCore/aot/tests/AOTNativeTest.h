@@ -52,6 +52,7 @@ inline constexpr bool framesAreThoseOfAddressSanitizer = ASAN_ENABLED;
 #define FOR_EACH_AOT_ENGINE_NATIVE_TEST_PROVIDER(v) \
     v(runtimeOperationTests) \
     v(supportTests) \
+    v(threadSamplerTests) \
     v(builtinTableTests) \
     v(builtinValidationTests) \
     v(stubTests) \

@@ -1,5 +1,7 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
 
 // A pattern without the flag m that has a ^ in one alternative and none in another is taken apart: all its alternatives are tried at the first place, and behind them, there and at every later place,
 // copies that lack what begins with ^. A flat program that counts turns walks them in that order. The validation runs it beside the bytecode on every match, and stops where the two have not counted

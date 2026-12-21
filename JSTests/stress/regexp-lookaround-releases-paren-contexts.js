@@ -2,6 +2,8 @@
 //@ skip if $architecture != "arm64" and $architecture != "x86_64"
 //@ runDefault
 //@ runDefault("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
 
 // Nothing backtracks into a lookaround that has matched, so the JIT code never freed the state of the groups in it. A search
 // kept that state from one start position to the next and ran out of stack. The interpreter then started over, reached its

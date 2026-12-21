@@ -55,6 +55,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/VMThreadContext.h>
 #include <JavaScriptCore/WeakGCMap.h>
 #include <JavaScriptCore/WriteBarrier.h>
+#include <JavaScriptCore/YarrMatchingContext.h>
 #include <wtf/ApproximateTime.h>
 #include <wtf/BumpPointerAllocator.h>
 #include <wtf/CheckedArithmetic.h>
@@ -1001,7 +1002,9 @@ public:
     uint32_t osrExitIndex;
     void* osrExitReturnPC;
     void* osrExitJumpDestination;
-    RegExp* m_executingRegExp { nullptr };
+    Yarr::RunningMatch m_runningMatch;
+    BumpPointerAllocator m_regExpAllocator;
+    ConcurrentJSLock m_regExpAllocatorLock;
 
     // The threading protocol here is as follows:
     // - You can call scratchBufferForSize from any thread.
@@ -1047,8 +1050,7 @@ public:
     CrossTaskToken* crossTaskToken() const { return m_crossTaskToken.get(); }
     JS_EXPORT_PRIVATE void setCrossTaskToken(RefPtr<CrossTaskToken>&&);
     std::unique_ptr<RegExpCache> m_regExpCache;
-    BumpPointerAllocator m_regExpAllocator;
-    ConcurrentJSLock m_regExpAllocatorLock;
+    std::unique_ptr<Yarr::LinearFallbackClient, Yarr::LinearFallbackClientDeleter> m_linearFallbackClient;
 
     const Ref<CompactTDZEnvironmentMap> m_compactVariableMap;
 
@@ -1097,6 +1099,7 @@ public:
     JS_EXPORT_PRIVATE bool hasLanguageChange();
 
     RegExpCache* regExpCache() LIFETIME_BOUND { return m_regExpCache.get(); }
+    Yarr::LinearFallbackClient* linearFallbackClient() LIFETIME_BOUND { return m_linearFallbackClient.get(); }
 
     bool isCollectorBusyOnCurrentThread() { return heap.currentThreadIsDoingGCWork(); }
 

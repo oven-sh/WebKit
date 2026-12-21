@@ -1392,13 +1392,23 @@ yarr/YarrFlags.cpp
 yarr/YarrFlatProgramBuilder.cpp @no-unify
 yarr/YarrFlatProgramLogRemoval.cpp @no-unify
 yarr/YarrFlatProgramMatcher.cpp @no-unify
+yarr/YarrInlinedTest.cpp @no-unify
 yarr/YarrInterpreter.cpp
 yarr/YarrJIT.cpp
+yarr/YarrLinearAutomaton.cpp @no-unify
+yarr/YarrLinearBacktracker.cpp @no-unify
+yarr/YarrLinearFallback.cpp @no-unify
+yarr/YarrLinearMatcher.cpp @no-unify
+yarr/YarrLinearPattern.cpp @no-unify
+yarr/YarrLinearRacer.cpp @no-unify
+yarr/YarrLinearTable.cpp @no-unify
 yarr/YarrPattern.cpp
+yarr/YarrProcessorMeter.cpp @no-unify
 yarr/YarrRequiredText.cpp @no-unify
 yarr/YarrSharedRoutines.cpp @no-unify
 yarr/YarrSharedTables.cpp @no-unify
 yarr/YarrSyntaxChecker.cpp
+yarr/YarrThreadSampler.cpp @no-unify
 yarr/YarrUnicodeProperties.cpp
 yarr/YarrTZoneImpls.cpp
 

@@ -24,6 +24,8 @@ namespace AOT {
 
 using Latin1Set = WTF::BitSet<256>;
 
+inline constexpr unsigned maxLengthSearchedByPlan = 64;
+
 struct RegExpMatchNode {
     enum class Kind : uint8_t {
         Characters,
@@ -46,6 +48,7 @@ struct RegExpMatchNode {
     bool isGreedy { true };
     bool givesBack { false };
     bool commits { true };
+    bool polls { false };
     unsigned minimum { 1 };
     unsigned maximum { 1 };
     unsigned group { 0 };
@@ -70,6 +73,9 @@ struct RegExpMatchPlan {
     std::optional<unsigned> maximumLengthToEnd;
     std::optional<Latin1Set> firstCharacters;
     bool isPrefix { false };
+    bool mayTakeLong { false };
+    // Polls make some matches slower, so code in place has them only if even a short subject may take long.
+    bool pollsInPlace { false };
 };
 
 unsigned minimumLengthOf(std::span<const RegExpMatchNode>);

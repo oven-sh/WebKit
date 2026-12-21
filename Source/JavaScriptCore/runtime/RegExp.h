@@ -42,11 +42,14 @@
 namespace JSC {
 
 namespace AOT {
+class SearchByImageCode;
 struct ImageRegExp;
 }
 
 namespace Yarr {
 class CharacterSetView;
+class LinearFallback;
+class RunningMatch;
 struct CharacterSetWithRanges;
 struct YarrPattern;
 }
@@ -123,20 +126,25 @@ public:
         m_constructionErrorCode = Yarr::ErrorCode::NoError;
     }
 
-    JS_EXPORT_PRIVATE int match(JSGlobalObject*, StringView, unsigned startOffset, std::span<int> ovector);
+    // If the subject is a part of that JSString, a match that takes long need not copy it.
+    ALWAYS_INLINE int match(JSGlobalObject* globalObject, StringView s, unsigned startOffset, std::span<int> ovector, JSString* string = nullptr)
+    {
+        ASSERT(ovector.size() >= static_cast<size_t>(offsetVectorSize()));
+        return matchOutOfLine(globalObject, s, startOffset, ovector.data(), string);
+    }
 
     // Returns false if we couldn't run the regular expression for any reason.
     bool matchConcurrently(VM&, StringView, unsigned startOffset, int& position, std::span<int> ovector);
     
-    JS_EXPORT_PRIVATE MatchResult match(JSGlobalObject*, StringView, unsigned startOffset);
+    JS_EXPORT_PRIVATE MatchResult match(JSGlobalObject*, StringView, unsigned startOffset, JSString* = nullptr);
 
     bool matchConcurrently(VM&, StringView, unsigned startOffset, MatchResult&);
 
     // Call these versions of the match functions if you're desperate for performance.
     template<Yarr::MatchFrom thread = Yarr::MatchFrom::VMThread>
-    int matchInline(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, std::span<int> ovector);
+    int matchInline(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, std::span<int> ovector, JSString* = nullptr);
     template<Yarr::MatchFrom thread = Yarr::MatchFrom::VMThread>
-    MatchResult matchInline(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
+    MatchResult matchInline(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, JSString* = nullptr);
 
     static bool splitsSurrogatePair(StringView s, unsigned offset)
     {
@@ -197,22 +205,13 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // Runs a global search for a pattern that is one character class, or a repetition of one, in a single pass. Returns false if the caller has to search match by match.
     bool collectMatchesOfOneSetOrRun(VM&, StringView, Vector<unsigned, 128>& matches);
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
-    // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure, in which case the caller falls back to match().
-    template<typename CharacterType>
-    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
 #endif
 
-    bool hasCode()
-    {
-#if ENABLE(AOT)
-        if (m_state == ImageCode || m_state == ImageAtom)
-            return true;
-#endif
-        return m_state == JITCode || m_state == ByteCode;
-    }
+    bool hasCode() { return hasCode(stateOfCode()); }
 
-    bool hasCodeFor(Yarr::CharSize);
-    bool hasMatchOnlyCodeFor(Yarr::CharSize);
+    // Whether a match can begin to backtrack at once.
+    template<Yarr::MatchFrom = Yarr::MatchFrom::VMThread> bool hasCodeFor(Yarr::CharSize);
+    template<Yarr::MatchFrom = Yarr::MatchFrom::VMThread> bool hasMatchOnlyCodeFor(Yarr::CharSize);
 
     void deleteCode();
 
@@ -236,7 +235,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #if ENABLE(YARR_JIT)
     Yarr::YarrCodeBlock* getRegExpJITCodeBlock()
     {
-        if (m_state != JITCode)
+        if (stateOfCode() != JITCode)
             return nullptr;
 
         return m_regExpJITCode.get();
@@ -259,15 +258,17 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 private:
     template<Yarr::MatchFrom thread>
-    int matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, std::span<int> ovector);
+    int matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, JSString*);
     template<Yarr::MatchFrom thread>
-    MatchResult matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
+    MatchResult matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, JSString*);
     template<Yarr::MatchFrom thread>
-    int matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, std::span<int> ovector);
+    int matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, JSString*);
     template<Yarr::MatchFrom thread>
-    MatchResult matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
+    MatchResult matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, JSString*);
 
+    friend class AOT::SearchByImageCode;
     friend class RegExpCache;
+    friend class Yarr::LinearFallback;
     RegExp(VM&, const String&, OptionSet<Yarr::Flags>);
     void finishCreation(VM&);
 
@@ -280,6 +281,12 @@ private:
     void finishCreationFromImage(VM&, const AOT::ImageRegExp&);
     bool takeCodeFromImage(VM&);
     int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
+    template<typename CharacterType>
+    int executeImageCode(JSGlobalObject* nullOrGlobalObject, VM&, std::span<const CharacterType>, unsigned startOffset, int* offsetVector);
+    int narrowAndMatchWithImageCode(JSGlobalObject* nullOrGlobalObject, std::span<const char16_t>, unsigned startOffset, int* offsetVector);
+    int interpretInPlaceOfImageCode(JSGlobalObject* nullOrGlobalObject, StringView, unsigned startOffset, int* offsetVector);
+    // After RunningMatch::end(). Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure.
+    int finishMatchWithImageCode(Yarr::RunningMatch&, int* offsetVector, int result);
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;
     void crashIfLiteralIsInterpreted() const;
@@ -293,21 +300,41 @@ private:
         ImageCode,
         ImageAtom,
 #endif
-        NotCompiled
+        NotCompiled,
+        // A bit on top of a state with code: Yarr::LinearFallback may know the answer to the next match. Compiler threads ignore it.
+        AsksFallback = 0x80,
     };
 
-    void byteCodeCompileIfNecessary(VM*, BytecodeIsFor = BytecodeIsFor::Interpreter);
-#if ENABLE(YARR_JIT)
-    // For a match that the JIT has given up with JSRegExpResult::ErrorHitLimit, once there is bytecode.
-    int matchBehindMatchLimit(VM&, StringView, unsigned startOffset, int* offsetVector);
-    MatchResult matchBehindMatchLimit(VM&, StringView, unsigned startOffset);
+    static bool hasCode(RegExpState state)
+    {
+#if ENABLE(AOT)
+        if (state == ImageCode || state == ImageAtom)
+            return true;
 #endif
+        return state == JITCode || state == ByteCode;
+    }
+
+    RegExpState stateOfCode() const { return static_cast<RegExpState>(m_state & ~AsksFallback); }
+    template<Yarr::MatchFrom matchFrom> RegExpState stateFor() const { return matchFrom == Yarr::MatchFrom::VMThread ? m_state : stateOfCode(); }
+    void setAsksFallback(bool asks) { m_state = static_cast<RegExpState>(stateOfCode() | (asks ? AsksFallback : 0)); }
+
+    // On x86-64 a span would be passed in memory, and what the machine code stores would have to wait for it.
+    JS_EXPORT_PRIVATE int matchOutOfLine(JSGlobalObject*, StringView, unsigned startOffset, int* offsetVector, JSString*);
+
+    // In these, the offset vector is null if only the bounds of the match are needed.
+
+    // For one that cannot begin to backtrack at once.
+    JS_EXPORT_PRIVATE MatchResult matchSlow(JSGlobalObject* nullOrGlobalObject, StringView, unsigned startOffset, int* offsetVector);
+    // For one that has been noticed, or for which machine code has returned neither a match nor "no match".
+    JS_EXPORT_PRIVATE MatchResult finishMatch(JSGlobalObject* nullOrGlobalObject, Yarr::RunningMatch&, int* offsetVector, MatchResult);
+    MatchResult throwConstructionError(JSGlobalObject* nullOrGlobalObject);
+
+    void byteCodeCompileIfNecessary(VM*, BytecodeIsFor = BytecodeIsFor::Interpreter);
 
     void compile(VM*, Yarr::CharSize, std::optional<StringView> sampleString);
     void compileIfNecessary(VM&, Yarr::CharSize, std::optional<StringView> sampleString);
 
     void compileMatchOnly(VM*, Yarr::CharSize, std::optional<StringView> sampleString);
-    void compileIfNecessaryMatchOnly(VM&, Yarr::CharSize, std::optional<StringView> sampleString);
 
     static uint8_t currentUseEpoch(VM&);
     template<Yarr::MatchFrom> void noteUse(VM&);

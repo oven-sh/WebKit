@@ -164,6 +164,7 @@
 #include "Watchdog.h"
 #include "WeakGCMapInlines.h"
 #include "WideningNumberPredictionFuzzerAgent.h"
+#include "YarrLinearFallback.h"
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/PageBlock.h>
 #include <wtf/ProcessID.h>
@@ -341,6 +342,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     , wasmGCStructureMap(*this)
 #endif
     , m_regExpCache(makeUnique<RegExpCache>())
+    , m_linearFallbackClient(Yarr::LinearFallbackClient::createIfNeeded(*this))
     , m_compactVariableMap(adoptRef(*new CompactTDZEnvironmentMap))
     , m_jsonCache(JSONCache::create())
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
@@ -789,6 +791,7 @@ VM::~VM()
     m_perBytecodeProfiler = nullptr;
 
     ASSERT(currentThreadIsHoldingAPILock());
+    m_linearFallbackClient = nullptr;
     m_apiLock->willDestroyVM(this);
     smallStrings.setIsInitialized(false);
     if (m_persistentBytecodePayloads)
@@ -1715,6 +1718,7 @@ void VM::updateStackLimits()
 
     if (lastSoftStackLimit != newSoftStackLimit) {
         traps().setStackSoftLimit(newSoftStackLimit);
+        m_runningMatch.setStackLimit(newSoftStackLimit);
 #if OS(WINDOWS)
         // We only need to precommit stack memory dictated by the VM::softStackLimit() limit.
         // This is because VM::softStackLimit() applies to stack usage by LLINT asm or JIT

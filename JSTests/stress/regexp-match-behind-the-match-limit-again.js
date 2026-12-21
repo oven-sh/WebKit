@@ -1,4 +1,5 @@
 //@ runDefault
+//@ runRegExpBacktrackingOnly
 // A regular expression that has reached the match limit once does not spend its turns again on every later match. split() with a sticky pattern makes a match at every position, and each of the
 // first thirty would reach the limit here.
 

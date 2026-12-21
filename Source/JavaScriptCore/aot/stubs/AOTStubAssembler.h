@@ -190,6 +190,7 @@ public:
     void tailCallOperation(Entry entry, OperationCall::FirstArgument firstArgument) { emitOperationTailCall(entry, firstArgument); }
     void tailCallOperation(GPRReg offsetInRuntimeTable, OperationCall::FirstArgument firstArgument) { emitOperationTailCall(offsetInRuntimeTable, firstArgument); }
     void callLeaf(Entry, unsigned bytesPushed = 0);
+    void loadLeaf(Entry, GPRReg result);
     void jumpToOperationCallOf(Entry);
     void jumpToCallOfOperation(Entry);
     void jumpToStubTakingImmediate();
@@ -214,6 +215,7 @@ public:
     void bindEntry(StubKey);
     void bindEntryBehindItsHead(StubKey);
     Label bindReturnLabel(StubFrameKind);
+    void callRegExpCode(GPRReg code, SavedRegExpOperands);
 
     void returnToCaller();
     void testOnFlags32(GPRReg);
@@ -270,6 +272,7 @@ public:
     struct BoundReturnLabel {
         Label label;
         StubFrameKind kind;
+        SavedRegExpOperands regExpOperands { SavedRegExpOperands::None };
     };
     const Vector<BoundEntry>& boundEntries() const { return m_boundEntries; }
     const Vector<BoundReturnLabel>& boundReturnLabels() const { return m_boundReturnLabels; }

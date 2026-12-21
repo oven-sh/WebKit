@@ -113,12 +113,20 @@ inline void loadMatchOutput(StubAssembler& jit, GPRReg output)
     jit.loadPtr(Address(output, VM::offsetOfAOTState() + VMState::offsetOfRegExpMatchOutput()), output);
 }
 
-inline void callMatchingCodeInFrame(StubAssembler& jit, std::span<const GPRReg> savedOperands, GPRReg subjectLength, std::optional<GPRReg> start, GPRReg answer, const auto& loadOutput, const auto& call)
+struct CallOfMatchingCode {
+    CCallHelpers::Label begin;
+    SavedRegExpOperands savedOperands;
+    GPRReg subjectLength;
+    GPRReg codeAndAnswer;
+};
+
+inline CallOfMatchingCode callMatchingCodeInFrame(StubAssembler& jit, SavedRegExpOperands kind, std::span<const GPRReg> savedOperands, GPRReg subjectLength, std::optional<GPRReg> start, GPRReg codeAndAnswer, const auto& loadOutput)
 {
     const GPRReg startArgument = jit.reuseScratch(StubRegister::A1);
     const GPRReg lengthArgument = jit.reuseScratch(StubRegister::A2);
     const GPRReg output = jit.reuseScratch(StubRegister::A3);
     const GPRReg context = jit.reuseScratch(StubRegister::A4);
+    const CallOfMatchingCode call { jit.label(), kind, subjectLength, codeAndAnswer };
     pushMatchFrame(jit, savedOperands);
     jit.move(subjectLength, lengthArgument);
     if (start)
@@ -128,9 +136,33 @@ inline void callMatchingCodeInFrame(StubAssembler& jit, std::span<const GPRReg> 
     loadOutput(output);
     storeMatchingContext(jit, context);
     jit.move(CCallHelpers::stackPointerRegister, context);
-    call();
-    popMatchFrame(jit, answer, savedOperands);
+    jit.callRegExpCode(codeAndAnswer, kind);
+    popMatchFrame(jit, codeAndAnswer, savedOperands);
+    return call;
 }
+
+// The slow case of a stub runs the code again. If that has been interrupted or has reached its limit, the stub
+// repeats its call with an operation in place of the code instead.
+class CallsWithoutAnswer {
+public:
+    void append(const CallOfMatchingCode& call, CCallHelpers::Jump hasNoAnswer) { m_calls.append({ call, hasNoAnswer }); }
+
+    void emit(StubAssembler& jit, CCallHelpers::Label slowCase) const
+    {
+        static_assert(leafArgumentGPR(0) == gprOf(StubRegister::A0) && leafArgumentGPR(2) == gprOf(StubRegister::A2) && leafArgumentGPR(3) == gprOf(StubRegister::A3) && leafArgumentGPR(4) == gprOf(StubRegister::A4));
+        for (auto& [call, hasNoAnswer] : m_calls) {
+            hasNoAnswer.link(&jit);
+            jit.branch32(CCallHelpers::Equal, call.codeAndAnswer, TrustedImm32(static_cast<int32_t>(Yarr::JSRegExpResult::JITCodeFailure))).linkTo(slowCase, &jit);
+            jit.move(call.codeAndAnswer, call.subjectLength);
+            jit.move(TrustedImm32(static_cast<int32_t>(call.savedOperands)), leafArgumentGPR(0));
+            jit.loadLeaf(Entry::operationAOTFinishRegExpCode, call.codeAndAnswer);
+            jit.jump().linkTo(call.begin, &jit);
+        }
+    }
+
+private:
+    Vector<std::pair<CallOfMatchingCode, CCallHelpers::Jump>, 3> m_calls;
+};
 
 inline Address matchOutputEntry(GPRReg output, unsigned index)
 {
