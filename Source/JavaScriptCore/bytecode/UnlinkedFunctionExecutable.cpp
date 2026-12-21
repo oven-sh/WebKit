@@ -69,6 +69,8 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     }
 
     function->finishParsing(executable->name().impl(), executable->functionMode());
+    if (isGeneratorOrAsyncFunctionWrapperParseMode(executable->parseMode()))
+        function->setDeclaringClassName(executable->declaringClassName().impl());
     executable->recordParse(function->features(), function->lexicallyScopedFeatures(), function->hasCapturedVariables());
 
     bool isClassContext = executable->superBinding() == SuperBinding::Needed || executable->parseMode() == SourceParseMode::ClassFieldInitializerMode;
@@ -129,6 +131,7 @@ UnlinkedFunctionExecutable::UnlinkedFunctionExecutable(VM& vm, Structure* struct
     , m_unlinkedCodeBlockForCall()
     , m_unlinkedCodeBlockForConstruct()
     , m_ecmaName(Identifier::fromUid(vm, node->ecmaName()))
+    , m_declaringClassName(Identifier::fromUid(vm, node->declaringClassName()))
     , m_members(WTF::move(parentScopeTDZVariables))
 {
     ASSERT(!node->ident() || node->ident() == node->ecmaName());
