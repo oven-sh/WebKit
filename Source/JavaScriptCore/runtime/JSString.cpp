@@ -286,6 +286,36 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
+JSString* JSRopeString::createCopyOfSubstring(VM& vm, GCDeferralContext* deferralContext, const String& base, unsigned offset, unsigned length)
+{
+    ASSERT(length > 1 && length < minLengthOfSubstringOfLongBase);
+    static_assert(minLengthOfSubstringOfLongBase - 1 == ShortSubstringCache::maxLength);
+    auto copy = [&]<typename CharacterType>(std::span<const CharacterType> characters) {
+        JSString* string = JSString::create(vm, deferralContext, StringImpl::create(characters));
+        size_t bytes = vm.shortSubstringCache.addBytesOfCopy(StringImpl::headerSize<CharacterType>() + characters.size_bytes());
+        if (Heap::shouldReportExtraMemory(bytes)) {
+            vm.shortSubstringCache.didReportBytesOfCopies();
+            vm.heap.reportExtraMemoryAllocated(deferralContext, string, bytes);
+        }
+        return string;
+    };
+    auto copyOnce = [&](std::span<const Latin1Character> characters) {
+        return vm.shortSubstringCache.make(characters, [&] {
+            return copy(characters);
+        });
+    };
+    if (base.is8Bit())
+        return copyOnce(base.span8().subspan(offset, length));
+    std::span<const char16_t> wide = base.span16().subspan(offset, length);
+    if (!WTF::charactersAreAllLatin1(wide))
+        return copy(wide);
+    // As a substring rope that is resolved: StringImpl::createSubstringSharingImpl() makes these characters narrow.
+    std::array<Latin1Character, ShortSubstringCache::maxLength> narrow;
+    for (unsigned i = 0; i < length; ++i)
+        narrow[i] = static_cast<Latin1Character>(wide[i]);
+    return copyOnce(std::span<const Latin1Character> { narrow }.first(length));
+}
+
 GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();

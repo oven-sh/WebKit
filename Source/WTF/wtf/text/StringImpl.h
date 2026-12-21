@@ -369,6 +369,7 @@ public:
 
     static constexpr unsigned flagsOffset() { return OBJECT_OFFSETOF(StringImpl, m_hashAndFlags); }
     static constexpr unsigned flagIs8Bit() { return s_hashFlag8BitBuffer; }
+    static constexpr unsigned maskBufferOwnership() { return s_hashMaskBufferOwnership; }
     static constexpr unsigned flagIsAtom() { return s_hashFlagStringKindIsAtom; }
     static constexpr unsigned flagIsSymbol() { return s_hashFlagStringKindIsSymbol; }
     static constexpr unsigned maskStringKind() { return s_hashMaskStringKind; }
@@ -407,6 +408,8 @@ public:
     bool isExternal() const { return bufferOwnership() == BufferExternal; }
 
     bool isSubString() const { return bufferOwnership() == BufferSubstring; }
+    // How many characters this string keeps alive: its own, or all of the string whose buffer it shares.
+    unsigned lengthOfBufferOwner() const { return isSubString() ? substringBuffer()->length() : length(); }
 
 #if USE(BUN_JSC_ADDITIONS)
     // TODO: remove once atomic strings are process-wide.
@@ -1153,11 +1156,12 @@ ALWAYS_INLINE Ref<StringImpl> StringImpl::createSubstringSharingImpl(StringImpl&
             return create(rep.span8().subspan(offset, length));
     } else {
         auto span = rep.span16().subspan(offset, length);
-        if (substringSize >= allocationSize<Latin1Character>(length) && charactersAreAllLatin1(span))
-            return create8BitUnconditionally(span);
-
-        if (substringSize >= allocationSize<char16_t>(length))
+        if (substringSize >= allocationSize<Latin1Character>(length)) {
+            if (charactersAreAllLatin1(span))
+                return create8BitUnconditionally(span);
+            // Larger than a substring would be, by at most 12 bytes. A substring would keep all of `rep` alive for these few characters.
             return create(span);
+        }
     }
 
     SUPPRESS_UNCOUNTED_LOCAL auto* ownerRep = ((rep.bufferOwnership() == BufferSubstring) ? rep.substringBuffer() : &rep);

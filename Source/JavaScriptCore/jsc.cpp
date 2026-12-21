@@ -478,6 +478,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionClearSamplingFlags);
 static JSC_DECLARE_HOST_FUNCTION(functionGetRandomSeed);
 static JSC_DECLARE_HOST_FUNCTION(functionSetRandomSeed);
 static JSC_DECLARE_HOST_FUNCTION(functionIsRope);
+static JSC_DECLARE_HOST_FUNCTION(functionCodeUnitsKeptAliveByString);
 static JSC_DECLARE_HOST_FUNCTION(functionCallerSourceOrigin);
 static JSC_DECLARE_HOST_FUNCTION(functionDollarCreateRealm);
 static JSC_DECLARE_HOST_FUNCTION(functionDollarEvalScript);
@@ -857,6 +858,7 @@ private:
         addFunction(vm, "getRandomSeed"_s, functionGetRandomSeed, 0);
         addFunction(vm, "setRandomSeed"_s, functionSetRandomSeed, 1);
         addFunction(vm, "isRope"_s, functionIsRope, 1);
+        addFunction(vm, "codeUnitsKeptAliveByString"_s, functionCodeUnitsKeptAliveByString, 1);
         addFunction(vm, "callerSourceOrigin"_s, functionCallerSourceOrigin, 0);
 
         addFunction(vm, "is32BitPlatform"_s, functionIs32BitPlatform, 0);
@@ -2901,6 +2903,20 @@ JSC_DEFINE_HOST_FUNCTION(functionIsRope, (JSGlobalObject*, CallFrame* callFrame)
         return JSValue::encode(jsBoolean(false));
     const StringImpl* impl = asString(argument)->tryGetValueImpl();
     return JSValue::encode(jsBoolean(!impl));
+}
+
+// The length of the buffer that a string keeps alive: the one of its characters, which may be that of a longer string
+// (StringImpl::lengthOfBufferOwner()), or the one of the base of a substring rope. Undefined for a rope of pieces.
+JSC_DEFINE_HOST_FUNCTION(functionCodeUnitsKeptAliveByString, (JSGlobalObject*, CallFrame* callFrame))
+{
+    JSValue argument = callFrame->argument(0);
+    if (!argument.isString())
+        return JSValue::encode(jsUndefined());
+    JSString* string = asString(argument);
+    if (string->isSubstring())
+        string = uncheckedDowncast<JSRopeString>(string)->substringBase();
+    const StringImpl* impl = string->tryGetValueImpl();
+    return JSValue::encode(impl ? jsNumber(impl->lengthOfBufferOwner()) : jsUndefined());
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionCallerSourceOrigin, (JSGlobalObject* globalObject, CallFrame* callFrame))

@@ -586,6 +586,67 @@ static void testMatchArraysWithoutObject()
     AOT_TEST_CHECK(isLeftToOperation(1, [&] { matches.runner.instance().allocation.inlineAllocations[Matches::kindOfMatchArray] = { }; }));
 }
 
+// JSRopeString::shouldMakeSubstringRope(): the stub makes the ropes of a match array, and leaves the array to the operation
+// where a piece of it is to be copied.
+static void testShortPiecesInMatchArrays()
+{
+    constexpr StubKey finish = finishRegExpExec(FinishRegExpExecForm::WithoutObject);
+    constexpr uint64_t record = 7;
+    constexpr int minLength = JSRopeString::minLengthOfSubstringOfLongBase;
+    constexpr size_t maxBaseLength = JSRopeString::maxBaseLengthForShortSubstring;
+    std::array<Latin1Character, maxBaseLength + 1> letters;
+    letters.fill('x');
+    std::array<char16_t, maxBaseLength + 1> wideLetters;
+    wideLetters.fill(0x416);
+    Ref<StringImpl> shortText = StringImpl::create(std::span<const Latin1Character> { letters }.first(maxBaseLength));
+    Ref<StringImpl> longText = StringImpl::create(std::span<const Latin1Character> { letters });
+    Ref<StringImpl> sharedText = StringImpl::createSubstringSharingImpl(longText.get(), 1, maxBaseLength / 2);
+    Ref<StringImpl> shortWideText = StringImpl::create(std::span<const char16_t> { wideLetters }.first(maxBaseLength));
+    Ref<StringImpl> longWideText = StringImpl::create(std::span<const char16_t> { wideLetters });
+    AOT_TEST_CHECK(sharedText->isSubString() && !shortText->isSubString() && !shortWideText->isSubString());
+    FakeSubject shortSubject(shortText.get());
+    FakeSubject longSubject(longText.get());
+    FakeSubject sharedSubject(sharedText.get());
+    FakeSubject shortWideSubject(shortWideText.get());
+    FakeSubject longWideSubject(longWideText.get());
+    Matches matches;
+
+    // The match and its group have `length` code units, from the second and from the third of the subject.
+    auto makesRopes = [&](const FakeSubject& subject, int length, bool is8Bit) {
+        matches.reset({ }, jsNumber(9));
+        MatchArrayMemory memory(matches, 1);
+        std::ranges::copy(std::array { 1, 1 + length, 2, 2 + length }, matches.outputOfVM.begin());
+        matches.runner.recordCallsOf(Entry::operationAOTRegExpMatchLiteral);
+        matches.runner.setResultOfRecordedOperation(0x1234);
+        StubRun run = matches.runner.run(finish, { record, subject.address(), 1 });
+        matches.runner.countCallsOf(Entry::operationAOTRegExpMatchLiteral);
+        if (run.numberOfRecordedCalls) {
+            AOT_TEST_CHECK(run.numberOfRecordedCalls == 1 && run.result == 0x1234 && !run.recordedArguments[0] && run.recordedArguments[1] == subject.address());
+            AOT_TEST_CHECK(static_cast<uint32_t>(run.recordedArguments[2]) == record && static_cast<uint32_t>(run.recordedArguments[3]) == static_cast<uint32_t>(Typed::RegExpMatchForm::Exec));
+            return false;
+        }
+        checkMatchArray(matches, memory, subject, run, 1, 1);
+        AOT_TEST_CHECK(memory.element(0) == memory.addressOfRope(0) && memory.isSubstring(0, subject, 1, length, is8Bit));
+        AOT_TEST_CHECK(memory.element(1) == memory.addressOfRope(1) && memory.isSubstring(1, subject, 2, length, is8Bit));
+        return true;
+    };
+
+    for (int length : { 2, 3, minLength - 1 }) {
+        AOT_TEST_CHECK(makesRopes(shortSubject, length, true));
+        AOT_TEST_CHECK(!makesRopes(longSubject, length, true));
+        AOT_TEST_CHECK(!makesRopes(sharedSubject, length, true));
+    }
+    // A code unit above Latin-1 and a pair with one are in no table that the stub reads.
+    for (int length : { 1, 2, 3, minLength - 1 }) {
+        AOT_TEST_CHECK(makesRopes(shortWideSubject, length, false));
+        AOT_TEST_CHECK(!makesRopes(longWideSubject, length, false));
+    }
+    for (const FakeSubject* subject : { &shortSubject, &longSubject, &sharedSubject })
+        AOT_TEST_CHECK(makesRopes(*subject, minLength, true));
+    for (const FakeSubject* subject : { &shortWideSubject, &longWideSubject })
+        AOT_TEST_CHECK(makesRopes(*subject, minLength, false));
+}
+
 static void testSubjectsWithoutCodeAreLeftToOperation()
 {
     Matches matches;
@@ -792,6 +853,7 @@ std::span<const NativeTest> stubRegExpTests()
         { "stubs/regexp-match/wide-units-in-arrays"_s, ImageTests::whenExecutable<testWideUnitsInMatchArrays> },
         { "stubs/regexp-match/arrays-left-to-operation"_s, ImageTests::whenExecutable<testMatchArraysLeftToOperation> },
         { "stubs/regexp-match/arrays-without-object"_s, ImageTests::whenExecutable<testMatchArraysWithoutObject> },
+        { "stubs/regexp-match/short-pieces-in-arrays"_s, ImageTests::whenExecutable<testShortPiecesInMatchArrays> },
         { "stubs/regexp-match/subjects-without-code-are-left-to-operation"_s, ImageTests::whenExecutable<testSubjectsWithoutCodeAreLeftToOperation> },
         { "stubs/regexp-match/wide-texts-under-unicode"_s, ImageTests::whenExecutable<testWideTextsUnderUnicode> },
         { "stubs/regexp-match/replacement-by-function-looks-first"_s, ImageTests::whenExecutable<testReplacementByFunctionLooksFirst> },
