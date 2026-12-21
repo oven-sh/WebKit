@@ -861,38 +861,58 @@ static bool tryAppendNumbersOfView(JSGlobalObject* globalObject, JSArray* target
     return target->appendMemcpy(globalObject, vm, target->length(), *kind, values.span());
 }
 
-template<typename View>
-static ALWAYS_INLINE bool copyFractionsOfUnsharedView(JSArrayBufferView* view, double* __restrict numbers, size_t length)
+template<typename Value>
+static ALWAYS_INLINE Value loadOnce(const void* address)
 {
-    const auto* __restrict elements = uncheckedDowncast<View>(view)->typedVector();
-    bool holdsNaN = false;
-    for (size_t index = 0; index < length; ++index) {
-        double number = static_cast<double>(elements[index]);
+    // A value that comes out of the assembler is the one that is tested and the one that is stored: the compiler cannot read it off the memory again.
+    Value value;
+    if constexpr (sizeof(Value) == 2 * sizeof(double)) {
+        memcpy(&value, address, sizeof(Value));
+#if CPU(X86_64)
+        asm volatile("" : "+x"(value));
+#else
+        asm volatile("" : "+w"(value));
+#endif
+        return value;
+    } else {
+        using Scalar = std::conditional_t<sizeof(Value) == sizeof(double), double, float>;
+        Scalar scalar;
+        memcpy(&scalar, address, sizeof(Scalar));
+#if CPU(X86_64)
+        asm volatile("" : "+x"(scalar));
+#else
+        asm volatile("" : "+w"(scalar));
+#endif
+        return std::bit_cast<Value>(scalar);
+    }
+}
+
+// Another thread or process may store into the elements, also where the buffer is not shared: a mapped file. What is tested is what was copied.
+template<typename View>
+static bool copyFractionsOfView(JSArrayBufferView* view, double* numbers, size_t length)
+{
+    using Element = typename View::ElementType;
+    typedef Element Elements __attribute__((vector_size(2 * sizeof(Element))));
+    typedef double Doubles __attribute__((vector_size(2 * sizeof(double))));
+    using Lanes = decltype(Doubles { } != Doubles { });
+    const auto* elements = uncheckedDowncast<View>(view)->typedVector();
+    Lanes lanesWithNaN { };
+    size_t index = 0;
+    for (; index + 8 <= length; index += 8) {
+#pragma clang loop unroll(full)
+        for (size_t offset = 0; offset < 8; offset += 2) {
+            Doubles pair = __builtin_convertvector(loadOnce<Elements>(elements + index + offset), Doubles);
+            lanesWithNaN |= pair != pair;
+            memcpy(numbers + index + offset, &pair, sizeof(pair));
+        }
+    }
+    bool holdsNaN = lanesWithNaN[0] | lanesWithNaN[1];
+    for (; index < length; ++index) {
+        double number = static_cast<double>(loadOnce<Element>(elements + index));
         holdsNaN |= number != number;
         numbers[index] = number;
     }
     return !holdsNaN;
-}
-
-// Another thread may store into the elements, so what is tested is the copy. The loop above may be compiled to read each of them twice.
-template<typename View>
-static NEVER_INLINE bool copyFractionsOfSharedView(JSArrayBufferView* view, double* numbers, size_t length)
-{
-    const auto* elements = uncheckedDowncast<View>(view)->typedVector();
-    for (size_t index = 0; index < length; ++index)
-        numbers[index] = static_cast<double>(elements[index]);
-    WTF::compilerFence();
-    return std::ranges::none_of(std::span { numbers, length }, [](double number) {
-        return number != number;
-    });
-}
-
-template<typename View>
-static bool copyFractionsOfView(JSArrayBufferView* view, double* numbers, size_t length)
-{
-    if (view->isShared()) [[unlikely]]
-        return copyFractionsOfSharedView<View>(view, numbers, length);
-    return copyFractionsOfUnsharedView<View>(view, numbers, length);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewArrayOfView, JSCell*, (Instance* instance, JSCell* cell, uint32_t roomAndKind))
