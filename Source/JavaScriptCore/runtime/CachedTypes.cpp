@@ -5346,7 +5346,8 @@ protected:
     // are gone (opcode numbering), the opcodes that create a generator name its number of frame slots, and the two opcodes of 16
     // name slots of the generator. op_iterator_open says whether it is stepped at once (328716@main).
     // 18: the third argument of @importModule is the phase of the import (a ModulePhase), not whether it is deferred.
-    static constexpr uint32_t cachedTypesFormatRevision = 18;
+    // 19: op_count_coverage (opcode numbering), and 14 is undone.
+    static constexpr uint32_t cachedTypesFormatRevision = 19;
     static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)

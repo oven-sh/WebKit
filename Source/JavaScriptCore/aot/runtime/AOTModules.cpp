@@ -8156,15 +8156,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireIfImported, EncodedJSValue, (Instanc
     OPERATION_RETURN(scope, JSValue::encode(modules.require(ModuleID(module), ModuleID(referrer))));
 }
 
-static NEVER_INLINE Vector<uint64_t>* findCountedFile(Instance& instance, uint32_t module, StringID description)
+static NEVER_INLINE void findCoverageCounts(Instance& instance, uint32_t module, StringID description)
 {
-    auto& files = instance.vm->aotState().countedFiles;
-    while (files.byModule.size() <= module)
-        files.byModule.append(nullptr);
-    files.byModule[module] = files.byDescription.ensure(ProgramStrings::atomOf(*instance.program, description).string(), [] {
-        return makeUnique<Vector<uint64_t>>();
-    }).iterator->value.get();
-    return files.byModule[module];
+    auto& byModule = instance.state->coverageCountsByModule;
+    while (byModule.size() <= module)
+        byModule.append(std::span<uint64_t> { });
+    const ModuleHost& host = moduleHostOf(instance.globalObject);
+    RELEASE_ASSERT(host.coverageCounts);
+    byModule[module] = host.coverageCounts(instance.globalObject, ModuleID(module), scopedLambda<String()>([&] {
+        return ProgramStrings::text(*instance.program, description);
+    }));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreLoaderFunctionsStored, size_t, (Instance* instance))
@@ -8200,21 +8201,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTWasLoadedSynchronously, size_t, (I
     return modulesOf(*instance).wasLoadedSynchronously(ModuleID(module));
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCountExecution, void, (Instance* instance, uint32_t module, uint32_t description, uint32_t counter))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCountExecution, uint8_t*, (Instance* instance, uint32_t module, uint32_t description, uint32_t counter))
 {
-    const auto& byModule = instance->vm->aotState().countedFiles.byModule;
-    Vector<uint64_t>* counts = module < byModule.size() ? byModule[module] : nullptr;
-    if (!counts) [[unlikely]]
-        counts = findCountedFile(*instance, module, StringID(description));
-    while (counts->size() <= counter)
-        counts->append(0);
-    ++counts->at(counter);
-}
-
-void forEachCountedFile(VM& vm, const ScopedLambda<void(const String& description, std::span<const uint64_t> counts)>& each)
-{
-    for (auto& [description, counts] : vm.aotState().countedFiles.byDescription)
-        each(description, counts->span());
+    const auto& byModule = instance->state->coverageCountsByModule;
+    if (module >= byModule.size() || byModule[module].empty()) [[unlikely]]
+        findCoverageCounts(*instance, module, StringID(description));
+    std::span<uint64_t> counts = byModule[module];
+    RELEASE_ASSERT(counter < counts.size());
+    // No other thread writes it. The one that reports can be reading it.
+    WTF::atomicStore<MemoryOrder::Relaxed>(&counts[counter], counts[counter] + 1);
+    return asWritableBytes(counts).data();
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTResolveModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t, uint32_t specifier, uint32_t isURL))

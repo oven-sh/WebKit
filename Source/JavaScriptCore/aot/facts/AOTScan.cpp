@@ -4607,7 +4607,7 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
     }
     if (m_followsSomeEnvironment)
         beginOperationOverEnvironments(value);
-    if (!(traits & Row::onlyHandsOn)) {
+    if (!(traits & Row::onlyHandsOn) && opcode != Opcode::CountExecution) {
         FieldReference fieldOfInstance = instanceFieldRead(m_program, value);
         bool readsLink = fieldOfInstance.layout && m_program.isInstanceLink(fieldOfInstance);
         m_summary.numberOfOperations += !readsLink && !readsTokenOfClassInScan(m_program, value);
