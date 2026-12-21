@@ -31,7 +31,7 @@
 #include "CCallHelpers.h"
 #include "FFICallingConvention.h"
 #include "FFISignature.h"
-#include "FFIStubEmitters.h"
+#include "FFIThunkHelpers.h"
 #include "FFIType.h"
 #include "FPRInfo.h"
 #include "GPRInfo.h"
@@ -45,12 +45,6 @@ namespace JSC { namespace FFI {
 #if !ENABLE(JIT_CAGE) && (CPU(X86_64) || CPU(ARM64))
 
 namespace {
-
-#if CPU(X86_64)
-static constexpr GPRReg shuffleGPR = X86Registers::eax;
-#elif CPU(ARM64)
-static constexpr GPRReg shuffleGPR = ARM64Registers::x8;
-#endif
 
 inline CCallHelpers::Address slotAddress(GPRReg slotsReg, unsigned slotIndex)
 {
@@ -253,81 +247,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateInvokeThunk(const Signature& signa
     dataLogLnIf(Options::verboseFFI(), "[FFI] generated invoke thunk for ", signature.toString());
     return code;
 }
-
-#if FFI_STUBS_SUPPORTED
-
-void emitInvokeStub(CCallHelpers& jit)
-{
-    constexpr NativeCC cc = hostNativeCC();
-
-    auto [argumentsReg, targetReg] = scratchGPRsForInvoke(cc);
-    ASSERT(argumentsReg != shuffleGPR && targetReg != shuffleGPR);
-
-    std::span<const GPRReg> integerArgumentRegs = integerArgumentRegisters(cc);
-    std::span<const FPRReg> floatArgumentRegs = floatArgumentRegisters(cc);
-
-    GPRReg remaining = shuffleGPR;
-    GPRReg source = integerArgumentRegs[0];
-    GPRReg destination = integerArgumentRegs[1];
-    GPRReg word = integerArgumentRegs[2];
-
-    jit.emitFunctionPrologue();
-#if CPU(X86_64)
-    ASSERT(argumentsReg == X86Registers::ebx);
-    jit.pushToSave(X86Registers::ebx);
-    jit.subPtr(CCallHelpers::TrustedImm32(8), MacroAssembler::stackPointerRegister);
-#elif CPU(ARM64)
-    ASSERT(argumentsReg == ARM64Registers::x19);
-    jit.pushPair(ARM64Registers::x19, ARM64Registers::x20);
-#endif
-
-    jit.move(GPRInfo::argumentGPR1, argumentsReg);
-    jit.move(GPRInfo::argumentGPR0, targetReg);
-
-    jit.load32(CCallHelpers::Address(argumentsReg, InvokeArguments::offsetOfStackBytes()), remaining);
-    jit.move(MacroAssembler::stackPointerRegister, destination);
-    jit.subPtr(remaining, destination);
-    jit.move(destination, MacroAssembler::stackPointerRegister);
-    jit.addPtr(CCallHelpers::TrustedImm32(InvokeArguments::offsetOfStack()), argumentsReg, source);
-
-    auto done = jit.branchTest32(CCallHelpers::Zero, remaining);
-    auto loop = jit.label();
-    for (int32_t offset : { 0, 8 }) {
-        jit.load64(CCallHelpers::Address(source, offset), word);
-        jit.store64(word, CCallHelpers::Address(destination, offset));
-    }
-    jit.addPtr(CCallHelpers::TrustedImm32(16), source);
-    jit.addPtr(CCallHelpers::TrustedImm32(16), destination);
-    jit.branchSub32(CCallHelpers::NonZero, CCallHelpers::TrustedImm32(16), remaining).linkTo(loop, &jit);
-    done.link(&jit);
-
-    for (unsigned i = 0; i < floatArgumentRegs.size(); ++i)
-        jit.loadDouble(CCallHelpers::Address(argumentsReg, InvokeArguments::offsetOfFPR(i)), floatArgumentRegs[i]);
-    for (unsigned i = 0; i < integerArgumentRegs.size(); ++i)
-        jit.load64(CCallHelpers::Address(argumentsReg, InvokeArguments::offsetOfGPR(i)), integerArgumentRegs[i]);
-
-#if CPU(X86_64)
-    if (cc == NativeCC::SysV64)
-        jit.load32(CCallHelpers::Address(argumentsReg, InvokeArguments::offsetOfNumberOfFPRsUsed()), X86Registers::eax);
-#endif
-
-    jit.call(targetReg, CFunctionPtrTag);
-
-    jit.store64(GPRInfo::returnValueGPR, CCallHelpers::Address(argumentsReg, InvokeArguments::offsetOfReturnGPR()));
-    jit.storeDouble(FPRInfo::returnValueFPR, CCallHelpers::Address(argumentsReg, InvokeArguments::offsetOfReturnFPR()));
-
-    jit.addPtr(CCallHelpers::TrustedImm32(-16), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
-#if CPU(X86_64)
-    jit.addPtr(CCallHelpers::TrustedImm32(8), MacroAssembler::stackPointerRegister);
-    jit.popToRestore(X86Registers::ebx);
-#elif CPU(ARM64)
-    jit.popPair(ARM64Registers::x19, ARM64Registers::x20);
-#endif
-    jit.emitFunctionEpilogue();
-    jit.ret();
-}
-
-#endif // FFI_STUBS_SUPPORTED
 
 #else // ENABLE(JIT_CAGE) || !(CPU(X86_64) || CPU(ARM64))
 

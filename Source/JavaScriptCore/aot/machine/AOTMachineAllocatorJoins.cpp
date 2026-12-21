@@ -17,7 +17,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static ALWAYS_INLINE Reg lowestRegisterAtEdge(RegisterMask mask)
 {
@@ -2759,7 +2761,9 @@ void Allocator::noteOperandTakenBack(const Operation* sum, OperandTakenBack oper
         m_registersReadOnWayToFailingSuccessor = maskOf(otherOperand.reg());
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -31,11 +31,7 @@ using BaseIndex = CCallHelpers::BaseIndex;
 using TrustedImm32 = CCallHelpers::TrustedImm32;
 using TrustedImm64 = CCallHelpers::TrustedImm64;
 
-#if CPU(X86_64)
-inline constexpr CCallHelpers::Address numberTag { instanceGPR, AOT_INSTANCE_OFFSET(numberTag) };
-#elif CPU(ARM64)
-inline constexpr GPRReg numberTag = GPRInfo::numberTagRegister;
-#endif
+inline constexpr NumberTagOperand numberTag;
 
 void unboxDouble(StubAssembler&, GPRReg boxed, GPRReg scratch, FPRReg result);
 class PureDouble {
@@ -99,12 +95,10 @@ void loadShapeWord(StubAssembler&, GPRReg cell, GPRReg result);
 
 inline Jump branchTestBitAt(CCallHelpers& jit, CCallHelpers::ResultCondition condition, GPRReg word, GPRReg index)
 {
-#if CPU(X86_64)
-    return jit.branchTestBit64(condition, word, index);
-#else
+    if (isX86_64())
+        return jit.branchTestBit64(condition, word, index);
     jit.urshift64(index, word);
     return jit.branchTest64(condition, word, CCallHelpers::TrustedImm32(1));
-#endif
 }
 
 Jump branchUnlessIndexIsOfWideAnswers(StubAssembler&, GPRReg index, GPRReg scratch);

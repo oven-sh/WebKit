@@ -42,7 +42,7 @@ static_assert([]() consteval {
 
 static constexpr OpcodeSet opcodesThatCodeNeverAppends = opcodesThatStateTypes | opcodesWithoutEmitterByList | OpcodeSet { Opcode::Parameter };
 
-static constexpr uint64_t mostInlineFramesInCode = defaultLimitValue(LimitID::InlineFramesPerFunction, hostArchitecture());
+static constexpr uint64_t mostInlineFramesInCode = defaultLimit(LimitID::InlineFramesPerFunction);
 static_assert(mostInlineFramesInCode <= (1u << 24) - 1, "Instruction::inlineFrame has 24 bits.");
 static_assert(sizeof(uint32_t*) == 2 * sizeof(uint32_t), "Instruction keeps the address of its side words in two words.");
 

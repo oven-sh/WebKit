@@ -134,7 +134,7 @@ void generateStoreWideningIntegers(StubAssembler& jit)
     const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
     const GPRReg butterfly = jit.allocateScratch(StubRegister::T10);
     const GPRReg length = jit.allocateScratch(StubRegister::T11);
-    constexpr FPRReg number = CCallHelpers::fpTempRegister;
+    const FPRReg number = CCallHelpers::fpTempRegister;
     JumpList isLeft;
     RELEASE_ASSERT(noOverlap(array, value, position, result, scratch, butterfly, length));
 
@@ -223,7 +223,7 @@ void generateSetArrayLength(StubAssembler& jit)
 
     isShorterOrLonger.link(&jit);
     callsOperation.append(jit.branch32(CCallHelpers::Below, length, jit.operand(1)));
-    callsOperation.append(jit.branch32(CCallHelpers::Above, Address(butterfly, Butterfly::offsetOfVectorLength()), TrustedImm32(ListWhoseLengthIsStoredWithoutRunTime::mostElementsOfVector)));
+    callsOperation.append(jit.branch32(CCallHelpers::Above, Address(butterfly, Butterfly::offsetOfVectorLength()), TrustedImm32(ListWhoseLengthIsStoredWithoutRunTime::mostElementsOfVector())));
     jit.move(TrustedImm64(0), hole);
     Jump holeIsEmptyValue = jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(ArrayWithDouble - ArrayWithUndecided));
     jit.move(TrustedImm64(static_cast<int64_t>(PNaNAsBits)), hole);

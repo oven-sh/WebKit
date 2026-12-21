@@ -32,6 +32,8 @@
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "VM.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 ScratchRegisterAllocator::ScratchRegisterAllocator(const RegisterSet& usedRegisters)
@@ -247,5 +249,7 @@ void ScratchRegisterAllocator::restoreRegistersFromStackForCall(AssemblyHelpers&
 }
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(CODE_GENERATION)

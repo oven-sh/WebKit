@@ -16,10 +16,17 @@
 #include "AirOpcodeUtils.h"
 #include "AllowMacroScratchRegisterUsageIf.h"
 #include "AssemblyHelpersSpoolers.h"
+#include "B3ValueInlines.h"
+#include "B3WasmBoundsCheckValue.h"
 #include "CCallHelpers.h"
 #include <array>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 { namespace Air {
+
+static constexpr GPRReg registerDeadAtReturns = GPRInfo::argumentGPR3;
+static_assert(registerDeadAtReturns != GPRInfo::returnValueGPR && registerDeadAtReturns != GPRInfo::returnValueGPR2);
 
 static void emitStackCheck(CCallHelpers& jit, GenerationContext& context, unsigned bytesAllocated, unsigned bytesBelow)
 {
@@ -409,10 +416,12 @@ std::optional<GPRReg> registerDeadBehindFrameTeardown(const Code& code, BasicBlo
     return std::nullopt;
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 unsigned numberOfWordsAllocatedAtFrameSetup(const Code& code)
 {
     return code.frameSize() / sizeof(CPURegister) + !code.frameLayout().hasFrameRecord;
 }
+#endif
 
 void emitFrameTeardown(CCallHelpers& jit, const Code& code, std::optional<GPRReg> deadRegister, std::span<const Arg> poppedReloads)
 {
@@ -461,8 +470,16 @@ void emitFrameTeardown(CCallHelpers& jit, const Code& code, std::optional<GPRReg
 #endif
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 unsigned maxBytesOfFrameTeardown(const Code& code)
+#else
+unsigned maxBytesOfFrameTeardownOnOtherCPU(const Code& code)
+#endif
 {
+#if JSC_COMPILES_FOR_THIS_CPU
+    if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+        return phases->maxBytesOfFrameTeardown(code);
+#endif
     const FrameLayout& layout = code.frameLayout();
     ASSERT(layout.isPlanned);
     if (!layout.hasFrame)
@@ -493,6 +510,88 @@ unsigned maxBytesOfFrameTeardown(const Code& code)
 #endif
 }
 
+void Code::emitDefaultPrologue(CCallHelpers& jit, GenerationContext&)
+{
+    if (policy().frame.emitsFrame)
+        return;
+
+    jit.emitFunctionPrologue();
+
+    // NOTE: on ARM64, if the callee saves have bigger offsets due to a potential tail call,
+    // the macro assembler might assert scratch register usage on store operations emitted by emitSave.
+    AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+
+    if (frameSize()) {
+        jit.subPtr(MacroAssembler::TrustedImm32(frameSize()), MacroAssembler::stackPointerRegister);
+    }
+
+    jit.emitSave(calleeSaveRegisterAtOffsetList());
+}
+
+void Code::emitEpilogue(CCallHelpers& jit)
+{
+    RELEASE_ASSERT(!m_policy.frame.emitsFrame);
+    if (frameSize()) {
+        // NOTE: on ARM64, if the callee saves have bigger offsets due to a potential tail call,
+        // the macro assembler might assert scratch register usage on load operations emitted by emitRestore.
+        AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+        jit.emitRestore(calleeSaveRegisterAtOffsetList());
+        jit.emitFunctionEpilogue();
+    } else
+        jit.emitFunctionEpilogueWithEmptyFrame();
+    jit.ret();
+}
+
+MacroAssembler::Jump WasmBoundsCheckCustom::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
+{
+    WasmBoundsCheckValue* value = inst.origin->as<WasmBoundsCheckValue>();
+
+    MacroAssembler::Jump overflowOOB { };
+    if (inst.args().size() > 2)
+        overflowOOB = Inst(Air::Branch64, value, Arg::relCond(MacroAssembler::Below), inst.args()[0], inst.args()[2]).generate(jit, context);
+
+    MacroAssembler::Jump outOfBounds = Inst(Air::Branch64, value, Arg::relCond(MacroAssembler::AboveOrEqual), inst.args()[0], inst.args()[1]).generate(jit, context);
+
+    context.latePaths.append(std::tuple {
+        value->origin(),
+        createSharedTask<GenerationContext::LatePathFunction>(
+            [outOfBounds, overflowOOB, value] (CCallHelpers& jit, Air::GenerationContext& context) {
+                if (overflowOOB.isSet())
+                    overflowOOB.link(&jit);
+                outOfBounds.link(&jit);
+                switch (value->boundsType()) {
+                case WasmBoundsCheckValue::Type::Pinned:
+                    context.code->wasmBoundsCheckGenerator()->run(jit, value, value->bounds().pinnedSize);
+                    break;
+
+                case WasmBoundsCheckValue::Type::Maximum:
+                    context.code->wasmBoundsCheckGenerator()->run(jit, value, InvalidGPRReg);
+                    break;
+                }
+            })
+        });
+
+    // We said we were not a terminal.
+    return MacroAssembler::Jump();
+}
+
+MacroAssembler::Jump EnterFrameCustom::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
+{
+    emitFrameSetup(jit, context, inst);
+    context.setFrameIsSetUp(jit, true);
+    return { };
+}
+
+MacroAssembler::Jump LeaveFrameCustom::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
+{
+    context.setFrameIsSetUp(jit, false);
+    std::optional<GPRReg> deadRegister;
+    if (context.currentBlock)
+        deadRegister = registerDeadBehindFrameTeardown(*context.code, context.currentBlock, context.indexInBlock);
+    emitFrameTeardown(jit, *context.code, deadRegister, inst.args().subspan(context.code->calleeSaveRegisterAtOffsetList().registerCount()));
+    return { };
+}
+
 void GenerationContext::setFrameIsSetUp(CCallHelpers& jit, bool isSetUp)
 {
     if (frameIsSetUp == isSetUp)
@@ -506,5 +605,7 @@ void GenerationContext::setFrameIsSetUp(CCallHelpers& jit, bool isSetUp)
 }
 
 } } } // namespace JSC::B3::Air
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

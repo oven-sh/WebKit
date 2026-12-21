@@ -2121,7 +2121,7 @@ public:
         std::array<Width, numBanks> conservativeWidths;
         conservativeWidths[GP] = m_code.usesSIMD() ? conservativeWidth(GP) : conservativeWidthWithoutVectors(GP);
         conservativeWidths[FP] = m_code.usesSIMD() ? conservativeWidth(FP) : conservativeWidthWithoutVectors(FP);
-        RegisterSet::allRegisters().forEach([&](Reg reg) {
+        B3Target::allRegisters().forEach([&](Reg reg) {
             Width conservative = conservativeWidths[bankForReg(reg)];
             widths[linearIndex(Tmp(reg))] = { conservative, conservative };
         });
@@ -2388,7 +2388,7 @@ public:
             RELEASE_ASSERT(m_tmpWidth.defWidth(tmp) == referenceWidth.defWidth(tmp));
         };
         m_code.forEachTmp(checkWidths);
-        RegisterSet::allRegisters().forEach([&](Reg reg) {
+        B3Target::allRegisters().forEach([&](Reg reg) {
             checkWidths(Tmp(reg));
         });
 
@@ -2641,7 +2641,7 @@ private:
         });
         ASSERT(m_allAllowedRegisters == m_code.mutableRegs().toScalarRegisterSet());
         if (m_registerPolicy.chargesForCalleeSaves) {
-            RegisterSet calleeSaves = RegisterSet::calleeSaveRegisters();
+            RegisterSet calleeSaves = B3Target::calleeSaveRegisters();
             calleeSaves.exclude(m_code.unsavedCalleeSaves());
             calleeSaves.merge(m_registerPolicy.savedByCallee);
             m_allAllowedRegisters.forEach([&](Reg reg) {
@@ -3057,10 +3057,14 @@ private:
         };
 
         std::array<unsigned, Reg::maxIndex() + 1> regLinearIndex;
-        for (unsigned i = 0; i <= Reg::maxIndex(); ++i) {
-            regLinearIndex[i] = linearIndex(Tmp(Reg::fromIndex(i)));
-            flags[regLinearIndex[i]] |= isRegFlag;
-        }
+        auto addRegisters = [&](Reg first, unsigned count) ALWAYS_INLINE_LAMBDA {
+            unsigned firstIndex = linearIndex(Tmp(first));
+            for (unsigned i = 0; i < count; ++i)
+                regLinearIndex[first.index() + i] = firstIndex + i;
+            std::fill_n(flags + firstIndex, count, isRegFlag);
+        };
+        addRegisters(Reg::first(), MachineRegisters::maxNumberOfGPRs);
+        addRegisters(Reg::fromIndex(Reg::indexOfFirstFPR), MachineRegisters::maxNumberOfFPRs);
         RegisterOccupancy::ClobberWalk clobberWalk(m_occupancy);
         uint64_t activeRegs = 0;
 
@@ -3151,7 +3155,7 @@ private:
 
         uint64_t regsToMark = ~static_cast<uint64_t>(0);
         if (!hasFPTmps)
-            regsToMark = (static_cast<uint64_t>(1) << MacroAssembler::numGPRs) - 1;
+            regsToMark = (static_cast<uint64_t>(1) << MachineRegisters::maxNumberOfGPRs) - 1;
 
         const unsigned* tmps = m_mentions.tmps.span().data();
         const uint16_t* timings = m_mentions.traits.span().data();
@@ -4530,7 +4534,7 @@ private:
     // A Shuffle stands where a live range was cut in two on purpose, so its pairs are not made one Tmp again: whichever half is assigned first names its register to the other.
     bool isSavedByFrame(Reg reg) const
     {
-        return (RegisterSet::calleeSaveRegisters().contains(reg, IgnoreVectors) && !m_code.unsavedCalleeSaves().contains(reg, IgnoreVectors)) || m_registerPolicy.savedByCallee.contains(reg, IgnoreVectors);
+        return (B3Target::calleeSaveRegisters().contains(reg, IgnoreVectors) && !m_code.unsavedCalleeSaves().contains(reg, IgnoreVectors)) || m_registerPolicy.savedByCallee.contains(reg, IgnoreVectors);
     }
 
     void recordNeighbors()
@@ -5779,7 +5783,7 @@ private:
 
     uint64_t regsClobberedAtCalls(Bank bank)
     {
-        RegisterSet calleeSaves = RegisterSet::calleeSaveRegisters();
+        RegisterSet calleeSaves = B3Target::calleeSaveRegisters();
         calleeSaves.exclude(m_code.unsavedCalleeSaves());
         uint64_t result = 0;
         for (Reg reg : m_allowedRegistersInPriorityOrder[bank]) {
@@ -7679,7 +7683,7 @@ private:
                 bool mayBeCoalescable = this->mayBeCoalescable(inst);
                 dataLogLnIf(verbose(), "At: ", inst, mayBeCoalescable ? " [coalescable]" : "");
 
-                if constexpr (isX86_64()) {
+                if (isX86_64()) {
                     // Move32 is cheaper if we know that it's equivalent to a Move in x86_64. It's
                     // equivalent if the destination's high bits are not observable or if the source's high
                     // bits are all zero.
@@ -7688,7 +7692,7 @@ private:
                             inst.kind.opcode = Move32;
                     }
                 }
-                if constexpr (isARM64()) {
+                if (isARM64()) {
                     // On the other hand, on ARM64, Move is cheaper than Move32. We would like to use Move instead of Move32.
                     // Move32 on ARM64 is explicitly selected in B3LowerToAir for ZExt32 for example. But using ZDef information
                     // here can optimize it from Move32 to Move.
@@ -7913,7 +7917,7 @@ void allocateRegistersByGreedy(Code& code)
     if (code.policy().splitting.splitsAroundLoops)
         ensureDedicatedLoopEntryExitBlocks(code);
     // Where results come in the register of first arguments.
-    if (code.policy().registers.evictsHolderOfPreferredRegister && GPRInfo::returnValueGPR == GPRInfo::argumentGPR0)
+    if (code.policy().registers.evictsHolderOfPreferredRegister && B3Target::returnValueGPR() == B3Target::argumentGPR0())
         orderMovesIntoRegisters(code);
     Greedy::GreedyAllocator allocator(code);
     allocator.run();

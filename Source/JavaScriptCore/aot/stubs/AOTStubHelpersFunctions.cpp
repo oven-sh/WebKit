@@ -22,14 +22,14 @@ static void moveCodeAddressOfWord(StubAssembler& jit, GPRReg word, GPRReg scratc
         jit.checkStackBeforeEnteringCallee();
     static_assert(ClosureWord::numberOfOffsetBits == 32);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), scratch);
-#if CPU(ARM64)
-    static_assert(ClosureWord::offsetUnit == 4);
-    jit.m_assembler.add<64>(result, scratch, word, ARM64Assembler::UXTW, 2);
-#else
-    static_assert(ClosureWord::offsetUnit == 4 || ClosureWord::offsetUnit == 1);
-    jit.zeroExtend32ToWord(word, word);
-    jit.getEffectiveAddress(BaseIndex(scratch, word, ClosureWord::offsetUnit == 4 ? CCallHelpers::TimesFour : CCallHelpers::TimesOne), result);
-#endif
+    if (isARM64()) {
+        static_assert(holdsOnARM64(ClosureWord::offsetUnit == 4));
+        jit.arm64Assembler().add<64>(result, scratch, word, ARM64Assembler::UXTW, 2);
+    } else {
+        static_assert(ClosureWord::offsetUnit.onX86_64 == 4 || ClosureWord::offsetUnit.onX86_64 == 1);
+        jit.zeroExtend32ToWord(word, word);
+        jit.getEffectiveAddress(BaseIndex(scratch, word, ClosureWord::offsetUnit == 4 ? CCallHelpers::TimesFour : CCallHelpers::TimesOne), result);
+    }
 }
 
 void toCodeAddress(StubAssembler& jit, GPRReg word, GPRReg scratch, StackIsTested stackIsTested)

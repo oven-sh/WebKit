@@ -18,7 +18,7 @@ namespace JSC { namespace AOT {
 struct Instance;
 
 static constexpr uint32_t minAdditionsToGrowingText = MarkedBlock::blockSize / sizeof(JSRopeString);
-static constexpr uint32_t minLengthOfGrowingText = minAdditionsToGrowingText;
+static constexpr uint32_t minLengthOfGrowingTextOfThisRuntime = minAdditionsToGrowingText;
 static constexpr uint32_t maxLengthOfPieceWrittenByStub = 256;
 static constexpr uint32_t minLengthSharedWithBuffer = 64 * 1024;
 static constexpr int32_t lengthWrittenAtOnce = 16;
@@ -44,7 +44,7 @@ JS_EXPORT_PRIVATE JSString* tryAppendToGrowingText(Instance&, JSString* text, st
 
 ALWAYS_INLINE JSString* joinTexts(JSGlobalObject* globalObject, Instance& instance, JSString* left, JSString* right)
 {
-    if (left->isRope() && left->length() >= minLengthOfGrowingText) {
+    if (left->isRope() && left->length() >= minLengthOfGrowingTextOfThisRuntime) {
         if (JSString* grown = tryAppendToGrowingText(instance, left, std::span<JSString* const> { &right, 1 }))
             return grown;
     }

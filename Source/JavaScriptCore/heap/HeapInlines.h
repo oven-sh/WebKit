@@ -132,7 +132,7 @@ inline void Heap::mutatorFence()
 {
     // We could push this condition in the lower `if` as on X86 a storeStoreFence is a compilerFence
     // but this condition makes the logic a bit more explicit.
-    if constexpr (isX86()) {
+    if constexpr (ThisCPU::isX86()) {
         WTF::compilerFence();
         return;
     }

@@ -8,3 +8,7 @@
 #include "AOTStandardLibraryAssertions.h"
 
 #include "JavaScriptCorePrefix.h"
+
+// What a name means in JSC::AOT does not depend on what a source includes.
+#include "config.h"
+#include "AOTTargetAssembler.h"

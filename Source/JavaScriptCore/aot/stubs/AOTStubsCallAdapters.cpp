@@ -36,15 +36,11 @@ static constexpr ptrdiff_t offsetOfFirstArgument = static_cast<int>(CallFrameSlo
 static_assert(sizeof(Register) == sizeOfStackWord);
 
 static constexpr unsigned constructSlotsSize = 16;
-static constexpr ptrdiff_t offsetOfConstructThis = -static_cast<ptrdiff_t>(AdapterFrame::saveAreaSize) - 8;
-static constexpr ptrdiff_t offsetOfConstructEntryWord = -static_cast<ptrdiff_t>(AdapterFrame::saveAreaSize) - 16;
+static constexpr PerCPU<ptrdiff_t> offsetOfConstructThis { -PerCPU<ptrdiff_t> { AdapterFrame::saveAreaSize } - 8 };
+static constexpr PerCPU<ptrdiff_t> offsetOfConstructEntryWord { -PerCPU<ptrdiff_t> { AdapterFrame::saveAreaSize } - 16 };
 static_assert(!(constructSlotsSize % stackAlignmentBytes()));
 
-#if CPU(X86_64)
-static constexpr StubRegister constructArgumentBaseRegister = StubRegister::T13;
-#else
-static constexpr StubRegister constructArgumentBaseRegister = StubRegister::T12;
-#endif
+static constexpr PerCPU<StubRegister> constructArgumentBaseRegister { StubRegister::T13, StubRegister::T12 };
 
 struct EntryCall {
     EntryCall(Address firstArgument, StubFrameKind kind)
@@ -66,23 +62,21 @@ struct EntryCall {
     JumpList stackDoesNotFit;
 };
 
-#if CPU(ARM64)
-static constexpr ptrdiff_t savedOffsetOf(GPRReg reg)
+static constexpr ptrdiff_t savedOffsetOnARM64Of(GPRReg reg)
 {
-    for (const AdapterFrame::SavedRegister& saved : AdapterFrame::savedRegisters) {
+    for (const AdapterFrame::SavedRegister& saved : AdapterFrame::savedRegistersOnARM64) {
         if (saved.reg == reg)
             return saved.offset;
     }
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
-static constexpr ptrdiff_t offsetOfNumberTagRegisterInAdapter = savedOffsetOf(GPRInfo::numberTagRegister);
-static constexpr ptrdiff_t offsetOfNotCellMaskRegisterInAdapter = savedOffsetOf(GPRInfo::notCellMaskRegister);
-static constexpr ptrdiff_t offsetOfInstanceRegisterInAdapter = savedOffsetOf(instanceGPR);
-static constexpr ptrdiff_t offsetOfCellCageBaseRegisterInAdapter = savedOffsetOf(cellCageBaseGPR);
-static_assert(AdapterFrame::savedRegisters.size() == 4);
-static_assert(offsetOfCellCageBaseRegisterInAdapter == AdapterFrame::offsetOfInstance + 8 && offsetOfNotCellMaskRegisterInAdapter == offsetOfNumberTagRegisterInAdapter + 8);
-#endif
+static constexpr ptrdiff_t offsetOfNumberTagRegisterInAdapter = savedOffsetOnARM64Of(GPRInfo::numberTagRegister.onARM64);
+static constexpr ptrdiff_t offsetOfNotCellMaskRegisterInAdapter = savedOffsetOnARM64Of(GPRInfo::notCellMaskRegister.onARM64);
+static constexpr ptrdiff_t offsetOfInstanceRegisterInAdapter = savedOffsetOnARM64Of(instanceGPR.onARM64);
+static constexpr ptrdiff_t offsetOfCellCageBaseRegisterInAdapter = savedOffsetOnARM64Of(cellCageBaseGPR.onARM64);
+static_assert(holdsOnARM64(AdapterFrame::savedRegisters.size() == 4));
+static_assert(offsetOfCellCageBaseRegisterInAdapter == AdapterFrame::offsetOfInstance.onARM64 + 8 && offsetOfNotCellMaskRegisterInAdapter == offsetOfNumberTagRegisterInAdapter + 8);
 
 static TrustedImm64 bitMask(unsigned bit)
 {
@@ -91,36 +85,36 @@ static TrustedImm64 bitMask(unsigned bit)
 
 static void emitSaveRegistersInAdapter(StubAssembler& jit, GPRReg instance)
 {
-#if CPU(ARM64)
-    jit.storePair64(instance, cellCageBaseGPR, fp, TrustedImm32(AdapterFrame::offsetOfInstance));
-    jit.storePtr(instanceGPR, Address(fp, offsetOfInstanceRegisterInAdapter));
-    jit.storePair64(GPRInfo::numberTagRegister, GPRInfo::notCellMaskRegister, fp, TrustedImm32(offsetOfNumberTagRegisterInAdapter));
-#else
-    for (const AdapterFrame::SavedRegister& saved : AdapterFrame::savedRegisters)
-        jit.storePtr(saved.reg, Address(fp, static_cast<int32_t>(saved.offset)));
-    jit.storePtr(instance, Address(fp, AdapterFrame::offsetOfInstance));
-#endif
+    if (isARM64()) {
+        jit.storePair64(instance, cellCageBaseGPR, fp, TrustedImm32(AdapterFrame::offsetOfInstance));
+        jit.storePtr(instanceGPR, Address(fp, offsetOfInstanceRegisterInAdapter));
+        jit.storePair64(GPRInfo::numberTagRegister, GPRInfo::notCellMaskRegister, fp, TrustedImm32(offsetOfNumberTagRegisterInAdapter));
+    } else {
+        for (const AdapterFrame::SavedRegister& saved : AdapterFrame::savedRegisters)
+            jit.storePtr(saved.reg, Address(fp, static_cast<int32_t>(saved.offset)));
+        jit.storePtr(instance, Address(fp, AdapterFrame::offsetOfInstance));
+    }
 }
 
 void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
 {
     const GPRReg instance = jit.reuseScratch(StubRegister::EntryT12);
     const GPRReg scratch = jit.reuseScratch(StubRegister::T9);
-    constexpr GPRReg callee = calleeGPR;
+    const GPRReg callee = calleeGPR;
     RELEASE_ASSERT(noOverlap(instance, scratch, thisGPR, calleeGPR) && noOverlap(instance, countGPR));
     jit.loadPtr(incomingFrameSlot(CallFrameSlot::callee), callee);
     jit.move(callee, scratch);
     loadCellVM(jit, scratch);
-    jit.loadPtr(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfOnlyInstance()), instance);
+    jit.loadPtr(Address(scratch, targetLayout().offsetOfAOTStateInVM + VMState::offsetOfOnlyInstance()), instance);
     Jump hasSeveralInstances = jit.branchTestPtr(CCallHelpers::Zero, instance);
     Label hasInstance = jit.label();
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         hasSeveralInstances.link(&jit);
-        jit.load64(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()), instance);
+        jit.load64(Address(scratch, targetLayout().offsetOfAOTStateInVM + VMState::offsetOfEntriesWithSeveralInstances()), instance);
         jit.add64(TrustedImm32(1), instance);
-        jit.store64(instance, Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()));
+        jit.store64(instance, Address(scratch, targetLayout().offsetOfAOTStateInVM + VMState::offsetOfEntriesWithSeveralInstances()));
         jit.load32(Address(callee, JSCell::structureIDOffset()), instance);
-        jit.add64(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfStructureIDBase()), instance);
+        jit.add64(Address(scratch, targetLayout().offsetOfAOTStateInVM + VMState::offsetOfStructureIDBase()), instance);
         jit.loadPtr(Address(instance, Structure::realmOffset()), instance);
         jit.loadPtr(Address(instance, JSGlobalObject::offsetOfAOTInstance()), instance);
         jit.store8(TrustedImm32(1), Address(instance, AOT_INSTANCE_OFFSET(propertyCaches.hasRunSinceClear)));
@@ -133,22 +127,21 @@ void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
     emitSaveRegistersInAdapter(jit, instance);
     jit.move(instance, instanceGPR);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(cellCageBase)), cellCageBaseGPR);
-#if !CPU(X86_64)
-    jit.emitMaterializeTagCheckRegisters();
-#endif
+    if (isARM64())
+        jit.emitMaterializeTagCheckRegisters();
     jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), CCallHelpers::addressFor(CallFrameSlot::codeBlock));
 }
 
 void emitRestoreAdapterCallerRegisters(StubAssembler& jit, GPRReg adapterFrame)
 {
-#if CPU(ARM64)
-    jit.loadPtr(Address(adapterFrame, offsetOfInstanceRegisterInAdapter), instanceGPR);
-    jit.loadPtr(Address(adapterFrame, offsetOfCellCageBaseRegisterInAdapter), cellCageBaseGPR);
-    jit.loadPair64(adapterFrame, TrustedImm32(offsetOfNumberTagRegisterInAdapter), GPRInfo::numberTagRegister, GPRInfo::notCellMaskRegister);
-#else
-    for (const AdapterFrame::SavedRegister& saved : AdapterFrame::savedRegisters)
-        jit.loadPtr(Address(adapterFrame, static_cast<int32_t>(saved.offset)), saved.reg);
-#endif
+    if (isARM64()) {
+        jit.loadPtr(Address(adapterFrame, offsetOfInstanceRegisterInAdapter), instanceGPR);
+        jit.loadPtr(Address(adapterFrame, offsetOfCellCageBaseRegisterInAdapter), cellCageBaseGPR);
+        jit.loadPair64(adapterFrame, TrustedImm32(offsetOfNumberTagRegisterInAdapter), GPRInfo::numberTagRegister, GPRInfo::notCellMaskRegister);
+    } else {
+        for (const AdapterFrame::SavedRegister& saved : AdapterFrame::savedRegisters)
+            jit.loadPtr(Address(adapterFrame, static_cast<int32_t>(saved.offset)), saved.reg);
+    }
 }
 
 void emitAdapterEpilogue(StubAssembler& jit)
@@ -160,13 +153,13 @@ void emitAdapterEpilogue(StubAssembler& jit)
 
 static void emitLoadThisAndCount(StubAssembler& jit)
 {
-#if CPU(ARM64)
-    static_assert(static_cast<int>(CallFrameSlot::thisArgument) == static_cast<int>(CallFrameSlot::argumentCountIncludingThis) + 1);
-    jit.loadPair64(fp, TrustedImm32(static_cast<int>(CallFrameSlot::argumentCountIncludingThis) * static_cast<int>(sizeof(Register))), countGPR, thisGPR);
-#else
-    jit.load64(CCallHelpers::addressFor(CallFrameSlot::thisArgument), thisGPR);
-    jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), countGPR);
-#endif
+    if (isARM64()) {
+        static_assert(holdsOnARM64(static_cast<int>(CallFrameSlot::thisArgument) == static_cast<int>(CallFrameSlot::argumentCountIncludingThis) + 1));
+        jit.loadPair64(fp, TrustedImm32(static_cast<int>(CallFrameSlot::argumentCountIncludingThis) * static_cast<int>(sizeof(Register))), countGPR, thisGPR);
+    } else {
+        jit.load64(CCallHelpers::addressFor(CallFrameSlot::thisArgument), thisGPR);
+        jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), countGPR);
+    }
     jit.sub32(TrustedImm32(1), countGPR);
     Jump isNotCell = jit.branchIfNotCell(thisGPR);
     jit.load8(Address(thisGPR, JSCell::typeInfoTypeOffset()), argumentGPR(0));
@@ -179,21 +172,21 @@ static void emitLoadThisAndCount(StubAssembler& jit)
 
 static void emitLoadArgumentRegisters(StubAssembler& jit, Address arguments)
 {
-#if CPU(ARM64)
-    static_assert(!(numberOfArgumentGPRs % 2));
-    for (unsigned i = 0; i < numberOfArgumentGPRs; i += 2)
-        jit.loadPair64(arguments.base, TrustedImm32(static_cast<int32_t>(arguments.offset + i * sizeof(Register))), argumentGPR(i), argumentGPR(i + 1));
-#else
-    for (unsigned i = 0; i < numberOfArgumentGPRs; ++i)
-        jit.load64(arguments.withOffset(i * sizeof(Register)), argumentGPR(i));
-#endif
+    if (isARM64()) {
+        static_assert(holdsOnARM64(!(numberOfArgumentGPRs % 2)));
+        for (unsigned i = 0; i < numberOfArgumentGPRs; i += 2)
+            jit.loadPair64(arguments.base, TrustedImm32(static_cast<int32_t>(arguments.offset + i * sizeof(Register))), argumentGPR(i), argumentGPR(i + 1));
+    } else {
+        for (unsigned i = 0; i < numberOfArgumentGPRs; ++i)
+            jit.load64(arguments.withOffset(i * sizeof(Register)), argumentGPR(i));
+    }
 }
 
 [[nodiscard]] static EntryCall emitLoadArgumentsAndCallEntry(StubAssembler& jit, GPRReg word, Address arguments, StubFrameKind kind, std::optional<StubKey> entryWithLoadedArguments = std::nullopt)
 {
     EntryCall call(arguments, kind);
     call.passesMore.append(jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs)));
-    constexpr GPRReg numberOfParameters = argumentGPR(numberOfArgumentGPRs - 1);
+    const GPRReg numberOfParameters = argumentGPR(numberOfArgumentGPRs - 1);
     ASSERT(noOverlap(word, numberOfParameters, arguments.base));
     extractBits(jit, word, ClosureWord::numberOfParametersShift, ClosureWord::numberOfParametersBits, numberOfParameters);
     jit.xor32(TrustedImm32(ClosureWord::maxNumberOfParameters), numberOfParameters);
@@ -213,7 +206,7 @@ static void emitLoadArgumentRegisters(StubAssembler& jit, Address arguments)
 
 static void emitLocateOutOfLineArguments(StubAssembler& jit, GPRReg source, GPRReg count, GPRReg scratch)
 {
-    constexpr ptrdiff_t offsetOfTaggedCount = offsetOfFirstArgument + static_cast<ptrdiff_t>(numberOfArgumentGPRs * sizeof(Register));
+    const ptrdiff_t offsetOfTaggedCount = offsetOfFirstArgument + static_cast<ptrdiff_t>(numberOfArgumentGPRs * sizeof(Register));
     static_assert(outOfLineArgumentCountTagShift == 48);
     JumpList areInFrame;
     jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), count);
@@ -239,7 +232,7 @@ struct StackWordCopy {
 
 static void emitCopyStackWords(StubAssembler& jit, const StackWordCopy& copy, JumpList& stackDoesNotFit)
 {
-    constexpr int32_t numberOfRegisters = numberOfArgumentGPRs;
+    const int32_t numberOfRegisters = numberOfArgumentGPRs;
     const GPRReg size = copy.value;
     emitAlignedSizeOfWords(jit, countGPR, -numberOfRegisters, size);
     jit.move(sp, copy.destination);
@@ -253,8 +246,8 @@ static void emitCopyStackWords(StubAssembler& jit, const StackWordCopy& copy, Ju
 
 static void emitRelocateFrameAboveStackWords(StubAssembler& jit, const EntryCall& call, const StackWordCopy& copy)
 {
-    constexpr int32_t numberOfRegisters = numberOfArgumentGPRs;
-    constexpr int32_t bytesAboveFramePointer = offsetOfFirstArgument + numberOfRegisters * static_cast<int32_t>(sizeof(Register));
+    constexpr PerCPU<int32_t> numberOfRegisters { numberOfArgumentGPRs };
+    const int32_t bytesAboveFramePointer = offsetOfFirstArgument + numberOfRegisters * static_cast<int32_t>(sizeof(Register));
     const int32_t bytesBelowFramePointer = call.bytesBelowFramePointer;
     const int32_t frameSize = bytesBelowFramePointer + bytesAboveFramePointer;
     const TrustedImm32 frameSizeInWords(frameSize / static_cast<int32_t>(sizeof(Register)));
@@ -342,12 +335,12 @@ static void emitPollPath(StubAssembler& jit, EntryCall& call)
 
 static void emitThrowFromAdapter(StubAssembler& jit, Label afterCall, StubKey target)
 {
-#if CPU(ARM64)
-    jit.loadLabelAddress(afterCall, CCallHelpers::linkRegister);
-#else
-    jit.loadLabelAddress(afterCall, CCallHelpers::s_scratchRegister);
-    jit.push(CCallHelpers::s_scratchRegister);
-#endif
+    if (isARM64())
+        jit.loadLabelAddress(afterCall, CCallHelpers::linkRegister);
+    else {
+        jit.loadLabelAddress(afterCall, CCallHelpers::s_scratchRegister);
+        jit.push(CCallHelpers::s_scratchRegister);
+    }
     jit.jumpToStub(target);
 }
 

@@ -14,8 +14,6 @@
 
 namespace JSC {
 
-class CCallHelpers;
-
 namespace AOT { namespace Typed {
 
 class FrameMapEmitter final : public OperationEmitter {

@@ -29,11 +29,7 @@
 #include <wtf/Compiler.h>
 #include <wtf/Platform.h>
 
-#if CPU(X86_64)
-
-#define RegisterNames X86Registers
-
-#define FOR_EACH_GP_REGISTER(macro)             \
+#define FOR_EACH_X86_64_GP_REGISTER(macro)             \
     macro(eax, "rax"_s, 0, 0)                     \
     macro(ecx, "rcx"_s, 0, 0)                     \
     macro(edx, "rdx"_s, 0, 0)                     \
@@ -51,7 +47,7 @@
     macro(r14, "r14"_s, 0, 1)                     \
     macro(r15, "r15"_s, 0, 1)
 
-#define FOR_EACH_FP_REGISTER(macro)             \
+#define FOR_EACH_X86_64_FP_REGISTER(macro)             \
     macro(xmm0,  "xmm0"_s,  0, 0)                  \
     macro(xmm1,  "xmm1"_s,  0, 0)                  \
     macro(xmm2,  "xmm2"_s,  0, 0)                  \
@@ -69,8 +65,6 @@
     macro(xmm14, "xmm14"_s, 0, 0)                  \
     macro(xmm15, "xmm15"_s, 0, 0)
 
-#define FOR_EACH_SP_REGISTER(macro)             \
+#define FOR_EACH_X86_64_SP_REGISTER(macro)             \
     macro(eip,    "eip"_s,    0, 0)               \
     macro(eflags, "eflags"_s, 0, 0)
-
-#endif // CPU(X86_64)

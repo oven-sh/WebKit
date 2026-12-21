@@ -49,10 +49,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::Wasm {
 
-IPIntPlan::IPIntPlan(VM& vm, Vector<uint8_t>&& source, CompilerMode compilerMode, CompletionTask&& task, UsesCodeInImage usesCodeInImage)
+IPIntPlan::IPIntPlan(VM& vm, Vector<uint8_t>&& source, CompilerMode compilerMode, CompletionTask&& task, IsForImage isForImage)
     : Base(vm, WTF::move(source), compilerMode, WTF::move(task))
 {
-    parseSource(vm, m_source.span(), usesCodeInImage);
+    parseSource(vm, m_source.span(), isForImage);
 }
 
 IPIntPlan::IPIntPlan(VM& vm, std::span<const uint8_t> source, CompilerMode compilerMode, CompletionTask&& task)
@@ -61,10 +61,11 @@ IPIntPlan::IPIntPlan(VM& vm, std::span<const uint8_t> source, CompilerMode compi
     parseSource(vm, source);
 }
 
-void IPIntPlan::parseSource(VM& vm, std::span<const uint8_t> source, UsesCodeInImage usesCodeInImage)
+void IPIntPlan::parseSource(VM& vm, std::span<const uint8_t> source, IsForImage isForImage)
 {
+    m_moduleInformation->isForImage = isForImage == IsForImage::Yes;
 #if ENABLE(WEBASSEMBLY_OMGJIT)
-    bool looksInImages = usesCodeInImage == UsesCodeInImage::Yes && !Options::useBBQJIT() && !Options::useOMGJIT();
+    bool looksInImages = isForImage == IsForImage::No && !Options::useBBQJIT() && !Options::useOMGJIT();
     if (looksInImages)
         m_moduleInformation->moduleWithSkippedFunctions = CodeInImage::findBeforeParsing(source, m_moduleInformation.get());
 #endif
@@ -134,7 +135,7 @@ void IPIntPlan::compileFunction(FunctionCodeIndex functionIndex)
 #endif
     if (!imageFunctionMetadata && !m_wasmInternalFunctions[functionIndex]) {
         beginCompilerSignpost(CompilationMode::IPIntMode, functionIndexSpace);
-        auto parseAndCompileResult = parseAndCompileMetadata(function.data, signature, m_moduleInformation.get(), functionIndex);
+        auto parseAndCompileResult = parseAndCompileMetadata(function.data, signature, m_moduleInformation.get(), functionIndex, *m_conventionOfCallees);
         endCompilerSignpost(CompilationMode::IPIntMode, functionIndexSpace);
 
         if (!parseAndCompileResult) [[unlikely]] {

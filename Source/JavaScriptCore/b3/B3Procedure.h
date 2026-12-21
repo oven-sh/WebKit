@@ -86,7 +86,7 @@ class Code;
 class StackSlot;
 } // namespace Air
 
-typedef void WasmBoundsCheckGeneratorFunction(CCallHelpers&, WasmBoundsCheckValue*, GPRReg);
+typedef void WasmBoundsCheckGeneratorFunction(CCallHelpersOfEitherCPU, WasmBoundsCheckValue*, GPRReg);
 typedef SharedTask<WasmBoundsCheckGeneratorFunction> WasmBoundsCheckGenerator;
 
 // This represents B3's view of a piece of code. Note that this object must exist in a 1:1

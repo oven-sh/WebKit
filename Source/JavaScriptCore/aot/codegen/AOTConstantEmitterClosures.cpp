@@ -50,7 +50,7 @@ static_assert(!slimClosureAllocatorIndex(0) && slimClosureAllocatorIndex(1) == 1
 static_assert(slimClosureAllocatorIndex(ClosureRequest::maxSlimClosureCaptures) < ClosureWords::numberOfSlimClosureAllocators);
 static_assert(ClosureRequest::maxNumberOfCaptures <= ClosureRequest::maxSlimClosureCapturesInRegisters);
 static_assert(ClosureRequest::allocationShift == 32 && ClosureRequest::isSlimBit == 31 && ClosureRequest::executableShift >= ClosureWord::numberOfFunctionBits);
-static_assert(defaultLimitValue(LimitID::ClosureAllocationSites, hostArchitecture()) == 1u << (ClosureRequest::countShift - ClosureRequest::allocationShift));
+static_assert(defaultLimit(LimitID::ClosureAllocationSites) == 1u << (ClosureRequest::countShift - ClosureRequest::allocationShift));
 
 static constexpr int64_t stateOfFrameCellInHeader = static_cast<int64_t>(static_cast<uint64_t>(frameCellState) << 8 * JSCell::cellStateOffset());
 static_assert(frameCellState == UINT8_MAX && JSCell::cellStateOffset() == sizeof(uint64_t) - 1);

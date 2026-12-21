@@ -27,15 +27,15 @@
 namespace JSC::AOT {
 
 static constexpr uint8_t numberOfRegExpCharSizes = 2;
-static constexpr size_t regExpBodyAlignment = isX86_64() ? 1 : 4;
+static constexpr PerCPU<size_t> regExpBodyAlignment { 1, 4 };
 static constexpr size_t regExpTableAlignment = 8;
 static constexpr size_t regExpRoutineAlignment = 16;
 static constexpr size_t regExpSharedTableAlignment = 16;
 
 static_assert(std::tuple_size_v<decltype(CompiledRegExp::code)> == numberOfRegExpCharSizes);
 static_assert(!(regExpSharedTableAlignment % Yarr::sharedTableAlignment));
-static_assert(defaultLimitValue(LimitID::RegExpSectionSize, hostArchitecture()) <= std::numeric_limits<uint32_t>::max());
-static_assert(defaultLimitValue(LimitID::RegExpClassTableClusterSize, hostArchitecture()) <= Yarr::ClassTablePacker::defaultMaxClusterSize);
+static_assert(defaultLimit(LimitID::RegExpSectionSize) <= std::numeric_limits<uint32_t>::max());
+static_assert(defaultLimit(LimitID::RegExpClassTableClusterSize) <= Yarr::ClassTablePacker::defaultMaxClusterSize);
 
 namespace {
 
@@ -111,7 +111,7 @@ public:
         , m_policy(policy)
         , m_templates(templates)
         , m_context(context)
-        , m_maxSize(context ? context->limit(LimitID::RegExpSectionSize) : defaultLimitValue(LimitID::RegExpSectionSize, hostArchitecture()))
+        , m_maxSize(context ? context->limit(LimitID::RegExpSectionSize) : defaultLimit(LimitID::RegExpSectionSize))
         , m_maxClusterSize(context ? context->limit(LimitID::RegExpClassTableClusterSize) : Yarr::ClassTablePacker::defaultMaxClusterSize)
     {
     }

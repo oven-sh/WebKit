@@ -37,8 +37,8 @@ namespace JSC { namespace AOT {
 
 static_assert(ImageString::hashMask == StringHasher::maskHash && ImageIdentifier::hashMask == StringHasher::maskHash);
 static_assert(!(ImageString::hashMask & ImageString::is16BitFlag));
-static_assert(defaultLimitValue(LimitID::MaxIdentifiers, hostArchitecture()) == ImageString::hashMask + 1);
-static_assert(defaultLimitValue(LimitID::MaxListedStrings, hostArchitecture()) == 1u << (32 - ImageString::lengthBits));
+static_assert(defaultLimit(LimitID::MaxIdentifiers) == ImageString::hashMask + 1);
+static_assert(defaultLimit(LimitID::MaxListedStrings) == 1u << (32 - ImageString::lengthBits));
 static_assert(numberOfEnumerators<PropertyKeyKind> && numberOfEnumerators<PropertyKeyKind> <= 1u << ImageIdentifier::kindBits);
 static_assert(numberOfEnumerators<NameClass> && numberOfEnumerators<NameClass> <= 1u << ImageIdentifier::nameClassBits);
 static_assert(numberOfEnumerators<Typed::WellKnownSymbol> && numberOfEnumerators<Typed::WellKnownSymbol> <= ImageIdentifier::hashMask + 1);

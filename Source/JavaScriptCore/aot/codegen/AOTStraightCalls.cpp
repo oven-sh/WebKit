@@ -243,7 +243,7 @@ static std::optional<DirectCallInStraightForm> planStraightDirectCall(StraightEm
 
 static void checkArgumentsOfStraightDirectCall(StraightEmitter& emitter, std::span<const StraightArgument> arguments, const ArgumentLocations& locations)
 {
-    constexpr FPRReg numberAgain = StraightEmitter::conversionFPR;
+    const FPRReg numberAgain = StraightEmitter::conversionFPR;
     CCallHelpers& jit = emitter.jit();
     AllowMacroScratchRegisterUsage allowScratch(jit);
     CCallHelpers::JumpList differs;

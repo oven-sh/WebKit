@@ -11,6 +11,7 @@
 #include "AOTFoldingOfConstants.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTSchemaInlineBuiltins.h"
+#include "AOTTarget.h"
 #include "JSCJSValue.h"
 #include "JSLock.h"
 #include "Strong.h"
@@ -52,6 +53,7 @@ public:
 
     auto run(NOESCAPE const Invocable<void(JSGlobalObject*)> auto& functor)
     {
+        TargetScope target(thisRuntimeAsTarget);
         makeAtFirstQuestion();
         JSLockHolder locker(*m_vm);
         return functor(m_realm.get());

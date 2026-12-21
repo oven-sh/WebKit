@@ -152,11 +152,18 @@ struct ModuleInformation final : public ThreadSafeRefCounted<ModuleInformation> 
         return functions[index].end - functions[index].start;
     }
 
+    bool allowsSIMD() const { return Options::useWasmSIMD() || isForImage; }
+    bool allowsSharedMemory() const { return Options::useWasmFaultSignalHandler() || isForImage; }
+    bool isValueType(Type type) const { return Wasm::isValueType(type) || (isForImage && type.isV128()); }
+
     bool usesSIMDImportSpace(FunctionSpaceIndex index) const { return usesSIMD(toCodeIndex(index)); }
     bool usesSIMD(FunctionCodeIndex index) const
     {
         ASSERT(index < internalFunctionCount());
         ASSERT(functions[index].finishedValidating);
+
+        if (isForImage)
+            return functions[index].usesSIMD;
 
         // See also: B3Procedure::usesSIMD().
         if (!Options::useWasmSIMD())
@@ -220,6 +227,7 @@ struct ModuleInformation final : public ThreadSafeRefCounted<ModuleInformation> 
 
     Vector<MemoryInformation> memories;
     bool m_hasGCObjectTypes { false };
+    bool isForImage { false }; // The code doesn't run in this process, so the options that say what this machine can run don't count.
     mutable Atomic<bool> m_usesLegacyExceptions { false };
     mutable Atomic<bool> m_usesModernExceptions { false };
     Atomic<bool> m_usesTailCalls { false };

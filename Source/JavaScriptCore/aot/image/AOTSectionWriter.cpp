@@ -17,7 +17,7 @@
 
 namespace JSC { namespace AOT {
 
-static constexpr size_t maxWrittenVectorSize = defaultLimitValue(LimitID::VectorBytes, hostArchitecture());
+static constexpr size_t maxWrittenVectorSize = defaultLimit(LimitID::VectorBytes);
 static_assert(WTF::isValidCapacityForVector<uint8_t>(maxWrittenVectorSize) && !WTF::isValidCapacityForVector<uint8_t>(maxWrittenVectorSize + 1));
 
 bool checkSectionSize(uint64_t size, BuildContext& context)

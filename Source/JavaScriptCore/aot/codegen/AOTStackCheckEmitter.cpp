@@ -25,22 +25,13 @@ namespace JSC { namespace AOT { namespace Typed {
 
 static_assert(Machine::maxBytesAllocatedBeforeStackCheck + maxStackUsedWithoutCheck < minimumReservedZoneSize, "the stack pointer of a frame that is allocated and then found not to fit still lies in the reserved zone");
 
-static constexpr bool isMacroScratchGPR(GPRReg reg)
-{
-#if CPU(X86_64)
-    return reg == CCallHelpers::s_scratchRegister;
-#else
-    return reg == CCallHelpers::dataTempRegister || reg == CCallHelpers::memoryTempRegister;
-#endif
-}
-
 static_assert([] {
     for (unsigned index = 0; index < numberOfDirectArgumentGPRs; ++index) {
-        if (isMacroScratchGPR(directArgumentGPR(index)))
+        if (CCallHelpers::isMacroScratchRegister(directArgumentGPR(index)))
             return false;
     }
-    for (GPRReg reg : { thisGPR, countGPR, calleeGPR, valueEntryGPR, instanceGPR, cellCageBaseGPR }) {
-        if (isMacroScratchGPR(reg))
+    for (PerCPUGPR reg : { thisGPR, countGPR, calleeGPR, valueEntryGPR, instanceGPR, cellCageBaseGPR }) {
+        if (CCallHelpers::isMacroScratchRegister(reg))
             return false;
     }
     return true;

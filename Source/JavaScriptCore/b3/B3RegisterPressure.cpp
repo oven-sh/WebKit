@@ -40,7 +40,7 @@ RegisterBudget allocatableRegisters(const Procedure& proc)
 RegisterBudget registersPreservedBy(const Procedure& proc, const Value* value)
 {
     if (value->opcode() == CCall) {
-        RegisterSet calleeSaves = RegisterSet::calleeSaveRegisters();
+        RegisterSet calleeSaves = B3Target::calleeSaveRegisters();
         return budgetOf(proc, [&](Reg reg) {
             return calleeSaves.contains(reg, IgnoreVectors);
         });

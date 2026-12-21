@@ -105,7 +105,7 @@ void Image::forEachPublishedImage(const ScopedLambda<IterationStatus(const Image
 static_assert(!offsetof(ImageHeader, magic) && offsetof(ImageHeader, stamp) == 8 && offsetof(ImageHeader, identity) == 16 && offsetof(ImageHeader, size) == 32, "check() reads magic, stamp and identity before it knows that the rest of the header has this build's layout");
 static_assert(alignof(ImageHeader) <= imageSectionAlignment && alignof(ProgramTables) <= imageSectionAlignment);
 
-static constexpr bool hasFixedInstructionSize = sizeOfNearCall == codeOffsetUnit;
+static constexpr bool hasFixedInstructionSize = (sizeOfNearCall == codeOffsetUnit).onThisCPU();
 
 #if ENABLE(AOT_POSITION_INDEPENDENT_IMAGE)
 using ImageStringHeaderOrRecord = ImageStringRecord;
@@ -143,12 +143,12 @@ static bool hasWellFormedTables(const ImageHeader& header, std::span<const uint8
         return rangeOf(section).size / elementSizes[static_cast<unsigned>(section)];
     };
 
-    bool hasValidCodeRange = !(header.size % imagePageSize)
-        && !(header.codeOffset % imagePageSize)
+    bool hasValidCodeRange = !(header.size % imagePageSizeOfThisRuntime)
+        && !(header.codeOffset % imagePageSizeOfThisRuntime)
         && header.codeOffset <= header.size
         && header.codeSize <= header.size - header.codeOffset
         && header.codeSize <= std::numeric_limits<uint32_t>::max()
-        && !(header.executableSize % imagePageSize)
+        && !(header.executableSize % imagePageSizeOfThisRuntime)
         && header.executableSize <= header.codeSize;
     if (!hasValidCodeRange)
         return false;
@@ -193,7 +193,7 @@ static bool hasWellFormedTables(const ImageHeader& header, std::span<const uint8
         && code.regExpCodeOffset <= header.executableSize
         && hasValidConstants
         && endOfConstants <= header.codeSize
-        && (!code.ffiCodeSize || !(code.ffiCodeOffset % imagePageSize));
+        && (!code.ffiCodeSize || !(code.ffiCodeOffset % imagePageSizeOfThisRuntime));
     if (!hasValidCodeParts || rangeOf(ImageSection::ProgramTables).size < sizeof(ProgramTables))
         return false;
 
@@ -215,7 +215,7 @@ static bool hasWellFormedTables(const ImageHeader& header, std::span<const uint8
         && numberOfElements(ImageSection::NamesOfSites) == tables.instanceSizes.numberOfSiteCaches
         && tables.globalBindings().size() == tables.instanceSizes.numberOfGlobalBindings
         && tables.instanceSizes.sizeOfMethodTable <= rangeOf(ImageSection::MethodTable).size
-        && (!tables.instanceSizes.sizeOfMethodTable || !(rangeOf(ImageSection::MethodTable).offset % imagePageSize))
+        && (!tables.instanceSizes.sizeOfMethodTable || !(rangeOf(ImageSection::MethodTable).offset % imagePageSizeOfThisRuntime))
         && header.numbers.endOfIdentifiers <= header.numbers.endOfStringHeaders
         && ImageOtherIdentifier::isSizeOfSection(numberOfElements(ImageSection::Identifiers), header.numbers.endOfIdentifiers)
         && numberOfElements(ImageSection::Strings) >= header.numbers.numberOfStringWords
@@ -224,9 +224,9 @@ static bool hasWellFormedTables(const ImageHeader& header, std::span<const uint8
 
 static bool hasStampOfThisRuntime(const ImageHeader& header, size_t size, const std::array<uint8_t, 16>& identity)
 {
-    if (header.stamp == imageStamp(CPUFeatureSet::buildTarget(), identity))
+    if (header.stamp == imageStamp(thisRuntimeAsTarget, CPUFeatureSet::buildTarget(), identity))
         return true;
-    return size >= sizeof(ImageHeader) && header.stamp == imageStamp(CPUFeatureSet::fromBits(static_cast<uint32_t>(header.options.targetFeatures)), identity);
+    return size >= sizeof(ImageHeader) && header.stamp == imageStamp(thisRuntimeAsTarget, CPUFeatureSet::fromBits(static_cast<uint32_t>(header.options.targetFeatures)), identity);
 }
 
 Wire::ImageVerdict Image::check(std::span<const uint8_t> bytes, const std::array<uint8_t, 16>& identity)
@@ -471,8 +471,8 @@ bool Image::hasFrameAtReturnOffset(uint32_t function, const SideTableFrame& fram
         return false;
     if constexpr (!hasFixedInstructionSize) {
         constexpr uint8_t opcodeOfNearCall = 0xe8;
-        if (returnOffset >= sizeOfNearCall && codeOf(function)[returnOffset - sizeOfNearCall] != opcodeOfNearCall) {
-            std::optional<FaultSite> fault = faultSiteAt(codeOf(function) + (returnOffset - sizeOfNearCall));
+        if (returnOffset >= sizeOfNearCall.onThisCPU() && codeOf(function)[returnOffset - sizeOfNearCall.onThisCPU()] != opcodeOfNearCall) {
+            std::optional<FaultSite> fault = faultSiteAt(codeOf(function) + (returnOffset - sizeOfNearCall.onThisCPU()));
             if (fault && fault->kind == FaultSiteKind::NullCheck)
                 return fault->hasFrame;
         }

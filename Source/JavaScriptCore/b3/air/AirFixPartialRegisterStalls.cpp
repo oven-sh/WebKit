@@ -87,22 +87,24 @@ NODELETE bool isDependencyBreaking(const Inst& inst)
 // LLVM uses a distance of 16 but that comes from Nehalem.
 unsigned char minimumSafeDistance = 16;
 
+constexpr unsigned numberOfFPRegisters = X86Registers::xmm15 + 1;
+
 struct FPDefDistance {
     FPDefDistance()
     {
-        for (unsigned i = 0; i < MacroAssembler::numberOfFPRegisters(); ++i)
+        for (unsigned i = 0; i < numberOfFPRegisters; ++i)
             distance[i] = 255;
     }
 
     NODELETE void reset(FPRReg reg)
     {
-        unsigned index = MacroAssembler::fpRegisterIndex(reg);
+        unsigned index = static_cast<unsigned>(reg);
         distance[index] = 255;
     }
 
     NODELETE void add(FPRReg reg, unsigned registerDistance)
     {
-        unsigned index = MacroAssembler::fpRegisterIndex(reg);
+        unsigned index = static_cast<unsigned>(reg);
         if (registerDistance < distance[index])
             distance[index] = static_cast<unsigned char>(registerDistance);
     }
@@ -124,7 +126,7 @@ struct FPDefDistance {
         if (precessorDistance.hasNoInformation())
             return false;
         bool changed = false;
-        for (unsigned i = 0; i < MacroAssembler::numberOfFPRegisters(); ++i) {
+        for (unsigned i = 0; i < numberOfFPRegisters; ++i) {
             unsigned regDistance = precessorDistance.distance[i] + constantOffset;
             if (regDistance < minimumSafeDistance && regDistance < distance[i]) {
                 distance[i] = regDistance;
@@ -134,7 +136,7 @@ struct FPDefDistance {
         return changed;
     }
 
-    unsigned char distance[MacroAssembler::numberOfFPRegisters()];
+    unsigned char distance[numberOfFPRegisters];
 };
 
 void updateDistances(Inst& inst, FPDefDistance& localDistance, unsigned& distanceToBlockEnd)
@@ -261,7 +263,7 @@ void fixPartialRegisterStalls(Code& code)
                 defs.exclude(uses);
 
                 defs.normalizeWidths().forEach([&] (Reg reg) {
-                    if (localDistance.distance[MacroAssembler::fpRegisterIndex(reg.fpr())] < minimumSafeDistance)
+                    if (localDistance.distance[static_cast<unsigned>(reg.fpr())] < minimumSafeDistance)
                         insertionSet.insert(i, MoveDouble, inst.origin, Arg::fpImm64(0), Tmp(reg));
                 });
             }

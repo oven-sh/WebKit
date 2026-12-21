@@ -6,13 +6,15 @@
 #include "config.h"
 #include "AOTMachineFrameForms.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
 #include "AOTMachineTarget.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "StackAlignment.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static constexpr unsigned bytesOfPushedFrameWord = sizeof(CPURegister);
 
@@ -76,7 +78,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GP
         pushSavesOfFrame(jit, saves);
 
     if (StackCheckGenerator generator = proc.stackCheckGenerator())
-        generator(proc.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, true, frame.nothingCountsOnStackCheck(), mayStop == SetupMayStopFunction::No });
+        generator(proc.stackCheckContext(), frontOf(jit), frame, StackCheckSite { bytesBelowFrameRecord, true, frame.nothingCountsOnStackCheck(), mayStop == SetupMayStopFunction::No });
 }
 
 void emitTeardownOfFrameInOtherForm(CCallHelpers& jit, const Frame& frame)
@@ -121,6 +123,8 @@ void emitTeardownOfFrameThatPopsWords(CCallHelpers& jit, const Frame& frame, std
     popSavesOfFrame(jit, frame.calleeSaveRegisterAtOffsetList());
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

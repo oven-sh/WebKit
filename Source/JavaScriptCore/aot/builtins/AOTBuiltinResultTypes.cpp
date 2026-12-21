@@ -21,7 +21,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static constexpr uint64_t maxArgumentsOfTypedBuiltinCall = defaultLimitValue(LimitID::MaxBuiltinCallArguments, hostArchitecture());
+static constexpr uint64_t maxArgumentsOfTypedBuiltinCall = defaultLimit(LimitID::MaxBuiltinCallArguments);
 static_assert(maxArgumentsOfTypedBuiltinCall <= BuiltinOperand::maxArgumentIndex);
 
 static constexpr int64_t signOfRangeBound(int64_t bound)

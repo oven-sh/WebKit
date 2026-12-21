@@ -59,7 +59,7 @@ struct AbsoluteTmpMapper<GP> {
 
     static unsigned lastMachineRegisterIndex()
     {
-        return absoluteIndex(Tmp(MacroAssembler::lastRegister()));
+        return absoluteIndex(Tmp(static_cast<GPRReg>(MachineRegisters::maxNumberOfGPRs - 1)));
     }
 
     static Tmp tmpFromAbsoluteIndex(unsigned tmpIndex)
@@ -84,7 +84,7 @@ struct AbsoluteTmpMapper<FP> {
 
     static unsigned lastMachineRegisterIndex()
     {
-        return absoluteIndex(Tmp(MacroAssembler::lastFPRegister()));
+        return absoluteIndex(Tmp(static_cast<FPRReg>(MachineRegisters::maxNumberOfFPRs - 1)));
     }
 
     static Tmp tmpFromAbsoluteIndex(unsigned tmpIndex)

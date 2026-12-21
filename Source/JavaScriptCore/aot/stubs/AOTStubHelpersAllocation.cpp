@@ -41,13 +41,11 @@ void storeHeaderAndButterfly(StubAssembler& jit, GPRReg header, GPRReg butterfly
 
 void fenceAfterAllocation(StubAssembler& jit)
 {
-#if CPU(X86_64)
-    UNUSED_PARAM(jit);
-#else
-    Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
-    jit.storeFence();
-    isNotFenced.link(&jit);
-#endif
+    if (isARM64()) {
+        Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
+        jit.storeFence();
+        isNotFenced.link(&jit);
+    }
 }
 
 } } // namespace JSC::AOT

@@ -27,7 +27,7 @@ private:
     bool admitsStack(Inst&, unsigned argIndex) final;
     bool admitsExtendedOffsetAddr(Inst&, unsigned argIndex) final;
     void reportUsedRegisters(Inst&, const RegisterSet&) final;
-    MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&) final;
+    MacroAssembler::Jump generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&) final;
     RegisterSet extraEarlyClobberedRegs(Inst&) final;
     RegisterSet extraClobberedRegs(Inst&) final;
     bool hasFixedForms(Inst&) final;

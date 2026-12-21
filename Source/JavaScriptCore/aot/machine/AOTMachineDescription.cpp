@@ -15,7 +15,7 @@
 
 namespace JSC { namespace AOT { namespace Machine {
 
-static void describeFrameRanges(const Procedure& procedure, const LinkBuffer& linkBuffer, decltype(FrameDescription::frameRanges)& ranges)
+static void describeFrameRanges(const Procedure& procedure, LinkBuffer& linkBuffer, decltype(FrameDescription::frameRanges)& ranges)
 {
     uint32_t endOfPreviousRange = 0;
     for (const FrameRange& range : procedure.frameRanges()) {
@@ -45,7 +45,7 @@ void describeListedConstants(const Procedure& procedure, decltype(RareListsOfBod
     }
 }
 
-void describeListedJumpTables(const Procedure& procedure, const LinkBuffer& linkBuffer, decltype(RareListsOfBody::jumpTables)& jumpTables)
+void describeListedJumpTables(const Procedure& procedure, LinkBuffer& linkBuffer, decltype(RareListsOfBody::jumpTables)& jumpTables)
 {
     std::span<const JumpTableRecord> records = procedure.jumpTables();
     jumpTables.reserveCapacity(records.size());
@@ -58,7 +58,7 @@ void describeListedJumpTables(const Procedure& procedure, const LinkBuffer& link
     }
 }
 
-void describeFrame(const Procedure& procedure, const LinkBuffer& linkBuffer, FrameDescription& description)
+void describeFrame(const Procedure& procedure, LinkBuffer& linkBuffer, FrameDescription& description)
 {
     RELEASE_ASSERT(!procedure.failure());
     const Frame& frame = procedure.frame();
@@ -81,7 +81,7 @@ void describeFrame(const Procedure& procedure, const LinkBuffer& linkBuffer, Fra
         description.calleeSaveRegisters = { };
 }
 
-void describeListedTrappingAccesses(const Procedure& procedure, const LinkBuffer& linkBuffer, Vector<LinkedTrappingAccess>& accesses)
+void describeListedTrappingAccesses(const Procedure& procedure, LinkBuffer& linkBuffer, Vector<LinkedTrappingAccess>& accesses)
 {
     std::span<const TrappingAccess> records = procedure.trappingAccesses();
     accesses.reserveCapacity(accesses.size() + records.size());
@@ -95,7 +95,7 @@ void describeListedTrappingAccesses(const Procedure& procedure, const LinkBuffer
 
 enum class DescribedRangesPartAt : bool { Origins, Operations };
 
-static void describeRangesOfCode(const Procedure& procedure, const LinkBuffer& linkBuffer, DescribedRangesPartAt partAt, Vector<LinkedRangeOfOrigin>& ranges)
+static void describeRangesOfCode(const Procedure& procedure, LinkBuffer& linkBuffer, DescribedRangesPartAt partAt, Vector<LinkedRangeOfOrigin>& ranges)
 {
     RELEASE_ASSERT(ranges.isEmpty());
 
@@ -119,17 +119,17 @@ static void describeRangesOfCode(const Procedure& procedure, const LinkBuffer& l
     }
 }
 
-void describeRangesOfOrigins(const Procedure& procedure, const LinkBuffer& linkBuffer, Vector<LinkedRangeOfOrigin>& ranges)
+void describeRangesOfOrigins(const Procedure& procedure, LinkBuffer& linkBuffer, Vector<LinkedRangeOfOrigin>& ranges)
 {
     describeRangesOfCode(procedure, linkBuffer, DescribedRangesPartAt::Origins, ranges);
 }
 
-void describeRangesOfOperations(const Procedure& procedure, const LinkBuffer& linkBuffer, Vector<LinkedRangeOfOrigin>& ranges)
+void describeRangesOfOperations(const Procedure& procedure, LinkBuffer& linkBuffer, Vector<LinkedRangeOfOrigin>& ranges)
 {
     describeRangesOfCode(procedure, linkBuffer, DescribedRangesPartAt::Operations, ranges);
 }
 
-uint64_t describePlacesInLine(const Procedure& procedure, const LinkBuffer& linkBuffer, uint64_t placesOfPrimaryEntry)
+uint64_t describePlacesInLine(const Procedure& procedure, LinkBuffer& linkBuffer, uint64_t placesOfPrimaryEntry)
 {
     uint64_t places = UINT64_MAX;
     for (const ShortLoop& loop : procedure.shortLoops()) {
@@ -144,7 +144,7 @@ uint64_t describePlacesInLine(const Procedure& procedure, const LinkBuffer& link
     return places;
 }
 
-void describeRareCode(const Procedure& procedure, const LinkBuffer& linkBuffer, Vector<LinkedRangeOfRareCode>& ranges)
+void describeRareCode(const Procedure& procedure, LinkBuffer& linkBuffer, Vector<LinkedRangeOfRareCode>& ranges)
 {
     auto add = [&](uint32_t begin, uint32_t end) {
         RELEASE_ASSERT(begin <= end && (ranges.isEmpty() || ranges.last().end <= begin));

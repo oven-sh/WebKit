@@ -17,11 +17,8 @@ inline constexpr unsigned shortJumpReach = 127;
 inline constexpr unsigned pairPreIndexReach = 512;
 inline constexpr unsigned preIndexReach = 256;
 
-#if CPU(X86_64)
+// Of X86_64, where the reach of a short jump is worth estimating.
 inline constexpr unsigned estimatedBytesPerInst = 5;
-#else
-inline constexpr unsigned estimatedBytesPerInst = 4;
-#endif
 
 inline constexpr size_t maxWordsPerLivenessMatrix = 1 << 20;
 // Each slice pays for every block it visits, however narrow it is.
@@ -68,9 +65,7 @@ inline constexpr double minRatioOfLikelierEdge = 1.01;
 inline constexpr size_t maxSuccessorsToBubbleSort = 16;
 
 static_assert(maxBytesBelowFrameRecord <= preIndexReach);
-#if CPU(X86_64)
 static_assert(maxBytesFromGuardToRareBlock <= shortJumpReach);
-#endif
 
 } } } // namespace JSC::B3::AirLimits
 

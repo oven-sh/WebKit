@@ -28,21 +28,13 @@
 
 #include <wtf/Platform.h>
 
-#if CPU(ARM64)
-
-#define RegisterNames ARM64Registers
-
-#define FOR_EACH_REGISTER(macro)                \
-    FOR_EACH_GP_REGISTER(macro)                 \
-    FOR_EACH_FP_REGISTER(macro)
-
 // We don't include LR in the set of callee-save registers even though it technically belongs
 // there. This is because we use this set to describe the set of registers that need to be saved
 // beyond what you would save by the platform-agnostic "preserve return address" and "restore
 // return address" operations in CCallHelpers.
 
-#if OS(LINUX) || OS(FREEBSD)
-#define FOR_EACH_GP_REGISTER(macro)                             \
+// Whether x18 is reserved is up to the operating system: RuntimeLayout::reservesX18.
+#define FOR_EACH_ARM64_GP_REGISTER(macro)                             \
     /* Parameter/result registers. */                           \
     macro(x0,  "x0"_s,  0, 0)                                     \
     macro(x1,  "x1"_s,  0, 0)                                     \
@@ -82,62 +74,20 @@
     macro(fp,  "fp"_s,  0, 1)                                     \
     macro(lr,  "lr"_s,  1, 0)                                     \
     macro(sp,  "sp"_s,  0, 0)
-#else
-#define FOR_EACH_GP_REGISTER(macro)                             \
-    /* Parameter/result registers. */                           \
-    macro(x0,  "x0"_s,  0, 0)                                     \
-    macro(x1,  "x1"_s,  0, 0)                                     \
-    macro(x2,  "x2"_s,  0, 0)                                     \
-    macro(x3,  "x3"_s,  0, 0)                                     \
-    macro(x4,  "x4"_s,  0, 0)                                     \
-    macro(x5,  "x5"_s,  0, 0)                                     \
-    macro(x6,  "x6"_s,  0, 0)                                     \
-    macro(x7,  "x7"_s,  0, 0)                                     \
-    /* Indirect result location register. */                    \
-    macro(x8,  "x8"_s,  0, 0)                                     \
-    /* Temporary registers. */                                  \
-    macro(x9,  "x9"_s,  0, 0)                                     \
-    macro(x10, "x10"_s, 0, 0)                                     \
-    macro(x11, "x11"_s, 0, 0)                                     \
-    macro(x12, "x12"_s, 0, 0)                                     \
-    macro(x13, "x13"_s, 0, 0)                                     \
-    macro(x14, "x14"_s, 0, 0)                                     \
-    macro(x15, "x15"_s, 0, 0)                                     \
-    /* Intra-procedure-call scratch registers (temporary). */   \
-    macro(x16, "x16"_s, 0, 0)                                     \
-    macro(x17, "x17"_s, 0, 0)                                     \
-    /* Platform Register (temporary). */                        \
-    macro(x18, "x18"_s, 1, 0)                                     \
-    /* Callee-saved. */                                         \
-    macro(x19, "x19"_s, 0, 1)                                     \
-    macro(x20, "x20"_s, 0, 1)                                     \
-    macro(x21, "x21"_s, 0, 1)                                     \
-    macro(x22, "x22"_s, 0, 1)                                     \
-    macro(x23, "x23"_s, 0, 1)                                     \
-    macro(x24, "x24"_s, 0, 1)                                     \
-    macro(x25, "x25"_s, 0, 1)                                     \
-    macro(x26, "x26"_s, 0, 1)                                     \
-    macro(x27, "x27"_s, 0, 1)                                     \
-    macro(x28, "x28"_s, 0, 1)                                     \
-    /* Special. */                                              \
-    macro(fp,  "fp"_s,  0, 1)                                     \
-    macro(lr,  "lr"_s,  1, 0)                                     \
-    macro(sp,  "sp"_s,  0, 0)
-#endif
 
-#define FOR_EACH_REGISTER_ALIAS(macro)          \
+#define FOR_EACH_ARM64_REGISTER_ALIAS(macro)          \
     macro(ip0, "ip0"_s, x16)                      \
     macro(ip1, "ip1"_s, x17)                      \
     macro(x29, "x29"_s, fp)                       \
     macro(x30, "x30"_s, lr)                       \
     macro(zr,  "zr"_s,  0x3f)
 
-#define FOR_EACH_SP_REGISTER(macro)             \
+#define FOR_EACH_ARM64_SP_REGISTER(macro)             \
     macro(pc,   "pc"_s)                           \
     macro(nzcv, "nzcv"_s)                         \
     macro(fpsr, "fpsr"_s)
 
-#define FOR_EACH_FP_REGISTER(macro)             \
+#define FOR_EACH_ARM64_FP_REGISTER(macro)             \
     /* Parameter/result registers. */           \
     macro(q0,  "q0"_s,  0, 0)                     \
     macro(q1,  "q1"_s,  0, 0)                     \
@@ -173,5 +123,3 @@
     macro(q29, "q29"_s, 0, 0)                     \
     macro(q30, "q30"_s, 0, 0)                     \
     macro(q31, "q31"_s, 0, 0)
-
-#endif // CPU(ARM64)

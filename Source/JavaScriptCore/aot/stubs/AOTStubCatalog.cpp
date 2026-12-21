@@ -40,8 +40,8 @@ static bool isStubEnteredWithCallConvention(const StubRecording& recording)
 
 static void addClobbersOfEveryStubCall(RegisterSet& clobbered, const StubSignature& signature)
 {
-    clobbered.merge(RegisterSet::macroClobberedGPRs());
-    clobbered.merge(RegisterSet::macroClobberedFPRs());
+    clobbered.merge(TargetRegisters::macroClobberedGPRs());
+    clobbered.merge(TargetRegisters::macroClobberedFPRs());
     for (Reg result : { signature.firstResult, signature.secondResult }) {
         if (result)
             clobbered.add(result, IgnoreVectors);
@@ -311,8 +311,8 @@ void StubCatalog::checkDeclarations(std::span<Node* const> nodes)
                 break;
             RegisterSet lost = node.clobbered;
             lost.exclude(node.clobberedInline);
-            lost.exclude(RegisterSet::macroClobberedGPRs());
-            lost.filter(RegisterSet::allGPRs());
+            lost.exclude(TargetRegisters::macroClobberedGPRs());
+            lost.filter(TargetRegisters::allGPRs());
             if (!lost.isEmpty())
                 report(body, "is declared ClobbersOnlyScratch, but a callee may clobber "_s, lost);
             break;
@@ -360,9 +360,9 @@ NEVER_INLINE void StubCatalog::generateAndClose(unsigned first) const
             if (reference.kind != StubReference::Kind::ReturnedAddress)
                 continue;
             RegisterSet lost = m_nodes[findIndexInStubCatalog(m_nodeOfBody, bodyOf(reference.target))]->clobbered;
-            lost.filter(RegisterSet::fromIterable(allocatableGPRs).merge(RegisterSet::allFPRs()));
+            lost.filter(RegisterSet::fromIterable(allocatableGPRs).merge(TargetRegisters::allFPRs()));
             lost.exclude(registersClobberedByCompiledCalls());
-            lost.exclude(RegisterSet::macroClobberedFPRs());
+            lost.exclude(TargetRegisters::macroClobberedFPRs());
             RELEASE_ASSERT(lost.isEmpty());
         }
     }

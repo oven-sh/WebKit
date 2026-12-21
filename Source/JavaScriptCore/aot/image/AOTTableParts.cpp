@@ -150,7 +150,7 @@ uint32_t TablePart::allocateUnfilled(size_t size, size_t alignment)
 void TablePart::reserveRoomFor(uint64_t furtherBytes)
 {
     uint64_t size = m_bytes.size() + furtherBytes;
-    if (size <= defaultLimitValue(LimitID::VectorBytes, hostArchitecture()) && size > m_bytes.capacity())
+    if (size <= defaultLimit(LimitID::VectorBytes) && size > m_bytes.capacity())
         m_bytes.reserveCapacity(static_cast<size_t>(size));
 }
 
@@ -158,7 +158,7 @@ uint32_t TablePart::allocate(size_t size, size_t alignment)
 {
     if (std::optional<uint32_t> offset = tryAllocate(size, alignment))
         return *offset;
-    RELEASE_ASSERT(size <= defaultLimitValue(LimitID::VectorBytes, hostArchitecture()));
+    RELEASE_ASSERT(size <= defaultLimit(LimitID::VectorBytes));
     if (size_t end = m_bytes.size(); size > end) {
         growSectionTo(m_bytes, size);
         zeroSpan(m_bytes.mutableSpan().subspan(end));

@@ -48,81 +48,70 @@ struct AllocationSiteRegisters {
     GPRReg scratch;
 };
 
-#if CPU(X86_64)
 static void loadChunk(StubAssembler& jit, GPRReg base, int32_t offset, std::optional<GPRReg> index = std::nullopt)
 {
-    constexpr FPRReg chunk = CCallHelpers::fpTempRegister;
+    const FPRReg chunk = CCallHelpers::fpTempRegister;
     if (jit.supportsAVX())
-        index ? jit.m_assembler.vmovups_mr(offset, base, *index, CCallHelpers::TimesOne, chunk) : jit.m_assembler.vmovups_mr(offset, base, chunk);
+        index ? jit.x86Assembler().vmovups_mr(offset, base, *index, CCallHelpers::TimesOne, chunk) : jit.x86Assembler().vmovups_mr(offset, base, chunk);
     else
-        index ? jit.m_assembler.movups_mr(offset, base, *index, CCallHelpers::TimesOne, chunk) : jit.m_assembler.movups_mr(offset, base, chunk);
+        index ? jit.x86Assembler().movups_mr(offset, base, *index, CCallHelpers::TimesOne, chunk) : jit.x86Assembler().movups_mr(offset, base, chunk);
 }
 
 static void storeChunk(StubAssembler& jit, GPRReg base, int32_t offset, std::optional<GPRReg> index = std::nullopt)
 {
-    constexpr FPRReg chunk = CCallHelpers::fpTempRegister;
+    const FPRReg chunk = CCallHelpers::fpTempRegister;
     if (jit.supportsAVX())
-        index ? jit.m_assembler.vmovups_rm(chunk, offset, base, *index, CCallHelpers::TimesOne) : jit.m_assembler.vmovups_rm(chunk, offset, base);
+        index ? jit.x86Assembler().vmovups_rm(chunk, offset, base, *index, CCallHelpers::TimesOne) : jit.x86Assembler().vmovups_rm(chunk, offset, base);
     else
-        index ? jit.m_assembler.movups_rm(chunk, offset, base, *index, CCallHelpers::TimesOne) : jit.m_assembler.movups_rm(chunk, offset, base);
+        index ? jit.x86Assembler().movups_rm(chunk, offset, base, *index, CCallHelpers::TimesOne) : jit.x86Assembler().movups_rm(chunk, offset, base);
 }
-#endif
 
 static void copyChunk(StubAssembler& jit, Address from, Address to, GPRReg firstScratch, GPRReg secondScratch)
 {
-#if CPU(X86_64)
-    UNUSED_PARAM(firstScratch);
-    UNUSED_PARAM(secondScratch);
-    loadChunk(jit, from.base, from.offset);
-    storeChunk(jit, to.base, to.offset);
-#else
-    jit.loadPair64(from.base, TrustedImm32(from.offset), firstScratch, secondScratch);
-    jit.storePair64(firstScratch, secondScratch, to.base, TrustedImm32(to.offset));
-#endif
+    if (isX86_64()) {
+        loadChunk(jit, from.base, from.offset);
+        storeChunk(jit, to.base, to.offset);
+    } else {
+        jit.loadPair64(from.base, TrustedImm32(from.offset), firstScratch, secondScratch);
+        jit.storePair64(firstScratch, secondScratch, to.base, TrustedImm32(to.offset));
+    }
 }
 
 static void copyHeaderAndWords(StubAssembler& jit, Address from, GPRReg cell, GPRReg firstScratch, GPRReg secondScratch)
 {
-#if CPU(ARM64)
-    static_assert(copyChunkBytes == 2 * sizeof(uint64_t));
-    jit.loadPair64(from.base, TrustedImm32(from.offset), firstScratch, secondScratch);
-    jit.store64(firstScratch, Address(cell));
-    jit.store64(secondScratch, Address(cell, sizeof(uint64_t)));
-#else
-    copyChunk(jit, from, Address(cell), firstScratch, secondScratch);
-#endif
+    if (isARM64()) {
+        static_assert(holdsOnARM64(copyChunkBytes == 2 * sizeof(uint64_t)));
+        jit.loadPair64(from.base, TrustedImm32(from.offset), firstScratch, secondScratch);
+        jit.store64(firstScratch, Address(cell));
+        jit.store64(secondScratch, Address(cell, sizeof(uint64_t)));
+    } else
+        copyChunk(jit, from, Address(cell), firstScratch, secondScratch);
 }
 
 static void copyWholeCell(StubAssembler& jit, GPRReg words, GPRReg cell, GPRReg size, GPRReg firstScratch, GPRReg secondScratch)
 {
     static_assert(!(MarkedSpace::sizeStep % copyChunkBytes));
-#if CPU(X86_64)
-    UNUSED_PARAM(firstScratch);
-    UNUSED_PARAM(secondScratch);
-    Label loop = jit.label();
-    loadChunk(jit, words, -static_cast<int32_t>(copyChunkBytes), size);
-    storeChunk(jit, cell, -static_cast<int32_t>(copyChunkBytes), size);
-    jit.branchSub64(CCallHelpers::NonZero, TrustedImm32(copyChunkBytes), size).linkTo(loop, &jit);
-#else
-    const GPRReg end = size;
-    jit.add64(size, words);
-    jit.add64(cell, end);
-    Label loop = jit.label();
-    jit.sub64(TrustedImm32(copyChunkBytes), words);
-    jit.sub64(TrustedImm32(copyChunkBytes), end);
-    jit.loadPair64(words, TrustedImm32(0), firstScratch, secondScratch);
-    jit.storePair64(firstScratch, secondScratch, end, TrustedImm32(0));
-    jit.branchPtr(CCallHelpers::NotEqual, end, cell).linkTo(loop, &jit);
-#endif
+    if (isX86_64()) {
+        Label loop = jit.label();
+        loadChunk(jit, words, -static_cast<int32_t>(copyChunkBytes), size);
+        storeChunk(jit, cell, -static_cast<int32_t>(copyChunkBytes), size);
+        jit.branchSub64(CCallHelpers::NonZero, TrustedImm32(copyChunkBytes), size).linkTo(loop, &jit);
+    } else {
+        const GPRReg end = size;
+        jit.add64(size, words);
+        jit.add64(cell, end);
+        Label loop = jit.label();
+        jit.sub64(TrustedImm32(copyChunkBytes), words);
+        jit.sub64(TrustedImm32(copyChunkBytes), end);
+        jit.loadPair64(words, TrustedImm32(0), firstScratch, secondScratch);
+        jit.storePair64(firstScratch, secondScratch, end, TrustedImm32(0));
+        jit.branchPtr(CCallHelpers::NotEqual, end, cell).linkTo(loop, &jit);
+    }
 }
 
 static constexpr int32_t distanceToEmptyRecord = -static_cast<int32_t>(sizeof(AllocationSiteRecord));
 
-#if CPU(ARM64)
-static constexpr int32_t distanceLeftToOffsets = distanceToEmptyRecord;
-#else
-static constexpr int32_t distanceLeftToOffsets = 0;
-#endif
+static constexpr PerCPU<int32_t> distanceLeftToOffsets { 0, distanceToEmptyRecord };
 
 static Address inRecordAtSite(GPRReg record, ptrdiff_t offset)
 {
@@ -134,19 +123,19 @@ static void loadAllocationSiteRecordForOffsets(StubAssembler& jit, GPRReg alloca
     static_assert(std::is_same_v<decltype(ObjectWords::distancesToAllocationSites), int32_t*>);
     ASSERT(noOverlap(record, allocation) && noOverlap(record, scratch));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(objects.distancesToAllocationSites)), record);
-#if CPU(ARM64)
-    jit.load32SignedExtendTo64(BaseIndex(record, allocation, CCallHelpers::TimesFour, 0, CCallHelpers::Extend::ZExt32), scratch);
-    jit.addPtr(scratch, record);
-#else
-    jit.load32SignedExtendTo64(BaseIndex(record, allocation, CCallHelpers::TimesFour), scratch);
-    jit.getEffectiveAddress(BaseIndex(record, scratch, CCallHelpers::TimesOne, distanceToEmptyRecord), record);
-#endif
+    if (isARM64()) {
+        jit.load32SignedExtendTo64(BaseIndex(record, allocation, CCallHelpers::TimesFour, 0, CCallHelpers::Extend::ZExt32), scratch);
+        jit.addPtr(scratch, record);
+    } else {
+        jit.load32SignedExtendTo64(BaseIndex(record, allocation, CCallHelpers::TimesFour), scratch);
+        jit.getEffectiveAddress(BaseIndex(record, scratch, CCallHelpers::TimesOne, distanceToEmptyRecord), record);
+    }
 }
 
 void loadAllocationSiteRecord(StubAssembler& jit, GPRReg allocation, GPRReg record, GPRReg scratch)
 {
     loadAllocationSiteRecordForOffsets(jit, allocation, record, scratch);
-    if constexpr (!!distanceLeftToOffsets)
+    if (!!distanceLeftToOffsets)
         jit.addPtr(TrustedImm32(distanceLeftToOffsets), record);
 }
 
@@ -166,16 +155,14 @@ static AllocationSiteRegisters allocateSiteRegisters(StubAssembler& jit)
 static void zeroBehindFirstChunk(StubAssembler& jit, const AllocationSiteRegisters& registers, std::optional<unsigned> cellSize)
 {
     const auto [cell, allocation, record, allocator, scratch] = registers;
-#if CPU(X86_64)
-    jit.moveZeroToDouble(CCallHelpers::fpTempRegister);
-#endif
+    if (isX86_64())
+        jit.moveZeroToDouble(CCallHelpers::fpTempRegister);
     if (cellSize) {
         for (unsigned offset = copyChunkBytes; offset < *cellSize; offset += copyChunkBytes) {
-#if CPU(X86_64)
-            storeChunk(jit, cell, offset);
-#else
-            jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, TrustedImm32(offset));
-#endif
+            if (isX86_64())
+                storeChunk(jit, cell, offset);
+            else
+                jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, TrustedImm32(offset));
         }
         return;
     }
@@ -184,14 +171,14 @@ static void zeroBehindFirstChunk(StubAssembler& jit, const AllocationSiteRegiste
     jit.load32(Address(allocator, LocalAllocator::offsetOfCellSize()), scratch);
     jit.sub64(TrustedImm32(2 * copyChunkBytes), scratch);
     Label loop = jit.label();
-#if CPU(X86_64)
-    storeChunk(jit, cell, 0, scratch);
-    storeChunk(jit, cell, copyChunkBytes, scratch);
-#else
-    jit.add64(cell, scratch, allocator);
-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, allocator, TrustedImm32(0));
-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, allocator, TrustedImm32(copyChunkBytes));
-#endif
+    if (isX86_64()) {
+        storeChunk(jit, cell, 0, scratch);
+        storeChunk(jit, cell, copyChunkBytes, scratch);
+    } else {
+        jit.add64(cell, scratch, allocator);
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, allocator, TrustedImm32(0));
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, allocator, TrustedImm32(copyChunkBytes));
+    }
     jit.branchSub64(CCallHelpers::PositiveOrZero, TrustedImm32(2 * copyChunkBytes), scratch).linkTo(loop, &jit);
 }
 
@@ -205,12 +192,11 @@ static void allocateGrownCell(StubAssembler& jit, const AllocationSiteRegisters&
     jit.subPtr(TrustedImm32(GrownCells::isArmed), allocator);
     jit.addPtr(TrustedImm32(GrownCells::offsetOfRecord() - distanceToRecord), scratch, record);
     allocateCell(jit, cell, allocator, scratch, cannot);
-#if CPU(X86_64)
-    jit.moveZeroToDouble(CCallHelpers::fpTempRegister);
-    storeChunk(jit, cell, size);
-#else
-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, TrustedImm32(size));
-#endif
+    if (isX86_64()) {
+        jit.moveZeroToDouble(CCallHelpers::fpTempRegister);
+        storeChunk(jit, cell, size);
+    } else
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, TrustedImm32(size));
     jit.jump().linkTo(initialize, &jit);
     cannot.link(&jit);
 }
@@ -220,7 +206,6 @@ StubSignature signatureOfAllocateCell(StubKey key)
     return StubSignature::withGPRResult({ gprOf(shortStubImmediateRegister) }).withResultIn(key.operandRegister()).fillingOperandInFront(0);
 }
 
-#if CPU(X86_64)
 static void generateAllocateCellOfKnownAllocator(StubAssembler& jit, const AllocationSiteRegisters& registers, unsigned steps)
 {
     const auto [cell, allocation, record, allocator, scratch] = registers;
@@ -257,7 +242,6 @@ static void generateAllocateCellOfKnownAllocator(StubAssembler& jit, const Alloc
     allocateGrownCell(jit, registers, distanceLeftToOffsets, cellSize, initializeGrownCell);
     jit.callOperationAndReturn(Entry::operationAOTAllocateSlow, { .saves = Saves::CallerSavedRegisters, .checksException = false, .secondArgumentIn = allocation });
 }
-#endif
 
 void generateAllocateCell(StubAssembler& jit)
 {
@@ -268,12 +252,12 @@ void generateAllocateCell(StubAssembler& jit)
     const unsigned steps = jit.key().count();
     const std::optional<unsigned> cellSize = steps ? std::optional<unsigned>(steps * cellSizeStep) : std::nullopt;
     const auto initialization = static_cast<CellInitialization>(jit.key().form());
-#if CPU(X86_64)
-    if (steps && initialization == CellInitialization::HeaderAndWords) {
-        generateAllocateCellOfKnownAllocator(jit, registers, steps);
-        return;
+    if (isX86_64()) {
+        if (steps && initialization == CellInitialization::HeaderAndWords) {
+            generateAllocateCellOfKnownAllocator(jit, registers, steps);
+            return;
+        }
     }
-#endif
     const AssemblyHelpers::FreeListRefill refill = allocateAtSite(jit, registers, slowPath, cellSize);
     Label initialize = jit.label();
     if (zeroesBody(initialization))
@@ -1050,19 +1034,19 @@ void generateNewDictionary(StubAssembler& jit)
 void emitStoreValuesAndClear(StubAssembler& jit, unsigned firstValueArgument, unsigned count, unsigned end, GPRReg base, size_t offset)
 {
     auto at = [&](unsigned i) { return static_cast<int32_t>(offset + i * sizeof(EncodedJSValue)); };
-#if CPU(ARM64)
-    auto word = [&](unsigned i) { return i < count ? GPRInfo::toArgumentRegister(firstValueArgument + i) : ARM64Registers::zr; };
-    unsigned i = 0;
-    for (; i + 1 < end; i += 2)
-        jit.storePair64(word(i), word(i + 1), base, TrustedImm32(at(i)));
-    if (i < end)
-        jit.store64(word(i), Address(base, at(i)));
-#else
-    for (unsigned i = 0; i < count; ++i)
-        jit.store64(GPRInfo::toArgumentRegister(firstValueArgument + i), Address(base, at(i)));
-    for (unsigned i = count; i < end; ++i)
-        jit.store64(TrustedImm32(0), Address(base, at(i)));
-#endif
+    if (isARM64()) {
+        auto word = [&](unsigned i) { return i < count ? GPRInfo::toArgumentRegister(firstValueArgument + i) : ARM64Registers::zr; };
+        unsigned i = 0;
+        for (; i + 1 < end; i += 2)
+            jit.storePair64(word(i), word(i + 1), base, TrustedImm32(at(i)));
+        if (i < end)
+            jit.store64(word(i), Address(base, at(i)));
+    } else {
+        for (unsigned i = 0; i < count; ++i)
+            jit.store64(GPRInfo::toArgumentRegister(firstValueArgument + i), Address(base, at(i)));
+        for (unsigned i = count; i < end; ++i)
+            jit.store64(TrustedImm32(0), Address(base, at(i)));
+    }
 }
 
 } } // namespace JSC::AOT

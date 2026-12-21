@@ -870,7 +870,7 @@ public:
     [[nodiscard]] PartialResult addSIMDLoadPad(SIMDLaneOperation, ExpressionType, uint64_t, ExpressionType&, uint8_t) CONST_EXPR_STUB
     NODELETE [[nodiscard]] ExpressionType addSIMDConstant(v128_t)
     {
-        RELEASE_ASSERT(Options::useWasmSIMD());
+        RELEASE_ASSERT(m_info->allowsSIMD());
         return { };
     }
     [[nodiscard]] PartialResult addSIMDExtractLane(SIMDInfo, uint8_t, ExpressionType, ExpressionType&) CONST_EXPR_STUB

@@ -63,22 +63,19 @@ StubSignature signatureOfGetByIdOfFieldLeftOut(StubKey) { return signatureReturn
 StubSignature signatureOfGetByIdOfCell(StubKey) { return signatureReturningValue({ firstStubOperandRegister }); }
 StubSignature signatureOfInById(StubKey)
 {
-#if CPU(X86_64)
-    return signatureReturningValue({ firstStubOperandRegister }).fillingKeptRegisterInFront(X86Registers::edx);
-#else
+    if (isX86_64())
+        return signatureReturningValue({ firstStubOperandRegister }).fillingKeptRegisterInFront(X86Registers::edx);
     return signatureReturningValue({ firstStubOperandRegister });
-#endif
 }
 
 static void subtractWordAt(StubAssembler& jit, Address address, GPRReg value, GPRReg scratch)
 {
-#if CPU(X86_64)
-    UNUSED_PARAM(scratch);
-    jit.sub64(address, value);
-#else
-    jit.loadPtr(address, scratch);
-    jit.sub64(scratch, value);
-#endif
+    if (isX86_64())
+        jit.sub64(address, value);
+    else {
+        jit.loadPtr(address, scratch);
+        jit.sub64(scratch, value);
+    }
 }
 
 static void returnAnswerOfObjects(StubAssembler& jit, ObjectLookupQuestion question, bool isPresent)
@@ -562,17 +559,15 @@ static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg other
     }
     const Address count(uid);
     Jump isStatic = jit.branchTest32(CCallHelpers::NonZero, count, TrustedImm32(StringImpl::refCountOfStaticString()));
-#if CPU(X86_64)
-    UNUSED_PARAM(scratch);
-    UNUSED_PARAM(otherScratch);
-    jit.atomicAdd32(TrustedImm32(increment), count);
-#else
-    Label again = jit.label();
-    jit.loadLink32(count, scratch);
-    jit.add32(TrustedImm32(increment), scratch);
-    jit.storeCond32(scratch, count, otherScratch);
-    jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
-#endif
+    if (isX86_64())
+        jit.atomicAdd32(TrustedImm32(increment), count);
+    else {
+        Label again = jit.label();
+        jit.loadLink32(count, scratch);
+        jit.add32(TrustedImm32(increment), scratch);
+        jit.storeCond32(scratch, count, otherScratch);
+        jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
+    }
     isStatic.link(&jit);
 }
 
@@ -838,285 +833,283 @@ void readByLoadedFrontCell(StubAssembler& jit, const LoadedFrontCell& r, GPRReg 
 
 void readByFrontTable(StubAssembler& jit, const FrontTableRead& r, GPRReg result, JumpList& hasOtherName, std::optional<StubKey> entersBehindAnswer)
 {
-#if CPU(X86_64)
-    const GPRReg plane = r.scratch;
-    const GPRReg index = r.structureID;
-    const GPRReg word = r.cell;
-    RELEASE_ASSERT(noOverlap(r.receiver, r.column, plane, index, word, cellCageBaseGPR) && noOverlap(result, r.column, plane, index, word));
-    auto inCell = [=](ptrdiff_t offset) {
-        return BaseIndex(plane, index, CCallHelpers::TimesEight, static_cast<int32_t>(offset));
-    };
-    const BaseIndex kindAndFlags = inCell(PackedSlot::offsetOfBiasedKindAndFlags());
-    struct Answer {
-        Jump isAsked;
-        Function<void(StubAssembler&, JumpList& needsHandler)> load;
-    };
-    struct FiledAnswer {
-        int32_t bits;
-        Function<void(StubAssembler&, JumpList& needsHandler)> load;
-    };
-    Vector<Answer, 5> answers;
-    Vector<FiledAnswer, 5> filedAnswers;
-    auto answerWhereCellIs = [&](Slot::Kind kind, uint8_t flags, Function<void(StubAssembler&, JumpList&)>&& load) {
-        const int32_t bits = biasedBitsOfFrontCell(kind, flags);
-        if (r.filesInAccessTable && kind != Slot::Kind::ExtraProperty)
-            filedAnswers.append(FiledAnswer { bits, WTF::move(load) });
-        else
-            answers.append(Answer { jit.branch8(CCallHelpers::Equal, kindAndFlags, TrustedImm32(bits)), WTF::move(load) });
-    };
-    auto answerExtraProperty = [&](bool isOutOfLine) {
-        answerWhereCellIs(Slot::Kind::ExtraProperty, isOutOfLine ? PackedSlot::isOwn | PackedSlot::isOutOfLine : PackedSlot::isOwn, [=](StubAssembler& jit, JumpList& needsHandler) {
-            loadExtraPropertyByFrontCell(jit, inCell(0), isOutOfLine, r.receiver, word, result, needsHandler);
-        });
-    };
-    auto answerValueInCellOfHolder = [&] {
-        answerWhereCellIs(Slot::Kind::Value, 0, [=](StubAssembler& jit, JumpList&) {
-            jit.load8(inCell(PackedSlot::offsetOfLocation()), word);
-            jit.add32(inCell(PackedSlot::offsetOfPayload()), word);
-            if (r.filesInAccessTable) {
-                const GPRReg holder = index;
-                jit.load32(inCell(PackedSlot::offsetOfPayload()), holder);
-                jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight), holder);
-                jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, word, CCallHelpers::TimesEight), word);
-                fileValueAboveInAccessTable(jit, { r.receiver, r.column, plane, holder }, word);
-                jit.load64(Address(word), result);
-                return;
-            }
-            jit.load64(BaseIndex(cellCageBaseGPR, word, CCallHelpers::TimesEight), result);
-        });
-    };
-    auto answerValueInStorageOfHolder = [&] {
-        answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOutOfLine, [=](StubAssembler& jit, JumpList&) {
-            if (r.filesInAccessTable) {
-                jit.load64(inCell(0), word);
-                makeAnswerInStorageOfHolder(jit, word, word);
-                fileValueInStorageOfHolderInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
-                loadValueInStorageOfHolderByAnswer(jit, word, plane, result);
-                return;
-            }
-            jit.load32(inCell(PackedSlot::offsetOfPayload()), word);
-            jit.loadPtr(BaseIndex(cellCageBaseGPR, word, CCallHelpers::TimesEight, JSObject::butterflyOffset()), word);
-            jit.load8SignedExtendTo64(inCell(PackedSlot::offsetOfLocation()), index);
-            jit.load64(BaseIndex(word, index, CCallHelpers::TimesEight), result);
-        });
-    };
-    auto answerValueInOwnCell = [&] {
-        answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOwn, [=](StubAssembler& jit, JumpList&) {
-            jit.load32(inCell(PackedSlot::offsetOfPayload()), word);
-            if (r.filesInAccessTable) {
-                jit.lshift32(TrustedImm32(WTF::fastLog2(static_cast<unsigned>(sizeof(EncodedJSValue)))), word);
-                fileOwnValueOfOrdinaryCellInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
-                jit.load64(BaseIndex(r.receiver, word, CCallHelpers::TimesOne), result);
-                return;
-            }
-            jit.load64(BaseIndex(r.receiver, word, CCallHelpers::TimesEight), result);
-        });
-    };
-    auto answerValueInOwnStorage = [&] {
-        answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOwn | PackedSlot::isOutOfLine, [=](StubAssembler& jit, JumpList&) {
-            jit.load32SignedExtendTo64(inCell(PackedSlot::offsetOfPayload()), word);
-            if (r.filesInAccessTable) {
-                makeAnswerInOwnStorage(jit, word);
-                fileOwnValueInStorageInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
-                loadValueInOwnStorageByAnswer(jit, r.receiver, word, plane, result);
-                return;
-            }
-            jit.loadPtr(Address(r.receiver, JSObject::butterflyOffset()), plane);
-            jit.load64(BaseIndex(plane, word, CCallHelpers::TimesEight), result);
-        });
-    };
-    auto answerAbsence = [&] {
-        answerWhereCellIs(Slot::Kind::Absent, 0, [=](StubAssembler& jit, JumpList&) {
-            if (r.filesInAccessTable)
-                fileAbsenceInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
-            jit.move(TrustedImm64(JSValue::ValueUndefined), result);
-        });
-    };
+    if (isX86_64()) {
+        const GPRReg plane = r.scratch;
+        const GPRReg index = r.structureID;
+        const GPRReg word = r.cell;
+        RELEASE_ASSERT(noOverlap(r.receiver, r.column, plane, index, word, cellCageBaseGPR) && noOverlap(result, r.column, plane, index, word));
+        auto inCell = [=](ptrdiff_t offset) {
+            return BaseIndex(plane, index, CCallHelpers::TimesEight, static_cast<int32_t>(offset));
+        };
+        const BaseIndex kindAndFlags = inCell(PackedSlot::offsetOfBiasedKindAndFlags());
+        struct Answer {
+            Jump isAsked;
+            Function<void(StubAssembler&, JumpList& needsHandler)> load;
+        };
+        struct FiledAnswer {
+            int32_t bits;
+            Function<void(StubAssembler&, JumpList& needsHandler)> load;
+        };
+        Vector<Answer, 5> answers;
+        Vector<FiledAnswer, 5> filedAnswers;
+        auto answerWhereCellIs = [&](Slot::Kind kind, uint8_t flags, Function<void(StubAssembler&, JumpList&)>&& load) {
+            const int32_t bits = biasedBitsOfFrontCell(kind, flags);
+            if (r.filesInAccessTable && kind != Slot::Kind::ExtraProperty)
+                filedAnswers.append(FiledAnswer { bits, WTF::move(load) });
+            else
+                answers.append(Answer { jit.branch8(CCallHelpers::Equal, kindAndFlags, TrustedImm32(bits)), WTF::move(load) });
+        };
+        auto answerExtraProperty = [&](bool isOutOfLine) {
+            answerWhereCellIs(Slot::Kind::ExtraProperty, isOutOfLine ? PackedSlot::isOwn | PackedSlot::isOutOfLine : PackedSlot::isOwn, [=](StubAssembler& jit, JumpList& needsHandler) {
+                loadExtraPropertyByFrontCell(jit, inCell(0), isOutOfLine, r.receiver, word, result, needsHandler);
+            });
+        };
+        auto answerValueInCellOfHolder = [&] {
+            answerWhereCellIs(Slot::Kind::Value, 0, [=](StubAssembler& jit, JumpList&) {
+                jit.load8(inCell(PackedSlot::offsetOfLocation()), word);
+                jit.add32(inCell(PackedSlot::offsetOfPayload()), word);
+                if (r.filesInAccessTable) {
+                    const GPRReg holder = index;
+                    jit.load32(inCell(PackedSlot::offsetOfPayload()), holder);
+                    jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight), holder);
+                    jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, word, CCallHelpers::TimesEight), word);
+                    fileValueAboveInAccessTable(jit, { r.receiver, r.column, plane, holder }, word);
+                    jit.load64(Address(word), result);
+                    return;
+                }
+                jit.load64(BaseIndex(cellCageBaseGPR, word, CCallHelpers::TimesEight), result);
+            });
+        };
+        auto answerValueInStorageOfHolder = [&] {
+            answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOutOfLine, [=](StubAssembler& jit, JumpList&) {
+                if (r.filesInAccessTable) {
+                    jit.load64(inCell(0), word);
+                    makeAnswerInStorageOfHolder(jit, word, word);
+                    fileValueInStorageOfHolderInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
+                    loadValueInStorageOfHolderByAnswer(jit, word, plane, result);
+                    return;
+                }
+                jit.load32(inCell(PackedSlot::offsetOfPayload()), word);
+                jit.loadPtr(BaseIndex(cellCageBaseGPR, word, CCallHelpers::TimesEight, JSObject::butterflyOffset()), word);
+                jit.load8SignedExtendTo64(inCell(PackedSlot::offsetOfLocation()), index);
+                jit.load64(BaseIndex(word, index, CCallHelpers::TimesEight), result);
+            });
+        };
+        auto answerValueInOwnCell = [&] {
+            answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOwn, [=](StubAssembler& jit, JumpList&) {
+                jit.load32(inCell(PackedSlot::offsetOfPayload()), word);
+                if (r.filesInAccessTable) {
+                    jit.lshift32(TrustedImm32(WTF::fastLog2(static_cast<unsigned>(sizeof(EncodedJSValue)))), word);
+                    fileOwnValueOfOrdinaryCellInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
+                    jit.load64(BaseIndex(r.receiver, word, CCallHelpers::TimesOne), result);
+                    return;
+                }
+                jit.load64(BaseIndex(r.receiver, word, CCallHelpers::TimesEight), result);
+            });
+        };
+        auto answerValueInOwnStorage = [&] {
+            answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOwn | PackedSlot::isOutOfLine, [=](StubAssembler& jit, JumpList&) {
+                jit.load32SignedExtendTo64(inCell(PackedSlot::offsetOfPayload()), word);
+                if (r.filesInAccessTable) {
+                    makeAnswerInOwnStorage(jit, word);
+                    fileOwnValueInStorageInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
+                    loadValueInOwnStorageByAnswer(jit, r.receiver, word, plane, result);
+                    return;
+                }
+                jit.loadPtr(Address(r.receiver, JSObject::butterflyOffset()), plane);
+                jit.load64(BaseIndex(plane, word, CCallHelpers::TimesEight), result);
+            });
+        };
+        auto answerAbsence = [&] {
+            answerWhereCellIs(Slot::Kind::Absent, 0, [=](StubAssembler& jit, JumpList&) {
+                if (r.filesInAccessTable)
+                    fileAbsenceInAccessTable(jit, { r.receiver, r.column, plane, index }, word);
+                jit.move(TrustedImm64(JSValue::ValueUndefined), result);
+            });
+        };
 
-    locateFrontCell(jit, SlotAccess::Read, index, r.column, plane);
-    jit.m_assembler.cmpw_rm(r.column, static_cast<int32_t>(PackedSlot::offsetOfName()), plane, index, CCallHelpers::TimesEight);
-    hasOtherName.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionNE)));
-    switch (r.receiverIs) {
-    case ReceiverOfFrontProbe::IsCompiledObject:
-        answerExtraProperty(false);
-        answerValueInCellOfHolder();
-        answerAbsence();
-        answerValueInStorageOfHolder();
-        answerExtraProperty(true);
-        break;
-    case ReceiverOfFrontProbe::IsAnyCell:
-        answerValueInOwnCell();
-        answerAbsence();
-        answerValueInOwnStorage();
-        answerValueInCellOfHolder();
-        answerValueInStorageOfHolder();
-        break;
-    }
-    constexpr int32_t bitOfAbsent = biasedBitsOfFrontCell(Slot::Kind::Absent, 0) & PackedSlot::kindMask;
-    static_assert(!(biasedBitsOfFrontCell(Slot::Kind::Value, 0) & PackedSlot::kindMask) && hasOneBitSet(static_cast<unsigned>(bitOfAbsent)));
-    Jump isValueOrAbsent;
-    if (!filedAnswers.isEmpty())
-        isValueOrAbsent = jit.branchTest8(CCallHelpers::Zero, kindAndFlags, TrustedImm32(PackedSlot::kindMask & ~bitOfAbsent));
-    Label asksHandler = jit.label();
-    if (!filedAnswers.isEmpty()) {
-        jit.addOutOfLinePart([=, filedAnswers = WTF::move(filedAnswers)](StubAssembler& jit) {
-            isValueOrAbsent.link(&jit);
-            for (const FiledAnswer& answer : filedAnswers) {
-                Jump isOfOtherKind = jit.branch8(CCallHelpers::NotEqual, kindAndFlags, TrustedImm32(answer.bits));
+        locateFrontCell(jit, SlotAccess::Read, index, r.column, plane);
+        jit.x86Assembler().cmpw_rm(r.column, static_cast<int32_t>(PackedSlot::offsetOfName()), plane, index, CCallHelpers::TimesEight);
+        hasOtherName.append(Jump(jit.x86Assembler().jCC(X86Assembler::ConditionNE)));
+        switch (r.receiverIs) {
+        case ReceiverOfFrontProbe::IsCompiledObject:
+            answerExtraProperty(false);
+            answerValueInCellOfHolder();
+            answerAbsence();
+            answerValueInStorageOfHolder();
+            answerExtraProperty(true);
+            break;
+        case ReceiverOfFrontProbe::IsAnyCell:
+            answerValueInOwnCell();
+            answerAbsence();
+            answerValueInOwnStorage();
+            answerValueInCellOfHolder();
+            answerValueInStorageOfHolder();
+            break;
+        }
+        constexpr int32_t bitOfAbsent = biasedBitsOfFrontCell(Slot::Kind::Absent, 0) & PackedSlot::kindMask;
+        static_assert(holdsOnX86_64(!(biasedBitsOfFrontCell(Slot::Kind::Value, 0) & PackedSlot::kindMask)) && holdsOnX86_64(hasOneBitSet(static_cast<unsigned>(bitOfAbsent))));
+        Jump isValueOrAbsent;
+        if (!filedAnswers.isEmpty())
+            isValueOrAbsent = jit.branchTest8(CCallHelpers::Zero, kindAndFlags, TrustedImm32(PackedSlot::kindMask & ~bitOfAbsent));
+        Label asksHandler = jit.label();
+        if (!filedAnswers.isEmpty()) {
+            jit.addOutOfLinePart([=, filedAnswers = WTF::move(filedAnswers)](StubAssembler& jit) {
+                isValueOrAbsent.link(&jit);
+                for (const FiledAnswer& answer : filedAnswers) {
+                    Jump isOfOtherKind = jit.branch8(CCallHelpers::NotEqual, kindAndFlags, TrustedImm32(answer.bits));
+                    JumpList needsHandler;
+                    answer.load(jit, needsHandler);
+                    if (entersBehindAnswer)
+                        jit.jumpToStub(*entersBehindAnswer);
+                    else
+                        jit.returnToCaller();
+                    needsHandler.linkTo(asksHandler, &jit);
+                    isOfOtherKind.link(&jit);
+                }
+                jit.jump().linkTo(asksHandler, &jit);
+            });
+        }
+        for (Answer& answer : answers) {
+            jit.addOutOfLinePart([isAsked = answer.isAsked, load = WTF::move(answer.load), asksHandler, entersBehindAnswer](StubAssembler& jit) {
+                isAsked.link(&jit);
                 JumpList needsHandler;
-                answer.load(jit, needsHandler);
+                load(jit, needsHandler);
                 if (entersBehindAnswer)
                     jit.jumpToStub(*entersBehindAnswer);
                 else
                     jit.returnToCaller();
                 needsHandler.linkTo(asksHandler, &jit);
-                isOfOtherKind.link(&jit);
-            }
-            jit.jump().linkTo(asksHandler, &jit);
-        });
-    }
-    for (Answer& answer : answers) {
-        jit.addOutOfLinePart([isAsked = answer.isAsked, load = WTF::move(answer.load), asksHandler, entersBehindAnswer](StubAssembler& jit) {
-            isAsked.link(&jit);
-            JumpList needsHandler;
-            load(jit, needsHandler);
+            });
+        }
+        jit.load64(inCell(0), word);
+    } else {
+        auto finish = [&] {
             if (entersBehindAnswer)
                 jit.jumpToStub(*entersBehindAnswer);
             else
                 jit.returnToCaller();
-            needsHandler.linkTo(asksHandler, &jit);
-        });
-    }
-    jit.load64(inCell(0), word);
-#else
-    auto finish = [&] {
-        if (entersBehindAnswer)
-            jit.jumpToStub(*entersBehindAnswer);
-        else
-            jit.returnToCaller();
-    };
-    const AccessTableRegisters inAccessTable { r.receiver, r.column, r.structureID, r.secondScratch };
-    loadFrontCell(jit, SlotAccess::Read, { r.structureID, r.column, r.secondScratch, r.cell, r.scratch });
-    if (r.receiverIs == ReceiverOfFrontProbe::IsAnyCell) {
-        Jump isNotOwnInlineValue = branchUnlessOwnInlineValue(jit, r.column, r.cell, r.scratch);
-        if (r.filesInAccessTable) {
-            const GPRReg offsetInCell = r.scratch;
-            jit.zeroExtend32ToWord(r.cell, offsetInCell);
-            jit.lshift32(TrustedImm32(WTF::fastLog2(static_cast<unsigned>(sizeof(EncodedJSValue)))), offsetInCell);
-            fileOwnValueOfOrdinaryCellInAccessTable(jit, inAccessTable, offsetInCell);
-        }
-        loadOwnInlineValue(jit, r.receiver, r.cell, result);
-        finish();
-        isNotOwnInlineValue.link(&jit);
-    }
-    hasOtherName.append(branchIfCellNameDiffers(jit, r.column, r.cell, r.scratch));
-    if (r.filesInAccessTable) {
-        const GPRReg kindAndFlags = r.scratch;
-        const GPRReg answer = r.scratch;
-        auto answerWhereCellIs = [&](Slot::Kind kind, uint8_t flags, const auto& fileAndLoad) {
-            Jump isSomethingElse = jit.branch32(CCallHelpers::NotEqual, kindAndFlags, TrustedImm32(biasedBitsOfFrontCell(kind, flags)));
-            fileAndLoad();
-            finish();
-            isSomethingElse.link(&jit);
         };
-        extractBits(jit, r.cell, 8 * PackedSlot::offsetOfBiasedKindAndFlags(), 8, kindAndFlags);
-        answerWhereCellIs(Slot::Kind::Value, 0, [&] {
-            const GPRReg holder = inAccessTable.place;
-            extractBits(jit, r.cell, locationShiftInCell, 8, answer);
-            jit.add32(r.cell, answer);
-            jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, answer, CCallHelpers::TimesEight), answer);
-            jit.zeroExtend32ToWord(r.cell, holder);
-            jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight), holder);
-            fileValueAboveInAccessTable(jit, inAccessTable, answer);
-            jit.load64(Address(answer), result);
-        });
-        answerWhereCellIs(Slot::Kind::Absent, 0, [&] {
-            fileAbsenceInAccessTable(jit, inAccessTable, answer);
-            jit.move(TrustedImm64(JSValue::ValueUndefined), result);
-        });
-        answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOutOfLine, [&] {
-            makeAnswerInStorageOfHolder(jit, r.cell, answer);
-            fileValueInStorageOfHolderInAccessTable(jit, inAccessTable, answer);
-            loadValueInStorageOfHolderByAnswer(jit, answer, inAccessTable.place, result);
-        });
+        const AccessTableRegisters inAccessTable { r.receiver, r.column, r.structureID, r.secondScratch };
+        loadFrontCell(jit, SlotAccess::Read, { r.structureID, r.column, r.secondScratch, r.cell, r.scratch });
         if (r.receiverIs == ReceiverOfFrontProbe::IsAnyCell) {
-            answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOwn | PackedSlot::isOutOfLine, [&] {
-                jit.signExtend32ToPtr(r.cell, answer);
-                makeAnswerInOwnStorage(jit, answer);
-                fileOwnValueInStorageInAccessTable(jit, inAccessTable, answer);
-                loadValueInOwnStorageByAnswer(jit, r.receiver, answer, inAccessTable.place, result);
-            });
+            Jump isNotOwnInlineValue = branchUnlessOwnInlineValue(jit, r.column, r.cell, r.scratch);
+            if (r.filesInAccessTable) {
+                const GPRReg offsetInCell = r.scratch;
+                jit.zeroExtend32ToWord(r.cell, offsetInCell);
+                jit.lshift32(TrustedImm32(WTF::fastLog2(static_cast<unsigned>(sizeof(EncodedJSValue)))), offsetInCell);
+                fileOwnValueOfOrdinaryCellInAccessTable(jit, inAccessTable, offsetInCell);
+            }
+            loadOwnInlineValue(jit, r.receiver, r.cell, result);
+            finish();
+            isNotOwnInlineValue.link(&jit);
         }
+        hasOtherName.append(branchIfCellNameDiffers(jit, r.column, r.cell, r.scratch));
+        if (r.filesInAccessTable) {
+            const GPRReg kindAndFlags = r.scratch;
+            const GPRReg answer = r.scratch;
+            auto answerWhereCellIs = [&](Slot::Kind kind, uint8_t flags, const auto& fileAndLoad) {
+                Jump isSomethingElse = jit.branch32(CCallHelpers::NotEqual, kindAndFlags, TrustedImm32(biasedBitsOfFrontCell(kind, flags)));
+                fileAndLoad();
+                finish();
+                isSomethingElse.link(&jit);
+            };
+            extractBits(jit, r.cell, 8 * PackedSlot::offsetOfBiasedKindAndFlags(), 8, kindAndFlags);
+            answerWhereCellIs(Slot::Kind::Value, 0, [&] {
+                const GPRReg holder = inAccessTable.place;
+                extractBits(jit, r.cell, locationShiftInCell, 8, answer);
+                jit.add32(r.cell, answer);
+                jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, answer, CCallHelpers::TimesEight), answer);
+                jit.zeroExtend32ToWord(r.cell, holder);
+                jit.getEffectiveAddress(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight), holder);
+                fileValueAboveInAccessTable(jit, inAccessTable, answer);
+                jit.load64(Address(answer), result);
+            });
+            answerWhereCellIs(Slot::Kind::Absent, 0, [&] {
+                fileAbsenceInAccessTable(jit, inAccessTable, answer);
+                jit.move(TrustedImm64(JSValue::ValueUndefined), result);
+            });
+            answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOutOfLine, [&] {
+                makeAnswerInStorageOfHolder(jit, r.cell, answer);
+                fileValueInStorageOfHolderInAccessTable(jit, inAccessTable, answer);
+                loadValueInStorageOfHolderByAnswer(jit, answer, inAccessTable.place, result);
+            });
+            if (r.receiverIs == ReceiverOfFrontProbe::IsAnyCell) {
+                answerWhereCellIs(Slot::Kind::Value, PackedSlot::isOwn | PackedSlot::isOutOfLine, [&] {
+                    jit.signExtend32ToPtr(r.cell, answer);
+                    makeAnswerInOwnStorage(jit, answer);
+                    fileOwnValueInStorageInAccessTable(jit, inAccessTable, answer);
+                    loadValueInOwnStorageByAnswer(jit, r.receiver, answer, inAccessTable.place, result);
+                });
+            }
+        }
+        readByLoadedFrontCell(jit, { r.receiver, r.cell, r.scratch, r.structureID, r.receiverIs }, result, finish);
     }
-    readByLoadedFrontCell(jit, { r.receiver, r.cell, r.scratch, r.structureID, r.receiverIs }, result, finish);
-#endif
 }
 
 void generateGetByIdKeepingRegisters(StubAssembler& jit)
 {
-#if CPU(X86_64)
-    const GPRReg R0 = jit.operand(0);
-    const GPRReg name = jit.immediate();
-    const GPRReg scratch = jit.allocateScratch(StubRegister::T10);
-    const GPRReg cell = jit.allocateScratch(StubRegister::T11);
-    const GPRReg row = jit.allocateScratch(StubRegister::T13);
-    const GPRReg header = gprOf(StubRegister::T12);
-    RELEASE_ASSERT(R0 == jit.result() && noOverlap(R0, name, scratch, cell, row, header));
-    auto callAndReturn = [&](const ScopedLambda<void()>& emitCall) {
-        jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = true, .registersThatCalleeLoses = registersThatWaysOnwardOfGetByIdLose }, emitCall);
-    };
-    Label start = jit.label();
-    Jump isNotCell = jit.branchIfNotCell(R0);
-    JumpList isNotInAccessTable;
-    JumpList isNoFieldOfCompiledObject;
-    JumpList hasOtherName;
-    JumpList isAnsweredByHandler;
-    const bool nameHasColumn = jit.key().form() == static_cast<uint8_t>(NameAtSite::HasColumn);
-    FieldTableProbe probe { R0, name, row, cell, nameHasColumn, true, false, jit.key().callerFrame() };
-    probe.isNotCompiledObject = &isNoFieldOfCompiledObject;
-    probe.waysOnwardAreCalls = true;
-    returnFieldByTable(jit, probe, isNoFieldOfCompiledObject);
-    isNoFieldOfCompiledObject.link(&jit);
-    returnValueByAccessTable(jit, { { R0, name, cell, scratch }, row, InvalidGPRReg, true }, isNotInAccessTable);
-    auto askFrontTable = [&](ReceiverOfFrontProbe receiverIs) {
-        jit.load32(Address(R0, JSCell::structureIDOffset()), cell);
-        readByFrontTable(jit, { R0, name, cell, row, scratch, InvalidGPRReg, receiverIs, true }, R0, hasOtherName);
-        isAnsweredByHandler.append(jit.jump());
-    };
-    isNotInAccessTable.link(&jit);
-    if (!nameHasColumn)
-        hasOtherName.append(jit.branch32(CCallHelpers::Above, name, TrustedImm32(RowDisplacementTable::maxColumn)));
-    Jump isNotCompiledObject = jit.branchTest8(CCallHelpers::Zero, Address(R0, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
-    Label asksFrontTable = jit.label();
-    askFrontTable(ReceiverOfFrontProbe::IsCompiledObject);
-    isNotCompiledObject.link(&jit);
-    askFrontTable(ReceiverOfFrontProbe::IsAnyCell);
+    if (isX86_64()) {
+        const GPRReg R0 = jit.operand(0);
+        const GPRReg name = jit.immediate();
+        const GPRReg scratch = jit.allocateScratch(StubRegister::T10);
+        const GPRReg cell = jit.allocateScratch(StubRegister::T11);
+        const GPRReg row = jit.allocateScratch(StubRegister::T13);
+        const GPRReg header = gprOf(StubRegister::T12);
+        RELEASE_ASSERT(R0 == jit.result() && noOverlap(R0, name, scratch, cell, row, header));
+        auto callAndReturn = [&](const ScopedLambda<void()>& emitCall) {
+            jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = true, .registersThatCalleeLoses = registersThatWaysOnwardOfGetByIdLose }, emitCall);
+        };
+        Label start = jit.label();
+        Jump isNotCell = jit.branchIfNotCell(R0);
+        JumpList isNotInAccessTable;
+        JumpList isNoFieldOfCompiledObject;
+        JumpList hasOtherName;
+        JumpList isAnsweredByHandler;
+        const bool nameHasColumn = jit.key().form() == static_cast<uint8_t>(NameAtSite::HasColumn);
+        FieldTableProbe probe { R0, name, row, cell, nameHasColumn, true, false, jit.key().callerFrame() };
+        probe.isNotCompiledObject = &isNoFieldOfCompiledObject;
+        probe.waysOnwardAreCalls = true;
+        returnFieldByTable(jit, probe, isNoFieldOfCompiledObject);
+        isNoFieldOfCompiledObject.link(&jit);
+        returnValueByAccessTable(jit, { { R0, name, cell, scratch }, row, InvalidGPRReg, true }, isNotInAccessTable);
+        auto askFrontTable = [&](ReceiverOfFrontProbe receiverIs) {
+            jit.load32(Address(R0, JSCell::structureIDOffset()), cell);
+            readByFrontTable(jit, { R0, name, cell, row, scratch, InvalidGPRReg, receiverIs, true }, R0, hasOtherName);
+            isAnsweredByHandler.append(jit.jump());
+        };
+        isNotInAccessTable.link(&jit);
+        if (!nameHasColumn)
+            hasOtherName.append(jit.branch32(CCallHelpers::Above, name, TrustedImm32(RowDisplacementTable::maxColumn)));
+        Jump isNotCompiledObject = jit.branchTest8(CCallHelpers::Zero, Address(R0, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
+        Label asksFrontTable = jit.label();
+        askFrontTable(ReceiverOfFrontProbe::IsCompiledObject);
+        isNotCompiledObject.link(&jit);
+        askFrontTable(ReceiverOfFrontProbe::IsAnyCell);
 
-    jit.bindEntry(jit.key().withFamily(StubFamily::GetByIdOutsideSlotKeepingRegisters));
-    jit.branchTest32(CCallHelpers::Zero, Address(R0, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasFieldOutsideSlot))).linkTo(start, &jit);
-    if (!nameHasColumn)
-        hasOtherName.append(jit.branch32(CCallHelpers::Above, name, TrustedImm32(RowDisplacementTable::maxColumn)));
-    jit.jump().linkTo(asksFrontTable, &jit);
+        jit.bindEntry(jit.key().withFamily(StubFamily::GetByIdOutsideSlotKeepingRegisters));
+        jit.branchTest32(CCallHelpers::Zero, Address(R0, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasFieldOutsideSlot))).linkTo(start, &jit);
+        if (!nameHasColumn)
+            hasOtherName.append(jit.branch32(CCallHelpers::Above, name, TrustedImm32(RowDisplacementTable::maxColumn)));
+        jit.jump().linkTo(asksFrontTable, &jit);
 
-    isAnsweredByHandler.link(&jit);
-    callAndReturn(scopedLambda<void()>([&] {
-        jit.move(row, header);
-        callSlotHandler(jit, slotHandlerTable(SlotOperation::Read, SlotOrigin::ByIdInStubFrame, SlotForm::PackedSlot), header, scratch);
-    }));
+        isAnsweredByHandler.link(&jit);
+        callAndReturn(scopedLambda<void()>([&] {
+            jit.move(row, header);
+            callSlotHandler(jit, slotHandlerTable(SlotOperation::Read, SlotOrigin::ByIdInStubFrame, SlotForm::PackedSlot), header, scratch);
+        }));
 
-    hasOtherName.link(&jit);
-    callAndReturn(scopedLambda<void()>([&] {
-        jit.callStub(getByIdHashed().withCallerFrame(CallerFrame::StubFrame));
-    }));
+        hasOtherName.link(&jit);
+        callAndReturn(scopedLambda<void()>([&] {
+            jit.callStub(getByIdHashed().withCallerFrame(CallerFrame::StubFrame));
+        }));
 
-    isNotCell.link(&jit);
-    callAndReturn(scopedLambda<void()>([&] {
-        jit.callStub((nameHasColumn ? getById() : getByIdCheckingColumn()).withCallerFrame(CallerFrame::StubFrame));
-    }));
-#else
-    UNUSED_PARAM(jit);
-    RELEASE_ASSERT_NOT_REACHED();
-#endif
+        isNotCell.link(&jit);
+        callAndReturn(scopedLambda<void()>([&] {
+            jit.callStub((nameHasColumn ? getById() : getByIdCheckingColumn()).withCallerFrame(CallerFrame::StubFrame));
+        }));
+    } else
+        RELEASE_ASSERT_NOT_REACHED();
 }
 
 static void generateReadOfOwnSlot(StubAssembler& jit, StubKey readOutsideSlot)
@@ -1185,11 +1178,9 @@ void generateGetById(StubAssembler& jit)
 
     const GPRReg cell = T12;
     JumpList hasOtherName;
-#if CPU(ARM64)
     auto returnToCaller = [&] {
         jit.returnToCaller();
     };
-#endif
     Label start = jit.label();
     loadStructureIDOfReceiver(jit, R0, T11, *miss, [&] {
         JumpList isNotInAccessTable;
@@ -1214,9 +1205,8 @@ void generateGetById(StubAssembler& jit)
 
     jit.bindEntry(getByIdAfterFrontProbe().withCallerFrame(callerFrame));
     hasOtherName.append(branchIfCellNameDiffers(jit, name, cell, T10));
-#if CPU(ARM64)
-    readByLoadedFrontCell(jit, { R0, cell, T10, T11, ReceiverOfFrontProbe::IsAnyCell }, R0, returnToCaller);
-#endif
+    if (isARM64())
+        readByLoadedFrontCell(jit, { R0, cell, T10, T11, ReceiverOfFrontProbe::IsAnyCell }, R0, returnToCaller);
     jumpToSlotHandler(jit, packedTable, cell, T10);
 
     const GPRReg uid = T10;

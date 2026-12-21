@@ -1750,7 +1750,7 @@ static NEVER_INLINE bool tryFindAwaitingCallers(JSCell* awaiter, size_t maxStack
     uintptr_t codeStart = imageCodeStart();
     auto tryAppend = [&](const SavedFrame& saved) ALWAYS_INLINE_LAMBDA {
         uintptr_t offset = std::bit_cast<uintptr_t>(saved.resumeAddress()) - codeStart;
-        if (callers.size + 1 >= limit || offset >= ReturnAddressTrace::encodableCodeSize || offset % codeOffsetUnit) [[unlikely]]
+        if (callers.size + 1 >= limit || offset >= ReturnAddressTrace::encodableCodeSize.onThisCPU() || offset % codeOffsetUnit.onThisCPU()) [[unlikely]]
             return false;
         callers.addresses[callers.size++] = ReturnAddressTrace::encode(saved.resumeAddress(), codeStart);
         return true;
