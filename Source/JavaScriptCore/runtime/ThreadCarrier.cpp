@@ -29,6 +29,7 @@
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
+#include "MicrotaskRealmScope.h"
 #include "OwnLastIndices.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadMemory.h"
@@ -953,7 +954,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     auto fieldsOfVM = [&]() ALWAYS_INLINE_LAMBDA {
         return std::tie(vm.m_lastException, vm.topJSPIContext, vm.stringRecursionCheckFirstObject, vm.m_drainMicrotaskDelayScopeCount, vm.m_synchronousModuleQueue,
             vm.allowLazyMaterializationOfImmutablePropertiesCount, vm.m_deletePropertyMode, vm.traps().m_deferTerminationCount, vm.traps().m_suspendedTerminationException,
-            queue.m_isPerformingMicrotaskCheckpoint, m_member->awaitedLazyProperty, VMGroup::innermostLazyInitialization(), modules.numberOfClaims);
+            queue.m_isPerformingMicrotaskCheckpoint, MicrotaskRealmScope::s_current, m_member->awaitedLazyProperty, VMGroup::innermostLazyInitialization(), modules.numberOfClaims);
     };
 #if ENABLE(AOT)
     AOT::VMState& compiled = vm.aotState();
@@ -1116,6 +1117,7 @@ inline void ThreadCarrier::assertIsAtRest() const
 {
 #if ASSERT_ENABLED
     VM& vm = *m_vm;
+    ASSERT(!MicrotaskRealmScope::s_current);
     // Threads that are terminated do not clean up.
     if (m_member->isTerminated.load())
         return;
