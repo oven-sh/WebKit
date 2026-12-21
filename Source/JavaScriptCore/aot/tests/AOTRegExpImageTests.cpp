@@ -569,6 +569,43 @@ static void testSharedRoutineIsPlacedOnce()
     matcher.checkAnswers(twoUsers, load(twoUsers.section), mixedSubjects().span());
 }
 
+// The routine that a back reference calls for two characters that differ. Above the BMP the two of a pair are a fixed distance apart,
+// or next to each other (Unicode 18), and a character of one code unit is never taken for the one of two that it folds to.
+static void testBackReferenceIgnoresCaseAboveBMP()
+{
+    LaidOutRegExps laidOut = layOut({
+        { "(.)\\1"_s, { Yarr::Flags::IgnoreCase, Yarr::Flags::Unicode, Yarr::Flags::DotAll } },
+        { "(.)\\1"_s, { Yarr::Flags::IgnoreCase, Yarr::Flags::DotAll } },
+    });
+    AOT_TEST_CHECK(countSymbols<Yarr::SharedRoutine>(laidOut.regExps));
+    AOT_TEST_CHECK(countSymbols<Yarr::SharedTableID>(laidOut.regExps));
+
+    Vector<String> subjects {
+        wideString(u"\U00010400\U00010428"),
+        wideString(u"\U00010428\U00010400"),
+        wideString(u"\U00010400\U00010429"),
+        wideString(u"\U0001DF40\U0001DF41"),
+        wideString(u"\U0001DF41\U0001DF40"),
+        wideString(u"\U0001DF41\U0001DF42"),
+        wideString(u"\U0001DF4D\U0001DF4E"),
+        wideString(u"\U0001DF4E\U0001DF4D"),
+        wideString(u"\U0001DF4C\U0001DF4D"),
+        wideString(u"\U0001DF4E\U0001DF4F"),
+        wideString(u"\U0001DF7E\U0001DF7F"),
+        wideString(u"\U0001DF7F\U0001DF80"),
+        wideString(u"\u00df\u1e9e"),
+        wideString(u"\u00df\U0001DF95"),
+        wideString(u"\U0001DF95\u00df"),
+        wideString(u"\U0001DF95\U0001DF95"),
+        wideString(u"\u0277\ua7dd"),
+        wideString(u"\ua7e2\u027c"),
+        wideString(u"\uab4c\uab6d"),
+        wideString(u"\u0276\ua7dc"),
+    };
+    Matcher matcher;
+    matcher.checkAnswers(laidOut, load(laidOut.section), subjects.span());
+}
+
 static void testSectionIsPositionIndependent()
 {
     LaidOutRegExps laidOut = layOut(mixedSources());
@@ -773,6 +810,7 @@ std::span<const NativeTest> regExpImageTests()
         { "regexp-image/bit-planes-fill-byte-tables"_s, testBitPlanesFillByteTables },
         { "regexp-image/class-tables"_s, testClassTables },
         { "regexp-image/shared-routine-is-placed-once"_s, testSharedRoutineIsPlacedOnce },
+        { "regexp-image/back-reference-ignores-case-above-bmp"_s, testBackReferenceIgnoresCaseAboveBMP },
         { "regexp-image/section-is-position-independent"_s, testSectionIsPositionIndependent },
         { "regexp-image/layout-is-deterministic"_s, testLayoutIsDeterministic },
         { "regexp-image/only-code-is-placed"_s, testOnlyCodeIsPlaced },

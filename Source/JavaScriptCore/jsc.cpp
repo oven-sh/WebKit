@@ -221,11 +221,16 @@ struct MemoryFootprint {
 // (src/jsc/bindings/bun_icu_decompress.cpp); this is the same thing for the shell. The items of icu/keep-raw.txt keep
 // their ICU header and pass through after one compare; a decompressed item is kept for the life of the process.
 #define ZSTD_STATIC_LINKING_ONLY
+#include "YarrUnicodeDataVersion.h"
+#include <unicode/uchar.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
 #include <zstd.h>
+
+// Here ICU is the one of icu/source.json, which the lane has built. On macOS it is the system's, and may be ahead.
+static_assert(JSC::Yarr::hasUnicodeDataOfVersionOrLater(U_UNICODE_VERSION), "the bundled ICU has a later version of Unicode than Source/JavaScriptCore/ucd: run Tools/Scripts/update-ucd, then Tools/Scripts/check-yarr-canonicalize-ucs2.ts --write");
 
 extern "C" const unsigned char bun_icu_zstd_dict[];
 extern "C" const unsigned bun_icu_zstd_dict_size;

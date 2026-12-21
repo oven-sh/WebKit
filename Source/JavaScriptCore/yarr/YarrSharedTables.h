@@ -56,7 +56,8 @@ inline constexpr size_t sharedTableAlignment = 8;
 
 JS_EXPORT_PRIVATE std::span<const uint8_t> sharedTable(SharedTableID);
 SharedTableID bmpCanonicalFormsTable(CanonicalMode);
-const std::optional<Vector<CanonicalizationRange>>& rangeHiEntriesAboveBMP();
+// Of CanonicalMode::Unicode: the ranges above the BMP whose characters are not their own canonical form, which is the least character of a pair.
+const std::optional<Vector<CanonicalizationRange>>& rangesWithCanonicalFormAboveBMP();
 
 } } // namespace JSC::Yarr
 

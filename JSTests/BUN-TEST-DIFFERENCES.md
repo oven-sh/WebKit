@@ -4,7 +4,7 @@
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A15 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A16 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -210,6 +210,25 @@ Rules for an edit to an upstream test:
 - Files (2): `stress/regexp-fixedcount-zero-length-content-backtrack.js` (one assertion),
   `LayoutTests/fast/regex/script-tests/slow.js` with `slow-expected.txt` (one assertion).
 
+### A16. A back reference that ignores case compares characters of one width in UTF-16
+
+- Fork code: the first statement of `areCanonicallyEquivalent()` (`yarr/YarrCanonicalize.h`), which every matcher calls for
+  a back reference, and `generateCanonicalEquivalence()` (`yarr/YarrSharedRoutines.cpp`) for compiled programs.
+- Why: a back reference claims, takes and gives back as many code units as its group has captured. Unicode 18 has the first
+  simple case folding between a character of one code unit and a character of two: U+1DF95 folds to U+00DF, as U+1E9E does.
+  Without the statement `/(\u00DF)\1/iu` matches `"\u00DF\u{1DF95}"` and ends between the two code units of U+1DF95. The
+  next search then begins in front of that end, so `"\u00DF\u{1DF95}\u{1DF95}".split(/(.)\1/iu)` fails
+  `ASSERTION FAILED: length <= s->length()` (`runtime/JSStringInlines.h`) in a build with assertions.
+- **Not to be dropped at a sync.** Upstream 521aae81f2c3 ("Split UCS2 and Unicode Yarr canonicalization functions by
+  character type") takes this function away. After it the statement belongs in `areUnicodeCanonicallyEquivalent()`, without
+  the test of the mode. That commit also has the `char32_t` of `putRange()` in `yarr/YarrPattern.cpp`.
+- How to recognize it: with `iu` or `iv`, a back reference to U+00DF or U+1E9E does not match U+1DF95, and one to U+1DF95
+  matches neither. A character or a class does: `/\u00DF/iu` matches U+1DF95.
+- A known gap against the specification: `BackreferenceMatcher` (ECMA-262 22.2.2.9) compares characters, so it has the three
+  the same. V8 compares as many code units as the capture has too (`CaseInsensitiveCompareUnicode` in
+  `src/regexp/regexp-macro-assembler.cc`). Upstream has neither Unicode 18 (WebKit/WebKit#72297 is open) nor this statement.
+- Files: none of upstream's. The fork's `stress/regexp-unicode-18.js` holds every matcher to it.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -328,7 +347,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-long-source.js` | the limit of 1 MiB on the source of a pattern does not include the text of character classes made only of characters and ranges, up to 4 MiB in all. Everything else is "too large" where it was before |
 | `stress/regexp-lookaround-releases-paren-contexts.js` | YarrJIT frees the state of the groups in a lookaround once the lookaround has matched: a search over a long input finds its match, where it used to run out of stack and report none |
 | `stress/regexp-jit-out-of-stack.js` | where the code of YarrJIT runs out of stack, the flat program or the bytecode that is run in its place finds the match |
-| `stress/regexp-ignore-case-agrees-with-to-upper-case.js` | without the `u` and `v` flags, `i` compares characters by what `toUpperCase()` makes of them (`yarr/YarrCanonicalizeUCS2.cpp`), for every character that `Source/JavaScriptCore/ucd` has. ICU 79 has four pairs of Unicode 18 that `ucd` (17.0) doesn't: `toUpperCase()` maps them, and `i` leaves them apart with and without `u` |
+| `stress/regexp-ignore-case-agrees-with-to-upper-case.js` | without the `u` and `v` flags, `i` compares characters by what `toUpperCase()` makes of them (`yarr/YarrCanonicalizeUCS2.cpp`), for every character that `Source/JavaScriptCore/ucd` has. ICU 79 and `ucd` are both of Unicode 18 |
+| `stress/regexp-unicode-18.js` | what Unicode 18.0.0 added to `Source/JavaScriptCore/ucd`: the properties of U+A7DD, the scripts Seal, Jurchen and Proto_Cuneiform, the new emoji, the case pairs with and without the `u` flag, U+1DF95 with U+00DF and U+1E9E in a character and in a class, and a back reference between them (A16). With the JIT, without it, with the flat program checked against the bytecode, and as code for an image |
 | `stress/regexp-group-names-are-identifiers.js` | the name of a group is made of the characters that an identifier is made of (`isIdentifierStart()` and `isIdentifierPart()` in `yarr/YarrParser.h`) |
 | `stress/regexp-failed-search-without-back-reference.js` | a search that has failed before it read a back reference is not made again for other captures, and one that has read it is (A15) |
 | `stress/regexp-failed-search-with-same-captured-text.js` | beside references the table of failed searches goes by the captured text and not by its bounds: a search is left out where the same text was captured elsewhere, and is made where another was |
