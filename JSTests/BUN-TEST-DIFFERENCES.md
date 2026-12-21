@@ -374,6 +374,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/proxy-call-error-realm-without-user-code.js` | the `TypeError` of a Proxy that a builtin or a promise job calls is not of the realm of the code further down the stack |
 | the fr-CA block of `stress/intl-date-pattern-includes-literal-text.js` (the file is upstream's) | keeps the file's coverage on CLDR 49, where fr's pattern no longer has literal text: an `h` inside literal text is not mistaken for the hour field |
 | the last block of `stress/regexp-test-sticky-first-char-filter.js` (the file is upstream's; nothing of upstream's text changes) | the first-character filter of a sticky `test()` comes from the first sets of the alternatives (`yarr/YarrFirstFollowSets.*`): behind a leading lookbehind, forward reference or lookahead, and in groups nested more than eight deep, a byte that passes the filter still reaches the matcher |
+| `complex/bun-stack-bounds-large-environment.js` (and its entry at the end of `complex.yaml`, upstream's file; nothing of upstream's text changes) | the bound of the main thread's stack counts the strings of `execve()` when glibc's loader is run as a command |
 
 `jsc` cannot compile a program ahead of time by itself (the compiler's input comes from the front end, in Bun's repository), so
 the programs that test ahead-of-time compilation are in Bun's `test/aot`.
