@@ -321,6 +321,13 @@ public:
     void setFuzzerAgent(std::unique_ptr<FuzzerAgent>&&);
 
     VMIdentifier identifier() const { return m_identifier; }
+#if USE(BUN_JSC_ADDITIONS)
+    // Set for good by the first FFIContext. From then on the optimizing compilers leave the storage of a FastTypedArray
+    // where it is, because native code can have its address. JS can still move it: view.buffer and view.subarray() do.
+    bool nativeCodeMayKeepAddressesOfViews() const { return m_nativeCodeMayKeepAddressesOfViews.load(std::memory_order_relaxed); }
+    void setNativeCodeMayKeepAddressesOfViews() { m_nativeCodeMayKeepAddressesOfViews.store(true, std::memory_order_relaxed); }
+#endif
+
     bool isEntered() const { return !!entryScope; }
 
     // Changes whenever the VM is entered while not already entered. If the VM was not entered at two moments and this
@@ -1565,6 +1572,7 @@ private:
     StackTraceAppenderFunction m_onAppendStackTrace;
     WTF::Function<void(VM&, SourceProvider*, LineColumn&, String&)> m_computeLineColumnWithSourcemap;
     HashCountedSet<JSArrayBufferView*> m_pinnedViewsWithoutArrayBuffer;
+    std::atomic<bool> m_nativeCodeMayKeepAddressesOfViews { false };
 #endif
     uintptr_t m_currentWeakRefVersion { 0 };
 
