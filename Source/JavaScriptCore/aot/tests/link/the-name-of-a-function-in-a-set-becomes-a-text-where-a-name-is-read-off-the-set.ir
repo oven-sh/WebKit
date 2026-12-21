@@ -1,0 +1,38 @@
+# let slot = function Function() {}; slot = function made0() {}; slot = function made1() {}; sink(slot.name);
+# Three closures in one variable are a set, and `name` is read off each of its members. No read off lost functions is needed for the text "Function".
+# RUN(TOLD): link lookups mechanisms=all
+# TOLD: lookup name-read "Function"
+# RUN(OLDEST): link lookups oldest-first mechanisms=all
+# OLDEST: lookup name-read "Function"
+# RUN(SCATTERED): link lookups scattered mechanisms=all
+# SCATTERED: lookup name-read "Function"
+
+variable g0 name="slot" module=m0 declared={type=anything} initialization=Undefined place=1
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+# REPEAT: i = 0..2
+    v%(i*2+2) = NewClosure function=f%(i+1)
+    PutModuleVariable v%(i*2+2) variable=g0
+# END REPEAT
+    v8 = GetModuleVariable variable=g0
+    v9 = PropGet v8 key="name"
+    v10 = Call v1, -, v9
+    v11 = Undefined
+    Return v11
+}
+function f1 name="Function" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+# REPEAT: i = 0..1
+function f%(i+2) name="made%(i)" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+# END REPEAT

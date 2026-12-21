@@ -1,0 +1,52 @@
+# let slot = function made0() {}; slot = function made1() {}; .. slot = function made11() {}; slot = function Function() {}; [].filter();  where the library's filter() reads slot.name
+# The library reads `name` off the lost functions, and the program does not: a name of the program is no text until the program asks.
+# The control: a-name-that-the-library-and-the-program-read-off-lost-functions-makes-texts-of-their-names.ir.
+# LIBRARY: own
+# RUN(QUIET): link lookups functions mechanisms=all
+# QUIET-NOT: lookup name-read "Function"
+# QUIET-NOT: function f14 unreached
+# RUN(OLDEST): link lookups oldest-first mechanisms=all
+# OLDEST-NOT: lookup name-read "Function"
+# RUN(SCATTERED): link lookups scattered mechanisms=all
+# SCATTERED-NOT: lookup name-read "Function"
+
+variable g0 name="slot" module=m0 declared={type=anything} initialization=Undefined place=1
+module m0 path="main.js" displayPath="main.js" body=f0
+module m1 path="/$bun/js/engine/ArrayPrototype.ts" displayPath="/$bun/js/engine/ArrayPrototype.ts" flags=[IsLibrary]
+entry module=m0
+runtimefunction id=ArrayPrototypeFilter function=f14
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+# REPEAT: i = 0..11
+    v%(i*2+2) = NewClosure function=f%(i+2)
+    PutModuleVariable v%(i*2+2) variable=g0
+# END REPEAT
+    v26 = NewClosure function=f1
+    PutModuleVariable v26 variable=g0
+    v28 = Builtin builtin=ArrayPrototype
+    v29 = NewArray v28 contents=anything
+    v30 = Builtin builtin=ArrayPrototypeFilter
+    v31 = Call v30, v29 calleeKey="filter"
+    v32 = Undefined
+    Return v32
+}
+function f1 name="Function" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+# REPEAT: i = 0..11
+function f%(i+2) name="made%(i)" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+# END REPEAT
+function f14 name="filter" module=m1 kind=Method role=Library flags=[HasThis, HasExplicitName] enclosingRuntimeFunction=ArrayPrototypeFilter thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g0
+    v2 = PropGet v1 key="name"
+    Return v2
+}
