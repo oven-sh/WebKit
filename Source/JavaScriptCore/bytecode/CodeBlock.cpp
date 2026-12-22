@@ -2297,7 +2297,7 @@ bool CodeBlock::recordedStatusesHaveStatusToRemoveAtGCEnd()
 }
 #endif
 
-void CodeBlock::reconcileOwnDataAtGCEnd()
+NEVER_INLINE void CodeBlock::reconcileOwnDataAtGCEnd()
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, &CodeBlock::reconcileOwnDataAtGCEnd);
     ASSERT(vm().heap.isInPhase(CollectorPhase::End));
