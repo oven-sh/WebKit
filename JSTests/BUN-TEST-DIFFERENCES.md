@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 139 of them and
+`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 140 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A15 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A16 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -210,6 +210,23 @@ Rules for an edit to an upstream test:
 - Files (2): `stress/regexp-fixedcount-zero-length-content-backtrack.js` (one assertion),
   `LayoutTests/fast/regex/script-tests/slow.js` with `slow-expected.txt` (one assertion).
 
+### A16. A locale identifier is canonicalized with CLDR's alias tables on every build
+
+- Fork code: `replaceLocaleAliases()` (`runtime/IntlLocaleAliases.cpp`), called from
+  `canonicalizeLocaleIDWithoutNullTerminator()` (`runtime/IntlObject.cpp`). It is ICU's `AliasReplacer` over the C API,
+  with the alias tables of the ICU that is linked (`metadata.res`).
+- Why: upstream replaces deprecated subtags (`fre` → `fr`, `en-UK` → `en-GB`, `sh` → `sr-Latn`) only with Apple's internal
+  SDK, through `ualoc_canonicalForm()`. Every other build of upstream calls `uloc_canonicalize()`, which maps no aliases.
+- How to recognize it: the test expects a deprecated subtag to stay, or the default locale where the tag is an alias
+  (`new Intl.NumberFormat("fre").resolvedOptions().locale` is `fr`, upstream's open-source ports say `en-US`). A `t`
+  extension changes without a deprecated subtag too: the variants of its language and its fields are sorted, and
+  `m0-names` becomes `m0-prprname`.
+- Files (1): `stress/intl-canonical-locale-alias-mapping.js` runs its checks on every build (upstream: only where `tl`
+  becomes `fil`).
+- `test262/config.yaml` no longer skips the 13 files that need this:
+  `intl402/Locale/constructor-apply-options-canonicalizes-twice.js` and the twelve that were under "ICU needs public API
+  for canonicalization".
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -283,6 +300,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
+| `stress/bun-intl-locale-alias-replacement.js` | a language tag is canonicalized with CLDR's aliases wherever it enters `Intl` (A16): each kind of alias (language, script, region, variant, subdivision, the language of a `t` extension), both passes of the `Intl.Locale` constructor, what the other constructors resolve, the rows of ICU's own test of its replacer, and the IDs that read no alias table have no alias in the tables |
 | `stress/assignment-result-is-written-after-its-store.js` | the variable that takes the result of a compound or chained assignment gets it after the store: `o = (o.c += 1)` stores into the object |
 | `stress/assignment-to-own-name-of-sloppy-function-expression.js` | an assignment to the name of a sloppy function expression, which changes nothing, has its value |
 | `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |
@@ -382,7 +400,7 @@ the programs that test ahead-of-time compilation are in Bun's `test/aot`.
 
 ## E. After a sync: a failing test, step by step
 
-1. Does the difference match A1–A13 exactly (same text, same shape)? Check that the fork code named there is still in the
+1. Does the difference match A1–A16 exactly (same text, same shape)? Check that the fork code named there is still in the
    tree, then update the expectation with a `// Bun:` comment and add the file to its list here.
 2. Does it fail only in one mode or only with ASan, for a reason in the test and not the engine (it counts JIT compiles,
    depends on allocation never failing, needs more than 300 s)? Narrow it as in B.
