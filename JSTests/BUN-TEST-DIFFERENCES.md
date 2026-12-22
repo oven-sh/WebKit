@@ -1,6 +1,6 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 140 of them and
+`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 141 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
@@ -236,6 +236,7 @@ Rules for an edit to an upstream test:
 | `stress/buffer-accessor-jit-byteoffset.js`, `-fractional-value.js`, `-large.js` | `$skipModes << :lockdown` | they check `numberOfDFGCompiles()`; lockdown runs with the JIT off |
 | `stress/regress-174463162.js` | `$skipModes` for `dfg-eager`, `dfg-eager-no-cjit-validate`, `ftl-eager`, `ftl-eager-no-cjit`, `no-cjit-collect-continuously` | its `$vm` helper scribbles a live cell's header; a collection before the script ends marks a cell with no Structure. Only the `--collectContinuously=true` modes collect that early. Upstream's bots hit it too |
 | `stress/regexp-legacy-static-properties-rematch-failure.js` | `$skipModes` for `regexp-image-mode`; two groups of one name at the end of the pattern | after a `test()` that matched, it expects the second match, which `RegExp.lastParen`, `RegExp.$1` and the setter of `RegExp.input` start for the captures, to run out of stack and throw a `RangeError` (upstream 191803bb23). `RegExp.lastMatch`, `leftContext` and `rightContext` start no second match since upstream 3a02a45241, and the test expects their values. A flat program, which runs the second match in every mode, and the code of an image make it within `--maxRegExpStackSize=65536`: the properties have their values and `exec()` returns the 1601 entries. No flat program takes two groups of one name, so that pattern still runs out of stack |
+| `wasm/stress/prologue-stack-overflow.js` | `$skipModes` for `wasm-eager-jettison` | it counts the overflows that start the stack at a caller that runs FTL code, and expects one for each shape of call. The mode (`--forceCodeBlockToJettisonDueToOldAge=true`) takes the caller's FTL code at any collection. In this fork one full collection runs between the warm-up and the first frames that overflow (at about 12 MB of heap), and the 257 calls of the sweep do not bring the caller back to the FTL: the sweep finds 103 overflows at the caller and none of them below FTL code. Where the stack starts is as upstream expects |
 | `wasm/regress/298930.js` | `skip if $asan` | ASan's fake stack moves `ConstExprInterpreter`'s `MarkedArgumentBuffer` off the stack the collector scans |
 | `LayoutTests/.../wasm/core/js/simd/simd_f32x4_cmp.wast.js` | `skip if $asan` | `RunLoopGeneric`: the collector thread starts a timer while it is in `fired()` without the lock; `ASSERTION FAILED: !isScheduled()`. Only assertion builds see it, and of our lanes those are the asan ones |
 | `wasm/stress/memory64-overflow.js` | `slow!` | past the 300 s hard timeout under ASan in `wasm-collect-continuously` |
