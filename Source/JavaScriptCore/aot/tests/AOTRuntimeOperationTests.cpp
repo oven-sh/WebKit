@@ -18,6 +18,7 @@
 #include "AOTModuleHost.h"
 #include "AOTOpcode.h"
 #include "AOTOperationCallScope.h"
+#include "AOTProgramIdentifiers.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTRuntimeTable.h"
 #include "AOTSchemaOperations.h"
@@ -1042,14 +1043,25 @@ static void checkCallsAreNotCounted(LoadedProgram& program)
     AOT_TEST_CHECK(add == &operationAOTValueAdd);
 }
 
-static void checkVMWithoutImageCounts(LoadedProgram&)
+static void checkVMWithoutImageCounts(LoadedProgram& program)
 {
-    Thread::create("VM without an image"_s, [] {
+    const ImageText& imageText = Image::current()->text();
+    uint32_t number = 0;
+    while (number < imageText.numberOfIdentifiers() && !imageText.hasCharacters(number))
+        ++number;
+    AOT_TEST_CHECK(number < imageText.numberOfIdentifiers());
+    // The thread cannot ask the image, so the slot of the name is filled here first. An atom first made on the thread would die there with the thread's Identifier.
+    UniquedStringImpl* uid = program.vm().aotState().identifiers->uid(number);
+    AOT_TEST_CHECK(uid && imageText.tryGetUid(number) == uid);
+    String text = imageText.recordView(number).toString();
+    Thread::create("VM without an image"_s, [uid, text] {
         Image::disableOnThisThread();
         RefPtr<VM> vm = VM::create();
         JSLockHolder locker(*vm);
         const RuntimeCounts* counts = vm->aotState().counts.get();
         AOT_TEST_CHECK(!vm->hasCompiledCode() && counts);
+        Identifier name = Identifier::fromString(*vm, text);
+        AOT_TEST_CHECK(name.impl() == uid);
         JSGlobalObject* realm = JSGlobalObject::create(*vm, JSGlobalObject::createStructure(*vm, jsNull()));
         uint64_t functions = counts->valueOf(RuntimeCounterID::InterpretedFunctionCode);
         NakedPtr<Exception> exception;

@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cmath>
 #include <wtf/Atomics.h>
+#include <wtf/text/StringHasherInlines.h>
 
 namespace JSC { namespace AOT {
 
@@ -541,6 +542,8 @@ static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization 
     bool wasAtom = atomOfKey(key);
     StringImpl* textBefore = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
     bool isWide = !wasAtom && key->isString() && !asString(key)->is8Bit();
+    if (atomization == KeyAtomization::Atomize && key->isString())
+        ensureAtomOfNameOfImage(instance, asString(key));
     KeyName name = nameOfKeyWithoutAllocating(instance->globalObject, key, atomization);
     if (!wasAtom && key->isString() && name.kind == KeyNameKind::Name && name.uid != textBefore) {
         VMPropertyCaches& tables = instance->state->propertyCaches->tables();
@@ -627,7 +630,7 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
         return { };
     case KeyNameKind::HasNoAtom:
         lastKeyWithoutAtom = key;
-        return hasOnlyOrdinaryLookupsOnChain(object) ? StructuralRead { jsUndefined(), LeafPresence::Absent } : StructuralRead { };
+        return hasOnlyOrdinaryLookupsOnChain(instance->globalObject, object, asString(key)) ? StructuralRead { jsUndefined(), LeafPresence::Absent } : StructuralRead { };
     case KeyNameKind::Index: {
         if (question == LeafQuestion::NamedValue)
             return { };
@@ -1031,6 +1034,14 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     return Identifier::fromUid(*instance->vm, place.name.get());
 }
 
+// The atom table makes a flat string that has no atom the atom of its text as it is, and the slot of a name keeps its atom for as long as
+// the image lives. So the image makes the atom of its name before a key's string can become it, with whatever longer string the key shares.
+void ensureAtomOfNameOfImage(Instance* instance, JSString* key)
+{
+    if (StringImpl* text = key->tryGetValueImpl(); text && !text->isAtom())
+        instance->program->text().atomOfText(StringView(*text), text->hash());
+}
+
 Identifier toPropertyKey(Instance* instance, JSValue key)
 {
     if (std::optional<Identifier> name = nameOfShortArray(instance, key))
@@ -1040,6 +1051,8 @@ Identifier toPropertyKey(Instance* instance, JSValue key)
         key = primitiveKeyIfKnown(instance, key);
         RETURN_IF_EXCEPTION(scope, { });
     }
+    if (key.isString())
+        ensureAtomOfNameOfImage(instance, asString(key));
     RELEASE_AND_RETURN(scope, key.toPropertyKey(instance->globalObject));
 }
 
@@ -1206,6 +1219,44 @@ bool hasOnlyOrdinaryLookupsOnChain(JSObject* base)
     for (JSObject* object = base; object; object = object->getPrototypeDirect().getObject()) {
         if (!findsOnlyAtomNames(object))
             return false;
+    }
+    return true;
+}
+
+template<typename CharacterType>
+static NEVER_INLINE bool isRopeEqualToNameOfImage(const ImageText& text, JSString* rope)
+{
+    ASSERT(rope->isRope() && rope->length() <= JSString::maxLengthForOnStackResolve);
+    std::array<CharacterType, JSString::maxLengthForOnStackResolve> buffer;
+    std::span<CharacterType> characters = std::span { buffer }.first(rope->length());
+    rope->resolveToBuffer(characters);
+    return !!text.atomOfText(StringView { characters }, StringHasher::computeHashAndMaskTop8Bits(std::span<const CharacterType> { characters }));
+}
+
+// True also for a rope that is too long to tell. A name of the image that the key is equal to has its atom from here on.
+static bool mayBeEqualToNameOfImage(const ImageText& text, JSString* key)
+{
+    if (StringImpl* flat = key->tryGetValueImpl())
+        return !!text.atomOfText(StringView(*flat), flat->hash());
+    if (key->length() > JSString::maxLengthForOnStackResolve) [[unlikely]]
+        return true;
+    return key->is8Bit() ? isRopeEqualToNameOfImage<Latin1Character>(text, key) : isRopeEqualToNameOfImage<char16_t>(text, key);
+}
+
+bool hasOnlyOrdinaryLookupsOnChain(JSGlobalObject*, JSObject* base, JSString* keyWithoutAtom)
+{
+    const Image* asked = nullptr;
+    for (JSObject* object = base; object; object = object->getPrototypeDirect().getObject()) {
+        if (!findsOnlyAtomNames(object))
+            return false;
+        Object* compiled = compiledObjectOrNull(object);
+        const Image* image = compiled ? compiled->instance().program : nullptr;
+        if (!image || image == asked)
+            continue;
+        // The fields of a compiled object are names of its image, and such a name has no atom before something asks for it.
+        if (mayBeEqualToNameOfImage(image->text(), keyWithoutAtom))
+            return false;
+        asked = image;
     }
     return true;
 }

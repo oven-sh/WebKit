@@ -108,7 +108,7 @@ StringImpl* ProgramStrings::tryCreateHeader(StringView charactersInImage, unsign
     auto* header = reinterpret_cast<ImageStringHeader*>(constants.nextStringHeader);
     constants.nextStringHeader += sizeof(ImageStringHeader);
     uint64_t characters = charactersInImage.is8Bit() ? std::bit_cast<uint64_t>(charactersInImage.span8().data()) : std::bit_cast<uint64_t>(charactersInImage.span16().data());
-    *header = ImageStringHeader::create(characters, charactersInImage.length(), hash, !charactersInImage.is8Bit(), StringImpl::StringNormal);
+    *header = ImageStringHeader::create(characters, charactersInImage.length(), hash, !charactersInImage.is8Bit());
     return reinterpret_cast<StringImpl*>(header);
 }
 

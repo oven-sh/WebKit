@@ -578,7 +578,6 @@ static_assert(static_cast<unsigned>(ThrowKind::NullishUpdate) < 1u << 3 && numbe
     v(namedVariables, uint8_t) \
     v(identifiersByHash, uint32_t) \
     v(identifiersOfEngineSymbols, uint32_t) \
-    v(identifiersOfEngineNames, uint32_t) \
     v(keyCellIdentifiers, uint32_t) \
     v(bigIntConstants, uint32_t) \
     v(data, uint64_t) \

@@ -52,7 +52,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(AOTInstance_mutableFields, 0, Mutable, RuntimeState) \
     v(AOTCompiledStructure_furtherFlags, CompiledStructure::offsetOfFurtherFlags(), Mutable, RuntimeState) \
     v(AOTInstance_stringCells, 0, PermanentCellOutsideDeclaredEffects, AllocatorState) \
-    v(AOTImage_offsetsOfHeaders, 0, OutsideDeclaredEffects, AllocatorState) \
+    v(AOTImage_identifierSlots, 0, OutsideDeclaredEffects, AllocatorState) \
     v(AOTInstance_constantCells, 0, PermanentCellOutsideDeclaredEffects, AllocatorState) \
     v(AOTInstance_closureCells, 0, PermanentCellOutsideDeclaredEffects, RuntimeState) \
     v(AOTInstance_moduleValues, 0, OutsideDeclaredEffects, RuntimeState) \

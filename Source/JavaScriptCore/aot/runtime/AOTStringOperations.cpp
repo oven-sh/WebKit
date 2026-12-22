@@ -876,7 +876,15 @@ extern "C" int64_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTCompareStringIm
 
 extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringImplEqualsImageString(void* impl, uint32_t string)
 {
-    return Image::current()->text().equals(StringID(string), StringView { *static_cast<StringImpl*>(impl) });
+    const ImageText& text = Image::current()->text();
+    StringImpl& subject = *static_cast<StringImpl*>(impl);
+    bool isEqual = text.equals(StringID(string), StringView { subject });
+    // An atom with the characters of a name is the atom that the name's slot must hold, and the stub then answers the next compare by the pointers.
+    // A number without characters can be that of a symbol, whose slot the empty atom must not get.
+    ImageStringWord word = text.wordOf(StringID(string));
+    if (isEqual && subject.isAtom() && word.hasIdentifierNumber() && text.hasCharacters(word.number()))
+        text.publishUid(word.number(), static_cast<AtomStringImpl&>(subject));
+    return isEqual;
 }
 
 extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTCharactersEqualImageString(const Latin1Character* characters, uint32_t length, uint32_t string)

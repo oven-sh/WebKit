@@ -14,6 +14,7 @@
 #include "AOTClosure.h"
 #include "AOTClosureTable.h"
 #include "AOTErrorMessages.h"
+#include "AOTImage.h"
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
 #include "AOTObjectModel.h"
@@ -1046,7 +1047,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueUnderKeyOrEmpty, EncodedJS
     return JSValue::encode(asObject(base)->getDirect(offset));
 }
 
-static RefPtr<UniquedStringImpl> nameOfExistingKey(JSValue property)
+// A name of an image has no atom before something asks for it. So the image of a compiled base is asked for a text that the atom table lacks.
+static RefPtr<UniquedStringImpl> nameOfExistingKey(JSValue base, JSValue property)
 {
     if (property.isSymbol())
         return &asSymbol(property)->uid();
@@ -1054,6 +1056,10 @@ static RefPtr<UniquedStringImpl> nameOfExistingKey(JSValue property)
         return nullptr;
     StringImpl* text = asString(property)->tryGetValueImpl();
     RefPtr<AtomStringImpl> name = text ? AtomStringImpl::lookUp(text) : nullptr;
+    if (!name && text) {
+        if (Object* object = compiledObjectOrNull(base))
+            name = object->instance().program->text().atomOfText(StringView(*text), text->hash());
+    }
     if (!name || parseIndex(*name))
         return nullptr;
     return RefPtr<UniquedStringImpl>(WTF::move(name));
@@ -1136,7 +1142,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnPropertyAddress, uint64_t, (Enc
     JSValue base = JSValue::decode(encodedBase);
     if (!base.isObject())
         return 0;
-    RefPtr<UniquedStringImpl> name = nameOfExistingKey(JSValue::decode(encodedProperty));
+    RefPtr<UniquedStringImpl> name = nameOfExistingKey(base, JSValue::decode(encodedProperty));
     if (!name || name == Identifiers::underscoreProtoAtom().impl())
         return 0;
     if (static_cast<AddressHolders>(holders) == AddressHolders::GlobalObject)
@@ -1237,7 +1243,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueByKeyOrEmpty, EncodedJSVal
     JSValue base = JSValue::decode(encodedBase);
     if (!base.isObject())
         return JSValue::encode(JSValue());
-    RefPtr<UniquedStringImpl> name = nameOfExistingKey(JSValue::decode(encodedProperty));
+    RefPtr<UniquedStringImpl> name = nameOfExistingKey(base, JSValue::decode(encodedProperty));
     if (!name || name == Identifiers::underscoreProtoAtom().impl())
         return JSValue::encode(JSValue());
     if (Object* object = compiledObjectOrNull(base)) {
@@ -1354,6 +1360,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (!name && base.isObject() && property.isString()) {
         if (base.asCell()->structure()->isCompiledStructure()) {
+            ensureAtomOfNameOfImage(instance, asString(property));
             Identifier identifier = asString(property)->toIdentifier(globalObject);
             OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
             if (!parseIndex(*identifier.impl()))
@@ -1361,7 +1368,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
         } else {
             auto text = asString(property)->value(globalObject);
             OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-            if (!parseIndex(*text->get()) && hasOnlyOrdinaryLookupsOnChain(asObject(base)))
+            if (!parseIndex(*text->get()) && hasOnlyOrdinaryLookupsOnChain(globalObject, asObject(base), asString(property)))
                 OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
         }
     }
@@ -1387,6 +1394,7 @@ static void putByValAndCache(Instance* instance, JSValue base, JSValue property,
     }
     std::optional<Identifier> name;
     if (base.isObject() && property.isString()) {
+        ensureAtomOfNameOfImage(instance, asString(property));
         Identifier identifier = asString(property)->toIdentifier(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
         if (!parseIndex(*identifier.impl()))
@@ -1568,7 +1576,7 @@ static bool hasByValAndCache(Instance* instance, JSObject* object, JSValue prope
         if (!existingAtom) {
             auto text = asString(property)->value(globalObject);
             RETURN_IF_EXCEPTION(scope, false);
-            if (!parseIndex(*text->get()) && hasOnlyOrdinaryLookupsOnChain(object))
+            if (!parseIndex(*text->get()) && hasOnlyOrdinaryLookupsOnChain(globalObject, object, asString(property)))
                 return false;
         }
     }
@@ -1579,6 +1587,8 @@ static bool hasByValAndCache(Instance* instance, JSObject* object, JSValue prope
         if (presence != LeafPresence::TakeSlowPath)
             return presence == LeafPresence::Own || (isIn && presence == LeafPresence::Inherited);
     }
+    if (property.isString())
+        ensureAtomOfNameOfImage(instance, asString(property));
     Identifier identifier = property.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
     if ((!property.isString() && !property.isSymbol()) || parseIndex(identifier)) {

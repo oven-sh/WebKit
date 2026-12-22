@@ -167,8 +167,9 @@ public:
     void branchOnEqualsLiteral(const OperationContext&, ComparedOperand, LValue subject, StringID, BranchTargets, std::optional<FlatStringCell> flatSubject = std::nullopt, bool everyCellIsString = false, std::optional<Word32> lengthOfSubject = std::nullopt);
     void branchOnEqualsLiteralByStub(const OperationContext&, ComparedOperand, LValue subject, StringID, BranchTargets);
     bool mayBeNameInLoop(const OperationContext&, const String& text);
-    Condition holdsHeaderOf(CellPointer, StringID);
-    void branchOnHeaderOf(CellPointer, StringID, BlockEdge isEqual);
+    // Both return what the slot of the literal's identifier holds: its atom, or null while the slot is empty. Against null a cell's pointer proves nothing about its text.
+    Pointer loadAtomOfName(StringID);
+    Pointer branchOnAtomOfName(CellPointer, StringID, BlockEdge isEqual);
     Condition holdsName(CellPointer);
     void makeCellsHoldAtomOf(StringID);
     void makeCellsHoldAtomOf(StringID, const String& text);

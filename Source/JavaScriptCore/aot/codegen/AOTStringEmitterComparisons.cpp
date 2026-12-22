@@ -327,26 +327,25 @@ bool StringEmitter::expectsName(const OperationContext& context, const String& t
     return comparison.opcode == Opcode::StrictEq && comparison.expectsLiteral();
 }
 
-Condition StringEmitter::holdsHeaderOf(CellPointer string, StringID literal)
+Pointer StringEmitter::loadAtomOfName(StringID literal)
 {
+    static_assert(sizeof(IdentifierSlot) == sizeof(uint64_t));
     build().statistics().count(StatisticID::LiteralHeadersCompared);
-    Integer header(m_out.wideNumber(m_mentions.add(NumberSpace::NameHeader, literal)));
-    bool isMadeAtRunTime = m_options.recorded.form() == ImageForm::PositionIndependent;
-    Pointer headers = loadImmutablePointer(isMadeAtRunTime ? AOT_INSTANCE_OFFSET(lazyStrings.headers) : AOT_INSTANCE_OFFSET(image.programIdentifiers));
-    Integer distance(m_out.sub(m_out.load64(string.value(), m_heaps.JSString_word), headers.value()));
-    if (isMadeAtRunTime) {
-        Pointer offsets = loadImmutablePointer(AOT_INSTANCE_OFFSET(image.lazyStringHeaderOffsets));
-        m_out.forgetLoadsFrom(m_heaps.AOTImage_offsetsOfHeaders);
-        header = zeroExtended(Word32(m_out.load32(m_out.address(m_heaps.AOTImage_offsetsOfHeaders, m_out.add(offsets.value(), header.value())))));
-    }
-    return equal(distance, header);
+    Integer place(m_out.wideNumber(m_mentions.add(NumberSpace::NameHeader, literal)));
+    Pointer slots = loadImmutablePointer(AOT_INSTANCE_OFFSET(image.identifierSlots));
+    // Another thread can fill the slot at any time: no earlier load of it stands for this one. A caller tests for null the value that it compared,
+    // because a second load could find the atom where this one found none.
+    m_out.forgetLoadsFrom(m_heaps.AOTImage_identifierSlots);
+    return Pointer(m_out.load64(m_out.address(m_heaps.AOTImage_identifierSlots, m_out.add(slots.value(), place.value()))));
 }
 
-void StringEmitter::branchOnHeaderOf(CellPointer string, StringID literal, BlockEdge isEqual)
+Pointer StringEmitter::branchOnAtomOfName(CellPointer string, StringID literal, BlockEdge isEqual)
 {
     LBasicBlock differs = newBlock();
-    m_out.branch(holdsHeaderOf(string, literal).value(), isEqual, normalEdge(differs));
+    Pointer atom = loadAtomOfName(literal);
+    m_out.branch(equal(Pointer(m_out.load64(string.value(), m_heaps.JSString_word)), atom).value(), isEqual, normalEdge(differs));
     m_out.appendToContinuation(differs);
+    return atom;
 }
 
 Condition StringEmitter::holdsName(CellPointer string)
@@ -358,16 +357,22 @@ void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal
 {
     LBasicBlock named = newBlock();
     LBasicBlock unnamed = newBlock();
+    LBasicBlock comparesText = newBlock();
     ScopeFork fork = m_out.forkScope();
     branch(holdsName(string), { normalEdge(named), normalEdge(unnamed) });
     m_out.appendToArm(named, fork);
-    if (isString)
-        branch(holdsHeaderOf(string, literal), targets);
-    else {
-        continueIf(holdsHeaderOf(string, literal), targets.notTaken);
+    LBasicBlock isSamePointer = isString ? nullptr : newBlock();
+    Pointer atom = branchOnAtomOfName(string, literal, isString ? targets.taken : normalEdge(isSamePointer));
+    // A string of this arm that has the literal's text holds the atom of the slot once the slot is filled: a text has one atom,
+    // and a constant cell of the image is made with the atom of its identifier. Against an empty slot a pointer proves nothing, so the text decides.
+    m_out.branch(m_out.isNull(atom.value()), normalEdge(comparesText), targets.notTaken);
+    if (!isString) {
+        m_out.appendTo(isSamePointer);
         branch(hasCellType(string, StringType), targets);
     }
     m_out.appendToArm(unnamed, fork);
+    m_out.jump(comparesText);
+    m_out.appendToJoin(comparesText, fork);
 }
 
 bool StringEmitter::readsCharactersInLine(const OperationContext& context)

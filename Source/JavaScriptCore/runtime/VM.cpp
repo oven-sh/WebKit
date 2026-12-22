@@ -2747,34 +2747,6 @@ AtomStringImpl** VM::ensureCachedBytecodeThreeCharacterAtoms()
     return m_cachedBytecodeThreeCharacterAtoms->data();
 }
 
-#if USE(BUN_JSC_ADDITIONS)
-void VM::appendExternalName(const Identifier& publicName, const Identifier& privateName)
-{
-#ifndef BUN_SKIP_FAILING_ASSERTIONS
-    ASSERT_UNUSED(publicName, String(publicName.impl()) == String(privateName.impl()));
-#else
-    UNUSED_PARAM(publicName);
-#endif
-    // Reserved here and not when the set is filled, because allocating may fail by then.
-    if (!m_ownExternalPrivateNameSet.capacity())
-        m_ownExternalPrivateNameSet.reserveInitialCapacity(1024);
-    m_ownExternalPrivateNames.append(*privateName.impl());
-}
-
-const BuiltinNames::PrivateNameSet* VM::ownExternalPrivateNameSet() const
-{
-    if (!m_ownExternalPrivateNames.isEmpty()) [[unlikely]] {
-        const BuiltinNames::PrivateNameSet& builtinSet = BuiltinNames::singleton().privateNameSet();
-        for (auto& name : std::exchange(m_ownExternalPrivateNames, { })) {
-            BuiltinNames::checkPublicToPrivateMapConsistency(builtinSet, name.ptr());
-            BuiltinNames::checkPublicToPrivateMapConsistency(m_ownExternalPrivateNameSet, name.ptr());
-            m_ownExternalPrivateNameSet.add(name.ptr());
-        }
-    }
-    return m_ownExternalPrivateNameSet.isEmpty() ? nullptr : &m_ownExternalPrivateNameSet;
-}
-#endif
-
 template<typename Name>
 static PrivateSymbolImpl* lookUpPrivateNameInSets(const BuiltinNames::PrivateNameSet& builtinSet, const BuiltinNames::PrivateNameSet* externalSet, const Name& name)
 {
@@ -2785,43 +2757,19 @@ static PrivateSymbolImpl* lookUpPrivateNameInSets(const BuiltinNames::PrivateNam
     return BuiltinNames::lookUpPrivateName(*externalSet, name);
 }
 
-#if USE(BUN_JSC_ADDITIONS)
-template<typename Name>
-static PrivateSymbolImpl* lookUpPrivateNameInSets(const BuiltinNames::PrivateNameSet& builtinSet, const BuiltinNames::PrivateNameSet* externalSet, const BuiltinNames::PrivateNameSet* ownExternalSet, const Name& name)
-{
-    if (auto* symbol = lookUpPrivateNameInSets(builtinSet, externalSet, name))
-        return symbol;
-    if (!ownExternalSet)
-        return nullptr;
-    return BuiltinNames::lookUpPrivateName(*ownExternalSet, name);
-}
-#endif
-
 PrivateSymbolImpl* VM::lookUpPrivateName(const String& string) const
 {
-#if USE(BUN_JSC_ADDITIONS)
-    return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, ownExternalPrivateNameSet(), string);
-#else
     return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, string);
-#endif
 }
 
 PrivateSymbolImpl* VM::lookUpPrivateName(std::span<const Latin1Character> characters) const
 {
-#if USE(BUN_JSC_ADDITIONS)
-    return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, ownExternalPrivateNameSet(), characters);
-#else
     return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, characters);
-#endif
 }
 
 PrivateSymbolImpl* VM::lookUpPrivateName(std::span<const char16_t> characters) const
 {
-#if USE(BUN_JSC_ADDITIONS)
-    return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, ownExternalPrivateNameSet(), characters);
-#else
     return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, characters);
-#endif
 }
 
 } // namespace JSC

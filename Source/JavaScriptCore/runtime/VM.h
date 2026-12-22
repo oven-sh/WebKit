@@ -700,12 +700,6 @@ public:
         ASSERT(!m_externalPrivateNameSet);
         m_externalPrivateNameSet = &set;
     }
-#if USE(BUN_JSC_ADDITIONS)
-    // For private names that this VM is given one at a time, also while it runs (an embedder's own for each VM, the ones a
-    // compiled image makes). The VM keeps them in a set of its own, which a lookup reads after the embedder's set. A name
-    // enters that set at the next lookup.
-    JS_EXPORT_PRIVATE void appendExternalName(const Identifier& publicName, const Identifier& privateName);
-#endif
     PrivateSymbolImpl* lookUpPrivateName(const String&) const;
     PrivateSymbolImpl* lookUpPrivateName(std::span<const Latin1Character>) const;
     PrivateSymbolImpl* lookUpPrivateName(std::span<const char16_t>) const;
@@ -1668,12 +1662,6 @@ private:
 
     DoublyLinkedList<Debugger> m_debuggers;
     const MemoryCompactLookupOnlyRobinHoodHashSet<String>* m_externalPrivateNameSet { nullptr };
-#if USE(BUN_JSC_ADDITIONS)
-    const MemoryCompactLookupOnlyRobinHoodHashSet<String>* ownExternalPrivateNameSet() const;
-    // Filled at the first lookup after a name was appended. Most programs never look up a name, because only the parser of built-in code does.
-    mutable MemoryCompactLookupOnlyRobinHoodHashSet<String> m_ownExternalPrivateNameSet;
-    mutable Vector<Ref<UniquedStringImpl>> m_ownExternalPrivateNames;
-#endif
 
     friend class Heap;
     friend class ExceptionScope; // Friend for exception checking purpose only.

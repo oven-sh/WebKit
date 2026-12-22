@@ -31,6 +31,7 @@
 #include "AOTGlobalBindings.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTHeapHooks.h"
+#include "AOTIdentifierTable.h"
 #include "AOTImage.h"
 #include "AOTImageLoading.h"
 #include "AOTMembersLeftOut.h"
@@ -243,7 +244,7 @@ static void fillStubReturnAddresses(Instance& instance, const Image& image)
     }
 }
 
-static void fillImageWords(Instance& instance, VM& vm, const Image& image, ProgramIdentifiers& identifiers)
+static void fillImageWords(Instance& instance, const Image& image, ProgramIdentifiers& identifiers)
 {
     ImageWords& words = instance.image;
     words.code = image.code().data();
@@ -263,14 +264,22 @@ static void fillImageWords(Instance& instance, VM& vm, const Image& image, Progr
     words.regExpCode = image.regExpCode().data();
     words.functionSteps = image.functionStarts().steps();
     words.functionStartGroups = image.functionStarts().groups();
-#if ENABLE(AOT_POSITION_INDEPENDENT_IMAGE)
     words.stringRecords = image.text().stringRecords().data();
     words.lazyStringHeaderOffsets = image.text().lazyHeaderOffsets();
-    instance.lazyStrings = { image.text().lazyHeaders(), image.text().lazyHeadersCapacity() };
-#else
-    words.programIdentifiers = vm.aotState().identifiers->identifiers();
-    words.sizeOfProgramIdentifiers = static_cast<uint64_t>(vm.aotState().identifiers->count()) * sizeof(UniquedStringImpl);
-#endif
+    instance.lazyStrings = { image.text().lazyHeaders(), 0 };
+    words.identifierSlots = image.text().identifierSlots();
+    IdentifierTable identifiersByHash(image.programTables().identifiersByHash());
+    if (identifiersByHash.isEmpty())
+        identifiersByHash = IdentifierTable(IdentifierTable::wordsOfEmptyTable());
+    const IdentifierTable::Header& header = identifiersByHash.header();
+    words.identifierProbe = {
+        .slots = identifiersByHash.slots().data(),
+        .displacements = identifiersByHash.displacements().data(),
+        .numberOfSlots = header.numberOfSlots,
+        .bucketMask = header.numberOfBuckets - 1,
+        .numberMask = (uint64_t { 1 } << header.numberBits) - 1,
+        .entryPerHashUnit = uint64_t { 1 } << header.numberBits,
+    };
     static_assert(sizeof(ImageStringWord) == sizeof(uint32_t));
     words.endOfIdentifiers = image.header().numbers.endOfIdentifiers;
     words.stringWords = std::bit_cast<const uint32_t*>(std::bit_cast<uintptr_t>(image.section<uint32_t>(ImageSection::Strings).data()) - words.endOfIdentifiers * sizeof(uint32_t));
@@ -461,7 +470,7 @@ Instance* reserveInstance(JSGlobalObject* realm)
     Instance* instance = reserveMemory(*vmState.pages, image);
     instance->program = &image;
     fillHeaderAndPrefix(*instance, vm, realm);
-    fillImageWords(*instance, vm, image, *identifiers);
+    fillImageWords(*instance, image, *identifiers);
     fillMethodTable(*instance, image);
     instance->siteAnswers()[0] = SiteAnswers::forPlacesWithout();
     instance->propertyCaches.firstWordOfWideAnswers = InstanceLayout::bytesReservedForSiteAnswers / sizeof(uint64_t);
@@ -1085,7 +1094,7 @@ void VMState::attachImage(VM& vm)
     size_t sizeOfPages = sizeOfPagesAtStart(*image);
     size_t sizeOfRegExpMatchOutput = 2 * (maxGroupsInRegExpMatchOutput + 1);
     sizeOfRegExpMatchOutput = std::max<size_t>(sizeOfRegExpMatchOutput, image->header().counts.maxRegExpOutputSize);
-    RELEASE_ASSERT(vm.structureStructure && !vm.structureRareDataStructure);
+    RELEASE_ASSERT(vm.structureStructure);
 
     structureIDBase = JSC::structureIDBase();
     vm.updateSoftReservedZoneSize(Options::softReservedZoneSize() + BuiltinCells::stackKeptFromProgram);

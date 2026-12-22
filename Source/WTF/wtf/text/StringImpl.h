@@ -169,7 +169,7 @@ protected:
     static_assert(s_flagCount <= StringHasher::flagCount, "StringHasher reserves enough bits for StringImpl flags");
     static constexpr const unsigned s_flagStringKindCount = 4;
 #if USE(BUN_JSC_ADDITIONS)
-    // A string in the image of a compiled program. Like an atom, it is the same StringImpl each time the program evaluates the literal.
+    // The header that an Image makes at run time for a string of its program that is no identifier. Like an atom, it is one StringImpl for its text.
     static constexpr const unsigned s_hashFlagIsInImage = 1u << 7;
 #endif
 
@@ -532,16 +532,11 @@ public:
     bool isSubString() const { return bufferOwnership() == BufferSubstring; }
 
 #if USE(BUN_JSC_ADDITIONS)
-    // What the constructors of StaticStringImpl put into the two halves of m_state (the reference count, the hash and flags), for a compiler that writes static strings into a file.
+    // What a static header has in the two halves of m_state, for the headers that the AOT run time makes.
     static constexpr uint32_t refCountOfStaticString() { return s_refCountFlagIsStaticString; }
-    static constexpr unsigned hashAndFlagsOfStaticString(unsigned hash, bool is8Bit, StringKind stringKind)
+    static constexpr unsigned hashAndFlagsOfStaticString(unsigned hash, bool is8Bit)
     {
-        return (is8Bit ? s_hashFlag8BitBuffer : s_hashZeroValue) | s_hashFlagDidReportCost | s_hashFlagIsInImage | stringKind | BufferInternal | (hash << s_flagCount);
-    }
-    // The whole word.
-    static constexpr uint64_t stateOfStaticString(unsigned hash, bool is8Bit, StringKind stringKind)
-    {
-        return State(refCountOfStaticString(), hashAndFlagsOfStaticString(hash, is8Bit, stringKind)).bits();
+        return (is8Bit ? s_hashFlag8BitBuffer : s_hashZeroValue) | s_hashFlagDidReportCost | s_hashFlagIsInImage | StringNormal | BufferInternal | (hash << s_flagCount);
     }
 #endif
 
