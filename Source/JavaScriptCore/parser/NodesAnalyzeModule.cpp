@@ -121,7 +121,7 @@ bool ImportDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
     auto importEntryType = [&](ImportSpecifierNode* specifier) {
         if (specifier->importedName() == Identifiers::starNamespacePrivateName().impl())
             return JSModuleRecord::ImportEntryType::Namespace;
-        if (specifier->importedName() == vm.propertyNames->starSourcePrivateName.impl())
+        if (specifier->importedName() == Identifiers::starSourcePrivateName().impl())
             return JSModuleRecord::ImportEntryType::Source;
         return JSModuleRecord::ImportEntryType::Single;
     };

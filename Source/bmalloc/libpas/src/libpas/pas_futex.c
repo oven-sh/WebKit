@@ -31,7 +31,15 @@
 #include <limits.h>
 #include <time.h>
 
-#if PAS_OS(DARWIN)
+/* os_sync_wait_on_address is in macOS 14.4 and later. A build for an older macOS waits on the
+   pthread buckets below. */
+#if PAS_OS(DARWIN) && (!defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= 140400)
+#define PAS_FUTEX_USE_OS_SYNC_WAIT_ON_ADDRESS 1
+#else
+#define PAS_FUTEX_USE_OS_SYNC_WAIT_ON_ADDRESS 0
+#endif
+
+#if PAS_FUTEX_USE_OS_SYNC_WAIT_ON_ADDRESS
 #include <os/os_sync_wait_on_address.h>
 #elif PAS_OS(LINUX)
 #include <linux/futex.h>
@@ -52,7 +60,7 @@
    waking early is harmless because pas_futex_wait_until rechecks the clock. */
 #define PAS_FUTEX_MAX_RELATIVE_TIMEOUT_IN_NANOSECONDS (365ULL * 24ULL * 60ULL * 60ULL * 1000000000ULL)
 
-#if PAS_OS(DARWIN)
+#if PAS_FUTEX_USE_OS_SYNC_WAIT_ON_ADDRESS
 
 /* CLOCK_UPTIME_RAW is mach_absolute_time in nanoseconds, the clock OS_CLOCK_MACH_ABSOLUTE_TIME
    timeouts run on. */
@@ -136,7 +144,7 @@ void pas_futex_wake_all(unsigned* address)
     WakeByAddressAll(address);
 }
 
-#else /* POSIX systems other than Darwin */
+#else /* POSIX systems without os_sync_wait_on_address */
 
 #if PAS_PLATFORM(PLAYSTATION)
 #define PAS_FUTEX_CLOCK_GETTIME clock_gettime_np
@@ -272,6 +280,8 @@ static clockid_t pas_futex_buckets_clock = CLOCK_REALTIME;
    while it is being re-created. */
 static void pas_futex_initialize_buckets(void)
 {
+    /* Darwin has no pthread_condattr_setclock, so its conditions stay on CLOCK_REALTIME. */
+#if !PAS_OS(DARWIN)
     pthread_condattr_t attributes;
     size_t index;
 
@@ -284,6 +294,7 @@ static void pas_futex_initialize_buckets(void)
         pas_futex_buckets_clock = CLOCK_MONOTONIC;
     }
     pthread_condattr_destroy(&attributes);
+#endif
 }
 
 static pas_futex_bucket* pas_futex_bucket_for_address(unsigned* address)
@@ -343,7 +354,7 @@ void pas_futex_wake_all(unsigned* address)
 
 #endif
 
-#endif /* POSIX systems other than Darwin */
+#endif /* POSIX systems without os_sync_wait_on_address */
 
 /* Whether the deadline passed is decided by the clock for normal, interrupted, or timed-out waits,
    so an early or late wakeup never disagrees with the caller's clock. A hard wait error returns

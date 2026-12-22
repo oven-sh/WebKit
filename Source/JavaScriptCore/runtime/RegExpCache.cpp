@@ -86,26 +86,12 @@ RegExp* RegExpCache::lookup(StringView pattern, OptionSet<Yarr::Flags> flags)
 }
 
 #if ENABLE(AOT)
-namespace {
-
-struct PatternOfRegExp {
-    OptionSet<Yarr::Flags> flags;
-    StringView pattern;
-    unsigned hash { 0 };
-};
-
-struct PatternOfRegExpTranslator {
-    static unsigned hash(const PatternOfRegExp& key) { return key.hash; }
-    static bool equal(const RegExpKey& key, const PatternOfRegExp& wanted) { return key.flagsValue == wanted.flags && key.pattern && StringView { *key.pattern } == wanted.pattern; }
-};
-
-} // anonymous namespace
-
 RegExp* RegExpCache::lookup(StringView pattern, unsigned hashOfPattern, OptionSet<Yarr::Flags> flags)
 {
     Locker locker { m_lock };
-    auto found = m_weakCache.find<PatternOfRegExpTranslator>(PatternOfRegExp { flags, pattern, hashOfPattern });
-    return found == m_weakCache.end() ? nullptr : found->value.get();
+    if (pattern.is8Bit())
+        return m_weakCache.get<RegExpPatternCharactersTranslator>(RegExpPatternCharacters<Latin1Character> { pattern.span8(), flags, hashOfPattern });
+    return m_weakCache.get<RegExpPatternCharactersTranslator>(RegExpPatternCharacters<char16_t> { pattern.span16(), flags, hashOfPattern });
 }
 #endif
 

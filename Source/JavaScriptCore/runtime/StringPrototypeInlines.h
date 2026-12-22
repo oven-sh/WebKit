@@ -1083,8 +1083,8 @@ public:
             return nullptr;
         }
         if (m_builder)
-            RELEASE_AND_RETURN(scope, jsString(vm, m_builder->toString()));
-        RELEASE_AND_RETURN(scope, jsString(vm, String(m_characters.span().first(m_used))));
+            RELEASE_AND_RETURN(scope, jsString(vm, m_builder->toString().impl()));
+        RELEASE_AND_RETURN(scope, jsString(vm, String(m_characters.span().first(m_used)).releaseImpl()));
     }
 
 private:

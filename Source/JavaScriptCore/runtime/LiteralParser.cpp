@@ -229,7 +229,7 @@ ALWAYS_INLINE JSString* LiteralParser<CharType, reviverMode>::tryMakeJSString(VM
     if constexpr (Lexer::isUTF8) {
         if (token->stringOrIdentifierLength > JSONCache::maxLongStringLength) [[unlikely]] {
             if (String string = m_lexer.takeStringOfCurrentToken(); !string.isNull())
-                return jsNontrivialString(vm, WTF::move(string));
+                return jsNontrivialString(vm, string.releaseImpl());
         }
     }
     bool isSourceText = m_lexer.currentStringIsSourceText();

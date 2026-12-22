@@ -261,6 +261,7 @@ if (ENABLE_JAVASCRIPTCORE)
         Tests/JavaScriptCore/MarkedVector.cpp
         Tests/JavaScriptCore/PropertySlot.cpp
         Tests/JavaScriptCore/RegularExpression.cpp
+        Tests/JavaScriptCore/RetainedExternalStrings.cpp
         Tests/JavaScriptCore/StrongBlock.cpp
         Tests/JavaScriptCore/UnsafeCallerFrame.cpp
         Tests/JavaScriptCore/WeakSet.cpp

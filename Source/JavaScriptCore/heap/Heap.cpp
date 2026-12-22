@@ -865,13 +865,16 @@ void Heap::destroyRetainedStringsInParallel()
                     size_t end = std::min(begin + chunkSize, size);
                     for (size_t i = begin; i < end; ++i) {
                         auto& entry = strings[i];
-                        if (!m_stringsFoundOnStack.contains(entry.first))
+                        // Bun: an embedder's free function for an external string must not run on two threads at once, and
+                        // a substring can hold the last reference to an external string. The conductor drops both below.
+                        SUPPRESS_UNCOUNTED_LOCAL StringImpl* impl = entry.second.impl();
+                        if (impl && !impl->isExternal() && !impl->isSubString() && !m_stringsFoundOnStack.contains(entry.first))
                             entry.second = String();
                     }
                 }
             });
-        strings.removeAllMatching([](const auto& entry) {
-            return entry.second.isNull();
+        strings.removeAllMatching([&](const auto& entry) {
+            return entry.second.isNull() || !m_stringsFoundOnStack.contains(entry.first);
         });
     }
     m_stringsFoundOnStack.clear();

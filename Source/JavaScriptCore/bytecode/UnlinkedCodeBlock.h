@@ -511,8 +511,10 @@ public:
 
     ALWAYS_INLINE int outOfLineJumpOffset(JSInstructionStream::Offset bytecodeOffset)
     {
-        ASSERT(m_outOfLineJumpTargets.contains(bytecodeOffset));
-        return m_outOfLineJumpTargets.get(bytecodeOffset);
+        ASSERT(m_rareData && m_rareData->m_outOfLineJumpTargets.contains(bytecodeOffset));
+        if (!m_rareData)
+            return 0;
+        return m_rareData->m_outOfLineJumpTargets.get(bytecodeOffset);
     }
     int outOfLineJumpOffset(const JSInstructionStream::Ref& instruction)
     {

@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 139 of them and
+`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 140 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A15 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A16 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -210,6 +210,18 @@ Rules for an edit to an upstream test:
 - Files (2): `stress/regexp-fixedcount-zero-length-content-backtrack.js` (one assertion),
   `LayoutTests/fast/regex/script-tests/slow.js` with `slow-expected.txt` (one assertion).
 
+### A16. A WebAssembly function body is validated when its module is compiled
+
+- Upstream since e780e1d628 (`--useWasmIPIntLazyParsing`, on): `new WebAssembly.Module()`, `WebAssembly.compile()` and
+  `WebAssembly.instantiate()` take a module with a function body that does not validate, and the first call of that
+  function throws the `CompileError`.
+- Fork code: the default of `useWasmIPIntLazyParsing` in `runtime/OptionsList.h` is `false`. The mechanism is upstream's, and
+  the option turns it on.
+- Why: the three throw the `CompileError` themselves in V8, and did here before.
+- How to recognize it: `new WebAssembly.Module()` throws a `CompileError` where a test expects it from a call of an export.
+  A test that uses `assert.compileError()` (it passes `eagerValidate`) or names the option is the same with either default.
+- Files (1): `wasm/regress/unreachable-illegal-load-parse-error.js`: `requireOptions("--useWasmIPIntLazyParsing=true")`.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -260,8 +272,10 @@ Upstream's too, and run by the `test` job.
 |---|---|---|
 | `Threading.cpp` | `WTF_Thread.SchedulingAttributesFollowQOS` and `.HighPriorityThreadsRestoresClampWhenReenabled` are compiled only without `USE(BUN_JSC_ADDITIONS)` | on purpose, as in A: `Thread::updateSchedulingAttributes()` (`wtf/posix/ThreadingPOSIX.cpp`) does nothing on Linux, so a thread keeps the scheduling policy, nice level and utilization clamp of the process that embeds it. The tests expect upstream's mapping from QOS |
 | `StackTraceTest.cpp` | `StackTraceTest.StackTraceWorks` and `.CaptureStackTraceLimitAndSkip` are `DISABLED_` on Linux | the build, as in B: `DEFAULT_CFLAGS` in `Dockerfile` has `-fno-unwind-tables -fno-asynchronous-unwind-tables`, and glibc's `backtrace()` then returns its own frame alone |
+| `HashMap.cpp` | the two `WTF_HashMapBorrow.*` tests and the five `WTF_HashMapBorrowDeathTest.*` tests are compiled only without `USE(BUN_JSC_ADDITIONS)` | on purpose, as in A: `HashTable::setIsBorrowed()` (`wtf/HashTable.h`) is deleted and `crashIfBorrowed()` is a debug assertion there, because no code of WTF, JavaScriptCore or bmalloc borrows a hash table; a `Borrow` of a `HashMap` does not compile. The tests make one and expect a change of the map under it to crash. The two borrow tests of `RobinHoodHashMap.cpp` run as upstream's: `RobinHoodHashTable` has upstream's flag and its `RELEASE_ASSERT`. The guard goes when that block of `HashTable.h` goes |
 | `StringBuilder.cpp` | the `JSONEscape*` tests are the fork's own | they hold `appendEscapedJSONStringContent()` (`wtf/text/StringBuilderJSON.h`), which the fork vectorizes, to a scalar escaper, to its buffer, and to its check that the output has six characters of room for each one of the input |
 | `PtrTag.cpp` | the file is the fork's own | `WTF::removeReturnAddressSignature()` (`wtf/PtrTag.h`) gives the return address of a function that signs the one it saves. The function is compiled with `pac-ret` on ARM64 Linux in every build. On a processor without pointer authentication nothing is signed and the test passes whatever the code does |
+| `StringImpl.cpp` | `WTF.SymbolRegistryPrivateSymbolHashesByKey` is the fork's own | it holds a private registered symbol to the hash of its key's characters (`RegisteredSymbolImpl::create()`, `wtf/text/SymbolImpl.cpp`); upstream numbers every symbol as it is created. The parser's names for class fields with computed names are such symbols (`IdentifierArena::makePrivateIdentifier()`). The registry makes one again once the last reference to it is gone, and the order of a variable environment, which reaches the bytecode, goes by the hash |
 
 ---
 
@@ -309,6 +323,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/marking-helper-stays-in-its-collection-with-the-leave-off.js` | with `--gcHelpersLeaveWhenConductorIsAway=0` a helper has upstream's lifetime: no task of a helper ends without work, and no collection takes more tasks of the pool than it has helpers |
 | `wasm/stress/sync-module-validation-runs-on-caller.js` | `new WebAssembly.Module()` and `WebAssembly.validate()` take no task of the pool for a module with work for one thread, are through while the only thread that the pool may run is in another compile, leave no plan in the queue of the worklist (`Wasm::Worklist::removeCompletedPlan`), and report the first function that does not validate (A13) |
 | `wasm/stress/rejected-async-compile-keeps-nothing.js` | `WebAssembly.compile()` of a module that does not parse keeps no plan in the worklist (`Wasm::Worklist::enqueue`): 150 rejected modules of 1 MB leave the footprint of the process where it was |
+| `wasm/stress/parse-error-keeps-nul-in-name.js` | the message of a WebAssembly parse error quotes a name whole, with the NULs in it: the module and the field of an import, which reach the message as `String`, and the name of an export, an `AtomString` (the two overloads of `FailureHelper::makeString`, `wasm/WasmParser.h`). Upstream formats them with `WTF::toString()`, which prints a name up to its first NUL |
 | `stress/bun-aot-builtins-table.js` | the ahead-of-time compiler's table of built-ins (`Source/JavaScriptCore/aot/builtins/*.builtins.ts`) agrees with the engine. **After a sync that removes, renames, moves or reimplements a built-in that the table knows this fails, and each line it prints names the entry to fix.** |
 | `stress/sort-scratch-double-pivot.js` | double arithmetic in the comparator of an inlined sort stores no double into an Int32 array |
 | `stress/regexp-flat-program-drops-frames-of-empty-turns.js` | the flat program of a regular expression that drops the frames of empty turns (`DropsEmptyTurnFrames` in `yarr/YarrFlatProgramBuilder.cpp`, `matchDroppingFrames` in `yarr/YarrInterpreter.cpp`) answers as the program that keeps them |
@@ -369,6 +384,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bytecode-optimizer-generator-body-generated-again.js` | with `--useBytecodeOptimizer=1` the body of a generator or an async function keeps the same locals across a suspension each time its code is generated: a generator has the frame slots that its wrapper counted in the body's first code, so the body keeps the names of the scopes around it (`UnlinkedFunctionExecutable::parentDeclaredNames()`) and resolves them statically again after `$vm.deleteAllCodeWhenIdle()`, suspended or not yet started |
 | `stress/regexp-flat-program-builder-at-end-of-stack.js` | the builder of flat programs checks the stack: a deep nest of groups near the end of the stack is declined, and the process goes on |
 | `stress/regexp-image-start-search-large-minimum-size.js` | with `--useRegExpImageMode=1`: the search for a start reads inside the subject also where the minimum size of a match is 2^30 units |
+| `stress/bun-inferred-function-name-is-not-observable.js` | the name of the property that an anonymous function is assigned to (`foo.bar = function () { }`), which the engine keeps with the function for symbolic breakpoints since WebKit/WebKit@cbae84d00b, is not the function's name: `name` is empty and the function's frame in a stack has none, also where the function was decoded from the bytecode cache, whose record says with a bit of its header that the name it holds is an inferred one (`CachedFunctionExecutable::IsInferredName`, `runtime/CachedTypes.cpp`) |
 | the fr-CA block of `stress/intl-date-pattern-includes-literal-text.js` (the file is upstream's) | keeps the file's coverage on CLDR 49, where fr's pattern no longer has literal text: an `h` inside literal text is not mistaken for the hour field |
 | the last block of `stress/regexp-test-sticky-first-char-filter.js` (the file is upstream's; nothing of upstream's text changes) | the first-character filter of a sticky `test()` comes from the first sets of the alternatives (`yarr/YarrFirstFollowSets.*`): behind a leading lookbehind, forward reference or lookahead, and in groups nested more than eight deep, a byte that passes the filter still reaches the matcher |
 

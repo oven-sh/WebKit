@@ -285,7 +285,7 @@ JSString* JSBoundFunction::nameSlow(VM& vm)
     while (true) {
 #if ENABLE(AOT)
         if (isSlimClosureType(cursor->type())) {
-            terminal = jsString(vm, AOT::CompiledCallee::name(cursor));
+            terminal = jsString(vm, AOT::CompiledCallee::name(cursor).releaseImpl());
             break;
         }
 #endif

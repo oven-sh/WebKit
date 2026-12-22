@@ -582,7 +582,7 @@ bool Stringifier::tryAppendCompiledObjectOfPrimitives(StringBuilder& builder, JS
             builder.append(',');
         builder.append(field.jsonKey.subspan(1));
         if (value.isString())
-            builder.appendQuotedJSONString(asString(value)->tryGetValue().data);
+            builder.appendQuotedJSONString(asString(value)->tryGetValue()->get());
         else if (value.isInt32())
             builder.append(value.asInt32());
         else if (value.isBoolean())
@@ -2916,7 +2916,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendDate(DateInstance
         return;
     }
     if (m_vm.aotState().realmWhoseDatesAreWrittenInPlace != &m_globalObject) [[unlikely]] {
-        if (!readOwnMember(*asObject(structure->storedPrototype()), m_vm.propertyNames->toISOString)) {
+        if (!readOwnMember(*asObject(structure->storedPrototype()), Identifiers::toISOStringAtom())) {
             recordFailure("date that may have its own toJSON"_s);
             return;
         }
@@ -2938,12 +2938,11 @@ bool FastStringifier<CharType, bufferMode>::datesHaveBuiltinToJSON(JSObject& dat
     if (m_datesHaveBuiltinToJSON != TriState::Indeterminate)
         return m_datesHaveBuiltinToJSON == TriState::True;
     bool result = true;
-    auto& names = *m_vm.propertyNames;
-    for (auto* name : { names.toJSON.impl(), names.toISOString.impl(), names.valueOf.impl(), names.toPrimitiveSymbol.impl() })
+    for (auto* name : { Identifiers::toJSONAtom().impl(), Identifiers::toISOStringAtom().impl(), Identifiers::valueOfAtom().impl(), Identifiers::toPrimitiveSymbol().impl() })
         result &= datePrototype.structure()->isImmutablePropertyForReader(name);
     // The prototype reifies a member on first read. The generic path reads these two for every date, in this order, and toISOString for a valid one.
     if (result && m_vm.aotState().realmWhoseDatesAreWrittenInPlace != &m_globalObject)
-        result = readOwnMember(datePrototype, names.toJSON) && readOwnMember(datePrototype, names.valueOf);
+        result = readOwnMember(datePrototype, Identifiers::toJSONAtom()) && readOwnMember(datePrototype, Identifiers::valueOfAtom());
     m_datesHaveBuiltinToJSON = triState(result);
     return result;
 }
@@ -3292,7 +3291,7 @@ bool FastStringifier<CharType, bufferMode>::mayCompiledObjectHaveToJSON(JSObject
 template<typename CharType, BufferMode bufferMode>
 bool FastStringifier<CharType, bufferMode>::mayHaveOwnOrInheritedToJSON(JSObject& object)
 {
-    if (AOT::PropertyWalk::hasOwnProperty(&object, m_vm.propertyNames->toJSON.impl()) != AOT::PropertyWalk::Presence::Absent)
+    if (AOT::PropertyWalk::hasOwnProperty(&object, Identifiers::toJSONAtom().impl()) != AOT::PropertyWalk::Presence::Absent)
         return true;
     JSValue prototype = object.structure()->storedPrototype();
     return prototype.isObject() && mayHaveToJSON(*asObject(prototype));

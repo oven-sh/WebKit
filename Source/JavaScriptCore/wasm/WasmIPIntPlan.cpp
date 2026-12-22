@@ -66,9 +66,17 @@ IPIntPlan::IPIntPlan(VM& vm, std::span<const uint8_t> source, CompilerMode compi
 void IPIntPlan::parseSource(VM& vm, std::span<const uint8_t> source, UsesCodeInImage usesCodeInImage)
 {
 #if ENABLE(WEBASSEMBLY_OMGJIT)
+    Vector<uint8_t> binary;
     bool looksInImages = usesCodeInImage == UsesCodeInImage::Yes && !Options::useBBQJIT() && !Options::useOMGJIT();
-    if (looksInImages)
+    if (looksInImages) {
         m_moduleInformation->moduleWithSkippedFunctions = CodeInImage::findBeforeParsing(source, m_moduleInformation.get());
+        // The binary is retained for bodies that are parsed at their first call. These are skipped, so the sections copy what
+        // they keep, as a streamed module's do, and it is freed on return. The debugger copies it in takeModuleInformation().
+        if (m_moduleInformation->moduleWithSkippedFunctions && m_moduleInformation->isRetainedBinary(source) && !Options::enableWasmDebugger()) {
+            binary = std::exchange(m_moduleInformation->m_retainedBinary, { });
+            source = binary.span();
+        }
+    }
 #endif
     if (!parseAndValidateModule(source))
         return;
@@ -131,6 +139,12 @@ void IPIntPlan::compileFunction(FunctionCodeIndex functionIndex)
     if (m_moduleInImage) {
         bool usesVectors = CodeInImage::functionsOf(*m_moduleInImage, ImageCodeFlavor::Checking)[functionIndex.rawIndex()].usesVectors;
         m_moduleInformation->markFunctionSeen(functionIndex, usesVectors);
+        // The same check as in parseAndInitializeIPIntCallee(), which does not run for a function of an image.
+        if (m_moduleInformation->usesSIMD(functionIndex) && !Options::useBBQJIT() && !Options::useWasmIPIntSIMD()) {
+            Locker locker { m_lock };
+            failFunctionCompilation(functionIndex, makeString("JIT is disabled, but the entrypoint for "_s, functionIndex.rawIndex(), " requires JIT"_s));
+            return;
+        }
         m_ipintCallees->at(functionIndex) = WTF::move(callee);
         return;
     }

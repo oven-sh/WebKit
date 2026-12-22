@@ -13236,7 +13236,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             Node* iteratedObject = getIteratedObject();
             Node* length = nullptr;
             if (arrayMode.type() == Array::Generic) {
-                auto* data = m_graph.m_getByIdData.add(GetByIdData { CacheableIdentifier::createFromImmortalIdentifier(m_vm->propertyNames->length.impl()), CacheType::GetByIdSelf });
+                auto* data = m_graph.m_getByIdData.add(GetByIdData { CacheableIdentifier::createFromImmortalIdentifier(Identifiers::lengthAtom().impl()), CacheType::GetByIdSelf });
                 length = addToGraph(GetById, OpInfo(data), OpInfo(SpecInt32Only), iteratedObject);
             } else {
                 Node* butterfly = addToGraph(GetButterfly, iteratedObject);

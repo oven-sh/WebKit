@@ -512,8 +512,8 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
             slot.disableCaching();
 #if ENABLE(AOT)
         if (propertyType == PropertyStatus::Locked && slot.thisValue() == JSValue(thisObject)) {
-            bool shouldThrow = slot.isStrictMode() || (slot.context() != PutPropertySlot::ReflectSet && propertyName != vm.propertyNames->hasInstanceSymbol);
-            return typeError(globalObject, scope, shouldThrow, AOT::RuntimeHooks::lockedBuiltinPropertyErrorMessage(propertyName));
+            bool shouldThrow = slot.isStrictMode() || (slot.context() != PutPropertySlot::ReflectSet && propertyName != Identifiers::hasInstanceSymbol());
+            return typeError(globalObject, scope, shouldThrow, AOT::RuntimeHooks::lockedBuiltinPropertyErrorMessage(propertyName).impl());
         }
 #endif
     }
@@ -562,7 +562,7 @@ bool JSFunction::defineOwnProperty(JSObject* object, JSGlobalObject* globalObjec
         RETURN_IF_EXCEPTION(scope, false);
 #if ENABLE(AOT)
         if (propertyType == PropertyStatus::Locked && (!AOT::RuntimeHooks::definesInheritedValue(object, propertyName, descriptor) || !AOT::RuntimeHooks::closeNamesOfFunction(vm, object, propertyName))) [[unlikely]]
-            return typeError(globalObject, scope, throwException, AOT::RuntimeHooks::lockedBuiltinPropertyErrorMessage(propertyName));
+            return typeError(globalObject, scope, throwException, AOT::RuntimeHooks::lockedBuiltinPropertyErrorMessage(propertyName).impl());
 #else
         UNUSED_VARIABLE(propertyType);
 #endif
@@ -835,7 +835,7 @@ JSFunction::PropertyStatus JSFunction::reifyLazyBoundNameIfNeeded(VM& vm, JSGlob
         JSString* name = nullptr;
 #if ENABLE(AOT)
         if (isCompiledClosure())
-            name = jsString(vm, AOT::CompiledCallee::name(this));
+            name = jsString(vm, AOT::CompiledCallee::name(this).releaseImpl());
         else
 #endif
             name = uncheckedDowncast<NativeExecutable>(executable())->nameJSString(vm);

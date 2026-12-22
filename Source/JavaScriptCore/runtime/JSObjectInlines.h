@@ -613,6 +613,13 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
         } else if (mode == PutModePut || !vm.allowLazyMaterializationOfImmutablePropertiesCount)
             return ReadonlyPropertyChangeError;
     }
+    // A structure with a new property is not copy-on-write, and nothing else says that the elements of an array that JSObject::freeze()
+    // left in copy-on-write storage are read-only. They go to a frozen sparse map first (convertFrozenCopyOnWriteToArrayStorage()).
+    if (mode != PutModePut && hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        ensureArrayStorage(vm);
+        structureID = this->structureID();
+        structure = structureID.decode();
+    }
     if (structure->isDictionary()) {
         ASSERT(!isCopyOnWrite(indexingMode()));
         if constexpr (mode == PutModePut) {

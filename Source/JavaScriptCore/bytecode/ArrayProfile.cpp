@@ -147,7 +147,9 @@ void ArrayProfile::computeUpdatedPrediction(CodeBlock* codeBlock, Structure* las
     if (lastSeenStructure->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
         m_arrayProfileFlags.add(ArrayProfileFlag::MayInterceptIndexedAccesses);
 
-    if (isCopyOnWrite(lastSeenStructure->indexingMode()) && !lastSeenStructure->isStructureExtensible())
+    // As JSObject::hasFrozenCopyOnWriteButterfly(). An array with immutable properties refuses every conversion, so the flag
+    // would only make its site convert the other arrays to array storage.
+    if (isCopyOnWrite(lastSeenStructure->indexingMode()) && !lastSeenStructure->isStructureExtensible() && !lastSeenStructure->hasImmutableProperties())
         m_arrayProfileFlags.add(ArrayProfileFlag::MayBeFrozenCopyOnWrite);
 
     JSGlobalObject* globalObject = codeBlock->globalObject();

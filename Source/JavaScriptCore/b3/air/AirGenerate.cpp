@@ -422,9 +422,11 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
     };
 
     PCToOriginMap& pcToOriginMap = code.proc().pcToOriginMap();
-    bool needsPCToOriginMap = code.proc().needsPCToOriginMap();
+    // A label in front of a return keeps the load behind the authentication, so code that emits its frame gets one per instruction
+    // only when the map is asked for, not whenever B3 origins are preserved.
+    bool recordsOrigins = emitsFrame ? code.proc().needsPCToOriginMap() : code.shouldPreserveB3Origins();
     auto addItem = [&] (Inst& inst) {
-        if (!needsPCToOriginMap)
+        if (!recordsOrigins)
             return;
         if (inst.origin)
             pcToOriginMap.appendItem(jit.labelIgnoringWatchpoints(), inst.origin->origin());
@@ -455,9 +457,8 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
     };
 
 #if HAVE(MUST_TAIL_CALL)
-    // generateCode() reports no range of code, does not follow the frame that Air emits, marks no target of an indirect branch, and
-    // notes the origin of each instruction whenever B3 origins are preserved.
-    bool usesTailCallCodeGenerator = !recordsRanges && !emitsFrame && needsPCToOriginMap == code.shouldPreserveB3Origins() && Options::useAirTailCallCodeGenerator();
+    // generateCode() reports no range of code, does not follow the frame that Air emits and marks no target of an indirect branch.
+    bool usesTailCallCodeGenerator = !recordsRanges && !emitsFrame && Options::useAirTailCallCodeGenerator();
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
     usesTailCallCodeGenerator &= !jit.m_assembler.emitsBTI();
 #endif

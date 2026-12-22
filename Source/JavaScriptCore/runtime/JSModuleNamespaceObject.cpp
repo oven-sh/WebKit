@@ -199,7 +199,7 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
     auto iterator = m_exports.find(propertyName.uid());
     if (iterator == m_exports.end()) {
 #if USE(BUN_JSC_ADDITIONS)
-        if (propertyName == vm.propertyNames->__esModule) {
+        if (propertyName == Identifiers::__esModuleAtom()) {
             return Base::getOwnPropertySlot(this, globalObject, propertyName, slot);
         }
 #endif
@@ -213,7 +213,7 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
     case PropertySlot::InternalMethodType::Get: {
 #if ENABLE(AOT)
         if (auto* compiled = AOT::compiledModule(vm, exportEntry.moduleRecord.get())) {
-            JSValue value = exportEntry.localName == vm.propertyNames->starNamespacePrivateName
+            JSValue value = exportEntry.localName == Identifiers::starNamespacePrivateName()
                 ? JSValue(compiled->moduleNamespaceObject(globalObject, ModulePhase::Evaluation))
                 : compiled->readExport(globalObject, exportEntry.localName, exportEntry.compiledExportIndex);
             RETURN_IF_EXCEPTION(scope, false);
@@ -221,7 +221,7 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
             return true;
         }
         if (AbstractModuleRecord* original = exportEntry.moduleRecord.get(); original->isCompiledOriginal()) [[unlikely]] {
-            JSValue value = exportEntry.localName == vm.propertyNames->starNamespacePrivateName
+            JSValue value = exportEntry.localName == Identifiers::starNamespacePrivateName()
                 ? JSValue(original->getModuleNamespace(globalObject))
                 : original->getLiveExport(globalObject, exportEntry.localName);
             RETURN_IF_EXCEPTION(scope, false);
@@ -343,11 +343,11 @@ bool JSModuleNamespaceObject::getOwnPropertySlotForLiveExports(JSGlobalObject* g
         return false;
     }
 
-    if (slot.internalMethodType() != PropertySlot::InternalMethodType::Get || propertyName == vm.propertyNames->__esModule) {
+    if (slot.internalMethodType() != PropertySlot::InternalMethodType::Get || propertyName == Identifiers::__esModuleAtom()) {
         bool hasExport = moduleRecord->hasLiveExport(globalObject, propertyName);
         RETURN_IF_EXCEPTION(scope, false);
         if (!hasExport) {
-            if (propertyName == vm.propertyNames->__esModule)
+            if (propertyName == Identifiers::__esModuleAtom())
                 RELEASE_AND_RETURN(scope, Base::getOwnPropertySlot(this, globalObject, propertyName, slot));
             return false;
         }
@@ -386,7 +386,7 @@ bool JSModuleNamespaceObject::put(JSCell* cell, JSGlobalObject* globalObject, Pr
     auto* thisObject = uncheckedDowncast<JSModuleNamespaceObject>(cell);
     if (thisObject->m_isOverridingValue) {
         return true;
-    } else if (propertyName == vm.propertyNames->__esModule && !thisObject->m_exports.contains(propertyName.uid())) [[unlikely]] {
+    } else if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) [[unlikely]] {
         RELEASE_AND_RETURN(scope, Base::put(thisObject, globalObject, propertyName, value, slot));
     }
     if (JSObject* source = thisObject->liveExportsSource()) [[unlikely]] {
@@ -554,7 +554,7 @@ bool JSModuleNamespaceObject::defineOwnProperty(JSObject* cell, JSGlobalObject* 
 #if USE(BUN_JSC_ADDITIONS)
     if (thisObject->m_isOverridingValue) {
         return true;
-    } else if (propertyName == vm.propertyNames->__esModule && !thisObject->m_exports.contains(propertyName.uid())) {
+    } else if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) {
         RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
     }
 #endif

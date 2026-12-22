@@ -28,6 +28,7 @@
 
 #include "DeferGC.h"
 #include "StringSplitCache.h"
+#include <wtf/text/StringImplFunctions.h>
 
 namespace JSC {
 
@@ -47,12 +48,12 @@ inline JSCellButterfly* StringSplitCache::getForKeys(StringImpl* subjectImpl, St
     size_t index = stringEntryIndex(subjectImpl, separatorImpl);
     {
         auto& entry = m_stringEntries[index];
-        if (entry.m_subject == subjectImpl && entry.m_separator == separatorImpl)
+        if (isSameImpl(entry.m_subject, subjectImpl) && isSameImpl(entry.m_separator, separatorImpl))
             return entry.m_butterfly;
     }
     {
         auto& entry = m_stringEntries[(index + 1) & (m_stringEntries.size() - 1)];
-        if (entry.m_subject == subjectImpl && entry.m_separator == separatorImpl)
+        if (isSameImpl(entry.m_subject, subjectImpl) && isSameImpl(entry.m_separator, separatorImpl))
             return entry.m_butterfly;
     }
     return nullptr;
@@ -102,14 +103,14 @@ inline JSCellButterfly* StringSplitCache::getForRegExp(StringImpl* subject, RegE
     size_t index = regExpEntryIndex(subjectImpl, regExp);
     {
         auto& entry = m_regExpEntries[index];
-        if (entry.m_subject == subjectImpl && entry.m_regExp == regExp) {
+        if (isSameImpl(entry.m_subject, subjectImpl) && entry.m_regExp == regExp) {
             lastMatch = entry.m_lastMatch;
             return entry.m_butterfly;
         }
     }
     {
         auto& entry = m_regExpEntries[(index + 1) & (m_regExpEntries.size() - 1)];
-        if (entry.m_subject == subjectImpl && entry.m_regExp == regExp) {
+        if (isSameImpl(entry.m_subject, subjectImpl) && entry.m_regExp == regExp) {
             lastMatch = entry.m_lastMatch;
             return entry.m_butterfly;
         }

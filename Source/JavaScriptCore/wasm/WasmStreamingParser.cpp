@@ -442,7 +442,8 @@ auto StreamingParser::addBytes(std::span<const uint8_t> bytes, IsEndOfStream isE
         }
 
         case State::FunctionPayload: {
-            if (m_info->moduleWithSkippedFunctions && tryConsumeContiguous(m_functionSize)) {
+            // Skipping saves the copy that consume() makes. A body in the retained binary is borrowed below without a copy.
+            if (m_info->moduleWithSkippedFunctions && !bytesAreRetainedBinary && tryConsumeContiguous(m_functionSize)) {
                 m_state = parseFunctionPayload({ });
                 break;
             }

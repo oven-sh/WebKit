@@ -1218,6 +1218,23 @@ TEST(WTF, SymbolRegistryDestroyedOnAnotherThread)
     EXPECT_EQ(SymbolRegistry::lookUp(*key.impl()).get(), newSymbol.ptr());
 }
 
+// Bun: a private registered symbol hashes by the characters of its key (RegisteredSymbolImpl::create()), so the symbol that
+// the registry makes for a key after the last one was destroyed hashes as that one did. Upstream numbers every symbol.
+TEST(WTF, SymbolRegistryPrivateSymbolHashesByKey)
+{
+    String key { "SymbolRegistryPrivateSymbolHashesByKey"_s };
+    unsigned hash = key.impl()->hash();
+    {
+        Ref symbol = SymbolRegistry::privateSymbolForKey(*key.impl());
+        EXPECT_EQ(symbol->hashForSymbol(), hash);
+    }
+    EXPECT_FALSE(SymbolRegistry::lookUpPrivate(*key.impl()));
+
+    String equalKey { "SymbolRegistryPrivateSymbolHashesByKey"_s };
+    Ref symbol = SymbolRegistry::privateSymbolForKey(*equalKey.impl());
+    EXPECT_EQ(symbol->hashForSymbol(), hash);
+}
+
 TEST(WTF, SymbolRegistryConcurrentAddAndRemove)
 {
     static constexpr std::array literals { "SymbolRegistryConcurrent0"_s, "SymbolRegistryConcurrent1"_s, "SymbolRegistryConcurrent2"_s, "SymbolRegistryConcurrent3"_s, ""_s };

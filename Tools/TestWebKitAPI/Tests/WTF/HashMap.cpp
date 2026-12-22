@@ -1574,6 +1574,8 @@ TEST(WTF_HashMap, InlineWeakPtr)
     EXPECT_LT(map.size(), 16u);
 }
 
+// Bun: HashTable::setIsBorrowed() is deleted (wtf/HashTable.h), so a Borrow of a HashMap does not compile. Upstream makes one in each of these.
+#if !USE(BUN_JSC_ADDITIONS)
 TEST(WTF_HashMapBorrow, ReadWhileBorrowedThenMutateAfter)
 {
     HashMap<int, int> map { { 1, 10 }, { 2, 20 } };
@@ -1653,6 +1655,7 @@ TEST(WTF_HashMapBorrowDeathTest, DestroyWhileBorrowedCrashes)
     };
     ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
 }
+#endif // !USE(BUN_JSC_ADDITIONS)
 
 TEST(WTF_HashMapDeathTest, DereferenceFindMissCrashes)
 {

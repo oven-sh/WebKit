@@ -70,8 +70,9 @@ NEVER_INLINE DirectEvalExecutable* DirectEvalExecutable::create(JSGlobalObject* 
     return executable;
 }
 
-DirectEvalExecutable* DirectEvalExecutable::createSharingUnlinkedCode(JSGlobalObject* globalObject, DirectEvalExecutable& other)
+NEVER_INLINE DirectEvalExecutable* DirectEvalExecutable::createSharingUnlinkedCode(JSGlobalObject* globalObject, DirectEvalExecutable& other)
 {
+    JSC_REMOVABLE_DEFINITION(Interpreter, &DirectEvalExecutable::createSharingUnlinkedCode);
     VM& vm = globalObject->vm();
     UnlinkedEvalCodeBlock* unlinkedEvalCode = other.unlinkedCodeBlock();
     auto* executable = new (NotNull, allocateCell<DirectEvalExecutable>(vm)) DirectEvalExecutable(globalObject, other.source(), unlinkedEvalCode->lexicallyScopedFeatures(), other.derivedContextType(), other.needsClassFieldInitializer(), other.privateBrandRequirement(), other.isArrowFunctionContext(), other.isInsideOrdinaryFunction(), other.evalContextType());

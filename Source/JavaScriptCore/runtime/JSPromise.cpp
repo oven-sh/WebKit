@@ -748,7 +748,7 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
     if (structure->isCompiledStructure() && AOT::PropertyWalk::ensureExtraPropertiesStructure(globalObject->vm(), object))
         return isDefinitelyNonThenable(object, globalObject);
 
-    UniquedStringImpl* then = globalObject->vm().propertyNames->then.impl();
+    UniquedStringImpl* then = Identifiers::thenAtom().impl();
     if (state == Structure::DefinitelyNonThenableState::NotComputed && structure->isCompiledStructure() && structure->realm() == globalObject) {
         switch (AOT::PropertyWalk::hasPropertyOnChain(structure, then)) {
         case AOT::PropertyWalk::Presence::Absent:

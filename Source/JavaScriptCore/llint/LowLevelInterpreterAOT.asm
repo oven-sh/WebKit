@@ -546,14 +546,15 @@ macro loadNameOfKey(key, uid, isNoName)
 .string:
     loadp JSString::m_fiber[key], uid
     btpnz uid, isRopeInPointer, isNoName
-    btiz StringImpl::m_hashAndFlags[uid], constexpr StringImpl::s_hashFlagStringKindIsAtom, isNoName
+    # The low half of m_state is the hash and the flags, read as 32 bits here and below: x86_64 and ARM64 are little-endian.
+    btiz StringImpl::m_state[uid], constexpr StringImpl::s_hashFlagStringKindIsAtom, isNoName
 .done:
 end
 
 # PropertyTable::findImpl() for an atom that is no symbol. t0: the object, t1: the name, which stay. Leaves the offset and the attributes
 # as a compact entry has them in t2.
 macro findInPropertyTable(isAbsent, cannot)
-    loadi StringImpl::m_hashAndFlags[t1], t7
+    loadi StringImpl::m_state[t1], t7
     findHashInPropertyTable(isAbsent, cannot)
 end
 
@@ -978,7 +979,7 @@ end)
 
 # The index is in bounds. A character that takes more than one byte has no string of its own in SmallStrings.
 macro loadStringCharacter(impl, index, character, isWide)
-    btiz StringImpl::m_hashAndFlags[impl], HashFlags8BitBuffer, .has16BitCharacters
+    btiz StringImpl::m_state[impl], HashFlags8BitBuffer, .has16BitCharacters
     loadp StringImpl::m_data8[impl], impl
     loadb [impl, index], character
     jmp .hasCharacter
@@ -2105,7 +2106,7 @@ aotOp(op_put_by_val, OpPutByVal, macro (size, get, dispatch, metadata, return)
     bbneq JSCell::m_type[t0], FinalObjectType, .ordinary
     bbneq JSCell::m_type[t3], StringType, .isNoStringKey
     loadNameOfKey(t3, t1, .ordinary)
-    loadi StringImpl::m_hashAndFlags[t1], t7
+    loadi StringImpl::m_state[t1], t7
 .hasHash:
     findHashInPropertyTable(.ordinary, .ordinary)
     move constexpr (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue), t3
@@ -3651,8 +3652,8 @@ macro compareStringsStrictly(left, right, scratch1, scratch2, scratch3, equal, n
     bpeq scratch1, scratch2, equal
     loadi StringImpl::m_length[scratch1], scratch3
     bineq scratch3, StringImpl::m_length[scratch2], notEqual
-    loadi StringImpl::m_hashAndFlags[scratch1], left
-    andi StringImpl::m_hashAndFlags[scratch2], left
+    loadi StringImpl::m_state[scratch1], left
+    andi StringImpl::m_state[scratch2], left
     btinz left, constexpr StringImpl::s_hashFlagStringKindIsAtom, notEqual
     btiz left, HashFlags8BitBuffer, cannot
     bia scratch3, MaxLengthOfStringsComparedInline, cannot
@@ -3756,7 +3757,7 @@ macro loadFlagsAndLengthOfString(string, flags, length)
     loadp JSString::m_fiber[string], flags
     btpnz flags, isRopeInPointer, .isRope
     loadi StringImpl::m_length[flags], length
-    loadi StringImpl::m_hashAndFlags[flags], flags
+    loadi StringImpl::m_state[flags], flags
     jmp .isLoaded
 .isRope:
     loadi RopeStringLength[string], length
@@ -4600,7 +4601,9 @@ macro aotFunctionPrologue(ordinaryPrologue, checkArity)
     loadp CodeBlock::m_instructionsRawPointer[t1], PB
     loadp CodeBlock::m_metadata[t1], metadataTable
     move TagNumber, numberTag
-    addq TagOther, numberTag, notCellMask
+    if not (ARM64 or ARM64E)
+        addq NotCellMaskLowBits, numberTag, notCellMask
+    end
     assert(macro (ok) bbeq [PB], constexpr op_enter, ok end)
     move (constexpr op_enter_length) + OpcodeIDNarrowSize, PC
     nextInstruction()
@@ -4687,7 +4690,7 @@ _llint_aot_char_code_at_thunk:
     biaeq t2, StringImpl::m_length[t1], .hostFunction
     zxi2q t2, t2
 .hasCharacters:
-    loadi StringImpl::m_hashAndFlags[t1], t3
+    loadi StringImpl::m_state[t1], t3
     loadp StringImpl::m_data8[t1], t1
     btiz t3, HashFlags8BitBuffer, .hasWideCharacters
     loadb [t1, t2], r0
@@ -4738,8 +4741,8 @@ _llint_aot_string_index_of_thunk:
     loadp JSString::m_fiber[t2], t2
     btpnz t2, isRopeInPointer, .indexOfIsHostFunctions
     bineq StringImpl::m_length[t2], 1, .indexOfIsHostFunctions
-    btiz StringImpl::m_hashAndFlags[t2], HashFlags8BitBuffer, .indexOfIsHostFunctions
-    btiz StringImpl::m_hashAndFlags[t3], HashFlags8BitBuffer, .indexOfIsHostFunctions
+    btiz StringImpl::m_state[t2], HashFlags8BitBuffer, .indexOfIsHostFunctions
+    btiz StringImpl::m_state[t3], HashFlags8BitBuffer, .indexOfIsHostFunctions
     loadp StringImpl::m_data8[t2], t2
     loadb [t2], t2
     loadi StringImpl::m_length[t3], t0
@@ -4974,7 +4977,7 @@ _llint_aot_has_own_property_thunk:
     bbb JSCell::m_type[t3], ObjectType, .hasOwnPropertyHostFunction
     loadp JSString::m_fiber[t0], t2
     btpnz t2, isRopeInPointer, .hasOwnPropertyHostFunction
-    loadi StringImpl::m_hashAndFlags[t2], t5
+    loadi StringImpl::m_state[t2], t5
     btiz t5, constexpr StringImpl::s_hashFlagStringKindIsAtom, .hasOwnPropertyHostFunction
     loadThunkVM(t1, t0, t6)
     loadp VM::m_hasOwnPropertyCache[t1], t1

@@ -1063,7 +1063,7 @@ static bool putReachesSlotBase(VM& vm, Structure* oldStructure, UniquedStringImp
     auto pass = [&](Structure* structure) {
         if (isValidOffset(structure->getConcurrently(uid)) || structure->hasNonReifiedStaticProperty(uid))
             reaches = false;
-        else if (structure != oldStructure && structure->typeInfo().overridesPut() && JSObject::mightBeSpecialProperty(vm, structure->typeInfo().type(), uid))
+        else if (structure != oldStructure && structure->typeInfo().overridesPut() && JSObject::mightBeSpecialProperty(structure->typeInfo().type(), uid))
             reaches = false;
     };
     if (prototypeAccessChain) {
@@ -1774,6 +1774,10 @@ static InlineCacheAction tryCacheInBy(
         RefPtr<AccessCase> newCase;
         Structure* structure = base->structure();
         const bool isPrivate = kind == InByKind::PrivateName;
+
+        // The Structure of a compiled object does not say whether it has a private field (JSObject::hasPrivateField): it gets one without a transition.
+        if (isPrivate && structure->isCompiledStructure())
+            return GiveUpOnCache;
         
         RefPtr<PolyProtoAccessChain> prototypeAccessChain;
         ObjectPropertyConditionSet conditionSet;

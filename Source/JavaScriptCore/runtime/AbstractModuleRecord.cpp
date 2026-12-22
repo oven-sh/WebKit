@@ -788,7 +788,7 @@ static NEVER_INLINE bool isAmbiguityResolvedByMock(VM& vm, bool someRecordHasLiv
 {
     auto isMockBinding = [&](const AbstractModuleRecord::Resolution& found) {
         auto* compiled = dynamicDowncast<AOT::ModuleRecord>(found.moduleRecord);
-        return (compiled && ((compiled->isReplacedByMock() && found.localName != vm.propertyNames->starNamespacePrivateName) || compiled->wasPatchedBeforeImport())) || (someRecordHasLiveExports && found.isLiveExport(vm) && found.moduleRecord->hasLiveExports());
+        return (compiled && ((compiled->isReplacedByMock() && found.localName != Identifiers::starNamespacePrivateName()) || compiled->wasPatchedBeforeImport())) || (someRecordHasLiveExports && found.isLiveExport(vm) && found.moduleRecord->hasLiveExports());
     };
     bool isFromRemovedMock = (first.isFromRemovedMock || second.isFromRemovedMock) && !first.cameFromStarExportEntry && !second.cameFromStarExportEntry;
     return (isFromRemovedMock || isMockBinding(first) || isMockBinding(second)) && !first.isSameBinding(second);
@@ -1575,7 +1575,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
             RETURN_IF_EXCEPTION(scope, nullptr);
             for (const Identifier& name : names) {
                 SUPPRESS_UNCOUNTED_LOCAL auto* exportName = name.impl();
-                if (vm.propertyNames->defaultKeyword == name || rootShadowedNames.contains(exportName) || slowPathNames.contains(exportName))
+                if (Identifiers::defaultAtom() == name || rootShadowedNames.contains(exportName) || slowPathNames.contains(exportName))
                     continue;
                 Resolution candidate = compiled->resolveExport(globalObject, name);
                 RETURN_IF_EXCEPTION(scope, nullptr);
@@ -1762,7 +1762,7 @@ static JSModuleEnvironment* createSourceEnvironment(JSGlobalObject* globalObject
     SymbolTable* symbolTable = SymbolTable::create(vm);
     auto offset = symbolTable->takeNextScopeOffset(NoLockingNecessary);
     ASSERT(offset.offset() == sourceBindingOffset);
-    symbolTable->add(NoLockingNecessary, vm.propertyNames->starSourcePrivateName.impl(), SymbolTableEntry(VarOffset(offset)));
+    symbolTable->add(NoLockingNecessary, Identifiers::starSourcePrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
 
     auto* environment = JSModuleEnvironment::create(vm, globalObject, nullptr, symbolTable, jsTDZValue(), moduleRecord);
     environment->variableAt(offset).set(vm, environment, source);
@@ -1815,7 +1815,7 @@ void AbstractModuleRecord::materializeSourceEnvironment(JSGlobalObject* globalOb
 
 JSModuleEnvironment* AbstractModuleRecord::environmentForBinding(const Identifier& localName)
 {
-    if (localName == vm().propertyNames->starSourcePrivateName)
+    if (localName == Identifiers::starSourcePrivateName())
         return m_sourceEnvironment.get();
     return m_moduleEnvironment.get();
 }
@@ -1975,7 +1975,7 @@ void AbstractModuleRecord::setModuleEnvironment(JSGlobalObject* globalObject, JS
     bool putResult = false;
     constexpr bool shouldThrowReadOnlyError = false;
     constexpr bool ignoreReadOnlyErrors = true;
-    symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, vm.propertyNames->builtinNames().moduleLoaderPrivateName(), moduleLoader(), shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
+    symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, Identifiers::moduleLoaderPrivateName(), moduleLoader(), shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
     RETURN_IF_EXCEPTION(scope, void());
     // If module namespace object is materialized, we will materialize *namespace* slot too.
     if (m_moduleNamespaceObject) {

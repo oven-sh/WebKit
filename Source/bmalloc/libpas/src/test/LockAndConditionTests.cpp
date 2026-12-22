@@ -335,7 +335,9 @@ void testConditionProducerConsumerStress()
     CHECK_EQUAL(consumedSum, producedSum);
 }
 
-#if PAS_OS(DARWIN)
+// The condition under which pas_futex.c waits with os_sync_wait_on_address. Its pthread buckets,
+// which a build for an older macOS waits on, load from the address before they wait.
+#if PAS_OS(DARWIN) && (!defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= 140400)
 void testFutexWaitUntilReportsHardError()
 {
     size_t pageSize = pas_page_malloc_alignment();
@@ -362,7 +364,7 @@ void addLockAndConditionTests()
     ADD_TEST(testConditionBroadcast());
     ADD_TEST(testConditionTimedWaitTimeoutAndSignal());
     ADD_TEST(testConditionProducerConsumerStress());
-#if PAS_OS(DARWIN)
+#if PAS_OS(DARWIN) && (!defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= 140400)
     ADD_TEST(testFutexWaitUntilReportsHardError());
 #endif
 }

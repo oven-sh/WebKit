@@ -358,6 +358,8 @@ public:
         return functor(GPRInfo::numberTagRegister);
     }
 
+    // ARM64 never materializes notCellMaskRegister (see TagRegistersMode.h): a cell test there takes JSValue::NotCellMask as an immediate.
+#if !CPU(ARM64)
     template<typename Functor>
     auto withNotCellMask(const Functor& functor)
     {
@@ -367,6 +369,7 @@ public:
 #endif
         return functor(GPRInfo::notCellMaskRegister);
     }
+#endif
 
 #if CPU(X86_64)
     void emitFunctionPrologue()

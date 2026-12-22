@@ -452,7 +452,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         UnlinkedFunctionExecutable* unlinkedExecutable = unlinkedCodeBlock->functionDecl(i);
         if (shouldUpdateFunctionHasExecutedCache)
             vm.functionHasExecutedCache()->insertUnexecutedRange(ownerExecutable->sourceID(), unlinkedExecutable->unlinkedFunctionStart(), unlinkedExecutable->unlinkedFunctionEnd(), unlinkedExecutable->parseMode());
-        FunctionExecutable* executable = moduleProgramExecutable ? moduleProgramExecutable->functionDeclaration(vm, i) : unlinkedExecutable->link(vm, topLevelExecutable, ownerExecutable->source(), m_globalObject.get(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
+        FunctionExecutable* executable = moduleProgramExecutable ? moduleProgramExecutable->functionDeclaration(vm, m_globalObject.get(), i) : unlinkedExecutable->link(vm, topLevelExecutable, ownerExecutable->source(), m_globalObject.get(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
         m_functionDecls[i].set(vm, this, executable);
     }
 
@@ -963,7 +963,7 @@ FunctionExecutable* CodeBlock::linkFunctionExpr(unsigned index, UnlinkedFunction
     if (codeType() == ModuleCode && Options::useSharedModuleFunctionExpressionExecutables()) {
         // No function expression of module code is the body of a generator or of an async function: a wrapper has its body.
         ASSERT(!isGeneratorOrAsyncFunctionBodyParseMode(unlinkedExecutable->parseMode()));
-        return uncheckedDowncast<ModuleProgramExecutable>(ownerExecutable)->functionExpression(vm(), index, m_functionExprs.size(), unlinkedExecutable);
+        return uncheckedDowncast<ModuleProgramExecutable>(ownerExecutable)->functionExpression(vm(), globalObject(), index, m_functionExprs.size(), unlinkedExecutable);
     }
     return linkFunctionExecutable(*this, unlinkedExecutable);
 }

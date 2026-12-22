@@ -402,7 +402,7 @@ inline void JSRopeString::resolveBySharing(StringImpl& impl) const
 {
     ASSERT(isRope());
     ASSERT(impl.length() == length());
-    convertToNonRope(String { impl });
+    convertToNonRope(RefPtr<StringImpl> { &impl });
 }
 
 ALWAYS_INLINE void JSRopeString::resolveTo(VM& vm, Ref<StringImpl>&& impl) const
@@ -412,7 +412,7 @@ ALWAYS_INLINE void JSRopeString::resolveTo(VM& vm, Ref<StringImpl>&& impl) const
     ASSERT(!impl->isSubString());
     ASSERT(impl->is8Bit());
     size_t cost = Heap::shouldReportExtraMemory(impl->length()) ? impl->cost() : 0;
-    convertToNonRope(String { WTF::move(impl) });
+    convertToNonRope(RefPtr<StringImpl> { WTF::move(impl) });
     vm.heap.reportExtraMemoryAllocated(this, cost);
 }
 
@@ -473,11 +473,11 @@ ALWAYS_INLINE bool JSRopeString::tryResolveFlatLatin1Parts(VM& vm) const
             flat = static_cast<const JSRopeString*>(part)->substringBase();
             hasSlice = true;
         }
-        if (!flat->valueInternal().impl()->is8Bit())
+        if (!flat->valueInternal().get()->is8Bit())
             return false;
     }
     auto charactersOfFlat = [](JSString* part) {
-        return part->valueInternal().impl()->span8();
+        return part->valueInternal().get()->span8();
     };
     if (!hasSlice) [[likely]]
         return tryResolveLatin1Parts(vm, charactersOfFlat);

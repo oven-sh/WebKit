@@ -1355,7 +1355,7 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
     if (AOT::Shell::isCompiledModuleKey(referrer.string())) {
         Identifier resolved = resolvePath(URL::fileURLWithFileSystemPath(referrer.string()));
         RETURN_IF_EXCEPTION(scope, { });
-        String path = URL({ }, resolved.string()).fileSystemPath();
+        String path = URL({ }, resolved.impl()).fileSystemPath();
         return AOT::Shell::isCompiledModuleKey(path) ? Identifier::fromString(vm, path) : resolved;
     }
 #endif
@@ -2203,14 +2203,14 @@ JSC_DEFINE_HOST_FUNCTION(functionBytecodeCachePageTouch, (JSGlobalObject* global
     decoded++;
     MarkedArgumentBuffer keepAlive;
     Vector<UnlinkedCodeBlock*> frontier { top };
-    keepAlive.append(top);
+    keepAlive.appendWithCrashOnOverflow(top);
     for (int d = 0; d < depth && !frontier.isEmpty(); ++d) {
         Vector<UnlinkedCodeBlock*> next;
         for (UnlinkedCodeBlock* block : frontier) {
             auto visit = [&](UnlinkedFunctionExecutable* executable) {
                 ParserError error;
                 UnlinkedFunctionCodeBlock* body = executable->unlinkedCodeBlockFor(vm, source, CodeSpecializationKind::CodeForCall, { }, error, executable->parseMode());
-                if (body) { decoded++; next.append(body); keepAlive.append(body); }
+                if (body) { decoded++; next.append(body); keepAlive.appendWithCrashOnOverflow(body); }
             };
             for (unsigned i = 0; i < block->numberOfFunctionDecls(); ++i) visit(block->functionDecl(i));
             for (unsigned i = 0; i < block->numberOfFunctionExprs(); ++i) visit(block->functionExpr(i));

@@ -92,6 +92,7 @@ public:
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }
     static constexpr ptrdiff_t offsetOfDirectMatchOnly8BitJITCode() { return OBJECT_OFFSETOF(RegExp, m_directMatchOnly8BitJITCode); }
     static constexpr ptrdiff_t offsetOfState() { return OBJECT_OFFSETOF(RegExp, m_state); }
+    static constexpr ptrdiff_t offsetOfLastUseEpoch() { return OBJECT_OFFSETOF(RegExp, m_lastUseEpoch); }
 #if ENABLE(AOT)
     static constexpr uint8_t stateWithImageCode() { return ImageCode; }
     static constexpr uint8_t stateWithBytecode() { return ByteCode; }

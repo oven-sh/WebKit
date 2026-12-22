@@ -43,11 +43,11 @@ namespace JSC::Wasm {
 
 typedef MacroAssemblerCodeRef<JITThunkPtrTag> (*ThunkGenerator)(const AbstractLocker&);
 
-// What three of the thunks below consist of. An image has its own copies (ImageStub).
+// What two of the thunks below consist of. An image has its own copies (ImageStub).
 void emitThrowExceptionFromWasm(CCallHelpers&);
-// A jump to the code above follows.
-void emitPrepareToThrowStackOverflowFromWasm(CCallHelpers&);
 void emitCatchInWasm(CCallHelpers&);
+// Not a part of a thunk: only ImageStub::ThrowStackOverflow of an image begins with it, and a jump to ImageStub::ThrowException follows.
+void emitPrepareToThrowStackOverflowFromWasm(CCallHelpers&);
 
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromWasmThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&);

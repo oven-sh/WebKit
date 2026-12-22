@@ -146,8 +146,8 @@ void JSPromiseConstructor::addOwnInternalSlots(VM& vm, JSGlobalObject* globalObj
     // Use the standard promiseConstructorFuncResolve for @resolve.
     // InternalPromisePrototype now has @then (via addOwnInternalSlots), so Promise.$resolve().$then()
     // works correctly even when Promise.resolve() returns an InternalPromise.
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().resolvePrivateName(), promiseConstructorFuncResolve, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Private, PromiseConstructorResolveIntrinsic);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().rejectPrivateName(), promiseConstructorFuncReject, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Private, PromiseConstructorRejectIntrinsic);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::resolvePrivateName(), promiseConstructorFuncResolve, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Private, PromiseConstructorResolveIntrinsic);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::rejectPrivateName(), promiseConstructorFuncReject, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Private, PromiseConstructorRejectIntrinsic);
 }
 #endif
 
@@ -811,7 +811,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
             slots.at(values, index).setWithoutWriteBarrier(jsUndefined());
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1, PromiseCombinatorMode::Iterable);
 
     JSFunction* onRejected = nullptr;
 
@@ -858,7 +858,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
 
         if (!onRejected)
             onRejected = promise->createFirstRejectFunction(vm, globalObject);
-        JSValue then = nextPromise->get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise->get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {

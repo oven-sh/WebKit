@@ -947,7 +947,7 @@ static bool tryCopyDataPropertiesOfCompiledObject(VM& vm, JSObject* target, JSOb
     EnsureStillAliveScope sourceScope(source);
     auto result = AOT::PropertyWalk::forEachOwnPropertyAsCreatedInline(vm, source, [&](const AOT::PropertyWalk::OwnProperty& property) {
         PropertyName propertyName(property.name);
-        if (propertyName == vm.propertyNames->underscoreProto)
+        if (propertyName == Identifiers::underscoreProtoAtom())
             return IterationStatus::Done;
         if (!(property.attributes & PropertyAttribute::DontEnum) && !propertyName.isPrivateName() && !isExcluded(propertyName)) {
             properties.append(property.name);

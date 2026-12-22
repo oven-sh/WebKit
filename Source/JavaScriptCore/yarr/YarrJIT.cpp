@@ -3962,7 +3962,7 @@ class YarrGenerator final : public YarrJITInfo {
             RELEASE_ASSERT(patternCharacter == areCanonicallyEquivalentPattCharArgReg);
 #if defined(YARR_FOR_IMAGE)
             // SharedRoutine::CanonicalEquivalence takes this register as its scratch.
-            RELEASE_ASSERT(m_regs.regUnicodeInputAndTrail == areCanonicallyEquivalentCanonicalModeArgReg);
+            RELEASE_ASSERT(m_regs.regUnicodeInputAndTrail == YarrJITDefaultRegisters::regUnicodeInputAndTrail);
 #endif
             ASSERT(m_decode16BitForBackreferencesWithCalls);
 
@@ -4002,7 +4002,7 @@ class YarrGenerator final : public YarrJITInfo {
 #elif !defined(YARR_FOR_IMAGE)
             RELEASE_ASSERT_NOT_REACHED();
 #else
-            callRoutine(SharedRoutine::CanonicalEquivalence { m_decodeSurrogatePairs ? CanonicalMode::Unicode : CanonicalMode::UCS2 });
+            callRoutine(SharedRoutine::CanonicalEquivalence { m_decodeSurrogatePairs });
 #endif
 
             // Match return as a bool in character reg.
@@ -14105,6 +14105,12 @@ void emitCallMatchOnly8BitCode(CCallHelpers& jit, VM& vm)
 
     jit.storePtr(GPRInfo::callFrameRegister, &vm.topCallFrame);
     jit.storePtr(regExpGPR, &vm.m_executingRegExp);
+    if (Options::releaseIdleRegExpCodeWhenShrinkingFootprint()) {
+        // RegExp::noteUse() for a match that does not go through RegExp::matchInline(). Nothing reads the epoch without the option.
+        GPRReg epochGPR = GPRInfo::argumentGPR3;
+        jit.load32(vm.heap.objectSpace().addressOfMarkingVersion(), epochGPR);
+        jit.store8(epochGPR, CCallHelpers::Address(regExpGPR, RegExp::offsetOfLastUseEpoch()));
+    }
     jit.loadPtr(vm.addressOfSoftStackLimit(), stackLimitGPR);
     jit.storePtr(stackLimitGPR, CCallHelpers::Address(CCallHelpers::stackPointerRegister, MatchingContextHolder::offsetOfStackLimit()));
     jit.move(CCallHelpers::stackPointerRegister, GPRInfo::argumentGPR4);

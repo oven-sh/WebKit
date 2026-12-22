@@ -325,7 +325,7 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobal
             std::span<const char16_t> characters = base.span16().subspan(substringOffset(), length());
 #if ENABLE(AOT)
             if (vm.hasCompiledCode()) [[unlikely]]
-                atomString = atomStringOfWideSubstring(characters);
+                atomString = atomStringOfWideSubstring(characters).releaseImpl();
             else
 #endif
                 atomString = AtomStringImpl::add(characters);

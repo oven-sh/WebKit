@@ -222,9 +222,9 @@ bool getLineColumnAndSource(VM& vm, Vector<StackFrame>* stackTrace, LineColumn& 
             if (!position || !position->lineColumn.line)
                 continue;
             lineColumn = position->lineColumn;
-            sourceURL = AOT::sourceProviderURLOf(position->source);
-            if (!sourceURL.isEmpty())
-                sourceURL = AOT::displayPathOf(*position);
+            sourceURL = AOT::sourceProviderURLOf(position->source).releaseImpl();
+            if (!isEmpty(sourceURL))
+                sourceURL = AOT::displayPathOf(*position).releaseImpl();
             return true;
         }
 #endif
@@ -398,13 +398,13 @@ Exception* throwTypeError(JSGlobalObject* globalObject, ThrowScope& scope, Strin
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-String withAOTErrorNote(const String& message)
+RefPtr<StringImpl> withAOTErrorNote(const String& message)
 {
     constexpr ASCIILiteral note = " (bun compile differs from bun run here: https://bun.com/docs/compiler/compatibility)"_s;
     size_t endOfFirstLine = message.find('\n');
     if (endOfFirstLine == notFound)
-        return makeString(message, note);
-    return makeString(StringView(message).left(endOfFirstLine), note, StringView(message).substring(endOfFirstLine));
+        return makeString(message, note).releaseImpl();
+    return makeString(StringView(message).left(endOfFirstLine), note, StringView(message).substring(endOfFirstLine)).releaseImpl();
 }
 #endif
 

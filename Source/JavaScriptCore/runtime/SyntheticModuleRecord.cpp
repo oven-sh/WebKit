@@ -123,7 +123,12 @@ void SyntheticModuleRecord::runDeferredGenerator(JSGlobalObject* globalObject)
     Vector<Identifier, 4> exportNames;
     JSObject* lazyExportsSource = generator->generate(globalObject, moduleKey(), exportNames, exportValues);
     if (Exception* exception = scope.exception()) [[unlikely]] {
+        exportValues.overflowCheckNotNeeded();
         failed(exception);
+        return;
+    }
+    if (exportValues.hasOverflowed()) [[unlikely]] {
+        failed(throwOutOfMemoryError(globalObject, scope));
         return;
     }
 
@@ -197,7 +202,7 @@ void SyntheticModuleRecord::initializeExports(JSGlobalObject* globalObject, cons
         auto offset = exportSymbolTable->takeNextScopeOffset(NoLockingNecessary);
         exportSymbolTable->add(NoLockingNecessary, Identifiers::starNamespacePrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
         offset = exportSymbolTable->takeNextScopeOffset(NoLockingNecessary);
-        exportSymbolTable->add(NoLockingNecessary, vm.propertyNames->builtinNames().moduleLoaderPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
+        exportSymbolTable->add(NoLockingNecessary, Identifiers::moduleLoaderPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
     }
     for (auto& exportName : exportNames) {
         auto offset = exportSymbolTable->takeNextScopeOffset(NoLockingNecessary);

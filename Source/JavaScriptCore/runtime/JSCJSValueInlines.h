@@ -201,7 +201,7 @@ ALWAYS_INLINE Identifier JSValue::toPropertyKey(JSGlobalObject* globalObject) co
 #if ENABLE(AOT)
     if (isObject() && vm.mayLockBuiltins()) [[unlikely]] {
         AOT::checkNameGivenByBuiltinFunction(globalObject, asCell(), primitive);
-        RETURN_IF_EXCEPTION(scope, vm.propertyNames->emptyIdentifier);
+        RETURN_IF_EXCEPTION(scope, Identifiers::emptyIdentifier());
     }
 #endif
     if (primitive.isSymbol())

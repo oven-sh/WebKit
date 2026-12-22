@@ -182,7 +182,7 @@ bool ErrorInstance::tryReplaceStackTraceByFramesBelow(VM& vm, JSCell* caller, un
         m_stackTrace = nullptr;
         m_returnAddresses = returnAddresses;
         if (m_rareData)
-            m_rareData->stackString = String();
+            m_rareData->stackString = nullptr;
         m_hasErrorInfo = false;
         m_stackStringIsFramesOnly = false;
     }
@@ -373,7 +373,7 @@ void ErrorInstance::finishCreation(VM& vm, StringImpl* message, JSValue cause, S
             messageWithSource = appendSourceToErrorMessage(codeBlock, bytecodeIndex, message, type, appender);
         }
 #if ENABLE(AOT)
-        else if (String quoted = AOT::failedExpressionSource(vm); !quoted.isNull() && !message.isNull()) {
+        else if (String quoted = AOT::failedExpressionSource(vm); !quoted.isNull() && message) {
             ErrorInstance::SourceAppender appender = sourceAppender();
             clearSourceAppender();
             RuntimeType type = runtimeTypeForCause();

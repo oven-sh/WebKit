@@ -1118,7 +1118,11 @@ JSC_DEFINE_JIT_OPERATION(operationHasPrivateNameMegamorphic, EncodedJSValue, (En
 
     bool found = baseObject->hasPrivateField(globalObject, uid);
     Structure* structure = baseObject->structure();
-    if (found) {
+    if (structure->isCompiledStructure()) [[unlikely]] {
+        // The Structure of a compiled object does not say whether it has a private field (JSObject::hasPrivateField): it gets one without a transition.
+        if (propertyCache->considerRepatchingCacheMegamorphic(vm))
+            repatchInBySlowPathCall(callFrame->codeBlock(), *propertyCache, InByKind::PrivateName);
+    } else if (found) {
         if (!structure->isUncacheableDictionary()) [[likely]]
             vm.megamorphicCache()->initAsHasHit(structure->id(), uid);
     } else if (!structure->isDictionary()) // A dictionary can gain the private name without changing its Structure.

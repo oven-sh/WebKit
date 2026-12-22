@@ -96,7 +96,7 @@ JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&);
 JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, ASCIILiteral errorMessage);
 JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, StringImpl* errorMessage);
 #if USE(BUN_JSC_ADDITIONS)
-JS_EXPORT_PRIVATE String withAOTErrorNote(const String& message);
+JS_EXPORT_PRIVATE RefPtr<StringImpl> withAOTErrorNote(const String& message);
 #endif
 JS_EXPORT_PRIVATE Exception* throwSyntaxError(JSGlobalObject*, ThrowScope&);
 JS_EXPORT_PRIVATE Exception* throwSyntaxError(JSGlobalObject*, ThrowScope&, StringImpl* errorMessage);

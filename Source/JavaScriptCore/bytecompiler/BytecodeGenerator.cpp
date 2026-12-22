@@ -1191,7 +1191,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
     // Now declare all variables.
 
     createVariable(Identifiers::starNamespacePrivateName().impl(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
-    createVariable(m_vm.propertyNames->builtinNames().moduleLoaderPrivateName().impl(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
+    createVariable(Identifiers::moduleLoaderPrivateName().impl(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
     if (moduleProgramNode->features() & ImportMetaFeature)
         createVariable(Identifiers::metaPrivateName().impl(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
 
@@ -2602,15 +2602,6 @@ void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode*
             SymbolTable* varSymbolTable = varScope.m_symbolTable;
             ASSERT(varSymbolTable->scopeType() == SymbolTable::ScopeType::VarScope);
             SymbolTableEntry::Fast entry = varSymbolTable->get(NoLockingNecessary, functionName);
-            if (functionName == Identifiers::argumentsAtom().impl() && entry.isNull() && isGeneratorOrAsyncFunctionBodyParseMode(parseMode())) {
-                // The variable is the wrapper's. The function in the block hides it here.
-                RefPtr<RegisterID> scope = newTemporary();
-                OpGetScope::emit(this, scope.get());
-                RefPtr<RegisterID> scopeOfWrapper = newTemporary();
-                OpResolveScope::emit(this, kill(scopeOfWrapper.get()), scope.get(), addConstant(functionName), Dynamic, localScopeDepth());
-                emitPutToScopeDynamic(scopeOfWrapper.get(), functionName, currentValue.get(), DoNotThrowIfNotFound, InitializationMode::NotInitialization);
-                break;
-            }
             if (functionName == Identifiers::argumentsAtom().impl() && entry.isNull()) {
                 // "arguments" might be put in the parameter scope when we have a non-simple
                 // parameter list since "arguments" is visible to expressions inside the

@@ -1,3 +1,6 @@
+// Bun: upstream has --useWasmIPIntLazyParsing on. The second module has a function body that does not validate, and the
+// CompileError is expected from the first call of the function.
+//@ requireOptions("--useWasmIPIntLazyParsing=true")
 // see rdar://170534591
 
 import * as assert from "../assert.js";

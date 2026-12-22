@@ -73,7 +73,7 @@ RefPtr<StringImpl> errorDescriptionForValue(JSGlobalObject* globalObject, JSValu
 {
 #if ENABLE(AOT)
     if (String kind = AOT::primitiveKindForErrorMessage(v); !kind.isNull())
-        return kind;
+        return kind.releaseImpl();
 #endif
     if (v.isString()) {
         auto string = asString(v)->value(globalObject);
@@ -355,8 +355,10 @@ JSObject* createErrorForDuplicateGlobalVariableDeclaration(JSGlobalObject* globa
 JSObject* createErrorForInvalidGlobalFunctionDeclaration(JSGlobalObject* globalObject, const Identifier& ident)
 {
 #if ENABLE(AOT)
-    if (globalObject->structure()->isImmutableProperty(ident.impl())) [[unlikely]]
-        return createTypeError(globalObject, withAOTErrorNote(makeString("Cannot declare '"_s, ident.string(), "': compiled code treats the global '"_s, ident.string(), "' as a constant, so code from a string can't replace it with a top-level function"_s)));
+    if (globalObject->structure()->isImmutableProperty(ident.impl())) [[unlikely]] {
+        String message = withAOTErrorNote(makeString("Cannot declare '"_s, ident.string(), "': compiled code treats the global '"_s, ident.string(), "' as a constant, so code from a string can't replace it with a top-level function"_s));
+        return createTypeError(globalObject, message.impl());
+    }
 #endif
     RefPtr<StringImpl> message = tryMakeString("Can't declare global function '"_s, ident.string(), "': property must be either configurable or both writable and enumerable"_s).releaseImpl();
     if (!message) [[unlikely]]

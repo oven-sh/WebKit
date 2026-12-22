@@ -3792,7 +3792,7 @@ template <class TreeBuilder> typename TreeBuilder::ImportSpecifier Parser<LexerT
         ASSERT(matchSpecIdentifier());
         localNameToken = m_token;
         localName = m_token.m_data.ident;
-        importedName = specifierType == ImportSpecifierType::SourceImport ? m_vm.propertyNames->starSourcePrivateName.impl() : Identifiers::defaultAtom().impl();
+        importedName = specifierType == ImportSpecifierType::SourceImport ? Identifiers::starSourcePrivateName().impl() : Identifiers::defaultAtom().impl();
         next();
         break;
     }

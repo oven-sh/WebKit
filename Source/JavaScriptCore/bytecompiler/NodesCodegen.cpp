@@ -261,7 +261,7 @@ RefPtr<RegisterID> ImportNode::emitBytecode(BytecodeGenerator& generator, Regist
     else
         generator.emitLoad(arguments.argumentRegister(1), jsUndefined());
     generator.emitLoad(arguments.argumentRegister(2), jsNumber(std::to_underlying(m_phase)));
-    Variable moduleLoader = generator.variable(generator.propertyNames().builtinNames().moduleLoaderPrivateName().impl());
+    Variable moduleLoader = generator.variable(Identifiers::moduleLoaderPrivateName().impl());
     RefPtr<RegisterID> scope = generator.emitResolveScope(generator.newTemporary(), moduleLoader);
     generator.emitGetFromScope(arguments.argumentRegister(3), scope.get(), moduleLoader, ThrowIfNotFound);
     return generator.emitCall(generator.finalDestination(dst, importModule.get()), importModule.get(), NoExpectedFunction, arguments, divot(), divotStart(), divotEnd(), DebuggableCall::No);
@@ -761,7 +761,7 @@ RefPtr<RegisterID> ObjectLiteralNode::emitBytecode(BytecodeGenerator& generator,
             ExpressionNode* value = node.m_assign;
             canEvaluateValuesFirst = properties.size() < maxNumberOfValues
                 && (node.m_type & PropertyNode::Constant) && !(node.m_type & ~(PropertyNode::Constant | PropertyNode::Shorthand))
-                && node.name() && !parseIndex(PropertyName(node.name())) && !node.isClassProperty() && !PropertyNode::isUnderscoreProtoSetter(generator.vm(), node)
+                && node.name() && !parseIndex(PropertyName(node.name())) && !node.isClassProperty() && !PropertyNode::isUnderscoreProtoSetter(node)
                 && !(value->isBaseFuncExprNode() && static_cast<BaseFuncExprNode*>(value)->metadata()->superBinding() == SuperBinding::Needed);
             properties.append(&node);
         }

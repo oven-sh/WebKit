@@ -335,7 +335,7 @@ JSC_DEFINE_HOST_FUNCTION(jsInjectedScriptHostPrototypeFunctionArrayIndexes, (JSG
     if (!castedThis)
         return throwVMTypeError(globalObject, scope);
 
-    return JSValue::encode(castedThis->arrayIndexes(globalObject, callFrame));
+    RELEASE_AND_RETURN(scope, JSValue::encode(castedThis->arrayIndexes(globalObject, callFrame)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(jsInjectedScriptHostPrototypeFunctionGetOwnPrivatePropertySymbols, (JSGlobalObject* globalObject, CallFrame* callFrame))

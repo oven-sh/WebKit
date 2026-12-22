@@ -9692,6 +9692,7 @@ static void testTagsInMemory()
     constexpr GPRReg scratch = GPRInfo::argumentGPR2;
     constexpr GPRReg result = GPRInfo::returnValueGPR;
     constexpr FPRReg fpScratch = FPRInfo::fpRegT0;
+    constexpr CCallHelpers::Address valueOnStack(CCallHelpers::stackPointerRegister);
     enum ValueKind : uint32_t { Cell, Int32, Double, Other };
 
     auto encodedInt32 = [](int32_t number) {
@@ -9734,6 +9735,25 @@ static void testTagsInMemory()
         done.link(&jit);
     });
 
+    auto returnWhetherTaken = [&](CCallHelpers& jit, CCallHelpers::Jump taken) {
+        jit.move(CCallHelpers::TrustedImm32(0), result);
+        CCallHelpers::Jump done = jit.jump();
+        taken.link(&jit);
+        jit.move(CCallHelpers::TrustedImm32(1), result);
+        done.link(&jit);
+    };
+    // With the operand in memory as well, the mask goes through the scratch register.
+    auto isCellOnStack = compileWithTagsInMemory([&](CCallHelpers& jit) {
+        jit.push(value);
+        returnWhetherTaken(jit, jit.branchIfCell(valueOnStack));
+        jit.pop(value);
+    });
+    auto isNotCellOnStack = compileWithTagsInMemory([&](CCallHelpers& jit) {
+        jit.push(value);
+        returnWhetherTaken(jit, jit.branchIfNotCell(valueOnStack));
+        jit.pop(value);
+    });
+
     TagsInMemory tags;
     struct EncodedValue {
         uint64_t bits;
@@ -9752,6 +9772,8 @@ static void testTagsInMemory()
     for (const EncodedValue& encoded : values) {
         CHECK_EQ(invoke<uint32_t>(kindOf, encoded.bits, &tags), static_cast<uint32_t>(encoded.kind));
         CHECK_EQ(invoke<uint32_t>(kindOfByExclusion, encoded.bits, &tags), static_cast<uint32_t>(encoded.kind));
+        CHECK_EQ(invoke<uint32_t>(isCellOnStack, encoded.bits, &tags), static_cast<uint32_t>(encoded.kind == Cell));
+        CHECK_EQ(invoke<uint32_t>(isNotCellOnStack, encoded.bits, &tags), static_cast<uint32_t>(encoded.kind != Cell));
     }
 
     auto boxInt32 = compileWithTagsInMemory([&](CCallHelpers& jit) {
@@ -9785,6 +9807,8 @@ static void testTagsInMemory()
     checkSameBytes([&](CCallHelpers& jit) {
         jit.branchIfCell(value);
         jit.branchIfNotCell(value);
+        jit.branchIfCell(valueOnStack);
+        jit.branchIfNotCell(valueOnStack);
         jit.branchIfInt32(value);
         jit.branchIfNotInt32(value);
         jit.branchIfNumber(value);
@@ -9794,6 +9818,8 @@ static void testTagsInMemory()
     }, [&](CCallHelpers& jit) {
         jit.branchTest64(CCallHelpers::Zero, value, GPRInfo::notCellMaskRegister);
         jit.branchTest64(CCallHelpers::NonZero, value, GPRInfo::notCellMaskRegister);
+        jit.branchTest64(CCallHelpers::Zero, valueOnStack, GPRInfo::notCellMaskRegister);
+        jit.branchTest64(CCallHelpers::NonZero, valueOnStack, GPRInfo::notCellMaskRegister);
         jit.branch64(CCallHelpers::AboveOrEqual, value, GPRInfo::numberTagRegister);
         jit.branch64(CCallHelpers::Below, value, GPRInfo::numberTagRegister);
         jit.branchTest64(CCallHelpers::NonZero, value, GPRInfo::numberTagRegister);

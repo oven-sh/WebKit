@@ -4220,7 +4220,7 @@ llintOp(op_restore_generator_locals, OpRestoreGeneratorLocals, macro (size, get,
         loadInlineLiveGeneratorLocals(size, OpRestoreGeneratorLocals, t0, t1, .opRestoreGeneratorLocalsSlow)
         loadGeneratorFrameSlots(size, get, OpRestoreGeneratorLocals, t1, t2, t1, .opRestoreGeneratorLocalsSlow)
         getu(size, OpRestoreGeneratorLocals, m_valueProfile, t7)
-        mulq constexpr (-sizeof(ValueProfile)), t7
+        mulq constexpr (-sizeof(EncodedJSValue)), t7
         addp metadataTable, t7
 
         move cfr, t5
@@ -4230,10 +4230,10 @@ llintOp(op_restore_generator_locals, OpRestoreGeneratorLocals, macro (size, get,
         bpaeq t2, t1, .opRestoreGeneratorLocalsSlow
         loadq [t2], t6
         storeq t6, [t5]
-        storeq t6, constexpr (-sizeof(UnlinkedMetadataTable::LinkingData)) + ValueProfile::m_buckets[t7]
+        storeq t6, constexpr (-sizeof(UnlinkedMetadataTable::LinkingData))[t7]
         addp SlotSize, t2
         subp SlotSize, t5
-        subp constexpr (sizeof(ValueProfile)), t7
+        subp constexpr (sizeof(EncodedJSValue)), t7
         urshiftq 1, t0
         btqnz t0, 1, .opRestoreGeneratorLocalsLoop
         btqnz t0, .opRestoreGeneratorLocalsNextRun

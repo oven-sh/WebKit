@@ -111,7 +111,7 @@ static ISO8601::ExactTime systemUTCEpochNanoseconds(JSGlobalObject* globalObject
 
     double epochMilliseconds = timeClip(overriddenDateNow);
     if (std::isnan(epochMilliseconds)) [[unlikely]] {
-        throwRangeError(globalObject, scope, makeString("Overridden current time "_s, overriddenDateNow, " ms is outside of supported range for Temporal.Now"_s));
+        throwRangeError(globalObject, scope, makeString("Overridden current time "_s, overriddenDateNow, " ms is outside of supported range for Temporal.Now"_s).impl());
         return { };
     }
 

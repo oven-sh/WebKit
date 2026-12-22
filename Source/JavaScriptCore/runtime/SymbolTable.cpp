@@ -424,7 +424,6 @@ void SymbolTable::materializeCachedEntries()
     // the mutator is running itself (heap snapshot analysis). See hasCachedEntriesPending(). No GC allocation.
     if (isCompilationThread() || vm.heap.currentThreadIsDoingGCWork()) [[unlikely]]
         return;
-    ASSERT(Thread::currentSingleton().atomStringTable() == vm.atomStringTable());
     RefPtr<Decoder> decoder = std::exchange(m_cachedEntriesDecoder, nullptr);
     const CachedSymbolTable* record = std::exchange(m_cachedEntries, nullptr);
     decodeSymbolTableEntries(*decoder, *record, *this, m_cachedEntriesScopePartOnly);

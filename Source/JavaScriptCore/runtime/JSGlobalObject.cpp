@@ -1110,7 +1110,7 @@ SUPPRESS_ASAN inline void JSGlobalObject::initStaticGlobals()
         GlobalPropertyInfo(Identifiers::InfinityAtom(), jsNumber(std::numeric_limits<double>::infinity()), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly),
         GlobalPropertyInfo(Identifiers::undefinedAtom(), jsUndefined(), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly),
         // import() loads through the @moduleLoader in scope: this one, unless a module environment or a loader's module scope declares a nearer one.
-        GlobalPropertyInfo(vm.propertyNames->builtinNames().moduleLoaderPrivateName(), moduleLoader(), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly),
+        GlobalPropertyInfo(Identifiers::moduleLoaderPrivateName(), moduleLoader(), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly),
 #if ASSERT_ENABLED
         GlobalPropertyInfo(Identifiers::assertPrivateName(), JSFunction::create(vm(), this, 1, String(), assertCall, ImplementationVisibility::Public), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly),
 #endif
@@ -1958,7 +1958,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     }
 #if ENABLE(SHADOW_REALM)
     if (Options::useShadowRealm())
-        putDirectWithoutTransition(vm, vm.propertyNames->ShadowRealm, shadowRealmConstructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+        putDirectWithoutTransition(vm, Identifiers::ShadowRealmAtom(), shadowRealmConstructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
 #endif
 
     m_moduleLoader.initLater(
@@ -2332,7 +2332,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 
     InternalFieldTuple* asyncContext = InternalFieldTuple::create(vm, internalFieldTupleStructure(), jsUndefined(), jsUndefined());
     putDirectWithoutTransition(
-        vm, vm.propertyNames->builtinNames().asyncContextPrivateName(),
+        vm, Identifiers::asyncContextPrivateName(),
         asyncContext, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
     m_asyncContextData.set(vm, this, asyncContext);
 #endif

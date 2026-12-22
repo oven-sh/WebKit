@@ -2104,7 +2104,11 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         MarkedArgumentBuffer args;
         Vector<Identifier, 4> exportNames;
         JSObject* lazyExportsSource = syntheticSourceProvider->generate(globalObject, moduleKey, exportNames, args);
-        RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
+        RETURN_IF_EXCEPTION(scope, (args.overflowCheckNotNeeded(), promise->rejectWithCaughtException(vm, scope)));
+        if (args.hasOverflowed()) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return promise->rejectWithCaughtException(vm, scope);
+        }
 
         auto lazyExports = hasLiveExports ? SyntheticModuleRecord::LazyExports::Live : SyntheticModuleRecord::LazyExports::ReadOnce;
         auto* moduleRecord = SyntheticModuleRecord::tryCreateWithExportNamesAndValues(globalObject, this, moduleKey, exportNames, args, lazyExportsSource, lazyExports);

@@ -210,7 +210,7 @@ inline JSString* JSFunction::originalName(JSGlobalObject* globalObject)
     if (isHostFunction()) {
 #if ENABLE(AOT)
         if (isCompiledClosure())
-            return jsString(vm, AOT::CompiledCallee::name(this));
+            return jsString(vm, AOT::CompiledCallee::name(this).releaseImpl());
 #endif
         // Mirror the JS path below: build a fresh JSString from the original name stored on
         // NativeExecutable. NativeExecutable is shared and uniquely keyed by name, so this

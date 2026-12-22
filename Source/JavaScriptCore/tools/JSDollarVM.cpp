@@ -5368,7 +5368,7 @@ JSC_DEFINE_HOST_FUNCTION(functionAOTBuiltinMismatches, (JSGlobalObject* globalOb
     JSArray* result = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
     for (auto& mismatch : AOT::BuiltinTable::singleton().mismatches(globalObject)) {
-        result->push(globalObject, jsString(vm, mismatch));
+        result->push(globalObject, jsString(vm, mismatch.impl()));
         RETURN_IF_EXCEPTION(scope, { });
     }
     return JSValue::encode(result);

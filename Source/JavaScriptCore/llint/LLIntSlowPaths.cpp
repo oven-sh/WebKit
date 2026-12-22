@@ -2563,7 +2563,7 @@ LLINT_SLOW_PATH_DECL(slow_path_aot_switch_string)
         if (length >= unlinkedTable.minLength() && length <= unlinkedTable.maxLength()) {
             auto scrutineeString = string->value(globalObject);
             LLINT_CHECK_EXCEPTION();
-            offset = unlinkedTable.offsetForValue(scrutineeString.data.impl());
+            offset = unlinkedTable.offsetForValue(scrutineeString->get());
         }
         if (StringImpl* impl = string->tryGetValueImpl(); impl && impl->isAtom())
             AOT::Interpreter::rememberSwitchTarget(globalObject, pc, *impl, offset);

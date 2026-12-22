@@ -33,6 +33,7 @@
 #include "BytecodeStructs.h"
 #include "InstructionStream.h"
 #include "JSCJSValueInlines.h"
+#include "JSWebAssemblyArray.h"
 #include "JSWebAssemblyStruct.h"
 #include "Options.h"
 #include "StackAlignment.h"
@@ -1262,7 +1263,12 @@ static uint8_t inlineAccessSizeFor(const StorageType& storageType, GCFieldAccess
 
 static IPInt::ArrayGetSetMetadata arrayGetSetMetadata(const ModuleInformation& info, TypeSignatureIndex index, GCFieldAccess access, uint8_t length)
 {
-    SUPPRESS_UNCOUNTED_ARG return { index.rawIndex(), inlineAccessSizeFor(info.rtt(index).elementType().type, access), length };
+    SUPPRESS_UNCOUNTED_ARG uint8_t inlineAccessSize = inlineAccessSizeFor(info.rtt(index).elementType().type, access);
+    // The inline path reads elements at alignedOffsetOfData(). Only the slow path adds the padding
+    // that keeps them off the shape word in a process that runs a compiled image.
+    if (inlineAccessSize && JSWebAssemblyArray::paddingOverShapeWord(inlineAccessSize))
+        inlineAccessSize = 0;
+    return { index.rawIndex(), inlineAccessSize, length };
 }
 
 static IPInt::StructGetSetMetadata structGetSetMetadata(const RTT& structRTT, uint32_t fieldIndex, GCFieldAccess access, uint8_t length)

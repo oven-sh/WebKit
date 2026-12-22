@@ -157,7 +157,7 @@ String TemporalZonedDateTime::toString(JSGlobalObject* globalObject, const Preci
     // Step 7: Let offsetNanoseconds be GetOffsetNanosecondsFor(timeZone, epochNs).
     auto offsetOpt = TemporalCore::getOffsetNanosecondsFor(m_timeZone, roundedExact);
     if (!offsetOpt) [[unlikely]] {
-        throwRangeError(globalObject, scope, offsetOpt.error().message);
+        throwRangeError(globalObject, scope, offsetOpt.error().message.impl());
         return { };
     }
 

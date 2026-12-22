@@ -184,6 +184,21 @@ static void countParsedPattern(VM& vm)
 #endif
 }
 
+static bool matchesAsCompiledProgram(VM& vm)
+{
+    // validateRegExpFlatProgram lets a shell that runs no compiled program test the flat program.
+    bool result = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
+#if ENABLE(AOT)
+    result |= Options::useRegExpImageMode();
+#endif
+    return result;
+}
+
+static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
+{
+    return matchesAsCompiledProgram(vm) || !Options::useRegExpJIT() ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
+}
+
 void RegExp::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
@@ -215,7 +230,8 @@ void RegExp::finishCreation(VM& vm)
     }
 
     countParsedPattern(vm);
-    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, vm.hasCompiledCode() ? Yarr::PatternAnalysis::CharacterClassForms : Yarr::PatternAnalysis::Skipped);
+    // updateMetadataFromPattern() builds the metadata once, so this pattern has to find the class forms that the pattern of a compile would find.
+    Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, patternAnalysisFor(vm) == Yarr::PatternAnalysis::Performed ? Yarr::PatternAnalysis::CharacterClassForms : Yarr::PatternAnalysis::Skipped);
     if (!isValid()) {
         m_state = ParseError;
         return;
@@ -453,21 +469,6 @@ std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-
-static bool matchesAsCompiledProgram(VM& vm)
-{
-    // validateRegExpFlatProgram lets a shell that runs no compiled program test the flat program.
-    bool result = vm.hasCompiledCode() || Options::validateRegExpFlatProgram();
-#if ENABLE(AOT)
-    result |= Options::useRegExpImageMode();
-#endif
-    return result;
-}
-
-static Yarr::PatternAnalysis patternAnalysisFor(VM& vm)
-{
-    return matchesAsCompiledProgram(vm) || !Options::useRegExpJIT() ? Yarr::PatternAnalysis::Performed : Yarr::PatternAnalysis::Skipped;
-}
 
 static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yarr::YarrPattern& pattern, const String& source, Yarr::ErrorCode& errorCode)
 {

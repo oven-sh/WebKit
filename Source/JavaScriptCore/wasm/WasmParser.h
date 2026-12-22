@@ -58,6 +58,10 @@ namespace FailureHelper {
 template<typename T>
 inline String makeString(const T& failure) { return WTF::toString(failure); }
 
+// A name goes into the message whole: WTF::toString() would print it up to its first NUL.
+inline String makeString(const String& text) { return text; }
+inline String makeString(const AtomString& text) { return text.string(); }
+
 // So that a message is put together by the same code whatever its parts are.
 struct MessagePart {
     const void* value;

@@ -418,7 +418,7 @@ JSString* JSExactLengthJoiner::joinImpl(JSGlobalObject* globalObject, const doub
 
     String result = m_separator.is8Bit() ? joinInt32s<Latin1Character>(globalObject, data, length, m_separator.span8(), totalLength) : joinInt32s<char16_t>(globalObject, data, length, m_separator.span16(), totalLength);
     RETURN_IF_EXCEPTION(scope, { });
-    return jsString(vm, WTF::move(result));
+    return jsString(vm, result.releaseImpl());
 }
 #endif
 

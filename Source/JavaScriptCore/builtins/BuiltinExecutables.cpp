@@ -344,7 +344,7 @@ FunctionExecutable* BuiltinExecutables::linkFromText(BuiltinCodeIndex index, Int
 {
     int start = s_JSCBuiltinSourceStarts[static_cast<unsigned>(index)];
     int length = s_JSCBuiltinSourceMetadata[static_cast<unsigned>(index)].sourceLength;
-    return executableFor(index)->link(m_vm, nullptr, SourceCode { m_combinedSourceProvider.copyRef(), start, start + length }, std::nullopt, intrinsic);
+    return executableFor(index)->link(m_vm, nullptr, SourceCode { m_combinedSourceProvider.copyRef(), start, start + length }, nullptr, std::nullopt, intrinsic);
 }
 
 BuiltinCode BuiltinExecutables::codeFor(BuiltinCodeIndex index, Intrinsic intrinsic)

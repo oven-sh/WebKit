@@ -359,7 +359,7 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
             auto result = AOT::PropertyWalk::forEachOwnPropertyAsCreatedAfterPreparingInline(globalObject, source, [&](const AOT::PropertyWalk::OwnProperty& property) {
                 if ((property.attributes & PropertyAttribute::DontEnum) || PropertyName(property.name).isPrivateName())
                     return IterationStatus::Continue;
-                if (property.name == vm.propertyNames->underscoreProto.impl())
+                if (property.name == Identifiers::underscoreProtoAtom().impl())
                     return IterationStatus::Done;
                 properties.append(property.name);
                 values.appendWithCrashOnOverflow(property.value);

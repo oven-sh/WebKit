@@ -7130,6 +7130,12 @@ public:
         return branchTest64(cond, mask, reg);
     }
 
+    Jump branchTest64(ResultCondition cond, Address address, Address mask)
+    {
+        load64(mask, scratchRegister());
+        return branchTest64(cond, address, scratchRegister());
+    }
+
     Jump branchTest64(ResultCondition cond, BaseIndex address, TrustedImm32 mask = TrustedImm32(-1))
     {
         if (mask.m_value == -1)

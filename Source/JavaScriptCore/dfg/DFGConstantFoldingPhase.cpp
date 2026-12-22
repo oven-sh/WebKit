@@ -1477,8 +1477,7 @@ private:
 
                     UniquedStringImpl* impl = entry.key();
                     for (unsigned i = 0; i < Node::numberOfDescriptorSlots; ++i) {
-                        // The fields are loaded by offset, so each must be a plain value.
-                        if (impl == descriptorKeyImpls[i] && !(entry.attributes() & PropertyAttribute::AccessorOrCustomAccessorOrValue)) {
+                        if (impl == descriptorKeyImpls[i]) {
                             offsets[i] = entry.offset();
                             return true;
                         }
