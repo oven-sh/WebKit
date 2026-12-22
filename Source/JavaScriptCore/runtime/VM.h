@@ -687,6 +687,8 @@ public:
     // getHostFunction() without the JIT. With it JITThunks remembers them.
     class HostFunctionExecutables;
     std::unique_ptr<HostFunctionExecutables> m_hostFunctionExecutables;
+    class DetachingWatchpointSets;
+    std::unique_ptr<DetachingWatchpointSets> m_detachingWatchpointSets;
     unsigned m_numberOfRealmsInitialized { 0 };
 
     const Ref<DeferredWorkTimer> deferredWorkTimer;
@@ -1193,6 +1195,10 @@ public:
     void didEnterFromOutside() { ++m_entryCountFromOutside; }
 
     WatchpointSet* ensureWatchpointSetForImpureProperty(UniquedStringImpl*);
+
+    // For a typed array without an ArrayBuffer. The set fires when an ArrayBuffer that it has got since is detached.
+    WatchpointSet& ensureDetachingWatchpointSet(JSArrayBufferView*);
+    void didDetach(JSArrayBufferView*);
     
     JS_EXPORT_PRIVATE void addImpureProperty(UniquedStringImpl*);
     

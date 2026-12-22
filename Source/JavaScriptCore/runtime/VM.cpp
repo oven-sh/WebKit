@@ -78,6 +78,7 @@
 #include "JITThunks.h"
 #include "JITWorklist.h"
 #include "JSAPIValueWrapper.h"
+#include "JSArrayBufferView.h"
 #include "JSBigInt.h"
 #include "JSCellButterflyInlines.h"
 #include "JSGlobalObject.h"
@@ -309,6 +310,35 @@ private:
     }
 
     HashMap<Key, Weak<NativeExecutable>, KeyHash> m_executables;
+};
+
+class VM::DetachingWatchpointSets final : public WeakHandleOwner {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DetachingWatchpointSets);
+public:
+    WatchpointSet& ensure(JSArrayBufferView* view)
+    {
+        if (auto found = m_entries.find(view); found != m_entries.end())
+            return *found->value.set;
+        // To make a Weak can finalize others, so it is made before the map changes.
+        Entry entry { Weak<JSArrayBufferView>(view, this), WatchpointSet::create(IsWatched) };
+        return *m_entries.add(view, WTF::move(entry)).iterator->value.set;
+    }
+
+    RefPtr<WatchpointSet> take(JSArrayBufferView* view) { return m_entries.take(view).set; }
+
+private:
+    struct Entry {
+        Weak<JSArrayBufferView> view;
+        RefPtr<WatchpointSet> set;
+    };
+
+    FinalizeResult finalize(Handle<Unknown> handle, void*) final
+    {
+        m_entries.remove(static_cast<JSArrayBufferView*>(handle.get().asCell()));
+        return FinalizeResult::KeepImpl;
+    }
+
+    HashMap<JSArrayBufferView*, Entry> m_entries;
 };
 
 static bool vmCreationShouldCrash = false;
@@ -1836,6 +1866,22 @@ WatchpointSet* VM::ensureWatchpointSetForImpureProperty(UniquedStringImpl* prope
     if (result.isNewEntry)
         result.iterator->value = WatchpointSet::create(IsWatched);
     return result.iterator->value.get();
+}
+
+WatchpointSet& VM::ensureDetachingWatchpointSet(JSArrayBufferView* view)
+{
+    ASSERT(!view->hasArrayBuffer());
+    if (!m_detachingWatchpointSets)
+        m_detachingWatchpointSets = makeUnique<DetachingWatchpointSets>();
+    return m_detachingWatchpointSets->ensure(view);
+}
+
+void VM::didDetach(JSArrayBufferView* view)
+{
+    if (!m_detachingWatchpointSets) [[likely]]
+        return;
+    if (RefPtr<WatchpointSet> watchpointSet = m_detachingWatchpointSets->take(view))
+        watchpointSet->fireAll(*this, "Array buffer was detached");
 }
 
 void VM::addImpureProperty(UniquedStringImpl* propertyName)

@@ -283,6 +283,7 @@ void JSArrayBufferView::detachFromArrayBuffer()
         m_vector.clear();
         realm()->notifyArrayBufferDetaching();
     }
+    vm().didDetach(this);
     didMoveStorage();
 }
 
