@@ -145,7 +145,7 @@ void findInPropertyTable(StubAssembler& jit, const ObjectLookupRegisters& r, Jum
     isUnknown.append(jit.branchTestPtr(CCallHelpers::Zero, r.size));
     jit.loadPtr(Address(r.size, PropertyTable::offsetOfIndexVector()), r.vector);
     jit.load32(Address(r.size, PropertyTable::offsetOfIndexSize()), r.size);
-    jit.load32(Address(r.uid, StringImpl::flagsOffset()), r.index);
+    jit.load32(Address(r.uid, StringImpl::hashAndFlagsOffset()), r.index);
     Jump isNoSymbol = jit.branchTest32(CCallHelpers::Zero, r.index, TrustedImm32(StringImpl::flagIsSymbol()));
     jit.load32(Address(r.uid, OBJECT_OFFSETOF(SymbolImpl::StaticSymbolImpl, m_hashForSymbolShiftedWithFlagCount)), r.index);
     isNoSymbol.link(&jit);
@@ -485,7 +485,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     }
 
     hasOwnLookup.link(&jit);
-    isUnknown.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.uid, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
+    isUnknown.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.uid, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
     JumpList isNotCompiledObject = branchIfNotCompiledObjectOfThisImage(jit, r.object);
     answerByFieldRecordAndReturn(jit, question, r, name, isUnknown);
     jit.branchTest32(CCallHelpers::Zero, Address(r.object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)).linkTo(askObjectAbove, &jit);
@@ -553,14 +553,14 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
 static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg otherScratch)
 {
     constexpr int32_t increment = 2;
-    static_assert(StringImpl::lengthMemoryOffset() == sizeof(uint32_t) && StringImpl::refCountOfStaticString() == 1);
+    static_assert(StringImpl::refCountOfStaticString() == 1);
     {
         Ref<StringImpl> sample = StringImpl::create("sample"_s);
         uint32_t count;
-        memcpy(&count, sample.ptr(), sizeof(count));
+        memcpy(&count, reinterpret_cast<const uint8_t*>(sample.ptr()) + StringImpl::refCountOffset(), sizeof(count));
         RELEASE_ASSERT(sample->hasOneRef() && count == increment);
     }
-    const Address count(uid);
+    const Address count(uid, StringImpl::refCountOffset());
     Jump isStatic = jit.branchTest32(CCallHelpers::NonZero, count, TrustedImm32(StringImpl::refCountOfStaticString()));
 #if CPU(X86_64)
     UNUSED_PARAM(scratch);
@@ -610,7 +610,7 @@ static void addToDictionary(StubAssembler& jit, const ObjectLookupRegisters& r, 
     jit.getEffectiveAddress(BaseIndex(r.vector, r.size, CCallHelpers::TimesFour), entries);
     hasAddresses.link(&jit);
 
-    jit.load32(Address(r.uid, StringImpl::flagsOffset()), scratch);
+    jit.load32(Address(r.uid, StringImpl::hashAndFlagsOffset()), scratch);
     jit.urshift32(TrustedImm32(StringImpl::s_flagCount), scratch);
     cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(static_cast<int32_t>(StringHasher::computeLiteralHashAndMaskTop8Bits("then"_s)))));
     cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(static_cast<int32_t>(StringHasher::computeLiteralHashAndMaskTop8Bits("__proto__"_s)))));
@@ -693,7 +693,7 @@ static void addToDictionary(StubAssembler& jit, const ObjectLookupRegisters& r, 
     jit.load64(Address(structure, Structure::seenPropertiesOffset()), scratch);
     jit.or64(r.uid, scratch);
     jit.store64(scratch, Address(structure, Structure::seenPropertiesOffset()));
-    jit.load32(Address(r.uid, StringImpl::flagsOffset()), scratch);
+    jit.load32(Address(r.uid, StringImpl::hashAndFlagsOffset()), scratch);
     jit.urshift32(TrustedImm32(StringImpl::s_flagCount), scratch);
     jit.xor32(Address(structure, Structure::propertyHashOffset()), scratch);
     jit.store32(scratch, Address(structure, Structure::propertyHashOffset()));
@@ -710,7 +710,7 @@ void replaceOwnValueAndReturn(StubAssembler& jit, SlotOperation operation, const
     const GPRReg storage = r.vector;
     RELEASE_ASSERT(attributesThatForbid <= UINT8_MAX && noOverlap(value, r.receiver, r.name, r.uid, r.object, r.structure, r.size, r.vector, r.index));
 
-    cannot.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.uid, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
+    cannot.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.uid, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
     cannot.append(jit.branchTest32(CCallHelpers::Zero, Address(r.uid, StringImpl::lengthMemoryOffset())));
     jit.move(r.receiver, owner);
     Jump isOrdinary = jit.branch8(CCallHelpers::Equal, Address(owner, JSCell::typeInfoTypeOffset()), TrustedImm32(FinalObjectType));

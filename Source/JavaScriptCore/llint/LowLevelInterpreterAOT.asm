@@ -61,6 +61,8 @@ const CompactTableIndex = constexpr (AOT::CompactTable::offsetOfIndex())
 
 const InstanceHasInstanceUID = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.hasInstanceUID))
 const InstancePrototypeUID = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.prototypeUID))
+const InstanceDoneUID = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.doneUID))
+const InstanceValueUID = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.valueUID))
 const InstanceDefaultHasInstanceFunction = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.defaultHasInstanceFunction))
 const InstanceFunctionAllocations = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.functionAllocationEntries))
 const InstanceClonedArgumentsAllocator = constexpr (AOT_INSTANCE_OFFSET(propertyCaches.clonedArgumentsAllocator))
@@ -4466,9 +4468,7 @@ aotOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, re
         end
 
         macro loadNameAndReadCompiledResult(offsetOfName, slow, done)
-            loadp CodeBlock[cfr], t1
-            loadp CodeBlock::m_vm[t1], t1
-            loadp VM::propertyNames[t1], t1
+            loadTableInstance(t1, slow)
             loadp offsetOfName[t1], t1
             getFromCompiledObject(slow, done)
         end
@@ -4487,7 +4487,7 @@ aotOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, re
         end)
 
     .readsDoneOfCompiledResult:
-        loadNameAndReadCompiledResult(constexpr AOT::Interpreter::offsetOfDoneAmongPropertyNames, .asksForDone, .hasDone)
+        loadNameAndReadCompiledResult(InstanceDoneUID, .asksForDone, .hasDone)
 
     .hasDone:
         storeVariable(get, m_done, t0, t1)
@@ -4506,7 +4506,7 @@ aotOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, re
         end)
 
     .readsValueOfCompiledResult:
-        loadNameAndReadCompiledResult(constexpr AOT::Interpreter::offsetOfValueAmongPropertyNames, .asksForValue, .hasValueOfResult)
+        loadNameAndReadCompiledResult(InstanceValueUID, .asksForValue, .hasValueOfResult)
 
     .hasValueOfResult:
         storeVariable(get, m_value, t0, t1)

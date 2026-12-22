@@ -186,7 +186,6 @@ export default b.declarations(
         uses: { value: b.inspected },
         length: 1,
         boxedCallStub: "ArrayIsArray",
-        nativeSymbols: ["arrayConstructorIsArray"],
         implementation: b.inline("ArrayIsArray", { otherwise: b.hostCall }),
       },
       of: [

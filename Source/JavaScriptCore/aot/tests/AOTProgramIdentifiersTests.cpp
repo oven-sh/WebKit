@@ -333,8 +333,8 @@ static void testEngineNamesAreAtomsOfImage(LoadedProgram& program)
         uint32_t number = numbers[firstCharacterAmongEngineNames + character];
         AOT_TEST_CHECK(number && vm.smallStrings.singleCharacterStringRep(character).ptr() == atomOfImage(number));
     }
-    AOT_TEST_CHECK(vm.propertyNames->length.impl() == atomOfImage(findNumber(PropertyKeyKind::Text, "length"_s)));
-    AOT_TEST_CHECK(vm.propertyNames->awaitKeyword.impl() == atomOfImage(findNumber(PropertyKeyKind::Text, "await"_s)));
+    AOT_TEST_CHECK(Identifiers::lengthAtom().impl() == atomOfImage(findNumber(PropertyKeyKind::Text, "length"_s)));
+    AOT_TEST_CHECK(Identifiers::awaitAtom().impl() == atomOfImage(findNumber(PropertyKeyKind::Text, "await"_s)));
 }
 
 static void testTableOfIdentifiers()
@@ -414,7 +414,7 @@ static void testEmptyTextIsTheEngines(LoadedProgram& program)
     VM& vm = program.vm();
     ProgramIdentifiers table(vm, *Image::current());
     uint32_t number = findNumber(PropertyKeyKind::Text, ""_s);
-    UniquedStringImpl* empty = vm.propertyNames->emptyIdentifier.impl();
+    UniquedStringImpl* empty = Identifiers::emptyIdentifier().impl();
     AOT_TEST_CHECK(empty == StringImpl::empty());
 
     AOT_TEST_CHECK(hasNoHeader(number));
@@ -422,7 +422,7 @@ static void testEmptyTextIsTheEngines(LoadedProgram& program)
     AOT_TEST_CHECK(table.numberOf(empty) == number);
 
     AOT_TEST_CHECK(table.uid(number) == empty);
-    AOT_TEST_CHECK(table.identifier(number) == vm.propertyNames->emptyIdentifier);
+    AOT_TEST_CHECK(table.identifier(number) == Identifiers::emptyIdentifier());
     AOT_TEST_CHECK(table.symbols().find(number) == empty);
     AOT_TEST_CHECK(table.tryGetIdentifierConcurrently(number) == empty);
     AOT_TEST_CHECK(table.numberOf(empty) == number);

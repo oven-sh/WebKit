@@ -87,7 +87,7 @@ static void testStubsFindTheirWordsBeforeFirstUse(LoadedProgram& program)
 
     AOT_TEST_CHECK(words.hashedSlots && words.front[0].plane && words.front[0].rowsForStructureIDZero);
     AOT_TEST_CHECK(words.namesOfTexts && words.missesOfPairs);
-    AOT_TEST_CHECK(words.hasInstanceUID == vm.propertyNames->hasInstanceSymbol.impl() && words.prototypeUID == vm.propertyNames->prototype.impl());
+    AOT_TEST_CHECK(words.hasInstanceUID == Identifiers::hasInstanceSymbol().impl() && words.prototypeUID == Identifiers::prototypeAtom().impl());
     AOT_TEST_CHECK(words.defaultHasInstanceFunction == program.realm()->functionProtoHasInstanceSymbolFunction() && words.holderOfDefaultHasInstanceFunction == program.realm()->functionPrototype());
 }
 
@@ -331,7 +331,7 @@ static void testBorrowedTextOfStringIsCountedWithoutImage()
     memsetSpan(std::span { text }, 'a');
     Realms realms;
     VM& vm = realms.vm();
-    Strong<JSString> string(vm, jsString(vm, String(StringImpl::createWithoutCopying(std::span<const Latin1Character> { text }))));
+    Strong<JSString> string(vm, jsString(vm, StringImpl::createWithoutCopying(std::span<const Latin1Character> { text })));
     vm.heap.collectNow(Sync, CollectionScope::Full);
     AOT_TEST_CHECK(vm.heap.extraMemorySize() >= sizeof(text));
     string.clear();

@@ -2036,19 +2036,16 @@ void OMGIRGenerator::finishFrameSetup(CCallHelpers& jit, B3::Air::GenerationCont
     m_stackOverflows->append(emitStackCheck(jit, site, checkSize));
     if (!isFirstCheck)
         return;
+    // Air only stores or pushes callee saves before the check, and code that runs without the frame writes none that the frame saves, so the stub finds the caller's values in them.
     context.addLatePath(Origin(), [this](CCallHelpers& jit) {
-        AllowMacroScratchRegisterUsage allowScratch(jit);
         m_stackOverflows->link(&jit);
-        B3::Air::Code& code = m_proc.code();
-        RegisterAtOffsetList saves = code.calleeSaveRegisterAtOffsetList();
-        int32_t stackSpace = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(saves.registerCount() * sizeof(Register));
-        for (const RegisterAtOffset& save : saves)
-            RELEASE_ASSERT(save.offset() >= -stackSpace);
-        jit.addPtr(CCallHelpers::TrustedImm32(-stackSpace), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
-        if (code.frameLayout().calleeSaveForm == B3::Air::CalleeSaveForm::Stored)
-            jit.emitSave(saves);
-        jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ExceptionType::StackOverflow)), GPRInfo::argumentGPR1);
-        emitCallToThrowStub(jit);
+#if ENABLE(AOT)
+        if (m_context.codeForImage) {
+            m_context.codeForImage->recorder.jump({ AOT::SymbolSpace::WebAssembly, imageSymbolOf(ImageStub::ThrowStackOverflow) });
+            return;
+        }
+#endif
+        jit.jumpThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(throwStackOverflowFromWasmPrologueThunkGenerator).code()));
     });
 }
 

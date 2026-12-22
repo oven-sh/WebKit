@@ -194,7 +194,7 @@ void generateStringEqualsCharacters(StubAssembler& jit)
     jit.loadPtr(Address(subject, JSString::offsetOfValue()), fiber);
     Jump isRope = jit.branchIfRopeStringImpl(fiber);
     isNotEqual.append(jit.branch32(CCallHelpers::NotEqual, Address(fiber, StringImpl::lengthMemoryOffset()), TrustedImm32(length)));
-    needsOperation.append(jit.branchTest32(CCallHelpers::Zero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    needsOperation.append(jit.branchTest32(CCallHelpers::Zero, Address(fiber, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
     jit.loadPtr(Address(fiber, StringImpl::dataOffset()), characters);
     Label hasCharacters = jit.label();
     jit.zeroExtend32ToWord(place, expected);
@@ -301,7 +301,7 @@ void generateStringEqualsLiteralOfLength(StubAssembler& jit)
     Jump hasLength = jit.branch32(CCallHelpers::Equal, Address(fiber, StringImpl::lengthMemoryOffset()), TrustedImm32(length));
     jit.returnFlagsConstant(false);
     hasLength.link(&jit);
-    Jump is16Bit = jit.branchTest32(CCallHelpers::Zero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    Jump is16Bit = jit.branchTest32(CCallHelpers::Zero, Address(fiber, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     jit.loadPtr(Address(fiber, StringImpl::dataOffset()), characters);
     Label hasCharacters = jit.label();
     loadPackedCharacters(jit, length, characters, packed);
@@ -343,7 +343,7 @@ void generateStringEqualsLiteralOfLength(StubAssembler& jit)
         auto packPiece = [&] {
             jit.loadPtr(Address(fiber, JSString::offsetOfValue()), fiber);
             hasOtherPiece.append(jit.branchIfRopeStringImpl(fiber));
-            hasOtherPiece.append(jit.branchTest32(CCallHelpers::Zero, Address(fiber, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+            hasOtherPiece.append(jit.branchTest32(CCallHelpers::Zero, Address(fiber, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
             jit.load32(Address(fiber, StringImpl::lengthMemoryOffset()), count);
             jit.loadPtr(Address(fiber, StringImpl::dataOffset()), fiber);
             Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
@@ -417,7 +417,7 @@ void generateStringSwitchCase(StubAssembler& jit)
     jit.bindEntry(jit.key());
     jit.loadPtr(Address(subject, JSString::offsetOfValue()), characters);
     Jump isRope = jit.branchIfRopeStringImpl(characters);
-    needsOperation.append(jit.branchTest32(CCallHelpers::Zero, Address(characters, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    needsOperation.append(jit.branchTest32(CCallHelpers::Zero, Address(characters, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
     jit.load32(Address(characters, StringImpl::lengthMemoryOffset()), length);
     jit.loadPtr(Address(characters, StringImpl::dataOffset()), characters);
 
@@ -529,7 +529,7 @@ void generateNarrowCharactersOfString(StubAssembler& jit)
     jit.loadPtr(Address(string, JSString::offsetOfValue()), value);
     Jump isRope = jit.branchIfRopeStringImpl(value);
     jit.loadPtr(Address(value, StringImpl::dataOffset()), characters);
-    jit.load32(Address(value, StringImpl::flagsOffset()), flags);
+    jit.load32(Address(value, StringImpl::hashAndFlagsOffset()), flags);
     jit.load32(Address(value, StringImpl::lengthMemoryOffset()), length);
     Jump is16Bit = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(StringImpl::flagIs8Bit()));
     jit.returnToCaller();

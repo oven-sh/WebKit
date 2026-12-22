@@ -303,8 +303,7 @@ static bool isFunctionThatListsNames(Instance* instance, JSObject* object, Uniqu
     bool listsNames = object->type() == SlimClosureWithPropertiesType || (object->type() == CompiledClosureType && !uncheckedDowncast<Closure>(object)->classData());
     if (!listsNames || object->structure()->realm() != instance->globalObject)
         return false;
-    const CommonIdentifiers& names = *instance->vm->propertyNames;
-    return uid != names.length && uid != names.name && uid != names.prototype && uid != names.underscoreProto;
+    return uid != Identifiers::lengthAtom() && uid != Identifiers::nameAtom() && uid != Identifiers::prototypeAtom() && uid != Identifiers::underscoreProtoAtom();
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadRunningNoCode, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
@@ -975,7 +974,7 @@ KeyName nameOfKeyWithoutAllocating(JSGlobalObject* globalObject, JSCell* key, Ke
     }
     if (std::optional<uint32_t> index = parseIndex(*text))
         return { KeyNameKind::Index, nullptr, *index };
-    if (text == globalObject->vm().propertyNames->underscoreProto.impl())
+    if (text == Identifiers::underscoreProtoAtom().impl())
         return { };
     return { KeyNameKind::Name, static_cast<UniquedStringImpl*>(text) };
 }
@@ -1054,7 +1053,7 @@ void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* funct
     if (name.isString()) {
         auto text = asString(name)->value(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
-        if (text->startsWith("function "_s) && text->contains("[native code]"_s))
+        if (startsWith(text, "function "_s) && contains(text, "[native code]"_s))
             return;
     }
     JSObject* prototype = globalObject->objectPrototype();
@@ -1064,7 +1063,7 @@ void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* funct
         return !isMember;
     });
     if (isMember)
-        throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage());
+        throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage().impl());
 }
 
 UniquedStringImpl* atomOfKey(JSValue key)

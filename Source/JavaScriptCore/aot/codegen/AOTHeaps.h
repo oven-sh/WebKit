@@ -139,7 +139,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(RegExpObject_regExpAndFlags, RegExpObject::offsetOfRegExpAndFlags(), Mutable, RegExpState) \
     v(RegExpObject_lastIndex, RegExpObject::offsetOfLastIndex(), Mutable, RegExpState) \
     v(StringImpl_data, StringImpl::dataOffset(), ImmutableInnerPointer, StringStorage) \
-    v(StringImpl_hashAndFlags, StringImpl::flagsOffset(), Mutable, StringStorage) \
+    v(StringImpl_hashAndFlags, StringImpl::hashAndFlagsOffset(), Mutable, StringStorage) \
     v(StringImpl_length, StringImpl::lengthMemoryOffset(), Immutable, StringStorage) \
     v(Structure_bitField, Structure::bitFieldOffset(), Mutable, RuntimeState) \
     v(Structure_indexingModeIncludingHistory, Structure::indexingModeIncludingHistoryOffset(), Immutable, RuntimeState) \
@@ -188,7 +188,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(WeakMapBucket_key, WeakMapBucket<WeakMapBucketDataKeyValue>::offsetOfKey(), Mutable, weakTableEntries) \
     v(JSString_word, JSRopeString::offsetOfFiber0(), OutsideDeclaredEffects, JSRopeString_fiber0) \
     v(JSRopeString_flags, JSRopeString::offsetOfFlags(), Mutable, JSRopeString_fiber0) \
-    v(StringImpl_width, StringImpl::flagsOffset(), OutsideDeclaredEffects, StringImpl_hashAndFlags) \
+    v(StringImpl_width, StringImpl::hashAndFlagsOffset(), OutsideDeclaredEffects, StringImpl_hashAndFlags) \
     v(JSString_flags, JSCell::typeInfoFlagsOffset(), OutsideDeclaredEffects, JSCell_typeInfoFlags) \
     v(VM_heap_barrierThreshold, VM::offsetOfHeapBarrierThreshold(), OutsideDeclaredEffects, VM_heapState) \
     v(VM_heap_mutatorShouldBeFenced, VM::offsetOfHeapMutatorShouldBeFenced(), OutsideDeclaredEffects, VM_heapState)

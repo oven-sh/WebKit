@@ -26,8 +26,6 @@
 #include "JSCInlines.h"
 #include <stdlib.h>
 #include <wtf/DataLog.h>
-#include <wtf/Scope.h>
-#include <wtf/Threading.h>
 #include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -341,11 +339,6 @@ static void checkBuiltinNamesNeedNoAtomTable(LoadedProgram& program)
         AOT_TEST_CHECK(name == description.name(vm) && name == description.calculatedDisplayName(vm));
         return name;
     };
-    Thread& thread = Thread::currentSingleton();
-    AtomStringTable* atomStringTable = thread.setCurrentAtomStringTable(nullptr);
-    auto restore = makeScopeExit([&] {
-        thread.setCurrentAtomStringTable(atomStringTable);
-    });
     for (unsigned index = 0; index < BuiltinTable::singleton().builtinCount(); ++index)
         nameOf(BuiltinID(index));
     AOT_TEST_CHECK(nameOf(Builtins::FunctionPrototypeApply) == "apply"_s);

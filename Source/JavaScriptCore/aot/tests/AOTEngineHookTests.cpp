@@ -230,9 +230,9 @@ static void testPropertyRunFlags()
     Identifier b = Identifier::fromString(vm, "b"_s);
     std::pair<std::array<UniquedStringImpl*, 2>, CreatorFlags> nameLists[] = {
         { { a.impl(), b.impl() }, { false, false, true, 2 } },
-        { { a.impl(), vm.propertyNames->then.impl() }, { true, false, true, 2 } },
-        { { vm.propertyNames->underscoreProto.impl(), a.impl() }, { false, true, true, 2 } },
-        { { a.impl(), vm.propertyNames->iteratorSymbol.impl() }, { false, false, false, 2 } },
+        { { a.impl(), Identifiers::thenAtom().impl() }, { true, false, true, 2 } },
+        { { Identifiers::underscoreProtoAtom().impl(), a.impl() }, { false, true, true, 2 } },
+        { { a.impl(), Identifiers::iteratorSymbol().impl() }, { false, false, false, 2 } },
     };
     AOT_TEST_CHECK(flagsOf(baseOfRuns) == CreatorFlags({ false, false, true, 0 }));
     for (auto& [nameArray, expected] : nameLists) {
@@ -618,7 +618,7 @@ static void testCreateWithProperties(LoadedProgram& program)
 
     UniquedStringImpl* repeated[] = { names[0], names[1], names[0] };
     AOT_TEST_CHECK(!Structure::createWithProperties(vm, empty, repeated));
-    UniquedStringImpl* present[] = { names[0], vm.propertyNames->length.impl() };
+    UniquedStringImpl* present[] = { names[0], Identifiers::lengthAtom().impl() };
     AOT_TEST_CHECK(!Structure::createWithProperties(vm, created, present));
 }
 

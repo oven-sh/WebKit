@@ -101,7 +101,7 @@ const indexSearch = (inlineBuiltin: string, startingPosition: b.TableType) =>
     implementation: b.inline(inlineBuiltin, { otherwise: b.hostCall }),
   }) satisfies b.FunctionField;
 
-const padded = (inlineBuiltin: string, nativeSymbol: string) =>
+const padded = (inlineBuiltin: string) =>
   [
     {
       this: receiver,
@@ -122,7 +122,6 @@ const padded = (inlineBuiltin: string, nativeSymbol: string) =>
       deterministic: true,
       uses: { fillString: characters },
       usesFeature: "StringPadding",
-      nativeSymbols: [nativeSymbol],
       implementation: b.inline(inlineBuiltin, { otherwise: b.hostCall }),
     },
     {
@@ -159,33 +158,31 @@ const trimmed = (inlineBuiltin: string) =>
     implementation: b.inline(inlineBuiltin, { otherwise: b.hostCall }),
   }) satisfies b.FunctionField;
 
-const localeCase = (nativeSymbol: string) =>
-  [
-    {
-      this: receiver,
-      args: { locales: b.hostLocaleOrWellFormedTag },
-      returns: b.string,
-      capability: "heap",
-      throws: b.propagated,
-      isSpecialCase: true,
-      uses: { this: characters },
-      reads: ["ExternalState"],
-      implementation: b.hostCall,
-    },
-    {
-      this: receiver,
-      args: { locales: b.any.optional },
-      returns: b.string,
-      capability: "js",
-      throws: true,
-      runsOnlyOperandCode: true,
-      uses: { locales: localeList },
-      reads: ["ExternalState"],
-      usesFeature: "StringLocaleCase",
-      nativeSymbols: [nativeSymbol],
-      implementation: b.hostCall,
-    },
-  ] satisfies b.FunctionField[];
+const localeCase = [
+  {
+    this: receiver,
+    args: { locales: b.hostLocaleOrWellFormedTag },
+    returns: b.string,
+    capability: "heap",
+    throws: b.propagated,
+    isSpecialCase: true,
+    uses: { this: characters },
+    reads: ["ExternalState"],
+    implementation: b.hostCall,
+  },
+  {
+    this: receiver,
+    args: { locales: b.any.optional },
+    returns: b.string,
+    capability: "js",
+    throws: true,
+    runsOnlyOperandCode: true,
+    uses: { locales: localeList },
+    reads: ["ExternalState"],
+    usesFeature: "StringLocaleCase",
+    implementation: b.hostCall,
+  },
+] satisfies b.FunctionField[];
 
 const htmlElement = {
   mutability: "ConstantUnlessWritten",
@@ -291,7 +288,6 @@ export default b.declarations(
         ...indexedRead("StringAt", "index", b.union(b.string, b.undefined)),
         length: 1,
         boxedCallStub: "StringAt",
-        nativeSymbols: ["stringProtoFuncAt"],
         mutability: "ConstantUnlessWritten",
         substringOf: "this",
       },
@@ -300,7 +296,6 @@ export default b.declarations(
         substringOf: "this",
         length: 1,
         boxedCallStub: "StringCharAt",
-        nativeSymbols: ["stringProtoFuncCharAt"],
       },
       charCodeAt: {
         ...indexedRead("StringCharCodeAt", "pos", b.f64),
@@ -308,13 +303,11 @@ export default b.declarations(
         privateAlias: true,
         length: 1,
         boxedCallStub: "StringCharCodeAt",
-        nativeSymbols: ["stringProtoFuncCharCodeAt"],
       },
       codePointAt: {
         ...indexedRead("StringCodePointAt", "pos", b.union(b.int(0, 0x10ffff), b.undefined)),
         length: 1,
         boxedCallStub: "StringCodePointAt",
-        nativeSymbols: ["stringProtoFuncCodePointAt"],
       },
       concat: {
         this: receiver,
@@ -329,30 +322,25 @@ export default b.declarations(
         privateAlias: true,
         length: 1,
         boxedCallStub: "StringEndsWith",
-        nativeSymbols: ["stringProtoFuncEndsWith"],
       }),
       includes: substringTest("StringIncludes", "position", {
         length: 1,
         boxedCallStub: "StringIncludes",
-        nativeSymbols: ["stringProtoFuncIncludes"],
       }),
       startsWith: substringTest("StringStartsWith", "position", {
         length: 1,
         boxedCallStub: "StringStartsWith",
-        nativeSymbols: ["stringProtoFuncStartsWith"],
       }),
       indexOf: {
         ...indexSearch("StringIndexOf", position),
         length: 1,
         boxedCallStub: "StringIndexOf",
-        nativeSymbols: ["stringProtoFuncIndexOf"],
       },
       lastIndexOf: {
         ...indexSearch("StringLastIndexOf", b.f64.loose.optional),
         length: 1,
         boxedCallStub: "StringLastIndexOf",
         usesFeature: "StringLastIndexOf",
-        nativeSymbols: ["stringProtoFuncLastIndexOf"],
       },
       isWellFormed: {
         this: receiver,
@@ -364,7 +352,6 @@ export default b.declarations(
         usesFeature: "StringWellFormed",
         length: 0,
         boxedCallStub: "StringIsWellFormed",
-        nativeSymbols: ["stringProtoFuncIsWellFormed"],
         implementation: b.inline("StringIsWellFormed", { otherwise: b.hostCall }),
       },
       localeCompare: [
@@ -391,7 +378,6 @@ export default b.declarations(
           usesFeature: "IntlCollation",
           length: 1,
           boxedCallStub: "StringLocaleCompare",
-          nativeSymbols: ["stringProtoFuncLocaleCompare"],
           implementation: b.inline("StringLocaleCompare", { otherwise: b.hostCall }),
         },
       ],
@@ -415,12 +401,11 @@ export default b.declarations(
           deterministic: true,
           uses: { form: characters },
           usesFeature: "StringNormalize",
-          nativeSymbols: ["stringProtoFuncNormalize"],
           implementation: b.inline("StringNormalize", { otherwise: b.hostCall }),
         },
       ],
-      padEnd: padded("StringPadEnd", "stringProtoFuncPadEnd"),
-      padStart: padded("StringPadStart", "stringProtoFuncPadStart"),
+      padEnd: padded("StringPadEnd"),
+      padStart: padded("StringPadStart"),
       repeat: {
         this: receiver,
         args: { count: b.integer.loose },
@@ -429,21 +414,18 @@ export default b.declarations(
         throws: true,
         deterministic: true,
         usesFeature: "StringRepeat",
-        nativeSymbols: ["stringProtoFuncRepeat"],
         implementation: b.inline("StringRepeat", { otherwise: b.hostCall }),
       },
       slice: {
         ...range("StringSlice", "end"),
         length: 2,
         boxedCallStub: "StringSlice",
-        nativeSymbols: ["stringProtoFuncSlice"],
       },
       substr: {
         ...range("StringSubstr", "length"),
         privateAlias: true,
         length: 2,
         boxedCallStub: "StringSubstr",
-        nativeSymbols: ["stringProtoFuncSubstr"],
       },
       substring: {
         ...range("StringSubstring", "end"),
@@ -451,30 +433,26 @@ export default b.declarations(
         boxedCallStub: "StringSubstring",
         nativeSymbols: ["stringProtoFuncSubstring"],
       },
-      toLocaleLowerCase: localeCase("stringProtoFuncToLocaleLowerCase"),
-      toLocaleUpperCase: localeCase("stringProtoFuncToLocaleUpperCase"),
+      toLocaleLowerCase: localeCase,
+      toLocaleUpperCase: localeCase,
       toLowerCase: {
         ...converted("StringToLowerCase"),
         length: 0,
         boxedCallStub: "StringToLowerCase",
-        nativeSymbols: ["stringProtoFuncToLowerCase"],
       },
       toUpperCase: {
         ...converted("StringToUpperCase"),
         length: 0,
         boxedCallStub: "StringToUpperCase",
-        nativeSymbols: ["stringProtoFuncToUpperCase"],
       },
       toWellFormed: {
         ...converted("StringToWellFormed"),
         usesFeature: "StringWellFormed",
-        nativeSymbols: ["stringProtoFuncToWellFormed"],
       },
       trim: {
         ...trimmed("StringTrim"),
         length: 0,
         boxedCallStub: "StringTrim",
-        nativeSymbols: ["stringProtoFuncTrim"],
       },
       trimEnd: {
         ...trimmed("StringTrimEnd"),

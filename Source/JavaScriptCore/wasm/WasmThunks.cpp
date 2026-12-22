@@ -126,22 +126,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> crashDueToOMGStackOverflowGenerator(const 
     return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "crashDueToBBQStackOverflow"_s, "Throw stack overflow from Wasm");
 }
 
-void emitPrepareToThrowStackOverflowFromWasm(CCallHelpers& jit)
-{
-    int32_t stackSpace = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(RegisterSet::calleeSaveRegisters().numberOfSetRegisters() * sizeof(Register));
-    ASSERT(static_cast<unsigned>(stackSpace) < Options::softReservedZoneSize());
-    jit.addPtr(CCallHelpers::TrustedImm32(-stackSpace), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
-    jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ExceptionType::StackOverflow)), GPRInfo::argumentGPR1);
-}
-
 // Jumped to, never called, from a prologue whose stack check failed. On entry FP is the overflowing frame, SP is anywhere
 // at or below FP, the frame's CodeBlock slot holds the instance, and the callee saves are as throwWasmToJSExceptionFromPrologue
-// requires.
-MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&)
+// requires. Code for an image also has the instance in GPRInfo::wasmContextInstancePointer, which callOperation() reads.
+void emitThrowStackOverflowFromWasmPrologue(CCallHelpers& jit)
 {
-    CCallHelpers jit;
-    JIT_COMMENT(jit, "throwStackOverflowFromWasmPrologueThunkGenerator");
-
     // The frame is about to become a zombie, so nothing below FP is live.
     jit.move(GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
 
@@ -152,12 +141,18 @@ MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGen
 
     jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ExceptionType::StackOverflow)), GPRInfo::argumentGPR1);
     jit.prepareWasmCallOperation(GPRInfo::argumentGPR0);
-    CCallHelpers::Call call = jit.call(OperationPtrTag);
+    callOperation(jit, operationWasmThrowFromPrologue);
     jit.farJump(GPRInfo::returnValueGPR, ExceptionHandlerPtrTag);
     jit.breakpoint(); // We should not reach this.
+}
+
+MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&)
+{
+    CCallHelpers jit;
+    JIT_COMMENT(jit, "throwStackOverflowFromWasmPrologueThunkGenerator");
+    emitThrowStackOverflowFromWasmPrologue(jit);
 
     LinkBuffer linkBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::WasmThunk);
-    linkBuffer.link<OperationPtrTag>(call, operationWasmThrowFromPrologue);
     return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "throwStackOverflowFromWasmPrologueThunk"_s, "Throw stack overflow from a Wasm prologue");
 }
 

@@ -80,7 +80,7 @@ JSString* ProgramStrings::string(VM& vm, ImageStringWord word, Made made) const
     DeferGCForAWhile deferGC(vm);
     const ImageText& text = m_image.text();
     if (word.isCoded())
-        return jsString(vm, text.createString(word));
+        return jsString(vm, text.createString(word).releaseImpl());
     if (StringImpl* header = text.tryGetHeader(word))
         return jsOwnedStringKeepingImpl(vm, String { *header });
     StringView characters = text.view(word);
@@ -97,7 +97,7 @@ JSString* ProgramStrings::string(VM& vm, ImageStringWord word, Made made) const
     String value = word.isAtom() ? text.createAtom(word) : text.createString(word);
     if (Image::isBackedByStaticData(*value.impl()))
         return jsOwnedStringKeepingImpl(vm, value);
-    return jsString(vm, value);
+    return jsString(vm, value.impl());
 }
 
 StringImpl* ProgramStrings::tryCreateHeader(StringView charactersInImage, unsigned hash) const

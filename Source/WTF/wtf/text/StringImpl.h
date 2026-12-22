@@ -1431,18 +1431,20 @@ inline void StringImpl::ref()
 {
     STRING_STATS_REF_STRING(*this);
 
-    // A static string may be in memory that nobody can write.
+#if TSAN_ENABLED
     if (isStatic())
         return;
+#endif
 
     m_state.exchangeAdd<MemoryOrder::Relaxed>(s_refCountIncrementBits);
 }
 
 NODELETE inline bool StringImpl::tryRef()
 {
-    // A static string may be in memory that nobody can write.
+#if TSAN_ENABLED
     if (isStatic())
         return true;
+#endif
 
     // FIXME: support NODELETE predicates (rdar://178355573).
     SUPPRESS_NODELETE if (!m_state.transaction<MemoryOrder::Relaxed>([](uint64_t& bits) {
@@ -1463,8 +1465,10 @@ inline void StringImpl::deref()
 {
     STRING_STATS_DEREF_STRING(*this);
 
+#if TSAN_ENABLED
     if (isStatic())
         return;
+#endif
 
     // Use Release rather than AcquireRelease to keep inlined deref() cheap; ~StringImpl() performs the matching Acquire.
     auto oldState = State::fromBits(m_state.exchangeSub<MemoryOrder::Release>(s_refCountIncrementBits));

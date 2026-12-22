@@ -152,7 +152,7 @@ void createLazyHeader(StubAssembler& jit, const LazyHeaderRegisters& r, unsigned
     static_assert(StringImpl::hashAndFlagsOfStaticString(0, true, StringImpl::StringNormal) == (flagsFor16Bit | StringImpl::flagIs8Bit()));
     static_assert(StringImpl::hashAndFlagsOfStaticString(0, true, StringImpl::StringAtom) == (flagsFor16Bit | atomFlags | StringImpl::flagIs8Bit()) && !(atomFlags & flagsFor16Bit));
     static_assert(sizeof(ImageStringRecord) == sizeof(uint64_t) && !OBJECT_OFFSETOF(ImageStringRecord, rangeOrIndex) && OBJECT_OFFSETOF(ImageStringRecord, hashAndFlags) == sizeof(uint32_t));
-    static_assert(OBJECT_OFFSETOF(ImageStringHeader, length) == sizeof(uint32_t) && OBJECT_OFFSETOF(ImageStringHeader, unused) == OBJECT_OFFSETOF(ImageStringHeader, hashAndFlags) + sizeof(uint32_t));
+    static_assert(OBJECT_OFFSETOF(ImageStringHeader, unused) == OBJECT_OFFSETOF(ImageStringHeader, length) + sizeof(uint32_t));
     RELEASE_ASSERT(jit.options().isPositionIndependent && noOverlap(headerNumber, record, offset, lazyHeaders, word, instanceGPR));
 
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.stringRecords)), record);
@@ -169,9 +169,7 @@ void createLazyHeader(StubAssembler& jit, const LazyHeaderRegisters& r, unsigned
     jit.add64(word, newHeader);
     jit.move(record, word);
     jit.and32(TrustedImm32(ImageString::lengthMask), word);
-    jit.lshift64(TrustedImm32(32), word);
-    jit.or64(TrustedImm32(StringImpl::refCountOfStaticString()), word);
-    jit.store64(word, Address(newHeader));
+    jit.store64(word, Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, length)));
     jit.zeroExtend32ToWord(record, word);
     jit.urshift32(TrustedImm32(ImageString::lengthBits), word);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.text)), word);
@@ -186,7 +184,8 @@ void createLazyHeader(StubAssembler& jit, const LazyHeaderRegisters& r, unsigned
     Jump isNotAtom = jit.branchTest32(CCallHelpers::Zero, record, TrustedImm32(ImageString::isAtomFlag));
     jit.or32(TrustedImm32(atomFlags), word);
     isNotAtom.link(&jit);
-    jit.store64(word, Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, hashAndFlags)));
+    jit.store32(word, Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, hashAndFlags)));
+    jit.store32(TrustedImm32(StringImpl::refCountOfStaticString()), Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, refCount)));
     jit.store64(headerNumber, Address(newHeader, OBJECT_OFFSETOF(LazyStringHeader, number)));
     jit.move(newHeader, offset);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(lazyStrings.headers)), lazyHeaders);
@@ -231,7 +230,7 @@ static void createCellOfHeaderAndReturn(StubAssembler& jit, GPRReg headerAndResu
             jit.or32(TrustedImm32(1 << (bitOfFlag - shiftOfIdentifierFlagToCellBit)), allocationScratch);
             jit.lshift64(TrustedImm32(shiftOfIdentifierFlagToCellBit), allocationScratch);
         } else {
-            jit.load32(Address(header, StringImpl::flagsOffset()), allocationScratch);
+            jit.load32(Address(header, StringImpl::hashAndFlagsOffset()), allocationScratch);
             static_assert(shiftOfAtomFlagToCellBit <= bitOfFlag);
             jit.and32(TrustedImm32(StringImpl::flagIsAtom()), allocationScratch);
             jit.or32(TrustedImm32(1 << (bitOfFlag - shiftOfAtomFlagToCellBit)), allocationScratch);
@@ -305,18 +304,17 @@ static void createCellOfImageStringAndReturn(StubAssembler& jit, GPRReg wordAndR
     const GPRReg length = allocationScratch;
     constexpr unsigned flagsOf16BitText = StringImpl::hashAndFlagsOfStaticString(0, false, StringImpl::StringNormal);
     static_assert(StringImpl::hashAndFlagsOfStaticString(0, true, StringImpl::StringNormal) == (flagsOf16BitText | StringImpl::flagIs8Bit()));
-    static_assert(OBJECT_OFFSETOF(ImageStringHeader, length) == sizeof(uint32_t) && OBJECT_OFFSETOF(ImageStringHeader, characters) == sizeof(uint64_t));
-    static_assert(OBJECT_OFFSETOF(ImageStringHeader, unused) == OBJECT_OFFSETOF(ImageStringHeader, hashAndFlags) + sizeof(uint32_t));
+    static_assert(OBJECT_OFFSETOF(ImageStringHeader, length) == OBJECT_OFFSETOF(ImageStringHeader, characters) + sizeof(uint64_t));
+    static_assert(OBJECT_OFFSETOF(ImageStringHeader, unused) == OBJECT_OFFSETOF(ImageStringHeader, length) + sizeof(uint32_t));
     auto createHeader = [&](JumpList& cannotAllocate) {
         const GPRReg next = wordAndResult;
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.nextStringHeader)), newHeader);
         jit.addPtr(TrustedImm32(sizeof(ImageStringHeader)), newHeader, next);
         cannotAllocate.append(jit.branchPtr(CCallHelpers::Above, next, Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.endOfStringHeaders))));
         jit.storePtr(next, Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.nextStringHeader)));
-        jit.lshift64(TrustedImm32(32), length);
-        jit.or64(TrustedImm32(StringImpl::refCountOfStaticString()), length);
-        jit.storePair64(length, characters, newHeader, TrustedImm32(0));
-        jit.store64(hashAndFlags, Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, hashAndFlags)));
+        jit.store32(hashAndFlags, Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, hashAndFlags)));
+        jit.store32(TrustedImm32(StringImpl::refCountOfStaticString()), Address(newHeader, OBJECT_OFFSETOF(ImageStringHeader, refCount)));
+        jit.storePair64(characters, length, newHeader, TrustedImm32(OBJECT_OFFSETOF(ImageStringHeader, characters)));
         jit.move(newHeader, header);
     };
 

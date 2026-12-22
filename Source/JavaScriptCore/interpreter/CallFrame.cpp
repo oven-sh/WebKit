@@ -404,6 +404,9 @@ void CallFrame::convertToZombieFrame(VM& vm, CodeBlock* codeBlockToKeepAliveUnti
     // Wasm frames pass nullptr: their CodeBlock slot holds a JSWebAssemblyInstance, which must not look like a CodeBlock.
     ASSERT(!codeBlockToKeepAliveUntilFrameIsUnwound || codeBlockToKeepAliveUntilFrameIsUnwound->inherits<CodeBlock>());
 
+    // Set before the walk below: with compiled code the walk reads this frame too, and the slot of a wasm frame holds its instance until here.
+    setCodeBlock(codeBlockToKeepAliveUntilFrameIsUnwound);
+
     EntryFrame* entryFrame = vm.topEntryFrame;
     CallFrame* throwOriginFrame = this;
     JSGlobalObject* globalObject = nullptr;
@@ -428,7 +431,6 @@ void CallFrame::convertToZombieFrame(VM& vm, CodeBlock* codeBlockToKeepAliveUnti
         globalObject = vm.entryScope->globalObject();
     JSObject* zombieFrameCallee = globalObject->zombieFrameCallee();
 
-    setCodeBlock(codeBlockToKeepAliveUntilFrameIsUnwound);
     setCallee(zombieFrameCallee);
     setArgumentCountIncludingThis(0);
 }

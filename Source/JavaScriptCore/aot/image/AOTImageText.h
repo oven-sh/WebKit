@@ -152,22 +152,22 @@ static_assert(sizeof(ImageStringRecord) == 8 && isImageRecord<ImageStringRecord>
 struct ImageStringHeader {
     static ImageStringHeader create(uint64_t characters, uint32_t length, uint32_t hash, bool is16Bit, StringImpl::StringKind kind)
     {
-        return { StringImpl::refCountOfStaticString(), length, characters, StringImpl::hashAndFlagsOfStaticString(hash, !is16Bit, kind), 0 };
+        return { StringImpl::hashAndFlagsOfStaticString(hash, !is16Bit, kind), StringImpl::refCountOfStaticString(), characters, length, 0 };
     }
 
     uint32_t hash() const { return hashAndFlags >> StringImpl::s_flagCount; }
     bool is8Bit() const { return hashAndFlags & StringImpl::flagIs8Bit(); }
 
-    uint32_t refCount;
-    uint32_t length;
-    uint64_t characters;
     uint32_t hashAndFlags;
+    uint32_t refCount;
+    uint64_t characters;
+    uint32_t length;
     uint32_t unused;
 };
 static_assert(sizeof(ImageStringHeader) == sizeof(StringImpl) && alignof(ImageStringHeader) == alignof(StringImpl) && isImageRecord<ImageStringHeader>);
-static_assert(offsetof(ImageStringHeader, length) == static_cast<size_t>(StringImpl::lengthMemoryOffset()));
+static_assert(offsetof(ImageStringHeader, hashAndFlags) == StringImpl::hashAndFlagsOffset() && offsetof(ImageStringHeader, refCount) == StringImpl::refCountOffset());
 static_assert(offsetof(ImageStringHeader, characters) == StringImpl::dataOffset());
-static_assert(offsetof(ImageStringHeader, hashAndFlags) == StringImpl::flagsOffset());
+static_assert(offsetof(ImageStringHeader, length) == static_cast<size_t>(StringImpl::lengthMemoryOffset()));
 
 constexpr unsigned flagIsInImage = 1u << 7;
 static_assert(StringImpl::hashAndFlagsOfStaticString(0, false, StringImpl::StringNormal) & flagIsInImage);
