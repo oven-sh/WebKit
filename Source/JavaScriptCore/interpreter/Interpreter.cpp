@@ -1752,8 +1752,16 @@ JSValue Interpreter::executeProgram(const SourceCode& source, JSGlobalObject*, J
     if (!vm.isSafeToRecurseSoft()) [[unlikely]]
         return throwStackOverflowError(globalObject, throwScope);
 
-    if (vm.disallowVMEntryCount) [[unlikely]]
-        return VM::checkVMEntryPermission();
+    if (vm.disallowVMEntryCount) [[unlikely]] {
+        switch (vm.entryPermissionSlow()) {
+        case VM::EntryPermission::Allowed:
+            break;
+        case VM::EntryPermission::RefusedByTermination:
+            return { };
+        case VM::EntryPermission::Disallowed:
+            return VM::checkVMEntryPermission();
+        }
+    }
 
 #if USE(BUN_JSC_ADDITIONS)
     // Earlier than ScriptExecutable::prepareForExecutionImpl: a program acts before it has a CodeBlock. JSONP needs none, and its global declarations come first.
@@ -1986,6 +1994,21 @@ NEVER_INLINE JSValue Interpreter::executeBoundCall(VM& vm, JSBoundFunction* func
     RELEASE_AND_RETURN(scope, executeCallImpl(vm, targetFunction, callData, boundThis, context, combinedArgs));
 }
 
+// What executeCallImpl() returns when VM::disallowVMEntryCount is set. executeCallImpl() does not come back from here,
+// so the call that is made has the code it has without this.
+NEVER_INLINE JSValue Interpreter::executeCallWithEntryPermission(VM& vm, JSObject* function, const CallData& callData, JSValue thisValue, JSCell* context, const ArgList& args)
+{
+    switch (vm.entryPermissionSlow()) {
+    case VM::EntryPermission::Allowed:
+        return vm.interpreter.executeCall(function, callData, thisValue, context, args);
+    case VM::EntryPermission::RefusedByTermination:
+        return { };
+    case VM::EntryPermission::Disallowed:
+        return VM::checkVMEntryPermission();
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, const CallData& callData, JSValue thisValue, JSCell* context, const ArgList& args)
 {
 #if ENABLE(AOT)
@@ -2000,7 +2023,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    scope.assertNoException();
+    scope.assertNoExceptionAtVMEntry();
 
     ASSERT(!vm.isCollectorBusyOnCurrentThread());
 
@@ -2027,7 +2050,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
         return throwStackOverflowError(globalObject, scope);
 
     if (vm.disallowVMEntryCount) [[unlikely]]
-        return VM::checkVMEntryPermission();
+        RELEASE_AND_RETURN(scope, executeCallWithEntryPermission(vm, function, callData, thisValue, context, args));
 
     RefPtr<JSC::JITCode> jitCode;
     ProtoCallFrame protoCallFrame;
@@ -2085,7 +2108,7 @@ JSValue Interpreter::executeConstructAllowingPrimitiveResult(JSObject* construct
         vm.didEnterVM = true;
     });
 
-    throwScope.assertNoException();
+    throwScope.assertNoExceptionAtVMEntry();
     ASSERT(!vm.isCollectorBusyOnCurrentThread());
 
 #if ENABLE(AOT)
@@ -2114,8 +2137,15 @@ JSValue Interpreter::executeConstructAllowingPrimitiveResult(JSObject* construct
     }
 
     if (vm.disallowVMEntryCount) [[unlikely]] {
-        VM::checkVMEntryPermission();
-        return globalObject->globalThis();
+        switch (vm.entryPermissionSlow()) {
+        case VM::EntryPermission::Allowed:
+            break;
+        case VM::EntryPermission::RefusedByTermination:
+            return { };
+        case VM::EntryPermission::Disallowed:
+            VM::checkVMEntryPermission();
+            return globalObject->globalThis();
+        }
     }
 
     RefPtr<JSC::JITCode> jitCode;
@@ -2421,7 +2451,7 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
     });
 
     ASSERT_UNUSED(lexicalGlobalObject, &vm == &lexicalGlobalObject->vm());
-    throwScope.assertNoException();
+    throwScope.assertNoExceptionAtVMEntry();
     ASSERT(!vm.isCollectorBusyOnCurrentThread());
     RELEASE_ASSERT(vm.currentThreadIsHoldingAPILock());
 
@@ -2430,8 +2460,16 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
     if (!vm.isSafeToRecurseSoft()) [[unlikely]]
         return throwStackOverflowError(globalObject, throwScope);
 
-    if (vm.disallowVMEntryCount) [[unlikely]]
-        return VM::checkVMEntryPermission();
+    if (vm.disallowVMEntryCount) [[unlikely]] {
+        switch (vm.entryPermissionSlow()) {
+        case VM::EntryPermission::Allowed:
+            break;
+        case VM::EntryPermission::RefusedByTermination:
+            return { };
+        case VM::EntryPermission::Disallowed:
+            return VM::checkVMEntryPermission();
+        }
+    }
 
     if (scope->structure()->isUncacheableDictionary())
         scope->flattenDictionaryObject(vm);
