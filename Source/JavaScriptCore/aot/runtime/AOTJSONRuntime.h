@@ -24,6 +24,7 @@
 #include <utility>
 #include <wtf/FastMalloc.h>
 #include <wtf/HashMap.h>
+#include <wtf/MallocSpan.h>
 #include <wtf/MathExtras.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/RefPtr.h>
@@ -45,11 +46,15 @@ public:
     ~JSONRuntime();
 
     bool open(StringView text, JSONTextMemory, void* stackPointer);
+    bool open(std::span<const char8_t> utf8, void* stackPointer);
     void abandon();
 
     void clear();
 
     const StringImpl* wideText() const { return m_wideText.get(); }
+
+    // Room to decode a string of the open source in. It keeps what it held when it grows, and is empty if it cannot.
+    template<typename CharacterType> std::span<CharacterType> tryReserveDecodedCharacters(size_t count);
 
     JSONValueParser::LearnedNames& learnedNames();
     JSONValueParser::LearnedStrings& learnedStrings();
@@ -137,6 +142,7 @@ private:
     RefPtr<StringImpl> m_wideText;
     uint8_t* m_sourceCopy { nullptr };
     size_t m_sourceCapacity { 0 };
+    MallocSpan<uint8_t, BufferMalloc> m_decodedCharacters;
 };
 
 } } // namespace JSC::AOT
