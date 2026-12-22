@@ -1483,6 +1483,7 @@ void LinkFlow::loseFunctionsOfSet(const LinkType& type) const
 
 bool LinkFlow::mayStandInOneSet(std::span<const FunctionID> members) const
 {
+    static constexpr size_t maxMembersBesideClasses = 8;
     static constexpr size_t maxNonLeafMembers = 4;
     static constexpr uint32_t smallLeafWeight = 16;
     auto isSmallLeaf = [&](FunctionID member) {
@@ -1493,17 +1494,28 @@ bool LinkFlow::mayStandInOneSet(std::span<const FunctionID> members) const
             return call.callee == SummaryCall::Callee::Builtin || call.isMadeByProtocol;
         });
     };
-    if (members.size() > maxNonLeafMembers && static_cast<size_t>(std::ranges::count_if(members, isSmallLeaf)) + maxNonLeafMembers < members.size())
-        return false;
+    size_t numberBesideClasses = 0;
+    size_t numberOfNonLeaves = 0;
+    for (FunctionID member : members) {
+        if (classOfConstructor(member))
+            continue;
+        ++numberBesideClasses;
+        numberOfNonLeaves += !isSmallLeaf(member);
+    }
+    return numberBesideClasses <= maxMembersBesideClasses && numberOfNonLeaves <= maxNonLeafMembers;
+}
+
+bool LinkFlow::someMeetInOneFamily(std::span<const FunctionID> members) const
+{
     for (size_t first = 0; first < members.size(); ++first) {
         LayoutID classOfFirst = classOfConstructor(members[first]);
         for (size_t second = first + 1; classOfFirst && second < members.size(); ++second) {
             LayoutID classOfSecond = classOfConstructor(members[second]);
             if (classOfSecond && families.nearestCommonFamily(classOfFirst, classOfSecond))
-                return false;
+                return true;
         }
     }
-    return true;
+    return false;
 }
 
 bool LinkFlow::namesOnlyFunctionsOfSet(const LinkType& type, const LinkType& set) const
@@ -4178,7 +4190,7 @@ bool LinkFlow::addListedReturnResults()
         }
         std::ranges::sort(members, { }, &FunctionID::index);
         members.shrink(members.size() - std::ranges::unique(members).size());
-        bool losesNothing = otherFunctions.functions == LinkType::Functions::None ? members.size() < 2 || (members.size() <= SetsOfFunctionsInLinkFlow::mostMembers && mayStandInOneSet(members.span())) : members.isEmpty() && !someAreNotNamed;
+        bool losesNothing = otherFunctions.functions == LinkType::Functions::None ? members.size() < 2 || (members.size() <= SetsOfFunctionsInLinkFlow::mostMembers && mayStandInOneSet(members.span()) && !someMeetInOneFamily(members.span())) : members.isEmpty() && !someAreNotNamed;
         bool namesEveryStatement = returned.size() == summary.numberOfReturnStatements();
         if (losesNothing && namesEveryStatement) {
             functionsToLay.append(id);
@@ -4701,10 +4713,66 @@ void LinkFlow::foldObjectsTakenApart(LinkType& into, std::span<const LinkType> m
     into.family = { };
 }
 
+// Classes of one family are named together with every other class of it, so the order in which they meet changes nothing.
+bool LinkFlow::nameFamiliesAsWhole(Vector<FunctionID, 16>& members, std::span<const FamilyID> familiesHeld) const
+{
+    struct Group {
+        LayoutID onlyClass;
+        FamilyID family;
+    };
+    static constexpr size_t mostMembers = SetsOfFunctionsInLinkFlow::mostMembers;
+    auto sortMembers = [&] {
+        std::ranges::sort(members, { }, &FunctionID::index);
+        members.shrink(members.size() - std::ranges::unique(members).size());
+    };
+    sortMembers();
+    if (members.size() > mostMembers)
+        return false;
+
+    Vector<Group, 8> groups;
+    auto add = [&](const auto& classOrFamily, const Group& alone) {
+        for (Group& group : groups) {
+            FamilyID common = group.family ? families.nearestCommonFamily(group.family, classOrFamily) : families.nearestCommonFamily(classOrFamily, group.onlyClass);
+            if (common) {
+                group.family = common;
+                return;
+            }
+        }
+        groups.append(alone);
+    };
+    bool allAreClasses = true;
+    for (FunctionID member : members) {
+        if (LayoutID layout = classOfConstructor(member))
+            add(layout, { layout, { } });
+        else
+            allAreClasses = false;
+    }
+    for (FamilyID family : familiesHeld)
+        add(family, { { }, family });
+    if (allAreClasses && groups.size() == 1 && groups[0].family)
+        return false;
+
+    for (const Group& group : groups) {
+        if (!group.family)
+            continue;
+        for (LayoutID layout : program.types.listOf(families.layoutsOf(group.family))) {
+            FunctionID constructor = program.at(layout).constructor;
+            if (!constructor)
+                continue;
+            if (classOfConstructor(constructor) != layout || members.size() == 2 * mostMembers)
+                return false;
+            members.append(constructor);
+        }
+    }
+    sortMembers();
+    return members.size() <= mostMembers;
+}
+
 void LinkFlow::foldFunctions(LinkType& into, std::span<const LinkType> met) const
 {
     using Functions = LinkType::Functions;
     Vector<FunctionID, 16> members;
+    Vector<FamilyID, 8> familiesHeld;
     bool someIsSet = false;
     bool allAreNamed = true;
     auto gather = [&](const LinkType& type) {
@@ -4719,6 +4787,8 @@ void LinkFlow::foldFunctions(LinkType& into, std::span<const LinkType> met) cons
             members.append(functionsOfSet(type));
             return;
         case Functions::Constructors:
+            familiesHeld.append(type.constructorsOf);
+            return;
         case Functions::Lost:
             allAreNamed = false;
             return;
@@ -4728,12 +4798,10 @@ void LinkFlow::foldFunctions(LinkType& into, std::span<const LinkType> met) cons
     gather(into);
     for (const LinkType& other : met)
         gather(other);
-    if (allAreNamed) {
-        std::ranges::sort(members, { }, &FunctionID::index);
-        members.shrink(members.size() - std::ranges::unique(members).size());
+    if (allAreNamed && nameFamiliesAsWhole(members, familiesHeld.span())) {
         if (into.functions == Functions::Set && members.size() == functionsOfSet(into).size())
             return;
-        if (members.size() <= SetsOfFunctionsInLinkFlow::mostMembers && mayStandInOneSet(members.span())) {
+        if (mayStandInOneSet(members.span())) {
             LinkType named = typeOfFunctions(members.span());
             into.functions = named.functions;
             into.function = named.function;

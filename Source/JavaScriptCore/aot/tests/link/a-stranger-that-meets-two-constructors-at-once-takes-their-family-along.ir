@@ -2,6 +2,7 @@
 # not say who came: a stranger that comes LATER loses every constructor of the family, Pot too. Where the stranger was there at once, Jar and Tin were lost one by one and Pot was not: one program, two answers, by the time of arrival.
 # The narrow answer cannot be had in every order. The wide one can: constructors of one tree of families that are lost take along the nearest family that holds them.
 # This file and its twin differ only in the length of the way by which the plain function comes (none | three calls).
+# The plain function is the ninth that comes, behind eight others: up to eight stand in one set with the constructors, and nobody is lost.
 # RUN: link held functions mechanisms=all
 # CHECK: function f2 {{*}}in-queue-from-start
 # CHECK: function f3 {{*}}in-queue-from-start
@@ -46,8 +47,24 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v28 = Call v16, -, v20 calleeName="run"
     v29 = Call v16, -, v21 calleeName="run"
     v30 = Call v16, -, v22 calleeName="run"
-    v31 = Undefined
-    Return v31
+    v31 = NewClosure function=f13
+    v32 = Call v15, -, v31 calleeName="look"
+    v33 = NewClosure function=f14
+    v34 = Call v15, -, v33 calleeName="look"
+    v35 = NewClosure function=f15
+    v36 = Call v15, -, v35 calleeName="look"
+    v37 = NewClosure function=f16
+    v38 = Call v15, -, v37 calleeName="look"
+    v39 = NewClosure function=f17
+    v40 = Call v15, -, v39 calleeName="look"
+    v41 = NewClosure function=f18
+    v42 = Call v15, -, v41 calleeName="look"
+    v43 = NewClosure function=f19
+    v44 = Call v15, -, v43 calleeName="look"
+    v45 = NewClosure function=f20
+    v46 = Call v15, -, v45 calleeName="look"
+    v47 = Undefined
+    Return v47
 }
 function f1 name="Base" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L0 {
   b0(v0: anything):
@@ -109,6 +126,46 @@ function f11 name="four" module=m0 thisType={type=anything} results=[{type=anyth
     Return v0
 }
 function f12 name="five" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f13 name="beside1" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f14 name="beside2" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f15 name="beside3" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f16 name="beside4" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f17 name="beside5" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f18 name="beside6" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f19 name="beside7" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
+function f20 name="beside8" module=m0 thisType={type=anything} results=[{type=anything}] {
   b0():
     v0 = Undefined
     Return v0
