@@ -47,7 +47,6 @@ const ClassInfo NumberConstructor::s_info = { "Function"_s, &Base::s_info, &numb
 /* Source for NumberConstructor.lut.h
 @begin numberConstructorTable
   isFinite       numberConstructorFuncIsFinite       DontEnum|Function 1 NumberIsFiniteIntrinsic
-  isInteger      numberConstructorFuncIsInteger      DontEnum|Function 1 NumberIsIntegerIntrinsic
   isNaN          numberConstructorFuncIsNaN          DontEnum|Function 1 NumberIsNaNIntrinsic
   isSafeInteger  numberConstructorFuncIsSafeInteger  DontEnum|Function 1 NumberIsSafeIntegerIntrinsic
 @end
@@ -88,6 +87,11 @@ void NumberConstructor::finishCreation(VM& vm, NumberPrototype* numberPrototype)
 
     putDirectWithoutTransition(vm, Identifiers::parseIntAtom(), numberPrototype->realm()->parseIntFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
     putDirectWithoutTransition(vm, Identifiers::parseFloatAtom(), numberPrototype->realm()->parseFloatFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
+
+    // Bun: the member below is made with the object and is no row of the table above. Upstream adds it at its first read
+    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    JSGlobalObject* globalObject = numberPrototype->realm();
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION("isInteger"_s, numberConstructorFuncIsInteger, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, NumberIsIntegerIntrinsic);
 }
 
 // ECMA 15.7.1

@@ -77,7 +77,6 @@ const ClassInfo JSPromiseConstructor::s_info = { "Function"_s, &Base::s_info, &p
   all             promiseConstructorFuncAll            DontEnum|Function 1
   allSettled      promiseConstructorFuncAllSettled     DontEnum|Function 1
   any             promiseConstructorFuncAny            DontEnum|Function 1
-  try             JSBuiltin                            DontEnum|Function 1
   withResolvers   promiseConstructorFuncWithResolvers  DontEnum|Function 0
 @end
 */
@@ -127,6 +126,9 @@ void JSPromiseConstructor::finishCreation(VM& vm, JSPromisePrototype* promisePro
     JSGlobalObject* globalObject = this->realm();
 
     putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), globalObject->promiseSpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
+    // Bun: the member below is made with the object and is no row of the table above. Upstream adds it at its first read
+    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::tryAtom(), promiseConstructorTryCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (Options::usePromiseIsPromise())
         JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::isPromiseAtom(), promiseConstructorFuncIsPromise, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);

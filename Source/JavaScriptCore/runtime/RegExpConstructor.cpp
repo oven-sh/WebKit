@@ -77,7 +77,6 @@ const ClassInfo RegExpConstructor::s_info = { "Function"_s, &InternalFunction::s
     $7              regExpConstructorDollar         CustomAccessor|ReadOnly|DontEnum
     $8              regExpConstructorDollar         CustomAccessor|ReadOnly|DontEnum
     $9              regExpConstructorDollar         CustomAccessor|ReadOnly|DontEnum
-    escape          regExpConstructorEscape         DontEnum|Function 1
 @end
 */
 
@@ -98,6 +97,10 @@ void RegExpConstructor::finishCreation(VM& vm, RegExpPrototype* regExpPrototype)
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), regExpPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
 
     JSGlobalObject* globalObject = regExpPrototype->realm();
+
+    // Bun: the member below is made with the object and is no row of the table above. Upstream adds it at its first read
+    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION("escape"_s, regExpConstructorEscape, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
 
     GetterSetter* speciesGetterSetter = GetterSetter::create(vm, globalObject, JSFunction::create(vm, globalObject, 0, "get [Symbol.species]"_s, globalFuncSpeciesGetter, ImplementationVisibility::Public, SpeciesGetterIntrinsic), nullptr);
     putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), speciesGetterSetter, PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);

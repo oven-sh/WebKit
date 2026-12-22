@@ -94,8 +94,6 @@ const ClassInfo ObjectConstructor::s_info = { "Function"_s, &InternalFunction::s
   values                    objectConstructorValues                     DontEnum|Function 1
   entries                   objectConstructorEntries                    DontEnum|Function 1
   fromEntries               JSBuiltin                                   DontEnum|Function 1
-  hasOwn                    objectConstructorHasOwn                     DontEnum|Function 2 ObjectHasOwnIntrinsic
-  groupBy                   JSBuiltin                                   DontEnum|Function 2
 @end
 */
 
@@ -122,7 +120,11 @@ void ObjectConstructor::finishCreation(VM& vm, JSGlobalObject* globalObject, Obj
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::definePropertyPrivateName(), objectConstructorDefineProperty, static_cast<unsigned>(PropertyAttribute::DontEnum), 3, ImplementationVisibility::Public);
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::createPrivateName(), objectConstructorCreate, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::valuesPrivateName(), objectConstructorValues, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    // Bun: the members below are made with the object and are no rows of the table above. Upstream adds them at their first read
+    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::hasOwnAtom(), objectConstructorHasOwn, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, ObjectHasOwnIntrinsic);
     JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::hasOwnPrivateName(), objectConstructorHasOwn, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, ObjectHasOwnIntrinsic);
+    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::groupByAtom(), objectConstructorGroupByCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 // ES 19.1.1.1 Object([value])

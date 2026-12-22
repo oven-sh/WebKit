@@ -4,7 +4,7 @@
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A16 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A17 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -222,6 +222,23 @@ Rules for an edit to an upstream test:
   A test that uses `assert.compileError()` (it passes `eagerValidate`) or names the option is the same with either default.
 - Files (1): `wasm/regress/unreachable-illegal-load-parse-error.js`: `requireOptions("--useWasmIPIntLazyParsing=true")`.
 
+### A17. Six built-ins make their methods when they are made themselves
+
+- Upstream since fe29e6680e: 40 methods are rows of the lazy static tables of `Array` (`isArray`, `of`, `fromAsync`), `Number`
+  (`isInteger`), `Object` (`hasOwn`, `groupBy`), `Promise` (`try`), `RegExp` (`escape`) and `String.prototype` (32, from
+  `toString` to `toWellFormed`). A row is added to its holder at its first read, so the order of the holder's own keys
+  depends on what a program has read.
+- Fork code: `finishCreation()` of `ArrayConstructor`, `NumberConstructor`, `ObjectConstructor`, `JSPromiseConstructor`,
+  `RegExpConstructor` and `StringPrototype` makes these methods, in the order from before fe29e6680e. Their rows are not in
+  the tables. The members that were rows before (`Array.from`, `Number.isNaN`, the HTML methods of `String.prototype`)
+  still are.
+- Why: the keys come as they did, whatever was read. And the ahead-of-time compiler repeats the first read of a row where
+  a program can list the keys of its holder (`InitializeBuiltin`, `aot/walk/AOTWalkBuiltins.cpp`): with these methods as
+  rows that is every first call of `trim()` or `charCodeAt()` in a function.
+- How to recognize it: a test lists the own keys of one of the six, and expects a method in the place of its row or behind
+  the keys that were there when it was first read.
+- Files (0). The fork's own test of it is `stress/bun-built-in-methods-are-made-with-their-holder.js`.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -261,7 +278,9 @@ Rules for an edit to an upstream test:
 
 Upstream's tests as upstream has them. A failure with the message given here is not a regression.
 
-None at present.
+| file | message | why |
+|---|---|---|
+| `stress/type-check-hoisting-array-check-contravened-by-other-callee.js` | `bad value: 1 expected: 0` at a line that asks `reoptimizationRetryCount()` | the test counts how often a function was optimized again. With a concurrent compile, one more exit can be taken before the code that the test expects is there. Seen once, on linux-arm64-hardened in the mode `bytecode-cache` |
 
 ---
 
@@ -383,6 +402,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-return-address-with-wrong-signature-is-not-returned-to.js` | with `ENABLE(RETURN_ADDRESS_SIGNING)` a function does not return once a bit of the signature of its saved return address was flipped, in each of the four tiers: the run must crash. Where nothing is signed the test crashes by itself |
 | `stress/bun-frozen-array-push.js` | `push()` throws for an array that was frozen in place, with copy-on-write storage (`JSObject::tryFreezeArrayInPlace`), in every tier and with no arguments too: the DFG makes no `GetArrayLength` of that push (`ArrayPushIntrinsic` in `dfg/DFGByteCodeParser.cpp`) |
 | `stress/bun-frozen-array-does-not-convert-other-arrays.js` | a site that has seen a frozen array, which keeps its elements in copy-on-write storage (`JSObject::tryFreezeWithCopyOnWrite`; with `--keepDenseArraysDense=1`, `JSObject::tryFreezeArrayInPlace`), converts no array because of it: the other arrays keep their storage and their shape, the frozen one stays as it is and refuses a sloppy store, a strict store and `push()` in LLInt, Baseline, the DFG and the FTL, and the site is generic once a copy-on-write array has failed it, not compiled again and again (`ArrayMode::fromObserved` in `dfg/DFGArrayMode.cpp`, `ArrayProfileFlag::SpeculationFailedOnCopyOnWrite`). Upstream converts every array of such a site to SlowPutArrayStorage. Four older tests of the same rule are named as upstream names its tests: `stress/array-should-not-be-converted-to-array-storage-by-frozen-array.js`, `stress/array-should-not-be-converted-to-array-storage-by-frequent-frozen-arrays.js`, `stress/array-without-elements-should-not-be-converted-to-array-storage-by-frozen-array.js` and `stress/array-allocation-profile-should-not-select-array-storage.js` |
+| `stress/bun-built-in-methods-are-made-with-their-holder.js` | the 40 methods of section A17 are own properties of their holders from the start, in the places they had before fe29e6680e, and reading every one of them changes the own keys of no holder, in a second realm too |
 | `stress/bytecode-optimizer-generator-body-generated-again.js` | with `--useBytecodeOptimizer=1` the body of a generator or an async function keeps the same locals across a suspension each time its code is generated: a generator has the frame slots that its wrapper counted in the body's first code, so the body keeps the names of the scopes around it (`UnlinkedFunctionExecutable::parentDeclaredNames()`) and resolves them statically again after `$vm.deleteAllCodeWhenIdle()`, suspended or not yet started |
 | `stress/regexp-flat-program-builder-at-end-of-stack.js` | the builder of flat programs checks the stack: a deep nest of groups near the end of the stack is declined, and the process goes on |
 | `stress/regexp-image-start-search-large-minimum-size.js` | with `--useRegExpImageMode=1`: the search for a start reads inside the subject also where the minimum size of a match is 2^30 units |

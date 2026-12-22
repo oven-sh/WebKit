@@ -12,9 +12,7 @@
 # KNOWN: Branch [[look]]
 # KNOWN: = GetArrayLength
 # RUN(NEVER): walk f2 mechanisms=all
-# The function is a member that Array makes at its first read, so the read is still seen. The call is not.
-# NEVER-NOT: inlineBuiltin=ArrayIsArray
-# NEVER-NOT: CallBuiltin
+# NEVER-NOT: ArrayIsArray
 
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0

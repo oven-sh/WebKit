@@ -64,9 +64,6 @@ const ClassInfo ArrayConstructor::s_info = { "Function"_s, &InternalFunction::s_
 /* Source for ArrayConstructor.lut.h
 @begin arrayConstructorTable
   from      JSBuiltin                   DontEnum|Function 1
-  fromAsync JSBuiltin                   DontEnum|Function 1
-  isArray   arrayConstructorIsArray     DontEnum|Function 1 ArrayIsArrayIntrinsic
-  of        arrayConstructorOf          DontEnum|Function 0 ArrayConstructorOfIntrinsic
 @end
 */
 
@@ -81,7 +78,13 @@ void ArrayConstructor::finishCreation(VM& vm, JSGlobalObject* globalObject, Arra
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), arrayPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
     putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), globalObject->arraySpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
 
+    // Bun: the members below are made with the object and are no rows of the table above. Upstream adds them at their first read
+    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::ofAtom(), arrayConstructorOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, ArrayConstructorOfIntrinsic);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::isArrayAtom(), arrayConstructorIsArray, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, ArrayIsArrayIntrinsic);
+
     JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::fromPrivateName(), arrayConstructorFromCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::fromAsyncAtom(), arrayConstructorFromAsyncCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 // ------------------------------ Functions ---------------------------

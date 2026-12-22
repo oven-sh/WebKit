@@ -5,9 +5,7 @@
 # CHECK: ([[x]]: string|Array{{*}}entry=0
 # CHECK: = TypeTest [[x]] testedType=Array
 # RUN(NEVER): walk f1 mechanisms=all
-# The function is a member that Array makes at its first read, so the read is still seen. The call is not.
-# NEVER-NOT: inlineBuiltin=ArrayIsArray
-# NEVER-NOT: CallBuiltin
+# NEVER-NOT: ArrayIsArray
 # RUN(TEXT): walk f2 mechanisms=all
 # TEXT-LABEL: code f2:Body
 # TEXT: [[no]]: false {{*}} = Boolean
