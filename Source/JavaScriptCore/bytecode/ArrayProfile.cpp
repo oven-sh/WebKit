@@ -131,6 +131,8 @@ void ArrayProfile::computeUpdatedPrediction(CodeBlock* codeBlock)
         Structure* structure = structureID.decode();
         if (hasArrayStorage(structure->indexingType()))
             m_arrayProfileFlags.add(ArrayProfileFlag::SpeculationFailedOnArrayStorage);
+        if (isCopyOnWrite(structure->indexingMode()))
+            m_arrayProfileFlags.add(ArrayProfileFlag::SpeculationFailedOnCopyOnWrite);
         computeUpdatedPrediction(codeBlock, structure);
     }
 }
@@ -147,9 +149,8 @@ void ArrayProfile::computeUpdatedPrediction(CodeBlock* codeBlock, Structure* las
     if (lastSeenStructure->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
         m_arrayProfileFlags.add(ArrayProfileFlag::MayInterceptIndexedAccesses);
 
-    // As JSObject::hasFrozenCopyOnWriteButterfly(). An array with immutable properties refuses every conversion, so the flag
-    // would only make its site convert the other arrays to array storage.
-    if (isCopyOnWrite(lastSeenStructure->indexingMode()) && !lastSeenStructure->isStructureExtensible() && !lastSeenStructure->hasImmutableProperties())
+    // An array with immutable properties counts too (JSObject::makePropertiesImmutable(), tryFreezeArrayInPlace()): it refuses every conversion as well.
+    if (isCopyOnWrite(lastSeenStructure->indexingMode()) && !lastSeenStructure->isStructureExtensible())
         m_arrayProfileFlags.add(ArrayProfileFlag::MayBeFrozenCopyOnWrite);
 
     JSGlobalObject* globalObject = codeBlock->globalObject();

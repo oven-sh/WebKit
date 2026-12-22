@@ -40,11 +40,24 @@ namespace JSC::DFG {
 ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bool makeSafe)
 {
     ArrayMode arrayMode = fromObservedArrayModes(profile, action, makeSafe);
-    // A frozen array cannot be made writable, so convert to the SlowPutArrayStorage that its read-only
-    // elements need instead.
-    if (arrayMode.conversion() == Array::Convert && profile.mayBeFrozenCopyOnWrite())
-        return ArrayMode(Array::SlowPutArrayStorage, arrayMode.arrayClass(), Array::Convert, action).withProfile(profile, makeSafe);
-    return arrayMode;
+    if (arrayMode.conversion() != Array::Convert || !profile.mayBeFrozenCopyOnWrite())
+        return arrayMode;
+
+    // A frozen array cannot be made writable. We avoid converting the other arrays of its site to the SlowPutArrayStorage that its read-only
+    // elements need (see fromObservedArrayModes()): the site is generic once a copy-on-write array has failed it.
+    if (profile.speculationFailedOnCopyOnWrite())
+        return ArrayMode(Array::Generic, Array::NonArray, Array::AsIs, action).withProfile(profile, makeSafe);
+
+    // Until then it converts as if no frozen array had come, but not to a shape that only its copy-on-write arrays have: an array that was
+    // frozen without elements is Contiguous, whatever it was before.
+    profile.removeObservedArrayModes(ALL_COPY_ON_WRITE_ARRAY_MODES);
+    if (!profile.observedArrayModes()) {
+        if (action == Array::Write)
+            return ArrayMode(Array::SelectUsingArguments, Array::Array, Array::OutOfBounds, Array::Convert, action);
+        return ArrayMode(Array::Generic, Array::NonArray, Array::AsIs, action).withProfile(profile, makeSafe);
+    }
+    ArrayMode arrayModeOfOtherArrays = fromObservedArrayModes(profile, action, makeSafe);
+    return arrayModeOfOtherArrays.type() == arrayMode.type() ? arrayMode : arrayModeOfOtherArrays;
 }
 
 ArrayMode ArrayMode::fromObservedArrayModes(ArrayProfile profile, Array::Action action, bool makeSafe)

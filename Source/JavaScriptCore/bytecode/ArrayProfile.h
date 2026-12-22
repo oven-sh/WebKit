@@ -212,6 +212,7 @@ enum class ArrayProfileFlag : uint32_t {
     MayBeRegExpMatchesArray = 1 << 7,
     MayBeFrozenCopyOnWrite = 1 << 8,
     SpeculationFailedOnArrayStorage = 1 << 9,
+    SpeculationFailedOnCopyOnWrite = 1 << 10,
 };
 
 class ArrayProfile {
@@ -266,6 +267,7 @@ public:
     bool mayBeRegExpMatchesArray() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeRegExpMatchesArray); }
     bool mayBeFrozenCopyOnWrite() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeFrozenCopyOnWrite); }
     bool speculationFailedOnArrayStorage() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::SpeculationFailedOnArrayStorage); }
+    bool speculationFailedOnCopyOnWrite() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::SpeculationFailedOnCopyOnWrite); }
 
     UTF8CString briefDescription(CodeBlock*);
     UTF8CString briefDescriptionWithoutUpdating();
