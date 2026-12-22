@@ -153,7 +153,17 @@ const withManyNames = (object, howMany) => {
 };
 )JS"
 
-#define STATEMENTS_ASKING_ORDINARY_OBJECTS R"JS(
+#define COUNT_CALLS_OF_ONE_QUESTION R"JS(
+// ask() says whether the answer is right. In a run that counts, the verdict is the number of operations that the one question called.
+const callsOf = ask => {
+    const before = countedCalls();
+    const isRight = ask();
+    const made = countedCalls() - before;
+    return !isRight ? "WRONG" : !countsCalls ? "right" : made + (made == 1 ? " call" : " calls");
+};
+)JS"
+
+#define STATEMENTS_ASKING_ORDINARY_OBJECTS COUNT_CALLS_OF_ONE_QUESTION R"JS(
 globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey) => {
     const own = (object, value) => { object.shared = value; return { object, value, has: true, hasOwn: true }; };
     const inherited = (prototype, value) => { prototype.shared = value; return { object: fresh(prototype), value, has: true, hasOwn: false }; };
@@ -193,6 +203,8 @@ globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey) => {
         "own value beside an element": n => { const made = own(fresh(), n); made.object[0] = 1; return made; },
         "value behind a proxy": n => ({ ...own(fresh(), n), object: new Proxy(own(fresh(), n).object, { }) }),
     };
+    // The first question under a name fills the slot of the name through the run time, so it is asked and counted in front of the others.
+    print("the first read by name: " + callsOf(() => read(own(fresh(), "first").object) === "first"));
     for (const kind in kinds) {
         const make = kinds[kind];
         const answers = {
@@ -209,6 +221,7 @@ globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey) => {
 };
 )JS"
 
+#define LINE_OF_FIRST_READ(answer) "the first read by name: " answer "\n"
 #define LINE_OF_ANSWERS(kind) \
     kind ": read right | in right | hasOwn right | read by key right | in by key right | hasOwn by key right | read by key, twice right\n"
 
@@ -241,8 +254,8 @@ static constexpr OptionWords shellOptions = { "--useDollarVM=1"_s };
 
 static void testOrdinaryObjectsAnswer()
 {
-    CHECK_OUTPUT(STATEMENTS_ASKING_ORDINARY_OBJECTS, OUTPUT_OF_ORDINARY_OBJECTS);
-    CHECK_SERVICES(STATEMENTS_ASKING_ORDINARY_OBJECTS, OUTPUT_OF_ORDINARY_OBJECTS, "ooooooooooooooooooo(nonnfnn)"_s);
+    CHECK_OUTPUT(STATEMENTS_ASKING_ORDINARY_OBJECTS, LINE_OF_FIRST_READ("right") OUTPUT_OF_ORDINARY_OBJECTS);
+    CHECK_SERVICES(STATEMENTS_ASKING_ORDINARY_OBJECTS, LINE_OF_FIRST_READ("1 call") OUTPUT_OF_ORDINARY_OBJECTS, ".ooooooooooooooooooo(nonnfnn)"_s);
 }
 
 #define STATEMENTS_ASKING_BY_TEXTS R"JS(
@@ -727,10 +740,16 @@ static void testStructuresAreMadeForWhatComesAgain()
     CHECK_OUTPUT(STATEMENTS_GIVING_NAMES_AGAIN, OUTPUT_OF_NAMES_GIVEN_AGAIN);
 }
 
-#define STATEMENTS_ASKING_COMPILED_OBJECTS R"JS(
+#define STATEMENTS_ASKING_COMPILED_OBJECTS COUNT_CALLS_OF_ONE_QUESTION R"JS(
 globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey, storeByKey, storeByKeySloppy, makeRecord, construct, classes) => {
     const [WithMethod, WithGetter, WithNeither] = classes;
     const twice = ask => verdict(ask, 2);
+    // The first question under a name fills the slot of the name through the run time, so the first read of each field is counted in front of the others.
+    const first = makeRecord("first", -1);
+    printAnswers("the first read by key of a field", {
+        "kept": callsOf(() => readByKey(first, "kept") === "first"),
+        "count": callsOf(() => readByKey(first, "count") === -1),
+    });
     const values = [7, -1.5, "text", null, true, undefined, { }];
     let wrong = 0;
     const callsBefore = countedCalls();
@@ -739,6 +758,7 @@ globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey, store
         wrong += readByKey(record, "kept") === values[k] && readByKey(record, "count") === k ? 0 : 1;
     }
     print("fields of a record by key: " + (wrong ? "WRONG " + wrong + " times" : !countsCalls ? "right" : countedCalls() == callsBefore ? "objects" : "operations"));
+    // This read is interpreted, and it fills the slot of its name: the questions below ask under a name that is known.
     const method = WithMethod.prototype.shared;
     const kinds = {
         "a record without the name": n => ({ object: makeRecord(n, n), isRight: value => value === undefined, has: false, hasOwn: false }),
@@ -772,6 +792,7 @@ globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey, store
 };
 )JS"
 
+#define LINE_OF_FIRST_READS_BY_KEY(answer) "the first read by key of a field: kept " answer " | count " answer "\n"
 #define LINE_OF_COMPILED_OBJECT(kind) kind ": read right | in right | hasOwn right | read by key right | in by key right | hasOwn by key right\n"
 #define OUTPUT_OF_COMPILED_OBJECTS \
     "fields of a record by key: right\n" \
@@ -788,8 +809,8 @@ globalThis.publish = (read, has, hasOwn, readByKey, hasByKey, hasOwnByKey, store
 
 static void testCompiledObjectsAnswer()
 {
-    CHECK_OUTPUT(STATEMENTS_ASKING_COMPILED_OBJECTS, OUTPUT_OF_COMPILED_OBJECTS);
-    CHECK_SERVICES(STATEMENTS_ASKING_COMPILED_OBJECTS, OUTPUT_OF_COMPILED_OBJECTS, "oo...oooooo"_s);
+    CHECK_OUTPUT(STATEMENTS_ASKING_COMPILED_OBJECTS, LINE_OF_FIRST_READS_BY_KEY("right") OUTPUT_OF_COMPILED_OBJECTS);
+    CHECK_SERVICES(STATEMENTS_ASKING_COMPILED_OBJECTS, LINE_OF_FIRST_READS_BY_KEY("1 call") OUTPUT_OF_COMPILED_OBJECTS, ".oo...oooooo"_s);
 }
 
 #define STATEMENTS_ASKING_A_PROXY_BEHIND_COLLECTIONS R"JS(
