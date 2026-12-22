@@ -712,6 +712,44 @@ static void testSlotOfNameIsFilledOnce()
     AOT_TEST_CHECK(atom->hasOneRef() && StringView(*atom) == "one"_s);
 }
 
+#if OS(LINUX)
+// Whether the mapping that holds the address was advised to take no huge pages: "nh" among its VmFlags in /proc/self/smaps.
+static bool keepsSmallPages(const void* address)
+{
+    FILE* smaps = fopen("/proc/self/smaps", "r");
+    AOT_TEST_CHECK(smaps);
+    char line[512];
+    bool isInMapping = false;
+    bool result = false;
+    while (fgets(line, sizeof(line), smaps)) {
+        unsigned long begin = 0;
+        unsigned long end = 0;
+        if (sscanf(line, "%lx-%lx", &begin, &end) == 2) {
+            isInMapping = begin <= reinterpret_cast<uintptr_t>(address) && reinterpret_cast<uintptr_t>(address) < end;
+            continue;
+        }
+        if (isInMapping && !strncmp(line, "VmFlags:", 8)) {
+            result = strstr(line, " nh");
+            break;
+        }
+    }
+    fclose(smaps);
+    return result;
+}
+
+// An image reserves pages for its slots and for the headers of its strings, and writes a few words of them. Where the system
+// gives a huge page to every mapping, one such write would take 2 MiB of memory.
+static void testPagesOfSlotsAndHeadersKeepSmallPages()
+{
+    ForgedImage forged;
+    forgeNameAndTwoStrings(forged);
+    const ImageText& imageText = forged.create().text();
+    AOT_TEST_CHECK(keepsSmallPages(imageText.identifierSlots()));
+    AOT_TEST_CHECK(keepsSmallPages(imageText.lazyHeaderOffsets()));
+    AOT_TEST_CHECK(keepsSmallPages(imageText.lazyHeaders()));
+}
+#endif
+
 static void testImageHoldsNoAddress()
 {
     TextImage& image = textImage();
@@ -737,6 +775,9 @@ std::span<const NativeTest> imageTextTests()
         { "image/text/coded-texts"_s, testCodedTexts },
         { "image/text/headers-are-created-at-first-use"_s, testHeadersAreCreatedAtFirstUse },
         { "image/text/slot-of-a-name-is-filled-once"_s, testSlotOfNameIsFilledOnce },
+#if OS(LINUX)
+        { "image/text/pages-of-slots-and-headers-keep-small-pages"_s, testPagesOfSlotsAndHeadersKeepSmallPages },
+#endif
         { "image/text/image-holds-no-address"_s, testImageHoldsNoAddress },
         { "image/text/a-byte-beside-the-stored-strings-that-is-not-zero-is-found"_s, testByteBesideStoredStringsThatIsNotZeroIsFound },
         { "image/text/stored-strings-are-read-out-of-a-file"_s, testStoredStringsAreReadOutOfFile },

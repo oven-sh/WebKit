@@ -27,6 +27,10 @@
 #include <wtf/text/StringHasherInlines.h>
 #include <wtf/text/StringImpl.h>
 
+#if ASAN_ENABLED && OS(LINUX)
+#include <sanitizer/lsan_interface.h>
+#endif
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
@@ -67,6 +71,10 @@ ImageText::ImageText(const Image& image)
     , m_stringRecords(image.section<ImageStringRecord>(ImageSection::StringHeaders))
 {
     m_identifierSlots = static_cast<IdentifierSlot*>(reserveGuardedPages(identifierSlotsSize(), OSAllocator::UnknownUsage));
+#if ASAN_ENABLED && OS(LINUX)
+    // A slot holds the reference of the image to its atom. LeakSanitizer does not look into pages that are mapped by hand, and the atom table packs its pointers.
+    __lsan_register_root_region(m_identifierSlots, identifierSlotsSize());
+#endif
     m_lazyHeaderOffsets = static_cast<std::atomic<uint32_t>*>(reserveGuardedPages(lazyHeaderOffsetsSize(), OSAllocator::UnknownUsage));
     m_lazyHeadersReservation = reserveGuardedPages(lazyHeadersReservationSize(), OSAllocator::UnknownUsage);
     m_lazyHeaders = std::bit_cast<uint8_t*>(roundUpToMultipleOf<lazyHeadersAlignment>(std::bit_cast<uintptr_t>(m_lazyHeadersReservation)));
@@ -81,6 +89,9 @@ ImageText::~ImageText()
         if (UniquedStringImpl* uid = tryGetUid(number))
             uid->deref();
     }
+#if ASAN_ENABLED && OS(LINUX)
+    __lsan_unregister_root_region(m_identifierSlots, identifierSlotsSize());
+#endif
     releaseGuardedPages(m_identifierSlots, identifierSlotsSize());
     releaseGuardedPages(m_lazyHeaderOffsets, lazyHeaderOffsetsSize());
     releaseGuardedPages(m_lazyHeadersReservation, lazyHeadersReservationSize());

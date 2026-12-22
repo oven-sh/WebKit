@@ -1468,13 +1468,29 @@ static std::pair<uint8_t*, size_t> takePagesOfThread() { return { }; }
 #endif
 #endif
 
+static void keepSmallPages(void* pages, size_t bytes)
+{
+#if OS(LINUX)
+    while (madvise(pages, bytes, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
+#else
+    UNUSED_PARAM(pages);
+    UNUSED_PARAM(bytes);
+#endif
+}
+
+// The pages are written a few words at a time. Where the system gives huge pages to every mapping, the first write to one
+// would take 2 MiB of memory.
 void* tryReserveGuardedPages(size_t bytes, OSAllocator::Usage usage)
 {
+    void* pages = nullptr;
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX) && CPU(ADDRESS64)
-    if (void* pages = tryReserveGuardedPagesAtRandomAddress(bytes, usage))
-        return pages;
+    pages = tryReserveGuardedPagesAtRandomAddress(bytes, usage);
 #endif
-    return OSAllocator::tryReserveAndCommit(bytes, usage, nullptr, true, false, false, guardPagesOnEachEnd);
+    if (!pages)
+        pages = OSAllocator::tryReserveAndCommit(bytes, usage, nullptr, true, false, false, guardPagesOnEachEnd);
+    if (pages)
+        keepSmallPages(pages, bytes);
+    return pages;
 }
 
 void* reserveGuardedPages(size_t bytes, OSAllocator::Usage usage)
@@ -1487,16 +1503,6 @@ void* reserveGuardedPages(size_t bytes, OSAllocator::Usage usage)
 void releaseGuardedPages(void* pages, size_t bytes)
 {
     OSAllocator::releaseDecommitted(pages, bytes, guardPagesOnEachEnd);
-}
-
-static void keepSmallPages(void* pages, size_t bytes)
-{
-#if OS(LINUX)
-    while (madvise(pages, bytes, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
-#else
-    UNUSED_PARAM(pages);
-    UNUSED_PARAM(bytes);
-#endif
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PagesOfVM);
@@ -1538,10 +1544,7 @@ void* PagesOfVM::tryAllocate(size_t bytes)
     bytes = roundUpToMultipleOf(pageSize(), bytes);
     if (bytes <= m_size - m_used)
         return m_start + std::exchange(m_used, m_used + bytes);
-    void* pages = tryReserveGuardedPages(bytes);
-    if (pages)
-        keepSmallPages(pages, bytes);
-    return pages;
+    return tryReserveGuardedPages(bytes);
 }
 
 void* PagesOfVM::allocate(size_t bytes)
@@ -1549,9 +1552,7 @@ void* PagesOfVM::allocate(size_t bytes)
     bytes = roundUpToMultipleOf(pageSize(), bytes);
     if (bytes <= m_size - m_used)
         return m_start + std::exchange(m_used, m_used + bytes);
-    void* pages = reserveGuardedPages(bytes);
-    keepSmallPages(pages, bytes);
-    return pages;
+    return reserveGuardedPages(bytes);
 }
 
 void PagesOfVM::release(void* pages, size_t bytes)

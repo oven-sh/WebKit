@@ -161,9 +161,6 @@ StructureRows::StructureRows()
     size_t sizeOfWords = (size >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
     void* words = reserveGuardedPages(sizeOfWords);
 #endif
-#if OS(LINUX)
-    while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
-#endif
     m_rowsForStructureIDZero = static_cast<uint32_t*>(words) - (static_cast<uint32_t>(start) >> StructureRowWords::granuleShift);
 }
 
