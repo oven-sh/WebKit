@@ -975,12 +975,13 @@ static ALWAYS_INLINE void sortWithoutRepeatsInScan(Vector<T>& list)
         sortSeveralWithoutRepeatsInScan(list);
 }
 
-static BitVector namesUnderWhichEventsHangInScan(const BuiltinTable& builtins)
+static BitVector namesUnderWhichEventsHangInScan(const Program& program)
 {
+    const BuiltinTable& builtins = program.builtins();
     BitVector names;
     for (uint32_t index = 0; index < builtins.builtinCount(); ++index) {
         const Builtin& entry = builtins.at(BuiltinID(index));
-        if (entry.holder && entry.name && callOrReadOfBuiltinIsEvent(builtins, builtins.canonicalID(BuiltinID(index))))
+        if (entry.holder && entry.name && program.types.objects().callOrReadIsEvent(builtins.canonicalID(BuiltinID(index))))
             names.set(entry.name.index());
     }
     return names;
@@ -1710,7 +1711,7 @@ private:
     MemberPath memberPathOf(ValueID) const;
     FunctionID functionReturnedByCall(std::span<const BodyValue>, ValueID call) const;
     void listStoresBehindMembers();
-    void listStoresBehindMember(const StoreOfPrototypeInScan&, std::span<const BodyBlock>);
+    void listStoresBehindMember(const StoreOfPrototypeInScan&, std::span<const BodyBlock>, std::span<const BodyValue> valuesOfLastBlock);
     bool listsDefinitions() const;
     void lookForDefinitions(const BodyValue&);
     void noteTakerOfValueMadeForVariable(ValueID taken);
@@ -3164,7 +3165,7 @@ void ScanOfBody::noteTextThatMayNameEvent(StringID text)
 const BitVector& ScanOfBody::namesUnderWhichEventsHang()
 {
     if (!m_namesUnderWhichEventsHang) {
-        m_namesListedByThisScan = namesUnderWhichEventsHangInScan(m_program.builtins());
+        m_namesListedByThisScan = namesUnderWhichEventsHangInScan(m_program);
         m_namesUnderWhichEventsHang = &m_namesListedByThisScan;
     }
     return *m_namesUnderWhichEventsHang;
@@ -7801,21 +7802,18 @@ FunctionID ScanOfBody::functionReturnedByCall(std::span<const BodyValue> values,
     return numberOfUses == 1 ? functionOnlyReturnedInScan(m_program, function) : FunctionID();
 }
 
-void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate, std::span<const BodyBlock> blocks)
+void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate, std::span<const BodyBlock> blocks, std::span<const BodyValue> valuesOfLastBlock)
 {
     ValueID site = m_stores[candidate.store].site;
     const BodyBlock& block = blocks.back();
-    if (block.hasHandler())
+    size_t placeOfSite = site.index() - block.firstValue().index();
+    if (block.hasHandler() || placeOfSite >= valuesOfLastBlock.size())
         return;
-    Vector<BodyValue, 32> values;
-    for (BodyValue value : block.values()) {
-        values.append(value);
-        if (value.id() == site)
-            break;
-    }
-    if (values.isEmpty() || values.last().id() != site || values.last().opcode() != Opcode::PropSet)
+    std::span<const BodyValue> values = valuesOfLastBlock.first(placeOfSite + 1);
+    ASSERT(values.back().id() == site);
+    if (values.back().opcode() != Opcode::PropSet)
         return;
-    MemberPath path = memberPathOf(values.last().as<Opcode::PropSet>().objectOperand());
+    MemberPath path = memberPathOf(values.back().as<Opcode::PropSet>().objectOperand());
     if (path.keys.isEmpty() || (!path.variable && (path.root == noDefinition || m_uses[path.root] & isRootOfLoopVariable)))
         return;
     PropertyKeyID key = path.keys[0];
@@ -7912,7 +7910,7 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
         return stretch.subspan(place);
     };
     ValueID firstRead = holder.reads.isEmpty() ? ValueID() : holder.reads.last();
-    std::span<const BodyValue> ahead = values.span().first(placeOfStore);
+    std::span<const BodyValue> ahead = values.first(placeOfStore);
     FunctionID function;
     BodyValue made = definitionOf(closure);
     if (made && (made.opcode() == Opcode::NewClosure || made.opcode() == Opcode::Call)) {
@@ -7966,9 +7964,15 @@ void ScanOfBody::listStoresBehindMembers()
         if (blocks.size() == 4)
             blocks.removeAt(0);
         blocks.append(block);
+        Vector<BodyValue, 32> values;
         for (const StoreOfPrototypeInScan* candidate : candidates) {
-            if (m_stores[candidate->store].block == block.id().index())
-                listStoresBehindMember(*candidate, blocks.span());
+            if (m_stores[candidate->store].block != block.id().index())
+                continue;
+            if (values.isEmpty()) {
+                for (BodyValue value : block.values())
+                    values.append(value);
+            }
+            listStoresBehindMember(*candidate, blocks.span(), values.span());
         }
     });
 }
@@ -9735,11 +9739,9 @@ void ScanOfBody::followObjectsMadeToBePrototypes()
         ListInScan known = listOfNode(resultOfRead(standsForObject));
         if (m_uses[root] & leavesAtEndOfBlock)
             addEdge(0, m_atoms[known.first]);
-        for (StoreInScan& store : m_stores) {
-            if (store.root != root)
-                continue;
-            store.base = known;
-            store.isIntoObjectKnownByRead = true;
+        for (uint32_t store : storesInto(root)) {
+            m_stores[store].base = known;
+            m_stores[store].isIntoObjectKnownByRead = true;
         }
         if (laterStores) {
             for (StoreInScan& store : m_stores) {
@@ -11420,7 +11422,7 @@ ThinSummaries scanBodies(const Program& program, Diagnostics& diagnostics, const
     size_t numberOfFunctions = program.functions.size();
     ThinSummaries summaries(numberOfFunctions, loops);
     BitVector textsThatNameFieldsNeverWritten = findTextsThatNameFieldsNeverWrittenForScan(program);
-    BitVector namesUnderWhichEventsHang = namesUnderWhichEventsHangInScan(program.builtins());
+    BitVector namesUnderWhichEventsHang = namesUnderWhichEventsHangInScan(program);
     BitVector namesUnderWhichTextIsEvaluated = namesUnderWhichTextIsEvaluatedInScan(program.builtins());
     summaries.setNamesUnderWhichEventsHang(namesUnderWhichEventsHang);
     BitVector bodiesThatSeveralModulesName = bodiesThatSeveralModulesNameInScan(program);

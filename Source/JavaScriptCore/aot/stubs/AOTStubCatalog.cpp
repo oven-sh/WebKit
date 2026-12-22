@@ -267,6 +267,7 @@ static bool stubRecordingsGiveSameAnswers(const StubRecording& first, const Stub
         && first.leavesStubs == second.leavesStubs
         && first.entries == second.entries
         && first.references == second.references
+        && first.entriesUsed == second.entriesUsed
         && first.operationsCalled == second.operationsCalled;
 }
 

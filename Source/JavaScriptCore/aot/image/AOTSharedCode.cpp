@@ -348,12 +348,15 @@ static bool isSameStubSummary(const StubSummary& a, const StubSummary& b)
         && a.clobberedInline == b.clobberedInline;
 }
 
-static void checkStubSummariesMatchCompile(const StubCatalog& catalogOfImage, std::span<const StubKey> calledKeys)
+static void checkStubSummariesMatchCompile(const StubCatalog& catalog, uint32_t maxNameInFieldTable, std::span<const StubKey> calledKeys)
 {
-    StubOptions optionsOfCompile = catalogOfImage.options();
+    StubOptions optionsOfCompile = catalog.options();
     optionsOfCompile.maxNameInFieldTable = RowDisplacementTable::maxColumn;
-    if (optionsOfCompile.maxNameInFieldTable == catalogOfImage.options().maxNameInFieldTable)
+    if (optionsOfCompile.maxNameInFieldTable == maxNameInFieldTable)
         return;
+    StubOptions optionsOfImage = catalog.options();
+    optionsOfImage.maxNameInFieldTable = maxNameInFieldTable;
+    const StubCatalog catalogOfImage(optionsOfImage, StubPolicy(catalog.policy()));
     const StubCatalog catalogOfCompile(optionsOfCompile);
     for (StubKey key : calledKeys) {
         bool matchesCompile = isSameStubSummary(catalogOfCompile.summaryOf(key), catalogOfImage.summaryOf(key))
@@ -373,7 +376,7 @@ uint32_t SharedCode::thunkOffset(std::span<const uint64_t> moves) const
     return argumentThunks.offsets[found - argumentMoves.begin()];
 }
 
-SharedCode generateSharedCode(CalledSharedCode&& called, const StubCatalog& catalog, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions, BuildContext& context)
+SharedCode generateSharedCode(CalledSharedCode&& called, const StubCatalog& catalog, uint32_t maxNameInFieldTable, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions, BuildContext& context)
 {
     StepTimes times(context, "image: shared code"_s);
     SharedCode result;
@@ -389,7 +392,7 @@ SharedCode generateSharedCode(CalledSharedCode&& called, const StubCatalog& cata
     Vector<StubKey> calledKeys = distinctKeys.take();
     sortAndRemoveDuplicates(context.parallelLoops(), calledKeys);
     if (checksSharedCodeWhileBuilding())
-        checkStubSummariesMatchCompile(catalog, calledKeys.span());
+        checkStubSummariesMatchCompile(catalog, maxNameInFieldTable, calledKeys.span());
 
     std::expected<ArgumentThunks, LinkFailure> argumentThunks;
     std::expected<StubBlob, LinkFailure> blob;
@@ -400,7 +403,7 @@ SharedCode generateSharedCode(CalledSharedCode&& called, const StubCatalog& cata
         },
         [&] {
             StepTimes timesOfLane(context, "image: shared code"_s);
-            blob = buildStubBlob(context, catalog, calledKeys.span(), entriesUsedByFunctions);
+            blob = buildStubBlob(context, catalog, maxNameInFieldTable, calledKeys.span(), entriesUsedByFunctions);
             timesOfLane.didFinish("generate stubs"_s);
         },
     });
@@ -437,7 +440,7 @@ SharedCode selectSharedCode(const LinkedFunctions& functions, const StubCatalog&
     std::optional<CalledSharedCode> called = collectCalledSharedCode(functions, context);
     if (!called)
         return { };
-    return generateSharedCode(WTF::move(*called), catalog, entriesUsedByFunctions, context);
+    return generateSharedCode(WTF::move(*called), catalog, catalog.options().maxNameInFieldTable, entriesUsedByFunctions, context);
 }
 
 } } // namespace JSC::AOT

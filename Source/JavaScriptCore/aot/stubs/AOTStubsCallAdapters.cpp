@@ -29,6 +29,7 @@
 #include "StackManager.h"
 #include "VM.h"
 #include <limits>
+#include <mutex>
 
 namespace JSC { namespace AOT {
 
@@ -866,11 +867,14 @@ static uint32_t nonPlainFunctionKindMask()
     others.isConstructor = 1;
     others.callableKind = 3;
     uint32_t mask = std::bit_cast<uint16_t>(others);
-    for (uint32_t bits = 0; bits <= std::numeric_limits<uint16_t>::max(); ++bits) {
-        auto kind = std::bit_cast<FunctionKindData>(static_cast<uint16_t>(bits));
-        bool hasCallableKind = kind.callableKind <= static_cast<unsigned>(CallableKind::Method);
-        RELEASE_ASSERT(!(bits & mask) == (hasCallableKind && FunctionTables::executableKind(kind) == FunctionTables::ExecutableKind::Constructible));
-    }
+    static std::once_flag isChecked;
+    std::call_once(isChecked, [&] {
+        for (uint32_t bits = 0; bits <= std::numeric_limits<uint16_t>::max(); ++bits) {
+            auto kind = std::bit_cast<FunctionKindData>(static_cast<uint16_t>(bits));
+            bool hasCallableKind = kind.callableKind <= static_cast<unsigned>(CallableKind::Method);
+            RELEASE_ASSERT(!(bits & mask) == (hasCallableKind && FunctionTables::executableKind(kind) == FunctionTables::ExecutableKind::Constructible));
+        }
+    });
     return mask;
 }
 

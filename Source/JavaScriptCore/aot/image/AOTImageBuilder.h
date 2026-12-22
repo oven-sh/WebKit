@@ -96,7 +96,7 @@ struct CalledSharedCode {
     Vector<uint32_t> thunksOfArgumentMoves;
 };
 std::optional<CalledSharedCode> collectCalledSharedCode(const LinkedFunctions&, BuildContext&);
-SharedCode generateSharedCode(CalledSharedCode&&, const StubCatalog&, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions, BuildContext&);
+SharedCode generateSharedCode(CalledSharedCode&&, const StubCatalog&, uint32_t maxNameInFieldTable, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions, BuildContext&);
 SharedCode selectSharedCode(const LinkedFunctions&, const StubCatalog&, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions, BuildContext&);
 void applyNumbersToFunctions(LinkedFunctions&, const ImageNumbers&, BuildContext&);
 void checkUncheckedStackUsage(const LinkedFunctions&, const ResolvedCallees&, BuildContext&);

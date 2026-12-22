@@ -52,7 +52,7 @@ static void forEachStubEnteredByRuntime(const Functor& functor)
     });
 }
 
-static ReachedStubs findReachedStubs(const StubCatalog& catalog, std::span<const StubKey> calledKeys, const EntrySet& entriesUsedByFunctions, bool checksAnswers)
+static ReachedStubs findReachedStubs(const StubCatalog& catalog, const StubOptions& options, std::span<const StubKey> calledKeys, const EntrySet& entriesUsedByFunctions, bool checksAnswers)
 {
     ReachedStubs reached;
     EntrySet used = entriesUsedByFunctions;
@@ -67,7 +67,7 @@ static ReachedStubs findReachedStubs(const StubCatalog& catalog, std::span<const
     auto dryRunOf = [&](StubKey body) -> const StubRecording& {
         if (catalog.hasRecordingOf(body))
             return catalog.recordingOf(body);
-        ownDryRuns.append(makeUniqueWithoutFastMallocCheck<StubRecording>(catalog.dryRun(body)));
+        ownDryRuns.append(makeUniqueWithoutFastMallocCheck<StubRecording>(StubAssembler(options, catalog).generate(body)));
         return *ownDryRuns.last();
     };
     for (StubKey key : calledKeys) {
@@ -151,9 +151,9 @@ std::optional<uint32_t> StubBlob::offsetForIndirectCall(StubKey key) const
     return offset;
 }
 
-static std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context, const StubCatalog& catalog, const ReachedStubs& reached, PCRelativeReach addressReach)
+static std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context, const StubCatalog& catalog, const StubOptions& options, const ReachedStubs& reached, PCRelativeReach addressReach)
 {
-    StubAssembler jit(catalog.options(), catalog, addressReach);
+    StubAssembler jit(options, catalog, addressReach);
     RELEASE_ASSERT(!jit.m_assembler.codeSize());
     for (StubKey body : reached.bodies)
         jit.generate(body);
@@ -193,14 +193,16 @@ static std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context,
     return blob;
 }
 
-std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context, const StubCatalog& catalog, std::span<const StubKey> calledKeys, const EntrySet& entriesUsedByFunctions)
+std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context, const StubCatalog& catalog, uint32_t maxNameInFieldTable, std::span<const StubKey> calledKeys, const EntrySet& entriesUsedByFunctions)
 {
     const bool checksAnswers = ASSERT_ENABLED || ASAN_ENABLED || context.options().verifiesMachineCode;
-    ReachedStubs reached = findReachedStubs(catalog, calledKeys, entriesUsedByFunctions, checksAnswers);
+    StubOptions options = catalog.options();
+    options.maxNameInFieldTable = maxNameInFieldTable;
+    ReachedStubs reached = findReachedStubs(catalog, options, calledKeys, entriesUsedByFunctions, checksAnswers);
 
-    auto blob = buildStubBlob(context, catalog, reached, PCRelativeReach::Near);
+    auto blob = buildStubBlob(context, catalog, options, reached, PCRelativeReach::Near);
     if (!blob && blob.error() == LinkFailure::OutOfPCRelativeReach)
-        blob = buildStubBlob(context, catalog, reached, PCRelativeReach::Far);
+        blob = buildStubBlob(context, catalog, options, reached, PCRelativeReach::Far);
     return blob;
 }
 

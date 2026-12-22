@@ -119,6 +119,12 @@ static void testNamesOfKeys()
     vm = nullptr;
 }
 
+static void testEveryBuiltinIsFoundByItsToken()
+{
+    for (uint32_t index = 0; index < table().builtinCount(); ++index)
+        AOT_TEST_CHECK(table().builtinFromToken(table().tokenOf(BuiltinID(index))) == BuiltinID(index));
+}
+
 static void testUnknownTokens()
 {
     AOT_TEST_CHECK(!table().builtinFromToken("NoSuchBuiltin"_s) && !table().builtinFromToken(""_s) && !table().builtinFromToken("arrayPrototypePush"_s));
@@ -443,6 +449,7 @@ std::span<const NativeTest> builtinTableTests()
         { "type-table/types-are-found-by-address-where-the-table-keeps-them"_s, testTypesAreFoundByAddressWhereTheTableKeepsThem },
         { "builtin-table/describes-itself"_s, testTableDescribesItself },
         { "builtin-table/names-of-keys"_s, testNamesOfKeys },
+        { "builtin-table/every-builtin-is-found-by-its-token"_s, testEveryBuiltinIsFoundByItsToken },
         { "builtin-table/unknown-tokens"_s, testUnknownTokens },
         { "builtin-table/dispatch-is-total"_s, testDispatchIsTotal },
         { "builtin-table/classes-and-slots"_s, testClassesAndSlots },

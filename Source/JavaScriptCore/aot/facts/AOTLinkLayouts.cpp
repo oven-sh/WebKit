@@ -4656,6 +4656,13 @@ private:
     HashMap<uint64_t, NameWrittenOnPrototype, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesWrittenOnPrototypes;
     HashMap<uint64_t, NameWrittenOnPrototype, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_accessorsAssignedToClasses;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_accessorsBeforeObjects;
+    // Accessors come in long rows, so comesBeforeFirstObject() goes back no further than to the one before.
+    struct {
+        FunctionID writer;
+        ValueID site;
+        LayoutID classLayout;
+        bool comesBeforeFirstObject { false };
+    } m_lastAssignedAccessor;
     struct LastAssignment {
         FunctionID writer;
         ValueID site;
@@ -8743,7 +8750,11 @@ bool WriterOfLinkLayouts::comesBeforeFirstObject(FunctionID id, ValueID site, La
     if (!index)
         return false;
     uint32_t first = index->block(index->blockOf(site)).firstValue().index();
+    const auto& last = m_lastAssignedAccessor;
+    ValueID answered = last.writer == id && last.classLayout == classLayout ? last.site : ValueID();
     for (uint32_t place = site.index(); place-- > first;) {
+        if (ValueID(place + 1) == answered)
+            return last.comesBeforeFirstObject;
         BodyValue value = index->value(ValueID(place));
         if (value.opcode() == Opcode::NewClass && value.as<Opcode::NewClass>().layout() == classLayout)
             return true;
@@ -8764,7 +8775,8 @@ void WriterOfLinkLayouts::noteAccessorAssignedToClass(FunctionID writer, ValueID
     if (!classLayout || !key || liesInThread(key))
         return;
     uint64_t name = static_cast<uint64_t>(classLayout.index()) << 32 | key.bits();
-    if (comesBeforeFirstObject(writer, site, classLayout)) {
+    m_lastAssignedAccessor = { writer, site, classLayout, comesBeforeFirstObject(writer, site, classLayout) };
+    if (m_lastAssignedAccessor.comesBeforeFirstObject) {
         m_keysWrittenOnPrototypes.add(key.bits());
         m_accessorsBeforeObjects.add(name);
     }

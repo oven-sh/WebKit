@@ -1010,11 +1010,12 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             if (diagnostics.hasErrors())
                 return;
             StepTimes steps(context, nameOfLaneSteps);
-            StubOptions stubOptions = inputs.stubCatalog.options();
-            stubOptions.maxNameInFieldTable = numbers.identifiers().countWithFieldTableColumn() - 1;
+            uint32_t maxNameInFieldTable = numbers.identifiers().countWithFieldTableColumn() - 1;
             StubPolicy stubPolicy;
             stubPolicy.shapesFitHalfword = inputs.plan.shapes().numberOfShapes() <= 1u << 16;
-            const StubCatalog stubCatalogOfImage(stubOptions, WTF::move(stubPolicy));
+            // No answer of a catalog follows maxNameInFieldTable, so the stubs that Compile has recorded are not recorded again.
+            std::optional<StubCatalog> catalogOfOtherPolicy;
+            const StubCatalog& stubCatalogOfImage = stubPolicy == inputs.stubCatalog.policy() ? inputs.stubCatalog : catalogOfOtherPolicy.emplace(inputs.stubCatalog.options(), WTF::move(stubPolicy));
             steps.didFinish("create stub catalog"_s);
             std::optional<CalledSharedCode> calledSharedCode = collectCalledSharedCode(functions, context);
             steps.didFinish("collect called shared code"_s);
@@ -1025,7 +1026,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             });
             if (someWordLeadsToStartOfModule)
                 calledSharedCode->stubKeys.append(startModuleThatRunTimeNames());
-            result.sharedCode = generateSharedCode(WTF::move(*calledSharedCode), stubCatalogOfImage, inputs.entriesUsedByFunctions, context);
+            result.sharedCode = generateSharedCode(WTF::move(*calledSharedCode), stubCatalogOfImage, maxNameInFieldTable, inputs.entriesUsedByFunctions, context);
             steps.didFinish("generate shared code"_s);
         },
     });

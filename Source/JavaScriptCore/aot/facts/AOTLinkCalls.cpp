@@ -833,7 +833,7 @@ StateOfLinkCalls::StateOfLinkCalls(const LinkFlow& flow)
     rowsWhoseCallsAreListed = RowsThatTakeLocales(builtins).rows;
     nativeCells = nativeCellsOfTableForLinkCalls(builtins);
     for (uint32_t index = 0; index < builtins.builtinCount(); ++index) {
-        if (builtins.canonicalID(BuiltinID(index)).index() == index && callOrReadOfBuiltinIsEvent(builtins, BuiltinID(index)))
+        if (builtins.canonicalID(BuiltinID(index)).index() == index && flow.program.types.objects().callOrReadIsEvent(BuiltinID(index)))
             rowsWhoseCallsAreListed.quickSet(index);
     }
     for (const BuiltinLoaderOfMachineCode& loader : builtins.loadersOfMachineCode()) {

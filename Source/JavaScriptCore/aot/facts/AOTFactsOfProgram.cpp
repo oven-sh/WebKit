@@ -31,6 +31,7 @@
 #include <bit>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <ranges>
 #include <tuple>
 #include <utility>
@@ -266,7 +267,7 @@ static bool standsAsSpecifierInProgramFacts(std::span<const uint8_t> text, std::
 }
 
 struct RowsOfProgramFacts {
-    RowsOfProgramFacts(const BuiltinTable&, const std::array<uint64_t, 8>& featuresRetainedByName);
+    RowsOfProgramFacts(const BuiltinTable&, const ObjectTable&, const std::array<uint64_t, 8>& featuresRetainedByName);
     void listSpecifiersOfLibrary(const Program&);
 
     static constexpr uint32_t bitOfArgument(size_t argument) { return 1u << std::min<size_t>(argument, 31); }
@@ -345,7 +346,7 @@ static constexpr bool readsDataOfLocalesInProgramFacts(RemovableFeature feature)
     return feature == IntlCollation || feature == IntlNumberFormat || feature == IntlDateTimeFormat || feature == IntlUnits || feature == IntlSegmenter || feature == IntlDisplayNames || feature == IntlOther;
 }
 
-RowsOfProgramFacts::RowsOfProgramFacts(const BuiltinTable& builtins, const std::array<uint64_t, 8>& featuresRetainedByName)
+RowsOfProgramFacts::RowsOfProgramFacts(const BuiltinTable& builtins, const ObjectTable& objects, const std::array<uint64_t, 8>& featuresRetainedByName)
     : readLocalesWithoutDescription(builtins.builtinCount())
     , startWorkers(builtins.builtinCount())
     , areEvents(builtins.builtinCount())
@@ -359,7 +360,7 @@ RowsOfProgramFacts::RowsOfProgramFacts(const BuiltinTable& builtins, const std::
     for (uint32_t index = 0; index < builtins.builtinCount(); ++index) {
         BuiltinID entry(index);
         BuiltinID row = builtins.canonicalID(entry);
-        if (row == entry && callOrReadOfBuiltinIsEvent(builtins, row))
+        if (row == entry && objects.callOrReadIsEvent(row))
             areEvents.quickSet(index);
 
         auto noteParameter = [&](const BuiltinParameter& parameter) {
@@ -2912,6 +2913,15 @@ public:
     {
     }
 
+    // May be asked for before the looks are filled, and by several lanes.
+    const RowsOfProgramFacts& rows(const Program& program, const BuildContext& build) const LIFETIME_BOUND
+    {
+        std::call_once(m_rowsAreMade, [&] {
+            m_rows.emplace(program.builtins(), program.types.objects(), build.options().featuresRetainedByName);
+        });
+        return *m_rows;
+    }
+
     std::span<const FindingOfProgramFacts> of(FunctionID id) const LIFETIME_BOUND
     {
         RELEASE_ASSERT(isFilled);
@@ -2955,6 +2965,10 @@ public:
     FieldsOfNumbers fieldsStoredBooleansAlone;
     Vector<FieldCopiedInProgramFacts> fieldsCopied;
     bool isFilled { false };
+
+private:
+    mutable std::once_flag m_rowsAreMade;
+    mutable std::optional<RowsOfProgramFacts> m_rows;
 };
 
 const FieldsOfNumbers& fieldsReadAsIntegersIn(const LooksAtBodies& looks)
@@ -3677,7 +3691,7 @@ OwnedLooksAtBodies makeEmptyLooksAtBodies(const BodyIndexTable& bodies)
 void lookAtBodies(LooksAtBodies& looks, const Program& program, const ThinSummaries& summaries, BuildContext& build)
 {
     const ParallelLoops& loops = build.parallelLoops();
-    RowsOfProgramFacts rows(program.builtins(), build.options().featuresRetainedByName);
+    RowsOfProgramFacts rows = looks.rows(program, build);
     if (build.options().excludesFeaturesNamedAtRunTime())
         rows.listSpecifiersOfLibrary(program);
     rows.stringsThatSpellNothing = BytesSharedByThreads(program.strings.size());
@@ -4985,7 +4999,7 @@ private:
     const InputsOfProgramFacts& m_inputs;
     const Program& m_source;
     const BuiltinTable& m_builtins;
-    const RowsOfProgramFacts m_rows;
+    const RowsOfProgramFacts& m_rows;
     const RefusedCode m_refused;
     const BuiltinID m_globalObject;
     FactTables& m_tables;
@@ -5073,7 +5087,7 @@ private:
     Vector<FunctionID> m_functionsThatAnswerEveryNameOnInstances;
     WritesOnBuiltinsInProgramFacts m_writes;
     BitVector m_namesOfProtocols;
-    BitVector m_keysReadOnlyByRowsThatNameThem;
+    Vector<BuiltinName> m_keysReadOnlyByRowsThatNameThem;
     BitVector m_keysNamedByRowsThatMayRun;
     bool m_keysNamedByRowsThatMayRunHaveGrown { false };
     bool m_nativeCodeMayHoldObjects { false };
@@ -5125,7 +5139,7 @@ BuilderOfProgramFacts::BuilderOfProgramFacts(const InputsOfProgramFacts& inputs,
     : m_inputs(inputs)
     , m_source(inputs.program)
     , m_builtins(inputs.program.builtins())
-    , m_rows(m_builtins, inputs.build.options().featuresRetainedByName)
+    , m_rows(inputs.looks.rows(inputs.program, inputs.build))
     , m_refused(codeRefusedInProgramFacts(inputs.program, inputs.build))
     , m_globalObject(m_builtins.canonicalID(Builtins::GlobalThis))
     , m_tables(tables)
@@ -5156,7 +5170,6 @@ BuilderOfProgramFacts::BuilderOfProgramFacts(const InputsOfProgramFacts& inputs,
     , m_modulesImportedByProgram(m_builtins.builtinCount())
     , m_writes(inputs.program, m_refused, inputs.linked.lookups)
     , m_namesOfProtocols(m_builtins.nameCount())
-    , m_keysReadOnlyByRowsThatNameThem(m_builtins.nameCount())
     , m_keysNamedByRowsThatMayRun(m_builtins.nameCount())
     , m_hasComeIntoReach(m_builtins.builtinCount())
     , m_constructorIsListedForObjects(m_builtins.classCount())
@@ -5176,7 +5189,7 @@ BuilderOfProgramFacts::BuilderOfProgramFacts(const InputsOfProgramFacts& inputs,
     }
     for (const BuiltinMarkedEntry& marked : m_builtins.marked(BuiltinMark::IsKeyReadOnlyByRowsThatNameIt)) {
         if (BuiltinName name = m_builtins.nameOfSymbol(marked.builtin))
-            m_keysReadOnlyByRowsThatNameThem.set(name.index());
+            m_keysReadOnlyByRowsThatNameThem.appendIfNotContains(name);
     }
 
     for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
@@ -5725,10 +5738,9 @@ uint16_t BuilderOfProgramFacts::stateOfRowsOf(BuiltinID canonical) const
 
 void BuilderOfProgramFacts::noteKeysThatRowNames(const BuiltinOverload& overload)
 {
-    for (size_t index : m_keysReadOnlyByRowsThatNameThem) {
-        if (m_keysNamedByRowsThatMayRun.get(index))
+    for (BuiltinName name : m_keysReadOnlyByRowsThatNameThem) {
+        if (m_keysNamedByRowsThatMayRun.get(name.index()))
             continue;
-        BuiltinName name(static_cast<uint32_t>(index));
         auto asksFor = [&](const BuiltinParameter& parameter) {
             auto lists = [&](Protocol protocol, const BuiltinNameStretch& names) {
                 return parameter.protocols.contains(protocol) && (names.empty() || std::ranges::contains(names, name));
@@ -5739,7 +5751,7 @@ void BuilderOfProgramFacts::noteKeysThatRowNames(const BuiltinOverload& overload
             || std::ranges::any_of(overload.flow.propertyActions, [&](const BuiltinPropertyAction& action) { return std::ranges::contains(action.key.names, name); });
         if (!isNamed)
             continue;
-        m_keysNamedByRowsThatMayRun.set(index);
+        m_keysNamedByRowsThatMayRun.set(name.index());
         m_keysNamedByRowsThatMayRunHaveGrown = true;
     }
 }
@@ -6244,7 +6256,7 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
         bool isRead = key && m_namesRead.get(key.index());
         bool isNamedByCode = isRead || (key && m_namesCalled.get(key.index()));
         bool isKeyThatFormattersAloneLookUnder = std::ranges::contains(m_builtins.namesOfHostMethodsCallingStartupLoads(), name);
-        bool isSymbolThatNativeCodeMayLookUnder = m_builtins.isSymbolName(name) && (isKeyThatFormattersAloneLookUnder ? m_formattersMayCallMethodsOfInstances && formatterMayComeByWhatStandsBelow(canonicalHolder) : !m_keysReadOnlyByRowsThatNameThem.get(name.index()) || m_keysNamedByRowsThatMayRun.get(name.index()));
+        bool isSymbolThatNativeCodeMayLookUnder = m_builtins.isSymbolName(name) && (isKeyThatFormattersAloneLookUnder ? m_formattersMayCallMethodsOfInstances && formatterMayComeByWhatStandsBelow(canonicalHolder) : !m_keysReadOnlyByRowsThatNameThem.contains(name) || m_keysNamedByRowsThatMayRun.get(name.index()));
         bool isCalledOffWhatRowsOfHostName = key && isOfClassThatRowsOfHostName && m_namesCalledByNativeCodeOffUnseenObjects.get(key.index());
         bool isNamed = isNamedByCode || isCalledOffWhatRowsOfHostName || (m_nativeCodeMayHoldObjects && (isSymbolThatNativeCodeMayLookUnder || m_namesOfProtocols.get(name.index())));
         bool canBeListed = m_builtins.at(member).canBeListed && !m_builtins.isSymbolName(name);

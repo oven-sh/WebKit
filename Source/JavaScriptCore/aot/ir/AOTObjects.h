@@ -99,7 +99,6 @@ inline bool isFunctionOfNativeAccessor(const ObjectRecord& record)
     return record.kind == ObjectKind::ResultOfBuiltin && record.ordinal >= ordinalOfGetterFunctionOfAccessor;
 }
 
-bool callOrReadOfBuiltinIsEvent(const BuiltinTable&, BuiltinID canonical);
 bool rulesMeetBuiltinByName(const BuiltinTable&, BuiltinID canonical);
 
 struct FunctionInOrderOfObjects {
@@ -115,6 +114,8 @@ class ObjectTable {
     WTF_MAKE_NONCOPYABLE(ObjectTable);
 public:
     JS_EXPORT_PRIVATE ObjectTable(const BuiltinTable&, std::span<const FunctionInOrderOfObjects>, const ParallelLoops* = nullptr);
+
+    bool callOrReadIsEvent(BuiltinID canonical) const { return m_builtinsThatAreEvents.quickGet(canonical.index()); }
 
     JS_EXPORT_PRIVATE void addObjectsOfProgram(const Program&, const BitVector& modulesNamedByModuleBuiltins, const ParallelLoops&);
 
@@ -182,6 +183,7 @@ private:
     Vector<uint32_t> m_placesWithRestArraysFirst;
     Vector<uint32_t> m_placesOfLayouts;
     Vector<ModuleBuiltin> m_moduleBuiltins;
+    BitVector m_builtinsThatAreEvents;
     BitVector m_builtinFunctionsThatStayApart;
 };
 

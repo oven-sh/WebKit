@@ -54,6 +54,8 @@ struct StubOptions {
 
 struct StubPolicy {
     bool shapesFitHalfword { true };
+
+    friend bool operator==(const StubPolicy&, const StubPolicy&) = default;
 };
 
 struct StubSummary {

@@ -17,17 +17,16 @@
 #include "IdentifierInlines.h"
 #include "VM.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <utility>
 #include <wtf/ASCIICType.h>
-#include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
-#include <wtf/text/StringHash.h>
 #include <wtf/text/StringToIntegerConversion.h>
 #include <wtf/text/SymbolImpl.h>
 #include <wtf/text/SymbolRegistry.h>
@@ -1189,6 +1188,16 @@ static bool mayEndWithNameOfBuiltin(StringView token, std::span<const char> name
     return true;
 }
 
+static constexpr unsigned otherEndingOfBuiltinName = 256;
+
+template<typename Character>
+static unsigned endingOfBuiltinName(std::span<const Character> name)
+{
+    if (name.size() < 2 || !isASCIIAlphanumeric(name[name.size() - 2]) || !isASCIIAlphanumeric(name.back()))
+        return otherEndingOfBuiltinName;
+    return (toASCIILower(name[name.size() - 2]) * 31u + toASCIILower(name.back())) % otherEndingOfBuiltinName;
+}
+
 BuiltinID BuiltinTable::makerOfFilledArrays() const
 {
     static constexpr auto token = "CompilerHelpersFilledArray"_s;
@@ -1218,24 +1227,24 @@ BuiltinID BuiltinTable::builtinFromToken(StringView token) const
         }
         return { };
     }
-    static constexpr unsigned fewestLookupsWithMap = 16;
-    static std::atomic<unsigned> numberOfLookups;
-    if (numberOfLookups.fetch_add(1, std::memory_order_relaxed) < fewestLookupsWithMap) {
-        for (unsigned i = 0; i < m_data.builtins.size(); ++i) {
-            BuiltinID id(i);
+    // Spelling a token is costly, so only those are spelled whose name ends like this one.
+    static LazyNeverDestroyed<std::array<Vector<BuiltinID>, otherEndingOfBuiltinName + 1>> builtinsByEnding;
+    static std::once_flag once;
+    std::call_once(once, [&] {
+        builtinsByEnding.construct();
+        for (unsigned i = 0; i < m_data.builtins.size(); ++i)
+            builtinsByEnding.get()[endingOfBuiltinName(charactersOf(m_data.names, at(BuiltinID(i)).name))].append(BuiltinID(i));
+    });
+    StringView trimmed = token;
+    while (trimmed.endsWith('_'))
+        trimmed = trimmed.left(trimmed.length() - 1);
+    for (unsigned ending : { trimmed.is8Bit() ? endingOfBuiltinName(trimmed.span8()) : endingOfBuiltinName(trimmed.span16()), otherEndingOfBuiltinName }) {
+        for (BuiltinID id : builtinsByEnding.get()[ending]) {
             if (mayEndWithNameOfBuiltin(token, charactersOf(m_data.names, at(id).name)) && token == tokenOf(id))
                 return id;
         }
-        return { };
     }
-    static LazyNeverDestroyed<HashMap<String, BuiltinID>> builtinsByToken;
-    static std::once_flag once;
-    std::call_once(once, [&] {
-        builtinsByToken.construct();
-        for (unsigned i = 0; i < m_data.builtins.size(); ++i)
-            builtinsByToken->add(tokenOf(BuiltinID(i)), BuiltinID(i));
-    });
-    return builtinsByToken->get(token.toString());
+    return { };
 }
 
 BuiltinClassID BuiltinTable::classFromToken(StringView token) const

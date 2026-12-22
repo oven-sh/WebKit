@@ -20,6 +20,7 @@
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <utility>
 #include <wtf/Assertions.h>
 #include <wtf/OptionSet.h>
 #include <wtf/text/ASCIILiteral.h>
@@ -484,14 +485,26 @@ void forEachKeyWithoutImmediate(const Functor& functor)
     }
 }
 
+// For each family, the families that have their entries in its body, as a list in ascending order that ends with numberOfStubFamilies.
+struct StubFamiliesByBody {
+    constexpr StubFamiliesByBody()
+    {
+        first.fill(numberOfStubFamilies);
+        for (uint16_t family = numberOfStubFamilies; family--;)
+            next[family] = std::exchange(first[static_cast<size_t>(StubFamilyTokens::descriptors[family].body)], family);
+    }
+
+    std::array<uint16_t, numberOfStubFamilies> first { };
+    std::array<uint16_t, numberOfStubFamilies> next { };
+};
+inline constexpr StubFamiliesByBody stubFamiliesByBody;
+
 template<typename Functor>
 constexpr void forEachEntryOf(StubKey body, const Functor& functor)
 {
     ASSERT_UNDER_CONSTEXPR_CONTEXT(exists(body) && bodyOf(body) == body);
-    for (const StubDescriptor& descriptor : StubFamilyTokens::descriptors) {
-        if (descriptor.body != body.family())
-            continue;
-        StubKey candidate = body.withFamily(descriptor.family);
+    for (size_t family = stubFamiliesByBody.first[static_cast<size_t>(body.family())]; family != numberOfStubFamilies; family = stubFamiliesByBody.next[family]) {
+        StubKey candidate = body.withFamily(StubFamilyTokens::descriptors[family].family);
         if (exists(candidate))
             functor(candidate);
     }

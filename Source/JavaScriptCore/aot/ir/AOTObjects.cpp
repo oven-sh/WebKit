@@ -242,21 +242,22 @@ bool rulesMeetBuiltinByName(const BuiltinTable& builtins, BuiltinID canonical)
     });
 }
 
-bool callOrReadOfBuiltinIsEvent(const BuiltinTable& builtins, BuiltinID canonical)
+static BitVector builtinsWhoseCallOrReadIsEvent(const BuiltinTable& builtins)
 {
-    constexpr BuiltinMark marksOfEvents[] { BuiltinMark::EvaluatesTextInGlobalScope, BuiltinMark::LoadsCodeWithoutJSAccess, BuiltinMark::ReadLoadsCodeByName };
-    for (BuiltinMark mark : marksOfEvents) {
-        if (builtins.has(mark, canonical))
-            return true;
+    BitVector events(builtins.builtinCount());
+    for (uint32_t index = 0; index < builtins.builtinCount(); ++index) {
+        BuiltinID id(index);
+        bool isMarked = builtins.has(BuiltinMark::EvaluatesTextInGlobalScope, id) || builtins.has(BuiltinMark::LoadsCodeWithoutJSAccess, id) || builtins.has(BuiltinMark::ReadLoadsCodeByName, id);
+        if (isMarked || builtins.letsInUnseenCode(id) || builtins.unseenCodeOf(id))
+            events.quickSet(index);
     }
-    auto isThisBuiltin = [&](BuiltinID other) {
-        return other && builtins.canonicalID(other) == canonical;
-    };
     for (const BuiltinLoaderOfMachineCode& loader : builtins.loadersOfMachineCode()) {
-        if (isThisBuiltin(loader.callee) || isThisBuiltin(loader.named))
-            return true;
+        for (BuiltinID id : { loader.callee, loader.named }) {
+            if (id)
+                events.quickSet(builtins.canonicalID(id).index());
+        }
     }
-    return builtins.letsInUnseenCode(canonical) || builtins.unseenCodeOf(canonical);
+    return events;
 }
 
 static Vector<uint32_t> placesOfFunctionsByGroup(std::span<const FunctionInOrderOfObjects> functions, NOESCAPE const Invocable<unsigned(const FunctionInOrderOfObjects&)> auto& groupOf)
@@ -340,10 +341,11 @@ ObjectTable::ObjectTable(const BuiltinTable& builtins, std::span<const FunctionI
     for (uint32_t index = 0; index < numberOfBuiltins; ++index)
         m_records.append(objectRecordOfBuiltin(builtins, ObjectKind::Builtin, builtins.canonicalID(BuiltinID(index))));
 
+    m_builtinsThatAreEvents = builtinsWhoseCallOrReadIsEvent(builtins);
     m_builtinFunctionsThatStayApart.ensureSize(numberOfBuiltins);
     for (uint32_t index = 0; index < numberOfBuiltins; ++index) {
         const ObjectRecord& record = m_records[firstOf(ObjectKind::Builtin) + index];
-        if (record.payload == index && record.has(ObjectTrait::IsCallable) && !record.has(ObjectTrait::IsFoundByIdentity) && (callOrReadOfBuiltinIsEvent(builtins, BuiltinID(index)) || rulesMeetBuiltinByName(builtins, BuiltinID(index))))
+        if (record.payload == index && record.has(ObjectTrait::IsCallable) && !record.has(ObjectTrait::IsFoundByIdentity) && (callOrReadIsEvent(BuiltinID(index)) || rulesMeetBuiltinByName(builtins, BuiltinID(index))))
             m_builtinFunctionsThatStayApart.quickSet(index);
     }
 

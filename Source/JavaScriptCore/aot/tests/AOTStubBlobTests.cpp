@@ -63,19 +63,42 @@ static_assert(stepChecks.size() == descriptorOf(StubFamily::StepGenerator).numbe
 static constexpr std::array stepConsumers { StepConsumer::AsyncFunction, StepConsumer::AsyncGenerator };
 static_assert(stepConsumers.size() == descriptorOf(StubFamily::StepAsyncGenerator).numberOfForms);
 
-static StubBlob buildBlob(const StubCatalog& catalog, std::span<const StubKey> calledKeys, const EntrySet& entriesUsedByFunctions)
+static StubBlob buildBlob(const StubCatalog& catalog, std::span<const StubKey> calledKeys, const EntrySet& entriesUsedByFunctions, std::optional<uint32_t> maxNameInFieldTable = std::nullopt)
 {
     BuildContext context(makeDefaultCompileOptions());
-    auto blob = buildStubBlob(context, catalog, calledKeys, entriesUsedByFunctions);
+    auto blob = buildStubBlob(context, catalog, maxNameInFieldTable.value_or(catalog.options().maxNameInFieldTable), calledKeys, entriesUsedByFunctions);
     AOT_TEST_CHECK(blob.has_value());
     return WTF::move(*blob);
 }
 
-static StubBlob buildFullBlob(const StubCatalog& catalog)
+static StubBlob buildFullBlob(const StubCatalog& catalog, std::optional<uint32_t> maxNameInFieldTable = std::nullopt)
 {
     EntrySet everyEntry;
     everyEntry.setAll();
-    return buildBlob(catalog, stubKeysWithLinkage(StubLinkage::CalledByCode).span(), everyEntry);
+    return buildBlob(catalog, stubKeysWithLinkage(StubLinkage::CalledByCode).span(), everyEntry, maxNameInFieldTable);
+}
+
+static void testCatalogServesEveryFieldTable()
+{
+    for (bool isPositionIndependent : { false, true }) {
+        for (bool shapesFitHalfword : { false, true }) {
+            StubOptions options;
+            options.isPositionIndependent = isPositionIndependent;
+            const StubCatalog catalogOfCompile(options, { .shapesFitHalfword = shapesFitHalfword });
+            StubBlob blobOfCompile = buildFullBlob(catalogOfCompile);
+            for (uint32_t maxName : { 0u, 100u, catalogOfCompile.options().maxNameInFieldTable + 1 }) {
+                options.maxNameInFieldTable = maxName;
+                const StubCatalog catalogOfImage(options, { .shapesFitHalfword = shapesFitHalfword });
+                StubBlob expected = buildFullBlob(catalogOfImage);
+                AOT_TEST_CHECK(expected.code.bytes != blobOfCompile.code.bytes);
+                AOT_TEST_CHECK(buildFullBlob(catalogOfCompile, maxName).code.bytes == expected.code.bytes);
+                for (StubKey body : allStubBodies()) {
+                    AOT_TEST_CHECK(catalogOfCompile.recordingOf(body).references == catalogOfImage.recordingOf(body).references);
+                    AOT_TEST_CHECK(catalogOfCompile.recordingOf(body).entriesUsed == catalogOfImage.recordingOf(body).entriesUsed);
+                }
+            }
+        }
+    }
 }
 
 static StubKey bodyContaining(const StubBlob& blob, uint32_t offset)
@@ -943,6 +966,7 @@ std::span<const NativeTest> stubBlobTests()
         { "stub-blob/body-entries"_s, testBodyEntries },
         { "stub-blob/references"_s, testReferences },
         { "stub-blob/reachability"_s, testReachability },
+        { "stub-blob/catalog-serves-every-field-table"_s, testCatalogServesEveryFieldTable },
         { "stub-blob/start-of-module"_s, testStartOfModule },
         { "stub-blob/missing-keys"_s, testMissingKeys },
         { "stub-blob/summaries"_s, testSummaries },

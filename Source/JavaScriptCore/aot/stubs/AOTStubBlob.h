@@ -56,7 +56,7 @@ struct StubBlob {
     WTF::BitSet<numberOfEntries> entriesUsed;
 };
 
-std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext&, const StubCatalog&, std::span<const StubKey> calledKeys, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions);
+std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext&, const StubCatalog&, uint32_t maxNameInFieldTable, std::span<const StubKey> calledKeys, const WTF::BitSet<numberOfEntries>& entriesUsedByFunctions);
 
 } } // namespace JSC::AOT
 

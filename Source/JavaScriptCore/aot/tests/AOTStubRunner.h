@@ -435,7 +435,7 @@ inline StubBlob StubRunner::buildBlob(const StubCatalog& catalog, std::span<cons
     Vector<StubKey> calledKeys = stubKeysWithLinkage(StubLinkage::CalledByCode);
     calledKeys.append(keysWithBoundImmediates);
     BuildContext context(makeDefaultCompileOptions());
-    auto blob = buildStubBlob(context, catalog, calledKeys.span(), everyEntry);
+    auto blob = buildStubBlob(context, catalog, catalog.options().maxNameInFieldTable, calledKeys.span(), everyEntry);
     AOT_TEST_CHECK(blob.has_value());
     return WTF::move(*blob);
 }
