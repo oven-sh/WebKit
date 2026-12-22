@@ -1,3 +1,8 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
 #pragma once
 
 #if USE(BUN_JSC_ADDITIONS)

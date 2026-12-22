@@ -218,7 +218,9 @@ Rules for an edit to an upstream test:
 - Why: upstream replaces deprecated subtags (`fre` → `fr`, `en-UK` → `en-GB`, `sh` → `sr-Latn`) only with Apple's internal
   SDK, through `ualoc_canonicalForm()`. Every other build of upstream calls `uloc_canonicalize()`, which maps no aliases.
 - How to recognize it: the test expects a deprecated subtag to stay, or the default locale where the tag is an alias
-  (`new Intl.NumberFormat("fre").resolvedOptions().locale` is `fr`, upstream's open-source ports say `en-US`).
+  (`new Intl.NumberFormat("fre").resolvedOptions().locale` is `fr`, upstream's open-source ports say `en-US`). A `t`
+  extension changes without a deprecated subtag too: the variants of its language and its fields are sorted, and
+  `m0-names` becomes `m0-prprname`.
 - Files (1): `stress/intl-canonical-locale-alias-mapping.js` runs its checks on every build (upstream: only where `tl`
   becomes `fil`).
 - `test262/config.yaml` no longer skips the 13 files that need this:
@@ -298,7 +300,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
-| `stress/bun-intl-locale-alias-replacement.js` | a language tag is canonicalized with CLDR's aliases wherever it enters `Intl` (A16): each kind of alias (language, script, region, variant, subdivision, the language of a `t` extension), both passes of the `Intl.Locale` constructor, what the other constructors resolve, and the IDs that read no alias table have no alias in the tables |
+| `stress/bun-intl-locale-alias-replacement.js` | a language tag is canonicalized with CLDR's aliases wherever it enters `Intl` (A16): each kind of alias (language, script, region, variant, subdivision, the language of a `t` extension), both passes of the `Intl.Locale` constructor, what the other constructors resolve, the rows of ICU's own test of its replacer, and the IDs that read no alias table have no alias in the tables |
 | `stress/assignment-result-is-written-after-its-store.js` | the variable that takes the result of a compound or chained assignment gets it after the store: `o = (o.c += 1)` stores into the object |
 | `stress/assignment-to-own-name-of-sloppy-function-expression.js` | an assignment to the name of a sloppy function expression, which changes nothing, has its value |
 | `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |

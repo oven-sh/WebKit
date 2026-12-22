@@ -1,3 +1,8 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
 #include "config.h"
 #include "IntlLocaleAliases.h"
 
@@ -49,8 +54,9 @@ static consteval TwoLetterCodes twoLetterCodes(ASCIILiteral codes, char first)
 // What isKnownToBeFreeOfAliases() accepts. These are the two-letter languages and regions of ICU 79.1's
 // uloc_getISOLanguages() and uloc_getISOCountries() that are no key of an alias table, alone or as the language of
 // a language_REGION key, in ICU 70 to 79 and in Apple's ICU 70 to 76. A code that is not here only costs the load
-// of the tables. A code that is here and has an alias in the linked data keeps its alias: add no code that any
-// version of CLDR has deprecated, and take out one that a new version deprecates.
+// of the tables. A code that is here keeps its alias when the data that ICU reads have one for it, which a newer
+// ICU of the system or files in ICU_DATA can: add no code that any version of CLDR has deprecated, and take out
+// one that a new version deprecates.
 // JSTests/stress/bun-intl-locale-alias-replacement.js compares both paths for every code.
 static constexpr TwoLetterCodes languagesWithoutAlias = twoLetterCodes(
     "aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr "
@@ -703,9 +709,10 @@ bool LocaleAliasReplacer::replace(Vector<char, 32>& localeID, bool isLanguageOfT
     if (!parse(original.span().data()))
         return false;
 
-    // A replacement can make another rule match, so the rules start over after each. No chain in CLDR's data
-    // is longer than three.
-    unsigned numberOfReplacements = 0;
+    // A replacement can make another rule match, so the rules start over after each. The limit is the one that
+    // ICU asserts (ICU-23561). Only data with a cycle, which ICU_DATA can supply, go past it.
+    size_t maxNumberOfReplacements = 4 + m_variants.size();
+    size_t numberOfReplacements = 0;
     while (replaceLanguage(true, true, true)
         || replaceLanguage(true, true, false)
         || replaceLanguage(true, false, true)
@@ -714,7 +721,7 @@ bool LocaleAliasReplacer::replace(Vector<char, 32>& localeID, bool isLanguageOfT
         || replaceTerritory()
         || replaceScript()
         || replaceVariant()) {
-        if (++numberOfReplacements > 10)
+        if (++numberOfReplacements > maxNumberOfReplacements)
             return false;
     }
     if (m_failed)
@@ -742,15 +749,8 @@ bool LocaleAliasReplacer::replace(Vector<char, 32>& localeID, bool isLanguageOfT
 
 void replaceLocaleAliases(Vector<char, 32>& localeID)
 {
-    if (isKnownToBeFreeOfAliases(localeID.span())) {
-#if ASSERT_ENABLED
-        if (auto* tables = LocaleAliasTables::singleton()) {
-            auto replaced = localeID;
-            ASSERT(LocaleAliasReplacer(*tables).replace(replaced) && replaced == localeID);
-        }
-#endif
+    if (isKnownToBeFreeOfAliases(localeID.span()))
         return;
-    }
 
     auto* tables = LocaleAliasTables::singleton();
     if (!tables)
@@ -758,7 +758,8 @@ void replaceLocaleAliases(Vector<char, 32>& localeID)
     if (tables->isFreeOfAliases(localeID.span())) {
 #if ASSERT_ENABLED
         auto replaced = localeID;
-        ASSERT(LocaleAliasReplacer(*tables).replace(replaced) && replaced == localeID);
+        LocaleAliasReplacer(*tables).replace(replaced);
+        ASSERT(replaced == localeID);
 #endif
         return;
     }
