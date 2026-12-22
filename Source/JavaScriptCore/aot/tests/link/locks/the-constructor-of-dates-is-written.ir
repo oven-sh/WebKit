@@ -1,0 +1,29 @@
+# Date.prototype.constructor is a member that a program may replace: a package that lays a Date of its own over the built-in one stores it there too. A store that names it opens it
+# The twin: the-constructor-of-dates-is-read-and-never-written.ir
+# function Clock() {} const date = new Date(0); date.constructor; Date.now(); Date.prototype.constructor = Clock; date.constructor;
+# RUN: locks open
+# CHECK: locked DateNow constant
+# CHECK: open DatePrototypeConstructor written-under-its-name
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="Date" [isFreeName]
+    v3 = Integer
+    v4 = Construct v2, -, v3 calleeName="Date"
+    v5 = PropGet v4 key="constructor"
+    v6 = PropGet v2 key="now"
+    v7 = Call v6, v2
+    v8 = PropGet v2 key="prototype"
+    PropSet v8, v0 key="constructor"
+    v10 = PropGet v4 key="constructor"
+    Return v10
+}
+function f1 name="Clock" module=m0 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Undefined
+    Return v0
+}
