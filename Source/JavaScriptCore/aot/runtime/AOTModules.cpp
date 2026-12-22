@@ -6126,7 +6126,7 @@ bool Modules::hasUnreadSource(ModuleID module)
     ModuleID file = fileOf(module);
     if (!isFileOfProgram(file) || m_instance.vm->synchronousModuleQueue() || isFetchedInsideCall(file) || activeMock(module) || activeMock(file))
         return false;
-    if (m_loadsWithoutCells->contains(module) || loader()->registryEntry(moduleKey(module)) || loader()->registryEntry(moduleKey(file)))
+    if (m_loadsWithoutCells->contains(module) || loader()->getRegisteredMayBeNull(moduleKey(module), ScriptFetchParameters::Type::JavaScript) || loader()->getRegisteredMayBeNull(moduleKey(file), ScriptFetchParameters::Type::JavaScript))
         return false;
     if (!isCommonJSModuleOrFacade(module))
         return isNotLoaded(module);
@@ -7464,8 +7464,9 @@ static ModuleMapKey placeInLoader(const Identifier& key, const ScriptFetchParame
 
 ModuleRegistryEntry* Modules::registryEntry(const Identifier& key, const ScriptFetchParameters* fetchParameters)
 {
+    // JSModuleLoader::registryEntry(key) also answers with what an import of the key with a type registered.
     if (!fetchParameters)
-        return loader()->registryEntry(key);
+        return loader()->getRegisteredMayBeNull(key, ScriptFetchParameters::Type::JavaScript);
     return loader()->moduleMap().get(placeInLoader(key, fetchParameters)).get();
 }
 
