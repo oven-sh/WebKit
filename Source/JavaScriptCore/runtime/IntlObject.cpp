@@ -50,6 +50,7 @@
 #include "IntlListFormatConstructor.h"
 #include "IntlListFormatPrototype.h"
 #include "IntlLocale.h"
+#include "IntlLocaleAliases.h"
 #include "IntlLocaleConstructor.h"
 #include "IntlLocalePrototype.h"
 #include "IntlNumberFormatConstructor.h"
@@ -1663,6 +1664,10 @@ std::optional<Vector<char, 32>> canonicalizeLocaleIDWithoutNullTerminator(const 
     auto status = callBufferProducingFunction(uloc_canonicalize, localeID, buffer);
     if (U_FAILURE(status))
         return std::nullopt;
+#if USE(BUN_JSC_ADDITIONS)
+    // uloc_canonicalize() maps no aliases.
+    replaceLocaleAliases(buffer);
+#endif
     return buffer;
 #endif
 }
